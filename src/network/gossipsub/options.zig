@@ -11,6 +11,7 @@ const outbox = @import("outbox.zig");
 const preset = @import("preset");
 const mcache = @import("mcache.zig");
 const active_send = @import("active_send.zig");
+const seacast_config = @import("seacast/config.zig");
 
 pub const mcache_arena_bytes_min = constants.maxCompressedLen(constants.MAX_PAYLOAD_SIZE) + storage.page_bytes;
 pub const seen_capacity_max = 1_048_576;
@@ -75,6 +76,8 @@ pub const Options = struct {
     opportunistic_graft_interval_ms: u64 = constants.opportunistic_graft_ms,
     /// Required independent host entropy. Initialization rejects null; tests seed explicitly.
     random_seed: ?u64 = null,
+    /// Set exactly when the topic policy has the execution payload segment topic.
+    seacast: ?seacast_config.Config = null,
 
     pub fn setPayloadLimits(o: *Options, limits: *const gossip_limits.Limits) error{InvalidLimits}!void {
         gossip_limits.validate(limits) catch return error.InvalidLimits;
@@ -91,7 +94,7 @@ pub const Options = struct {
     pub fn activeSendLimits(o: *const Options) gossip_limits.Limits {
         var limits: gossip_limits.Limits = @splat(.{ .items = 0, .bytes = 0 });
         for (o.topic_policy) |*boundary| {
-            for (boundary.rules, &limits, 0..) |rule, *limit, k| {
+            for (boundary.rules[0..gossip_limits.kind_count], &limits, 0..) |rule, *limit, k| {
                 if (rule.count == 0) continue;
                 const compressed = constants.maxCompressedLen(rule.ssz_max);
                 if (compressed + 32 + topic_mod.topic_max_len <= active_send.small_frame_bytes) continue;
@@ -113,6 +116,10 @@ pub const Options = struct {
 
     pub fn validate(o: *const Options) (error{InvalidLimits} || topic_policy_mod.Error)!void {
         _ = try topic_policy_mod.validate(o.topic_policy);
+        var segment_topics: usize = 0;
+        for (o.topic_policy) |*boundary| segment_topics += boundary.rules[@backingInt(topic_mod.Kind.execution_payload_segment)].count;
+        if ((o.seacast != null) != (segment_topics > 0)) return error.InvalidLimits;
+        if (o.seacast) |*seacast| try seacast.validate();
         try score_mod.validateParams(o.score_params);
         if (o.topic_params) |*policies| for (policies) |*policy| {
             try score_mod.validateTopic(policy.params);
@@ -129,7 +136,7 @@ pub const Options = struct {
         if (o.payload_limits) |limits| {
             gossip_limits.validate(&limits) catch return error.InvalidLimits;
             for (o.topic_policy) |boundary| {
-                for (boundary.rules, limits) |rule, limit| if (rule.count > 0 and constants.maxCompressedLen(rule.ssz_max) > limit.bytes) return error.InvalidLimits;
+                for (boundary.rules[0..gossip_limits.kind_count], limits) |rule, limit| if (rule.count > 0 and constants.maxCompressedLen(rule.ssz_max) > limit.bytes) return error.InvalidLimits;
             }
             if (o.validation_capacity != gossip_limits.items(&limits) or o.mcache_arena_bytes < 2 * gossip_limits.bytes(&limits)) return error.InvalidLimits;
         }

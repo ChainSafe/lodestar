@@ -28,6 +28,7 @@ const outbox_mod = @import("outbox.zig");
 const delivery = @import("delivery.zig");
 const metrics = @import("metrics.zig");
 const Address = @import("../types.zig").Address;
+const seacast = @import("seacast");
 const logging = @import("../logging.zig");
 
 /// Topic and payload slices are borrowed for the synchronous admission callback only.
@@ -42,7 +43,27 @@ pub const MessageEvent = struct {
     identity: PeerId,
     admitted_ms: u64,
     deadline: u64,
+    /// Set for a message rebuilt from SEACAST chunks (`Decoded`): it has no `source` and
+    /// no `handle`, and its verdict goes to `Gossipsub.reportBody`.
+    body: ?seacast.types.DeliveryToken = null,
 };
+
+/// A message rebuilt from SEACAST chunks: no one peer's. Its slices are borrowed for the
+/// synchronous delivery only, and its verdict is given under `token` by `deadline`, or not
+/// at all.
+pub const Decoded = struct {
+    token: seacast.types.DeliveryToken,
+    id: topic_mod.MessageId,
+    canonical: topic_mod.Canonical,
+    topic: []const u8,
+    bytes: []const u8,
+    admitted_ms: u64,
+    deadline: u64,
+};
+
+/// `full`: the consumer has no room now, and is offered the message again. `ignored`: it
+/// takes no such message, now or later.
+pub const Delivered = enum { admitted, full, ignored };
 
 pub const Admission = @import("message_admission.zig").Admission;
 
@@ -52,6 +73,9 @@ pub const MessageSink = struct {
     context: *anyopaque,
     has_capacity: *const fn (*anyopaque, topic_mod.Kind, usize) bool,
     admit: *const fn (*anyopaque, *Admission) bool,
+    /// Takes a decoded message as one of its topic, under the same limits. Null: the
+    /// consumer takes none, and the binding's host reads them (`Binding.nextBody`).
+    deliver: ?*const fn (*anyopaque, *const Decoded) Delivered = null,
 };
 pub const InvalidReason = enum { signed, compressed_size, ssz_size, snappy };
 /// Identified receipt proves the valid-domain ID, not successful gossip validation.
@@ -111,11 +135,20 @@ const FastEntry = struct {
 };
 const Lookup = union(enum) { unknown, seen, attributed: *Attribution };
 
+/// The messages rebuilt from SEACAST chunks whose verdict is awaited: a whole copy of one
+/// is its duplicate until then, and no longer once it was rejected or given up.
+pub const Awaited = struct {
+    context: *const anyopaque,
+    contains: *const fn (context: *const anyopaque, id: *const MessageId) bool,
+};
+
 pub const Messages = struct {
     store: storage.Store,
     history: mcache.History,
     /// Completed decisions and local publications. Pending IDs belong to `validation`.
     seen: mcache.SeenCache,
+    /// Null unless SEACAST runs.
+    awaited: ?Awaited = null,
     validation: validation.Validation,
     gossip_ids: []MessageId,
     storage_refusals: StorageRefusals = @splat(0),
@@ -180,6 +213,7 @@ pub const Messages = struct {
 
     fn lookup(self: *Messages, id: MessageId, now: u64) Lookup {
         if (self.validation.find(id, now)) |entry| return .{ .attributed = entry };
+        if (self.awaited) |awaited| if (awaited.contains(awaited.context, &id)) return .seen;
         return if (self.seen.contains(id, now)) .seen else .unknown;
     }
 
@@ -207,6 +241,9 @@ pub const Messages = struct {
         return .{ .known = if (queued) .queued else .pressured };
     }
 
+    /// Admits a message this node vouches for to the history: one it publishes, or one
+    /// rebuilt from SEACAST chunks that the application accepted. Null: the kind's retention
+    /// allowance stayed full, and nothing is known of the message.
     pub fn publish(self: *Messages, id: MessageId, topic: u16, kind: topic_mod.Kind, name: []const u8, compressed: []const u8, now: u64, epoch: u64) ?storage.Handle {
         assert(!self.known(id, now));
         const handle = self.history.admitPublication(&self.store, kind, id, name, compressed, topic, epoch) catch |err| {

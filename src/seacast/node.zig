@@ -1,0 +1,2680 @@
+//! The SEACAST node: a sans-IO state machine (seacast.md, seacast-lite.md). Every table is
+//! allocated in `init`; the host passes the time into every call.
+//!
+//! Ending a peer or a group walks nothing: `advance` clears the tables in budgeted steps
+//! (`reclaim`), and a peer id or a tombstone is given up only after a whole lap since.
+//! What a peer has a table hold is charged to its node's account before it is kept
+//! (`state.Accounts`): the `add*`, `list*`, `reserve*` and `admit*` calls are the only way in.
+
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+
+const bitmap = @import("bitmap.zig");
+const Bitmap = bitmap.Bitmap;
+const max_bitmap_bits = bitmap.max_bitmap_bits;
+const collections = @import("collections.zig");
+const Error = collections.Error;
+const InlineVec = collections.InlineVec;
+const PeerSets = collections.PeerSets;
+const PeerSlab = collections.PeerSlab;
+const PreallocDeque = collections.PreallocDeque;
+const PreallocMap = collections.PreallocMap;
+const PreallocSet = collections.PreallocSet;
+const PreallocVec = collections.PreallocVec;
+const charge = collections.charge;
+const max_entry_control = collections.max_entry_control;
+const max_inline_offers = collections.max_inline_offers;
+const tableSeed = collections.tableSeed;
+const gossip = @import("gossip.zig");
+const groups_mod = @import("groups.zig");
+const host = @import("host.zig");
+const message = @import("message.zig");
+const Have = message.Have;
+const Join = message.Join;
+const Queued = message.Queued;
+const Want = message.Want;
+const pull = @import("pull.zig");
+const push = @import("push.zig");
+const queue = @import("queue.zig");
+const SendQueues = queue.SendQueues;
+const relations = @import("relations.zig");
+const repair = @import("repair.zig");
+const SplitMix64 = @import("rng.zig").SplitMix64;
+const state = @import("state.zig");
+const Accounts = state.Accounts;
+const AskPeers = state.AskPeers;
+const Charge = state.Charge;
+const GossipBatch = state.GossipBatch;
+const GossipHistory = state.GossipHistory;
+const Group = state.Group;
+const Groups = state.Groups;
+const PairKey = state.PairKey;
+const Pairs = state.Pairs;
+const Peer = state.Peer;
+const PushCand = state.PushCand;
+const RelationKey = state.RelationKey;
+const Relations = state.Relations;
+const timers_mod = @import("timers.zig");
+const Token = timers_mod.Token;
+const types = @import("types.zig");
+const Ask = types.Ask;
+const ChunkId = types.ChunkId;
+const Colour = types.Colour;
+const FamilyId = types.FamilyId;
+const GenerationPeerId = types.GenerationPeerId;
+const GroupId = types.GroupId;
+const GroupIndex = types.GroupIndex;
+const GroupState = types.GroupState;
+const GroupToken = types.GroupToken;
+const DecodeToken = types.DecodeToken;
+const NodeConfig = types.NodeConfig;
+const NodeId = types.NodeId;
+const PeerId = types.PeerId;
+const PenaltyReason = types.PenaltyReason;
+const TimerEvent = types.TimerEvent;
+const Timestamp = types.Timestamp;
+const TypeId = types.TypeId;
+
+pub const Reservation = state.Reservation;
+
+pub const JobState = enum { free, queued, void, out, cancelling, cancelled };
+
+pub const no_job: u32 = std.math.maxInt(u32);
+
+/// Stale jobs one `popUnverified` disposes of before it answers.
+pub const pop_unverified_bound: usize = 32;
+
+pub const Announcers = InlineVec(PeerId, max_inline_offers);
+pub const SampleIndices = InlineVec(u32, max_bitmap_bits);
+pub const ConnectError = error{ PeerClosing, PeerRetired };
+
+/// A table's capacity: a field of `Capacities` by its name, or one of these.
+const Size = enum {
+    join_stages,
+    tombstones,
+    bits,
+    groups2,
+    forwarded,
+    rsample_asked,
+    rejected_ids,
+    named,
+    pace_queue,
+    rebuilt,
+    relation_words,
+    one,
+    decode_jobs,
+    releases,
+
+    fn of(comptime what: @TypeOf(.literal), config: *const NodeConfig) error{OutOfMemory}!usize {
+        const cap = &config.capacities;
+        if (@hasField(@TypeOf(cap.*), @tagName(what))) return @field(cap, @tagName(what));
+        return switch (@as(Size, what)) {
+            .join_stages => @typeInfo(gossip.JoinStage).@"enum".field_names.len,
+            .tombstones => try mul(cap.max_groups, 4),
+            .bits => max_bitmap_bits,
+            .groups2 => try mul(cap.max_groups, 2),
+            .forwarded => try mul(cap.max_peers, cap.max_types),
+            .rsample_asked => try mul(cap.max_peers, 64),
+            .rejected_ids => @max(1, cap.max_seen_ids / 8),
+            .named => try mul(cap.max_peers, config.max_pending_groups),
+            .pace_queue => try mul(cap.max_peers, 4),
+            .rebuilt => max_bitmap_bits * collections.max_projected,
+            .relation_words => cap.max_relation_keys / 64 + 1,
+            .one => 1,
+            .decode_jobs => cap.max_decode_jobs orelse cap.max_groups,
+            .releases => try sum(&.{ cap.max_stored_chunks, cap.max_deferred_chunks, cap.max_unverified_chunks, cap.max_deliveries }),
+        };
+    }
+
+    /// One timer for every record that can own one.
+    fn timers(config: *const NodeConfig) error{OutOfMemory}!usize {
+        const cap = &config.capacities;
+        if (cap.max_timers) |fixed| return fixed;
+        return sum(&.{
+            cap.max_sent,
+            cap.max_ask_peers,
+            try mul(cap.max_asks, 3),
+            try mul(cap.max_groups, 4),
+            2,
+        });
+    }
+
+    fn mul(a: usize, b: usize) error{OutOfMemory}!usize {
+        return std.math.mul(usize, a, b) catch error.OutOfMemory;
+    }
+
+    fn sum(terms: []const usize) error{OutOfMemory}!usize {
+        var total: usize = 0;
+        for (terms) |term| total = std.math.add(usize, total, term) catch return error.OutOfMemory;
+        return total;
+    }
+};
+
+/// Every table made with nothing but a capacity, in the order their seeds are drawn.
+const tables = [_]struct { []const u8, @TypeOf(.literal) }{
+    .{ "peers", .max_peers },
+    .{ "kept_parks", .max_kept_parks },
+    .{ "push_out", .max_relation_keys },
+    .{ "push_in", .max_relation_keys },
+    .{ "linked", .max_types },
+    .{ "grafted_in", .max_relation_keys },
+    .{ "grafted_out", .max_relation_keys },
+    .{ "backoff", .max_relation_keys },
+    .{ "joins", .join_stages },
+    .{ "chunks", .max_stored_chunks },
+    .{ "known_id", .max_stored_chunks },
+    .{ "stored", .max_stored_chunks },
+    .{ "tombstones", .tombstones },
+    .{ "holders", .max_stored_chunks },
+    .{ "serve_count", .max_seen_ids },
+    .{ "unwanted", .max_seen_ids },
+    .{ "standing", .max_asks },
+    .{ "frame_ids", .bits },
+    .{ "routed_standing", .max_asks },
+    .{ "claims", .max_groups },
+    .{ "offers", .max_asks },
+    .{ "tried", .max_ask_peers },
+    .{ "reserved", .max_asks },
+    .{ "promises", .max_ask_peers },
+    .{ "asked_parked", .max_asks },
+    .{ "last_resort_armed", .max_asks },
+    .{ "retry_armed", .max_asks },
+    .{ "sample_armed", .max_asks },
+    .{ "expiring", .groups2 },
+    .{ "probe_asks", .max_groups },
+    .{ "probe_waiting", .max_groups },
+    .{ "probe_waiting_of", .max_groups },
+    .{ "probe_answers", .max_groups },
+    .{ "sampled_from", .max_asks },
+    .{ "samples_in_flight", .max_groups },
+    .{ "held_samples", .max_asks },
+    .{ "forwarded", .forwarded },
+    .{ "rsample_asked", .rsample_asked },
+    .{ "rsamples", .max_repair_samples },
+    .{ "seen_ids", .max_seen_ids },
+    .{ "rejected_ids", .rejected_ids },
+    .{ "provisional", .max_unverified_chunks },
+    .{ "ready_groups", .max_groups },
+    .{ "busy", .groups2 },
+    .{ "authing", .groups2 },
+    .{ "pending", .max_deferred_chunks },
+    .{ "unverified", .max_unverified_chunks },
+    .{ "verify_jobs", .max_unverified_chunks },
+    .{ "verify_free", .max_unverified_chunks },
+    .{ "verifying", .max_unverified_chunks },
+    .{ "tied", .max_deferred_chunks },
+    .{ "tied_of", .max_deferred_chunks },
+    .{ "named", .named },
+    .{ "wanted_groups", .named },
+    .{ "pace_queue", .pace_queue },
+    .{ "peer_scratch", .max_peers },
+    .{ "shuffle_scratch", .max_peers },
+    .{ "push_scratch", .max_peers },
+    .{ "plan_scratch", .bits },
+    .{ "rebuilt_scratch", .rebuilt },
+    .{ "relation_scratch", .relation_words },
+    .{ "asks_scratch", .bits },
+    .{ "candidates_scratch", .bits },
+    .{ "answers_scratch", .bits },
+    .{ "credits_scratch", .bits },
+    .{ "index_scratch", .bits },
+    .{ "axis_scratch", .bits },
+    .{ "gossip_batch", .one },
+    .{ "decode_in_scratch", .bits },
+    .{ "decode_jobs", .decode_jobs },
+    .{ "decode_out", .max_groups },
+    .{ "leases", .max_stored_chunks },
+    .{ "deliveries", .max_deliveries },
+    .{ "penalties", .max_penalties },
+    .{ "unreachables", .max_unreachable },
+    .{ "releases", .releases },
+};
+
+fn initTable(
+    comptime T: type,
+    allocator: Allocator,
+    size: usize,
+    config: *const NodeConfig,
+    seed: u64,
+) Allocator.Error!T {
+    const max_peers = config.capacities.max_peers;
+    return switch (@typeInfo(@TypeOf(T.init)).@"fn".param_types.len) {
+        2 => T.init(allocator, size),
+        3 => T.init(allocator, size, seed),
+        4 => T.init(allocator, size, max_peers, seed),
+        else => @compileError("no way to make a " ++ @typeName(T)),
+    };
+}
+
+/// `lap` laps are complete; what ends while a lap runs is clean after the next whole one.
+const Reclaim = struct {
+    lap: u64 = 0,
+    step: usize = 0,
+    active: bool = false,
+    queue_cursor: usize = 0,
+    gossip_cursor: GossipHistory.Cursor = .{},
+    unverified: collections.DequeSweep = .{},
+    jobs_cursor: u32 = 0,
+    jobs_dirty: bool = false,
+    /// Budget put by for a step that is done whole or not at all.
+    credit: u32 = 0,
+
+    fn afford(self: *Reclaim, budget: *u32, cost: u32) bool {
+        const have = self.credit +| budget.*;
+        if (have < cost) {
+            self.credit = have;
+            budget.* = 0;
+            return false;
+        }
+        const from_credit = @min(self.credit, cost);
+        budget.* -= cost - from_credit;
+        self.credit = 0;
+        return true;
+    }
+
+    fn doom(self: *Reclaim) u64 {
+        if (self.active) return self.lap + 2;
+        self.active = true;
+        return self.lap + 1;
+    }
+};
+
+pub fn Node(comptime BufferType: type, comptime CatalogType: type) type {
+    return struct {
+        config: NodeConfig,
+        clock: Timestamp = 0,
+        rng: SplitMix64,
+        timers: queue.TimerTable,
+        heartbeat_timer: ?Token = null,
+
+        sends: SendQueues,
+
+        peers: PreallocVec(PeerId),
+        slots: PeerSlab(Peer),
+        /// The reclaim lap each closed peer id is clean after; zero: it may connect.
+        closing: []u64,
+        closing_count: usize = 0,
+        leaving_count: usize = 0,
+        accounts: Accounts,
+        /// By node, not by connection: a park outlives the connection it was made on
+        /// (seacast-lite.md 8.1).
+        kept_parks: PreallocMap(struct { NodeId, GroupId }, state.Provider),
+
+        push_out: Relations,
+        push_in: Relations,
+        linked: PeerSets(TypeId),
+        grafted_in: PreallocSet(RelationKey),
+        grafted_out: PreallocSet(RelationKey),
+        backoff: PreallocMap(struct { PeerId, TypeId, FamilyId, Colour, bool }, Timestamp),
+        joins: PeerSets(gossip.JoinStage),
+
+        groups: Groups,
+        chunks: PreallocMap(GroupIndex, Chunk),
+        known_id: PreallocMap(GroupIndex, ChunkId),
+        /// The one buffer kept of each chunk id, with the places of `chunks` that hold it.
+        stored: PreallocMap(ChunkId, Stored),
+        tombstones: PreallocMap(GroupId, Timestamp),
+
+        pairs: Pairs,
+        holders: PeerSets(GroupIndex),
+        /// By node, so that connecting again does not renew what a peer may
+        /// be served (rule R11).
+        serve_count: PreallocMap(struct { NodeId, ChunkId }, u32),
+        /// Value: the heartbeat the id lapses at.
+        unwanted: PreallocMap(struct { PeerId, ChunkId }, u32),
+        standing: PeerSets(GroupIndex),
+        frame_ids: PreallocMap(ChunkId, usize),
+        routed_standing: PeerSets(GroupIndex),
+        claims: PeerSets(GroupId),
+
+        offers: PreallocMap(Ask, Announcers),
+        tried: AskPeers(Timestamp, .tried),
+        reserved: PreallocMap(Ask, Reservation),
+        reserved_bytes: usize = 0,
+        promises: AskPeers(Token, .promises),
+        asked_parked: PeerSets(GroupIndex),
+        last_resort_armed: PreallocMap(Ask, Token),
+        retry_armed: PreallocMap(Ask, Token),
+        sample_armed: PreallocMap(Ask, repair.SampleWait),
+        /// A proof was left to the host: asks are then held to what their answers have room to
+        /// wait in (`mayAsk`).
+        proofs_async: bool = false,
+        samples_wake: bool = false,
+        /// The samples held back that the pass under way has still to look at.
+        samples_left: usize = 0,
+        standing_due: u64 = 0,
+        standing_lap: ?u64 = null,
+        standing_done: u64 = 0,
+        standing_phase: u8 = 0,
+        joins_pass: bool = false,
+        expiring: PreallocMap(GroupId, u64),
+
+        probe_asks: PreallocSet(Ask),
+        probe_waiting: PeerSets(GroupIndex),
+        probe_waiting_of: PreallocMap(PairKey, u32),
+        probe_answers: PreallocMap(queue.SentKey, GroupToken),
+        sampled_from: PreallocMap(struct { GroupId, PeerId }, Timestamp),
+        samples_in_flight: PreallocMap(GroupId, usize),
+        held_samples: PreallocDeque(Ask),
+        forwarded: PreallocMap(struct { NodeId, TypeId }, usize),
+        rsample_asked: PreallocSet(struct { GroupId, u32, PeerId }),
+        rsamples: PreallocMap(GroupId, SampleIndices),
+
+        seen_ids: PreallocSet(ChunkId),
+        /// Apart from `seen_ids`: what a peer had rejected takes no room of what was accepted.
+        rejected_ids: PreallocMap(ChunkId, groups_mod.Rejected),
+        /// Groups whose first chunk is with the host for its proof: none has an open place before
+        /// a chunk of it passes (rule R10).
+        provisional: PreallocMap(GroupId, groups_mod.Provisional),
+        ready_groups: PreallocSet(GroupId),
+        busy: PreallocSet(GroupId),
+        authing: PreallocMap(groups_mod.Waited, groups_mod.Authing),
+        auth_pass: groups_mod.AuthPass = .{},
+        install_refused: bool = false,
+        held_lost: bool = false,
+        pending: PreallocMap(ChunkId, Deferred),
+        /// The line of jobs not yet handed out; null where the reclaim pass disposed of one.
+        unverified: PreallocDeque(?u32),
+        verify_jobs: PreallocVec(VerifyJob),
+        verify_free: PreallocVec(u32),
+        verifying: PreallocMap(ChunkId, u32),
+        /// The number of the next job handed out: none has it twice.
+        next_job: u64 = 1,
+        verify_cancels: u32 = no_job,
+        decode_cancels: u32 = no_job,
+        /// Jobs cancelled whose end the host has not said: each holds its place, its buffers and
+        /// its node's charge until then.
+        cancels_out: u32 = 0,
+        instance: u64,
+        tied: PreallocMap(groups_mod.TieKey, groups_mod.Tie),
+        tied_of: PreallocMap(PairKey, groups_mod.PairTies),
+        /// Groups without a header a peer named in HAVEs and offers; value: the heartbeat it lapses at.
+        named: PreallocMap(PairKey, u32),
+        /// Unknown groups a peer named in WANTs; value: when the place ends (seacast.md 4.5).
+        wanted_groups: PreallocMap(PairKey, Timestamp),
+
+        gossip_history: GossipHistory,
+        /// The one batch the last pass took, off the node's own bytes.
+        gossip_batch: PreallocVec(GossipBatch),
+        /// Those picked for the batch and not yet told, and when they were picked.
+        pace_queue: PreallocDeque(GenerationPeerId),
+        pace_at: Timestamp = 0,
+        pace_timer: ?Token = null,
+        upkeep: gossip.Upkeep = .{},
+
+        peer_scratch: PreallocVec(PeerId),
+        shuffle_scratch: PreallocVec(PeerId),
+        mark: u64 = 0,
+        push_scratch: PreallocVec(PushCand),
+        plan_scratch: PreallocVec(push.Planned),
+        rebuilt_scratch: PreallocVec(repair.Rebuilt),
+        relation_scratch: PreallocVec(u64),
+        /// Scratch: each is read before the call that filled it is made again.
+        asks_scratch: PreallocVec(Ask),
+        candidates_scratch: PreallocVec(Ask),
+        answers_scratch: PreallocVec(GroupIndex),
+        credits_scratch: PreallocVec(message.ServeCredit),
+        index_scratch: PreallocVec(u32),
+        axis_scratch: PreallocVec(groups_mod.Axis),
+        decode_in_scratch: PreallocVec(Chunk),
+
+        decode_jobs: PreallocDeque(DecodeToken),
+        /// The decodes the host has, by job number; `leases` maps (job, place) to the slot of
+        /// `stored` that holds the buffer.
+        decode_out: PreallocMap(u64, Lease),
+        leases: PreallocMap(struct { u64, u32 }, u32),
+        deliveries: PreallocDeque(Rebuilt),
+        penalties: PreallocDeque(host.Penalty),
+        penalties_dropped: u64 = 0,
+        unreachables: PreallocDeque(host.Unreachable),
+        /// Buffers for the host to take back, and the count the node is answerable for.
+        releases: PreallocDeque(Buffer),
+        buffers_kept: usize = 0,
+
+        drain: ?Drain = null,
+
+        reclaim_pass: Reclaim = .{},
+        advances: u64 = 0,
+        prompt_turn: u8 = 0,
+
+        const Self = @This();
+
+        pub const Buffer = BufferType;
+        pub const Catalog = CatalogType;
+        pub const D = host.Dispatch(Buffer, Catalog);
+        pub const Chunk = message.ChunkMsg(Buffer);
+        pub const Entry = message.QueueEntry(Buffer);
+        pub const Rpc = message.Rpc(Buffer);
+        pub const Outcome = state.DispatchOutcome(Buffer);
+        pub const DecodeJob = host.DecodeJob(Buffer);
+        pub const Unverified = host.Unverified(Buffer);
+        pub const Delivery = host.Delivery(Buffer);
+        pub const UnverifiedPop = host.UnverifiedPop(Buffer);
+        /// `leases`: decodes the host has that were given the buffer; it is kept while one is out.
+        pub const Stored = struct {
+            frame: Buffer,
+            places: u32,
+            leases: u32 = 0,
+            audit: u32 = 0,
+        };
+        pub const Rebuilt = struct {
+            token: GroupToken,
+            object: Buffer,
+        };
+        /// `out`: awaited. `cancelling`: to be stopped, the host not yet told. `cancelled`: the
+        /// host told, its `onCancelled` awaited.
+        pub const Lease = struct {
+            token: GroupToken,
+            count: u32,
+            state: JobState = .out,
+            next: u32 = no_job,
+            prev: u32 = no_job,
+        };
+        const Drain = struct {
+            stored: usize = 0,
+            pending: usize = 0,
+            jobs: usize = 0,
+        };
+        pub const VerifyJob = struct {
+            state: JobState = .free,
+            generation: u64 = 0,
+            peer: GenerationPeerId = .init(0, 0),
+            token: GroupToken = .{ .group = .{}, .generation = 0 },
+            account: u32 = 0,
+            bytes: usize = 0,
+            /// A probed claimant whose copy came meanwhile: it answers the probe at the verdict.
+            claimant: ?GenerationPeerId = null,
+            next: u32 = no_job,
+            prev: u32 = no_job,
+            asks: [collections.max_projected]u32 = @splat(no_job),
+            chunk: Chunk = undefined,
+        };
+        pub const Deferred = struct {
+            until: Timestamp,
+            authority: ?types.Authority,
+            peer: GenerationPeerId,
+            account: u32,
+            chunk: Chunk,
+        };
+
+        const reserved_timers: usize = 2;
+
+        /// `config.hash_seed` and `config.instance` are not zero.
+        pub fn init(allocator: Allocator, config: NodeConfig) Allocator.Error!Self {
+            var self: Self = undefined;
+            try self.initInPlace(allocator, &config);
+            return self;
+        }
+
+        /// Apart from `init`, so that no failure path carries a copy of the node.
+        fn initInPlace(self: *Self, allocator: Allocator, config_in: *const NodeConfig) Allocator.Error!void {
+            @setEvalBranchQuota(100_000);
+            const config = config_in.*;
+            assert(config.hash_seed != 0);
+            assert(config.instance != 0);
+            assert(config.writer_steps > 0);
+            const cap = &config.capacities;
+            const seed = config.hash_seed;
+            const info = @typeInfo(Self).@"struct";
+            inline for (info.field_names, info.field_types, info.field_attrs) |name, Field, attrs| {
+                if (attrs.defaultValue(Field)) |default| @field(self, name) = default;
+            }
+            self.config = config;
+            self.rng = .init(config.seed);
+            self.instance = tableSeed(config.hash_seed, 0x3000) +% config.instance;
+
+            var made: usize = 0;
+            errdefer {
+                inline for (tables, 0..) |table, i| {
+                    if (i < made) @field(self, table[0]).deinit(allocator);
+                }
+            }
+            inline for (tables, 0..) |table, i| {
+                const size = try Size.of(table[1], &config);
+                try @call(.never_inline, makeTable, .{ self, table[0], allocator, size, &config, tableSeed(seed, i) });
+                made += 1;
+            }
+
+            self.gossip_batch.push(.{}) catch unreachable;
+            for (self.verify_jobs.buf, 0..) |*job, i| {
+                job.* = .{};
+                self.verify_free.push(@intCast(self.verify_jobs.buf.len - 1 - i)) catch unreachable;
+            }
+            self.verify_jobs.len = self.verify_jobs.buf.len;
+
+            self.timers = try queue.TimerTable.init(allocator, try Size.timers(&config), reserved_timers);
+            errdefer self.timers.deinit(allocator);
+            self.sends = try SendQueues.init(allocator, &config);
+            errdefer self.sends.deinit(allocator);
+            assert(self.sends.cancelled.capacity() >= self.expiring.capacity());
+
+            self.slots = try PeerSlab(Peer).init(allocator, cap.max_peers);
+            errdefer self.slots.deinit(allocator);
+            var slots_made: usize = 0;
+            errdefer for (self.slots.slots[0..slots_made]) |*slot| slot.deinit(allocator);
+            for (self.slots.slots, 0..) |*slot, i| {
+                slot.* = try Peer.init(allocator, cap.max_types, tableSeed(seed, 0x1000 + i));
+                slots_made += 1;
+            }
+            self.closing = try allocator.alloc(u64, cap.max_peers);
+            errdefer allocator.free(self.closing);
+            @memset(self.closing, 0);
+
+            self.groups = try Groups.init(allocator, cap.max_groups, tableSeed(seed, 0x2000));
+            errdefer self.groups.deinit(allocator);
+            self.groups.reserve = cap.minGroupsPerType();
+            self.gossip_history = try GossipHistory.init(allocator, 6, 3, cap.max_groups);
+            errdefer self.gossip_history.deinit(allocator);
+            const accounts = std.math.mul(usize, cap.max_peers, 4) catch return error.OutOfMemory;
+            self.accounts = try Accounts.init(
+                allocator,
+                accounts,
+                cap.max_peers,
+                tableSeed(seed, 0x2002),
+                accountLimits(&config),
+            );
+            errdefer self.accounts.deinit(allocator);
+            const pair_groups = @min(cap.max_pairs, cap.max_groups +| try Size.of(.named, &config));
+            self.pairs = try Pairs.init(
+                allocator,
+                cap.max_pairs,
+                pair_groups,
+                &self.accounts,
+                tableSeed(seed, 0x2001),
+            );
+        }
+
+        /// One table, made where it is: a call of its own, so that `init`
+        /// keeps no copy of it.
+        fn makeTable(
+            self: *Self,
+            comptime name: []const u8,
+            allocator: Allocator,
+            size: usize,
+            config: *const NodeConfig,
+            seed: u64,
+        ) Allocator.Error!void {
+            @field(self, name) = try initTable(@FieldType(Self, name), allocator, size, config, seed);
+        }
+
+        /// A node's share of each table its connections fill: `peerShare` of the table at most, so
+        /// that it takes `fill_quorum` nodes to fill one.
+        pub fn accountLimits(config: *const NodeConfig) Accounts.Limits {
+            const cap = &config.capacities;
+            const Fit = struct {
+                fn of(share: usize, named: usize) u32 {
+                    return std.math.cast(u32, @min(share, named)) orelse std.math.maxInt(u32);
+                }
+            };
+            const any = std.math.maxInt(usize);
+            const asks = Fit.of(cap.peerShare(cap.max_ask_peers), config.max_asks_per_peer);
+            var limits: [Charge.count]u32 = undefined;
+            const equal = cap.max_seen_ids / @max(1, cap.max_peers);
+            limits[@backingInt(Charge.unwanted)] = Fit.of(cap.peerShare(cap.max_seen_ids), equal);
+            limits[@backingInt(Charge.promises)] = asks;
+            limits[@backingInt(Charge.tried)] = asks;
+            limits[@backingInt(Charge.standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@backingInt(Charge.routed_standing)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@backingInt(Charge.probe_waiting)] = Fit.of(cap.peerShare(cap.max_groups), any);
+            limits[@backingInt(Charge.probe_answers)] = Fit.of(cap.peerShare(cap.max_groups), any);
+            limits[@backingInt(Charge.offers)] = Fit.of(cap.peerShare(cap.max_asks), config.max_listed_per_peer);
+            limits[@backingInt(Charge.asked)] = Fit.of(cap.peerShare(cap.max_asks), any);
+            limits[@backingInt(Charge.named)] = Fit.of(config.max_pending_groups, any);
+            limits[@backingInt(Charge.wanted)] = Fit.of(config.max_pending_groups, any);
+            limits[@backingInt(Charge.ties)] = Fit.of(config.max_pending_groups, any);
+            limits[@backingInt(Charge.rejected)] = Fit.of(cap.peerShare(@max(1, cap.max_seen_ids / 8)), any);
+            limits[@backingInt(Charge.provisional)] =
+                Fit.of(cap.peerShare(cap.max_unverified_chunks), cap.max_unverified_per_peer);
+            limits[@backingInt(Charge.served)] = Fit.of(cap.peerShare(cap.max_seen_ids), any);
+            limits[@backingInt(Charge.parks)] = Fit.of(cap.peerShare(cap.max_kept_parks), any);
+            return .{
+                .held = limits,
+                .ledgers = .{
+                    .{
+                        .count = cap.max_deferred_chunks,
+                        .bytes = cap.max_deferred_bytes,
+                        .count_per_peer = @min(cap.max_deferred_per_peer, cap.peerShare(cap.max_deferred_chunks)),
+                        .bytes_per_peer = @min(cap.max_deferred_bytes_per_peer, cap.peerShare(cap.max_deferred_bytes)),
+                    },
+                    .{
+                        .count = cap.max_unverified_chunks,
+                        .bytes = cap.max_unverified_bytes,
+                        .count_per_peer = @min(cap.max_unverified_per_peer, cap.peerShare(cap.max_unverified_chunks)),
+                        .bytes_per_peer = @min(cap.max_unverified_bytes_per_peer, cap.peerShare(cap.max_unverified_bytes)),
+                    },
+                },
+            };
+        }
+
+        /// The host takes every buffer back first (`drainBuffer`).
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            self.pairs.deinit(allocator);
+            self.accounts.deinit(allocator);
+            self.gossip_history.deinit(allocator);
+            self.groups.deinit(allocator);
+            allocator.free(self.closing);
+            for (self.slots.slots) |*slot| slot.deinit(allocator);
+            self.slots.deinit(allocator);
+            self.sends.deinit(allocator);
+            self.timers.deinit(allocator);
+            inline for (tables) |table| @field(self, table[0]).deinit(allocator);
+            self.* = undefined;
+        }
+
+        pub fn tick(self: *Self, now: Timestamp) void {
+            assert(now >= self.clock);
+            assert(self.drain == null);
+            self.clock = now;
+        }
+
+        /// Once, before `advance`.
+        pub fn start(self: *Self, now: Timestamp) void {
+            assert(self.heartbeat_timer == null);
+            self.tick(now);
+            self.heartbeat_timer = self.timers.armReserved(now +| self.config.heartbeat, .heartbeat);
+        }
+
+        pub fn peerFree(self: *const Self, peer: PeerId) bool {
+            assert(peer < self.closing.len);
+            return !self.slots.contains(peer) and self.closing[@intCast(peer)] == 0 and !self.slots.retired(peer);
+        }
+
+        /// `peer` is below `max_peers`. The handle names the connection in every later call, and one
+        /// of a closed connection names nothing. `PeerClosing`: the id's last connection is still
+        /// being cleared, retry after `advance` or take another id. `PeerRetired`: the id has used
+        /// every generation. A peer already connected keeps its handle.
+        pub fn connectPeer(
+            self: *Self,
+            peer: PeerId,
+            send_joins: bool,
+            now: Timestamp,
+            catalog: Catalog,
+        ) ConnectError!GenerationPeerId {
+            self.tick(now);
+            assert(peer < self.closing.len);
+            self.assertRelationKeys(catalog);
+            if (self.closing[@intCast(peer)] != 0) return error.PeerClosing;
+            if (self.slots.contains(peer)) return self.slots.stamp(peer);
+            if (self.slots.retired(peer)) return error.PeerRetired;
+            const opened = self.slots.open(peer);
+            assert(opened);
+            const slot = self.slots.getMut(peer).?;
+            slot.reset();
+            slot.node_id = D.nodeId(catalog, peer);
+            self.accounts.open(peer, slot.node_id);
+            self.peers.push(peer) catch unreachable;
+            self.sends.connect(peer, slot.node_id);
+            const handle = self.slots.stamp(peer);
+            assert(handle.generation() == self.sends.queue.stamp(peer).generation());
+            if (!send_joins) return handle;
+            const joined = D.joinedTypes(catalog);
+            assert(joined.len <= self.config.capacities.max_types);
+            for (joined) |t| {
+                const join = D.ourJoin(catalog, t).?;
+                // With no place for it the JOIN is not sent, and the type
+                // not linked.
+                _ = slot.join_sent.put(t, join) catch continue;
+                const owed = self.sends.sendRelation(peer, .{ .join = join });
+                assert(owed);
+                self.relink(peer, t);
+            }
+            return handle;
+        }
+
+        pub fn disconnectPeer(self: *Self, handle: GenerationPeerId, now: Timestamp) void {
+            self.tick(now);
+            const peer = self.slots.resolve(handle) orelse return;
+            assert(peer < self.closing.len);
+            if (self.slots.contains(peer)) self.refundQueued(peer);
+            const slot = self.slots.close(peer) orelse return;
+            if (slot.leaving_lap != 0) self.leaving_count -= 1;
+            slot.reset();
+            const at = std.mem.indexOfScalar(PeerId, self.peers.constSlice(), peer).?;
+            _ = self.peers.remove(at);
+            self.sends.disconnect(peer);
+            // What is charged to the peer's node stays charged until the
+            // tables are cleared of it: nothing is refunded here.
+            self.accounts.close(peer);
+            assert(self.closing[@intCast(peer)] == 0);
+            self.closing[@intCast(peer)] = self.reclaim_pass.doom();
+            self.closing_count += 1;
+        }
+
+        /// The host calls this as each slot begins: `TypeParams.forward_limit` counts routed WANTs
+        /// passed on for a node per slot (seacast.md 4.5), and nothing else starts the count again.
+        pub fn resetPeriod(self: *Self) void {
+            self.forwarded.clear();
+        }
+
+        /// Linked once both JOINs are recorded and ours is queued, not owed (seacast.md 4.1).
+        pub fn relink(self: *Self, peer: PeerId, t: TypeId) void {
+            const slot = self.slots.get(peer) orelse return;
+            if (slot.leaving[t / 64] & (@as(u64, 1) << @intCast(t % 64)) != 0) return;
+            self.relinkNow(peer, t);
+        }
+
+        fn relinkNow(self: *Self, peer: PeerId, t: TypeId) void {
+            if (self.joinRecv(peer, t) == null or self.joinSent(peer, t) == null) return;
+            if (self.sends.joinOwed(peer, t)) return;
+            // A row a type the node has joined: `max_types` of them.
+            self.linked.insert(t, peer) catch {};
+        }
+
+        /// The peer took its JOIN for `t` back. Nothing is walked (rule R9): a relation counts only
+        /// on a link, and the reclaim pass clears the tables. A later JOIN links the type again
+        /// once that lap is done.
+        pub fn onLeave(self: *Self, handle: GenerationPeerId, t: TypeId) void {
+            const peer = self.slots.resolve(handle) orelse return;
+            const slot = self.slots.getMut(peer).?;
+            if (slot.join_recv.remove(t) == null) return;
+            _ = self.linked.remove(t, peer);
+            slot.leaving[t / 64] |= @as(u64, 1) << @intCast(t % 64);
+            if (slot.leaving_lap == 0) self.leaving_count += 1;
+            slot.leaving_lap = self.reclaim_pass.doom();
+            assert(!self.isLinked(peer, t));
+        }
+
+        pub fn joinRecv(self: *const Self, peer: PeerId, t: TypeId) ?*const Join {
+            const slot = self.slots.get(peer) orelse return null;
+            return slot.join_recv.get(t);
+        }
+
+        pub fn joinSent(self: *const Self, peer: PeerId, t: TypeId) ?*const Join {
+            const slot = self.slots.get(peer) orelse return null;
+            return slot.join_sent.get(t);
+        }
+
+        pub fn setWriting(self: *Self, handle: GenerationPeerId, is_writing: bool) void {
+            const peer = self.slots.resolve(handle) orelse return;
+            self.sends.setWriting(peer, is_writing);
+        }
+
+        pub fn nextWritablePeer(self: *Self) ?GenerationPeerId {
+            const peer = self.sends.nextWritablePeer() orelse return null;
+            assert(self.slots.contains(peer));
+            return self.slots.stamp(peer);
+        }
+
+        pub fn hasPending(self: *const Self, handle: GenerationPeerId) bool {
+            const peer = self.slots.resolve(handle) orelse return false;
+            return self.sends.hasPending(peer);
+        }
+
+        pub fn onFrame(
+            self: *Self,
+            handle: GenerationPeerId,
+            rpc: *const Rpc,
+            now: Timestamp,
+            catalog: Catalog,
+        ) host.FrameResult {
+            return self.onFramePart(handle, rpc, &.{}, true, now, catalog);
+        }
+
+        /// One frame handed over in parts. `before`: the result of the frame's previous part,
+        /// `&.{}` for the first. `last`: no part follows; an ask of a chunk its asker claimed is
+        /// judged only then (4.5). `rpc.chunk.cached_id` is computed by the binding from the
+        /// frame's bytes and begins with the chunk's group (rule R6).
+        pub fn onFramePart(
+            self: *Self,
+            handle: GenerationPeerId,
+            rpc: *const Rpc,
+            before: *const host.FrameResult,
+            last: bool,
+            now: Timestamp,
+            catalog: Catalog,
+        ) host.FrameResult {
+            self.tick(now);
+            var result: host.FrameResult = .{ .offered = before.offered, .probes = before.probes };
+            const peer = self.slots.resolve(handle) orelse return result;
+            for (rpc.joins.constSlice()) |join| self.onJoin(peer, join, catalog);
+            // Chunks and holdings are taken on any link for types this node
+            // runs; GRAFT, PRUNE, offers and WANTs require the link to have
+            // joined the type (seacast.md 2, 4.1).
+            if (rpc.chunk) |*chunk| {
+                assert(GroupId.ofChunkId(&chunk.cached_id).eql(&chunk.group));
+                if (D.joined(catalog, chunk.group.type_id)) {
+                    result.chunk_kept = self.onChunk(peer, chunk.*, now, catalog);
+                }
+            }
+            var asks: InlineVec(Want, max_entry_control) = .{};
+            for (rpc.haves.constSlice()) |*have| {
+                if (!have.offer or !self.linkedAndJoined(peer, have.group.type_id, catalog)) continue;
+                if (!result.offered) {
+                    result.offered = true;
+                    if (self.accounts.bind(peer)) |account| self.accounts.at(account).ihave_frames +|= 1;
+                }
+                const offered_asks = self.onOffer(peer, have, now, catalog);
+                for (offered_asks) |ask| {
+                    const existing = for (asks.slice()) |*want| {
+                        if (want.group.eql(&ask.group)) break want;
+                    } else null;
+                    if (existing) |want| {
+                        _ = want.bits.setChecked(ask.index);
+                    } else if (ask.index < max_bitmap_bits) {
+                        asks.push(.initPullAsk(ask)) catch {};
+                    }
+                }
+            }
+            var wants: InlineVec(Want, max_entry_control) = .{};
+            for (rpc.wants.constSlice()) |want| {
+                if (self.linkedAndJoined(peer, want.group.type_id, catalog)) wants.push(want) catch unreachable;
+            }
+            result.probes.more = !last;
+            const answers = self.onWant(peer, wants.constSlice(), &result.probes, now, catalog);
+            // A GRAFT's answer goes on its own, in the order of the link's
+            // relation messages (4.1).
+            for (rpc.grafts.constSlice()) |graft| {
+                if (self.linkedAndJoined(peer, graft.object_type, catalog)) self.onGraft(peer, graft, now, catalog);
+            }
+            for (rpc.prunes.constSlice()) |prune| {
+                if (self.linkedAndJoined(peer, prune.object_type, catalog)) self.onPrune(peer, prune, now, catalog);
+            }
+            for (rpc.haves.constSlice()) |have| {
+                if (!have.offer and D.joined(catalog, have.group.type_id)) self.onHolding(peer, have, now, catalog);
+            }
+            self.respond(peer, asks.constSlice(), answers, self.credits_scratch.constSlice());
+            if (last) {
+                self.settleFrameProbes(peer, &result.probes);
+                result.probes = .{};
+            }
+            return result;
+        }
+
+        /// Resolved before anything of the type is asked of the catalog (rule R8).
+        pub fn linkedAndJoined(self: *const Self, peer: PeerId, t: TypeId, catalog: Catalog) bool {
+            return D.joined(catalog, t) and self.isLinked(peer, t);
+        }
+
+        /// The peer does not want chunk `id` (gossipsub IDONTWANT). Taken only for a known group,
+        /// at most `max_unwanted_ids` per node and heartbeat. Returns whether it was newly kept.
+        pub fn noteUnwanted(self: *Self, handle: GenerationPeerId, id: ChunkId) bool {
+            const group = GroupId.ofChunkId(&id);
+            if (self.groups.get(&group) == null or self.expired(&group)) return false;
+            const peer = self.slots.resolve(handle) orelse return false;
+            const account = self.accounts.at(self.accounts.bind(peer) orelse return false);
+            if (account.unwanted_now >= self.config.max_unwanted_ids) return false;
+            account.unwanted_now += 1;
+            const until = self.upkeep.beat +| @max(1, self.config.have_ttl);
+            if (self.unwanted.getMut(.{ peer, id })) |lapses| {
+                lapses.* = until;
+                return false;
+            }
+            if (!self.unwanted.hasRoom(.{ peer, id })) return false;
+            self.accounts.charge(peer, .unwanted) catch return false;
+            _ = self.unwanted.put(.{ peer, id }, until) catch unreachable;
+            return true;
+        }
+
+        /// The control goes ahead of the answers (seacast-lite.md 4.1 `respond`).
+        pub fn respond(
+            self: *Self,
+            peer: PeerId,
+            asks: []const Want,
+            answers: []const GroupIndex,
+            credits: []const message.ServeCredit,
+        ) void {
+            assert(credits.len == 0 or credits.len == answers.len);
+            for (asks) |want| _ = self.enqueue(peer, .fromWant(want), false);
+            for (answers, 0..) |answer, at| {
+                const credit: message.ServeCredit = if (credits.len == 0) .{} else credits[at];
+                _ = self.giveAnswer(peer, answer[0], answer[1], credit);
+            }
+        }
+
+        pub fn nextDeadline(self: *const Self) ?Timestamp {
+            var next = self.timers.nextDeadline();
+            if (self.promptDue()) next = @min(next orelse self.clock, self.clock);
+            return next;
+        }
+
+        pub fn promptDue(self: *const Self) bool {
+            if (!self.busy.isEmpty() or self.auth_pass.active) return true;
+            if (self.samples_wake or self.samples_left > 0) return true;
+            if (self.joins_pass or self.joins.containsKey(.entered)) return true;
+            if (self.standing_done != self.standing_due) return true;
+            return !self.ready_groups.isEmpty() and !self.decode_jobs.isFull();
+        }
+
+        const prompt_classes: u8 = 6;
+
+        fn runPrompt(self: *Self, budget: *u32, now: Timestamp, catalog: Catalog) void {
+            if (budget.* == 0) return;
+            const first = self.prompt_turn;
+            assert(first < prompt_classes);
+            for (0..prompt_classes) |step| {
+                switch ((first + step) % prompt_classes) {
+                    0 => self.retryReady(budget, now, catalog),
+                    1 => self.runAuth(budget, now, catalog),
+                    2 => self.runChores(budget, now, catalog),
+                    3 => self.announceJoins(budget, catalog),
+                    4 => self.runStanding(budget, now, catalog),
+                    else => self.wakeSamples(budget, now, catalog),
+                }
+            }
+            if (budget.* == 0) self.prompt_turn = (first + 1) % prompt_classes;
+        }
+
+        /// The least budget of an `advance`: the timers and every pass have a unit of each call.
+        pub const min_budget: u32 = 16;
+
+        fn fireTimers(self: *Self, budget: *u32, due: Timestamp, now: Timestamp, catalog: Catalog, result: *host.Advance) void {
+            assert(due <= now);
+            while (budget.* > 0) {
+                const fired = self.timers.popDue(due) orelse break;
+                budget.* -= 1;
+                result.fired += 1;
+                self.onTimer(fired, now, catalog);
+            }
+        }
+
+        /// A unit of `budget` a timer fired or a table entry seen. While a pass or the arrivals'
+        /// work has something to do, a quarter of the budget is kept from the timers for them.
+        /// Every pass keeps its place between calls.
+        pub fn advance(self: *Self, now: Timestamp, budget: u32, catalog: Catalog) host.Advance {
+            return self.advanceHeld(now, now, budget, catalog);
+        }
+
+        /// Fires only the timers due at `timers_at <= now`: the time by which the host had handed
+        /// over every frame that had arrived.
+        pub fn advanceHeld(self: *Self, now: Timestamp, timers_at: Timestamp, budget: u32, catalog: Catalog) host.Advance {
+            assert(timers_at <= now);
+            self.tick(now);
+            self.advances +%= 1;
+            var result: host.Advance = .{};
+            assert(budget >= min_budget);
+            var kept: u32 = 0;
+            if (self.reclaim_pass.active or self.upkeep.active or self.promptDue()) kept = budget / 4;
+            var left = budget - kept;
+            self.fireTimers(&left, timers_at, now, catalog, &result);
+            left += kept;
+            const passes = self.reclaim_pass.active or self.upkeep.active;
+            var for_prompt = if (passes) left / 2 + (left % 2) * @as(u32, @intCast(self.advances % 2)) else left;
+            const lent = for_prompt;
+            self.runPrompt(&for_prompt, now, catalog);
+            left -= lent - for_prompt;
+            const odd = if (self.advances % 4 < 2) left % 2 else 0;
+            const given = if (self.reclaim_pass.active) left / 2 + odd else left;
+            var for_upkeep = given;
+            self.runUpkeep(&for_upkeep, now, catalog);
+            left -= given - for_upkeep;
+            self.reclaim(&left, now);
+            result.upkeep = self.upkeep.active;
+            result.prompt = self.promptDue();
+            result.cancels = self.verify_cancels != no_job or self.decode_cancels != no_job;
+            result.refused = self.install_refused;
+            self.install_refused = false;
+            // A writer may wait on a timer's room, not only on the window's.
+            self.sends.wakeFront();
+            const next = self.timers.nextDeadline();
+            result.due = next != null and next.? <= timers_at;
+            result.reclaiming = self.reclaim_pass.active;
+            return result;
+        }
+
+        fn onTimer(self: *Self, fired: queue.TimerTable.Fired, now: Timestamp, catalog: Catalog) void {
+            switch (fired.event) {
+                .retry_offer => |ask| {
+                    const armed = self.retry_armed.get(ask) orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    _ = self.retry_armed.remove(ask);
+                    if (self.expired(&ask.group)) return;
+                    self.retryOffer(ask, now, catalog);
+                },
+                .promise_due => |due| {
+                    const peer = self.slots.resolve(due.peer) orelse return;
+                    const armed = self.promises.get(due.ask, peer) orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    if (self.expired(&due.ask.group)) return;
+                    self.promiseDue(due.ask, peer, due.due, now);
+                },
+                .ask_parked => |ask| {
+                    const armed = self.last_resort_armed.get(ask) orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    _ = self.last_resort_armed.remove(ask);
+                    if (self.expired(&ask.group)) return;
+                    self.askParked(ask, now, catalog);
+                },
+                .window_timeout => |sent| {
+                    const peer = self.slots.resolve(sent.peer) orelse return;
+                    // The bytes are free whatever became of the group. A chunk this node published is
+                    // acknowledged with no holding in time (seacast.md 4.11), under the record it was
+                    // written under only.
+                    const key: queue.SentKey = .{ peer, sent.group, sent.index };
+                    const generation = self.sends.windowTimeout(key, fired.token) orelse return;
+                    assert(generation == sent.generation);
+                    if (!self.writtenUnder(&sent.group, generation) or sent.index >= max_bitmap_bits) return;
+                    if (self.groups.hasBits(&sent.group, .origin)) {
+                        self.originAcked(sent.group, &.singleton(sent.index), catalog);
+                    }
+                },
+                .reconsider => |group| {
+                    const record = self.groups.getMut(&group) orelse return;
+                    const armed = record.reconsider_timer orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    record.reconsider_timer = null;
+                    if (self.expired(&group)) return;
+                    self.reconsider(group, now, catalog);
+                },
+                .retry_group => |group| {
+                    const record = self.groups.getMut(&group) orelse return;
+                    const armed = record.asks_timer orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    record.asks_timer = null;
+                    if (self.ended(&group)) return;
+                    self.retryGroup(group, record);
+                },
+                .resample => |ask| self.resample(ask, fired.token, now, catalog),
+                .pace_tick => {
+                    const armed = self.pace_timer orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    self.pace_timer = null;
+                    self.onPaceTick(now, catalog);
+                },
+                .heartbeat => {
+                    const armed = self.heartbeat_timer orelse return;
+                    if (!armed.eql(fired.token)) return;
+                    self.heartbeat_timer = self.timers.armReserved(now +| self.config.heartbeat, .heartbeat);
+                    self.onHeartbeat();
+                },
+            }
+        }
+
+        pub fn writtenUnder(self: *const Self, group: *const GroupId, generation: u64) bool {
+            const record = self.groups.get(group) orelse return false;
+            return record.generation == generation and !self.expired(group);
+        }
+
+        /// The domain's deadline, or `group_ttl` after the last chunk if sooner (seacast-lite.md
+        /// 8.1). The one reading of a group's end.
+        pub fn expiryOf(self: *const Self, record: *const Group) ?Timestamp {
+            const active = record.last_activity orelse record.known_at;
+            const idle: ?Timestamp = if (active) |at| at +| self.config.group_ttl else null;
+            const end = record.deadline orelse return idle;
+            return @min(end, idle orelse end);
+        }
+
+        /// No timer outlives what it serves (rule R2). Never before `now`.
+        pub fn capAtExpiry(self: *const Self, group: *const GroupId, deadline: Timestamp, now: Timestamp) Timestamp {
+            var cap = now +| self.config.group_ttl;
+            if (self.groups.get(group)) |record| {
+                if (self.expiryOf(record)) |end| cap = @max(end, now);
+            }
+            return @min(deadline, cap);
+        }
+
+        pub fn noTimeLeft(self: *const Self, group: *const GroupId, deadline: Timestamp, now: Timestamp) bool {
+            return deadline > now and self.capAtExpiry(group, deadline, now) <= now;
+        }
+
+        fn armOne(
+            self: *Self,
+            armed: *PreallocMap(Ask, Token),
+            ask: Ask,
+            deadline: Timestamp,
+            event: TimerEvent,
+            now: Timestamp,
+        ) Error!void {
+            if (self.noTimeLeft(&ask.group, deadline, now)) return error.Full;
+            const at = self.capAtExpiry(&ask.group, deadline, now);
+            if (armed.get(ask)) |existing| {
+                if (self.timers.deadlineOf(existing.*)) |armed_at| {
+                    if (armed_at <= at) return;
+                    _ = self.timers.cancel(existing.*);
+                } else if (self.timers.isFull()) return error.Full;
+            } else if (!armed.hasRoom(ask) or self.timers.isFull()) return error.Full;
+            _ = armed.put(ask, self.timers.arm(at, event) catch unreachable) catch unreachable;
+        }
+
+        pub fn armRetry(self: *Self, ask: Ask, deadline: Timestamp, now: Timestamp) Error!void {
+            return self.armOne(&self.retry_armed, ask, deadline, .{ .retry_offer = ask }, now);
+        }
+
+        pub fn armLastResort(self: *Self, ask: Ask, deadline: Timestamp, now: Timestamp) Error!void {
+            return self.armOne(&self.last_resort_armed, ask, deadline, .{ .ask_parked = ask }, now);
+        }
+
+        /// The job's buffers are leased to the host until `onDecoded` with its token. `into` is the
+        /// host's, no shorter than the widest joined group. A job whose lease has no room waits
+        /// first in line.
+        pub fn popDecodeJob(self: *Self, into: []Chunk) ?DecodeJob {
+            const bound = self.decode_jobs.len;
+            for (0..bound) |_| {
+                const token = self.decode_jobs.front().?.*;
+                const record = self.decodingUnder(token) orelse {
+                    _ = self.decode_jobs.popFront();
+                    continue;
+                };
+                assert(record.state == .decoding);
+                const shape = self.decodeInputs(&token.group) orelse {
+                    _ = self.decode_jobs.popFront();
+                    continue;
+                };
+                const inputs = self.decode_in_scratch.constSlice();
+                assert(into.len >= inputs.len);
+                if (!self.leaseInputs(token)) return null;
+                _ = self.decode_jobs.popFront();
+                @memcpy(into[0..inputs.len], inputs);
+                return .{ .token = token, .shape = shape, .chunks = into[0..inputs.len] };
+            }
+            return null;
+        }
+
+        fn leaseInputs(self: *Self, token: DecodeToken) bool {
+            const inputs = self.decode_in_scratch.constSlice();
+            assert(inputs.len > 0 and inputs.len <= max_bitmap_bits);
+            if (!self.decode_out.hasRoom(token.job)) return false;
+            var taken: u32 = 0;
+            for (inputs) |*chunk| {
+                const slot = self.stored.slotOf(chunk.cached_id).?;
+                _ = self.leases.put(.{ token.job, taken }, slot) catch break;
+                self.stored.atSlot(slot).value.leases += 1;
+                taken += 1;
+            }
+            const lease: Lease = .{
+                .token = .{ .group = token.group, .generation = token.generation },
+                .count = taken,
+            };
+            if (taken == inputs.len) {
+                const before = self.decode_out.put(token.job, lease) catch unreachable;
+                assert(before == null);
+                return true;
+            }
+            self.returnLeases(token.job, taken);
+            return false;
+        }
+
+        fn returnLeases(self: *Self, job: u64, count: u32) void {
+            for (0..count) |at| {
+                const slot = self.leases.remove(.{ job, @intCast(at) }).?;
+                const kept = &self.stored.atSlot(slot).value;
+                assert(kept.leases > 0);
+                kept.leases -= 1;
+                if (kept.places > 0 or kept.leases > 0) continue;
+                const frame = kept.frame;
+                self.stored.removeAt(slot);
+                self.releaseBuffer(frame);
+            }
+        }
+
+        fn leaseOf(self: *Self, token: DecodeToken) ?*Lease {
+            if (token.node != self.instance) return null;
+            const lease = self.decode_out.getMut(token.job) orelse return null;
+            if (lease.token.generation != token.generation or !lease.token.group.eql(&token.group)) return null;
+            return lease;
+        }
+
+        pub fn endLease(self: *Self, token: DecodeToken) void {
+            const lease = self.leaseOf(token) orelse return;
+            if (lease.state != .out) return self.ackLease(token.job);
+            const count = lease.count;
+            _ = self.decode_out.remove(token.job);
+            self.returnLeases(token.job, count);
+        }
+
+        /// The buffers stay leased until the host says the job stopped (`onCancelled` or its result).
+        pub fn cancelDecode(self: *Self, job: u64) void {
+            const slot: u32 = @intCast(self.decode_out.slotOf(job) orelse return);
+            const lease = &self.decode_out.atSlot(slot).value;
+            if (lease.state != .out) return;
+            lease.state = .cancelling;
+            lease.prev = no_job;
+            lease.next = self.decode_cancels;
+            if (lease.next != no_job) self.decode_out.atSlot(lease.next).value.prev = slot;
+            self.decode_cancels = slot;
+            self.cancels_out += 1;
+        }
+
+        fn unlinkLease(self: *Self, slot: u32) void {
+            const lease = &self.decode_out.atSlot(slot).value;
+            assert(lease.state == .cancelling);
+            if (lease.prev != no_job) {
+                self.decode_out.atSlot(lease.prev).value.next = lease.next;
+            } else {
+                assert(self.decode_cancels == slot);
+                self.decode_cancels = lease.next;
+            }
+            if (lease.next != no_job) self.decode_out.atSlot(lease.next).value.prev = lease.prev;
+            lease.next = no_job;
+            lease.prev = no_job;
+        }
+
+        fn ackLease(self: *Self, job: u64) void {
+            const slot: u32 = @intCast(self.decode_out.slotOf(job).?);
+            const lease = &self.decode_out.atSlot(slot).value;
+            assert(lease.state == .cancelling or lease.state == .cancelled);
+            if (lease.state == .cancelling) self.unlinkLease(slot);
+            const count = lease.count;
+            _ = self.decode_out.remove(job);
+            self.returnLeases(job, count);
+            assert(self.cancels_out > 0);
+            self.cancels_out -= 1;
+        }
+
+        /// The job's place, buffer and its sender's charge stay until the host says its worker
+        /// stopped: closing a connection frees no share (rule R10).
+        pub fn cancelJob(self: *Self, slot: u32) void {
+            const job = &self.verify_jobs.buf[slot];
+            assert(job.state == .out);
+            self.forgetJob(slot);
+            job.state = .cancelling;
+            job.prev = no_job;
+            job.next = self.verify_cancels;
+            if (job.next != no_job) self.verify_jobs.buf[job.next].prev = slot;
+            self.verify_cancels = slot;
+            self.cancels_out += 1;
+            self.provisionalJobDone(&job.token);
+            assert(self.jobOut(.{ .node = self.instance, .slot = slot, .generation = job.generation }) == null);
+        }
+
+        fn unlinkJob(self: *Self, slot: u32) void {
+            const job = &self.verify_jobs.buf[slot];
+            assert(job.state == .cancelling);
+            if (job.prev != no_job) {
+                self.verify_jobs.buf[job.prev].next = job.next;
+            } else {
+                assert(self.verify_cancels == slot);
+                self.verify_cancels = job.next;
+            }
+            if (job.next != no_job) self.verify_jobs.buf[job.next].prev = job.prev;
+            job.next = no_job;
+            job.prev = no_job;
+        }
+
+        pub fn jobCancelled(self: *const Self, token: types.JobToken) ?u32 {
+            if (token.node != self.instance or token.slot >= self.verify_jobs.len) return null;
+            const job = &self.verify_jobs.buf[token.slot];
+            if (job.generation != token.generation) return null;
+            return if (job.state == .cancelling or job.state == .cancelled) token.slot else null;
+        }
+
+        pub fn ackJob(self: *Self, slot: u32) void {
+            const job = &self.verify_jobs.buf[slot];
+            assert(job.state == .cancelling or job.state == .cancelled);
+            if (job.state == .cancelling) self.unlinkJob(slot);
+            self.accounts.giveBack(.unverified, job.account, job.bytes);
+            job.state = .free;
+            self.verify_free.push(slot) catch unreachable;
+            self.releaseBuffer(job.chunk.frame);
+            assert(self.cancels_out > 0);
+            self.cancels_out -= 1;
+        }
+
+        /// A job of a closed connection or of a record that is its group's no more gives way to a
+        /// new copy of the chunk (rule R5).
+        pub fn jobGivesWay(self: *Self, slot: u32) bool {
+            const job = &self.verify_jobs.buf[slot];
+            if (!self.staleJob(job)) return false;
+            switch (job.state) {
+                .out => self.cancelJob(slot),
+                .queued => {
+                    self.detachJob(slot);
+                    job.state = .void;
+                    self.provisionalJobDone(&job.token);
+                    self.releaseBuffer(job.chunk.frame);
+                },
+                .free, .void, .cancelling, .cancelled => unreachable,
+            }
+            return true;
+        }
+
+        /// A job the host is to stop. It answers `onCancelled`, or gives the job's result: either
+        /// ends it. Given once, and not at all if the result came first.
+        pub fn popCancelled(self: *Self) ?host.Cancelled {
+            if (self.verify_cancels != no_job) {
+                const slot = self.verify_cancels;
+                const job = &self.verify_jobs.buf[slot];
+                self.unlinkJob(slot);
+                job.state = .cancelled;
+                return .{ .verify = .{ .node = self.instance, .slot = slot, .generation = job.generation } };
+            }
+            if (self.decode_cancels == no_job) return null;
+            const slot = self.decode_cancels;
+            const entry = self.decode_out.atSlot(slot);
+            const lease = &entry.value;
+            self.unlinkLease(slot);
+            lease.state = .cancelled;
+            return .{ .decode = .{
+                .node = self.instance,
+                .group = lease.token.group,
+                .generation = lease.token.generation,
+                .job = entry.key,
+            } };
+        }
+
+        pub fn cancelsOutstanding(self: *const Self) u32 {
+            return self.cancels_out;
+        }
+
+        /// The worker of a job `popCancelled` gave has stopped. `false`: no such job, or its result
+        /// came first.
+        pub fn onCancelled(self: *Self, cancelled: host.Cancelled) bool {
+            switch (cancelled) {
+                .verify => |token| {
+                    const slot = self.jobCancelled(token) orelse return false;
+                    if (self.verify_jobs.buf[slot].state != .cancelled) return false;
+                    self.ackJob(slot);
+                    return true;
+                },
+                .decode => |token| {
+                    const lease = self.leaseOf(token) orelse return false;
+                    if (lease.state != .cancelled) return false;
+                    self.ackLease(token.job);
+                    return true;
+                },
+            }
+        }
+
+        /// `again`: `pop_unverified_bound` stale jobs were disposed of and more wait.
+        pub fn popUnverified(self: *Self) UnverifiedPop {
+            for (0..pop_unverified_bound) |_| {
+                const queued = self.unverified.popFront() orelse return .empty;
+                const slot = queued orelse continue;
+                const job = &self.verify_jobs.buf[slot];
+                if (job.state == .void) {
+                    self.freeVoid(slot);
+                    continue;
+                }
+                assert(job.state == .queued);
+                if (self.staleJob(job)) {
+                    self.disposeUnverified(slot);
+                    continue;
+                }
+                job.state = .out;
+                return .{ .job = .{
+                    .job = .{ .node = self.instance, .slot = slot, .generation = job.generation },
+                    .peer = job.peer,
+                    .token = job.token,
+                    .chunk = job.chunk,
+                } };
+            }
+            return if (self.unverified.isEmpty()) .empty else .again;
+        }
+
+        fn staleJob(self: *Self, job: *const VerifyJob) bool {
+            if (self.slots.resolve(job.peer) == null) return true;
+            return !self.tokenLive(&job.token);
+        }
+
+        fn disposeUnverified(self: *Self, slot: u32) void {
+            const job = self.freeJob(slot);
+            self.provisionalJobDone(&job.token);
+            self.releaseBuffer(job.chunk.frame);
+        }
+
+        fn freeVoid(self: *Self, slot: u32) void {
+            assert(self.verify_jobs.buf[slot].state == .void);
+            self.verify_jobs.buf[slot].state = .free;
+            self.verify_free.push(slot) catch unreachable;
+        }
+
+        fn forgetJob(self: *Self, slot: u32) void {
+            const job = &self.verify_jobs.buf[slot];
+            assert(job.state == .queued or job.state == .out);
+            const of_id = self.verifying.remove(job.chunk.cached_id);
+            assert(of_id != null and of_id.? == slot);
+            job.claimant = null;
+            for (&job.asks) |*kept| {
+                if (kept.* != no_job) self.endVerifying(kept.*, job.generation);
+                kept.* = no_job;
+            }
+        }
+
+        fn detachJob(self: *Self, slot: u32) void {
+            self.forgetJob(slot);
+            const job = &self.verify_jobs.buf[slot];
+            self.accounts.giveBack(.unverified, job.account, job.bytes);
+        }
+
+        pub fn scanJobs(self: *Self) void {
+            self.reclaim_pass.jobs_dirty = true;
+            self.reclaim_pass.active = true;
+        }
+
+        pub fn jobOut(self: *const Self, token: types.JobToken) ?u32 {
+            if (token.node != self.instance or token.slot >= self.verify_jobs.len) return null;
+            const job = &self.verify_jobs.buf[token.slot];
+            if (job.state != .out or job.generation != token.generation) return null;
+            return token.slot;
+        }
+
+        /// The job's buffer is still the node's: the caller stores, hands over or releases it.
+        pub fn freeJob(self: *Self, slot: u32) VerifyJob {
+            const job = self.verify_jobs.buf[slot];
+            self.detachJob(slot);
+            self.verify_jobs.buf[slot].state = .free;
+            self.verify_free.push(slot) catch unreachable;
+            return job;
+        }
+
+        pub fn decodingUnder(self: *Self, token: DecodeToken) ?*Group {
+            if (token.node != self.instance) return null;
+            const record = self.groups.resolve(.{ .group = token.group, .generation = token.generation }) orelse
+                return null;
+            if (record.state != .decoding or record.decode_job != token.job) return null;
+            if (self.ended(&token.group)) return null;
+            return record;
+        }
+
+        /// One whose group ended or was dropped while it waited is released, not given.
+        pub fn popDelivery(self: *Self) ?Delivery {
+            const bound = self.deliveries.len;
+            for (0..bound) |_| {
+                const waiting = self.deliveries.popFront().?;
+                const record = self.groups.resolve(waiting.token) orelse {
+                    self.releaseBuffer(waiting.object);
+                    continue;
+                };
+                if (record.state != .complete or self.expired(&waiting.token.group)) {
+                    self.releaseBuffer(waiting.object);
+                    continue;
+                }
+                record.delivery_out = true;
+                self.buffers_kept -= 1;
+                return .{
+                    .token = .{
+                        .node = self.instance,
+                        .group = waiting.token.group,
+                        .generation = waiting.token.generation,
+                    },
+                    .object = waiting.object,
+                };
+            }
+            return null;
+        }
+
+        pub fn popPenalty(self: *Self) ?host.Penalty {
+            return self.penalties.popFront();
+        }
+
+        pub fn popUnreachable(self: *Self) ?host.Unreachable {
+            return self.unreachables.popFront();
+        }
+
+        pub fn popRelease(self: *Self) ?Buffer {
+            const buffer = self.releases.popFront() orelse return null;
+            self.buffers_kept -= 1;
+            return buffer;
+        }
+
+        pub fn penalise(self: *Self, peer: PeerId, reason: PenaltyReason) void {
+            const slot = self.slots.get(peer) orelse return;
+            const penalty: host.Penalty = .{ .peer = self.slots.stamp(peer), .node_id = slot.node_id, .reason = reason };
+            self.penalties.pushBack(penalty) catch {
+                self.penalties_dropped += 1;
+            };
+        }
+
+        /// Called before anything is stored of a buffer (rule R7): there is room to hand it back.
+        pub fn keepBuffer(self: *Self) Error!void {
+            if (self.buffers_kept >= self.releases.capacity()) return error.Full;
+            self.buffers_kept += 1;
+        }
+
+        pub fn releaseBuffer(self: *Self, buffer: Buffer) void {
+            assert(self.buffers_kept > self.releases.len);
+            self.releases.pushBack(buffer) catch unreachable;
+        }
+
+        pub fn dropStored(self: *Self, chunk: *const Chunk) void {
+            const kept = self.stored.getMut(chunk.cached_id).?;
+            assert(kept.places > 0 and sameHandle(&kept.frame, &chunk.frame));
+            kept.places -= 1;
+            if (kept.places > 0 or kept.leases > 0) return;
+            const frame = kept.frame;
+            _ = self.stored.remove(chunk.cached_id);
+            self.releaseBuffer(frame);
+        }
+
+        fn holdsBuffer(job_state: JobState) bool {
+            return switch (job_state) {
+                .free, .void => false,
+                .queued, .out, .cancelling, .cancelled => true,
+            };
+        }
+
+        pub fn sameHandle(a: *const Buffer, b: *const Buffer) bool {
+            return std.meta.eql(a.*, b.*);
+        }
+
+        /// Asserts that `buffers_kept` matches every table that holds a buffer, and the leases
+        /// their decodes. For tests and debugging.
+        pub fn auditBuffers(self: *Self) void {
+            for (self.stored.slots, self.stored.live) |*entry, live| {
+                if (live) entry.value.audit = 0;
+            }
+            var places = self.chunks.iterator();
+            while (places.next()) |entry| {
+                const kept = self.stored.getMut(entry.value.cached_id).?;
+                assert(sameHandle(&kept.frame, &entry.value.frame));
+                // The id of a place goes ahead of its chunk where the group
+                // is being cleared.
+                if (self.known_id.get(entry.key.*)) |known| {
+                    assert(std.mem.eql(u8, known, &entry.value.cached_id));
+                } else assert(self.expiring.containsKey(entry.key[0]));
+                kept.audit += 1;
+            }
+            var leased: usize = 0;
+            for (self.stored.slots, self.stored.live) |*entry, live| {
+                if (!live) continue;
+                assert(entry.value.places == entry.value.audit);
+                assert(entry.value.places > 0 or entry.value.leases > 0);
+                leased += entry.value.leases;
+            }
+            var lent: usize = 0;
+            var out = self.decode_out.iterator();
+            while (out.next()) |entry| {
+                lent += entry.value.count;
+                for (0..entry.value.count) |at| {
+                    const slot = self.leases.get(.{ entry.key.*, @intCast(at) }).?.*;
+                    assert(self.stored.atSlot(slot).value.leases > 0);
+                }
+            }
+            assert(leased == lent and lent == self.leases.len());
+            var jobs: usize = 0;
+            var queued: usize = 0;
+            var live: usize = 0;
+            var placed: usize = 0;
+            for (self.verify_jobs.constSlice()) |*job| {
+                jobs += @intFromBool(holdsBuffer(job.state));
+                queued += @intFromBool(job.state == .queued or job.state == .void);
+                live += @intFromBool(job.state == .queued or job.state == .out);
+                placed += @intFromBool(job.state != .free);
+            }
+            var lined: usize = 0;
+            var line = self.unverified.iterator();
+            while (line.next()) |slot| lined += @intFromBool(slot.* != null);
+            assert(lined == queued and live == self.verifying.len());
+            assert(placed + self.verify_free.len == self.verify_jobs.len);
+            assert(self.accounts.ledger(.unverified).count == jobs);
+            var cancelled: usize = 0;
+            for (self.verify_jobs.constSlice()) |*job| {
+                cancelled += @intFromBool(job.state == .cancelling or job.state == .cancelled);
+            }
+            var leased_out = self.decode_out.iterator();
+            while (leased_out.next()) |entry| cancelled += @intFromBool(entry.value.state != .out);
+            assert(cancelled == self.cancels_out);
+            const holds = self.stored.len() + self.pending.len() + jobs + self.deliveries.len;
+            assert(self.buffers_kept == holds + self.releases.len);
+        }
+
+        /// For shutdown: every buffer the node holds, each once, including those lent with jobs the
+        /// host still has. From the first call on the host calls only this and `deinit`.
+        pub fn drainBuffer(self: *Self) ?Buffer {
+            if (self.drain == null) self.drain = .{};
+            const at = &self.drain.?;
+            const buffer: Buffer = found: {
+                if (self.releases.popFront()) |buffer| break :found buffer;
+                if (self.deliveries.popFront()) |delivery| break :found delivery.object;
+                while (at.stored < self.stored.slots.len) {
+                    defer at.stored += 1;
+                    if (self.stored.live[at.stored]) break :found self.stored.slots[at.stored].value.frame;
+                }
+                while (at.pending < self.pending.slots.len) {
+                    defer at.pending += 1;
+                    if (self.pending.live[at.pending]) break :found self.pending.slots[at.pending].value.chunk.frame;
+                }
+                while (at.jobs < self.verify_jobs.len) {
+                    defer at.jobs += 1;
+                    const job = &self.verify_jobs.buf[at.jobs];
+                    if (holdsBuffer(job.state)) break :found job.chunk.frame;
+                }
+                assert(self.buffers_kept == 0);
+                return null;
+            };
+            assert(self.buffers_kept > 0);
+            self.buffers_kept -= 1;
+            return buffer;
+        }
+
+        pub fn accepted(self: *const Self, group: *const GroupId, index: u32) bool {
+            return !self.dropped(group) and !self.ended(group) and self.chunks.containsKey(.{ group.*, index });
+        }
+
+        pub fn acceptedId(self: *const Self, id: *const ChunkId, group: *const GroupId, index: u32) bool {
+            if (self.dropped(group) or self.ended(group)) return false;
+            const known = self.known_id.get(.{ group.*, index }) orelse return false;
+            return std.mem.eql(u8, known, id);
+        }
+
+        pub fn resolveChunk(self: *const Self, group: *const GroupId, index: u32) ?Chunk {
+            if (self.dropped(group) or self.ended(group)) return null;
+            const chunk = self.chunks.get(.{ group.*, index }) orelse return null;
+            return chunk.*;
+        }
+
+        /// What the window is charged for later writes of the chunk. `false`: none is stored.
+        pub fn setWireLen(self: *Self, group: *const GroupId, index: u32, wire_len: u32) bool {
+            const chunk = self.chunks.getMut(.{ group.*, index }) orelse return false;
+            chunk.wire_len = wire_len;
+            const own: GroupIndex = .{ chunk.group, chunk.index };
+            if (self.chunks.getMut(own)) |canonical| {
+                if (std.mem.eql(u8, &canonical.cached_id, &chunk.cached_id)) canonical.wire_len = wire_len;
+            }
+            return true;
+        }
+
+        pub fn singleChunk(self: *const Self, group: *const GroupId) bool {
+            if (self.expired(group)) return false;
+            const record = self.groups.get(group) orelse return false;
+            const shape = record.hdr orelse return false;
+            return shape.n == 1;
+        }
+
+        pub fn held(self: *const Self, ask: Ask) bool {
+            return !self.expired(&ask.group) and self.groups.hasBit(&ask.group, .mine, ask.index);
+        }
+
+        pub fn gated(self: *const Self, ask: Ask) bool {
+            const record = self.groups.get(&ask.group) orelse return false;
+            return (record.stop_pull orelse false) and !self.probe_asks.contains(ask);
+        }
+
+        /// Ended and kept out: by a tombstone, or by its own record while there is no room to
+        /// clear it.
+        pub fn expired(self: *const Self, group: *const GroupId) bool {
+            if (self.tombstones.containsKey(group.*)) return true;
+            const record = self.groups.get(group) orelse return false;
+            return record.ended_until != null;
+        }
+
+        /// `expired`, or past its window or `group_ttl` as of the latest call: nothing of it is
+        /// served, stored or sent (seacast-lite.md 8.1).
+        pub fn ended(self: *const Self, group: *const GroupId) bool {
+            if (self.tombstones.containsKey(group.*)) return true;
+            const record = self.groups.get(group) orelse return false;
+            if (record.ended_until != null) return true;
+            const end = self.expiryOf(record) orelse return false;
+            return self.clock > end;
+        }
+
+        pub fn dropped(self: *const Self, group: *const GroupId) bool {
+            const record = self.groups.get(group) orelse return false;
+            return record.state == .invalid;
+        }
+
+        pub fn holderCount(self: *const Self, group: *const GroupId, index: u32) usize {
+            return self.holders.count(.{ group.*, index });
+        }
+
+        pub fn groupState(self: *const Self, group: *const GroupId) ?GroupState {
+            const record = self.groups.get(group) orelse return null;
+            return record.state;
+        }
+
+        pub fn overIhaveLimits(self: *const Self, peer: PeerId) bool {
+            if (!self.slots.contains(peer)) return false;
+            // With no account nothing is asked on the peer's offers.
+            const slot = self.accounts.bound(peer) orelse return true;
+            const account = &self.accounts.recs.slots[slot].value;
+            return account.ihave_frames > self.config.max_ihave_messages or
+                account.ihave_asked >= self.config.max_ihave_length;
+        }
+
+        pub fn validHave(self: *const Self, have: *const Have) bool {
+            const record = self.groups.get(&have.group) orelse return true;
+            const shape = record.hdr orelse return true;
+            return have.bits.allBelow(shape.n);
+        }
+
+        fn namedHeartbeats(self: *const Self) u32 {
+            const beat = @max(1, self.config.heartbeat);
+            const beats = std.math.divCeil(u64, self.config.group_ttl, beat) catch unreachable;
+            return @max(1, std.math.cast(u32, beats) orelse std.math.maxInt(u32));
+        }
+
+        fn hasHeader(self: *const Self, group: *const GroupId) bool {
+            const record = self.groups.get(group) orelse return false;
+            return record.hdr != null;
+        }
+
+        /// Always for a group with a header, else as one of the `max_pending_groups` the peer named
+        /// lately. The place is the connection's, its charge the node's, once.
+        pub fn admitGroup(self: *Self, peer: PeerId, group: *const GroupId) bool {
+            if (self.hasHeader(group)) return true;
+            const beats = self.namedHeartbeats();
+            const until = self.upkeep.beat +| beats;
+            if (self.named.getMut(.{ peer, group.* })) |lapses| {
+                lapses.* = until;
+                return true;
+            }
+            if (!self.slots.contains(peer) or !self.named.hasRoom(.{ peer, group.* })) return false;
+            const account = self.accounts.bind(peer) orelse return false;
+            if (!self.namedBySibling(peer, account, group)) self.accounts.charge(peer, .named) catch return false;
+            _ = self.named.put(.{ peer, group.* }, until) catch unreachable;
+            return true;
+        }
+
+        fn namedBySibling(self: *const Self, peer: PeerId, account: u32, group: *const GroupId) bool {
+            for (self.accounts.of_peer, 0..) |slot, other| {
+                if (slot != account or other == peer) continue;
+                if (self.named.containsKey(.{ other, group.* })) return true;
+            }
+            return false;
+        }
+
+        pub fn releaseNamed(self: *Self, peer: PeerId, group: *const GroupId) void {
+            const account = self.accounts.bound(peer).?;
+            if (!self.namedBySibling(peer, account, group)) self.accounts.releaseAt(account, .named);
+        }
+
+        /// As `admitGroup`, for WANTs: a place lasts `group_ttl` from the first naming (seacast.md 4.5).
+        pub fn admitWantGroup(self: *Self, peer: PeerId, group: *const GroupId, now: Timestamp) bool {
+            if (self.hasHeader(group)) return true;
+            if (self.wanted_groups.get(.{ peer, group.* })) |until| return now < until.*;
+            if (!self.slots.contains(peer) or !self.wanted_groups.hasRoom(.{ peer, group.* })) return false;
+            self.accounts.charge(peer, .wanted) catch return false;
+            _ = self.wanted_groups.put(.{ peer, group.* }, now +| self.config.group_ttl) catch unreachable;
+            return true;
+        }
+
+        pub fn wantLapsed(self: *const Self, peer: PeerId, group: *const GroupId, now: Timestamp) bool {
+            const until = self.wanted_groups.get(.{ peer, group.* }) orelse return false;
+            return now >= until.*;
+        }
+
+        pub fn releaseWantedGroup(self: *Self, group: *const GroupId, now: Timestamp) void {
+            for (self.peers.constSlice()) |peer| {
+                if (self.wantLapsed(peer, group, now)) continue;
+                if (self.wanted_groups.remove(.{ peer, group.* }) == null) continue;
+                self.accounts.release(peer, .wanted);
+            }
+        }
+
+        pub fn tieRoom(
+            self: *const Self,
+            peer: PeerId,
+            group: *const GroupId,
+            index: u32,
+            authority: ?types.Authority,
+        ) bool {
+            if (index >= max_bitmap_bits) return false;
+            if (self.groups.get(group)) |record| {
+                if (record.hdr) |shape| {
+                    if (index >= shape.n) return false;
+                }
+            }
+            if (self.tied.containsKey(.{ peer, group.*, authority })) return true;
+            return self.slots.contains(peer) and self.accounts.hasRoom(peer, .ties);
+        }
+
+        pub fn canRetire(self: *const Self, group: *const GroupId) bool {
+            return self.expiring.hasRoom(group.*) and self.tombstones.hasRoom(group.*) and
+                self.sends.canCancel(group);
+        }
+
+        /// Ends `group`. With no room to clear it, it ends in place: its record stays, marked,
+        /// until the upkeep finds room. `error.Full`: no room and no record to mark.
+        pub fn retireGroup(self: *Self, group: GroupId, until: Timestamp) Error!void {
+            // The group's provisional place goes whatever room there is:
+            // no job handed out under it is acted on from here on.
+            self.dropProvisional(&group);
+            if (self.groups.get(&group)) |record| {
+                if (record.decode_job != 0) self.cancelDecode(record.decode_job);
+            }
+            if (!self.canRetire(&group)) {
+                const record = self.groups.getMut(&group) orelse (self.groups.rec(group) catch return error.Full);
+                if (record.ended_until == null) {
+                    record.ended_until = until;
+                    self.scanJobs();
+                }
+                if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
+                record.reconsider_timer = null;
+                if (record.asks_timer) |timer| _ = self.timers.cancel(timer);
+                record.asks_timer = null;
+                record.asks_next = null;
+                record.asks_again = false;
+                record.asks_held = false;
+                record.reconsider_at = null;
+                assert(self.expired(&group) and self.ended(&group));
+                return;
+            }
+            _ = self.ready_groups.remove(group);
+            _ = self.busy.remove(group);
+            if (self.groups.remove(&group)) |record| {
+                if (record.reconsider_timer) |timer| _ = self.timers.cancel(timer);
+                if (record.asks_timer) |timer| _ = self.timers.cancel(timer);
+            }
+            const clean_lap = self.reclaim_pass.doom();
+            _ = self.tombstones.put(group, until) catch unreachable;
+            _ = self.expiring.put(group, clean_lap) catch unreachable;
+            self.sends.cancelGroup(group, clean_lap) catch unreachable;
+            assert(self.expired(&group));
+        }
+
+        pub fn tombstoneDone(self: *const Self, group: *const GroupId, until: Timestamp, now: Timestamp) bool {
+            return now > until and !self.expiring.containsKey(group.*);
+        }
+
+        /// `kind`: `.standing` or `.routed_standing`, the table of its name.
+        pub fn addCharged(self: *Self, comptime kind: Charge, group: GroupId, index: u32, peer: PeerId) Error!void {
+            const sets = &@field(self, @tagName(kind));
+            const key: GroupIndex = .{ group, index };
+            if (sets.contains(key, peer)) return;
+            if (!self.slots.contains(peer) or !sets.hasRoom(key)) return error.Full;
+            try self.accounts.charge(peer, kind);
+            sets.insert(key, peer) catch unreachable;
+        }
+
+        pub fn removeCharged(self: *Self, comptime kind: Charge, group: GroupId, index: u32, peer: PeerId) bool {
+            if (!@field(self, @tagName(kind)).remove(.{ group, index }, peer)) return false;
+            self.accounts.release(peer, kind);
+            return true;
+        }
+
+        /// `false`: the asker has a probe waiting for the group already.
+        pub fn addProbeWaiting(self: *Self, peer: PeerId, group: GroupId, index: u32) Error!bool {
+            const pair: PairKey = .{ peer, group };
+            if (self.probe_waiting_of.containsKey(pair)) return false;
+            if (!self.slots.contains(peer)) return error.Full;
+            if (!self.probe_waiting_of.hasRoom(pair)) return error.Full;
+            if (!self.probe_waiting.hasRoom(.{ group, index })) return error.Full;
+            try self.accounts.charge(peer, .probe_waiting);
+            _ = self.probe_waiting_of.put(pair, index) catch unreachable;
+            self.probe_waiting.insert(.{ group, index }, peer) catch unreachable;
+            return true;
+        }
+
+        pub fn takeProbeWaiting(self: *Self, peer: PeerId, group: GroupId) ?u32 {
+            const index = self.probe_waiting_of.remove(.{ peer, group }) orelse return null;
+            _ = self.probe_waiting.remove(.{ group, index }, peer);
+            self.accounts.release(peer, .probe_waiting);
+            return index;
+        }
+
+        /// `claim`: the group probed and the record its claim was written under. `false`: on record.
+        pub fn addProbeAnswer(self: *Self, peer: PeerId, group: GroupId, index: u32, claim: GroupToken) Error!bool {
+            const key: queue.SentKey = .{ peer, group, index };
+            if (self.probe_answers.containsKey(key)) return false;
+            if (!self.slots.contains(peer) or !self.probe_answers.hasRoom(key)) return error.Full;
+            try self.accounts.charge(peer, .probe_answers);
+            _ = self.probe_answers.put(key, claim) catch unreachable;
+            return true;
+        }
+
+        pub fn takeProbeAnswer(self: *Self, peer: PeerId, group: GroupId, index: u32) ?GroupToken {
+            const claim = self.probe_answers.remove(.{ peer, group, index }) orelse return null;
+            self.accounts.release(peer, .probe_answers);
+            return claim;
+        }
+
+        pub fn putPark(self: *Self, key: @FieldType(Self, "kept_parks").Key, value: state.Provider) bool {
+            if (self.kept_parks.getMut(key)) |kept| {
+                kept.* = value;
+                return true;
+            }
+            if (!self.kept_parks.hasRoom(key)) return false;
+            self.accounts.chargeNode(key[0], .parks) catch return false;
+            _ = self.kept_parks.put(key, value) catch unreachable;
+            return true;
+        }
+
+        pub fn dropPark(self: *Self, key: @FieldType(Self, "kept_parks").Key) void {
+            if (self.kept_parks.remove(key) == null) return;
+            self.accounts.releaseNode(key[0], .parks);
+        }
+
+        /// `false`: it was listed. `error.Full`: `max_offers_per_ask`, the table or the node's share.
+        pub fn listOffer(self: *Self, ask: Ask, peer: PeerId) Error!bool {
+            const most = @min(Announcers.capacity, self.config.max_offers_per_ask);
+            if (self.offers.getMut(ask)) |announcers| {
+                if (announcers.contains(peer)) return false;
+                if (announcers.len >= most or !self.slots.contains(peer)) return error.Full;
+                try self.accounts.charge(peer, .offers);
+                announcers.push(peer) catch unreachable;
+                return true;
+            }
+            if (most == 0 or !self.slots.contains(peer) or !self.offers.hasRoom(ask)) return error.Full;
+            try self.accounts.charge(peer, .offers);
+            _ = self.offers.put(ask, .singleton(peer)) catch unreachable;
+            return true;
+        }
+
+        pub fn unlistOffer(self: *Self, ask: Ask, peer: PeerId) bool {
+            const announcers = self.offers.getMut(ask) orelse return false;
+            if (!announcers.removeItem(peer)) return false;
+            self.accounts.release(peer, .offers);
+            if (announcers.isEmpty()) _ = self.offers.remove(ask);
+            return true;
+        }
+
+        pub fn dropOfferList(self: *Self, ask: Ask) void {
+            const announcers = self.offers.remove(ask) orelse return;
+            for (announcers.constSlice()) |peer| self.accounts.release(peer, .offers);
+        }
+
+        /// `bytes` are kept for the answer until `deadline`. `error.Full`: reserved already, or no room.
+        pub fn reserveAsk(self: *Self, ask: Ask, peer: PeerId, bytes: usize, deadline: Timestamp) Error!void {
+            assert(bytes <= Reservation.max_bytes);
+            if (!self.slots.contains(peer) or !self.reserved.hasRoom(ask)) return error.Full;
+            if (self.reserved.containsKey(ask)) return error.Full;
+            try self.accounts.charge(peer, .asked);
+            const account = self.accounts.bound(peer).?;
+            self.accounts.at(account).asked_bytes += bytes;
+            self.reserved_bytes += bytes;
+            _ = self.reserved.put(ask, .{
+                .peer = self.slots.stamp(peer),
+                .deadline = deadline,
+                .account = account,
+                .held = .{ .bytes = @intCast(bytes), .state = .queued },
+            }) catch unreachable;
+            if (self.groups.getMut(&ask.group)) |record| record.asks_open +|= 1;
+        }
+
+        pub fn unchargeAsk(self: *Self, group: *const GroupId, kept: *const Reservation) void {
+            const bytes: usize = kept.held.bytes;
+            assert(self.reserved_bytes >= bytes);
+            self.reserved_bytes -= bytes;
+            const account = self.accounts.at(kept.account);
+            assert(account.asked_bytes >= bytes);
+            account.asked_bytes -= bytes;
+            self.accounts.releaseAt(kept.account, .asked);
+            if (self.groups.getMut(group)) |record| record.asks_open -|= 1;
+        }
+
+        pub fn releaseAsk(self: *Self, ask: Ask) bool {
+            const kept = self.reserved.remove(ask) orelse return false;
+            self.unchargeAsk(&ask.group, &kept);
+            return true;
+        }
+
+        pub fn reservedFor(self: *const Self, ask: Ask) ?PeerId {
+            const kept = self.reserved.get(ask) orelse return null;
+            return self.slots.resolve(kept.peer);
+        }
+
+        pub fn servedNow(self: *const Self, peer: PeerId) u32 {
+            const slot = self.accounts.bound(peer) orelse return 0;
+            return self.accounts.recs.slots[slot].value.served_now;
+        }
+
+        /// `false`: the node had `max_served_per_heartbeat`, whatever its connections (rule R11).
+        pub fn noteServed(self: *Self, peer: PeerId) bool {
+            if (!self.slots.contains(peer)) return false;
+            const account = self.accounts.at(self.accounts.bind(peer) orelse return false);
+            if (account.served_now >= self.config.max_served_per_heartbeat) return false;
+            account.served_now += 1;
+            return true;
+        }
+
+        /// Buffer, id and charge together or not at all (rule R7). `false`: the id waits already.
+        pub fn admitDeferred(
+            self: *Self,
+            peer: PeerId,
+            chunk: Chunk,
+            authority: ?types.Authority,
+            until: Timestamp,
+        ) Error!bool {
+            const id = chunk.cached_id;
+            if (self.pending.containsKey(id)) return false;
+            const size = host.bufferLen(Buffer, &chunk.frame);
+            if (!self.slots.contains(peer) or !self.pending.hasRoom(id)) return error.Full;
+            const account = try self.accounts.reserve(.deferred, peer, size);
+            errdefer self.accounts.giveBack(.deferred, account, size);
+            try self.keepBuffer();
+            errdefer self.buffers_kept -= 1;
+            const stamp = self.slots.stamp(peer);
+            const deferred: Deferred = .{
+                .until = until,
+                .authority = authority,
+                .peer = stamp,
+                .account = account,
+                .chunk = chunk,
+            };
+            _ = try self.pending.put(id, deferred);
+            return true;
+        }
+
+        pub fn unchargeDeferred(self: *Self, deferred: *const Deferred) void {
+            self.accounts.giveBack(.deferred, deferred.account, host.bufferLen(Buffer, &deferred.chunk.frame));
+        }
+
+        /// As `admitDeferred`. `false`: the id is being verified already.
+        pub fn admitUnverified(self: *Self, peer: PeerId, token: GroupToken, chunk: Chunk) Error!bool {
+            const id = chunk.cached_id;
+            if (self.verifying.containsKey(id)) return false;
+            const size = host.bufferLen(Buffer, &chunk.frame);
+            if (!self.slots.contains(peer) or self.unverified.isFull()) return error.Full;
+            if (self.verify_free.isEmpty() or !self.verifying.hasRoom(id)) return error.Full;
+            const account = try self.accounts.reserve(.unverified, peer, size);
+            errdefer self.accounts.giveBack(.unverified, account, size);
+            try self.keepBuffer();
+            errdefer self.buffers_kept -= 1;
+            const slot = self.verify_free.buf[self.verify_free.len - 1];
+            _ = try self.verifying.put(id, slot);
+            self.verify_free.len -= 1;
+            assert(self.verify_jobs.buf[slot].state == .free);
+            self.verify_jobs.buf[slot] = .{
+                .state = .queued,
+                .generation = self.next_job,
+                .peer = self.slots.stamp(peer),
+                .token = token,
+                .account = account,
+                .bytes = size,
+                .chunk = chunk,
+            };
+            self.next_job += 1;
+            self.unverified.pushBack(slot) catch unreachable;
+            return true;
+        }
+
+        fn peerGone(self: *const Self, peer: PeerId) bool {
+            return peer >= self.closing.len or !self.slots.contains(peer);
+        }
+
+        fn groupGone(self: *const Self, group: *const GroupId) bool {
+            return self.expiring.containsKey(group.*);
+        }
+
+        fn keyGone(self: *const Self, key: anytype) bool {
+            const K = @typeInfo(@TypeOf(key)).pointer.child;
+            if (K == GroupId) return self.groupGone(key);
+            if (K == ChunkId) return self.groupGone(&GroupId.ofChunkId(key));
+            if (K == Ask) return self.groupGone(&key.group);
+            if (K == PeerId) return self.peerGone(key.*);
+            if (K == groups_mod.Waited) return switch (key.*) {
+                .group => |*group| self.groupGone(group),
+                .authority => false,
+            };
+            switch (@typeInfo(K)) {
+                .@"struct" => |info| {
+                    if (!info.is_tuple) @compileError("no reading of key " ++ @typeName(K));
+                    inline for (info.field_names, info.field_types) |name, Field| {
+                        const part = &@field(key.*, name);
+                        if (Field == GroupId or Field == ChunkId or Field == PeerId) {
+                            if (self.keyGone(part)) return true;
+                        }
+                    }
+                    return false;
+                },
+                else => return false,
+            }
+        }
+
+        /// `drop`: null, the charge given back to the peer of the key, or a hook called with
+        /// the entry.
+        fn sweepKeys(self: *Self, comptime name: []const u8, budget: *u32, comptime drop: anytype) bool {
+            const table = &@field(self, name);
+            const map = if (@hasField(@TypeOf(table.*), "map")) &table.map else table;
+            const Map = @TypeOf(map.*);
+            const Step = struct {
+                fn keep(node: *Self, key: *const Map.Key, value: *Map.Value) bool {
+                    if (!node.keyGone(key)) return true;
+                    switch (@TypeOf(drop)) {
+                        @TypeOf(null) => {},
+                        Charge => node.accounts.release(key[0], drop),
+                        else => drop(node, key, value),
+                    }
+                    return false;
+                }
+            };
+            return map.sweep(.reclaim, budget, self, Step.keep);
+        }
+
+        /// `kind`: what a peer taken out of a set is given back.
+        fn sweepSets(self: *Self, comptime name: []const u8, budget: *u32, comptime kind: ?Charge) bool {
+            const Sets = @FieldType(Self, name);
+            const Step = struct {
+                fn keep(node: *Self, key: *const Sets.Key, row: []u64) bool {
+                    const gone = node.keyGone(key);
+                    for (row, node.slots.live_words, 0..) |*word, live, w| {
+                        if (kind) |charged| {
+                            var lost = collections.wordBits(w, if (gone) word.* else word.* & ~live);
+                            while (lost.next()) |peer| node.accounts.release(peer, charged);
+                        }
+                        word.* &= live;
+                    }
+                    return !gone;
+                }
+            };
+            return @field(self, name).sweep(.reclaim, budget, self, Step.keep);
+        }
+
+        fn sweepAskPeers(self: *Self, comptime name: []const u8, budget: *u32, comptime timed: bool) bool {
+            const Table = @FieldType(Self, name);
+            const Step = struct {
+                fn keep(node: *Self, ask: Ask, peer: PeerId, value: *Table.Value) bool {
+                    if (!node.groupGone(&ask.group) and !node.peerGone(peer)) return true;
+                    if (timed) _ = node.timers.cancel(value.*);
+                    return false;
+                }
+            };
+            return @field(self, name).sweep(&self.accounts, .reclaim, budget, self, Step.keep);
+        }
+
+        fn sweepLinks(self: *Self, comptime name: []const u8, budget: *u32) bool {
+            const table = &@field(self, name);
+            const map = if (@hasField(@TypeOf(table.*), "map")) &table.map else table;
+            const Map = @TypeOf(map.*);
+            const Step = struct {
+                fn keep(node: *Self, key: *const Map.Key, _: *Map.Value) bool {
+                    return !node.peerGone(key[0]) and node.linked.contains(key[1], key[0]);
+                }
+            };
+            return map.sweep(.reclaim, budget, self, Step.keep);
+        }
+
+        const Hooks = struct {
+            fn chunk(node: *Self, _: anytype, value: anytype) void {
+                node.dropStored(value);
+            }
+
+            fn timer(node: *Self, _: anytype, value: anytype) void {
+                _ = node.timers.cancel(value.*);
+            }
+
+            fn sampleWait(node: *Self, _: anytype, value: anytype) void {
+                _ = node.timers.cancel(value.token);
+                node.endSampleFlight(value);
+            }
+
+            fn tie(node: *Self, key: anytype, value: anytype) void {
+                node.accounts.release(key[0], .ties);
+                if (node.groupGone(&key[1])) node.tieLapsed(key, value, node.clock);
+            }
+
+            fn rejectedId(node: *Self, _: anytype, value: anytype) void {
+                node.accounts.releaseAt(value.account, .rejected);
+            }
+
+            fn name(node: *Self, key: anytype, _: anytype) void {
+                node.releaseNamed(key[0], &key[1]);
+            }
+
+            fn deferred(node: *Self, _: anytype, value: anytype) void {
+                node.unchargeDeferred(value);
+                node.releaseBuffer(value.chunk.frame);
+            }
+
+            fn served(node: *Self, key: anytype, _: anytype) void {
+                node.accounts.releaseNode(key[0], .served);
+            }
+
+            fn asked(node: *Self, _: anytype, value: anytype) void {
+                const bytes: usize = value.held.bytes;
+                node.reserved_bytes -= bytes;
+                node.accounts.at(value.account).asked_bytes -= bytes;
+                node.accounts.releaseAt(value.account, .asked);
+            }
+        };
+
+        const Sweep = enum { links, keys, sets };
+
+        /// The tables cleared by their keys, in the order of their steps: `.links` of what is
+        /// not linked, `.keys` and `.sets` of a peer or group that is gone. The third: the
+        /// `drop` of `sweepKeys`, or the `kind` of `sweepSets`.
+        const swept = .{
+            .{ "grafted_in", Sweep.links, null },
+            .{ "grafted_out", Sweep.links, null },
+            .{ "backoff", Sweep.links, null },
+            .{ "known_id", Sweep.keys, null },
+            .{ "probe_asks", Sweep.keys, null },
+            .{ "sampled_from", Sweep.keys, null },
+            .{ "rsample_asked", Sweep.keys, null },
+            .{ "rsamples", Sweep.keys, null },
+            .{ "seen_ids", Sweep.keys, null },
+            .{ "ready_groups", Sweep.keys, null },
+            .{ "busy", Sweep.keys, null },
+            .{ "authing", Sweep.keys, null },
+            .{ "tied_of", Sweep.keys, null },
+            .{ "linked", Sweep.sets, null },
+            .{ "holders", Sweep.sets, null },
+            .{ "claims", Sweep.sets, null },
+            .{ "asked_parked", Sweep.sets, null },
+            .{ "probe_waiting", Sweep.sets, null },
+            .{ "joins", Sweep.sets, null },
+            .{ "standing", Sweep.sets, Charge.standing },
+            .{ "routed_standing", Sweep.sets, Charge.routed_standing },
+            .{ "chunks", Sweep.keys, Hooks.chunk },
+            .{ "last_resort_armed", Sweep.keys, Hooks.timer },
+            .{ "retry_armed", Sweep.keys, Hooks.timer },
+            .{ "sample_armed", Sweep.keys, Hooks.sampleWait },
+            .{ "tied", Sweep.keys, Hooks.tie },
+            .{ "rejected_ids", Sweep.keys, Hooks.rejectedId },
+            .{ "named", Sweep.keys, Hooks.name },
+            .{ "wanted_groups", Sweep.keys, Charge.wanted },
+            .{ "unwanted", Sweep.keys, Charge.unwanted },
+            .{ "probe_waiting_of", Sweep.keys, Charge.probe_waiting },
+            .{ "probe_answers", Sweep.keys, Charge.probe_answers },
+            .{ "reserved", Sweep.keys, Hooks.asked },
+            .{ "serve_count", Sweep.keys, Hooks.served },
+        };
+
+        const other_steps = [_][]const u8{
+            "relations_out",
+            "relations_in",
+            "pairs",
+            "kept_parks",
+            "offers",
+            "tried",
+            "promises",
+            "held_samples",
+            "pending",
+            "unverified",
+            "verify_out",
+            "gossip",
+            "batches",
+            "groups",
+            "sent",
+            "queues",
+            "cancelled",
+            "expiring",
+        };
+
+        const step_count = swept.len + other_steps.len;
+
+        fn reclaimStep(self: *Self, step: usize, budget: *u32, now: Timestamp) bool {
+            inline for (swept, 0..) |row, at| {
+                if (step == at) return switch (row[1]) {
+                    .links => self.sweepLinks(row[0], budget),
+                    .keys => self.sweepKeys(row[0], budget, row[2]),
+                    .sets => self.sweepSets(row[0], budget, row[2]),
+                };
+            }
+            inline for (other_steps, swept.len..) |name, at| {
+                if (step == at) return self.reclaimOther(name, budget, now);
+            }
+            unreachable;
+        }
+
+        fn batchCost() u32 {
+            return 1 + state.max_gossip_groups / 8;
+        }
+
+        fn queueCost(self: *const Self, peer: PeerId) u32 {
+            const q = self.sends.queue.get(peer) orelse return 1;
+            const items = q.len() + q.owed_single.len + q.owed_single_answers.len +
+                self.sends.owed.count(peer) + self.sends.owed_answers.count(peer);
+            return @intCast(1 + items / 8);
+        }
+
+        fn reclaimOther(self: *Self, comptime name: []const u8, budget: *u32, now: Timestamp) bool {
+            const eql = std.mem.eql;
+            const pass = &self.reclaim_pass;
+            if (comptime eql(u8, name, "relations_out")) {
+                return self.push_out.sweepPeers(.reclaim, budget, &self.linked);
+            } else if (comptime eql(u8, name, "relations_in")) {
+                return self.push_in.sweepPeers(.reclaim, budget, &self.linked);
+            } else if (comptime eql(u8, name, "pairs")) {
+                const Step = struct {
+                    fn keep(node: *Self, key: *const PairKey) bool {
+                        return !node.keyGone(key);
+                    }
+                };
+                return self.pairs.sweep(.reclaim, budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "kept_parks")) {
+                const Step = struct {
+                    node: *Self,
+                    now: Timestamp,
+
+                    fn keep(step: @This(), key: *const @FieldType(Self, "kept_parks").Key, kept: *state.Provider) bool {
+                        if (step.now < kept.until and !step.node.keyGone(key)) return true;
+                        step.node.accounts.releaseNode(key[0], .parks);
+                        return false;
+                    }
+                };
+                const step: Step = .{ .node = self, .now = now };
+                return self.kept_parks.sweep(.reclaim, budget, step, Step.keep);
+            } else if (comptime eql(u8, name, "offers")) {
+                const Step = struct {
+                    fn keep(node: *Self, ask: *const Ask, announcers: *Announcers) bool {
+                        const gone = node.groupGone(&ask.group);
+                        var write: usize = 0;
+                        for (announcers.constSlice()) |peer| {
+                            if (gone or node.peerGone(peer)) {
+                                node.accounts.release(peer, .offers);
+                                continue;
+                            }
+                            announcers.data[write] = peer;
+                            write += 1;
+                        }
+                        announcers.len = write;
+                        return write > 0;
+                    }
+                };
+                return self.offers.sweep(.reclaim, budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "tried")) {
+                return self.sweepAskPeers("tried", budget, false);
+            } else if (comptime eql(u8, name, "promises")) {
+                return self.sweepAskPeers("promises", budget, true);
+            } else if (comptime eql(u8, name, "held_samples")) {
+                // `wakeSamples` drops those of a group that has ended.
+                self.samples_wake = self.samples_wake or !self.held_samples.isEmpty();
+                return true;
+            } else if (comptime eql(u8, name, "pending")) {
+                const Step = struct {
+                    fn keep(node: *Self, _: *const ChunkId, deferred: *Deferred) bool {
+                        const open = node.slots.resolve(deferred.peer) != null;
+                        if (open and !node.groupGone(&deferred.chunk.group)) return true;
+                        Hooks.deferred(node, {}, deferred);
+                        return false;
+                    }
+                };
+                return self.pending.sweep(.reclaim, budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "unverified")) {
+                // A job the host has stays for its verdict: it is in no
+                // line.
+                const Step = struct {
+                    fn visit(node: *Self, waiting: *?u32) void {
+                        const slot = waiting.* orelse return;
+                        if (node.verify_jobs.buf[slot].state == .void) {
+                            node.freeVoid(slot);
+                            waiting.* = null;
+                            return;
+                        }
+                        if (!node.staleJob(&node.verify_jobs.buf[slot])) return;
+                        node.disposeUnverified(slot);
+                        waiting.* = null;
+                    }
+                };
+                return pass.unverified.step(&self.unverified, budget, self, Step.visit);
+            } else if (comptime eql(u8, name, "verify_out")) {
+                if (pass.jobs_cursor == 0) pass.jobs_dirty = false;
+                while (pass.jobs_cursor < self.verify_jobs.len) : (pass.jobs_cursor += 1) {
+                    if (budget.* == 0) return false;
+                    budget.* -= 1;
+                    const job = &self.verify_jobs.buf[pass.jobs_cursor];
+                    if (job.state == .out and self.staleJob(job)) self.cancelJob(pass.jobs_cursor);
+                }
+                pass.jobs_cursor = 0;
+                return true;
+            } else if (comptime eql(u8, name, "gossip")) {
+                const Step = struct {
+                    fn keep(node: *Self, group: *const GroupId) bool {
+                        return !node.groupGone(group);
+                    }
+                };
+                return self.gossip_history.sweep(&pass.gossip_cursor, budget, self, Step.keep);
+            } else if (comptime eql(u8, name, "batches")) {
+                const Step = struct {
+                    fn keep(node: *Self, entry: *const state.GroupBitmap) bool {
+                        return !node.groupGone(&entry.group);
+                    }
+                };
+                if (!pass.afford(budget, batchCost())) return false;
+                self.gossip_batch.buf[0].retain(self, Step.keep);
+                return true;
+            } else if (comptime eql(u8, name, "groups")) {
+                const Step = struct {
+                    node: *Self,
+                    now: Timestamp,
+
+                    fn visit(step: @This(), group: *const GroupId, record: *Group) void {
+                        const probed = record.probed orelse return;
+                        if (step.node.slots.resolve(probed) != null) return;
+                        step.node.claimantClosed(group.*, record, step.now);
+                    }
+                };
+                const step: Step = .{ .node = self, .now = now };
+                return self.groups.sweep(.reclaim, budget, step, Step.visit);
+            } else if (comptime eql(u8, name, "sent")) {
+                return self.sends.sweepSent(budget, self.slots.live_words, &self.timers);
+            } else if (comptime eql(u8, name, "queues")) {
+                const peers = self.sends.queue.capacity();
+                while (pass.queue_cursor < peers) : (pass.queue_cursor += 1) {
+                    const peer: PeerId = pass.queue_cursor;
+                    if (!pass.afford(budget, self.queueCost(peer))) return false;
+                    self.sends.clearCancelled(peer);
+                }
+                pass.queue_cursor = 0;
+                return true;
+            } else if (comptime eql(u8, name, "cancelled")) {
+                return self.sends.sweepCancelled(budget, pass.lap + 1);
+            } else if (comptime eql(u8, name, "expiring")) {
+                const Step = struct {
+                    fn keep(finished: u64, _: *const GroupId, clean_lap: *u64) bool {
+                        return clean_lap.* > finished;
+                    }
+                };
+                return self.expiring.sweep(.reclaim, budget, pass.lap + 1, Step.keep);
+            } else @compileError("no reclaim step " ++ name);
+        }
+
+        /// Our unjudged probe of a gone claimant gets no verdict, and our repair is reconsidered at
+        /// the duty's own time (seacast.md 4.6 `claims_close`).
+        fn claimantClosed(self: *Self, group: GroupId, record: *Group, now: Timestamp) void {
+            record.probed = null;
+            if (record.deferred != true or record.probe_ok != null) return;
+            record.probe_ok = .none;
+            if (record.probe) |index| _ = self.probe_asks.remove(.init(group, index));
+            self.armRecord(group, record, @max(now, record.duty_at orelse now), now) catch {};
+            assert(record.reconsider_at != null);
+        }
+
+        fn reclaim(self: *Self, budget: *u32, now: Timestamp) void {
+            const pass = &self.reclaim_pass;
+            const bound = step_count + 1;
+            for (0..bound) |_| {
+                if (!pass.active or budget.* == 0) return;
+                assert(pass.step < step_count);
+                if (!self.reclaimStep(pass.step, budget, now)) return;
+                pass.step += 1;
+                if (pass.step < step_count) continue;
+                pass.step = 0;
+                pass.lap += 1;
+                self.finishLap();
+            }
+        }
+
+        /// The most budget a lap takes, whatever enters or leaves the tables while it runs.
+        pub fn reclaimLapCost(self: *const Self) u64 {
+            var slots: u64 = 0;
+            var steps: u64 = 0;
+            inline for (swept) |row| {
+                slots += slotsOf(&@field(self, row[0]));
+                steps += 1;
+            }
+            const maps = .{
+                &self.push_out,   &self.push_in,         &self.pairs,    &self.kept_parks,
+                &self.offers,     &self.tried,           &self.promises, &self.groups,
+                &self.sends.sent, &self.sends.cancelled, &self.expiring, &self.pending,
+            };
+            inline for (maps) |map| {
+                slots += slotsOf(map);
+                steps += 1;
+            }
+            var cost = slots + slots / 64 + steps;
+            cost += self.unverified.capacity() + self.verify_jobs.len;
+            cost += self.gossip_history.windows.len * self.gossip_history.windows[0].capacity();
+            cost += batchCost();
+            const q = &self.sends.queue.slots[0];
+            const owed = 2 * (self.sends.owed.share + q.owed_single.capacity());
+            cost += self.sends.queue.capacity() * (2 + (q.urgent.capacity() + q.normal.capacity() + owed) / 8);
+            return cost;
+        }
+
+        fn slotsOf(table: anytype) u64 {
+            const T = @TypeOf(table.*);
+            if (@hasField(T, "map")) return table.map.cap;
+            if (@hasField(T, "rows")) return table.rows.cap;
+            if (@hasField(T, "values")) return table.values.cap;
+            if (@hasField(T, "recs")) return table.recs.cap;
+            if (@hasField(T, "sets")) return table.sets.rows.cap;
+            return table.cap;
+        }
+
+        fn finishLap(self: *Self) void {
+            const pass = &self.reclaim_pass;
+            if (self.closing_count > 0) {
+                for (self.closing) |*clean_lap| {
+                    if (clean_lap.* == 0 or clean_lap.* > pass.lap) continue;
+                    clean_lap.* = 0;
+                    self.closing_count -= 1;
+                }
+            }
+            if (self.leaving_count > 0) {
+                var open = self.slots.iterator();
+                while (open.next()) |entry| {
+                    const slot = entry.slot;
+                    if (slot.leaving_lap == 0 or slot.leaving_lap > pass.lap) continue;
+                    const left = slot.leaving;
+                    slot.leaving = @splat(0);
+                    slot.leaving_lap = 0;
+                    self.leaving_count -= 1;
+                    // A JOIN that came meanwhile links the type again now.
+                    for (left, 0..) |word, w| {
+                        var types_left = collections.wordBits(w, word);
+                        while (types_left.next()) |t| self.relinkNow(entry.peer, @intCast(t));
+                    }
+                }
+            }
+            pass.active = self.closing_count > 0 or !self.expiring.isEmpty() or
+                !self.sends.cancelled.isEmpty() or self.leaving_count > 0 or pass.jobs_dirty;
+        }
+
+        const queue_methods = queue.Methods(Self);
+        pub const enqueue = queue_methods.enqueue;
+        pub const ownChunk = queue_methods.ownChunk;
+        pub const armPromise = queue_methods.armPromise;
+        pub const nextToSend = queue_methods.nextToSend;
+        pub const chooseNormalIndex = queue_methods.chooseNormalIndex;
+
+        const relations_methods = relations.Methods(Self);
+        pub const onJoin = relations_methods.onJoin;
+        pub const interestOfPeer = relations_methods.interestOfPeer;
+        pub const wantsFromMe = relations_methods.wantsFromMe;
+        pub const maintainRelations = relations_methods.maintainRelations;
+        pub const maintainRelation = relations_methods.maintainRelation;
+        pub const keepsRelations = relations_methods.keepsRelations;
+        pub const knownRelation = relations_methods.knownRelation;
+        pub const relationRoom = relations_methods.relationRoom;
+        pub const linkCovers = relations_methods.linkCovers;
+        pub const onGraft = relations_methods.onGraft;
+        pub const onPrune = relations_methods.onPrune;
+        pub const relationAdded = relations_methods.relationAdded;
+        pub const relationRemoved = relations_methods.relationRemoved;
+        pub const linkDeficits = relations_methods.linkDeficits;
+        pub const links = relations_methods.links;
+        pub const outPushees = relations_methods.outPushees;
+        pub const setWord = relations_methods.setWord;
+        pub const peersOf = relations_methods.peersOf;
+        pub const countOf = relations_methods.countOf;
+        pub const inSet = relations_methods.inSet;
+        pub const isLinked = relations_methods.isLinked;
+        pub const isRelated = relations_methods.isRelated;
+        pub const relatedWord = relations_methods.relatedWord;
+
+        const groups_methods = groups_mod.Methods(Self);
+        pub const Decoded = groups_mod.Decoded;
+        pub const onChunk = groups_methods.onChunk;
+        pub const onChunkHead = groups_methods.onChunkHead;
+        pub const onValidated = groups_methods.onValidated;
+        pub const endTie = groups_methods.endTie;
+        pub const tieLapsed = groups_methods.tieLapsed;
+        pub const onAuthorityInstalled = groups_methods.onAuthorityInstalled;
+        pub const tie = groups_methods.tie;
+        pub const tiedToRoot = groups_methods.tiedToRoot;
+        pub const onGroupsAuthenticated = groups_methods.onGroupsAuthenticated;
+        pub const dropTie = groups_methods.dropTie;
+        pub const checkCompletion = groups_methods.checkCompletion;
+        pub const armRecord = groups_methods.armRecord;
+        pub const decodeInputs = groups_methods.decodeInputs;
+        pub const startDecode = groups_methods.startDecode;
+        pub const onDecoded = groups_methods.onDecoded;
+        pub const openProven = groups_methods.openProven;
+        pub const importStep = groups_methods.importStep;
+        pub const tokenLive = groups_methods.tokenLive;
+        pub const dropProvisional = groups_methods.dropProvisional;
+        pub const provisionalJobDone = groups_methods.provisionalJobDone;
+        pub const runAuth = groups_methods.runAuth;
+        pub const retryReady = groups_methods.retryReady;
+        pub const dropGroup = groups_methods.dropGroup;
+        pub const dropDelivered = groups_methods.dropDelivered;
+        pub const endGroup = groups_methods.endGroup;
+        pub const expireGroups = groups_methods.expireGroups;
+
+        const push_methods = push.Methods(Self);
+        pub const suppressionScope = push_methods.suppressionScope;
+        pub const tell = push_methods.tell;
+        pub const runChores = push_methods.runChores;
+        pub const sendHave = push_methods.sendHave;
+        pub const holdingOf = push_methods.holdingOf;
+        pub const haveBits = push_methods.haveBits;
+        pub const forward = push_methods.forward;
+        pub const holdingReleases = push_methods.holdingReleases;
+        pub const guardFails = push_methods.guardFails;
+        pub const notePush = push_methods.notePush;
+        pub const pushOrOwe = push_methods.pushOrOwe;
+        pub const announce = push_methods.announce;
+        pub const announceServed = push_methods.announceServed;
+        pub const unpush = push_methods.unpush;
+        pub const sourcePool = push_methods.sourcePool;
+        pub const owe = push_methods.owe;
+        pub const publish = push_methods.publish;
+        pub const originAcked = push_methods.originAcked;
+        pub const projected = push_methods.projected;
+
+        const pull_methods = pull.Methods(Self);
+        pub const onOffer = pull_methods.onOffer;
+        pub const onWant = pull_methods.onWant;
+        pub const settleFrameProbes = pull_methods.settleFrameProbes;
+        pub const refundQueued = pull_methods.refundQueued;
+        pub const refundAnswer = pull_methods.refundAnswer;
+        pub const giveAnswer = pull_methods.giveAnswer;
+        pub const runStanding = pull_methods.runStanding;
+        pub const beyondStep = pull_methods.beyondStep;
+        pub const dropOutsideStep = pull_methods.dropOutsideStep;
+        pub const retryLedgerStep = pull_methods.retryLedgerStep;
+        pub const serveStanding = pull_methods.serveStanding;
+        pub const serveWaitingProbe = pull_methods.serveWaitingProbe;
+        pub const retryOffer = pull_methods.retryOffer;
+        pub const outstanding = pull_methods.outstanding;
+        pub const addOffer = pull_methods.addOffer;
+        pub const dropOffers = pull_methods.dropOffers;
+        pub const ledger = pull_methods.ledger;
+        pub const promiseDue = pull_methods.promiseDue;
+        pub const noteWritten = pull_methods.noteWritten;
+        pub const askQueuedFor = pull_methods.askQueuedFor;
+        pub const holdGroup = pull_methods.holdGroup;
+        pub const retryGroup = pull_methods.retryGroup;
+        pub const noteProven = pull_methods.noteProven;
+        pub const parked = pull_methods.parked;
+        pub const askParked = pull_methods.askParked;
+        pub const closePromises = pull_methods.closePromises;
+        pub const closeGroupPromises = pull_methods.closeGroupPromises;
+        pub const chooseOne = pull_methods.chooseOne;
+        pub const serveStandingStep = pull_methods.serveStandingStep;
+        pub const dropBeyond = pull_methods.dropBeyond;
+        pub const dropWantsBeyond = pull_methods.dropWantsBeyond;
+        pub const unreliable = pull_methods.unreliable;
+        pub const strikesOf = pull_methods.strikesOf;
+        pub const strike = pull_methods.strike;
+        pub const holdVerifying = pull_methods.holdVerifying;
+        pub const endVerifying = pull_methods.endVerifying;
+
+        const repair_methods = repair.Methods(Self);
+        pub const onHolding = repair_methods.onHolding;
+        pub const probeAnswer = repair_methods.probeAnswer;
+        pub const settleProbe = repair_methods.settleProbe;
+        pub const probeWaits = repair_methods.probeWaits;
+        pub const probeClaimant = repair_methods.probeClaimant;
+        pub const noteProbeArrival = repair_methods.noteProbeArrival;
+        pub const knownInScope = repair_methods.knownInScope;
+        pub const knownAcross = repair_methods.knownAcross;
+        pub const owedMissing = repair_methods.owedMissing;
+        pub const repairVerdict = repair_methods.repairVerdict;
+        pub const reconsider = repair_methods.reconsider;
+        pub const pushRebuilt = repair_methods.pushRebuilt;
+        pub const sample = repair_methods.sample;
+        pub const repairCutoff = repair_methods.repairCutoff;
+        pub const armWait = repair_methods.armWait;
+        pub const awaitsReply = repair_methods.awaitsReply;
+        pub const endSampleFlight = repair_methods.endSampleFlight;
+        pub const sampleWritten = repair_methods.sampleWritten;
+        pub const wakeSamples = repair_methods.wakeSamples;
+        pub const resample = repair_methods.resample;
+
+        const gossip_methods = gossip.Methods(Self);
+        pub const onHeartbeat = gossip_methods.onHeartbeat;
+        pub const assertRelationKeys = gossip_methods.assertRelationKeys;
+        pub const runUpkeep = gossip_methods.runUpkeep;
+        pub const onPaceTick = gossip_methods.onPaceTick;
+        pub const announceJoins = gossip_methods.announceJoins;
+        pub const joinsDrained = gossip_methods.joinsDrained;
+        pub const sendGossip = gossip_methods.sendGossip;
+    };
+}
+
+test {
+    _ = @import("node_test.zig");
+}

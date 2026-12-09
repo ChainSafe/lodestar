@@ -23,6 +23,8 @@ pub const Plan = struct {
     compression_bytes: usize,
     peer_buffer_bytes: usize,
     metadata_bytes: usize,
+    /// What the SEACAST binding allocated, where the options enable it.
+    seacast_bytes: usize = 0,
     total_bytes: usize,
 };
 

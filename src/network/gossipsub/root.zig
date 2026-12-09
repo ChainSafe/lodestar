@@ -17,6 +17,7 @@ pub const mcache = @import("mcache.zig");
 pub const sessions = @import("sessions.zig");
 pub const frame = @import("frame.zig");
 pub const score = @import("score.zig");
+pub const seacast = @import("seacast/root.zig");
 pub const metrics = @import("metrics.zig");
 pub const Gossipsub = @import("Gossipsub.zig");
 

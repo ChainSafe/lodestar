@@ -25,6 +25,11 @@ export type PendingGossipsubMessage = {
   queueAddedMs?: number;
 };
 
+/** A message for validation that may have no sender: one rebuilt from SEACAST segments has none. */
+export type SourcedGossipsubMessage = Omit<PendingGossipsubMessage, "propagationSource"> & {
+  propagationSource: PeerIdStr | undefined;
+};
+
 export type ExtractSlotRootFns = {
   [K in GossipType]?: (data: Uint8Array, forkName: ForkName) => SlotOptionalRoot | null;
 };

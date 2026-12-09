@@ -120,9 +120,11 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
       {
         publish,
         waitForPublicationCapacity: vi.fn(async () => {}),
-        limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000},
+        limits: {peerCapacity: 64, incomingCapacity: 32, publicationMaxWaitMs: 12000, seacast: false},
         blockImported: () => {},
         dropQueuedGossip: () => {},
+        seacastBlockInstalled: async () => {},
+        seacastBlockRemoved: async () => {},
       },
       createBeaconConfig(config, new Uint8Array(32)),
       defaultNetworkOptions,

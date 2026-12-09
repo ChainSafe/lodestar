@@ -25,6 +25,9 @@ const logging = @import("../logging.zig");
 const delivery = @import("delivery.zig");
 const trace = @import("trace.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
+const seacast_binding = @import("seacast/binding.zig");
+const seacast_inbound = @import("seacast/inbound.zig");
+const seacast_writer = @import("seacast/writer.zig");
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -47,6 +50,8 @@ cycle: heartbeat_cycle.Cycle,
 clock: std.Io = std.Io.Threaded.global_single_threaded.io(),
 retired_queue_drops: [outbox_mod.drop_reason_count]u64 = @splat(0),
 overlay: *overlay_mod.Overlay,
+/// Null unless the options enable SEACAST.
+seacast: ?*seacast_binding.Binding = null,
 heartbeat_at: u64 = 0,
 opportunistic_at: u64 = 0,
 last_now_ms: u64 = 0,
@@ -76,6 +81,9 @@ pub const ReportOutcome = validation_mod.Outcome;
 pub const MessageAdmission = @import("message_admission.zig").Admission;
 pub const MessageEvent = @import("messages.zig").MessageEvent;
 pub const MessageSink = @import("messages.zig").MessageSink;
+pub const DecodedMessage = @import("messages.zig").Decoded;
+pub const Delivered = @import("messages.zig").Delivered;
+pub const BodyToken = @import("seacast").types.DeliveryToken;
 
 const turn_mod = @import("turn.zig");
 const Turn = turn_mod.Turn;
@@ -173,7 +181,7 @@ pub fn receiveTimeouts(self: *const Gossipsub) []const ReceiveTimeout {
 pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
     try options.validate();
     const layout = Layout.init(&options);
-    const memory = layout.plan();
+    var memory = layout.plan();
     const sessions = try allocator.create(Sessions);
     errdefer allocator.destroy(sessions);
     sessions.* = try Sessions.init(allocator, &options, &layout);
@@ -198,6 +206,13 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
     var recovery = try Recovery.init(allocator);
     errdefer recovery.deinit(allocator, &peers);
     recovery.seed = options.random_seed.? ^ 5;
+    var later: [topic_policy.boundary_max]seacast_binding.Later = undefined;
+    const seacast = if (options.seacast) |*config| try seacast_binding.Binding.create(allocator, config, try seacastParams(&options, overlay, &later)) else null;
+    errdefer if (seacast) |binding| binding.destroy(allocator);
+    if (seacast) |binding| {
+        memory.seacast_bytes = binding.allocated_bytes;
+        memory.total_bytes += binding.allocated_bytes;
+    }
 
     var result: Gossipsub = .{
         .allocator = allocator,
@@ -210,14 +225,70 @@ pub fn init(allocator: Allocator, options: Options) InitError!Gossipsub {
         .msg_scratch = msg_scratch,
         .recovery = recovery,
         .overlay = overlay,
+        .seacast = seacast,
     };
+    if (seacast) |binding| result.messages.awaited = .{ .context = binding, .contains = seacast_binding.Binding.awaitsVerdict };
     result.options.ip_allowlist = &.{};
     result.options.topic_policy = &.{};
     return result;
 }
 
+/// The segment topic SEACAST runs on: of the boundaries that have one, the latest that began by
+/// the initial slot, else the earliest to come. `coming` takes those that begin after it, by epoch.
+fn seacastParams(options: *const Options, overlay: *const overlay_mod.Overlay, coming: *[topic_policy.boundary_max]seacast_binding.Later) error{InvalidLimits}!seacast_binding.Params {
+    const segment = @backingInt(topic_mod.Kind.execution_payload_segment);
+    const slots_per_epoch = @import("preset").preset.SLOTS_PER_EPOCH;
+    const boundaries = overlay.namespace.boundaries;
+    var chosen: ?usize = null;
+    for (boundaries, 0..) |*boundary, index| {
+        if (boundary.rules[segment].count == 0) continue;
+        const current = &boundaries[chosen orelse index];
+        const began = boundary.epoch *| slots_per_epoch <= options.initial_slot;
+        const current_began = current.epoch *| slots_per_epoch <= options.initial_slot;
+        const later = if (began != current_began) began else if (began) boundary.epoch > current.epoch else boundary.epoch < current.epoch;
+        if (chosen == null or later) chosen = index;
+    }
+    const index = chosen orelse return error.InvalidLimits;
+    const topic = overlay.namespace.offsets[index][segment];
+    const whole = @backingInt(topic_mod.Kind.execution_payload);
+    var body_bytes = boundaries[index].rules[whole].ssz_max;
+    var count: usize = 0;
+    var after = boundaries[index].epoch;
+    for (0..boundaries.len) |_| {
+        var next: ?usize = null;
+        for (boundaries, 0..) |*boundary, at| {
+            if (boundary.rules[segment].count == 0 or boundary.epoch <= after) continue;
+            if (next == null or boundary.epoch < boundaries[next.?].epoch) next = at;
+        }
+        const at = next orelse break;
+        after = boundaries[at].epoch;
+        coming[count] = .{
+            .start_slot = std.math.mul(u64, after, slots_per_epoch) catch return error.InvalidLimits,
+            .topic = overlay.namespace.offsets[at][segment],
+            .topic_name = overlay.topicString(overlay.namespace.offsets[at][segment]),
+            .fork_digest = boundaries[at].digest,
+            .payload_topic = overlay.namespace.offsets[at][whole],
+            .payload_topic_name = overlay.topicString(overlay.namespace.offsets[at][whole]),
+        };
+        body_bytes = @max(body_bytes, boundaries[at].rules[whole].ssz_max);
+        count += 1;
+    }
+    return .{
+        .sessions = options.connected_capacity,
+        .topic = topic,
+        .topic_name = overlay.topicString(topic),
+        .fork_digest = boundaries[index].digest,
+        .body_bytes = body_bytes,
+        .payload_topic = overlay.namespace.offsets[index][whole],
+        .payload_topic_name = overlay.topicString(overlay.namespace.offsets[index][whole]),
+        .seed = options.random_seed.? ^ 6,
+        .later = coming[0..count],
+    };
+}
+
 pub fn deinit(self: *Gossipsub) void {
     for (self.sessions.rows) |*peer| if (peer.active) self.connectionClosed(peer.conn);
+    if (self.seacast) |binding| binding.destroy(self.allocator);
     self.recovery.deinit(self.allocator, &self.peers);
     self.allocator.free(self.msg_scratch);
     self.messages.deinit(self.allocator, &self.peers);
@@ -262,6 +333,7 @@ pub fn addPeer(self: *Gossipsub, conn: Handle, metadata: *const peers_mod.Metada
     }
     const ref = admission_result.admitted.peer;
     self.sessions.rows[handle.index].logical = ref;
+    if (self.seacast) |binding| binding.peerOpened(handle.index, &metadata.identity.bytes, ref, now.nanos());
     self.sessions.rows[handle.index].io.tx.data.trace_connection = if (self.trace_gossip) conn else null;
     return .{ .admitted = handle };
 }
@@ -274,6 +346,7 @@ pub fn logical(self: *const Gossipsub, index: u16) peers_mod.Ref {
 pub fn connectionClosed(self: *Gossipsub, conn: Handle) void {
     const index = self.sessions.find(conn) orelse return;
     _ = self.sessions.resetRx(index);
+    if (self.seacast) |binding| binding.peerClosed(index, self.last_now_ms *| std.time.ns_per_ms);
     self.cancelWrites(self.sessions.ref(index));
     const ref = self.logical(index);
     self.peers.disconnect(ref, self.last_now_ms);
@@ -290,6 +363,7 @@ pub fn cancelWrites(self: *Gossipsub, session: sessions_mod.SessionRef) void {
     if (!self.sessions.matches(session)) return;
     const tx = &self.sessions.rows[session.index].io.tx;
     self.delivery_metrics.cancelled(&tx.data.origins);
+    if (self.seacast) |binding| binding.writeAborted(session.index, self.last_now_ms *| std.time.ns_per_ms);
     tx.cancelStream();
     _ = self.cancelPromises(session.index, false);
 }
@@ -313,6 +387,7 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
     const now_ms = self.last_now_ms;
     if (ssz.len > constants.MAX_PAYLOAD_SIZE) return error.PayloadTooLarge;
     const match = self.overlay.namespace.lookup(topic_str) orelse return error.UnknownTopic;
+    if (match.kind == .execution_payload_segment) return error.UnknownTopic;
     if (ssz.len < match.rule.ssz_min) return error.PayloadTooSmall;
     if (ssz.len > match.rule.ssz_max) return error.PayloadTooLarge;
     const id = topic_mod.validMessageId(topic_str, ssz, self.options.message_id_policy);
@@ -321,6 +396,9 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
         return error.Duplicate;
     }
     const topic = match.ordinal;
+    if (self.seacast) |binding| if (topic == binding.payload_topic) {
+        _ = binding.publish(ssz, now.nanos());
+    };
     const context = self.overlayContext(now_ms);
     self.overlay.activateTopic(&context, topic);
     const recipients = self.overlay.publicationRecipients(&context, topic, options.flood);
@@ -329,7 +407,7 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
     const h = self.messages.publish(id, topic, match.kind, topic_str, self.msg_scratch[0..clen], now_ms, self.cycle.epoch) orelse return error.ResourceExhausted;
     self.topic_metrics.get(topic_str).published +|= 1;
     _ = self.recovery.resolve(&self.peers, id);
-    const result = self.deliver(&recipients, h, null, now_ms);
+    const result = self.deliver(&recipients, h, .publication, null, now_ms);
     self.topic_metrics.get(topic_str).published_bytes +|= @as(u64, result.queued) * @as(u64, clen);
     return result;
 }
@@ -349,7 +427,7 @@ pub fn report(self: *Gossipsub, handle: ValidationHandle, verdict: Verdict, now:
             if (trace.selected(topic.name.kind, applied.id)) std.log.scoped(.network_gossip_trace).info("validation message_id={x} kind={s} verdict={s} admitted_ms={d}", .{ applied.id, @tagName(topic.name.kind), @tagName(applied.verdict), applied.admitted_ms });
         };
         if (applied.forward) |forward| {
-            if (self.deliver(self.overlay.mesh(forward.topic), forward.message, forward.source, now_ms).queued > 0) self.topic_metrics.get(applied.topicString()).forwarded +|= 1;
+            if (self.deliver(self.overlay.mesh(forward.topic), forward.message, .forward, forward.source, now_ms).queued > 0) self.topic_metrics.get(applied.topicString()).forwarded +|= 1;
         }
     }
     return result.outcome();
@@ -360,22 +438,24 @@ pub fn cancel(self: *Gossipsub, handle: ValidationHandle, now: Now) bool {
     return self.messages.cancel(&self.peers, handle, self.last_now_ms);
 }
 
-fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Handle, source: ?validation_mod.PeerRef, now_ms: u64) PublishOutcome {
+/// `source`: the peer a forward came from, or null for one rebuilt from SEACAST chunks.
+fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Handle, origin: delivery.Origin, source: ?validation_mod.PeerRef, now_ms: u64) PublishOutcome {
+    assert(origin != .iwant and (source == null or origin == .forward));
     const id = self.messages.store.get(h).?.id;
     const attribution = if (source != null) self.messages.validation.find(id, now_ms) else null;
     var result: PublishOutcome = .{};
-    const origin: delivery.Origin = if (source == null) .publication else .forward;
     var recipients = peers.*;
     const topic = self.overlay.findTopic(self.messages.store.get(h).?.topicString()).?;
-    if (source != null) for (self.sessions.rows, 0..) |*row, peer| {
+    if (origin == .forward) for (self.sessions.rows, 0..) |*row, peer| {
         if (row.active and self.peers.rows[row.logical.index].direct and self.overlay.subscribers(topic).isSet(peer)) recipients.set(peer);
     };
     var it = recipients.iterator(.{});
     next_peer: while (it.next()) |peer| {
         const index: u16 = @intCast(peer);
         if (!self.sessions.rows[index].active or self.sessions.rows[index].outbound == .closing) continue;
+        if (origin == .forward and self.sessions.suppresses(index, id, now_ms)) continue;
         if (source) |p| {
-            if (std.meta.eql(p, self.logical(index)) or self.sessions.suppresses(index, id, now_ms)) continue;
+            if (std.meta.eql(p, self.logical(index))) continue;
             if (attribution) |entry| for (entry.duplicates[0..entry.duplicate_len]) |duplicate| {
                 if (std.meta.eql(duplicate.peer, self.logical(index))) continue :next_peer;
             };
@@ -399,8 +479,55 @@ fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Hand
     return result;
 }
 
+/// The application's verdict on a decoded SEACAST body it was delivered
+/// (`MessageSink.deliver`): the body's slot is free, and a `reject` drops its group. An
+/// accepted body is a message of the whole payload's topic from here on: known, kept in
+/// the history and forwarded to the topic's mesh. One rejected or ignored leaves nothing
+/// behind, so a whole copy that comes later is validated on its own.
+/// False: no such body is out, as one whose deadline passed.
+pub fn reportBody(self: *Gossipsub, token: BodyToken, verdict: Verdict, now: Now) bool {
+    const binding = self.seacast orelse return false;
+    self.last_now_ms = @max(self.last_now_ms, now.millis());
+    if (verdict != .accept) return binding.bodyDone(token, if (verdict == .reject) .rejected else .ignored, now.nanos());
+    const body = binding.bodyOf(token) orelse return false;
+    const accepted: AcceptedBody = .{ .id = body.id, .topic = body.topic, .group = token.group, .whole_from = body.whole_from };
+    const compressed: ?usize = snappy.raw.compress(body.bytes(), self.msg_scratch) catch null;
+    const done = binding.bodyDone(token, .accepted, now.nanos());
+    assert(done);
+    self.admitBody(binding, &accepted, if (compressed) |len| self.msg_scratch[0..len] else null);
+    return true;
+}
+
+const AcceptedBody = struct {
+    id: MessageId,
+    topic: u16,
+    group: @import("seacast").GroupId,
+    whole_from: seacast_binding.SessionSet,
+};
+
+/// The mesh peers that are not known to have the body: those that sent it whole meanwhile,
+/// and those that told the node they hold its group whole, have it.
+fn admitBody(self: *Gossipsub, binding: *const seacast_binding.Binding, body: *const AcceptedBody, compressed: ?[]const u8) void {
+    const now_ms = self.last_now_ms;
+    if (self.messages.known(body.id, now_ms)) return;
+    const name = self.overlay.topicString(body.topic);
+    const stored = if (compressed) |bytes| self.messages.publish(body.id, body.topic, .execution_payload, name, bytes, now_ms, self.cycle.epoch) else null;
+    const h = stored orelse {
+        _ = self.messages.seen.add(body.id, now_ms);
+        return;
+    };
+    _ = self.recovery.resolve(&self.peers, body.id);
+    if (!self.overlay.subscribed(body.topic)) return;
+    var recipients = self.overlay.mesh(body.topic).differenceWith(body.whole_from);
+    var it = self.overlay.mesh(body.topic).iterator(.{});
+    while (it.next()) |peer| {
+        if (binding.holdsWhole(@intCast(peer), &body.group)) recipients.unset(peer);
+    }
+    if (self.deliver(&recipients, h, .forward, null, now_ms).queued > 0) self.topic_metrics.get(name).forwarded +|= 1;
+}
+
 pub fn overlayContext(self: *Gossipsub, now_ms: u64) overlay_mod.Context {
-    return .{ .sessions = self.sessions, .peers = &self.peers, .now = now_ms, .options = &self.options };
+    return .{ .sessions = self.sessions, .peers = &self.peers, .now = now_ms, .options = &self.options, .seacast = self.seacast };
 }
 
 // Pump -------------------------------------------------------------------
@@ -462,6 +589,7 @@ fn heartbeat(self: *Gossipsub, now: Now) void {
         peer.expireSuppressions(now.millis());
     }
     self.peers.refresh(now.millis());
+    if (self.seacast) |binding| binding.heartbeat();
     // A frame held for a peer whose score fell below the graylist is released by its next
     // service, which resets the inbound stream.
     for (self.sessions.rows, 0..) |*peer, index| {
@@ -548,6 +676,7 @@ pub fn writeCompleted(self: *Gossipsub, session: sessions_mod.SessionRef, comple
     switch (completion) {
         .control => |receipt| self.controlSent(peer, receipt.token, now_ms),
         .data => |receipt| self.delivery_metrics.completed(receipt, now_ms),
+        .seacast => seacast_writer.written(self, self.seacast.?, peer),
     }
 }
 
@@ -619,6 +748,7 @@ pub fn schedule(self: *const Gossipsub) types.Schedule {
         .deadline = time.optionalMilliseconds(self.heartbeat_at),
     };
     if (self.sessions.deadlines.peek()) |top| result = result.merge(.{ .deadline = time.optionalMilliseconds(top.deadline) });
+    if (self.seacast) |binding| result = result.merge(binding.schedule());
     return result.merge(.{ .deadline = time.optionalMilliseconds(self.messages.nextDeadline()) });
 }
 
@@ -641,6 +771,11 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     const now = turn.now;
     self.expireSessions(router, engine, turn);
     const heartbeat_due = self.tick(now);
+    if (self.seacast) |binding| {
+        binding.turnBegan(now);
+        seacast_inbound.resync(self, binding, now.millis());
+        seacast_writer.wake(self, binding);
+    }
     const marked = @min(self.sessions.ready.len, self.options.peers_per_pump);
     var openings: usize = 0;
     for (0..marked) |_| {
@@ -664,10 +799,24 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
             if (row.outStream() != null and row.io.tx.ready and row.io.tx.pending()) row.io.write_budget_deferred +|= 1;
         }
     }
+    if (self.seacast) |binding| {
+        binding.turnEnded(now, self.inputUnread());
+        seacast_writer.wake(self, binding);
+        seacast_inbound.drain(self, binding);
+    }
     self.finishPump(now);
     // Received messages and local refusals can forgive promises before this heartbeat's sweep.
     if (heartbeat_due) self.expirePromises(now.millis());
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkScheduling();
+}
+
+/// Whether a session has input the turn did not read to its end: one not serviced, or one
+/// whose credits ran out.
+fn inputUnread(self: *const Gossipsub) bool {
+    for (self.sessions.rows) |*row| {
+        if (row.active and row.in_stream != null and row.io.rx_ready) return true;
+    }
+    return false;
 }
 
 /// Pops the sessions whose earliest deadline passed. Handling an expiry clears it or retires the
@@ -747,6 +896,7 @@ test {
     _ = @import("gossipsub_recovery_test.zig");
     _ = @import("gossipsub_resources_test.zig");
     _ = @import("gossipsub_scheduler_test.zig");
+    _ = @import("gossipsub_seacast_test.zig");
     _ = @import("gossipsub_simulation_test.zig");
     _ = @import("gossipsub_test.zig");
     _ = @import("gossipsub_validation_test.zig");

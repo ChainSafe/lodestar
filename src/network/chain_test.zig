@@ -301,3 +301,37 @@ test "network column size bounds follow each configured blob boundary" {
     const capped = try chain.Config.init(&large_config, true);
     try std.testing.expectEqual(@min(consensus_types.fulu.DataColumnSidecar.max_size, large.MAX_PAYLOAD_SIZE), capped.topics[2].rules[column].ssz_max);
 }
+
+test "network chain adds the segment topic beside the payload topic only when SEACAST is enabled" {
+    const segment = @backingInt(topics.Kind.execution_payload_segment);
+    const payload = @backingInt(topics.Kind.execution_payload);
+    var input = fixture();
+    input.GLOAS_FORK_EPOCH = 20;
+    input.MAX_PAYLOAD_SIZE = @import("gossipsub/constants.zig").MAX_PAYLOAD_SIZE;
+    const cfg = config.BeaconConfig.init(input, @splat(0));
+    const off = try chain.Config.init(&cfg, false);
+    const on = try chain.Config.initWith(&cfg, .{ .serve_light_clients = false, .seacast = true });
+    try std.testing.expect(!off.hasSegmentTopic() and on.hasSegmentTopic());
+    try std.testing.expectEqual(off.boundary_count, on.boundary_count);
+    var with_payload: usize = 0;
+    for (off.topics[0..off.boundary_count], on.topics[0..on.boundary_count]) |*without, *with| {
+        try std.testing.expectEqual(topics.Rule{}, without.rules[segment]);
+        const expected: topics.Rule = if (with.rules[payload].count > 0) .{ .count = 1, .ssz_min = 135, .ssz_max = 33_351 } else .{};
+        try std.testing.expectEqual(expected, with.rules[segment]);
+        with_payload += with.rules[payload].count;
+        for (without.rules, with.rules, 0..) |a, b, k| {
+            if (k != segment) try std.testing.expectEqual(a, b);
+        }
+        try std.testing.expectEqual(without.digest, with.digest);
+    }
+    try std.testing.expect(with_payload > 0);
+    const default = try chain.Config.initWith(&cfg, .{ .serve_light_clients = false });
+    try std.testing.expectEqualDeep(off.topics[0..off.boundary_count], default.topics[0..default.boundary_count]);
+
+    const before_gloas = config.BeaconConfig.init(fixture(), @splat(0));
+    try std.testing.expect(!(try chain.Config.initWith(&before_gloas, .{ .serve_light_clients = false, .seacast = true })).hasSegmentTopic());
+    input.MAX_PAYLOAD_SIZE = 33_350;
+    const small = config.BeaconConfig.init(input, @splat(0));
+    try std.testing.expectError(error.InvalidNetworkChain, chain.Config.initWith(&small, .{ .serve_light_clients = false, .seacast = true }));
+    _ = chain.Config.init(&small, false) catch |err| try std.testing.expect(err != error.InvalidNetworkChain);
+}

@@ -35,6 +35,24 @@ test.each([
     Reflect.set(c, "traceGossip", 1);
   },
   (c: ReturnType<typeof applicationConfig>) => {
+    Reflect.set(c, "seacast", 1);
+  },
+  (c: ReturnType<typeof applicationConfig>) => {
+    Reflect.set(c, "seacast", {});
+  },
+  (c: ReturnType<typeof applicationConfig>) => {
+    c.seacast = {uplinkBps: 1e6 - 1};
+  },
+  (c: ReturnType<typeof applicationConfig>) => {
+    c.seacast = {uplinkBps: 1e11 + 1};
+  },
+  (c: ReturnType<typeof applicationConfig>) => {
+    Reflect.set(c, "seacast", {devnetFirstSeenDomain: 1, uplinkBps: 50e6});
+  },
+  (c: ReturnType<typeof applicationConfig>) => {
+    Reflect.set(c, "seacast", {extra: 1, uplinkBps: 50e6});
+  },
+  (c: ReturnType<typeof applicationConfig>) => {
     Reflect.set(c.resources, "extra", 1);
   },
   (c: ReturnType<typeof applicationConfig>) => {

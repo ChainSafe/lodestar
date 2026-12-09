@@ -156,7 +156,7 @@ export function getGossipValidatorBatchFn(
         if (!(e instanceof AttestationError)) {
           logger.debug(
             `Gossip batch validation ${type} threw a non-AttestationError`,
-            {peerId: prettyPrintPeerIdStr(propagationSource), clientAgent, clientVersion},
+            {peerId: propagationSource && prettyPrintPeerIdStr(propagationSource), clientAgent, clientVersion},
             e as Error
           );
           metrics?.networkProcessor.gossipValidationIgnore.inc({topic: type});
@@ -175,7 +175,7 @@ export function getGossipValidatorBatchFn(
             metrics?.networkProcessor.gossipAttestationRejectByReason.inc({reason: e.type.code});
             const peerAction = rejectPeerAction(type, e.type.code);
             messageInfos[i].reportPeer(peerAction, e.type.code);
-            if (peerAction === PeerAction.Fatal) onFatalPeer(propagationSource);
+            if (peerAction === PeerAction.Fatal && propagationSource !== undefined) onFatalPeer(propagationSource);
             logger.debug(
               `Gossip validation ${type} rejected`,
               {peer: propagationSource, clientAgent, clientVersion, peerAction},
@@ -247,7 +247,7 @@ export function getGossipValidatorFn(
         // not deserve to log error here, it looks too dangerous to users
         logger.debug(
           `Gossip validation ${type} threw a non-GossipActionError`,
-          {peerId: prettyPrintPeerIdStr(propagationSource), clientAgent, clientVersion},
+          {peerId: propagationSource && prettyPrintPeerIdStr(propagationSource), clientAgent, clientVersion},
           e as Error
         );
         return TopicValidatorResult.Ignore;
@@ -269,7 +269,7 @@ export function getGossipValidatorFn(
           metrics?.networkProcessor.gossipValidationReject.inc({topic: type});
           const peerAction = rejectPeerAction(type, e.type.code);
           reportPeer(peerAction, e.type.code);
-          if (peerAction === PeerAction.Fatal) onFatalPeer(propagationSource);
+          if (peerAction === PeerAction.Fatal && propagationSource !== undefined) onFatalPeer(propagationSource);
           logger.debug(
             `Gossip validation ${type} rejected`,
             {peer: propagationSource, clientAgent, clientVersion, peerAction},

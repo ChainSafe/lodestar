@@ -76,6 +76,7 @@ pub const ControlReceipt = struct { token: u64 };
 pub const Completion = union(enum) {
     control: ControlReceipt,
     data: delivery.Receipt,
+    seacast,
 };
 
 pub const ControlQueue = FrameQueue(control_frames);
@@ -143,9 +144,16 @@ pub const Outbox = struct {
     rpc_sent: RpcCounters = .{},
     critical: FrameQueue(critical_frames),
     data: delivery.Queue,
-    active: union(enum) { none, critical, control, data: active_send.Frame } = .none,
+    /// `seacast`: whole frames of a SEACAST entry in `small_frame`, from `start` to `end`.
+    active: union(enum) { none, critical, control, data: active_send.Frame, seacast: struct { start: u32, end: u32 } } = .none,
+    /// The SEACAST node has an entry for this peer.
+    seacast_pending: bool = false,
+    /// The last frame written whole was a SEACAST entry's: the stock lanes go next.
+    seacast_last: bool = false,
     small_frame: [active_send.small_frame_bytes]u8 = undefined,
     active_deadline_ms: ?u64 = null,
+    /// When the SEACAST node gives up the entry being written, unless it is whole by then.
+    seacast_deadline_ms: ?u64 = null,
     active_send_timeout_ms: u64 = 6_000,
     queue_timeout_ms: u64 = 30_000,
     control_burst: u8 = 0,
@@ -360,6 +368,7 @@ pub const Outbox = struct {
                 .critical => self.critical.segment(),
                 .control => self.control.segment(),
                 .data => |*data| data.segment(&self.small_frame),
+                .seacast => |entry| self.small_frame[entry.start..entry.end],
             };
         }
         unreachable;
@@ -378,7 +387,14 @@ pub const Outbox = struct {
                 self.control_burst = 0;
                 break :blk .{ .data = self.data.complete() };
             },
+            .seacast => |*entry| blk: {
+                assert(len > 0 and len <= entry.end - entry.start);
+                entry.start += @intCast(len);
+                if (entry.start != entry.end) return null;
+                break :blk .seacast;
+            },
         };
+        self.seacast_last = completion == .seacast;
         self.active = .none;
         self.active_deadline_ms = null;
         return completion;
@@ -427,6 +443,7 @@ pub const Outbox = struct {
     pub fn cancelStream(self: *Outbox) void {
         if (self.active == .data) self.active.data.deinit();
         self.active_deadline_ms = null;
+        self.seacast_deadline_ms = null;
         self.subscription_dirty.setRangeValue(.{ .start = 0, .end = self.subscription_dirty.bit_length }, false);
         self.subscription_since = null;
         self.subscription_cursor = 0;
@@ -441,6 +458,8 @@ pub const Outbox = struct {
         self.gossip_entries = 0;
         self.ready = false;
         self.blocked_since = null;
+        self.seacast_pending = false;
+        self.seacast_last = false;
     }
 };
 
@@ -489,6 +508,7 @@ test "gossip transmit never interleaves control into partial data" {
         if (io.advance(1)) |done| switch (done) {
             .control => |receipt| try std.testing.expectEqual(token, receipt.token),
             .data => try std.testing.expectEqual(@as(usize, 1), store.used_entries),
+            .seacast => unreachable,
         };
     }
     try std.testing.expect(!io.pending());

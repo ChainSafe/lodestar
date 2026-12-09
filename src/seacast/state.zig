@@ -1,0 +1,1785 @@
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+
+const bitmap = @import("bitmap.zig");
+const Bitmap = bitmap.Bitmap;
+const bitmap_words = bitmap.bitmap_words;
+const max_bitmap_bits = bitmap.max_bitmap_bits;
+const collections = @import("collections.zig");
+const Error = collections.Error;
+const InlineVec = collections.InlineVec;
+const PeerBits = collections.PeerBits;
+const PeerSets = collections.PeerSets;
+const PreallocDeque = collections.PreallocDeque;
+const PreallocMap = collections.PreallocMap;
+const PreallocVec = collections.PreallocVec;
+const Pass = collections.Pass;
+const tableSeed = collections.tableSeed;
+const message = @import("message.zig");
+const Control = message.Control;
+const Join = message.Join;
+const Queued = message.Queued;
+const Token = @import("timers.zig").Token;
+const types = @import("types.zig");
+const Ask = types.Ask;
+const Colour = types.Colour;
+const FamilyId = types.FamilyId;
+const GenerationPeerId = types.GenerationPeerId;
+const GroupId = types.GroupId;
+const GroupIndex = types.GroupIndex;
+const GroupState = types.GroupState;
+const GroupToken = types.GroupToken;
+const HaveEntry = types.HaveEntry;
+const NodeId = types.NodeId;
+const PeerId = types.PeerId;
+const PushEntry = types.PushEntry;
+const Shape = types.Shape;
+const Timestamp = types.Timestamp;
+const TypeId = types.TypeId;
+
+pub const max_gossip_groups: usize = 64;
+pub const max_gossip_windows: usize = 8;
+
+pub fn DispatchOutcome(comptime Buffer: type) type {
+    return union(enum) {
+        send: message.QueueEntry(Buffer),
+        /// In the line for window bytes; made ready again at its turn.
+        wait,
+        /// `writer_steps` ran out; the peer stays ready and nothing owed is lost.
+        again,
+        empty,
+    };
+}
+
+/// An item is never written once its group is cancelled in or after `epoch`.
+pub const Waiting = struct {
+    item: Queued,
+    epoch: u64,
+
+    /// A holding is not cancelled with its group (seacast-lite.md 8.1).
+    pub fn cancelGroup(self: *const Waiting) ?GroupId {
+        return switch (self.item) {
+            .chunk => |chunk| chunk.group,
+            .control => |control| switch (control) {
+                .have => |have| if (have.offer) have.group else null,
+                .want => |want| want.group,
+                .join, .graft, .prune => null,
+            },
+        };
+    }
+};
+
+pub const OwedGroup = struct {
+    group: GroupId,
+    epoch: u64,
+    credit: message.ServeCredit = .{},
+    /// Below `max_bitmap_bits`. An answer counted for something keeps its `credit` here (rule R11).
+    index: u16 = 0,
+};
+
+pub const PeerQueue = struct {
+    urgent: PreallocDeque(Waiting),
+    normal: PreallocVec(Waiting),
+    max_entries: usize,
+    owed_single: PreallocDeque(OwedGroup),
+    owed_single_answers: PreallocDeque(OwedGroup),
+    owed_relations: PreallocDeque(Control),
+    cleared: u64 = 0,
+
+    pub fn init(
+        allocator: Allocator,
+        max_entries: usize,
+        max_single: usize,
+        max_types: usize,
+    ) Allocator.Error!PeerQueue {
+        var urgent = try PreallocDeque(Waiting).init(allocator, max_entries);
+        errdefer urgent.deinit(allocator);
+        var normal = try PreallocVec(Waiting).init(allocator, max_entries);
+        errdefer normal.deinit(allocator);
+        var owed_single = try PreallocDeque(OwedGroup).init(allocator, max_single);
+        errdefer owed_single.deinit(allocator);
+        var owed_single_answers = try PreallocDeque(OwedGroup).init(allocator, max_single);
+        errdefer owed_single_answers.deinit(allocator);
+        // A JOIN a type besides: a link's JOINs are never dropped.
+        const relations = std.math.add(usize, max_entries, max_types) catch return error.OutOfMemory;
+        const owed_relations = try PreallocDeque(Control).init(allocator, relations);
+        return .{
+            .urgent = urgent,
+            .normal = normal,
+            .max_entries = max_entries,
+            .owed_single = owed_single,
+            .owed_single_answers = owed_single_answers,
+            .owed_relations = owed_relations,
+        };
+    }
+
+    pub fn deinit(self: *PeerQueue, allocator: Allocator) void {
+        self.owed_relations.deinit(allocator);
+        self.owed_single_answers.deinit(allocator);
+        self.owed_single.deinit(allocator);
+        self.normal.deinit(allocator);
+        self.urgent.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn clear(self: *PeerQueue) void {
+        self.urgent.clear();
+        self.normal.clear();
+        self.owed_single.clear();
+        self.owed_single_answers.clear();
+        self.owed_relations.clear();
+        self.cleared = 0;
+    }
+
+    pub fn len(self: *const PeerQueue) usize {
+        return self.urgent.len + self.normal.len;
+    }
+
+    pub fn isEmpty(self: *const PeerQueue) bool {
+        return self.urgent.isEmpty() and self.normal.isEmpty();
+    }
+
+    pub fn hasRoom(self: *const PeerQueue) bool {
+        return self.len() < self.max_entries;
+    }
+};
+
+/// Every peer has an equal share of the entries, so what one is owed takes no room of another's.
+pub const Owed = struct {
+    entries: []Entry,
+    counts: []u32,
+    share: usize,
+
+    pub const Entry = struct {
+        group: GroupId,
+        bits: Bitmap,
+        epoch: u64,
+    };
+
+    pub fn init(allocator: Allocator, pairs: usize, max_peers: usize) Allocator.Error!Owed {
+        const share = if (max_peers == 0) 0 else pairs / max_peers;
+        const total = std.math.mul(usize, share, max_peers) catch return error.OutOfMemory;
+        const entries = try allocator.alloc(Entry, total);
+        errdefer allocator.free(entries);
+        const counts = try allocator.alloc(u32, max_peers);
+        @memset(counts, 0);
+        return .{ .entries = entries, .counts = counts, .share = share };
+    }
+
+    pub fn deinit(self: *Owed, allocator: Allocator) void {
+        allocator.free(self.counts);
+        allocator.free(self.entries);
+        self.* = undefined;
+    }
+
+    pub fn of(self: *const Owed, peer: PeerId) []Entry {
+        assert(peer < self.counts.len);
+        const p: usize = @intCast(peer);
+        assert(self.counts[p] <= self.share);
+        return self.entries[p * self.share ..][0..self.counts[p]];
+    }
+
+    fn find(self: *const Owed, peer: PeerId, group: *const GroupId) ?usize {
+        for (self.of(peer), 0..) |*entry, i| {
+            if (entry.group.eql(group)) return i;
+        }
+        return null;
+    }
+
+    pub fn any(self: *const Owed, peer: PeerId) bool {
+        return self.of(peer).len > 0;
+    }
+
+    pub fn count(self: *const Owed, peer: PeerId) usize {
+        return self.of(peer).len;
+    }
+
+    pub fn get(self: *const Owed, peer: PeerId, group: *const GroupId) ?*Entry {
+        const at = self.find(peer, group) orelse return null;
+        return &self.of(peer)[at];
+    }
+
+    /// `error.Full`: past the peer's share.
+    pub fn add(self: *Owed, peer: PeerId, group: GroupId, bits: *const Bitmap, epoch: u64) Error!void {
+        if (bits.isEmpty()) return;
+        if (self.get(peer, &group)) |entry| {
+            entry.bits.bitOrAssign(bits);
+            entry.epoch = @max(entry.epoch, epoch);
+            return;
+        }
+        const p: usize = @intCast(peer);
+        if (self.counts[p] >= self.share) return error.Full;
+        self.entries[p * self.share + self.counts[p]] = .{ .group = group, .bits = bits.*, .epoch = epoch };
+        self.counts[p] += 1;
+    }
+
+    pub fn lowest(self: *const Owed, peer: PeerId) ?GroupIndex {
+        var best: ?GroupIndex = null;
+        for (self.of(peer)) |*entry| {
+            const index = entry.bits.firstIndex() orelse continue;
+            if (best == null or entry.group.order(&best.?[0]) == .lt) best = .{ entry.group, index };
+        }
+        return best;
+    }
+
+    pub fn take(self: *Owed, peer: PeerId, group: *const GroupId) ?Entry {
+        const at = self.find(peer, group) orelse return null;
+        const held = self.of(peer);
+        const entry = held[at];
+        held[at] = held[held.len - 1];
+        self.counts[@intCast(peer)] -= 1;
+        return entry;
+    }
+
+    pub fn takeIndex(self: *Owed, peer: PeerId, group: *const GroupId, index: u32) void {
+        const entry = self.get(peer, group) orelse return;
+        entry.bits.clear(index);
+        if (entry.bits.isEmpty()) _ = self.take(peer, group);
+    }
+
+    pub fn dropPeer(self: *Owed, peer: PeerId) void {
+        assert(peer < self.counts.len);
+        self.counts[@intCast(peer)] = 0;
+    }
+};
+
+pub const Peer = struct {
+    node_id: NodeId = @splat(0),
+    join_recv: PreallocMap(TypeId, Join),
+    join_sent: PreallocMap(TypeId, Join),
+    mark: u64 = 0,
+    /// The types the peer left, a bit a type id, whose relations are still being cleared, and the
+    /// reclaim lap they are clean after. Such a link does not count again before.
+    leaving: [4]u64 = @splat(0),
+    leaving_lap: u64 = 0,
+
+    pub fn init(allocator: Allocator, max_types: usize, seed: u64) Allocator.Error!Peer {
+        var join_recv = try PreallocMap(TypeId, Join).init(allocator, max_types, tableSeed(seed, 0));
+        errdefer join_recv.deinit(allocator);
+        const join_sent = try PreallocMap(TypeId, Join).init(allocator, max_types, tableSeed(seed, 1));
+        return .{ .join_recv = join_recv, .join_sent = join_sent };
+    }
+
+    pub fn deinit(self: *Peer, allocator: Allocator) void {
+        self.join_sent.deinit(allocator);
+        self.join_recv.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn reset(self: *Peer) void {
+        self.join_recv.clear();
+        self.join_sent.clear();
+        self.* = .{ .join_recv = self.join_recv, .join_sent = self.join_sent };
+    }
+};
+
+pub const PeerSet = union(enum) {
+    links: TypeId,
+    in: RelationSet,
+    out: RelationSet,
+    one_way: RelationSet,
+    /// `scope` and `unrelated`: the last field is the number of colours.
+    scope: RelationSet,
+    unrelated: RelationSet,
+    standing: GroupIndex,
+    claims: GroupId,
+    probe_waiting: GroupIndex,
+};
+
+pub const PushCand = struct {
+    unproven: bool,
+    known: u32,
+    tie: struct { u64, NodeId },
+    peer: PeerId,
+};
+
+pub const RelationSet = struct { TypeId, FamilyId, Colour };
+
+pub const RelationKey = struct { PeerId, TypeId, FamilyId, Colour };
+
+pub const Relations = struct {
+    sets: PeerSets(RelationSet),
+    count_held: usize = 0,
+
+    pub fn init(allocator: Allocator, key_count: usize, max_peers: usize, seed: u64) Allocator.Error!Relations {
+        return .{ .sets = try PeerSets(RelationSet).init(allocator, key_count, max_peers, seed) };
+    }
+
+    pub fn deinit(self: *Relations, allocator: Allocator) void {
+        self.sets.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn len(self: *const Relations) usize {
+        return self.count_held;
+    }
+
+    pub fn isEmpty(self: *const Relations) bool {
+        return self.count_held == 0;
+    }
+
+    pub fn contains(self: *const Relations, key: RelationKey) bool {
+        return self.sets.contains(.{ key[1], key[2], key[3] }, key[0]);
+    }
+
+    pub fn hasRoom(self: *const Relations, key: RelationKey) bool {
+        return self.sets.hasRoom(.{ key[1], key[2], key[3] });
+    }
+
+    pub fn insert(self: *Relations, key: RelationKey) Error!bool {
+        const set: RelationSet = .{ key[1], key[2], key[3] };
+        if (self.sets.contains(set, key[0])) return false;
+        try self.sets.insert(set, key[0]);
+        self.count_held += 1;
+        return true;
+    }
+
+    pub fn remove(self: *Relations, key: RelationKey) bool {
+        const held = self.sets.remove(.{ key[1], key[2], key[3] }, key[0]);
+        if (held) self.count_held -= 1;
+        return held;
+    }
+
+    pub fn sweepPeers(self: *Relations, which: Pass, budget: *u32, linked: *const PeerSets(TypeId)) bool {
+        const Step = struct {
+            linked: *const PeerSets(TypeId),
+            removed: usize = 0,
+
+            fn keep(step: *@This(), key: *const RelationSet, row: []u64) bool {
+                const links = step.linked.row(key[0]);
+                for (row, 0..) |*row_word, w| {
+                    const mask: u64 = if (links) |words| words[w] else 0;
+                    step.removed += @popCount(row_word.* & ~mask);
+                    row_word.* &= mask;
+                }
+                return true;
+            }
+        };
+        assert(linked.width() == self.sets.width());
+        var step: Step = .{ .linked = linked };
+        const done = self.sets.sweep(which, budget, &step, Step.keep);
+        self.count_held -= step.removed;
+        return done;
+    }
+
+    pub fn word(self: *const Relations, set: RelationSet, w: usize) u64 {
+        return self.sets.word(set, w);
+    }
+
+    pub fn familyWord(self: *const Relations, t: TypeId, fam: FamilyId, m: Colour, w: usize) u64 {
+        var result: u64 = 0;
+        for (0..m) |c| result |= self.sets.word(.{ t, fam, @intCast(c) }, w);
+        return result;
+    }
+
+    pub fn count(self: *const Relations, set: RelationSet) usize {
+        return self.sets.count(set);
+    }
+
+    pub fn related(self: *const Relations, peer: PeerId) bool {
+        var it = self.sets.keys();
+        while (it.next()) |key| {
+            if (self.sets.contains(key.*, peer)) return true;
+        }
+        return false;
+    }
+
+    pub fn of(self: *const Relations, peer: PeerId, t: ?TypeId) OfPeer {
+        return .{ .relations = self, .keys = self.sets.keys(), .peer = peer, .type_id = t };
+    }
+
+    pub const OfPeer = struct {
+        relations: *const Relations,
+        keys: PeerSets(RelationSet).KeyIterator,
+        peer: PeerId,
+        type_id: ?TypeId,
+
+        pub fn next(it: *OfPeer) ?RelationSet {
+            while (it.keys.next()) |key| {
+                if (it.type_id) |t| {
+                    if (key[0] != t) continue;
+                }
+                if (it.relations.sets.contains(key.*, it.peer)) return key.*;
+            }
+            return null;
+        }
+    };
+
+    pub fn keys(self: *const Relations) PeerSets(RelationSet).KeyIterator {
+        return self.sets.keys();
+    }
+
+    pub fn peers(self: *const Relations, set: RelationSet) PeerBits {
+        return self.sets.iterator(set);
+    }
+};
+
+pub const GroupBits = enum(u3) {
+    received,
+    rebuilt,
+    mine,
+    interest,
+    origin,
+
+    const count: usize = 5;
+};
+
+/// `none`: the probe was not written in time, or the claimant left.
+pub const ProbeOutcome = enum {
+    none,
+    passed,
+    failed,
+};
+
+pub const max_ask_spread: usize = 4;
+
+pub const AskSpread = struct {
+    account: u32 = Accounts.none,
+    peer: PeerId = 0,
+    count: u16 = 0,
+    at: Timestamp = 0,
+};
+
+pub const Provider = struct {
+    state: enum { asked, proven, parked },
+    until: Timestamp,
+};
+
+/// The one ask of a `(group, index)` that is out (rule R10). `queued`: unwritten with `peer`.
+/// `promised`: written, promise open. `written`: promise closed, the answer may come until `deadline`.
+/// `verifying`: a copy waits for the host's verdict and `deadline` is that job's number. `account` is
+/// charged and `bytes` are kept free for the answer.
+pub const Reservation = struct {
+    peer: GenerationPeerId,
+    deadline: Timestamp,
+    account: u32,
+    held: Held,
+
+    pub const State = enum(u2) { queued, written, promised, verifying };
+    pub const Held = packed struct(u32) { bytes: u30, state: State };
+    pub const max_bytes: usize = std.math.maxInt(u30);
+};
+
+pub const Group = struct {
+    /// What a job names with the group (rule R5). From one; never wraps.
+    generation: u64,
+    t_of: ?TypeId = null,
+    hdr: ?Shape = null,
+    authentic: bool = false,
+    deadline: ?Timestamp = null,
+    state: ?GroupState = null,
+    bits: [GroupBits.count]?Bitmap = @splat(null),
+    stop_pull: ?bool = null,
+    asks_open: u16 = 0,
+    claimed_all: bool = false,
+    known_at: ?Timestamp = null,
+    last_activity: ?Timestamp = null,
+    reconsider_at: ?Timestamp = null,
+    reconsider_timer: ?Token = null,
+    /// The decode job awaited; zero for none.
+    decode_job: u64 = 0,
+    deferred: ?bool = null,
+    waited: ?bool = null,
+    probe: ?u32 = null,
+    /// The claimant probed: its connection, so that one that closed is not
+    /// taken for the next with its id.
+    probed: ?GenerationPeerId = null,
+    probe_ok: ?ProbeOutcome = null,
+    probe_sent: bool = false,
+    probe_inconclusive: bool = false,
+    duty_at: ?Timestamp = null,
+    rsample_step: ?usize = null,
+    rsample_final: ?bool = null,
+    probe_written_at: ?Timestamp = null,
+    /// Ended with no room for a tombstone: kept out until this time.
+    ended_until: ?Timestamp = null,
+    ready: bool = false,
+    delivery_out: bool = false,
+    tell_next: ?u32 = null,
+    beyond_next: ?u32 = null,
+    asks_timer: ?Token = null,
+    asks_next: ?u32 = null,
+    asks_again: bool = false,
+    asks_held: bool = false,
+    asks_kept: bool = false,
+    asks_gated: bool = false,
+    import_next: ?u32 = null,
+    import_index: u32 = 0,
+    spread: [max_ask_spread]AskSpread = @splat(.{}),
+    provider: ?NodeId = null,
+
+    pub fn isOpen(self: *const Group) bool {
+        return self.t_of != null;
+    }
+};
+
+/// Two limits of `max_groups` each: open groups, and groups peers named before any chunk was
+/// accepted. Neither takes the other's room.
+pub const Groups = struct {
+    recs: PreallocMap(GroupId, Group),
+    open_count: usize = 0,
+    max_groups: usize,
+    next_generation: u64 = 1,
+    open_of: [256]u32 = @splat(0),
+    reserve: usize = 0,
+
+    pub fn init(allocator: Allocator, max_groups: usize, seed: u64) Allocator.Error!Groups {
+        const records = std.math.mul(usize, max_groups, 2) catch return error.OutOfMemory;
+        return .{ .recs = try PreallocMap(GroupId, Group).init(allocator, records, seed), .max_groups = max_groups };
+    }
+
+    pub fn deinit(self: *Groups, allocator: Allocator) void {
+        self.recs.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn bits(self: *const Groups, group: *const GroupId, field: GroupBits) ?Bitmap {
+        const record = self.recs.get(group.*) orelse return null;
+        return record.bits[@backingInt(field)];
+    }
+
+    pub fn hasBits(self: *const Groups, group: *const GroupId, field: GroupBits) bool {
+        const record = self.recs.get(group.*) orelse return false;
+        return record.bits[@backingInt(field)] != null;
+    }
+
+    pub fn hasBit(self: *const Groups, group: *const GroupId, field: GroupBits, index: u32) bool {
+        const held = self.bits(group, field) orelse return false;
+        return held.has(index);
+    }
+
+    pub fn putBits(self: *Groups, group: GroupId, field: GroupBits, value: Bitmap) Error!void {
+        const record = try self.rec(group);
+        record.bits[@backingInt(field)] = value;
+    }
+
+    pub fn setBit(self: *Groups, group: GroupId, field: GroupBits, index: u32) Error!void {
+        var value = self.bits(&group, field) orelse Bitmap.empty;
+        value.set(index);
+        try self.putBits(group, field, value);
+    }
+
+    pub fn clearBit(self: *Groups, group: GroupId, field: GroupBits, index: u32) void {
+        var value = self.bits(&group, field) orelse return;
+        value.clear(index);
+        self.putBits(group, field, value) catch unreachable;
+    }
+
+    pub fn get(self: *const Groups, group: *const GroupId) ?*const Group {
+        return self.recs.get(group.*);
+    }
+
+    pub fn getMut(self: *Groups, group: *const GroupId) ?*Group {
+        return self.recs.getMut(group.*);
+    }
+
+    pub fn canRecord(self: *const Groups, group: *const GroupId) bool {
+        if (self.recs.containsKey(group.*)) return true;
+        return self.recs.len() - self.open_count < self.max_groups and self.recs.hasRoom(group.*);
+    }
+
+    pub fn rec(self: *Groups, group: GroupId) Error!*Group {
+        if (!self.canRecord(&group)) return error.Full;
+        const fresh: Group = .{ .generation = self.next_generation };
+        const before = self.recs.len();
+        const record = try self.recs.getOrPut(group, fresh);
+        if (self.recs.len() != before) self.next_generation += 1;
+        return record;
+    }
+
+    /// A generation for a group kept outside the records until `adopt`.
+    pub fn takeGeneration(self: *Groups) u64 {
+        const generation = self.next_generation;
+        self.next_generation += 1;
+        return generation;
+    }
+
+    pub fn adopt(self: *Groups, group: *const GroupId, generation: u64) void {
+        const record = self.recs.getMut(group.*).?;
+        assert(generation != 0 and generation < self.next_generation);
+        record.generation = generation;
+    }
+
+    pub fn open(self: *Groups, group: GroupId, t: TypeId) Error!void {
+        if (self.recs.getMut(group)) |record| {
+            if (record.t_of == null) {
+                if (self.open_count >= self.max_groups) return error.Full;
+                self.open_count += 1;
+                self.open_of[t] += 1;
+            }
+            assert(record.t_of == null or record.t_of.? == t);
+            record.t_of = t;
+            return;
+        }
+        if (self.open_count >= self.max_groups) return error.Full;
+        const record = try self.recs.getOrPut(group, .{ .generation = self.next_generation });
+        self.next_generation += 1;
+        record.t_of = t;
+        self.open_count += 1;
+        self.open_of[t] += 1;
+    }
+
+    pub fn canOpen(self: *const Groups, group: *const GroupId) bool {
+        if (self.recs.get(group.*)) |record| return record.t_of != null or self.open_count < self.max_groups;
+        return self.open_count < self.max_groups and self.recs.hasRoom(group.*);
+    }
+
+    /// A type below its `reserve` may always open a group; one at or past it only out of what the other
+    /// joined types' shortfalls leave.
+    pub fn typeRoom(self: *const Groups, t: TypeId, joined: []const TypeId) bool {
+        assert(joined.len <= collections.max_joined_types);
+        if (self.open_count >= self.max_groups) return false;
+        if (self.open_of[t] < self.reserve) return true;
+        var kept: usize = 0;
+        for (joined) |other| {
+            if (other != t) kept += self.reserve -| self.open_of[other];
+        }
+        return self.open_count + kept < self.max_groups;
+    }
+
+    pub fn canOpenIn(self: *const Groups, group: *const GroupId, joined: []const TypeId) bool {
+        if (self.recs.get(group.*)) |record| {
+            if (record.t_of != null) return true;
+        }
+        return self.canOpen(group) and self.typeRoom(group.type_id, joined);
+    }
+
+    pub fn openIn(self: *Groups, group: GroupId, joined: []const TypeId) Error!void {
+        if (!self.canOpenIn(&group, joined)) return error.Full;
+        return self.open(group, group.type_id);
+    }
+
+    pub fn unopen(self: *Groups, group: *const GroupId) void {
+        const record = self.recs.getMut(group.*).?;
+        assert(record.t_of != null and self.open_count > 0);
+        assert(self.open_of[record.t_of.?] > 0);
+        self.open_of[record.t_of.?] -= 1;
+        record.t_of = null;
+        self.open_count -= 1;
+    }
+
+    pub fn remove(self: *Groups, group: *const GroupId) ?Group {
+        const record = self.recs.remove(group.*) orelse return null;
+        if (record.t_of) |t| {
+            assert(self.open_count > 0 and self.open_of[t] > 0);
+            self.open_count -= 1;
+            self.open_of[t] -= 1;
+        }
+        return record;
+    }
+
+    pub fn len(self: *const Groups) usize {
+        return self.recs.len();
+    }
+
+    pub fn isEmpty(self: *const Groups) bool {
+        return self.recs.isEmpty();
+    }
+
+    pub fn token(self: *const Groups, group: *const GroupId) ?GroupToken {
+        const record = self.recs.get(group.*) orelse return null;
+        return .{ .group = group.*, .generation = record.generation };
+    }
+
+    pub fn resolve(self: *Groups, group_token: GroupToken) ?*Group {
+        const record = self.recs.getMut(group_token.group) orelse return null;
+        return if (record.generation == group_token.generation) record else null;
+    }
+
+    pub fn iterator(self: *const Groups) PreallocMap(GroupId, Group).Iterator {
+        return self.recs.iterator();
+    }
+
+    pub fn iteratorMut(self: *Groups) PreallocMap(GroupId, Group).IteratorMut {
+        return self.recs.iteratorMut();
+    }
+
+    pub fn sweep(
+        self: *Groups,
+        which: Pass,
+        budget: *u32,
+        context: anytype,
+        comptime visit: fn (@TypeOf(context), *const GroupId, *Group) void,
+    ) bool {
+        const Step = struct {
+            fn keep(ctx: @TypeOf(context), group: *const GroupId, record: *Group) bool {
+                visit(ctx, group, record);
+                return true;
+            }
+        };
+        return self.recs.sweep(which, budget, context, Step.keep);
+    }
+};
+
+/// A value per ask and peer, charged to the peer's node as `kind` (rule R10).
+pub fn AskPeers(comptime V: type, comptime kind: Charge) type {
+    return struct {
+        values: Values,
+        peers: PeerSets(Ask),
+
+        const Self = @This();
+        const Key = struct { Ask, PeerId };
+        const Values = PreallocMap(Key, V);
+
+        pub const Value = V;
+
+        pub fn init(allocator: Allocator, records: usize, max_peers: usize, seed: u64) Allocator.Error!Self {
+            var values = try Values.init(allocator, records, tableSeed(seed, 0));
+            errdefer values.deinit(allocator);
+            const peers = try PeerSets(Ask).init(allocator, records, max_peers, tableSeed(seed, 1));
+            return .{ .values = values, .peers = peers };
+        }
+
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            self.peers.deinit(allocator);
+            self.values.deinit(allocator);
+            self.* = undefined;
+        }
+
+        pub fn get(self: *const Self, ask: Ask, peer: PeerId) ?V {
+            const value = self.values.get(.{ ask, peer }) orelse return null;
+            return value.*;
+        }
+
+        pub fn contains(self: *const Self, ask: Ask, peer: PeerId) bool {
+            return self.values.containsKey(.{ ask, peer });
+        }
+
+        pub fn hasRoom(self: *const Self, accounts: *const Accounts, ask: Ask, peer: PeerId) bool {
+            if (self.contains(ask, peer)) return true;
+            return self.values.hasRoom(.{ ask, peer }) and self.peers.hasRoom(ask) and
+                accounts.hasRoom(peer, kind);
+        }
+
+        pub fn insert(self: *Self, accounts: *Accounts, ask: Ask, peer: PeerId, value: V) Error!void {
+            if (self.values.getMut(.{ ask, peer })) |held| {
+                held.* = value;
+                return;
+            }
+            if (!self.values.hasRoom(.{ ask, peer }) or !self.peers.hasRoom(ask)) return error.Full;
+            try accounts.charge(peer, kind);
+            _ = self.values.put(.{ ask, peer }, value) catch unreachable;
+            self.peers.insert(ask, peer) catch unreachable;
+        }
+
+        pub fn remove(self: *Self, accounts: *Accounts, ask: Ask, peer: PeerId) ?V {
+            const value = self.values.remove(.{ ask, peer }) orelse return null;
+            const was = self.peers.remove(ask, peer);
+            assert(was);
+            accounts.release(peer, kind);
+            return value;
+        }
+
+        pub fn peersOf(self: *const Self, ask: Ask) PeerBits {
+            return self.peers.iterator(ask);
+        }
+
+        pub fn removeAsk(
+            self: *Self,
+            accounts: *Accounts,
+            ask: Ask,
+            context: anytype,
+            comptime dropped: fn (@TypeOf(context), PeerId, V) void,
+        ) void {
+            var it = self.peers.iterator(ask);
+            while (it.next()) |peer| {
+                const value = self.values.remove(.{ ask, peer }).?;
+                accounts.release(peer, kind);
+                dropped(context, peer, value);
+            }
+            self.peers.removeKey(ask);
+        }
+
+        fn Keeper(comptime Context: type, comptime keep: fn (Context, Ask, PeerId, *V) bool) type {
+            return struct {
+                owner: *Self,
+                accounts: *Accounts,
+                context: Context,
+
+                fn call(keeper: *@This(), key: *const Key, value: *V) bool {
+                    if (keep(keeper.context, key[0], key[1], value)) return true;
+                    _ = keeper.owner.peers.remove(key[0], key[1]);
+                    keeper.accounts.release(key[1], kind);
+                    return false;
+                }
+            };
+        }
+
+        pub fn retain(
+            self: *Self,
+            accounts: *Accounts,
+            context: anytype,
+            comptime keep: fn (@TypeOf(context), Ask, PeerId, *V) bool,
+        ) void {
+            const K = Keeper(@TypeOf(context), keep);
+            var keeper: K = .{ .owner = self, .accounts = accounts, .context = context };
+            self.values.retain(&keeper, K.call);
+        }
+
+        pub fn sweep(
+            self: *Self,
+            accounts: *Accounts,
+            which: Pass,
+            budget: *u32,
+            context: anytype,
+            comptime keep: fn (@TypeOf(context), Ask, PeerId, *V) bool,
+        ) bool {
+            const K = Keeper(@TypeOf(context), keep);
+            var keeper: K = .{ .owner = self, .accounts = accounts, .context = context };
+            return self.values.sweep(which, budget, &keeper, K.call);
+        }
+
+        pub fn len(self: *const Self) usize {
+            return self.values.len();
+        }
+
+        pub fn isEmpty(self: *const Self) bool {
+            return self.values.isEmpty();
+        }
+    };
+}
+
+pub const GroupBitmap = struct {
+    group: GroupId,
+    bits: Bitmap,
+};
+
+pub const GossipBatch = InlineVec(GroupBitmap, max_gossip_groups);
+
+pub const GossipHistory = struct {
+    windows: []PreallocVec(GroupBitmap),
+    head: usize = 0,
+    gossip_windows: usize,
+
+    pub fn init(
+        allocator: Allocator,
+        length: usize,
+        gossip_windows: usize,
+        max_groups: usize,
+    ) Allocator.Error!GossipHistory {
+        const count = std.math.clamp(length, 1, max_gossip_windows);
+        const windows = try allocator.alloc(PreallocVec(GroupBitmap), count);
+        errdefer allocator.free(windows);
+        var made: usize = 0;
+        errdefer for (windows[0..made]) |*window| window.deinit(allocator);
+        for (windows) |*window| {
+            window.* = try PreallocVec(GroupBitmap).init(allocator, max_groups);
+            made += 1;
+        }
+        return .{ .windows = windows, .gossip_windows = @min(gossip_windows, count) };
+    }
+
+    pub fn deinit(self: *GossipHistory, allocator: Allocator) void {
+        for (self.windows) |*window| window.deinit(allocator);
+        allocator.free(self.windows);
+        self.* = undefined;
+    }
+
+    pub fn put(self: *GossipHistory, group: GroupId, index: u32) void {
+        const front = &self.windows[self.head];
+        for (front.slice()) |*entry| {
+            if (entry.group.eql(&group)) {
+                _ = entry.bits.setChecked(index);
+                return;
+            }
+        }
+        var fresh: Bitmap = .empty;
+        if (!fresh.setChecked(index)) return;
+        front.push(.{ .group = group, .bits = fresh }) catch {};
+    }
+
+    pub fn shift(self: *GossipHistory) void {
+        self.head = (self.head + self.windows.len - 1) % self.windows.len;
+        self.windows[self.head].clear();
+    }
+
+    pub fn gossipGroupBits(self: *const GossipHistory, out: *GossipBatch) void {
+        out.clear();
+        for (0..self.gossip_windows) |offset| {
+            const window = &self.windows[(self.head + offset) % self.windows.len];
+            for (window.constSlice()) |*entry| {
+                if (entry.bits.isEmpty()) continue;
+                const held = for (out.slice()) |*existing| {
+                    if (existing.group.eql(&entry.group)) break existing;
+                } else null;
+                if (held) |existing| {
+                    existing.bits.bitOrAssign(&entry.bits);
+                } else {
+                    out.push(entry.*) catch {};
+                }
+            }
+        }
+    }
+
+    /// The entry's place stays, empty, until its window shifts out.
+    pub fn removeGroup(self: *GossipHistory, group: *const GroupId) void {
+        for (self.windows) |*window| {
+            for (window.slice()) |*entry| {
+                if (entry.group.eql(group)) entry.bits = .empty;
+            }
+        }
+    }
+
+    pub fn len(self: *const GossipHistory) usize {
+        var total: usize = 0;
+        for (self.windows) |*window| {
+            for (window.constSlice()) |*entry| total += @intFromBool(!entry.bits.isEmpty());
+        }
+        return total;
+    }
+
+    pub const Cursor = struct { window: usize = 0, index: usize = 0 };
+
+    /// No entry moves, so a pass ends within the windows' room.
+    pub fn sweep(
+        self: *GossipHistory,
+        cursor: *Cursor,
+        budget: *u32,
+        context: anytype,
+        comptime keep: fn (@TypeOf(context), *const GroupId) bool,
+    ) bool {
+        while (cursor.window < self.windows.len) {
+            const window = self.windows[cursor.window].slice();
+            if (cursor.index >= window.len) {
+                cursor.window += 1;
+                cursor.index = 0;
+                continue;
+            }
+            if (budget.* == 0) return false;
+            budget.* -= 1;
+            const entry = &window[cursor.index];
+            if (!entry.bits.isEmpty() and !keep(context, &entry.group)) entry.bits = .empty;
+            cursor.index += 1;
+        }
+        cursor.* = .{};
+        return true;
+    }
+};
+
+/// Buffers held for nodes, bounded for the node and for one node's share (rule R10). A reservation
+/// lasts until its buffer is given back, whatever becomes of the connection.
+pub const Ledger = struct {
+    count: usize = 0,
+    bytes: usize = 0,
+    limits: Limits,
+
+    pub const Limits = struct {
+        count: usize,
+        bytes: usize,
+        count_per_peer: usize,
+        bytes_per_peer: usize,
+    };
+
+    pub const Share = struct { count: usize = 0, bytes: usize = 0 };
+
+    pub fn hasRoom(self: *const Ledger, share: *const Share, bytes: usize) bool {
+        return self.count < self.limits.count and
+            share.count < self.limits.count_per_peer and
+            bytes <= self.limits.bytes -| self.bytes and
+            bytes <= self.limits.bytes_per_peer -| share.bytes;
+    }
+
+    pub fn reserve(self: *Ledger, share: *Share, bytes: usize) Error!void {
+        if (!self.hasRoom(share, bytes)) return error.Full;
+        share.count += 1;
+        share.bytes += bytes;
+        self.count += 1;
+        self.bytes += bytes;
+    }
+
+    /// Gives back what `reserve` took for `share` with the same `bytes`.
+    pub fn release(self: *Ledger, share: *Share, bytes: usize) void {
+        assert(share.count > 0 and share.bytes >= bytes);
+        assert(self.count > 0 and self.bytes >= bytes);
+        share.count -= 1;
+        share.bytes -= bytes;
+        self.count -= 1;
+        self.bytes -= bytes;
+    }
+};
+
+pub const Charge = enum {
+    unwanted,
+    promises,
+    tried,
+    standing,
+    routed_standing,
+    probe_waiting,
+    probe_answers,
+    offers,
+    asked,
+    named,
+    wanted,
+    ties,
+    provisional,
+    rejected,
+    served,
+    parks,
+
+    pub const count: usize = @typeInfo(Charge).@"enum".field_names.len;
+};
+
+pub const PairShare = struct { records: u32 = 0 };
+
+pub const Hold = enum { deferred, unverified };
+
+pub const Account = struct {
+    refs: u32 = 0,
+    held: [Charge.count]u32 = @splat(0),
+    shares: [2]Ledger.Share = @splat(.{}),
+    asked_bytes: usize = 0,
+    served_now: u32 = 0,
+    unwanted_now: u32 = 0,
+    ihave_frames: u32 = 0,
+    ihave_asked: u32 = 0,
+    strikes: u8 = 0,
+    strikes_at: Timestamp = 0,
+
+    /// The strikes left at `now`, one lapsing every `decay`.
+    pub fn strikesAt(self: *const Account, now: Timestamp, decay: types.Duration) u8 {
+        if (decay == 0) return 0;
+        const lapsed = (now -| self.strikes_at) / decay;
+        return self.strikes -| (std.math.cast(u8, lapsed) orelse std.math.maxInt(u8));
+    }
+
+    pub fn strike(self: *Account, now: Timestamp, decay: types.Duration, most: u8) void {
+        if (decay == 0) return;
+        const left = self.strikesAt(now, decay);
+        if (left == 0) {
+            self.strikes_at = now;
+        } else {
+            // What has lapsed is taken off, and the time towards the
+            // next to lapse is kept.
+            const lapsed: u64 = self.strikes - left;
+            self.strikes_at +|= lapsed *| decay;
+        }
+        self.strikes = @min(most, left +| 1);
+        assert(self.strikesAt(now, decay) == self.strikes);
+    }
+
+    fn idle(self: *const Account) bool {
+        if (self.refs != 0 or self.served_now != 0 or self.unwanted_now != 0) return false;
+        if (self.ihave_frames != 0 or self.ihave_asked != 0) return false;
+        for (self.shares) |share| {
+            if (share.count != 0) return false;
+        }
+        return std.mem.allEqual(u32, &self.held, 0);
+    }
+};
+
+/// Accounts by node id, not connection: reconnecting renews nothing (rules R10, R11). An account lasts
+/// while a connection of its node is open, something is charged to it, or it has used some of the
+/// heartbeat's allowance. A peer id stays bound to the account of its latest connection after it
+/// closes, so that what reclaim drops is given back through it.
+pub const Accounts = struct {
+    recs: PreallocMap(NodeId, Account),
+    of_peer: []u32,
+    node_of: []NodeId,
+    is_open: []bool,
+    limits: [Charge.count]u32,
+    ledgers: [2]Ledger,
+    pair_shares: []PairShare,
+
+    pub const none: u32 = std.math.maxInt(u32);
+
+    pub const Limits = struct {
+        held: [Charge.count]u32,
+        ledgers: [2]Ledger.Limits,
+    };
+
+    pub fn init(
+        allocator: Allocator,
+        accounts: usize,
+        max_peers: usize,
+        seed: u64,
+        limits: Limits,
+    ) Allocator.Error!Accounts {
+        var recs = try PreallocMap(NodeId, Account).init(allocator, accounts, seed);
+        errdefer recs.deinit(allocator);
+        const of_peer = try allocator.alloc(u32, max_peers);
+        errdefer allocator.free(of_peer);
+        const node_of = try allocator.alloc(NodeId, max_peers);
+        errdefer allocator.free(node_of);
+        const is_open = try allocator.alloc(bool, max_peers);
+        errdefer allocator.free(is_open);
+        const pair_shares = try allocator.alloc(PairShare, accounts);
+        @memset(pair_shares, .{});
+        @memset(of_peer, none);
+        @memset(node_of, @splat(0));
+        @memset(is_open, false);
+        return .{
+            .recs = recs,
+            .of_peer = of_peer,
+            .node_of = node_of,
+            .is_open = is_open,
+            .limits = limits.held,
+            .ledgers = .{ .{ .limits = limits.ledgers[0] }, .{ .limits = limits.ledgers[1] } },
+            .pair_shares = pair_shares,
+        };
+    }
+
+    pub fn deinit(self: *Accounts, allocator: Allocator) void {
+        allocator.free(self.pair_shares);
+        allocator.free(self.is_open);
+        allocator.free(self.node_of);
+        allocator.free(self.of_peer);
+        self.recs.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn len(self: *const Accounts) usize {
+        return self.recs.len();
+    }
+
+    pub fn limit(self: *const Accounts, kind: Charge) u32 {
+        return self.limits[@backingInt(kind)];
+    }
+
+    pub fn ledger(self: *const Accounts, hold: Hold) *const Ledger {
+        return &self.ledgers[@backingInt(hold)];
+    }
+
+    fn indexOf(self: *const Accounts, peer: PeerId) usize {
+        assert(peer < self.of_peer.len);
+        return @intCast(peer);
+    }
+
+    pub fn open(self: *Accounts, peer: PeerId, node_id: NodeId) void {
+        const p = self.indexOf(peer);
+        assert(!self.is_open[p]);
+        self.of_peer[p] = none;
+        self.node_of[p] = node_id;
+        self.is_open[p] = true;
+        _ = self.bind(peer);
+    }
+
+    pub fn close(self: *Accounts, peer: PeerId) void {
+        const p = self.indexOf(peer);
+        assert(self.is_open[p]);
+        self.is_open[p] = false;
+        const slot = self.of_peer[p];
+        if (slot == none) return;
+        const account = &self.recs.atSlot(slot).value;
+        assert(account.refs > 0);
+        account.refs -= 1;
+        self.settle(slot);
+    }
+
+    pub fn bind(self: *Accounts, peer: PeerId) ?u32 {
+        const p = self.indexOf(peer);
+        if (self.of_peer[p] != none) return self.of_peer[p];
+        if (!self.is_open[p]) return null;
+        const account = self.recs.getOrPut(self.node_of[p], .{}) catch return null;
+        account.refs += 1;
+        self.of_peer[p] = self.recs.slotOf(self.node_of[p]).?;
+        return self.of_peer[p];
+    }
+
+    pub fn bound(self: *const Accounts, peer: PeerId) ?u32 {
+        const slot = self.of_peer[self.indexOf(peer)];
+        return if (slot == none) null else slot;
+    }
+
+    pub fn at(self: *Accounts, slot: u32) *Account {
+        return &self.recs.atSlot(slot).value;
+    }
+
+    fn peek(self: *const Accounts, peer: PeerId) ?*const Account {
+        const slot = self.bound(peer) orelse return null;
+        assert(self.recs.live[slot]);
+        return &self.recs.slots[slot].value;
+    }
+
+    fn payer(self: *const Accounts, peer: PeerId) ?*const Account {
+        if (self.peek(peer)) |account| return account;
+        const p = self.indexOf(peer);
+        if (!self.is_open[p]) return null;
+        return self.recs.get(self.node_of[p]);
+    }
+
+    /// Drops the account in `slot` if nothing holds it, and with it the
+    /// binding of every peer id that names it.
+    pub fn settle(self: *Accounts, slot: u32) void {
+        if (!self.recs.atSlot(slot).value.idle() or self.pair_shares[slot].records != 0) return;
+        self.recs.removeAt(slot);
+        for (self.of_peer) |*held| {
+            if (held.* == slot) held.* = none;
+        }
+    }
+
+    pub fn count(self: *const Accounts, peer: PeerId, kind: Charge) u32 {
+        const account = self.peek(peer) orelse return 0;
+        return account.held[@backingInt(kind)];
+    }
+
+    pub fn hasRoom(self: *const Accounts, peer: PeerId, kind: Charge) bool {
+        if (self.payer(peer)) |account| return account.held[@backingInt(kind)] < self.limit(kind);
+        const p = self.indexOf(peer);
+        return self.is_open[p] and self.limit(kind) > 0 and self.recs.hasRoom(self.node_of[p]);
+    }
+
+    pub fn charge(self: *Accounts, peer: PeerId, kind: Charge) Error!void {
+        const slot = self.bind(peer) orelse return error.Full;
+        const held = &self.at(slot).held[@backingInt(kind)];
+        if (held.* >= self.limit(kind)) return error.Full;
+        held.* += 1;
+    }
+
+    pub fn chargeNode(self: *Accounts, node_id: NodeId, kind: Charge) Error!void {
+        const slot = self.recs.slotOf(node_id) orelse return error.Full;
+        const held = &self.at(slot).held[@backingInt(kind)];
+        if (held.* >= self.limit(kind)) return error.Full;
+        held.* += 1;
+    }
+
+    pub fn releaseNode(self: *Accounts, node_id: NodeId, kind: Charge) void {
+        self.releaseAt(self.recs.slotOf(node_id).?, kind);
+    }
+
+    pub fn countNode(self: *const Accounts, node_id: NodeId, kind: Charge) u32 {
+        const account = self.recs.get(node_id) orelse return 0;
+        return account.held[@backingInt(kind)];
+    }
+
+    pub fn release(self: *Accounts, peer: PeerId, kind: Charge) void {
+        self.releaseAt(self.bound(peer).?, kind);
+    }
+
+    pub fn releaseAt(self: *Accounts, slot: u32, kind: Charge) void {
+        const held = &self.at(slot).held[@backingInt(kind)];
+        assert(held.* > 0);
+        held.* -= 1;
+        self.settle(slot);
+    }
+
+    /// Returns the account's slot for `giveBack`: the buffer may outlive the peer id's binding.
+    pub fn reserve(self: *Accounts, hold: Hold, peer: PeerId, bytes: usize) Error!u32 {
+        const slot = self.bind(peer) orelse return error.Full;
+        const h = @backingInt(hold);
+        try self.ledgers[h].reserve(&self.at(slot).shares[h], bytes);
+        return slot;
+    }
+
+    /// Whether an answer of `bytes` has room to wait for its verdict beside what waits now and `kept`,
+    /// the room kept free for every ask that is out.
+    pub fn answerRoom(self: *const Accounts, peer: PeerId, bytes: usize, kept: Ledger.Share) bool {
+        const h = @backingInt(Hold.unverified);
+        const limits = &self.ledgers[h].limits;
+        if (self.ledgers[h].count +| kept.count >= limits.count) return false;
+        if (bytes > limits.bytes -| self.ledgers[h].bytes -| kept.bytes) return false;
+        const account = self.payer(peer) orelse return limits.count_per_peer > 0 and bytes <= limits.bytes_per_peer;
+        const share = &account.shares[h];
+        const asked: usize = account.held[@backingInt(Charge.asked)];
+        assert(account.asked_bytes == 0 or asked > 0);
+        return share.count +| asked < limits.count_per_peer and
+            bytes <= limits.bytes_per_peer -| share.bytes -| account.asked_bytes;
+    }
+
+    pub fn giveBack(self: *Accounts, hold: Hold, slot: u32, bytes: usize) void {
+        const h = @backingInt(hold);
+        self.ledgers[h].release(&self.at(slot).shares[h], bytes);
+        self.settle(slot);
+    }
+
+    pub fn resetBeat(self: *Accounts) void {
+        for (0..self.recs.capacity()) |at_slot| {
+            if (!self.recs.live[at_slot]) continue;
+            const slot: u32 = @intCast(at_slot);
+            const account = self.at(slot);
+            account.served_now = 0;
+            account.unwanted_now = 0;
+            account.ihave_frames = 0;
+            account.ihave_asked = 0;
+            self.settle(slot);
+        }
+    }
+
+    pub fn assertSound(self: *const Accounts) void {
+        var totals: [2]Ledger.Share = @splat(.{});
+        for (self.recs.slots, self.recs.live) |*entry, live| {
+            if (!live) continue;
+            for (entry.value.held, self.limits) |held, most| assert(held <= most);
+            for (entry.value.shares, self.ledgers) |share, ledger_of| {
+                assert(share.count <= ledger_of.limits.count_per_peer);
+                assert(share.bytes <= ledger_of.limits.bytes_per_peer);
+            }
+            for (&totals, entry.value.shares) |*total, share| {
+                total.count += share.count;
+                total.bytes += share.bytes;
+            }
+        }
+        for (totals, self.ledgers) |total, held| assert(total.count == held.count and total.bytes == held.bytes);
+    }
+};
+
+const PairBits = enum(u3) {
+    has,
+    pushed,
+    sent_to,
+    want,
+    offered,
+    offered_to,
+
+    const count: usize = 6;
+
+    fn mask(self: PairBits) u8 {
+        return @as(u8, 1) << @backingInt(self);
+    }
+};
+
+const Flags = packed struct(u8) {
+    claim_all: bool = false,
+    complete: bool = false,
+    first_push: bool = false,
+    offer_at: bool = false,
+    probe_served: bool = false,
+    /// Not kept alone: a pair that holds nothing else goes.
+    first_written: bool = false,
+    _: u2 = 0,
+};
+
+const Pair = struct {
+    words: [PairBits.count][bitmap_words]u64 = @splat(@splat(0)),
+    present: u8 = 0,
+    inverted: u8 = 0,
+    flags: Flags = .{},
+    have_ttl: u32 = 0,
+    push_ttl: u32 = 0,
+    beat: u32 = 0,
+    first_push: Timestamp = 0,
+    offer_at: Timestamp = 0,
+    /// The generation of the group's record a `claim_all` holding was written under, or zero. Only
+    /// against that claim is the peer's probe answered past what it holds (rule R11).
+    claim: u64 = 0,
+
+    fn has(self: *const Pair, field: PairBits) bool {
+        return self.present & field.mask() != 0;
+    }
+
+    fn dropBits(self: *Pair, field: PairBits) void {
+        self.present &= ~field.mask();
+    }
+
+    fn isEmpty(self: *const Pair) bool {
+        return self.present == 0 and !self.flags.offer_at and !self.flags.probe_served and self.claim == 0;
+    }
+};
+
+pub const PairKey = struct { PeerId, GroupId };
+
+/// Everything kept per peer and group. Every node has an equal share of the records (rule R10); a
+/// write past it is refused with `error.Full` and changes nothing.
+pub const Pairs = struct {
+    recs: PreallocMap(PairKey, Pair),
+    /// Borrowed from `Accounts`, which outlives the pairs.
+    owner_of: []const u32,
+    per_owner: []PairShare,
+    share: PairShare,
+    offering_peers: PeerSets(GroupId),
+    having_peers: PeerSets(GroupId),
+
+    pub fn init(
+        allocator: Allocator,
+        pairs: usize,
+        groups: usize,
+        accounts: *const Accounts,
+        seed: u64,
+    ) Allocator.Error!Pairs {
+        const max_peers = accounts.of_peer.len;
+        var recs = try PreallocMap(PairKey, Pair).init(allocator, pairs, tableSeed(seed, 0));
+        errdefer recs.deinit(allocator);
+        var offering_peers = try PeerSets(GroupId).init(allocator, groups, max_peers, tableSeed(seed, 1));
+        errdefer offering_peers.deinit(allocator);
+        const having_peers = try PeerSets(GroupId).init(allocator, groups, max_peers, tableSeed(seed, 2));
+        const peers = @max(1, max_peers);
+        return .{
+            .recs = recs,
+            .owner_of = accounts.of_peer,
+            .per_owner = accounts.pair_shares,
+            .share = .{ .records = std.math.cast(u32, pairs / peers) orelse std.math.maxInt(u32) },
+            .offering_peers = offering_peers,
+            .having_peers = having_peers,
+        };
+    }
+
+    pub fn deinit(self: *Pairs, allocator: Allocator) void {
+        self.having_peers.deinit(allocator);
+        self.offering_peers.deinit(allocator);
+        self.recs.deinit(allocator);
+        self.* = undefined;
+    }
+
+    pub fn offering(self: *const Pairs, group: *const GroupId) PeerBits {
+        return self.offering_peers.iterator(group.*);
+    }
+
+    pub fn having(self: *const Pairs, group: *const GroupId) PeerBits {
+        return self.having_peers.iterator(group.*);
+    }
+
+    pub fn clearOffered(self: *Pairs, group: *const GroupId, index: u32) void {
+        var it = self.offering_peers.iterator(group.*);
+        while (it.next()) |peer| {
+            const key: PairKey = .{ peer, group.* };
+            var value = self.offered(key) orelse continue;
+            value.clear(index);
+            _ = self.put(key, .offered, &value) catch unreachable;
+        }
+    }
+
+    pub fn len(self: *const Pairs) usize {
+        return self.recs.len();
+    }
+
+    pub fn isEmpty(self: *const Pairs) bool {
+        return self.recs.isEmpty();
+    }
+
+    pub fn countOf(self: *const Pairs, peer: PeerId) usize {
+        const owner = self.ownerOf(peer) orelse return 0;
+        return self.per_owner[owner].records;
+    }
+
+    fn ownerOf(self: *const Pairs, peer: PeerId) ?u32 {
+        assert(peer < self.owner_of.len);
+        const owner = self.owner_of[@intCast(peer)];
+        return if (owner == Accounts.none) null else owner;
+    }
+
+    fn load(_: *const Pairs, pair: *const Pair, field: PairBits) Bitmap {
+        return .fromRaw(pair.inverted & field.mask() != 0, pair.words[@backingInt(field)]);
+    }
+
+    fn bits(self: *const Pairs, key: PairKey, field: PairBits) ?Bitmap {
+        const pair = self.recs.get(key) orelse return null;
+        if (!pair.has(field)) return null;
+        return self.load(pair, field);
+    }
+
+    pub fn hasRoom(self: *const Pairs, key: PairKey) bool {
+        if (self.recs.containsKey(key)) return true;
+        const owner = self.ownerOf(key[0]) orelse return false;
+        return self.recs.hasRoom(key) and self.per_owner[owner].records < self.share.records;
+    }
+
+    fn rec(self: *Pairs, key: PairKey) Error!*Pair {
+        if (!self.hasRoom(key)) return error.Full;
+        const before = self.recs.len();
+        const pair = try self.recs.getOrPut(key, .{});
+        if (self.recs.len() != before) self.per_owner[self.ownerOf(key[0]).?].records += 1;
+        return pair;
+    }
+
+    fn forget(self: *Pairs, key: PairKey) void {
+        const share = &self.per_owner[self.ownerOf(key[0]).?];
+        assert(share.records > 0);
+        share.records -= 1;
+        _ = self.offering_peers.remove(key[1], key[0]);
+        _ = self.having_peers.remove(key[1], key[0]);
+    }
+
+    fn dropIfEmpty(self: *Pairs, key: PairKey) void {
+        const pair = self.recs.get(key) orelse return;
+        if (!pair.isEmpty()) return;
+        self.forget(key);
+        _ = self.recs.remove(key);
+    }
+
+    fn put(self: *Pairs, key: PairKey, field: PairBits, value: *const Bitmap) Error!*Pair {
+        if (!self.hasRoom(key)) return error.Full;
+        // Not kept where the index has no room: a pair the index lacks is
+        // not found.
+        switch (field) {
+            .offered => if (!self.offering_peers.hasRoom(key[1])) return error.Full,
+            .has => if (!self.having_peers.hasRoom(key[1])) return error.Full,
+            else => {},
+        }
+        const pair = try self.rec(key);
+        switch (field) {
+            .offered => self.offering_peers.insert(key[1], key[0]) catch unreachable,
+            .has => self.having_peers.insert(key[1], key[0]) catch unreachable,
+            else => {},
+        }
+        pair.words[@backingInt(field)] = value.words;
+        pair.present |= field.mask();
+        pair.inverted = (pair.inverted & ~field.mask()) | (if (value.inverted) field.mask() else 0);
+        return pair;
+    }
+
+    fn clearField(self: *Pairs, key: PairKey, field: PairBits) void {
+        const pair = self.recs.getMut(key) orelse return;
+        pair.dropBits(field);
+        switch (field) {
+            .offered => _ = self.offering_peers.remove(key[1], key[0]),
+            .has => _ = self.having_peers.remove(key[1], key[0]),
+            else => {},
+        }
+        self.dropIfEmpty(key);
+    }
+
+    pub fn peerHas(self: *const Pairs, key: PairKey) ?HaveEntry {
+        const pair = self.recs.get(key) orelse return null;
+        if (!pair.has(.has)) return null;
+        return .{
+            .bits = self.load(pair, .has),
+            .ttl = pair.have_ttl,
+            .claim_all = pair.flags.claim_all,
+            .complete = pair.flags.complete,
+        };
+    }
+
+    pub fn hasBits(self: *const Pairs, key: PairKey) Bitmap {
+        return self.bits(key, .has) orelse .empty;
+    }
+
+    pub fn setPeerHas(self: *Pairs, key: PairKey, entry: HaveEntry) Error!void {
+        const pair = try self.put(key, .has, &entry.bits);
+        pair.have_ttl = entry.ttl;
+        pair.flags.claim_all = entry.claim_all;
+        pair.flags.complete = entry.complete;
+    }
+
+    pub fn pushed(self: *const Pairs, key: PairKey) ?PushEntry {
+        const pair = self.recs.get(key) orelse return null;
+        if (!pair.has(.pushed)) return null;
+        return .{
+            .bits = self.load(pair, .pushed),
+            .first_push = if (pair.flags.first_push) pair.first_push else null,
+            .ttl = pair.push_ttl,
+        };
+    }
+
+    pub fn pushedBits(self: *const Pairs, key: PairKey) Bitmap {
+        return self.bits(key, .pushed) orelse .empty;
+    }
+
+    pub fn setPushed(self: *Pairs, key: PairKey, entry: PushEntry) Error!void {
+        const pair = try self.put(key, .pushed, &entry.bits);
+        pair.push_ttl = entry.ttl;
+        pair.flags.first_push = entry.first_push != null;
+        if (entry.first_push) |at| pair.first_push = at;
+    }
+
+    pub fn sentTo(self: *const Pairs, key: PairKey) ?Bitmap {
+        return self.bits(key, .sent_to);
+    }
+
+    pub fn setSentTo(self: *Pairs, key: PairKey, value: Bitmap) Error!void {
+        _ = try self.put(key, .sent_to, &value);
+    }
+
+    pub fn wantP(self: *const Pairs, key: PairKey) ?Bitmap {
+        return self.bits(key, .want);
+    }
+
+    pub fn setWantP(self: *Pairs, key: PairKey, value: Bitmap) Error!void {
+        _ = try self.put(key, .want, &value);
+    }
+
+    pub fn clearWantP(self: *Pairs, key: PairKey) void {
+        self.clearField(key, .want);
+    }
+
+    pub fn retainWantP(
+        self: *Pairs,
+        group: *const GroupId,
+        peers: []const PeerId,
+        context: anytype,
+        comptime keep: fn (@TypeOf(context), u32) bool,
+    ) void {
+        for (peers) |peer| {
+            const key: PairKey = .{ peer, group.* };
+            const held = self.bits(key, .want) orelse continue;
+            if (held.isUnbounded()) continue;
+            var next: Bitmap = .empty;
+            var it = held.iterator();
+            while (it.next()) |index| {
+                if (keep(context, index)) next.set(index);
+            }
+            if (next.isEmpty()) {
+                self.clearField(key, .want);
+            } else if (!next.eql(&held)) {
+                _ = self.put(key, .want, &next) catch unreachable;
+            }
+        }
+    }
+
+    pub fn offered(self: *const Pairs, key: PairKey) ?Bitmap {
+        return self.bits(key, .offered);
+    }
+
+    pub fn setOffered(self: *Pairs, key: PairKey, value: Bitmap) Error!void {
+        _ = try self.put(key, .offered, &value);
+    }
+
+    pub fn takeOffered(self: *Pairs, key: PairKey) ?Bitmap {
+        const value = self.bits(key, .offered);
+        if (self.recs.getMut(key)) |pair| {
+            pair.dropBits(.offered);
+            pair.flags.offer_at = false;
+            _ = self.offering_peers.remove(key[1], key[0]);
+            self.dropIfEmpty(key);
+        }
+        return value;
+    }
+
+    pub fn offeredTo(self: *const Pairs, key: PairKey) ?Bitmap {
+        return self.bits(key, .offered_to);
+    }
+
+    pub fn addOfferedTo(self: *Pairs, key: PairKey, value: *const Bitmap) Error!void {
+        if (value.isEmpty()) return;
+        const merged = (self.bits(key, .offered_to) orelse Bitmap.empty).bitOr(value);
+        _ = try self.put(key, .offered_to, &merged);
+    }
+
+    pub fn setOfferAt(self: *Pairs, key: PairKey, at: Timestamp) Error!void {
+        const pair = try self.rec(key);
+        pair.flags.offer_at = true;
+        pair.offer_at = at;
+    }
+
+    pub fn firstWritten(self: *const Pairs, key: PairKey) bool {
+        const pair = self.recs.get(key) orelse return false;
+        return pair.flags.first_written;
+    }
+
+    /// Kept only where the pair has a record of something else besides.
+    pub fn setFirstWritten(self: *Pairs, key: PairKey) void {
+        const pair = self.recs.getMut(key) orelse return;
+        pair.flags.first_written = true;
+    }
+
+    pub fn probeServed(self: *const Pairs, key: PairKey) bool {
+        const pair = self.recs.get(key) orelse return false;
+        return pair.flags.probe_served;
+    }
+
+    pub fn setProbeServed(self: *Pairs, key: PairKey) Error!void {
+        const pair = try self.rec(key);
+        pair.flags.probe_served = true;
+    }
+
+    pub fn clearProbeServed(self: *Pairs, key: PairKey) void {
+        const pair = self.recs.getMut(key) orelse return;
+        pair.flags.probe_served = false;
+        self.dropIfEmpty(key);
+    }
+
+    pub fn claimSent(self: *const Pairs, key: PairKey, generation: u64) bool {
+        assert(generation != 0);
+        const pair = self.recs.get(key) orelse return false;
+        return pair.claim == generation;
+    }
+
+    /// Before the claim is written: one that cannot be recorded is not
+    /// made.
+    pub fn setClaimSent(self: *Pairs, key: PairKey, generation: u64) Error!void {
+        assert(generation != 0);
+        const pair = try self.rec(key);
+        pair.claim = generation;
+    }
+
+    fn Keeper(comptime Context: type, comptime keep: fn (Context, *const PairKey) bool) type {
+        return struct {
+            owner: *Pairs,
+            context: Context,
+
+            fn call(keeper: *@This(), key: *const PairKey, _: *Pair) bool {
+                if (keep(keeper.context, key)) return true;
+                keeper.owner.forget(key.*);
+                return false;
+            }
+        };
+    }
+
+    pub fn retain(
+        self: *Pairs,
+        context: anytype,
+        comptime keep: fn (@TypeOf(context), *const PairKey) bool,
+    ) void {
+        const K = Keeper(@TypeOf(context), keep);
+        var keeper: K = .{ .owner = self, .context = context };
+        self.recs.retain(&keeper, K.call);
+    }
+
+    pub fn sweep(
+        self: *Pairs,
+        which: Pass,
+        budget: *u32,
+        context: anytype,
+        comptime keep: fn (@TypeOf(context), *const PairKey) bool,
+    ) bool {
+        const K = Keeper(@TypeOf(context), keep);
+        var keeper: K = .{ .owner = self, .context = context };
+        return self.recs.sweep(which, budget, &keeper, K.call);
+    }
+
+    pub const Expired = union(enum) {
+        holding: Bitmap,
+        offers: Bitmap,
+    };
+
+    /// One heartbeat, in steps. TTLs count down once a pair per `beat`, which differs from the last
+    /// heartbeat's. A pair left with nothing is removed.
+    pub fn heartbeat(
+        self: *Pairs,
+        beat: u32,
+        offer_cutoff: Timestamp,
+        budget: *u32,
+        context: anytype,
+        comptime expired: fn (@TypeOf(context), PeerId, GroupId, Expired) void,
+    ) bool {
+        const Step = struct {
+            owner: *Pairs,
+            beat: u32,
+            offer_cutoff: Timestamp,
+            context: @TypeOf(context),
+
+            fn keep(step: *@This(), key: *const PairKey, pair: *Pair) bool {
+                const owner = step.owner;
+                if (pair.beat != step.beat) {
+                    pair.beat = step.beat;
+                    if (pair.has(.has)) {
+                        if (pair.have_ttl > 1) {
+                            pair.have_ttl -= 1;
+                        } else {
+                            expired(step.context, key[0], key[1], .{ .holding = owner.load(pair, .has) });
+                            pair.dropBits(.has);
+                            _ = owner.having_peers.remove(key[1], key[0]);
+                            pair.dropBits(.sent_to);
+                            pair.flags.claim_all = false;
+                            pair.flags.complete = false;
+                        }
+                    }
+                    if (pair.has(.pushed)) {
+                        if (pair.push_ttl > 1) {
+                            pair.push_ttl -= 1;
+                        } else {
+                            pair.dropBits(.pushed);
+                            pair.flags.first_push = false;
+                        }
+                    }
+                }
+                if (pair.flags.offer_at and pair.offer_at < step.offer_cutoff) {
+                    if (pair.has(.offered)) {
+                        expired(step.context, key[0], key[1], .{ .offers = owner.load(pair, .offered) });
+                    }
+                    pair.dropBits(.offered);
+                    pair.flags.offer_at = false;
+                    _ = owner.offering_peers.remove(key[1], key[0]);
+                }
+                if (!pair.isEmpty()) return true;
+                owner.forget(key.*);
+                return false;
+            }
+        };
+        var step: Step = .{ .owner = self, .beat = beat, .offer_cutoff = offer_cutoff, .context = context };
+        return self.recs.sweep(.periodic, budget, &step, Step.keep);
+    }
+};
+
+test {
+    _ = @import("state_test.zig");
+}

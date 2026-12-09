@@ -65,7 +65,39 @@ test "application Gloas shares admit every configured topic maximum within the t
     const execution = try policy.execution(boundaries, &processing, budget);
     try std.testing.expect(limits.bytes(&execution) <= budget.bytes);
     try std.testing.expect(limits.items(&execution) <= budget.items);
-    for (boundaries) |boundary| for (boundary.rules, execution) |rule, share| {
+    for (boundaries) |boundary| for (boundary.rules[0..limits.kind_count], execution) |rule, share| {
         try std.testing.expect(share.bytes >= rule.ssz_max);
     };
+}
+
+test "the segment topic takes no processor or execution share and leaves every share as it was" {
+    var input = if (preset.active_preset == .minimal) config.minimal.chain_config else config.mainnet.chain_config;
+    input.ALTAIR_FORK_EPOCH = 0;
+    input.BELLATRIX_FORK_EPOCH = 0;
+    input.CAPELLA_FORK_EPOCH = 0;
+    input.DENEB_FORK_EPOCH = 0;
+    input.ELECTRA_FORK_EPOCH = 0;
+    input.FULU_FORK_EPOCH = 0;
+    input.GLOAS_FORK_EPOCH = 0;
+    input.BLOB_SCHEDULE = &.{};
+    input.MAX_PAYLOAD_SIZE = @import("gossipsub/constants.zig").MAX_PAYLOAD_SIZE;
+    const beacon = config.BeaconConfig.init(input, @splat(0));
+    var results: [2]struct { processing: limits.Limits, execution: limits.Limits, validations: usize, arena: usize } = undefined;
+    for (&results, [_]bool{ false, true }) |*result, seacast| {
+        const derived = try chain.Config.initWith(&beacon, .{ .serve_light_clients = true, .seacast = seacast });
+        try std.testing.expectEqual(seacast, derived.hasSegmentTopic());
+        const boundaries = derived.topics[0..derived.boundary_count];
+        result.processing = try policy.processor(boundaries, 1_000_000);
+        result.execution = try policy.execution(boundaries, &result.processing, .{});
+        var gossip = try policy.gossip(&beacon.chain);
+        try gossip.setPayloadLimits(&result.processing);
+        result.validations = gossip.validation_capacity;
+        result.arena = gossip.mcache_arena_bytes;
+        _ = try @import("gossip_processor/options.zig").Options.resolve(result.processing, result.execution, boundaries, &.{}, 1);
+        try std.testing.expectEqual(limits.Limits, @TypeOf(gossip.activeSendLimits()));
+    }
+    try std.testing.expectEqualDeep(results[0], results[1]);
+    try std.testing.expectEqual(topics.kind_count - 1, limits.kind_count);
+    try std.testing.expect(!limits.processed(.execution_payload_segment));
+    for (limits.priority) |kind| try std.testing.expect(limits.processed(kind));
 }

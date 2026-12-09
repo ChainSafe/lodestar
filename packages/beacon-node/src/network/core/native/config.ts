@@ -215,6 +215,7 @@ export function createNativeConfig(
   const listeners = nativeListeners(opts.localMultiaddrs, true);
   const application: Omit<NativeApplicationConfig, "logLevel"> = {
     traceGossip: opts.native?.traceGossip,
+    seacast: opts.native?.seacast,
     ...(opts.xrayAddress ? {xray: {address: opts.xrayAddress, waitForAttach: opts.xrayWaitForAttach ?? false}} : {}),
     transport: {
       initialCongestionWindowPackets: opts.native?.initialCongestionWindowPackets,

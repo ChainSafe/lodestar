@@ -46,6 +46,8 @@ export function hasGlobalIPv6Address(interfaces = os.networkInterfaces()): boole
 export type NetworkArgs = {
   "network.backend"?: "libp2p" | "native";
   "network.native.traceGossip"?: boolean;
+  "network.native.seacastUplinkBps"?: number;
+  "network.native.seacastDevnetFirstSeenDomain"?: boolean;
   "network.native.receiveBudgetBytes"?: number;
   "network.native.initialCongestionWindowPackets"?: number;
   "network.native.receiveDatagramsPerTurn"?: number;
@@ -210,8 +212,19 @@ export function parseArgs(args: NetworkArgs): IBeaconNodeOptions["network"] {
     }
   }
 
+  const seacastUplinkBps = args["network.native.seacastUplinkBps"];
+  if (seacastUplinkBps === undefined && args["network.native.seacastDevnetFirstSeenDomain"] !== undefined) {
+    throw new YargsError("network.native.seacastDevnetFirstSeenDomain requires network.native.seacastUplinkBps");
+  }
   const native = {
     traceGossip: args["network.native.traceGossip"],
+    seacast:
+      seacastUplinkBps === undefined
+        ? undefined
+        : {
+            uplinkBps: seacastUplinkBps,
+            devnetFirstSeenDomain: args["network.native.seacastDevnetFirstSeenDomain"],
+          },
     receiveBudgetBytes: args["network.native.receiveBudgetBytes"],
     initialCongestionWindowPackets: args["network.native.initialCongestionWindowPackets"],
     receiveDatagramsPerTurn: args["network.native.receiveDatagramsPerTurn"],
@@ -280,6 +293,22 @@ export const options: CliCommandOptions<NetworkArgs> = {
     type: "boolean",
     group: "network",
     description: "Emit bounded lifecycle logs for blocks and a stable 1/64 sample of columns",
+    defaultDescription: "false",
+    hidden: true,
+  },
+  "network.native.seacastUplinkBps": {
+    type: "number",
+    group: "network",
+    description:
+      "Run SEACAST on the execution payload segment topic, with this node's uplink in bits per second. Fixed at startup",
+    defaultDescription: "disabled",
+    hidden: true,
+  },
+  "network.native.seacastDevnetFirstSeenDomain": {
+    type: "boolean",
+    group: "network",
+    description:
+      "SEACAST on devnets whose bids commit no segment descriptor: take the first groups seen for a slot as authentic",
     defaultDescription: "false",
     hidden: true,
   },

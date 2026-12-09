@@ -186,6 +186,19 @@ export interface NativeResources {
 export interface NativeApplicationConfig extends NativeRuntimeConfig {
   /** Bounded lifecycle logs for blocks and a stable 1/64 column sample. Defaults to false. */
   traceGossip?: boolean;
+  /**
+   * Runs SEACAST on the execution payload segment topic of every fork that has the payload topic.
+   * Fixed at startup. Omitted: no segment topic, no SEACAST state.
+   */
+  seacast?: {
+    /** The node's uplink in bits per second, 1e6 to 1e11. */
+    uplinkBps: number;
+    /**
+     * Devnets whose bids commit no segment descriptor: take the first groups seen for a slot as authentic.
+     * Defaults to false, where a group is authentic only if an installed block's bid commits it.
+     */
+    devnetFirstSeenDomain?: boolean;
+  };
   /** Native exporter. Disabled by default. Owns bounded capture/replay and a dedicated thread. */
   xray?: {
     /** Filesystem Unix socket or numeric IP:port. */
@@ -515,12 +528,20 @@ export interface NativeResolvedLimits {
   readonly incomingCapacity: number;
   /** Shortest configured slot duration, also the maximum lifetime of queued publications. */
   readonly publicationMaxWaitMs: number;
+  /** SEACAST runs: the option was given and a scheduled fork has the execution payload segment topic. */
+  readonly seacast: boolean;
 }
 
 export interface GossipMessage {
   readonly attestationData: string | null;
   readonly slot: bigint | null;
-  readonly peerId: PeerIdStr;
+  /** The sender. Null for a decoded message: no peer sent it whole. */
+  readonly peerId: PeerIdStr | null;
+  /**
+   * Rebuilt from SEACAST segments of several peers. It has no sender to report or to ask more of: `peerId` is
+   * null, `connection` names none and `endpoint` is null.
+   */
+  readonly decoded: boolean;
   readonly connection: NativeConnection;
   readonly endpoint: IpEndpoint | null;
   readonly topic: string;
@@ -543,7 +564,8 @@ export interface DependencyCheck {
   readonly parentBlockHash: Uint8Array | null;
   readonly root: Uint8Array;
   readonly slot: bigint;
-  readonly peerId: PeerIdStr;
+  /** The sender of the message the check is for. Null for a message decoded from SEACAST segments. */
+  readonly peerId: PeerIdStr | null;
   readonly topic: string;
 }
 
@@ -632,6 +654,15 @@ export interface NativeNetwork {
   updateStatus(status: NetworkStatusUpdate): Promise<void>;
   /** Copies `root` before returning. Throws InvalidNetworkBytes unless it is a 32-byte Uint8Array. */
   blockImported(root: Uint8Array): void;
+  /**
+   * Tells SEACAST of an imported block whose payload segments it may now take. `segmentCommitment` is the 32-byte
+   * segment group id the block's bid commits, or null for a bid that commits none, as the Gloas and Heze bids:
+   * such a block authenticates no group, and only the devnet first-seen domain then takes segments.
+   * Rejects with NetworkSeacastDisabled unless `limits.seacast`.
+   */
+  seacastBlockInstalled(root: Uint8Array, slot: bigint, segmentCommitment: Uint8Array | null): Promise<void>;
+  /** The block left the live window or the chain: a segment group it alone committed ends. */
+  seacastBlockRemoved(root: Uint8Array): Promise<void>;
   /**
    * Supply only the origin captured with the reported work. Omit it when unknown; a current peer snapshot cannot
    * establish where earlier work came from. Identity-only reports never acquire endpoint attribution.

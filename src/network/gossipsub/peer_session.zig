@@ -55,7 +55,7 @@ pub const Session = struct {
     /// writable event.
     pub fn writable(self: *const Session) bool {
         const tx = &self.io.tx;
-        return self.outStream() != null and tx.ready and (tx.pending() or tx.subscription_dirty.count() > 0);
+        return self.outStream() != null and tx.ready and (tx.pending() or tx.subscription_dirty.count() > 0 or tx.seacast_pending or tx.active == .seacast);
     }
 
     /// The earliest IO deadline or outbound retry.

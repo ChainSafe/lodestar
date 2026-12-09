@@ -16,6 +16,8 @@ const Progress = @import("turn.zig").Progress;
 const Now = @import("../types.zig").Now;
 const MessageId = topic_mod.MessageId;
 const trace = @import("trace.zig");
+const seacast_control = @import("seacast/control.zig");
+const seacast_inbound = @import("seacast/inbound.zig");
 const assert = std.debug.assert;
 
 pub fn receiveItem(self: *Gossipsub, session: sessions_mod.SessionRef, item: protobuf.Item, turn: *Turn, peer: *Credits) Progress {
@@ -33,6 +35,7 @@ pub fn receiveItem(self: *Gossipsub, session: sessions_mod.SessionRef, item: pro
             if (self.sessions.rows[index].outStream() != null) {
                 switch (item) {
                     .ihave => |ihave| {
+                        if (self.seacast) |binding| if (seacast_inbound.ihave(self, binding, index, ihave, turn, peer)) |progress| return progress;
                         const workspace = turn.workspace(peer);
                         if (!workspace.chargeWork(&self.options, ihaveWork(self, ihave.body.len))) return .credits;
                         onIhave(self, index, ihave, now);
@@ -40,11 +43,15 @@ pub fn receiveItem(self: *Gossipsub, session: sessions_mod.SessionRef, item: pro
                     .iwant => |iwant| {
                         const workspace = turn.workspace(peer);
                         if (!workspace.chargeWork(&self.options, iwantWork(self, iwant.body.len))) return .credits;
+                        if (self.seacast) |binding| seacast_inbound.iwant(self, binding, index, iwant, turn);
                         onIwant(self, index, iwant, now);
                     },
                     .graft => |name| onGraft(self, index, name, now),
                     .prune => |prune| onPrune(self, index, prune, now),
-                    .idontwant => |ids| onIdontwant(self, index, ids, now),
+                    .idontwant => |ids| {
+                        if (self.seacast) |binding| if (seacast_inbound.idontwant(self, binding, index, ids, turn, peer) != .done) return .credits;
+                        onIdontwant(self, index, ids, now);
+                    },
                     else => unreachable,
                 }
             }
@@ -55,6 +62,9 @@ pub fn receiveItem(self: *Gossipsub, session: sessions_mod.SessionRef, item: pro
 
 fn onMessage(self: *Gossipsub, index: u16, msg: protobuf.Message, turn: *Turn, peer: *Credits) Progress {
     const now = turn.now;
+    if (self.seacast) |binding| if (self.overlay.namespace.lookup(msg.topic)) |match| {
+        if (match.kind == .execution_payload_segment) return seacast_inbound.message(self, binding, index, match.ordinal, msg.data, turn, peer);
+    };
     const context = self.messageContext();
     const workspace = turn.workspace(peer);
     const source: messages_mod.Source = .{ .peer = self.logical(index), .session = self.sessions.ref(index), .connection = self.sessions.rows[index].conn, .endpoint = self.sessions.rows[index].receive_endpoint };
@@ -85,6 +95,7 @@ fn onMessage(self: *Gossipsub, index: u16, msg: protobuf.Message, turn: *Turn, p
         },
         .duplicate => |id| {
             counts.duplicate +|= 1;
+            if (self.seacast) |binding| binding.noteWhole(index, &id);
             resolvePromises(self, turn, peer, id);
             return .done;
         },
@@ -197,6 +208,7 @@ fn onIwant(self: *Gossipsub, index: u16, iwant: protobuf.IdList, now: Now) void 
     while (it.next() catch return) |id_bytes| {
         if (examined >= constants.max_iwant_ids_per_rpc) break;
         examined += 1;
+        if (self.seacast != null and seacast_control.isSeacast(id_bytes)) continue;
         if (id_bytes.len != constants.message_id_length) continue;
         const id: MessageId = id_bytes[0..constants.message_id_length].*;
         const outcome: IwantOutcome = switch (self.messages.serve(&self.sessions.rows[index].io.tx, self.logical(index), id, Gossipsub.delivery_limits, now.millis())) {
@@ -238,6 +250,7 @@ fn onIdontwant(self: *Gossipsub, index: u16, idontwant: protobuf.IdList, now: No
     var it = idontwant.ids();
     while (it.next() catch return) |id_bytes| {
         if (io.idontwant_recv >= constants.max_idontwant_per_heartbeat) break;
+        if (self.seacast != null and seacast_control.isSeacast(id_bytes)) continue;
         io.idontwant_recv += 1;
         if (id_bytes.len != constants.message_id_length) continue;
         self.sessions.suppress(index, id_bytes[0..constants.message_id_length].*, now.millis(), constants.mcache_len * self.options.heartbeat_interval_ms);
