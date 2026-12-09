@@ -276,6 +276,39 @@ export class AggregateDissemination {
   };
 
   /**
+   * The announce omission the WOOF spec allows: metadata to `peer` may be skipped while it is
+   * known to hold every chunk of the aggregate, since a complete peer requests nothing, pushes
+   * nothing, and learns nothing from our `have`. Known means the peer announced the chunk or
+   * sent it to us; a chunk this node sent the peer does not count, since that send may have been
+   * dropped before delivery. A peer merely covering the chunks we announce still hears from us,
+   * so its push phase does not push us chunks we already hold.
+   */
+  mayOmitMetadata = (objectId: Uint8Array, peer: PeerId): boolean => {
+    const aggregate = this.tracked.get(keyOfBytes(objectId));
+    if (aggregate == null || aggregate.invalid) {
+      return false;
+    }
+
+    const peerState = aggregate.peers.get(peer.toString());
+    if (peerState == null) {
+      return false;
+    }
+
+    const requested = peerState.requested;
+    if (requested != null && aggregate.chunks[requested.index] === null) {
+      return false;
+    }
+
+    for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+      if (!peerState.announced[index] && !peerState.receivedChunks.has(index)) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  /**
    * The next chunk for `peer`, one per call: a chunk it asked for, or else a chunk to push to it.
    * What the peer holds comes from `onPeerMetadata` and `onPieces`, not from the view passed here,
    * which also holds what this node assumed about the peer.

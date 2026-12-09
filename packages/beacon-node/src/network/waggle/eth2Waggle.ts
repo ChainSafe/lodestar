@@ -173,6 +173,7 @@ export class Eth2Waggle {
       {
         getMetadata: engine.getMetadata,
         getPieces: engine.getPieces,
+        mayOmitMetadata: engine.mayOmitMetadata,
         onPieces: engine.onPieces,
         onMetadata: engine.onMetadata,
         onPeerMetadata: engine.onPeerMetadata,

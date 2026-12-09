@@ -104,6 +104,13 @@ export interface TopicHandler {
   ): {pieces: Uint8Array; remoteMetadataAfter?: Uint8Array} | undefined;
 
   /**
+   * True when metadata to `peer` may be omitted: the application knows the
+   * peer could neither act on it nor learn from it, such as a peer already
+   * holding the complete object. Leave undefined to always send.
+   */
+  mayOmitMetadata?(objectId: Uint8Array, peer: PeerId): boolean;
+
+  /**
    * Validate and ingest received pieces. `gainedPieces` drives forwarding:
    * only an accepted frame that gained pieces triggers the dissemination step.
    * `senderMetadata`, when returned, replaces our stored view of the sender;

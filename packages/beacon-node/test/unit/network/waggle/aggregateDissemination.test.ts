@@ -322,6 +322,46 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(decodeMetadata(receiver.engine.getMetadata(objectId, bystander)).have.length).toBe(3);
   });
 
+  it("announcements may be omitted only to a peer known to hold every chunk we announce", () => {
+    const origin = node();
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const [holding, behind, unknown] = peers;
+
+    origin.engine.onPeerMetadata({from: holding, objectId, metadata: encodeMetadata(allChunks)});
+    origin.engine.onPeerMetadata({from: behind, objectId, metadata: encodeMetadata([0, 1])});
+
+    expect(origin.engine.mayOmitMetadata(objectId, holding)).toBe(true);
+    expect(origin.engine.mayOmitMetadata(objectId, behind)).toBe(false);
+    expect(origin.engine.mayOmitMetadata(objectId, unknown)).toBe(false);
+  });
+
+  it("a chunk only this node sent the peer does not enable omission until the peer confirms it", () => {
+    const origin = node();
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const [peer] = peers;
+    const allButOne = allChunks.filter((index) => index !== 5);
+
+    origin.engine.onPeerMetadata({from: peer, objectId, metadata: encodeMetadata(allButOne)});
+    const served = origin.engine.getPieces(objectId, undefined, peer);
+    expect(decodePiece((served as {pieces: Uint8Array}).pieces).chunk.index).toBe(5);
+    expect(origin.engine.mayOmitMetadata(objectId, peer)).toBe(false);
+
+    origin.engine.onPeerMetadata({from: peer, objectId, metadata: encodeMetadata(allChunks)});
+    expect(origin.engine.mayOmitMetadata(objectId, peer)).toBe(true);
+  });
+
+  it("a pending request keeps metadata flowing to a peer that holds everything", () => {
+    const receiver = node();
+    const [originPeer] = peers;
+
+    const announcement = encodeMetadata(allChunks);
+    expect(receiver.engine.onMetadata({from: originPeer, objectId, metadata: announcement})).toBe("track");
+    expect(receiver.engine.onPeerMetadata({from: originPeer, objectId, metadata: announcement})).toBe("track");
+    vi.advanceTimersByTime(REQUEST_DELAY_MS + TICK_INTERVAL_MS);
+
+    expect(receiver.engine.mayOmitMetadata(objectId, originPeer)).toBe(false);
+  });
+
   it("a peer whose have shrinks or that asks for a chunk it announced breaks the rules", () => {
     const origin = node();
     const [peer, other] = peers;

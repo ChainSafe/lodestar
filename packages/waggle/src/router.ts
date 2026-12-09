@@ -30,11 +30,20 @@ export interface RouterHandler {
     view: Uint8Array | undefined,
     peer: string
   ): {pieces: Uint8Array; remoteMetadataAfter?: Uint8Array} | undefined;
+  /**
+   * True when metadata to the peer may be omitted: the application knows the peer could neither
+   * act on it nor learn from it. Absent means always send.
+   */
+  mayOmitMetadata?(peer: string): boolean;
 }
 
 export type Selector = (candidates: string[], count: number) => string[];
 
 function metadataFor(peer: string, state: RouterState, handler: RouterHandler): Uint8Array | undefined {
+  if (handler.mayOmitMetadata?.(peer) === true) {
+    return undefined;
+  }
+
   const ours = handler.getMetadata(peer);
 
   if (ours == null) {
@@ -75,7 +84,8 @@ function cap(candidates: string[], fanout: number, selector: Selector): string[]
  * and what makes full dissemination achievable. An advertise trigger sends
  * metadata only, to `metadataFanout` peers whose last-sent metadata differs.
  * Metadata byte-identical to the last metadata sent to that peer is never
- * sent again.
+ * sent again, and no metadata goes to a peer the handler deems past needing
+ * it (`mayOmitMetadata`).
  */
 export function planDissemination(
   trigger: DisseminationTrigger,
