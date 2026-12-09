@@ -338,7 +338,9 @@ docker run --rm -i --init --entrypoint /opt/fuzz/bin/fuzz-ssz_basic \
 ## Adding a New Target
 
 1. Create `src/fuzz_<name>.zig` exporting `zig_fuzz_init` and
-   `zig_fuzz_test` with `callconv(.c)`.
+   `zig_fuzz_test` with `callconv(.c)`, and declaring
+   `pub const panic = @import("panic.zig").panic;`. Allocate large buffers in
+   `zig_fuzz_init`, not as globals.
 2. Add the name to the `fuzzers` array in `build.zig`. If the target links
    against blst (i.e. it uses BLS operations), set extra_libs if you're facing similar situation that bls has: e.g., `.extra_libs = &.{dep_blst.artifact("blst")}`.
 3. Create `corpus/<name>-initial/` with hand-crafted seed files.
