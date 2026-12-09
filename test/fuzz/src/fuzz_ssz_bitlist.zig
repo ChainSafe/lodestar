@@ -53,7 +53,7 @@ fn fuzzBitList(
     data: []const u8,
 ) void {
     var value: BitListT.Type = BitListT.Type.empty;
-    BitListT.deserializeFromBytes(
+    BitListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -63,7 +63,7 @@ fn fuzzBitList(
     assert(value.bit_len <= BitListT.limit);
     // Postcondition: serialized form must be non-empty
     // (sentinel bit requires at least 1 byte).
-    const serialized_size = BitListT.serializedSize(&value);
+    const serialized_size = BitListT.value.serializedSize(&value);
     assert(serialized_size > 0);
 
     // Round-trip invariant.
@@ -71,7 +71,7 @@ fn fuzzBitList(
         u8,
         serialized_size,
     ) catch return;
-    const written = BitListT.serializeIntoBytes(
+    const written = BitListT.value.toBytes(
         &value,
         output,
     );

@@ -144,6 +144,20 @@ describe("NativeBeaconStateView", () => {
     expect(forkSeqAccessCount).toBe(1);
   });
 
+  it.each(["toValue", "serialize", "serializeValidators", "getAllValidators", "getAllBalances"] as const)(
+    "does not cache one-time method %s",
+    (method) => {
+      const fn = vi.fn(() => ({}));
+      const binding = {[method]: fn} as unknown as IBeaconStateViewNative;
+      const view = new NativeBeaconStateView(config, binding);
+
+      view[method]();
+      view[method]();
+
+      expect(fn).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it("releases the native binding", () => {
     const binding = {
       release: vi.fn(),

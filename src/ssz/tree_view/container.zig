@@ -3,6 +3,7 @@ const Allocator = std.mem.Allocator;
 const Node = @import("persistent_merkle_tree").Node;
 const Gindex = @import("persistent_merkle_tree").Gindex;
 const isBasicType = @import("../type/type_kind.zig").isBasicType;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const isFixedType = @import("../type/type_kind.zig").isFixedType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
@@ -46,6 +47,9 @@ pub fn ContainerTreeView(comptime ST: type) type {
         pub const SszType = ST;
 
         const Self = @This();
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -325,32 +329,15 @@ pub fn ContainerTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.root, self.pool, out);
+            return try ST.tree.toBytes(self.root, self.pool, out);
         }
 
         /// Get the serialized size of this tree view.
         pub fn serializedSize(self: *Self) !usize {
             try self.commit();
-            if (comptime isFixedType(ST)) {
-                return ST.fixed_size;
-            } else {
-                return ST.tree.serializedSize(self.root, self.pool);
-            }
-        }
-
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            const self = try Self.init(allocator, pool, root);
-            return self;
+            return ST.tree.serializedSize(self.root, self.pool);
         }
 
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
@@ -391,7 +378,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
             const ChildST = ST.getFieldType(field_name);
             if (comptime isBasicType(ChildST)) {
                 if (self.child_data[field_index]) |child_value| {
-                    try ChildST.hashTreeRoot(&child_value, &self.field_root_cache[field_index]);
+                    try ChildST.value.hashTreeRoot(&child_value, &self.field_root_cache[field_index]);
                     return &self.field_root_cache[field_index];
                 }
                 const node = try self.root.getNode(self.pool, comptime ST.getFieldGindex(field_name));
@@ -504,6 +491,9 @@ pub fn StructContainerTreeView(comptime ST: type) type {
 
         const Self = @This();
 
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
+
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
             errdefer allocator.destroy(ptr);
@@ -598,22 +588,10 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             return &self.field_root_cache[field_index];
         }
 
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
             _ = allocator;
             try self.commit();
-            try ST.clone(&self.value, out);
+            try ST.value.clone(&self.value, out);
         }
 
         pub fn Field(comptime field_name: []const u8) type {
@@ -649,12 +627,12 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             try self.set(field_name, value.*);
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return ST.serializeIntoBytes(&self.value, out);
+            return ST.value.toBytes(&self.value, out);
         }
 
-        pub fn serializedSize(_: *const Self) usize {
+        pub fn serializedSize(_: *const Self) !usize {
             return ST.fixed_size;
         }
     };

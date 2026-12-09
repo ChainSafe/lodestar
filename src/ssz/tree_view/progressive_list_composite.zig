@@ -6,6 +6,7 @@ const isFixedType = @import("../type/type_kind.zig").isFixedType;
 
 const progressive = @import("../type/progressive.zig");
 const CompositeChunks = @import("chunks.zig").CompositeChunks;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -49,6 +50,9 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
             if (self.chunks.children_data.contains(gindex) or self.chunks.state.children_nodes.contains(gindex)) return;
             try self.chunks.setValue(index, &ST.Element.default_value);
         }
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const len = try ST.tree.length(root, pool);
@@ -122,12 +126,6 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
         pub fn hashTreeRoot(self: *Self) !*const [32]u8 {
             try self.commit();
             return self.chunks.state.root.getRoot(self.chunks.state.pool);
-        }
-
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
         }
 
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
@@ -320,8 +318,8 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
                 // Variable-size elements: toValue reads `out` (it resizes embedded ArrayLists),
                 // so initialize it before the call.
                 var value = ST.Element.init;
-                errdefer if (comptime @hasDecl(ST.Element, "deinit")) {
-                    ST.Element.deinit(allocator, &value);
+                errdefer if (comptime @hasDecl(ST.Element.value, "deinit")) {
+                    ST.Element.value.deinit(allocator, &value);
                 };
 
                 try ST.Element.tree.toValue(allocator, node, self.tree_view.chunks.state.pool, &value);
@@ -407,21 +405,15 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.chunks.state.root, self.chunks.state.pool, out);
+            return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.
         pub fn serializedSize(self: *Self) !usize {
             try self.commit();
             return try ST.tree.serializedSize(self.chunks.state.root, self.chunks.state.pool);
-        }
-
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return Self.init(allocator, pool, root);
         }
 
         fn updateListLength(self: *Self) !void {

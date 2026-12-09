@@ -32,9 +32,9 @@ const config = @import("config");
 const SerializeAttestation = struct {
     attestation: *Attestation.Type,
     pub fn run(self: *SerializeAttestation, allocator: std.mem.Allocator) void {
-        const out = allocator.alloc(u8, Attestation.serializedSize(self.attestation)) catch unreachable;
+        const out = allocator.alloc(u8, Attestation.value.serializedSize(self.attestation)) catch unreachable;
         defer allocator.free(out);
-        _ = Attestation.serializeIntoBytes(self.attestation, out);
+        _ = Attestation.value.toBytes(self.attestation, out);
     }
 };
 
@@ -43,7 +43,7 @@ const SerializeAttestationNoAlloc = struct {
     out: []u8,
     pub fn run(self: *SerializeAttestationNoAlloc, allocator: std.mem.Allocator) void {
         _ = allocator;
-        _ = Attestation.serializeIntoBytes(self.attestation, self.out);
+        _ = Attestation.value.toBytes(self.attestation, self.out);
     }
 };
 
@@ -53,8 +53,8 @@ const DeserializeAttestation = struct {
         const out = allocator.create(Attestation.Type) catch unreachable;
         defer allocator.destroy(out);
         out.* = Attestation.default_value;
-        defer Attestation.deinit(allocator, out);
-        Attestation.deserializeFromBytes(allocator, self.bytes, out) catch unreachable;
+        defer Attestation.value.deinit(allocator, out);
+        Attestation.bytes.toValue(allocator, self.bytes, out) catch unreachable;
     }
 };
 
@@ -64,8 +64,8 @@ const DeserializeAttestationPreallocatedStruct = struct {
     out: *Attestation.Type,
     pub fn run(self: *DeserializeAttestationPreallocatedStruct, allocator: std.mem.Allocator) void {
         self.out.* = Attestation.default_value;
-        defer Attestation.deinit(allocator, self.out);
-        Attestation.deserializeFromBytes(allocator, self.bytes, self.out) catch unreachable;
+        defer Attestation.value.deinit(allocator, self.out);
+        Attestation.bytes.toValue(allocator, self.bytes, self.out) catch unreachable;
     }
 };
 
@@ -73,7 +73,7 @@ const ValidateAttestation = struct {
     bytes: []const u8,
     pub fn run(self: *ValidateAttestation, allocator: std.mem.Allocator) void {
         _ = allocator;
-        Attestation.serialized.validate(self.bytes) catch unreachable;
+        Attestation.bytes.validate(self.bytes) catch unreachable;
     }
 };
 
@@ -102,7 +102,7 @@ const HashAttestationOneshot = struct {
     attestation: *Attestation.Type,
     pub fn run(self: *HashAttestationOneshot, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.hashTreeRoot(self.attestation, &out) catch unreachable;
+        Attestation.value.hashTreeRoot(self.attestation, &out) catch unreachable;
     }
 };
 
@@ -110,15 +110,15 @@ const HashAttestationSerialized = struct {
     bytes: []const u8,
     pub fn run(self: *HashAttestationSerialized, _: std.mem.Allocator) void {
         var out: [32]u8 = undefined;
-        Attestation.serialized.hashTreeRoot(self.bytes, &out) catch unreachable;
+        Attestation.bytes.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
 
 const EqualsAttestation = struct {
-    a: *Attestation.Type,
-    b: *Attestation.Type,
+    a: *const Attestation.Type,
+    b: *const Attestation.Type,
     pub fn run(self: *EqualsAttestation, _: std.mem.Allocator) void {
-        _ = Attestation.equals(self.a, self.b);
+        std.mem.doNotOptimizeAway(Attestation.value.equals(self.a, self.b));
     }
 };
 
@@ -145,13 +145,13 @@ pub fn main(init: std.process.Init) !void {
     const block = allocator.create(SignedBeaconBlock.Type) catch unreachable;
     defer allocator.destroy(block);
     block.* = SignedBeaconBlock.default_value;
-    defer SignedBeaconBlock.deinit(allocator, block);
-    try SignedBeaconBlock.deserializeFromBytes(allocator, block_bytes, block);
+    defer SignedBeaconBlock.value.deinit(allocator, block);
+    try SignedBeaconBlock.bytes.toValue(allocator, block_bytes, block);
 
     const attestation = &block.message.body.attestations.items[0];
-    const attestation_bytes = try allocator.alloc(u8, Attestation.serializedSize(attestation));
+    const attestation_bytes = try allocator.alloc(u8, Attestation.value.serializedSize(attestation));
     defer allocator.free(attestation_bytes);
-    _ = Attestation.serializeIntoBytes(attestation, attestation_bytes);
+    _ = Attestation.value.toBytes(attestation, attestation_bytes);
 
     const serialize_attestation = SerializeAttestation{ .attestation = attestation };
     try bench.addParam("serialize attestation", &serialize_attestation, .{});
@@ -189,7 +189,13 @@ pub fn main(init: std.process.Init) !void {
     const hash_attestation_serialized = HashAttestationSerialized{ .bytes = attestation_bytes };
     try bench.addParam("hash attestation serialized", &hash_attestation_serialized, .{});
 
-    const equals_attestation = EqualsAttestation{ .a = attestation, .b = attestation };
+    const attestation_copy = try allocator.create(Attestation.Type);
+    defer allocator.destroy(attestation_copy);
+    attestation_copy.* = Attestation.default_value;
+    defer Attestation.value.deinit(allocator, attestation_copy);
+    try Attestation.bytes.toValue(allocator, attestation_bytes, attestation_copy);
+
+    const equals_attestation = EqualsAttestation{ .a = attestation, .b = attestation_copy };
     try bench.addParam("equals attestation", &equals_attestation, .{});
 
     try bench.run(io, std.Io.File.stdout());

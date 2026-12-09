@@ -33,10 +33,10 @@ pub fn becomesNewEth1Data(
     var state_eth1_data_view = try state.eth1Data();
     var state_eth1_data: Eth1Data = undefined;
     try state_eth1_data_view.toValue(undefined, &state_eth1_data);
-    if (types.phase0.Eth1Data.equals(&state_eth1_data, new_eth1_data)) return false;
+    if (types.phase0.Eth1Data.value.equals(&state_eth1_data, new_eth1_data)) return false;
 
     var new_eth1_data_root: [32]u8 = undefined;
-    try types.phase0.Eth1Data.hashTreeRoot(new_eth1_data, &new_eth1_data_root);
+    try types.phase0.Eth1Data.value.hashTreeRoot(new_eth1_data, &new_eth1_data_root);
 
     // Close to half the EPOCHS_PER_ETH1_VOTING_PERIOD it can be expensive to do so many comparisions.
     //
