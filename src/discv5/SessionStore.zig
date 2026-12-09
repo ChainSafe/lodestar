@@ -1,5 +1,7 @@
-//! A SessionStore holds session keys and pending WHOAREYOU challenges. Both are keyed by node ID
-//! and observed address, so a peer that moves has to handshake again.
+//! A SessionStore that holds session keys and pending WHOAREYOU challenges, both keyed by node ID
+//! and observed address.
+//!
+//! spec: https://github.com/ethereum/network-specs/blob/277ceb399c15df86efb17d51eb58200c26879784/discv5/discv5-theory.md?plain=1#L196-L214
 
 const std = @import("std");
 const types = @import("types.zig");
@@ -170,9 +172,14 @@ pub fn putChallenge(
     now_ms: u64,
 ) bool {
     if (self.findChallenge(peer) != null) return false;
-    const index = self.challengeIndexForInsert();
-    if (self.challenges[index] == null) self.challenge_count += 1;
-    self.challenges[index] = .{
+    var oldest: usize = 0;
+    for (self.challenges, 0..) |entry, index| {
+        const stored = entry orelse return index;
+        if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
+            oldest = index;
+    }
+    if (self.challenges[oldest] == null) self.challenge_count += 1;
+    self.challenges[oldest] = .{
         .peer = peer,
         .value = .{ .data = data.*, .sent_at_ms = now_ms, .known = known },
     };
@@ -250,16 +257,6 @@ fn findChallenge(self: *const SessionStore, peer: types.Endpoint) ?usize {
         if (entry) |stored| if (stored.peer.eql(&peer)) return index;
     }
     return null;
-}
-
-fn challengeIndexForInsert(self: *const SessionStore) usize {
-    var oldest: usize = 0;
-    for (self.challenges, 0..) |entry, index| {
-        const stored = entry orelse return index;
-        if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
-            oldest = index;
-    }
-    return oldest;
 }
 
 pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
