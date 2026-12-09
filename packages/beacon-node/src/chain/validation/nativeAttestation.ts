@@ -1,5 +1,4 @@
-import {routes} from "@lodestar/api";
-import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
+import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "@lodestar/fork-choice";
 import {
   type NativeAttestationCode,
   type NativeAttestationResults,
@@ -18,7 +17,6 @@ import {Logger, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import type {NativeAttestationRef} from "../../network/processor/types.js";
 import {getCommitteeIndexFromSingleAttestationSerialized} from "../../util/sszBytes.js";
-import {ChainEvent} from "../emitter.js";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
 import {SeenAttesters} from "../seenCache/seenAttesters.js";
@@ -26,8 +24,6 @@ import {BatchResult, GossipAttestation, Step0Result, validateGossipAttestationsS
 
 /** Size of an electra `SingleAttestation`, the only format the native path reads. */
 const SINGLE_ATTESTATION_SIZE = 240;
-/** A longer unfinalized tree is left to the TypeScript path rather than copied each block. */
-const MAX_PROJECTION_BLOCKS = 16384;
 const MAX_MISMATCH_WARNINGS = 20;
 /**
  * Native batches run on the libuv pool, which BLS back-pressure does not see. Past this many in
@@ -132,10 +128,10 @@ export class NativeSeenAttesters extends SeenAttesters {
 }
 
 /**
- * Validates gossip `SingleAttestation`s, the format since electra, on native threads, against a snapshot
- * of fork choice and shufflings that this class publishes after each head change. The shufflings are
- * the head state's and recent ones of other native states the shuffling cache processes, so votes for
- * blocks off the head's chain validate natively too.
+ * Validates gossip `SingleAttestation`s, the format since electra, on native threads, against snapshots
+ * of the native fork choice store, rebuilt as it changes, and of the shufflings kept from the native
+ * states the shuffling cache processes. Those include states off the head's chain, so votes for
+ * blocks there validate natively too.
  *
  * The native checks mirror `validateGossipAttestationsSameAttData`. What they cannot decide from the
  * snapshot falls back to it, and the seen attester check stays here, between the native structural
@@ -143,23 +139,24 @@ export class NativeSeenAttesters extends SeenAttesters {
  * verdicts are used and the native ones are only compared with them.
  */
 export class NativeAttestationValidator {
-  private publishScheduled = false;
   private closed = false;
   private mismatchWarnings = 0;
   private inFlight = 0;
 
   constructor(
     private readonly chain: IBeaconChain,
+    forkChoice: NativeForkChoice,
     readonly mode: NativeMode,
     private readonly logger: Logger,
     private readonly metrics: Metrics | null
   ) {
-    chain.emitter.on(routes.events.EventType.head, this.schedulePublish);
-    chain.emitter.on(routes.events.EventType.block, this.schedulePublish);
-    chain.emitter.on(ChainEvent.forkChoiceFinalized, this.schedulePublish);
-    chain.emitter.on(routes.events.EventType.executionPayload, this.schedulePublish);
+    try {
+      gossipValidation.attach(forkChoice.nativeStore, chain.opts.maxSkipSlots ?? -1);
+    } catch (e) {
+      logger.warn("Failed to attach native gossip validation, using the JS path", {}, e as Error);
+    }
     chain.shufflingCache.setStateListener(this.cacheShufflings);
-    this.schedulePublish();
+    this.cacheShufflings(chain.getHeadState());
     // Native seen attesters exist from the first move; the clock's epoch event moves them on.
     if (chain.seenAttesters instanceof NativeSeenAttesters) {
       gossipValidation.advanceSeen(Math.max(chain.clock.currentEpoch, 0));
@@ -169,12 +166,12 @@ export class NativeAttestationValidator {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.chain.emitter.off(routes.events.EventType.head, this.schedulePublish);
-    this.chain.emitter.off(routes.events.EventType.block, this.schedulePublish);
-    this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.schedulePublish);
-    this.chain.emitter.off(routes.events.EventType.executionPayload, this.schedulePublish);
     this.chain.shufflingCache.setStateListener(null);
-    this.clearSnapshot();
+    try {
+      gossipValidation.detach();
+    } catch (e) {
+      this.logger.debug("Failed to detach native gossip validation", {}, e as Error);
+    }
   }
 
   async validate(fork: ForkName, attestations: GossipAttestation[]): Promise<BatchResult> {
@@ -200,71 +197,11 @@ export class NativeAttestationValidator {
   private readonly cacheShufflings = (state: IBeaconStateView): void => {
     if (this.closed || !(state instanceof NativeBeaconStateView)) return;
     try {
-      const binding = state.binding as Parameters<typeof gossipValidation.cacheShufflings>[0];
-      if (gossipValidation.cacheShufflings(binding)) this.schedulePublish();
+      gossipValidation.cacheShufflings(state.binding as Parameters<typeof gossipValidation.cacheShufflings>[0]);
     } catch (e) {
       this.logger.debug("Failed to cache shufflings for native gossip validation", {}, e as Error);
     }
   };
-
-  private readonly schedulePublish = (): void => {
-    if (this.publishScheduled || this.closed) return;
-    this.publishScheduled = true;
-    setImmediate(() => {
-      this.publishScheduled = false;
-      if (!this.closed) this.publish();
-    });
-  };
-
-  private publish(): void {
-    const {forkChoice} = this.chain;
-    try {
-      const head = this.chain.getHeadState();
-      const nodes = forkChoice.getAllNodes();
-      if (!(head instanceof NativeBeaconStateView)) {
-        this.clearSnapshot();
-        return;
-      }
-      const roots = new Uint8Array(nodes.length * 32);
-      const parentRoots = new Uint8Array(nodes.length * 32);
-      const targetRoots = new Uint8Array(nodes.length * 32);
-      const slots = new Uint32Array(nodes.length);
-      const fullPayloads = new Uint8Array(nodes.length);
-      // Gloas has a node per payload variant of a block; the snapshot holds a block once.
-      const seen = new Set<string>();
-      let n = 0;
-      for (const node of nodes) {
-        if (seen.has(node.blockRoot)) continue;
-        seen.add(node.blockRoot);
-        // Fork choice treats a block that does not descend from finality as unknown.
-        if (forkChoice.getBlockHexDefaultStatus(node.blockRoot) === null) continue;
-        if (n === MAX_PROJECTION_BLOCKS) {
-          this.clearSnapshot();
-          return;
-        }
-        roots.set(Buffer.from(node.blockRoot.slice(2), "hex"), n * 32);
-        parentRoots.set(Buffer.from(node.parentRoot.slice(2), "hex"), n * 32);
-        targetRoots.set(Buffer.from(node.targetRoot.slice(2), "hex"), n * 32);
-        slots[n] = node.slot;
-        fullPayloads[n] = this.fullPayload(node.blockRoot);
-        n++;
-      }
-      gossipValidation.publish(
-        head.binding as Parameters<typeof gossipValidation.publish>[0],
-        roots.subarray(0, n * 32),
-        parentRoots.subarray(0, n * 32),
-        targetRoots.subarray(0, n * 32),
-        slots.subarray(0, n),
-        fullPayloads.subarray(0, n),
-        forkChoice.getFinalizedBlock().slot,
-        this.chain.opts.maxSkipSlots ?? -1
-      );
-      this.metrics?.nativeGossipValidation.publishedBlocks.set(n);
-    } catch (e) {
-      this.logger.debug("Failed to publish native gossip validation snapshot", {}, e as Error);
-      this.clearSnapshot();
-    }
-  }
 
   /** The state of the block's FULL payload variant, as a gloas vote for the payload checks it. */
   private fullPayload(blockRoot: string): number {
@@ -273,14 +210,6 @@ export class NativeAttestationValidator {
     if (full.executionStatus === ExecutionStatus.Syncing) return FULL_PAYLOAD_SYNCING;
     if (full.executionStatus === ExecutionStatus.Invalid) return FULL_PAYLOAD_INVALID;
     return FULL_PAYLOAD_VALID;
-  }
-
-  private clearSnapshot(): void {
-    try {
-      gossipValidation.clear();
-    } catch (e) {
-      this.logger.debug("Failed to clear native gossip validation snapshot", {}, e as Error);
-    }
   }
 
   /** Clock bounds of the attestation propagation range. */

@@ -892,10 +892,6 @@ export function createLodestarMetrics(
         name: "lodestar_native_gossip_validation_errors_total",
         help: "Native gossip attestation batches that failed and used the JS path",
       }),
-      publishedBlocks: register.gauge({
-        name: "lodestar_native_gossip_validation_published_blocks",
-        help: "Fork choice blocks in the last published native gossip validation snapshot",
-      }),
       shadowComparisons: register.counter<{result: "match" | "mismatch" | "skipped"}>({
         name: "lodestar_native_gossip_validation_shadow_comparisons_total",
         help: "Shadow mode comparisons of native and JS gossip attestation verdicts",

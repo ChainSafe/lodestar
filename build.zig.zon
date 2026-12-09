@@ -283,7 +283,7 @@
             .imports = .{.blst},
         },
         .gossip_queue = .{ .root_source_file = "src/gossip_queue/GossipQueue.zig", .imports = .{ .config, .consensus_types, .fork_types, .preset } },
-        .gossip_validation = .{ .root_source_file = "src/gossip_validation/root.zig", .imports = .{ .bls, .config, .constants, .consensus_types, .preset, .state_transition } },
+        .gossip_validation = .{ .root_source_file = "src/gossip_validation/root.zig", .imports = .{ .bls, .config, .constants, .consensus_types, .fork_choice, .preset, .state_transition } },
         .swap_or_not_shuffle = .{
             .root_source_file = "src/swap_or_not_shuffle/root.zig",
             .imports = .{.blst},

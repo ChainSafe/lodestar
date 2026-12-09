@@ -180,6 +180,11 @@ export class NativeForkChoice implements IForkChoice {
   private readonly fastConfirmation: boolean;
   private fastConfirmationPaused = false;
 
+  /** The native store, for native readers on the thread that owns this fork choice */
+  get nativeStore(): NativeStore {
+    return this.store;
+  }
+
   constructor(
     private readonly config: ChainForkConfig,
     private readonly fcStore: IForkChoiceStore,

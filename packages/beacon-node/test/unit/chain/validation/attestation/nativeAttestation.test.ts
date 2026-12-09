@@ -1,6 +1,5 @@
-import {EventEmitter} from "node:events";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {ExecutionStatus} from "@lodestar/fork-choice";
+import {ExecutionStatus, NativeForkChoice} from "@lodestar/fork-choice";
 import {
   type NativeAttestationResults,
   gossipValidation,
@@ -25,9 +24,9 @@ vi.mock("@lodestar/native/gossip-validation", async (importOriginal) => {
   return {
     ...original,
     gossipValidation: {
-      publish: vi.fn(),
-      cacheShufflings: vi.fn(() => true),
-      clear: vi.fn(),
+      attach: vi.fn(),
+      detach: vi.fn(),
+      cacheShufflings: vi.fn(),
       validateAttestations: vi.fn(),
       advanceSeen: vi.fn(),
       markSeen: vi.fn(),
@@ -83,6 +82,8 @@ function errorCode(result: {err: Error | null}): string | null {
 }
 
 describe("NativeAttestationValidator", () => {
+  const nativeStore = {};
+  const forkChoice = {nativeStore} as unknown as NativeForkChoice;
   let chain: IBeaconChain;
   let validator: NativeAttestationValidator;
   const validateNative = vi.mocked(gossipValidation.validateAttestations);
@@ -90,7 +91,6 @@ describe("NativeAttestationValidator", () => {
 
   beforeEach(() => {
     chain = {
-      emitter: new EventEmitter(),
       clock: {slotWithFutureTolerance: () => 100, slotWithPastTolerance: () => 100},
       config: {MAXIMUM_GOSSIP_CLOCK_DISPARITY: 500},
       seenAttesters: new SeenAttesters(),
@@ -98,13 +98,11 @@ describe("NativeAttestationValidator", () => {
       getHeadState: () => ({}),
       shufflingCache: {setStateListener: vi.fn()},
       forkChoice: {
-        getAllNodes: () => [],
-        getFinalizedBlock: () => ({slot: 0}),
         getBlockDefaultStatus: () => ({slot: 0, blockRoot: "0x", targetRoot: "0x"}),
         getBlockHex: () => ({executionStatus: ExecutionStatus.Valid}),
       },
     } as unknown as IBeaconChain;
-    validator = new NativeAttestationValidator(chain, "on", {debug: vi.fn(), warn: vi.fn()} as never, null);
+    validator = new NativeAttestationValidator(chain, forkChoice, "on", {debug: vi.fn(), warn: vi.fn()} as never, null);
   });
 
   afterEach(() => {
@@ -177,29 +175,18 @@ describe("NativeAttestationValidator", () => {
     ]);
   });
 
-  it("keeps the shufflings of native states the shuffling cache processes until closed", async () => {
+  it("attaches the native store, keeps the shufflings of native states and detaches when closed", () => {
+    expect(gossipValidation.attach).toHaveBeenCalledWith(nativeStore, -1);
     const setStateListener = vi.mocked(chain.shufflingCache.setStateListener);
     const listener = setStateListener.mock.calls[0][0];
     if (listener === null) throw Error("no state listener");
     const binding = {};
     const nativeState = Object.assign(Object.create(NativeBeaconStateView.prototype), {binding}) as IBeaconStateView;
-    const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-    // The mocked head state is not native, so each publish clears the snapshot.
-    const publishes = vi.mocked(gossipValidation.clear);
-    await nextTick();
-    publishes.mockClear();
 
     listener({} as IBeaconStateView);
     expect(gossipValidation.cacheShufflings).not.toHaveBeenCalled();
-    vi.mocked(gossipValidation.cacheShufflings).mockReturnValueOnce(false);
-    listener(nativeState);
-    await nextTick();
-    expect(publishes).not.toHaveBeenCalled();
     listener(nativeState);
     expect(gossipValidation.cacheShufflings).toHaveBeenCalledWith(binding);
-    await nextTick();
-    expect(publishes).toHaveBeenCalledOnce();
-
     vi.mocked(gossipValidation.cacheShufflings).mockImplementationOnce(() => {
       throw Error("released");
     });
@@ -207,6 +194,7 @@ describe("NativeAttestationValidator", () => {
 
     validator.close();
     expect(setStateListener).toHaveBeenLastCalledWith(null);
+    expect(gossipValidation.detach).toHaveBeenCalledOnce();
   });
 
   it("uses the TypeScript path when native validation fails or the fork is unsupported", async () => {
@@ -228,11 +216,11 @@ describe("NativeAttestationValidator", () => {
         shadowMismatches: {inc: inc.mismatches},
         batchTime: {startTimer: () => () => {}},
         errors: {inc: vi.fn()},
-        publishedBlocks: {set: vi.fn()},
       },
     };
     const shadow = new NativeAttestationValidator(
       chain,
+      forkChoice,
       "shadow",
       {debug: vi.fn(), warn: vi.fn()} as never,
       metrics as never
@@ -262,7 +250,13 @@ describe("NativeAttestationValidator", () => {
   });
 
   it("keeps the TypeScript verdicts in shadow mode", async () => {
-    const shadow = new NativeAttestationValidator(chain, "shadow", {debug: vi.fn(), warn: vi.fn()} as never, null);
+    const shadow = new NativeAttestationValidator(
+      chain,
+      forkChoice,
+      "shadow",
+      {debug: vi.fn(), warn: vi.fn()} as never,
+      null
+    );
     const tsResult = {results: [{err: null, result: {} as never}], batchableBls: false};
     validateTs.mockResolvedValue(tsResult);
     validateNative.mockResolvedValue(nativeResults([invalidSubnetId]));
@@ -276,7 +270,13 @@ describe("NativeAttestationValidator", () => {
       validator.close();
       (chain as {seenAttesters: SeenAttesters}).seenAttesters = new NativeSeenAttesters();
       (chain.clock as {currentEpoch?: number}).currentEpoch = 0;
-      validator = new NativeAttestationValidator(chain, "on", {debug: vi.fn(), warn: vi.fn()} as never, null);
+      validator = new NativeAttestationValidator(
+        chain,
+        forkChoice,
+        "on",
+        {debug: vi.fn(), warn: vi.fn()} as never,
+        null
+      );
     });
 
     it("takes native verdicts, seen attesters included, and mirrors accepted attesters to the host", async () => {

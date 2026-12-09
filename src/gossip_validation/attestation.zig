@@ -159,8 +159,8 @@ fn checkData(ctx: *const Context, window: Window, fork: ForkSeq, data: *const At
     // [REJECT] the target is an ancestor of the LMD vote block, as `verifyAttestationTargetRoot`.
     const head_epoch = head_slot / preset.SLOTS_PER_EPOCH;
     if (head_epoch > epoch) return .{ .code = .invalid_target_root };
-    const expected_target = if (head_epoch == epoch) &projection.target_roots[head] else &projection.roots[head];
-    if (!std.mem.eql(u8, expected_target, &data.target.root)) return .{ .code = .invalid_target_root };
+    const expected_target = if (head_epoch < epoch) projection.roots[head] else projection.targetRoot(head) orelse return .{ .code = .fallback };
+    if (!std.mem.eql(u8, &expected_target, &data.target.root)) return .{ .code = .invalid_target_root };
 
     const dependent_root = projection.shufflingDependentRoot(head, epoch) orelse return .{ .code = .fallback };
     const shuffling = ctx.shufflingFor(epoch, &dependent_root) orelse return .{ .code = .fallback };

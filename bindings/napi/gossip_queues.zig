@@ -411,6 +411,7 @@ pub fn drain(
         .latest_slot = try latest_slot_arg.toU32Exact(),
         .earliest_epoch = try earliest_epoch_arg.toU32Exact(),
     };
+    native_validation.refresh();
     var selection: Selection = .{};
     var claims: NativeClaims = .{};
     try select(id, try ready_arg.toBool(), batch[0..tokens.len], window, &selection, &claims);

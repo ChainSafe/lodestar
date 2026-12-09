@@ -5,8 +5,8 @@ const SINGLE_ATTESTATION_SIZE = 240;
 const FULU = 6;
 
 describe("gossipValidation", () => {
-  it("leaves every attestation to the fallback without a snapshot", async () => {
-    gossipValidation.clear();
+  it("leaves every attestation to the fallback while no fork choice is attached", async () => {
+    gossipValidation.detach();
     const results = await gossipValidation.validateAttestations(
       new Uint8Array(3 * SINGLE_ATTESTATION_SIZE),
       Uint8Array.from([0, 1, 2]),

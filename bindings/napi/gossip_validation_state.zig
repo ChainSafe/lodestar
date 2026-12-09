@@ -1,10 +1,11 @@
 //! Process state behind native gossip attestation validation, shared by the `gossipValidation`
 //! and `gossipQueues` modules and kept out of the JavaScript module surface.
 //!
-//! The environment that owns fork choice publishes a snapshot of fork choice and of the shufflings
-//! of the head state and of the other states it caches, and moves the seen attester window with
-//! the clock. Worker threads validate against the latest snapshot and check and mark seen
-//! attesters concurrently.
+//! The environment that owns fork choice attaches the native fork choice store and feeds it the
+//! shufflings of the states it processes. On that environment, `refresh` publishes a snapshot of
+//! the block tree and the kept shufflings whenever either changed, and moves the seen attester
+//! window with the clock. Worker threads validate against the latest snapshot and check and mark
+//! seen attesters concurrently.
 
 const std = @import("std");
 const js = @import("zapi:zapi").js;
@@ -12,6 +13,8 @@ const napi = @import("zapi:zapi").napi;
 const gossip_validation = @import("gossip_validation");
 const st = @import("state_transition");
 const BeaconStateView = @import("./BeaconStateView.zig");
+const ForkChoice = @import("./ForkChoice.zig");
+const Store = @import("fork_choice").Store;
 const OwnedConfigRc = @import("./BeaconConfig.zig").OwnedConfigRc;
 const pubkeys = @import("./pubkeys.zig");
 const blst = @import("./blst.zig");
@@ -30,13 +33,10 @@ const seen_capacity = 1 << 22;
 /// Subnets at or above this were not known on ingress.
 const subnet_count = 64;
 
-/// The head state's three shufflings and every cached one.
-const max_snapshot_shufflings = 3 + ShufflingCache.capacity;
-
 const Snapshot = struct {
     projection: Projection,
-    shufflings: [max_snapshot_shufflings]attestation.Shuffling = undefined,
-    shuffling_rcs: [max_snapshot_shufflings]*st.EpochShufflingRc = undefined,
+    shufflings: [ShufflingCache.capacity]attestation.Shuffling = undefined,
+    shuffling_rcs: [ShufflingCache.capacity]*st.EpochShufflingRc = undefined,
     shuffling_count: usize = 0,
     config_rc: *OwnedConfigRc,
     max_skip_slots: ?u64,
@@ -51,10 +51,7 @@ const Snapshot = struct {
     fn add(self: *Snapshot, epoch: u64, decision_root: [32]u8, rc: *st.EpochShufflingRc) void {
         // An empty shuffling has no committees and would reject every vote.
         if (rc.get().active_indices.len == 0) return;
-        for (self.shufflings[0..self.shuffling_count]) |entry| {
-            if (entry.epoch == epoch and std.mem.eql(u8, &entry.decision_root, &decision_root)) return;
-        }
-        std.debug.assert(self.shuffling_count < max_snapshot_shufflings);
+        std.debug.assert(self.shuffling_count < ShufflingCache.capacity);
         self.shufflings[self.shuffling_count] = .{ .epoch = epoch, .decision_root = decision_root, .shuffling = rc.get() };
         self.shuffling_rcs[self.shuffling_count] = rc.ref();
         self.shuffling_count += 1;
@@ -70,10 +67,22 @@ const Snapshot = struct {
     }
 };
 
+const Attached = struct {
+    fork_choice: *ForkChoice,
+    /// Keeps the fork choice object, and so its store, alive while attached.
+    ref: napi.Ref,
+    max_skip_slots: ?u64,
+};
+
 var publisher: gossip_validation.Publisher(Snapshot) = .{ .allocator = alloc };
-/// Owner only.
+// Owner only.
+var attached: ?Attached = null;
 var shufflings: ShufflingCache = .{};
-var owner: ?napi.c.napi_env = null;
+/// The store's `tree_version` the published snapshot was built from, or a build last failed at;
+/// null to build on the next refresh.
+var published_tree: ?u64 = null;
+/// Read by `refresh` from whichever environment drains a queue.
+var owner: std.atomic.Value(napi.c.napi_env) = .init(null);
 var cleanup_token: u8 = 0;
 /// Created by the owner on first use and kept for the life of the process, because worker
 /// threads of any queue may still read it while environments shut down.
@@ -81,43 +90,70 @@ var seen: std.atomic.Value(?*SeenAttesters) = .init(null);
 
 pub fn requireOwner() !void {
     const env = js.env().env;
-    if (owner == null) {
+    const current = owner.load(.acquire);
+    if (current == null) {
         try js.env().addEnvCleanupHook(u8, &cleanup_token, cleanup);
-        owner = env;
-    } else if (owner != env) return error.GossipValidationOwnerOnly;
+        owner.store(env, .release);
+    } else if (current != env) return error.GossipValidationOwnerOnly;
 }
 
 /// Validations hold a snapshot only while running, and finish before environment cleanup.
 fn cleanup(_: *u8) void {
     publisher.clear(js.io()) catch {};
+    if (attached) |a| a.ref.delete() catch {};
+    attached = null;
+    published_tree = null;
     shufflings.deinit();
     shufflings = .{};
-    owner = null;
+    owner.store(null, .release);
 }
 
-pub fn publishSnapshot(
-    view: *BeaconStateView,
-    blocks: []const Projection.Block,
-    finalized_slot: u64,
-    max_skip_slots: ?u64,
-) !void {
-    if (view.release_requested) return error.InvalidState;
-    const cached = view.cached_state orelse return error.InvalidState;
-    const config_rc = view.config_rc orelse return error.InvalidState;
+/// Owner only. Validates against `fork_choice` from the next refresh on.
+pub fn attach(fork_choice: *ForkChoice, value: napi.Value, max_skip_slots: ?u64) !void {
+    const ref = try js.env().createReference(value, 1);
+    errdefer ref.delete() catch {};
 
-    var projection = try Projection.init(alloc, blocks, finalized_slot);
+    try detach();
+    attached = .{ .fork_choice = fork_choice, .ref = ref, .max_skip_slots = max_skip_slots };
+}
+
+/// Owner only. Drops the fork choice and the snapshot; validation falls back until the next attach.
+pub fn detach() !void {
+    try publisher.clear(js.io());
+    published_tree = null;
+    if (attached) |a| try a.ref.delete();
+    attached = null;
+}
+
+/// Publishes a snapshot when the block tree or the kept shufflings changed since the last one.
+/// Does nothing off the owner environment, or while the store is inside a provider call. A
+/// failed build drops the snapshot until the tree or the kept shufflings change, and validation
+/// falls back meanwhile. Building reads only native memory: it calls into no JavaScript.
+pub fn refresh() void {
+    if (owner.load(.acquire) != js.env().env) return;
+    const a = attached orelse return;
+    const inner = a.fork_choice.inner;
+    if (inner.in_provider) return;
+    const store = &inner.store;
+    if (published_tree == store.tree_version) return;
+    published_tree = store.tree_version;
+    publishSnapshot(store, inner.config_rc, a.max_skip_slots) catch {
+        publisher.clear(js.io()) catch {
+            published_tree = null;
+        };
+    };
+}
+
+fn publishSnapshot(store: *const Store, config_rc: *OwnedConfigRc, max_skip_slots: ?u64) !void {
+    var projection = try Projection.fromStore(alloc, store);
     errdefer projection.deinit();
 
     const snapshot = try alloc.create(Snapshot);
     errdefer alloc.destroy(snapshot);
 
     snapshot.* = .{ .projection = projection, .config_rc = config_rc.ref(), .max_skip_slots = max_skip_slots };
-    const epoch_cache = cached.epoch_cache;
-    snapshot.add(epoch_cache.epoch, epoch_cache.current_decision_root, epoch_cache.current_shuffling);
-    snapshot.add(epoch_cache.epoch + 1, epoch_cache.next_decision_root, epoch_cache.next_shuffling);
-    if (epoch_cache.epoch > 0) snapshot.add(epoch_cache.epoch - 1, epoch_cache.previous_decision_root, epoch_cache.previous_shuffling);
     // Gossip votes target the previous epoch at the earliest.
-    shufflings.prune(epoch_cache.epoch -| 1);
+    shufflings.prune(store.currentEpoch() -| 1);
     for (shufflings.items()) |entry| snapshot.add(entry.epoch, entry.decision_root, entry.rc);
 
     publisher.publish(js.io(), snapshot) catch |err| {
@@ -127,20 +163,15 @@ pub fn publishSnapshot(
     };
 }
 
-/// Owner only. Keeps references to the three shufflings of `view` for later snapshots. Returns
-/// whether any was new.
-pub fn cacheShufflings(view: *BeaconStateView) !bool {
+/// Owner only. Keeps references to the three shufflings of `view` for later snapshots.
+pub fn cacheShufflings(view: *BeaconStateView) !void {
     if (view.release_requested) return error.InvalidState;
     const cached = view.cached_state orelse return error.InvalidState;
     const epoch_cache = cached.epoch_cache;
     var added = shufflings.add(epoch_cache.epoch, epoch_cache.current_decision_root, epoch_cache.current_shuffling);
     if (shufflings.add(epoch_cache.epoch + 1, epoch_cache.next_decision_root, epoch_cache.next_shuffling)) added = true;
     if (epoch_cache.epoch > 0 and shufflings.add(epoch_cache.epoch - 1, epoch_cache.previous_decision_root, epoch_cache.previous_shuffling)) added = true;
-    return added;
-}
-
-pub fn clearSnapshot() !void {
-    try publisher.clear(js.io());
+    if (added) published_tree = null;
 }
 
 /// Whether a snapshot is published, so native validation can decide anything.

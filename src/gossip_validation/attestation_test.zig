@@ -52,7 +52,7 @@ const Fixture = struct {
         self.shuffling = try attestation.EpochShuffling.init(allocator, io, @splat(7), 2, active);
         errdefer self.shuffling.deinit();
 
-        self.projection = try Projection.init(allocator, &chain(.absent), 0);
+        self.projection = try Projection.init(allocator, &chain(.absent));
         self.beacon_config = config.BeaconConfig.init(config.mainnet.chain_config, @splat(0));
         self.topic_fork = .fulu;
         self.shufflings = .{.{ .epoch = 2, .decision_root = root(1), .shuffling = self.shuffling }};
@@ -63,7 +63,7 @@ const Fixture = struct {
     /// Gloas from `fork_epoch` on gloas topics, with the FULL payload of H in `head_payload`.
     fn useGloas(self: *Fixture, head_payload: Projection.FullPayload, fork_epoch: u64) !void {
         self.projection.deinit();
-        self.projection = try Projection.init(self.allocator, &chain(head_payload), 0);
+        self.projection = try Projection.init(self.allocator, &chain(head_payload));
         const gloas = config.mainnet.chain_config.merge(.{ .GLOAS_FORK_EPOCH = fork_epoch });
         self.beacon_config = config.BeaconConfig.init(gloas, @splat(0));
         self.topic_fork = .gloas;
@@ -111,10 +111,10 @@ const Fixture = struct {
 
 fn chain(head_payload: Projection.FullPayload) [4]Projection.Block {
     return .{
-        .{ .root = root(1), .parent_root = root(0), .target_root = root(0), .slot = spe - 1 },
-        .{ .root = root(2), .parent_root = root(1), .target_root = root(1), .slot = 2 * spe - 1 },
-        .{ .root = root(3), .parent_root = root(2), .target_root = root(3), .slot = 2 * spe },
-        .{ .root = root(4), .parent_root = root(3), .target_root = root(3), .slot = 2 * spe + 1, .full_payload = head_payload },
+        .{ .root = root(1), .parent_root = root(0), .slot = spe - 1 },
+        .{ .root = root(2), .parent_root = root(1), .slot = 2 * spe - 1 },
+        .{ .root = root(3), .parent_root = root(2), .slot = 2 * spe },
+        .{ .root = root(4), .parent_root = root(3), .slot = 2 * spe + 1, .full_payload = head_payload },
     };
 }
 

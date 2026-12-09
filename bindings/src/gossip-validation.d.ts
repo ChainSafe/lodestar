@@ -1,3 +1,4 @@
+import type {ForkChoice} from "./fork-choice.js";
 import type {BeaconStateView} from "./index.js";
 
 export const nativeAttestationCode: Readonly<{
@@ -40,29 +41,15 @@ export interface NativeAttestationResults {
 
 export const gossipValidation: {
   /**
-   * Publishes the fork choice blocks (32-byte roots, parent roots and target roots, slots, and the
-   * state of each block's FULL payload variant: 0 absent, 1 valid, 2 syncing, 3 invalid) with the
-   * shufflings of `headState` and those `cacheShufflings` kept, dropping kept ones before the
-   * previous epoch of `headState`. Only the first caller's environment may publish.
-   * `maxSkipSlots` below zero disables that check.
+   * Validates against `forkChoice`, a native fork choice store, keeping it alive until `detach`.
+   * Snapshots of it and of the shufflings `cacheShufflings` kept are rebuilt as they change. Only
+   * the first caller's environment may attach. `maxSkipSlots` below zero disables that check.
    */
-  publish(
-    headState: BeaconStateView,
-    roots: Uint8Array,
-    parentRoots: Uint8Array,
-    targetRoots: Uint8Array,
-    slots: Uint32Array,
-    fullPayloads: Uint8Array,
-    finalizedSlot: number,
-    maxSkipSlots: number
-  ): void;
-  /**
-   * Keeps the shufflings of `state` so later snapshots validate votes for blocks on its chain.
-   * Publisher only. Returns whether any was new.
-   */
-  cacheShufflings(state: BeaconStateView): boolean;
-  /** Drops the snapshot; validation falls back until the next publish. */
-  clear(): void;
+  attach(forkChoice: ForkChoice, maxSkipSlots: number): void;
+  /** Releases the fork choice; validation falls back until the next attach. */
+  detach(): void;
+  /** Keeps the shufflings of `state` so votes for blocks on its chain validate natively. Owner only. */
+  cacheShufflings(state: BeaconStateView): void;
   /**
    * Validates concatenated 240-byte electra SingleAttestations sharing one attestation data on the
    * libuv pool. `subnets[i]` is the subnet message i arrived on; a nonzero `known[i]` marks an
@@ -76,7 +63,7 @@ export const gossipValidation: {
     latestSlot: number,
     earliestEpoch: number
   ): Promise<NativeAttestationResults>;
-  /** Moves the epochs whose seen attesters native validation tracks to `currentEpoch`. Publisher only. */
+  /** Moves the epochs whose seen attesters native validation tracks to `currentEpoch`. Owner only. */
   advanceSeen(currentEpoch: number): void;
   /** Records an attester the host accepted for `targetEpoch`. */
   markSeen(targetEpoch: number, validatorIndex: number): void;

@@ -529,6 +529,12 @@ pub const Store = struct {
     root_base_status: ExecutionStatus,
     /// The first blocks of the table are this many `AnchorAncestor`s.
     anchor_ancestor_count: BlockIndex,
+    /// Bumped when a block is added or pruned, the finalized checkpoint moves or a payload's
+    /// status changes, so a reader holding a copy of the block tree knows it is stale.
+    tree_version: u64 = 0,
+    /// Parent root of the first block, zero when unknown: `prune` drops that parent, and a
+    /// shuffling decided by it is still named by its root.
+    root_parent_root: Root = constants.ZERO_HASH,
 
     /// Spec `get_forkchoice_store`. `execution_status` is the verdict on the anchor's own
     /// payload: `.valid` at genesis, `.syncing` for a checkpoint the engine has not seen.
@@ -707,6 +713,7 @@ pub const Store = struct {
             try self.reservePayload();
             anchor_payload = self.appendPayloadAssumeCapacity(.{ .hash = anchor.payload_block_hash, .parent = NO_PAYLOAD, .status = anchor.execution_status });
         }
+        if (ancestors.len == 0) self.root_parent_root = anchor.parent_root;
         const anchor_index: BlockIndex = @intCast(self.blocks.len);
         try self.appendBlock(.{
             .root = anchor.root,
@@ -868,6 +875,11 @@ pub const Store = struct {
         self.index_by_root.putAssumeCapacityNoClobber(block.root, index);
         self.blocks.appendAssumeCapacity(block);
         self.ptc_votes.appendAssumeCapacity(@splat(.{}));
+        self.treeChanged();
+    }
+
+    fn treeChanged(self: *Store) void {
+        self.tree_version +%= 1;
         self.head_cache.dirty = true;
     }
 
@@ -969,7 +981,7 @@ pub const Store = struct {
         }
         if (update.finalized.epoch > self.finalized_checkpoint.epoch) {
             self.finalized_checkpoint = update.finalized;
-            self.head_cache.dirty = true;
+            self.treeChanged();
         }
         self.unrealized_justified_checkpoint = update.unrealized_justified;
         self.unrealized_finalized_checkpoint = update.unrealized_finalized;
@@ -1000,7 +1012,7 @@ pub const Store = struct {
         }
         if (self.unrealized_finalized_checkpoint.epoch > self.finalized_checkpoint.epoch) {
             self.finalized_checkpoint = self.unrealized_finalized_checkpoint;
-            self.head_cache.dirty = true;
+            self.treeChanged();
         }
     }
 
@@ -1576,7 +1588,7 @@ pub const Store = struct {
             if (parent_node == null and self.root_base_status == .syncing) self.root_base_status = .valid;
         }
         self.blocks.items(.own_payload)[block] = payload;
-        self.head_cache.dirty = true;
+        self.treeChanged();
     }
 
     // --- optimistic sync --------------------------------------------------------------
@@ -1676,7 +1688,7 @@ pub const Store = struct {
             .valid, .pre_merge => return .unknown_lvh,
         }
         self.root_base_status = .valid;
-        self.head_cache.dirty = true;
+        self.treeChanged();
         return .applied;
     }
 
@@ -1713,7 +1725,7 @@ pub const Store = struct {
             current = parents[current];
         }
         if (walk.validates_root_base) self.root_base_status = .valid;
-        self.head_cache.dirty = true;
+        self.treeChanged();
     }
 
     /// Optimistic sync `NOT_VALIDATED -> INVALIDATED` from an engine `INVALID` verdict, the
@@ -1792,7 +1804,7 @@ pub const Store = struct {
             statuses[payload] = .invalid;
             previous = payload;
         }
-        self.head_cache.dirty = true;
+        self.treeChanged();
         return .applied;
     }
 
@@ -1929,6 +1941,7 @@ pub const Store = struct {
         self.head_cache.remapVoteWeight(remap, kept);
         if (self.parentNode(finalized)) |parent_node| {
             self.root_base_status = head_mod.execution(self, parent_node);
+            self.root_parent_root = self.blockRoot(parent_node.block);
         }
         for (0..n) |i| {
             const target = remap[i];
@@ -1965,7 +1978,7 @@ pub const Store = struct {
             if (std.mem.eql(u8, hash, &constants.ZERO_HASH)) continue;
             self.payload_by_hash.putAssumeCapacityNoClobber(hash.*, @intCast(i));
         }
-        self.head_cache.dirty = true;
+        self.treeChanged();
         return n - kept;
     }
 

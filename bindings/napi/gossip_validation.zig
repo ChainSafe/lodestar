@@ -1,7 +1,7 @@
-//! Native gossip attestation validation. The environment that owns fork choice publishes a
-//! snapshot of fork choice and the shufflings it caches after each head change;
-//! `validateAttestations` checks one batch on the libuv pool against the latest snapshot.
-//! Only that environment may publish or clear; any environment may validate.
+//! Native gossip attestation validation. The environment that owns fork choice attaches the
+//! native fork choice store and keeps the shufflings of the states it processes;
+//! `validateAttestations` checks one batch on the libuv pool against a snapshot of both. Only that
+//! environment may attach or keep shufflings; any environment may validate.
 
 const std = @import("std");
 const js = @import("zapi:zapi").js;
@@ -9,69 +9,39 @@ const napi = @import("zapi:zapi").napi;
 const gossip_validation = @import("gossip_validation");
 const AddonIdentity = @import("zapi_addon_identity");
 const BeaconStateView = @import("./BeaconStateView.zig");
+const ForkChoice = @import("./ForkChoice.zig");
 const state = @import("./gossip_validation_state.zig");
 const ForkSeq = @import("config").ForkSeq;
 
 const attestation = gossip_validation.attestation;
-const Projection = gossip_validation.Projection;
 const alloc = std.heap.c_allocator;
 const message_len = attestation.single_attestation_len;
 /// Gossip queues group at most 64 messages per job; a larger batch is a caller bug.
 const max_batch = 1024;
 
-/// Publishes the fork choice blocks (32-byte roots, parent roots and target roots, slots, and
-/// the `Projection.FullPayload` of each) with the shufflings of `head_state` and the ones
-/// `cacheShufflings` kept, dropping kept ones before the head's previous epoch. `max_skip_slots`
-/// below zero disables that check.
-pub fn publish(
-    head_state: js.Value,
-    roots_arg: js.Uint8Array,
-    parent_roots_arg: js.Uint8Array,
-    target_roots_arg: js.Uint8Array,
-    slots_arg: js.Uint32Array,
-    full_payloads_arg: js.Uint8Array,
-    finalized_slot_arg: js.Number,
-    max_skip_slots_arg: js.Number,
-) !void {
+/// Validates against `fork_choice`, a native fork choice store, and keeps it alive until
+/// `detach`. Snapshots of it are rebuilt as it changes. `max_skip_slots` below zero disables
+/// that check.
+pub fn attach(fork_choice_arg: js.Value, max_skip_slots_arg: js.Number) !void {
     try state.requireOwner();
-    const raw = head_state.toValue();
-    const view = try js.convertArg(*BeaconStateView, AddonIdentity, raw.value, raw.env);
-
-    const slots = try slots_arg.toSlice();
-    const roots = try roots_arg.toSlice();
-    const parent_roots = try parent_roots_arg.toSlice();
-    const target_roots = try target_roots_arg.toSlice();
-    const n = slots.len;
-    const full_payloads = try full_payloads_arg.toSlice();
-    if (roots.len != n * 32 or parent_roots.len != n * 32 or target_roots.len != n * 32 or full_payloads.len != n) return error.InvalidProjectionLength;
-    const finalized_slot = try finalized_slot_arg.toU32Exact();
+    const raw = fork_choice_arg.toValue();
+    const fork_choice = try js.convertArg(*ForkChoice, AddonIdentity, raw.value, raw.env);
     const max_skip_slots = try max_skip_slots_arg.toI64();
-
-    const blocks = try alloc.alloc(Projection.Block, n);
-    defer alloc.free(blocks);
-    for (blocks, 0..) |*block, i| block.* = .{
-        .root = roots[i * 32 ..][0..32].*,
-        .parent_root = parent_roots[i * 32 ..][0..32].*,
-        .target_root = target_roots[i * 32 ..][0..32].*,
-        .slot = slots[i],
-        .full_payload = std.enums.fromInt(Projection.FullPayload, full_payloads[i]) orelse return error.InvalidFullPayload,
-    };
-    try state.publishSnapshot(view, blocks, finalized_slot, if (max_skip_slots < 0) null else @intCast(max_skip_slots));
+    try state.attach(fork_choice, raw, if (max_skip_slots < 0) null else @intCast(max_skip_slots));
 }
 
-/// Keeps the shufflings of `state`, so later snapshots validate votes for blocks on its chain.
-/// Returns whether any was new.
-pub fn cacheShufflings(state_arg: js.Value) !js.Boolean {
+/// Releases the fork choice; validation falls back until the next attach.
+pub fn detach() !void {
+    try state.requireOwner();
+    try state.detach();
+}
+
+/// Keeps the shufflings of `state`, so votes for blocks on its chain validate natively.
+pub fn cacheShufflings(state_arg: js.Value) !void {
     try state.requireOwner();
     const raw = state_arg.toValue();
     const view = try js.convertArg(*BeaconStateView, AddonIdentity, raw.value, raw.env);
-    return js.Boolean.from(try state.cacheShufflings(view));
-}
-
-/// Drops the snapshot; validation falls back until the next publish.
-pub fn clear() !void {
-    try state.requireOwner();
-    try state.clearSnapshot();
+    try state.cacheShufflings(view);
 }
 
 /// Moves the window of epochs whose seen attesters native validation tracks to `current_epoch`
@@ -159,6 +129,7 @@ pub fn validateAttestations(
     const results = try alloc.alloc(attestation.MessageResult, count);
     errdefer alloc.free(results);
 
+    state.refresh();
     return js.spawn(ValidateTask, .{
         .messages = messages,
         .count = count,

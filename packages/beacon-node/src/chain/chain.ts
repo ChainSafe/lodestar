@@ -11,6 +11,7 @@ import {
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
   IForkChoice,
+  NativeForkChoice,
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
@@ -596,10 +597,16 @@ export class BeaconChain implements IBeaconChain {
 
     const nativeGossipValidation = opts.nativeGossipValidation ?? "off";
     if (nativeGossipValidation !== "off") {
-      if (opts.nativeStateTransition) {
-        this.nativeAttestationValidator = new NativeAttestationValidator(this, nativeGossipValidation, logger, metrics);
+      if (opts.nativeStateTransition && this.forkChoice instanceof NativeForkChoice) {
+        this.nativeAttestationValidator = new NativeAttestationValidator(
+          this,
+          this.forkChoice,
+          nativeGossipValidation,
+          logger,
+          metrics
+        );
       } else {
-        logger.warn("Native gossip validation needs the native state transition; using the JS path");
+        logger.warn("Native gossip validation needs the native state transition and fork choice; using the JS path");
       }
     }
   }
