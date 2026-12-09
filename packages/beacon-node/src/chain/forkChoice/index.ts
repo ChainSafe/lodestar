@@ -1,6 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  EpochDifference,
   ExecutionStatus,
   FinalizedBlockDependentRoots,
   ForkChoice,
@@ -569,16 +570,16 @@ function getAnchorDependentRoots(
   anchorRoot: RootHex
 ): FinalizedBlockDependentRoots | null {
   if (anchorSlot === GENESIS_SLOT) return null;
-  const epochStartSlot = computeStartSlotAtEpoch(computeEpochAtSlot(anchorSlot));
-  // Clamped for an anchor in epoch 0 or 1: getDependentRoot returns the genesis root for those slots without reading
-  // the record
-  const previousRootSlot = Math.max(epochStartSlot - SLOTS_PER_EPOCH - 1, 0);
-  const currentRootSlot = Math.max(epochStartSlot - 1, 0);
+  const dependentRootSlot = (epochDifference: EpochDifference): Slot => {
+    const beforeSlot = anchorSlot - (anchorSlot % SLOTS_PER_EPOCH) - epochDifference * SLOTS_PER_EPOCH;
+    return Math.max(beforeSlot - 1, 0);
+  };
+  const previousRootSlot = dependentRootSlot(EpochDifference.previous);
   // Spec get_block_root_at_slot: `slot < state.slot <= slot + SLOTS_PER_HISTORICAL_ROOT`
   if (state.slot > previousRootSlot + SLOTS_PER_HISTORICAL_ROOT) return null;
   return {
     blockRoot: anchorRoot,
     previous: toRootHex(state.getBlockRootAtSlot(previousRootSlot)),
-    current: toRootHex(state.getBlockRootAtSlot(currentRootSlot)),
+    current: toRootHex(state.getBlockRootAtSlot(dependentRootSlot(EpochDifference.current))),
   };
 }
