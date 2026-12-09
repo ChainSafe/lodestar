@@ -1,6 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
 import {DOMAIN_RANDAO} from "@lodestar/params";
-import {BeaconBlock, BlindedBeaconBlock, ssz} from "@lodestar/types";
+import {BeaconBlock, ssz} from "@lodestar/types";
 import {
   ISignatureSet,
   SignatureSetType,
@@ -16,10 +16,7 @@ export function verifyRandaoSignature(config: BeaconConfig, block: BeaconBlock):
 /**
  * Extract signatures to allow validating all block signatures at once
  */
-export function getRandaoRevealSignatureSet(
-  config: BeaconConfig,
-  block: BeaconBlock | BlindedBeaconBlock
-): ISignatureSet {
+export function getRandaoRevealSignatureSet(config: BeaconConfig, block: BeaconBlock): ISignatureSet {
   // should not get epoch from epochCtx
   const epoch = computeEpochAtSlot(block.slot);
   // the getDomain() api requires the state slot as 1st param, however it's the same to block.slot in state-transition

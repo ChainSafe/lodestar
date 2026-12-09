@@ -29,7 +29,6 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
-  getRandaoRevealSignatureSet,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -602,18 +601,12 @@ export function getValidatorApi(
     }
   }
 
-  // The block's proposer must have signed the reveal, else the caller holds duties for another proposer
-  async function assertRandaoRevealSignedByProposer(block: BeaconBlock | BlindedBeaconBlock): Promise<void> {
-    const signatureSet = getRandaoRevealSignatureSet(chain.config, block);
-    if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: true}))) {
-      throw new ApiError(400, `Invalid randao reveal for proposer ${block.proposerIndex} at slot ${block.slot}`);
-    }
-  }
-
   async function produceEngineOrBuilderBlock(
     slot: Slot,
     randaoReveal: BLSSignature,
     graffiti?: string,
+    // TODO deneb: skip randao verification
+    _skipRandaoVerification?: boolean,
     builderBoostFactor?: bigint,
     {feeRecipient, builderSelection, strictFeeRecipientCheck}: routes.validator.ExtraProduceBlockOpts = {}
   ): Promise<ProduceBlindedBlockOrBlockContentsRes> {
@@ -923,10 +916,14 @@ export function getValidatorApi(
       if (isForkPostGloas(forkName)) {
         throw new ApiError(400, `produceBlockV3 not supported for post-gloas fork=${forkName}, use produceBlockV4`);
       }
-      const {data, ...meta} = await produceEngineOrBuilderBlock(slot, randaoReveal, graffiti, builderBoostFactor, opts);
-      if (!skipRandaoVerification) {
-        await assertRandaoRevealSignedByProposer("block" in data ? data.block : data);
-      }
+      const {data, ...meta} = await produceEngineOrBuilderBlock(
+        slot,
+        randaoReveal,
+        graffiti,
+        skipRandaoVerification,
+        builderBoostFactor,
+        opts
+      );
 
       const fork = ForkSeq[meta.version];
       if (opts.blindedLocal === true && fork >= ForkSeq.bellatrix && fork < ForkSeq.gloas) {
@@ -949,7 +946,6 @@ export function getValidatorApi(
       slot,
       randaoReveal,
       graffiti,
-      skipRandaoVerification,
       feeRecipient,
       strictFeeRecipientCheck,
       includePayload,
@@ -1340,9 +1336,6 @@ export function getValidatorApi(
       }
 
       const {block, executionPayloadValue, consensusBlockValue} = bestResult.value;
-      if (!skipRandaoVerification) {
-        await assertRandaoRevealSignedByProposer(block);
-      }
 
       metrics?.blockProductionSuccess.inc({source});
       metrics?.blockProductionNumAggregated.observe({source}, block.body.attestations.length);
