@@ -5,7 +5,6 @@ import {
   ForkPostAltair,
   ForkPostBellatrix,
   ForkPostDeneb,
-  ForkPostGloas,
   ForkSeq,
   GENESIS_EPOCH,
   SLOTS_PER_EPOCH,
@@ -182,13 +181,6 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
       const forkName = this.getForkName(slot);
       if (!isForkPostDeneb(forkName)) {
         throw Error(`Invalid slot=${slot} fork=${forkName} for post-deneb fork types`);
-      }
-      return sszTypesFor(forkName);
-    },
-    getPostGloasForkTypes(slot: Slot): SSZTypesFor<ForkPostGloas> {
-      const forkName = this.getForkName(slot);
-      if (!isForkPostGloas(forkName)) {
-        throw Error(`Invalid slot=${slot} fork=${forkName} for post-gloas fork types`);
       }
       return sszTypesFor(forkName);
     },
