@@ -12,6 +12,163 @@ const crypto = @import("identity/crypto.zig");
 
 const sealEntropy = test_support.sealEntropy;
 
+const Swarm = struct {
+    nodes: [size]Node,
+    initialized: usize,
+    queue: [256]Datagram,
+    queued: usize,
+    prng: std.Random.DefaultPrng,
+    now_ms: u64,
+
+    const size = 4;
+    const step_ms = 100;
+    const lookup_interval_ms = 30_000;
+
+    const Node = struct {
+        record: enr.Record,
+        core: Engine,
+        maintenance: Maintenance,
+        lookup: ?Lookup,
+        lookup_due_ms: u64,
+        candidates: Lookup.Candidates,
+        scratch: Engine.Scratch,
+        response: PendingResponse,
+    };
+    const Datagram = struct { from: usize, to: usize, length: u16, bytes: [1_280]u8 };
+
+    fn init(self: *Swarm) !void {
+        self.initialized = 0;
+        self.queued = 0;
+        self.prng = .init(0x5eed);
+        self.now_ms = 0;
+        errdefer self.deinit();
+        for (&self.nodes, 1..) |*node, seed| {
+            node.record = try record(@intCast(seed), 1);
+            try node.core.init(std.testing.allocator, try test_support.keyPair(@intCast(seed)), node.record, .{});
+            self.initialized += 1;
+            try node.maintenance.init(0, .{}, .ip4);
+            node.lookup = null;
+            node.lookup_due_ms = 0;
+            node.scratch = .{};
+            node.response = .{};
+        }
+        for (&self.nodes) |*node| for (&self.nodes) |*other| {
+            if (node == other) continue;
+            try std.testing.expect(try node.core.routing.addKnown(&test_support.endpoint(&other.record), &other.record));
+        };
+    }
+
+    fn deinit(self: *Swarm) void {
+        for (self.nodes[0..self.initialized]) |*node| node.core.deinit(std.testing.allocator);
+    }
+
+    fn raiseSequence(self: *Swarm, index: usize, sequence: u64) !void {
+        const node = &self.nodes[index];
+        node.record = try record(@intCast(index + 1), sequence);
+        try node.core.channel.updateLocalRecord(&node.record);
+    }
+
+    fn run(self: *Swarm, until_ms: u64) !void {
+        std.debug.assert(until_ms <= 3_600_000);
+        while (self.now_ms < until_ms) : (self.now_ms += step_ms) {
+            for (0..size) |index| try self.start(index);
+            try self.deliver();
+        }
+    }
+
+    fn start(self: *Swarm, index: usize) !void {
+        const node = &self.nodes[index];
+        var expired: [64]CallTable.Expired = undefined;
+        for (expired[0..node.core.expire(self.now_ms, &expired)]) |call| {
+            const owned = if (node.lookup) |*lookup| lookup.onFailure(&node.core, call.handle) else false;
+            if (!owned) _ = node.maintenance.onFailure(&node.core, call.handle, self.now_ms, .expired);
+        }
+        if (node.maintenance.nextDeadlineMs(&node.core)) |deadline| if (self.now_ms >= deadline) {
+            const call = try node.maintenance.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms, &self.entropy(Engine.StartEntropy));
+            if (call) |started| self.sent(index, started);
+        };
+        if (node.lookup == null and self.now_ms >= node.lookup_due_ms) {
+            node.lookup_due_ms = self.now_ms + lookup_interval_ms;
+            var target: [32]u8 = undefined;
+            self.prng.random().bytes(&target);
+            var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
+            node.lookup = @as(Lookup, undefined);
+            try node.lookup.?.init(&node.candidates, node.record.node_id, target, node.core.routing.closest(&target, &seeds), .ip4);
+        }
+        if (node.lookup) |*lookup| {
+            for (0..Lookup.parallelism) |_| {
+                const call = try lookup.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms, &self.entropy(Engine.StartEntropy)) orelse break;
+                self.sent(index, call);
+            }
+            if (lookup.isFinished()) node.lookup = null;
+        }
+    }
+
+    fn deliver(self: *Swarm) !void {
+        var next: usize = 0;
+        while (next < self.queued) : (next += 1) {
+            const datagram = &self.queue[next];
+            const node = &self.nodes[datagram.to];
+            const from = self.nodes[datagram.from].record.endpoint().?;
+            var out: [1_280]u8 = undefined;
+            const outcome = try node.core.receive(&out, datagram.bytes[0..datagram.length], from, .{
+                .now_ms = self.now_ms,
+                .entropy = self.entropy(Engine.ReceiveEntropy),
+            }, &node.scratch);
+            const accepted = switch (outcome) {
+                .accepted => |accepted| accepted,
+                .rejected => continue,
+            };
+            if (accepted.packet_length > 0) self.reply(datagram, out[0..accepted.packet_length]);
+            switch (accepted.event) {
+                .none => {},
+                .request => |*request| {
+                    try node.core.prepareStandardResponse(request, &node.response);
+                    for (0..16) |_| {
+                        const length = try node.core.encodeNextStandardResponse(&out, &node.response, self.now_ms, &self.entropy(Engine.StartEntropy)) orelse break;
+                        self.reply(datagram, out[0..length]);
+                    }
+                },
+                .response, .failed => {
+                    var consumption: Engine.Event.Consumption = .{};
+                    if (node.lookup) |*lookup| consumption = lookup.onEvent(&node.core, &accepted.event, self.now_ms);
+                    if (!consumption.consumed) _ = node.maintenance.onEvent(&node.core, &accepted.event, self.now_ms);
+                },
+            }
+        }
+        self.queued = 0;
+    }
+
+    fn sent(self: *Swarm, from: usize, call: Engine.OutboundCall) void {
+        const to = for (&self.nodes, 0..) |*node, index| {
+            if (node.record.endpoint().?.eql(call.peer.address)) break index;
+        } else unreachable;
+        self.queue[self.queued].from = from;
+        self.queue[self.queued].to = to;
+        self.queue[self.queued].length = call.call.packet_length;
+        self.queued += 1;
+    }
+
+    fn reply(self: *Swarm, request: *const Datagram, bytes: []const u8) void {
+        const datagram = &self.queue[self.queued];
+        datagram.* = .{ .from = request.to, .to = request.from, .length = @intCast(bytes.len), .bytes = undefined };
+        @memcpy(datagram.bytes[0..bytes.len], bytes);
+        self.queued += 1;
+    }
+
+    fn requestId(self: *Swarm) message.RequestId {
+        var bytes: [8]u8 = undefined;
+        self.prng.random().bytes(&bytes);
+        return message.RequestId.init(&bytes) catch unreachable;
+    }
+
+    fn entropy(self: *Swarm, comptime T: type) T {
+        var value: T = undefined;
+        self.prng.random().bytes(std.mem.asBytes(&value));
+        return value;
+    }
+};
+
 test "maintenance promptly probes unverified contacts and retries failed seeds or peers at a bounded cadence" {
     const Origin = enum { seed, incoming, responsive };
     for ([_]Origin{ .seed, .incoming, .responsive }) |origin| {
@@ -1240,163 +1397,6 @@ test "maintenance keeps its PING interval while other responses refresh liveness
     try std.testing.expect((try start(&controller, &core, &out, 3, 199)) == null);
     try std.testing.expect((try start(&controller, &core, &out, 4, 200)) != null);
 }
-
-const Swarm = struct {
-    const size = 4;
-    const step_ms = 100;
-    const lookup_interval_ms = 30_000;
-
-    const Node = struct {
-        record: enr.Record,
-        core: Engine,
-        maintenance: Maintenance,
-        lookup: ?Lookup,
-        lookup_due_ms: u64,
-        candidates: Lookup.Candidates,
-        scratch: Engine.Scratch,
-        response: PendingResponse,
-    };
-    const Datagram = struct { from: usize, to: usize, length: u16, bytes: [1_280]u8 };
-
-    nodes: [size]Node,
-    initialized: usize,
-    queue: [256]Datagram,
-    queued: usize,
-    prng: std.Random.DefaultPrng,
-    now_ms: u64,
-
-    fn init(self: *Swarm) !void {
-        self.initialized = 0;
-        self.queued = 0;
-        self.prng = .init(0x5eed);
-        self.now_ms = 0;
-        errdefer self.deinit();
-        for (&self.nodes, 1..) |*node, seed| {
-            node.record = try record(@intCast(seed), 1);
-            try node.core.init(std.testing.allocator, try test_support.keyPair(@intCast(seed)), node.record, .{});
-            self.initialized += 1;
-            try node.maintenance.init(0, .{}, .ip4);
-            node.lookup = null;
-            node.lookup_due_ms = 0;
-            node.scratch = .{};
-            node.response = .{};
-        }
-        for (&self.nodes) |*node| for (&self.nodes) |*other| {
-            if (node == other) continue;
-            try std.testing.expect(try node.core.routing.addKnown(&test_support.endpoint(&other.record), &other.record));
-        };
-    }
-
-    fn deinit(self: *Swarm) void {
-        for (self.nodes[0..self.initialized]) |*node| node.core.deinit(std.testing.allocator);
-    }
-
-    fn raiseSequence(self: *Swarm, index: usize, sequence: u64) !void {
-        const node = &self.nodes[index];
-        node.record = try record(@intCast(index + 1), sequence);
-        try node.core.channel.updateLocalRecord(&node.record);
-    }
-
-    fn run(self: *Swarm, until_ms: u64) !void {
-        std.debug.assert(until_ms <= 3_600_000);
-        while (self.now_ms < until_ms) : (self.now_ms += step_ms) {
-            for (0..size) |index| try self.start(index);
-            try self.deliver();
-        }
-    }
-
-    fn start(self: *Swarm, index: usize) !void {
-        const node = &self.nodes[index];
-        var expired: [64]CallTable.Expired = undefined;
-        for (expired[0..node.core.expire(self.now_ms, &expired)]) |call| {
-            const owned = if (node.lookup) |*lookup| lookup.onFailure(&node.core, call.handle) else false;
-            if (!owned) _ = node.maintenance.onFailure(&node.core, call.handle, self.now_ms, .expired);
-        }
-        if (node.maintenance.nextDeadlineMs(&node.core)) |deadline| if (self.now_ms >= deadline) {
-            const call = try node.maintenance.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms, &self.entropy(Engine.StartEntropy));
-            if (call) |started| self.sent(index, started);
-        };
-        if (node.lookup == null and self.now_ms >= node.lookup_due_ms) {
-            node.lookup_due_ms = self.now_ms + lookup_interval_ms;
-            var target: [32]u8 = undefined;
-            self.prng.random().bytes(&target);
-            var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
-            node.lookup = @as(Lookup, undefined);
-            try node.lookup.?.init(&node.candidates, node.record.node_id, target, node.core.routing.closest(&target, &seeds), .ip4);
-        }
-        if (node.lookup) |*lookup| {
-            for (0..Lookup.parallelism) |_| {
-                const call = try lookup.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms, &self.entropy(Engine.StartEntropy)) orelse break;
-                self.sent(index, call);
-            }
-            if (lookup.isFinished()) node.lookup = null;
-        }
-    }
-
-    fn deliver(self: *Swarm) !void {
-        var next: usize = 0;
-        while (next < self.queued) : (next += 1) {
-            const datagram = &self.queue[next];
-            const node = &self.nodes[datagram.to];
-            const from = self.nodes[datagram.from].record.endpoint().?;
-            var out: [1_280]u8 = undefined;
-            const outcome = try node.core.receive(&out, datagram.bytes[0..datagram.length], from, .{
-                .now_ms = self.now_ms,
-                .entropy = self.entropy(Engine.ReceiveEntropy),
-            }, &node.scratch);
-            const accepted = switch (outcome) {
-                .accepted => |accepted| accepted,
-                .rejected => continue,
-            };
-            if (accepted.packet_length > 0) self.reply(datagram, out[0..accepted.packet_length]);
-            switch (accepted.event) {
-                .none => {},
-                .request => |*request| {
-                    try node.core.prepareStandardResponse(request, &node.response);
-                    for (0..16) |_| {
-                        const length = try node.core.encodeNextStandardResponse(&out, &node.response, self.now_ms, &self.entropy(Engine.StartEntropy)) orelse break;
-                        self.reply(datagram, out[0..length]);
-                    }
-                },
-                .response, .failed => {
-                    var consumption: Engine.Event.Consumption = .{};
-                    if (node.lookup) |*lookup| consumption = lookup.onEvent(&node.core, &accepted.event, self.now_ms);
-                    if (!consumption.consumed) _ = node.maintenance.onEvent(&node.core, &accepted.event, self.now_ms);
-                },
-            }
-        }
-        self.queued = 0;
-    }
-
-    fn sent(self: *Swarm, from: usize, call: Engine.OutboundCall) void {
-        const to = for (&self.nodes, 0..) |*node, index| {
-            if (node.record.endpoint().?.eql(call.peer.address)) break index;
-        } else unreachable;
-        self.queue[self.queued].from = from;
-        self.queue[self.queued].to = to;
-        self.queue[self.queued].length = call.call.packet_length;
-        self.queued += 1;
-    }
-
-    fn reply(self: *Swarm, request: *const Datagram, bytes: []const u8) void {
-        const datagram = &self.queue[self.queued];
-        datagram.* = .{ .from = request.to, .to = request.from, .length = @intCast(bytes.len), .bytes = undefined };
-        @memcpy(datagram.bytes[0..bytes.len], bytes);
-        self.queued += 1;
-    }
-
-    fn requestId(self: *Swarm) message.RequestId {
-        var bytes: [8]u8 = undefined;
-        self.prng.random().bytes(&bytes);
-        return message.RequestId.init(&bytes) catch unreachable;
-    }
-
-    fn entropy(self: *Swarm, comptime T: type) T {
-        var value: T = undefined;
-        self.prng.random().bytes(std.mem.asBytes(&value));
-        return value;
-    }
-};
 
 test "peers obtain a raised ENR sequence while lookups keep every routing entry verified" {
     const swarm = try std.testing.allocator.create(Swarm);

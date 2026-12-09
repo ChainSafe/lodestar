@@ -9,6 +9,19 @@ const types = @import("types.zig");
 const AddressVotes = @import("AddressVotes.zig");
 
 pub const probe_attempts_max: u8 = 2;
+
+config: Config,
+ip_mode: types.Mode,
+pending: ?Pending = null,
+probe_cursor: usize = 0,
+enr_cursor: usize = 0,
+probe_due_ms: u64,
+next_start_ms: ?u64,
+observations: ?*AddressVotes = null,
+observation_due_ms: u64 = 0,
+prefer_observation: bool = false,
+observation_family: u1 = 0,
+
 pub const Error = Engine.Error || error{InvalidConfig};
 pub const Failure = enum { expired, local };
 pub const Config = struct {
@@ -41,17 +54,6 @@ const Pending = struct {
 };
 
 const Maintenance = @This();
-config: Config,
-ip_mode: types.Mode,
-pending: ?Pending = null,
-probe_cursor: usize = 0,
-enr_cursor: usize = 0,
-probe_due_ms: u64,
-next_start_ms: ?u64,
-observations: ?*AddressVotes = null,
-observation_due_ms: u64 = 0,
-prefer_observation: bool = false,
-observation_family: u1 = 0,
 
 pub fn init(
     self: *Maintenance,

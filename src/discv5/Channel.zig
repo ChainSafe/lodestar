@@ -12,6 +12,12 @@ const constants = @import("wire/constants.zig");
 const packet = @import("wire/packet.zig");
 const Admission = @import("Admission.zig");
 
+local_key: crypto.KeyPair,
+local_record: enr.Record,
+config: Config,
+sessions: SessionStore,
+admission: Admission,
+
 pub const Error = crypto.Error || packet.Error || error{
     InvalidLocalRecord,
     MissingSession,
@@ -118,12 +124,6 @@ const Identity = struct {
 };
 
 const Channel = @This();
-
-local_key: crypto.KeyPair,
-local_record: enr.Record,
-config: Config,
-sessions: SessionStore,
-admission: Admission,
 
 pub fn init(
     self: *Channel,

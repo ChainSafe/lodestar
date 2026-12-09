@@ -16,6 +16,18 @@ const request_distance_count: usize = 3;
 pub const candidate_capacity: usize = RoutingTable.table_capacity;
 pub const discovered_port_min: u16 = 1_025;
 
+local_id: types.NodeId,
+target: types.NodeId,
+candidates: *Candidates,
+candidate_count: u16,
+waiting_count: u8,
+queries_started: u16,
+capacity_drops: u32,
+finish_reason: ?FinishReason,
+filter: ?Filter = null,
+ip_mode: types.Mode,
+query_limit: u16 = candidate_capacity,
+
 pub const Error = Engine.Error || error{
     InvalidSeed,
     TooManySeeds,
@@ -60,18 +72,6 @@ pub const Filter = struct {
 pub const Candidates = [candidate_capacity]Candidate;
 
 const Lookup = @This();
-
-local_id: types.NodeId,
-target: types.NodeId,
-candidates: *Candidates,
-candidate_count: u16,
-waiting_count: u8,
-queries_started: u16,
-capacity_drops: u32,
-finish_reason: ?FinishReason,
-filter: ?Filter = null,
-ip_mode: types.Mode,
-query_limit: u16 = candidate_capacity,
 
 /// Borrows `candidates` for the life of the lookup and allocates nothing.
 pub fn init(
