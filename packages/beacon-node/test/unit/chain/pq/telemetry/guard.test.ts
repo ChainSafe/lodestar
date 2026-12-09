@@ -178,6 +178,7 @@ describe("telemetry that fails", () => {
     const aggregate = pqTelemetry.aggregateAttempt(bytes);
     aggregate?.onQueued();
     aggregate?.onValidationStart(signed, bytes.length);
+    await aggregate?.timeProofVerify(async () => true);
     aggregate?.onValidated(160);
     aggregate?.onPool(InsertOutcome.NewData);
     aggregate?.onPoolError();

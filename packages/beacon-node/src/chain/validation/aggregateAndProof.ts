@@ -396,9 +396,11 @@ async function validateAggregateAndProof(
       }
     } else {
       const claims = getAttestationClaims(chain.config, attSlot, getXmssPubkey, attData, attestingIndices);
+      const verifyProof = (): Promise<boolean> => chain.pq.verifyProofSets([{claims, proof: indexedAttestation.proof}]);
+      const pqAttempt = serializedData && chain.pqTelemetry?.aggregateAttempt(serializedData);
       const [signatureValid, proofValid] = await Promise.all([
         chain.pq.verifySignatureSets([signatureSet]),
-        chain.pq.verifyProofSets([{claims, proof: indexedAttestation.proof}]),
+        pqAttempt ? pqAttempt.timeProofVerify(verifyProof) : verifyProof(),
       ]);
       if (!signatureValid || !proofValid) {
         throw new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE});

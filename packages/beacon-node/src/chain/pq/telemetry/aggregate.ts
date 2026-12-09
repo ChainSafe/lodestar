@@ -95,6 +95,7 @@ export class PqAggregateAttempt {
     sszBytes: number | null;
   } | null = null;
   private committee: RecordData = {missing: "not_exposed"};
+  private proofVerifyNs: bigint | null = null;
   private ended = false;
 
   constructor(
@@ -131,6 +132,16 @@ export class PqAggregateAttempt {
       this.decoded = {aggregateAndProof: decoded, sszBytes};
       this.started = this.telemetry.now();
     });
+  }
+
+  /** Times `verify`, the check of its proof, and gives what `verify` gives */
+  async timeProofVerify(verify: () => Promise<boolean>): Promise<boolean> {
+    const started = process.hrtime.bigint();
+    try {
+      return await verify();
+    } finally {
+      this.proofVerifyNs = process.hrtime.bigint() - started;
+    }
   }
 
   /** Its validation passed, against a committee of `committeeMembers` */
@@ -218,6 +229,9 @@ export class PqAggregateAttempt {
         reason,
         pool_outcome: poolOutcome,
         ...(poolReason === null ? {} : {pool_reason: poolReason}),
+        ...(this.proofVerifyNs === null
+          ? {}
+          : {proof_verify_ns: String(this.proofVerifyNs), proof_verify_scope: "caller"}),
         ...(this.decoded
           ? getAggregateMetadata(this.decoded.aggregateAndProof, this.decoded.sszBytes, this.committee)
           : metadata),
