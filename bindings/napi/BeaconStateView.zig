@@ -582,14 +582,14 @@ pub fn getShufflingDecisionRoot(self: *BeaconStateView, epoch_arg: js.Number) !j
     return rootToHexString(&root);
 }
 
-pub fn previousProposers(self: *BeaconStateView) !?js.Array {
+pub fn previousProposers(self: *BeaconStateView) !js.Array {
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
     if (cached_state.epoch_cache.proposers_prev_epoch) |*proposers| {
         return .{ .val = try numberSliceToNapiValue(env, u64, proposers, .{}) };
     }
-    return null;
+    return jsNullAs(js.Array);
 }
 
 pub fn currentProposers(self: *BeaconStateView) !js.Array {
@@ -599,14 +599,19 @@ pub fn currentProposers(self: *BeaconStateView) !js.Array {
     return .{ .val = try numberSliceToNapiValue(env, u64, &cached_state.epoch_cache.proposers, .{}) };
 }
 
-pub fn nextProposers(self: *BeaconStateView) !?js.Array {
+pub fn nextProposers(self: *BeaconStateView) !js.Array {
+    var diagnostics: st.Diagnostics = .{};
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    if (cached_state.epoch_cache.proposers_next_epoch) |*proposers| {
-        return .{ .val = try numberSliceToNapiValue(env, u64, proposers, .{}) };
-    }
-    return null;
+    const epoch_cache = cached_state.epoch_cache;
+    const proposers = epoch_cache.proposers_next_epoch orelse return throwStfValidationError(
+        &diagnostics,
+        error.NullNextProposersPreFulu,
+        "requested_epoch={d} cache_epoch={d}",
+        .{ epoch_cache.epoch + 1, epoch_cache.epoch },
+    );
+    return .{ .val = try numberSliceToNapiValue(env, u64, &proposers, .{}) };
 }
 
 /// Get the beacon proposer for a given slot.

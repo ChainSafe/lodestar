@@ -1,4 +1,5 @@
 const bls = @import("bls");
+pub const panic = @import("panic.zig").panic;
 
 const PublicKey = bls.PublicKey;
 const AggregatePublicKey = bls.AggregatePublicKey;

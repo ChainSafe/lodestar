@@ -11,7 +11,6 @@ const UintType = @import("../type/uint.zig").UintType;
 const ByteVectorType = @import("../type/byte_vector.zig").ByteVectorType;
 const BoolType = @import("../type/bool.zig").BoolType;
 const ByteListType = @import("../type/byte_list.zig").ByteListType;
-const FixedListType = @import("../type/list.zig").FixedListType;
 const VariableListType = @import("../type/list.zig").VariableListType;
 const FixedVectorType = @import("../type/vector.zig").FixedVectorType;
 const FixedProgressiveListType = @import("../type/progressive_list.zig").FixedProgressiveListType;

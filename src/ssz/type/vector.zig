@@ -220,7 +220,7 @@ pub fn FixedVectorType(comptime ST: type, comptime _length: comptime_int, compti
                     var nodes: [chunk_count]Node.Id = undefined;
 
                     const element_default = try Element.tree.default(pool);
-                    defer pool.free(&element_default);
+                    defer pool.unref(element_default);
 
                     for (0..chunk_count) |i| {
                         nodes[i] = element_default;
@@ -503,10 +503,7 @@ pub fn VariableVectorType(comptime ST: type, comptime _length: comptime_int) typ
         pub const Element: type = ST;
         pub const length: usize = _length;
         pub const Type: type = [length]Element.Type;
-        pub const TreeView: type = if (isBasicType(Element))
-            ArrayBasicTreeView(@This())
-        else
-            ArrayCompositeTreeView(@This());
+        pub const TreeView: type = ArrayCompositeTreeView(@This());
         pub const min_size: usize = Element.min_size * length + 4 * length;
         pub const max_size: usize = Element.max_size * length + 4 * length;
         pub const chunk_count: usize = length;
