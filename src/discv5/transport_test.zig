@@ -451,7 +451,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     try std.testing.expect(first_challenge.failure == null);
     try std.testing.expect(first_challenge.datagram == .accepted);
     var whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
-    @memcpy(&whoareyou, pair.transport_b.output[0..constants.whoareyou_packet_size]);
+    @memcpy(&whoareyou, pair.transport_b.send_buffer[0..constants.whoareyou_packet_size]);
 
     var host = fault_io{ .base = setup_io.io() };
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = &.{} };
@@ -463,7 +463,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     const resent = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(resent.failure == null);
     try std.testing.expect(resent.datagram == .accepted);
-    try std.testing.expectEqualSlices(u8, &whoareyou, pair.transport_b.output[0..constants.whoareyou_packet_size]);
+    try std.testing.expectEqualSlices(u8, &whoareyou, pair.transport_b.send_buffer[0..constants.whoareyou_packet_size]);
 
     const limits = @import("Admission.zig");
     const other_source = address4(198, 51, 100, 1, 9_001);

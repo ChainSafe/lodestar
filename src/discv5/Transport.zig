@@ -19,7 +19,7 @@ sockets: SocketPair,
 send_drops: SocketPair.SendDrops = .{},
 scratch: Engine.Scratch = .{},
 response: PendingResponse = .{},
-output: [constants.packet_size_max]u8 = undefined,
+send_buffer: [constants.packet_size_max]u8 = undefined,
 receive_buffer: [constants.packet_size_max]u8 = undefined,
 
 pub const InitError = Engine.InitError || std.Io.RandomSecureError;
@@ -87,9 +87,9 @@ pub fn startCall(
         record,
         request,
         now_ms,
-        &self.output,
+        &self.send_buffer,
     );
-    self.transmit(io, peer.address, null, self.output[0..started.packet_length]) catch |err| {
+    self.transmit(io, peer.address, null, self.send_buffer[0..started.packet_length]) catch |err| {
         const cancelled = self.engine.calls.cancel(started.handle);
         std.debug.assert(cancelled);
         return err;
@@ -98,8 +98,8 @@ pub fn startCall(
 }
 
 pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (Error || Lookup.Error)!StartResult {
-    const started = try lookup.startNext(&self.engine, &self.output, self.engine.randomRequestId(), now_ms) orelse return .{};
-    self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
+    const started = try lookup.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
+    self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
         const released = if (err == error.DestinationUnreachable)
             lookup.onFailure(&self.engine, started.call.handle)
         else
@@ -111,8 +111,8 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (
 }
 
 pub fn startMaintenance(self: *Transport, io: std.Io, maintenance: *Maintenance, now_ms: u64) (Error || Maintenance.Error)!StartResult {
-    const started = try maintenance.startNext(&self.engine, &self.output, self.engine.randomRequestId(), now_ms) orelse return .{};
-    self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
+    const started = try maintenance.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
+    self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
         const failed = maintenance.onFailure(&self.engine, started.call.handle, now_ms, .local);
         std.debug.assert(failed);
         return .{ .started = true, .failure = err };
@@ -129,12 +129,12 @@ pub fn sendResponse(
     now_ms: u64,
 ) Error!void {
     const packet_length = try self.engine.sendResponse(
-        &self.output,
+        &self.send_buffer,
         peer,
         response,
         now_ms,
     );
-    try self.transmit(io, peer.address, from, self.output[0..packet_length]);
+    try self.transmit(io, peer.address, from, self.send_buffer[0..packet_length]);
 }
 
 /// Failures tied to the destination collapse into `DestinationUnreachable`. A reply passes the
@@ -199,7 +199,7 @@ fn processDatagram(
     datagram: SocketPair.Datagram,
     result: *AdvanceResult,
 ) Error!void {
-    const outcome = try self.engine.receive(datagram.bytes, datagram.from, result.now_ms, &self.scratch, &self.output);
+    const outcome = try self.engine.receive(datagram.bytes, datagram.from, result.now_ms, &self.scratch, &self.send_buffer);
     const accepted = switch (outcome) {
         .accepted => |accepted| accepted,
         .rejected => |reason| {
@@ -210,7 +210,7 @@ fn processDatagram(
     result.datagram = .accepted;
     result.local = datagram.to;
     result.event = accepted.event;
-    const packet = self.output[0..accepted.packet_length];
+    const packet = self.send_buffer[0..accepted.packet_length];
     if (accepted.call) |handle| {
         std.debug.assert(packet.len > 0 and accepted.event == .none);
         // An unsent handshake fails its call now, so the owner records a local failure rather
@@ -244,12 +244,12 @@ fn handleEvent(
     try self.engine.prepareStandardResponse(&request, &self.response);
     for (0..types.findnode_response_packets_max) |_| {
         const packet_length = try self.engine.encodeNextStandardResponse(
-            &self.output,
+            &self.send_buffer,
             &self.response,
             result.now_ms,
         ) orelse break;
         // The destination refuses the remaining fragments too.
-        if (!try self.reply(io, request.peer.address, local, self.output[0..packet_length])) return .none;
+        if (!try self.reply(io, request.peer.address, local, self.send_buffer[0..packet_length])) return .none;
         result.standard_responses += 1;
     }
     std.debug.assert(self.response.complete());
