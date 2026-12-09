@@ -14,6 +14,7 @@ for SSZ deserialization in Lodestar.
 | `ssz_bitvector`        | `fuzz-ssz_bitvector`        | BitVector(4/32/64/512)                                                                                                      |
 | `ssz_bytelist`         | `fuzz-ssz_bytelist`         | ByteList(32/256/1024)                                                                                                       |
 | `ssz_containers`       | `fuzz-ssz_containers`       | Fork, Checkpoint, Eth1Data, Attestation, etc.                                                                               |
+| `ssz_signed_block`     | `fuzz-ssz_signed_block`     | SignedBeaconBlock and SignedBlindedBeaconBlock of every fork: round trip, root from value equals root from bytes            |
 | `ssz_lists`            | `fuzz-ssz_lists`            | FixedList(Uint64/32/Bool), VariableList(ByteList)                                                                           |
 | `ssz_chunked_leaf_set` | `fuzz-ssz_chunked_leaf_set` | FixedList(Uint64, chunked_leaf=true): replay set/commit/get op stream, assert root equivalence against fromValue(reference) |
 
