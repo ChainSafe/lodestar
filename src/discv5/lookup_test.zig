@@ -145,7 +145,7 @@ test "lookup skips the busy closest peer and retries it after release" {
         &sealEntropy(4),
     )) == null);
     try std.testing.expect(!operation.isFinished());
-    try std.testing.expect(core.cancelCall(unrelated.handle));
+    try std.testing.expect(core.calls.cancel(unrelated.handle));
     const retried = (try operation.startNext(
         &core,
         &packet_buffer,
