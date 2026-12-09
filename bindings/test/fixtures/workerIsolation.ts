@@ -21,10 +21,13 @@ switch (workerData) {
   }
   case "pubkeys": {
     const {pubkeyCache} = await import("../../src/pubkeys.js");
+    const {beaconChain} = await import("../../src/beacon-chain.js");
     parentPort.postMessage({
+      configure: capture(() => beaconChain.configure({}, new Uint8Array(32))),
       load: capture(() => pubkeyCache.load("", 1)),
       pubkey: pubkeyCache.getOrThrow(0).toBytes(),
       reset: capture(() => pubkeyCache.reset()),
+      resetConfig: capture(() => beaconChain.resetConfig()),
       save: capture(() => pubkeyCache.save("")),
     });
     break;

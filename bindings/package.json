@@ -23,6 +23,14 @@
       "types": "./src/pubkeys.d.ts",
       "import": "./src/pubkeys.js"
     },
+    "./beacon-chain": {
+      "types": "./src/beacon-chain.d.ts",
+      "import": "./src/beacon-chain.js"
+    },
+    "./test-utils": {
+      "types": "./src/test-utils.d.ts",
+      "import": "./src/test-utils.js"
+    },
     "./committee-pubkeys": {
       "types": "./src/committee-pubkeys.d.ts",
       "import": "./src/committee-pubkeys.js"

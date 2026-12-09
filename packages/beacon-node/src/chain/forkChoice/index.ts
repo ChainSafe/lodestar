@@ -376,7 +376,6 @@ export function initializeNativeForkChoice(
       block,
       stateSlot: state.slot,
       genesisTime: state.genesisTime,
-      genesisValidatorsRoot: state.genesisValidatorsRoot,
       justifiedCheckpoint: isFinalizedState ? state.currentJustifiedCheckpoint : justifiedCheckpoint,
       finalizedCheckpoint: isFinalizedState ? state.finalizedCheckpoint : finalizedCheckpoint,
       unfinalizedAncestors: isFinalizedState ? undefined : unfinalizedAncestors,

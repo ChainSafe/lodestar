@@ -1,6 +1,7 @@
 import {describe, expect, it, vi} from "vitest";
 import {config} from "@lodestar/config/default";
 import {EpochDifference} from "@lodestar/fork-choice";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
   BeaconStateView,
@@ -43,6 +44,7 @@ describe("native fork choice from an unfinalized state", () => {
     );
     const anchorCheckpoint = computeAnchorCheckpoint(config, cachedState).checkpoint;
     const anchorRoot = toRootHex(anchorCheckpoint.root);
+    configureNativeChain(config);
     const forkChoice = initializeForkChoice(
       config,
       new ChainEventEmitter(),
@@ -145,6 +147,7 @@ describe("native fork choice anchor ancestors", () => {
       ),
       config
     );
+    configureNativeChain(config);
     return initializeForkChoice(
       config,
       new ChainEventEmitter(),

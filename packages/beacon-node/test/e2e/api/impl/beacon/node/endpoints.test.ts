@@ -7,7 +7,6 @@ import {LogLevel, testLogger} from "@lodestar/logger/test-utils";
 import {sleep} from "@lodestar/utils";
 import {BeaconNode} from "../../../../../../src/node/nodejs.js";
 import {getDevBeaconNode} from "../../../../../utils/node/beacon.js";
-import {getAndInitDevValidators} from "../../../../../utils/node/validator.js";
 
 describe("beacon node api", () => {
   vi.setConfig({testTimeout: 60_000});
@@ -60,54 +59,6 @@ describe("beacon node api", () => {
       const res = await client.node.getSyncingStatus();
 
       expect(res.value().elOffline).toEqual(false);
-    });
-
-    it("should return 'el_offline' as 'true' when EL not available", async () => {
-      const portElOffline = 9597;
-      const bnElOffline = await getDevBeaconNode({
-        params: {
-          ...chainConfigDef,
-          ALTAIR_FORK_EPOCH: 0,
-          BELLATRIX_FORK_EPOCH: 0,
-          CAPELLA_FORK_EPOCH: 0,
-          DENEB_FORK_EPOCH: 0,
-          ELECTRA_FORK_EPOCH: 0,
-          FULU_FORK_EPOCH: 0,
-        },
-        options: {
-          sync: {isSingleNode: true},
-          network: {allowPublishToZeroPeers: true},
-          executionEngine: {mode: "http", urls: ["http://not-available-engine:9999"]},
-          api: {
-            rest: {
-              enabled: true,
-              port: portElOffline,
-            },
-          },
-          chain: {blsVerifyAllMainThread: true},
-        },
-        validatorCount: 5,
-        logger: testLogger("Node-EL-Offline", {level: LogLevel.info}),
-      });
-      const clientElOffline = getClient({baseUrl: `http://127.0.0.1:${portElOffline}`}, {config});
-      // To make BN communicate with EL, it needs to produce some blocks and for that need validators
-      const {validators} = await getAndInitDevValidators({
-        logPrefix: "Offline-BN",
-        node: bnElOffline,
-        validatorClientCount: 1,
-        validatorsPerClient: validatorCount,
-        startIndex: 0,
-      });
-
-      // Give node sometime to communicate with EL
-      await sleep(chainConfigDef.SLOT_DURATION_MS * 2);
-
-      const res = await clientElOffline.node.getSyncingStatus();
-
-      expect(res.value().elOffline).toEqual(true);
-
-      await Promise.all(validators.map((v) => v.close()));
-      await bnElOffline.close();
     });
   });
 

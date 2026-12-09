@@ -4,6 +4,7 @@ import * as era from "@lodestar/era";
 import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {getPubkeyCacheCapacityForState, getSerializedGenesisValidatorsRoot} from "./serializedState.ts";
 
 console.log("loaded bindings");
@@ -55,10 +56,8 @@ if (!loadedPkix || pubkeyCache.capacity < requiredPubkeyCapacity) {
   });
 }
 
-const nativeConfig = new bindings.BeaconConfig(config, getSerializedGenesisValidatorsRoot(stateBytes));
-const state = printDuration("create state view", () =>
-  bindings.BeaconStateView.createFromBytes(stateBytes, nativeConfig)
-);
+configureNativeChain(config, getSerializedGenesisValidatorsRoot(stateBytes));
+const state = printDuration("create state view", () => bindings.BeaconStateView.createFromBytes(stateBytes));
 
 const signedBlockBytes = (await printDurationAsync("read serialized block", () =>
   nextReader.readSerializedBlock(state.slot + 1)

@@ -1,5 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {ForkName} from "@lodestar/params";
 import {
   BeaconStateAllForks,
@@ -26,6 +27,7 @@ export function createBeaconStateViewForTest(
 ): IBeaconStateView {
   const cachedState = createCachedBeaconStateTest(state, chainConfig);
   if (nativeStateTransition) {
+    configureNativeChain(cachedState.config, cachedState.config.genesisValidatorsRoot);
     return createBeaconStateView({
       nativeStateTransition: true,
       config: cachedState.config,

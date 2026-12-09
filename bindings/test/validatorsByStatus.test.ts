@@ -1,6 +1,7 @@
 import {getValidatorStatus, mapToGeneralStatus, ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createStfState, stfConfig} from "./stfFixture.js";
 
 describe("BeaconStateView.getValidatorsByStatus", () => {
@@ -13,8 +14,8 @@ describe("BeaconStateView.getValidatorsByStatus", () => {
   value.balances[4] = 0;
 
   bindings.pubkeys.ensureCapacity(value.validators.length);
-  const config = new bindings.BeaconConfig(stfConfig, value.genesisValidatorsRoot);
-  const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+  configureNativeChain(stfConfig, value.genesisValidatorsRoot);
+  const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
 
   it.each([
     [["active"]],

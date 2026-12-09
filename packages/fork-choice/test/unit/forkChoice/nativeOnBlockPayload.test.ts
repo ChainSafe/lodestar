@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, ssz} from "@lodestar/types";
@@ -44,6 +45,7 @@ describe("NativeForkChoice / onBlock payload errors", () => {
   function newForkChoice(): NativeForkChoice {
     const store = makeStore();
     store.currentSlot = SLOTS_PER_EPOCH;
+    configureNativeChain(electraConfig);
     return new NativeForkChoice(
       electraConfig,
       store,
@@ -54,7 +56,6 @@ describe("NativeForkChoice / onBlock payload errors", () => {
         }),
         stateSlot: genesisSlot,
         genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
         justifiedCheckpoint: genesisCheckpoint,
         finalizedCheckpoint: genesisCheckpoint,
         payloadBlockHash: anchorPayload,

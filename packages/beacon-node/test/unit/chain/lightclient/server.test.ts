@@ -3,6 +3,7 @@ import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lo
 import {getConfig} from "@lodestar/config/test-utils";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {
   CURRENT_SYNC_COMMITTEE_DEPTH_GLOAS,
   CURRENT_SYNC_COMMITTEE_GINDEX_GLOAS,
@@ -59,6 +60,7 @@ describe("Gloas light client server", () => {
     const stateRoot = treeState.hashTreeRoot();
     const expectedWitness = getSyncCommitteesWitness(ForkName.gloas, treeState);
     pubkeyCache.ensureCapacity(value.validators.length);
+    configureNativeChain(config, config.genesisValidatorsRoot);
     const native = createBeaconStateView({
       nativeStateTransition: true,
       config,

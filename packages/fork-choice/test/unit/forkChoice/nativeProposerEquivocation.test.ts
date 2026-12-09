@@ -2,10 +2,10 @@ import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, ssz} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus, ProtoBlock} from "../../../src/index.js";
+import {ExecutionStatus, ProtoBlock} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice isProposerEquivocation", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -22,26 +22,7 @@ describe("NativeForkChoice isProposerEquivocation", () => {
     validatorCount: VALIDATOR_COUNT,
   } as unknown as IBeaconStateView;
 
-  const forkChoice = new NativeForkChoice(
-    gloasConfig,
-    makeStore(),
-    {
-      block: toProtoBlock(genesisSlot, toRootHex(new Uint8Array(32)), true, {
-        parentBlockHash: toRootHex(anchorParentPayload),
-        executionPayloadBlockHash: toRootHex(anchorParentPayload),
-        executionStatus: ExecutionStatus.Syncing,
-        payloadStatus: PayloadStatus.PENDING,
-      }),
-      stateSlot: genesisSlot,
-      genesisTime: 0,
-      genesisValidatorsRoot: new Uint8Array(32),
-      justifiedCheckpoint: genesisCheckpoint,
-      finalizedCheckpoint: genesisCheckpoint,
-      payloadBlockHash: new Uint8Array(32).fill(0x22),
-      bidParentBlockHash: anchorParentPayload,
-    },
-    null
-  );
+  const forkChoice = createGloasNativeForkChoice({anchorPayload: new Uint8Array(32).fill(0x22), anchorParentPayload});
 
   function importBlock(slot: Slot, proposerIndex: number, stateRootByte: number): RootHex {
     const block = ssz.gloas.BeaconBlock.defaultValue();

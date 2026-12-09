@@ -6,6 +6,7 @@ import {getConfig} from "@lodestar/config/test-utils";
 import {CheckpointWithHex, ExecutionStatus, ForkChoice} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {ForkPostFulu, ForkPostGloas, ForkPreFulu, ForkPreGloas, ForkSeq} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
@@ -123,6 +124,7 @@ export const forkChoiceTestRunner =
           {skipSyncPubkeys: true}
         );
 
+        configureNativeChain(beaconConfig, beaconConfig.genesisValidatorsRoot);
         const chain = new BeaconChain(
           {
             ...defaultChainOptions,

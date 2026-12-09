@@ -1,5 +1,4 @@
 import {ChainForkConfig} from "@lodestar/config";
-import bindings from "@lodestar/native";
 import {
   type BalanceSource,
   type BlockSummary,
@@ -76,7 +75,6 @@ export type NativeForkChoiceAnchor = {
   /** Slot of the anchor state, at or after the anchor block's slot */
   stateSlot: Slot;
   genesisTime: number;
-  genesisValidatorsRoot: Root;
   /** The anchor state's `current_justified_checkpoint` */
   justifiedCheckpoint: phase0.Checkpoint;
   /** The anchor state's `finalized_checkpoint` */
@@ -195,7 +193,6 @@ export class NativeForkChoice implements IForkChoice {
     const {block} = anchor;
     const anchorHasPayload = anchor.payloadBlockHash !== null && !ssz.Root.equals(anchor.payloadBlockHash, ZERO_HASH);
     this.store = new NativeStore(
-      new bindings.BeaconConfig(config, anchor.genesisValidatorsRoot),
       anchor.genesisTime,
       {
         root: fromHex(block.blockRoot),

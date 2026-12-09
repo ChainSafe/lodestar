@@ -5,6 +5,7 @@ import {getConfig} from "@lodestar/config/test-utils";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   BeaconStateView,
@@ -49,6 +50,7 @@ describe("chain / blocks / import checkpoint balances", () => {
       );
       if (slashedIndex === undefined) throw Error("No validator available for slashing");
       const clock = new ClockStopped(0);
+      configureNativeChain(beaconConfig, beaconConfig.genesisValidatorsRoot);
       const chain = new BeaconChain(
         {
           ...defaultChainOptions,

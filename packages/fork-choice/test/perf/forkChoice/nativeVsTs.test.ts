@@ -1,5 +1,6 @@
 import {bench, describe} from "@chainsafe/benchmark";
 import {config} from "@lodestar/config/default";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
@@ -93,6 +94,7 @@ function genesisBlock(): ProtoBlock {
 
 function newChain(native: boolean): Chain {
   const opts = {proposerBoost: true, proposerBoostReorg: true};
+  if (native) configureNativeChain(config);
   const forkChoice = native
     ? new NativeForkChoice(
         config,
@@ -101,7 +103,6 @@ function newChain(native: boolean): Chain {
           block: genesisBlock(),
           stateSlot: 0,
           genesisTime: 0,
-          genesisValidatorsRoot: new Uint8Array(32),
           justifiedCheckpoint: genesisCheckpoint,
           finalizedCheckpoint: genesisCheckpoint,
           payloadBlockHash: null,

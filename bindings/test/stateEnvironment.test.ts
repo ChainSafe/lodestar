@@ -1,17 +1,23 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {Worker} from "node:worker_threads";
 import {computeDomain} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
+import {beaconChain} from "../src/beacon-chain.js";
 import {SecretKey} from "../src/blst.js";
 import bindings from "../src/index.js";
+import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import type {EnvironmentScenario} from "./fixtures/stateEnvironment.js";
 import {createStfState, stfConfig} from "./stfFixture.js";
 
 function createState() {
-  const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
+  configureNativeChain(stfConfig);
   bindings.pubkeys.ensureCapacity(16);
   const bytes = ssz.fulu.BeaconState.serialize(createStfState());
-  return {bytes, config, state: bindings.BeaconStateView.createFromBytes(bytes, config)};
+  return {bytes, state: bindings.BeaconStateView.createFromBytes(bytes)};
 }
 
 function signedExit() {
@@ -27,26 +33,31 @@ function signedExit() {
 }
 
 describe("state environment ownership", () => {
-  it("keeps distinct configurations independent", () => {
-    const first = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
-    const second = new bindings.BeaconConfig(stfConfig, new Uint8Array(32).fill(1));
+  it("creates states with the configured chain config", () => {
     bindings.pubkeys.ensureCapacity(16);
     const bytes = ssz.fulu.BeaconState.serialize(createStfState());
-    expect(bindings.BeaconStateView.createFromBytes(bytes, second).getVoluntaryExitValidity(signedExit(), true)).toBe(
+    configureNativeChain(stfConfig, new Uint8Array(32).fill(1));
+    expect(bindings.BeaconStateView.createFromBytes(bytes).getVoluntaryExitValidity(signedExit(), true)).toBe(
       "invalid_signature"
     );
-    expect(bindings.BeaconStateView.createFromBytes(bytes, first).getVoluntaryExitValidity(signedExit(), true)).toBe(
-      "valid"
+    configureNativeChain(stfConfig);
+    expect(bindings.BeaconStateView.createFromBytes(bytes).getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
+  });
+
+  it("throws when creating a state before the chain is configured", () => {
+    beaconChain.resetConfig();
+    expect(() => bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(createStfState()))).toThrow(
+      "BeaconChainNotConfigured"
     );
   });
 
   it("copies configuration inputs for states and their descendants", () => {
     const chainConfig = {...stfConfig, CAPELLA_FORK_VERSION: stfConfig.CAPELLA_FORK_VERSION.slice()};
     const genesisRoot = new Uint8Array(32);
-    const config = new bindings.BeaconConfig(chainConfig, genesisRoot);
+    configureNativeChain(chainConfig, genesisRoot);
     bindings.pubkeys.ensureCapacity(16);
     const bytes = ssz.fulu.BeaconState.serialize(createStfState());
-    const state = bindings.BeaconStateView.createFromBytes(bytes, config);
+    const state = bindings.BeaconStateView.createFromBytes(bytes);
     const exit = signedExit();
     expect(state.getVoluntaryExitValidity(exit, true)).toBe("valid");
     chainConfig.FULU_FORK_EPOCH = Infinity;
@@ -54,7 +65,7 @@ describe("state environment ownership", () => {
     genesisRoot.fill(1);
 
     expect(state.getVoluntaryExitValidity(exit, true)).toBe("valid");
-    expect(bindings.BeaconStateView.createFromBytes(bytes, config).getVoluntaryExitValidity(exit, true)).toBe("valid");
+    expect(bindings.BeaconStateView.createFromBytes(bytes).getVoluntaryExitValidity(exit, true)).toBe("valid");
     const loaded = state.loadOtherState(bytes);
     const advanced = state.processSlots(state.slot + 1);
     expect(loaded.forkSeq).toBe(6);
@@ -65,7 +76,7 @@ describe("state environment ownership", () => {
 
   it("copies the genesis root before configuration getters can detach it", () => {
     const genesisRoot = new Uint8Array(32);
-    const config = new bindings.BeaconConfig(
+    configureNativeChain(
       Object.defineProperty({...stfConfig}, "CONFIG_NAME", {
         get() {
           structuredClone(genesisRoot, {transfer: [genesisRoot.buffer]});
@@ -76,40 +87,55 @@ describe("state environment ownership", () => {
     );
     expect(genesisRoot.byteLength).toBe(0);
     bindings.pubkeys.ensureCapacity(16);
-    const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(createStfState()), config);
+    const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(createStfState()));
     expect(state.getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
   });
 
-  it("keeps state configuration alive after its configuration wrapper is collected", async () => {
-    bindings.pubkeys.ensureCapacity(16);
-    const state = bindings.BeaconStateView.createFromBytes(
-      ssz.fulu.BeaconState.serialize(createStfState()),
-      new bindings.BeaconConfig(stfConfig, new Uint8Array(32))
-    );
-    global.gc?.();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(state.getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
-    expect(state.processSlots(state.slot + 1).getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
-  });
-
-  it("keeps existing configurations usable when another constructor fails", () => {
-    const {bytes, config} = createState();
-    expect(() => new bindings.BeaconConfig({...stfConfig, BLOB_SCHEDULE: [{}]}, new Uint8Array(32))).toThrow(
+  it("keeps the configured chain config when a later configure fails", () => {
+    const {bytes} = createState();
+    expect(() => beaconChain.configure({...stfConfig, BLOB_SCHEDULE: [{}]}, new Uint8Array(32))).toThrow(
       "NumberExpected"
     );
-    const state = bindings.BeaconStateView.createFromBytes(bytes, config);
+    const state = bindings.BeaconStateView.createFromBytes(bytes);
     expect(state.getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
+  });
+
+  it("keeps the chain config when the pubkey cache is reset", () => {
+    const {bytes} = createState();
+    pubkeyCache.reset();
+    expect(pubkeyCache.size).toBe(0);
+    expect(() => beaconChain.configure({...stfConfig}, new Uint8Array(32))).not.toThrow();
+    expect(() => beaconChain.configure(stfConfig, new Uint8Array(32).fill(1))).toThrow("BeaconChainConfigMismatch");
+    bindings.pubkeys.ensureCapacity(16);
+    const state = bindings.BeaconStateView.createFromBytes(bytes);
+    expect(state.getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
+  });
+
+  it("keeps the chain config across a pubkeys file save and load", () => {
+    const {bytes} = createState();
+    const pkixPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "beacon-chain-")), "pubkeys.pkix");
+    try {
+      pubkeyCache.save(pkixPath);
+      const size = pubkeyCache.size;
+      pubkeyCache.reset();
+      pubkeyCache.load(pkixPath, 16);
+      expect(pubkeyCache.size).toBe(size);
+      expect(() => beaconChain.configure({...stfConfig}, new Uint8Array(32))).not.toThrow();
+      expect(() => beaconChain.configure(stfConfig, new Uint8Array(32).fill(1))).toThrow("BeaconChainConfigMismatch");
+      const state = bindings.BeaconStateView.createFromBytes(bytes);
+      expect(state.getVoluntaryExitValidity(signedExit(), true)).toBe("valid");
+    } finally {
+      fs.rmSync(path.dirname(pkixPath), {force: true, recursive: true});
+    }
   });
 
   it("rejects a runtime preset that differs from the compiled preset", () => {
-    expect(() => new bindings.BeaconConfig({...stfConfig, PRESET_BASE: "minimal"}, new Uint8Array(32))).toThrow(
-      "PresetMismatch"
-    );
+    expect(() => configureNativeChain({...stfConfig, PRESET_BASE: "minimal"})).toThrow("PresetMismatch");
   });
 
   it.each([0, 6001])("rejects unrepresentable slot duration %s", (duration) => {
     const config = {...stfConfig, SECONDS_PER_SLOT: 12, SLOT_DURATION_MS: duration};
-    expect(() => new bindings.BeaconConfig(config, new Uint8Array(32))).toThrow("InvalidSlotDuration");
+    expect(() => configureNativeChain(config)).toThrow("InvalidSlotDuration");
   });
 
   it("isolates worker configuration and metrics from the main environment", {timeout: 20_000}, async () => {

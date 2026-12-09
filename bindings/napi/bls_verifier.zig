@@ -6,8 +6,7 @@ const preset = @import("preset").preset;
 const signature_set_verifier = @import("state_transition").signature_set_verifier;
 
 const blst_bindings = @import("./blst.zig");
-const pubkeys = @import("./pubkeys.zig");
-const committee_pubkeys = @import("./committee_pubkeys.zig");
+const beacon_chain = @import("./beacon_chain.zig");
 
 /// Bound synchronous NAPI work and the fixed stack buffers below. Lodestar's
 /// worker jobs normally contain at most 128 sets, so 256 provides headroom while
@@ -63,6 +62,7 @@ pub fn verifySignatureSets(sets: js.Array) !js.Boolean {
     if (count == 0) return js.Boolean.from(false);
     if (count > MAX_BATCH_SIZE) return error.TooManySets;
 
+    const chain = try beacon_chain.state.get();
     var batch: SignatureSetBatch = .{};
     const io = js.io();
 
@@ -82,33 +82,30 @@ pub fn verifySignatureSets(sets: js.Array) !js.Boolean {
 
         const public_key: bls.PublicKey = switch (set_type) {
             .indexed => blk: {
-                if (!pubkeys.state.initialized) return error.PubkeyIndexNotInitialized;
                 const indexed = try (try value.asObject(IndexedSet)).get();
                 const index = try indexed.index.toU32Exact();
-                break :blk pubkeys.state.cache.getPubkey(io, index) orelse
+                break :blk chain.pubkey_cache.getPubkey(io, index) orelse
                     return error.PubkeyIndexNotFound;
             },
             .aggregate => blk: {
-                if (!pubkeys.state.initialized) return error.PubkeyIndexNotInitialized;
                 const aggregate = try (try value.asObject(AggregateSet)).get();
                 const indices = try aggregate.indices.toSlice();
                 if (indices.len > max_indices_per_set) return error.TooManyIndices;
-                break :blk pubkeys.state.cache.aggregateIndices(io, u32, indices) catch |err| switch (err) {
+                break :blk chain.pubkey_cache.aggregateIndices(io, u32, indices) catch |err| switch (err) {
                     error.InvalidIndex => return error.PubkeyIndexNotFound,
                     error.InvalidLength => return error.EmptyIndices,
                 };
             },
             .committee => blk: {
-                if (!pubkeys.state.initialized) return error.PubkeyIndexNotInitialized;
                 const committee = try (try value.asObject(CommitteeSet)).get();
                 const indices = try committee.indices.toSlice();
                 if (indices.len > max_indices_per_set) return error.TooManyIndices;
                 const committee_indices = try committee.committeeIndices.toSlice();
                 if (committee_indices.len > preset.MAX_COMMITTEES_PER_SLOT) return error.TooManyCommittees;
 
-                const cached = committee_pubkeys.state.aggregateParticipants(
+                const cached = chain.committee_pubkeys.aggregateParticipants(
                     io,
-                    &pubkeys.state.cache,
+                    &chain.pubkey_cache,
                     try committee.committeePubkeysId.toU32Exact(),
                     try committee.slot.toSafeInteger(),
                     committee_indices,
@@ -123,7 +120,7 @@ pub fn verifySignatureSets(sets: js.Array) !js.Boolean {
                     if (participants.count != indices.len) return error.CommitteeParticipantsMismatch;
                     break :blk participants.public_key;
                 }
-                break :blk pubkeys.state.cache.aggregateIndices(io, u32, indices) catch |err| switch (err) {
+                break :blk chain.pubkey_cache.aggregateIndices(io, u32, indices) catch |err| switch (err) {
                     error.InvalidIndex => return error.PubkeyIndexNotFound,
                     error.InvalidLength => return error.EmptyIndices,
                 };
@@ -158,7 +155,7 @@ pub fn verifySignatureSetsSameMessage(sets: js.Array, message: js.Uint8Array) !j
     const message_slice = try message.toSlice();
     if (message_slice.len != 32) return error.InvalidMessageLength;
 
-    if (!pubkeys.state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     var batch: SameMessageSignatureSetBatch = .{};
 
@@ -167,7 +164,7 @@ pub fn verifySignatureSetsSameMessage(sets: js.Array, message: js.Uint8Array) !j
         const value = try sets.get(@intCast(i));
         const set = try (try value.asObject(SameMessageSet)).get();
         const index = try set.index.toU32Exact();
-        const public_key = pubkeys.state.cache.getPubkey(io, index) orelse
+        const public_key = chain.pubkey_cache.getPubkey(io, index) orelse
             return error.PubkeyIndexNotFound;
 
         batch.append(&public_key, try set.signature.toSlice());

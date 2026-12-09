@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ExecutionStatus, UpdateHeadOpt} from "@lodestar/fork-choice";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {BeaconStateView, DataAvailabilityStatus} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
@@ -32,6 +33,7 @@ describe.each([
   function initialize(anchorEpoch = 2) {
     const anchorState = createState(anchorEpoch * SLOTS_PER_EPOCH);
     const checkpoint = anchorState.computeAnchorCheckpoint().checkpoint;
+    if (nativeForkChoice) configureNativeChain(config);
     const forkChoice = initializeForkChoice(
       config,
       new ChainEventEmitter(),
