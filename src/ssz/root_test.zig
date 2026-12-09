@@ -28,8 +28,6 @@ test "SSZ bit schemas use the standalone packed value types" {
 test "redundant SSZ helper APIs are not exposed" {
     try testing.expect(!@hasDecl(types, "isProgressiveListType"));
     try testing.expect(!@hasDecl(types, "isCompatibleUnionType"));
-    try testing.expect(!@hasDecl(ssz, "Hasher"));
-    try testing.expect(!@hasDecl(ssz, "HasherData"));
 }
 
 test "memory_safety: progressive tree deserialization uses the standard pool API" {

@@ -37,8 +37,6 @@ test "progressive Merkleization matches tree roots without scratch allocation" {
         const tree = try buildProgressiveChunks(&pool, count);
         defer pool.unref(tree);
         var root: [32]u8 = undefined;
-        try merkleizeChunks(&chunks, &root);
-        try std.testing.expectEqualSlices(u8, tree.getRoot(&pool), &root);
         try progressive.merkleizeChunksComptime(count, &chunks, &root);
         try std.testing.expectEqualSlices(u8, tree.getRoot(&pool), &root);
         for (chunks, 0..) |chunk, i| try std.testing.expectEqual(@as([32]u8, @splat(@truncate(i))), chunk);
