@@ -706,7 +706,7 @@ pub const AnyBeaconBlockBody = union(enum) {
 
     // deneb fields
     // Gloas (ePBS): blob_kzg_commitments moved to ExecutionPayloadBid
-    pub fn blobKzgCommitments(self: *const AnyBeaconBlockBody) !*const ct.deneb.BlobKzgCommitments.Type {
+    pub fn blobKzgCommitments(self: *const AnyBeaconBlockBody) !*const ct.deneb.BlobKZGCommitments.Type {
         return switch (self.*) {
             .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_gloas, .full_heze => error.InvalidFork,
             inline else => |body| &body.blob_kzg_commitments,

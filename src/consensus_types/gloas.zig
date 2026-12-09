@@ -54,11 +54,11 @@ pub const Withdrawal = capella.Withdrawal;
 pub const Withdrawals = ssz.FixedProgressiveListType(Withdrawal, .{});
 pub const BLSToExecutionChange = capella.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = capella.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = ssz.FixedProgressiveListType(SignedBLSToExecutionChange, .{});
+pub const BLSToExecutionChanges = ssz.FixedProgressiveListType(SignedBLSToExecutionChange, .{});
 pub const HistoricalSummary = capella.HistoricalSummary;
 
 pub const BlobIdentifier = deneb.BlobIdentifier;
-pub const BlobKzgCommitments = ssz.FixedProgressiveListType(p.KZGCommitment, .{});
+pub const BlobKZGCommitments = ssz.FixedProgressiveListType(p.KZGCommitment, .{});
 
 pub const PendingDeposit = electra.PendingDeposit;
 pub const PendingPartialWithdrawal = electra.PendingPartialWithdrawal;
@@ -292,7 +292,7 @@ pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
     slot: p.Slot,
     value: p.Uint64,
     execution_payment: p.Uint64,
-    blob_kzg_commitments: BlobKzgCommitments,
+    blob_kzg_commitments: BlobKZGCommitments,
     execution_requests_root: p.Root,
 }, &@as([12]u1, @splat(1)));
 
@@ -325,8 +325,8 @@ pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
     // execution_payload: ExecutionPayload, // Removed in GLOAS:EIP7732
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
-    // blob_kzg_commitments: deneb.BlobKzgCommitments, // Removed in GLOAS:EIP7732
+    bls_to_execution_changes: BLSToExecutionChanges,
+    // blob_kzg_commitments: deneb.BlobKZGCommitments, // Removed in GLOAS:EIP7732
     // execution_requests: ExecutionRequests, // Removed in GLOAS:EIP7732
     signed_execution_payload_bid: SignedExecutionPayloadBid, // New in GLOAS:EIP7732
     payload_attestations: PayloadAttestations, // New in GLOAS:EIP7732
@@ -349,7 +349,7 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
 pub const DataColumnSidecar = ssz.VariableContainerType(struct {
     index: ColumnIndex,
     column: DataColumn,
-    // kzg_commitments: deneb.BlobKzgCommitments, // Removed in GLOAS:EIP7732
+    // kzg_commitments: deneb.BlobKZGCommitments, // Removed in GLOAS:EIP7732
     kzg_proofs: KZGProofs,
     // signed_block_header: phase0.SignedBeaconBlockHeader, // Removed in GLOAS:EIP7732
     // kzg_commitments_inclusion_proof: ssz.FixedVectorType(p.Bytes32, preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH, .{}), // Removed in GLOAS:EIP7732
