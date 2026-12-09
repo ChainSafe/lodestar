@@ -9,7 +9,6 @@ import {
   SignedExecutionPayloadHeaderEnvelope,
   Slot,
   fulu,
-  gloas,
   isGloasDataColumnSidecar,
   ssz,
   sszTypesFor,
