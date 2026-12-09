@@ -202,7 +202,7 @@ inline fn ptrAsPayload(ptr: *anyopaque) u64 {
     return @intFromPtr(ptr);
 }
 
-/// Pair of child Ids. Always defined when `noChild` is false.
+/// Pair of child Ids. Always defined when `noChildKind` is false.
 const Children = struct { left: Id, right: Id };
 
 /// Resolve the (left, right) child Ids for a navigable node.
@@ -222,7 +222,7 @@ inline fn childrenOf(
             const prev: Id = @fromBackingInt(idx - 1);
             break :blk .{ .left = prev, .right = prev };
         },
-        // `noChild` guards prevent reaching here for these variants.
+        // `noChildKind` guards prevent reaching here for these variants.
         .leaf, .free, .chunked_leaf, .container_struct => unreachable,
     };
 }
@@ -587,7 +587,7 @@ pub const Pool = struct {
         const node_id = try self.create();
         const idx = @backingInt(node_id);
         // `payload` carries the encoded `*ContainerStructRef`; this slot has
-        // no Id-children (`noChild` returns true for container_struct).
+        // no Id-children (`noChildKind` returns true for container_struct).
         self.nodes.items(.payload)[idx] = ptrAsPayload(@ptrCast(ref_ptr));
         self.nodes.items(.root)[idx] = lazy_sentinel;
         self.nodes.items(.state)[idx] = State.initInUse(.container_struct, 0);
