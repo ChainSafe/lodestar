@@ -250,10 +250,6 @@ pub fn nextDeadlineMs(
     return next;
 }
 
-pub fn sessionCount(self: *const SessionStore) usize {
-    return self.sessions.count();
-}
-
 pub fn challengeCount(self: *const SessionStore) usize {
     return self.challenge_count;
 }

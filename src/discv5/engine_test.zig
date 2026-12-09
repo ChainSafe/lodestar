@@ -32,7 +32,7 @@ test "NODES with only malformed ENRs completes without publishing records" {
     try std.testing.expect(received.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), received.accepted.event.response.node_records.len);
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
-    try std.testing.expect(!pair.node_a.cancelCall(started.handle));
+    try std.testing.expect(!pair.node_a.calls.cancel(started.handle));
 }
 
 test "NODES skips invalid records without hiding later valid identities" {
@@ -936,7 +936,7 @@ const Pair = struct {
             authenticated.accepted.event.request.record.?.node_id,
         );
         try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
-        try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessionCount());
+        try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessions.count());
         try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challengeCount());
         return authenticated.accepted.event.request;
     }
@@ -1137,7 +1137,7 @@ test "stale session recovery delivers the failed call handle" {
     try std.testing.expectEqual(error.RequestTooLargeForHandshake, result.accepted.event.failed.reason);
     var expired: [4]CallTable.Expired = undefined;
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired));
-    try std.testing.expect(!pair.node_a.cancelCall(started.handle));
+    try std.testing.expect(!pair.node_a.calls.cancel(started.handle));
 }
 
 test "duplicate NODES datagrams do not complete a fragmented response" {

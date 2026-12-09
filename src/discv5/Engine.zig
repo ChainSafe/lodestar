@@ -157,18 +157,10 @@ pub fn localRecord(self: *const Engine) *const enr.Record {
     return &self.channel.local_record;
 }
 
-pub fn isPeerBusy(self: *const Engine, node_id: *const types.NodeId) bool {
-    return self.calls.isPeerBusy(node_id);
-}
-
 pub fn nextDeadlineMs(self: *const Engine) ?u64 {
     const calls = self.calls.nextDeadlineMs();
     const channel = self.channel.nextDeadlineMs();
     return if (calls) |value| @min(value, channel orelse value) else channel;
-}
-
-pub fn updateLocalRecord(self: *Engine, record: *const enr.Record) Error!void {
-    try self.channel.updateLocalRecord(record);
 }
 
 /// Encodes, seals, and registers one request. The packet in `out` is the caller's to send, and
@@ -344,10 +336,6 @@ pub fn expire(
 ) usize {
     _ = self.channel.expire(now_ms);
     return self.calls.expire(now_ms, expired_calls);
-}
-
-pub fn cancelCall(self: *Engine, handle: CallTable.Handle) bool {
-    return self.calls.cancel(handle);
 }
 
 /// Cancels a live call that cannot proceed and reports the failure to its owner.

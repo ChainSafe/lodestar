@@ -487,7 +487,7 @@ test "maintenance preserves unrelated events and does not monopolize a busy peer
         .reason = error.SessionRequired,
     } };
     try std.testing.expect(!controller.onEvent(&core, &unrelated_event, 21).consumed);
-    try std.testing.expect(core.cancelCall(unrelated.handle));
+    try std.testing.expect(core.calls.cancel(unrelated.handle));
     const owned_event = Engine.Event{ .failed = .{
         .handle = started.call.handle,
         .peer = started.peer,
@@ -518,7 +518,7 @@ test "maintenance backs off on shared call capacity without dropping a live oper
     try std.testing.expect((try start(&controller, &core, &out, 1, 10)) == null);
     try std.testing.expectEqual(@as(?u64, 15), controller.nextDeadlineMs(&core));
     try std.testing.expect(core.calls.endpoint(occupied.handle) != null);
-    try std.testing.expect(core.cancelCall(occupied.handle));
+    try std.testing.expect(core.calls.cancel(occupied.handle));
     const active = (try start(&controller, &core, &out, 2, 15)).?;
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
     try std.testing.expect((try start(&controller, &core, &out, 3, 16)) == null);
@@ -715,7 +715,7 @@ test "maintenance abandons an unstarted probe that becomes busy after capacity b
     try std.testing.expect((try start(&controller, &core, &out, 1, 10)) == null);
     try std.testing.expectEqual(first.peer.node_id, controller.pending.?.entry.peer.node_id);
     try std.testing.expect(controller.pending.?.handle == null);
-    for (occupied) |handle| try std.testing.expect(core.cancelCall(handle));
+    for (occupied) |handle| try std.testing.expect(core.calls.cancel(handle));
     const request = message.Message{ .ping = .{
         .request_id = try message.RequestId.init(&.{99}),
         .enr_sequence = 1,
@@ -728,11 +728,11 @@ test "maintenance abandons an unstarted probe that becomes busy after capacity b
         &sealEntropy(99),
         &out,
     );
-    defer _ = core.cancelCall(caller.handle);
+    defer _ = core.calls.cancel(caller.handle);
     const next = try start(&controller, &core, &out, 2, 15);
     try std.testing.expect(next != null);
     try std.testing.expect(!std.mem.eql(u8, &first.peer.node_id, &next.?.peer.node_id));
-    try std.testing.expect(core.isPeerBusy(&first.peer.node_id));
+    try std.testing.expect(core.calls.isPeerBusy(&first.peer.node_id));
     try std.testing.expectEqual(@as(usize, 2), core.calls.count());
 }
 
@@ -763,12 +763,12 @@ test "maintenance defers an unstarted ENR hint when a caller reuses the peer" {
     try std.testing.expect(controller.pending.?.kind == .enr);
     request.ping.request_id = try message.RequestId.init(&.{99});
     const caller = try core.startCall(peer, &remote, &request, 1, &sealEntropy(99), &out);
-    defer _ = core.cancelCall(caller.handle);
+    defer _ = core.calls.cancel(caller.handle);
     try std.testing.expect((try start(&controller, &core, &out, 2, 1)) == null);
     try std.testing.expect(controller.pending == null);
-    try std.testing.expect(core.isPeerBusy(&peer.node_id));
+    try std.testing.expect(core.calls.isPeerBusy(&peer.node_id));
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
-    try std.testing.expect(core.cancelCall(caller.handle));
+    try std.testing.expect(core.calls.cancel(caller.handle));
     const deferred = try start(&controller, &core, &out, 3, 2);
     try std.testing.expect(deferred != null);
     try expectEnrFetch(&core, deferred.?.call.handle);
@@ -1294,7 +1294,7 @@ const Swarm = struct {
     fn raiseSequence(self: *Swarm, index: usize, sequence: u64) !void {
         const node = &self.nodes[index];
         node.record = try record(@intCast(index + 1), sequence);
-        try node.core.updateLocalRecord(&node.record);
+        try node.core.channel.updateLocalRecord(&node.record);
     }
 
     fn run(self: *Swarm, until_ms: u64) !void {
