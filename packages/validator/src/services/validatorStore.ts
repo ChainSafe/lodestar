@@ -1,8 +1,8 @@
-import {SecretKey} from "@chainsafe/lodestar-z/blst";
 import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {BuilderConfigData, BuilderEntryConfig} from "@lodestar/api/keymanager";
 import {BeaconConfig} from "@lodestar/config";
+import {SecretKey} from "@lodestar/native/blst";
 import {
   DOMAIN_AGGREGATE_AND_PROOF,
   DOMAIN_APPLICATION_BUILDER,
@@ -51,11 +51,13 @@ import {
 } from "@lodestar/types";
 import {fromHex, isValidAsciiHttpUrl, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
-import {ISlashingProtection} from "../slashingProtection/index.js";
+import {ISlashingProtection, InvalidBlockError, InvalidBlockErrorCode} from "../slashingProtection/index.js";
+import {assertValidAttestationEpochs} from "../slashingProtection/utils.js";
 import {PubkeyHex} from "../types.js";
 import {SignableMessage, SignableMessageType, externalSignerPostSignature} from "../util/externalSignerClient.js";
 import {isValidatePubkeyHex} from "../util/format.js";
 import {LoggerVc} from "../util/logger.js";
+import {getVoluntaryExitDomainSlot} from "../util/voluntaryExit.js";
 import {DoppelgangerService} from "./doppelgangerService.js";
 import {IndicesService} from "./indices.js";
 
@@ -81,7 +83,7 @@ export type SignerRemote = {
 type DefaultProposerConfig = {
   graffiti?: string;
   strictFeeRecipientCheck: boolean;
-  feeRecipient: ExecutionAddress;
+  feeRecipient?: ExecutionAddress;
   builder: {
     // Left undefined when not configured so the fork-appropriate default can be resolved per slot
     gasLimit?: number;
@@ -231,7 +233,7 @@ export class ValidatorStore {
     this.defaultProposerConfig = {
       graffiti: defaultConfig.graffiti,
       strictFeeRecipientCheck: defaultConfig.strictFeeRecipientCheck ?? false,
-      feeRecipient: defaultConfig.feeRecipient ?? defaultOptions.suggestedFeeRecipient,
+      feeRecipient: defaultConfig.feeRecipient,
       builder: {
         gasLimit: defaultConfig.builder?.gasLimit,
         selection: defaultConfig.builder?.selection,
@@ -283,12 +285,16 @@ export class ValidatorStore {
     if (validatorData === undefined) {
       throw Error(`Validator pubkey ${pubkeyHex} not known`);
     }
-    return validatorData.feeRecipient ?? this.defaultProposerConfig.feeRecipient;
+    return validatorData.feeRecipient ?? this.getDefaultFeeRecipient();
   }
 
   getFeeRecipientByIndex(index: ValidatorIndex): ExecutionAddress {
     const pubkey = this.indicesService.index2pubkey.get(index);
-    return pubkey ? this.getFeeRecipient(pubkey) : this.defaultProposerConfig.feeRecipient;
+    return pubkey ? this.getFeeRecipient(pubkey) : this.getDefaultFeeRecipient();
+  }
+
+  private getDefaultFeeRecipient(): ExecutionAddress {
+    return this.defaultProposerConfig.feeRecipient ?? defaultOptions.suggestedFeeRecipient;
   }
 
   setFeeRecipient(pubkeyHex: PubkeyHex, feeRecipient: ExecutionAddress): void {
@@ -359,14 +365,10 @@ export class ValidatorStore {
     }
 
     // Post-Gloas block production uses standard builder boost factor. Need to normalize the
-    // gloas-deprecated "builderonly" and "executiononly" to the gloas fallback "builderalways"
-    // and "executionalways" equivalent before deriving the boost factor.
-    if (isPostGloas) {
-      if (selection === routes.validator.BuilderSelection.BuilderOnly) {
-        selection = routes.validator.BuilderSelection.BuilderAlways;
-      } else if (selection === routes.validator.BuilderSelection.ExecutionOnly) {
-        selection = routes.validator.BuilderSelection.ExecutionAlways;
-      }
+    // gloas-deprecated "builderonly" to the gloas fallback "builderalways" equivalent before
+    // deriving the boost factor.
+    if (isPostGloas && selection === routes.validator.BuilderSelection.BuilderOnly) {
+      selection = routes.validator.BuilderSelection.BuilderAlways;
     }
 
     const boostFactor = getBuilderBoostFactor(
@@ -381,6 +383,11 @@ export class ValidatorStore {
     return (
       this.validators.get(pubkeyHex)?.strictFeeRecipientCheck ?? this.defaultProposerConfig?.strictFeeRecipientCheck
     );
+  }
+
+  shouldCheckFeeRecipient(pubkeyHex: PubkeyHex): boolean {
+    const feeRecipient = this.validators.get(pubkeyHex)?.feeRecipient ?? this.defaultProposerConfig.feeRecipient;
+    return this.strictFeeRecipientCheck(pubkeyHex) || feeRecipient !== undefined;
   }
 
   getConfiguredDefaultGasLimit(): number | undefined {
@@ -475,7 +482,7 @@ export class ValidatorStore {
   /**
    * Resolve the builder entries for this key. Per-key entries replace the validator client's
    * builders. A value omitted on an entry takes this key's default, then the validator
-   * client's configuration, while omitted auth data is derived from the entry url instead.
+   * client's configuration, while omitted auth data is derived from the entry url hostname instead.
    */
   getResolvedBuilderEntries(pubkeyHex: PubkeyHex, boostFactor?: bigint): ResolvedBuilderEntry[] {
     const validatorData = this.validators.get(pubkeyHex);
@@ -493,7 +500,8 @@ export class ValidatorStore {
     const builders = validatorData.builder?.builders ?? this.defaultProposerConfig.builder.builders ?? [];
     return builders.map((entry) => ({
       url: entry.url,
-      authData: entry.authData !== undefined ? fromHex(entry.authData) : new TextEncoder().encode(entry.url),
+      authData:
+        entry.authData !== undefined ? fromHex(entry.authData) : new TextEncoder().encode(new URL(entry.url).hostname),
       builderPubkeys: (entry.builderPubkeys ?? []).map(fromHex),
       maxExecutionPayment: entry.maxExecutionPayment ?? keyMaxExecutionPayment,
       minBid: entry.minBid ?? keyMinBid,
@@ -544,7 +552,9 @@ export class ValidatorStore {
         throw Error(`Invalid builder url: ${entry.url}`);
       }
       const authData =
-        entry.authData !== undefined ? toHex(fromHex(entry.authData)) : toHex(new TextEncoder().encode(entry.url));
+        entry.authData !== undefined
+          ? toHex(fromHex(entry.authData))
+          : toHex(new TextEncoder().encode(new URL(entry.url).hostname));
       const entryKey = `${entry.url}|${authData}`;
       if (seenEntries.has(entryKey)) {
         throw Error(`Duplicate builder entry url=${entry.url} authData=${authData}`);
@@ -634,7 +644,8 @@ export class ValidatorStore {
   removeSigner(pubkeyHex: PubkeyHex): boolean {
     this.doppelgangerService?.unregisterValidator(pubkeyHex);
 
-    return this.indicesService.removeForKey(pubkeyHex) || this.validators.delete(pubkeyHex);
+    this.indicesService.removeForKey(pubkeyHex);
+    return this.validators.delete(pubkeyHex);
   }
 
   /** Return true if there is at least 1 pubkey registered */
@@ -663,12 +674,11 @@ export class ValidatorStore {
   async signBlock(
     pubkey: BLSPubkey,
     blindedOrFull: BeaconBlock | BlindedBeaconBlock,
-    currentSlot: Slot,
+    dutySlot: Slot,
     logger?: LoggerVc
   ): Promise<SignedBeaconBlock | SignedBlindedBeaconBlock> {
-    // Make sure the block slot is not higher than the current slot to avoid potential attacks.
-    if (blindedOrFull.slot > currentSlot) {
-      throw Error(`Not signing block with slot ${blindedOrFull.slot} greater than current slot ${currentSlot}`);
+    if (blindedOrFull.slot !== dutySlot) {
+      throw new InvalidBlockError({code: InvalidBlockErrorCode.SLOT_MISMATCH, slot: blindedOrFull.slot, dutySlot});
     }
 
     // Duties are filtered before-hard by doppelganger-safe, this assert should never throw
@@ -811,6 +821,8 @@ export class ValidatorStore {
   ): Promise<SignedAggregateAndProof> {
     this.validateAttestationDuty(duty, aggregate.data);
 
+    this.assertDoppelgangerSafe(duty.pubkey);
+
     const aggregateAndProof: AggregateAndProof = {
       aggregate,
       aggregatorIndex: duty.validatorIndex,
@@ -931,8 +943,6 @@ export class ValidatorStore {
       throw Error(`Not signing proposer preferences for past slot ${duty.slot} (current ${currentSlot})`);
     }
 
-    this.assertDoppelgangerSafe(duty.pubkey);
-
     const message: gloas.ProposerPreferences = {
       dependentRoot,
       proposalSlot: duty.slot,
@@ -994,9 +1004,10 @@ export class ValidatorStore {
   async signVoluntaryExit(
     pubkey: BLSPubkeyMaybeHex,
     validatorIndex: number,
-    exitEpoch: Epoch
+    exitEpoch: Epoch,
+    currentSlot: Slot
   ): Promise<phase0.SignedVoluntaryExit> {
-    const signingSlot = computeStartSlotAtEpoch(exitEpoch);
+    const signingSlot = getVoluntaryExitDomainSlot(this.config, exitEpoch, currentSlot);
     const domain = this.config.getDomainForVoluntaryExit(signingSlot);
 
     const voluntaryExit: phase0.VoluntaryExit = {epoch: exitEpoch, validatorIndex};
@@ -1185,6 +1196,12 @@ export class ValidatorStore {
     if (duty.slot !== data.slot) {
       throw Error(`Inconsistent duties during signing: duty.slot ${duty.slot} != att.slot ${data.slot}`);
     }
+    assertValidAttestationEpochs(data.source.epoch, data.target.epoch);
+    if (data.target.epoch !== computeEpochAtSlot(data.slot)) {
+      throw Error(
+        `Inconsistent attestation data during signing: att.target.epoch ${data.target.epoch} != epoch of att.slot ${data.slot}`
+      );
+    }
 
     const forkSeq = this.config.getForkSeq(data.slot);
     const isPostElectra = forkSeq >= ForkSeq.electra;
@@ -1211,6 +1228,11 @@ export class ValidatorStore {
     }
   }
 
+  /**
+   * Required before signing a message that is slashable or that the beacon node counts as validator
+   * liveness (see `validatorSeenAtEpoch`), otherwise doppelganger detection would flag our own messages.
+   * Skip it for anything else.
+   */
   private assertDoppelgangerSafe(pubKey: PubkeyHex | BLSPubkey): void {
     const pubkeyHex = typeof pubKey === "string" ? pubKey : toPubkeyHex(pubKey);
     if (!this.isDoppelgangerSafe(pubkeyHex)) {

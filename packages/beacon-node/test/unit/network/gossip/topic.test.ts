@@ -30,7 +30,7 @@ import {computeMaxGloasDataColumnSidecarSize} from "../../../../src/util/sszByte
 import {getValidPeerId} from "../../../utils/peer.js";
 
 describe("network / gossip / topic", () => {
-  const config = createBeaconConfig({...chainConfig, GLOAS_FORK_EPOCH: 700000}, ZERO_HASH);
+  const config = createBeaconConfig({...chainConfig, GLOAS_FORK_EPOCH: 700000, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
   const encoding = GossipEncoding.ssz_snappy;
   const maxDataColumnSidecarSize = computeMaxGloasDataColumnSidecarSize(config);
   const getMaxSize = (topic: Parameters<typeof getGossipSSZType>[0], cfg = config): number =>
@@ -42,17 +42,6 @@ describe("network / gossip / topic", () => {
       {
         topic: {type: GossipType.beacon_block, boundary: {fork: ForkName.phase0, epoch: GENESIS_EPOCH}, encoding},
         topicStr: "/eth2/f5a5fd42/beacon_block/ssz_snappy",
-      },
-    ],
-    [GossipType.blob_sidecar]: [
-      {
-        topic: {
-          type: GossipType.blob_sidecar,
-          subnet: 1,
-          boundary: {fork: ForkName.deneb, epoch: config.DENEB_FORK_EPOCH},
-          encoding,
-        },
-        topicStr: "/eth2/d6e497b8/blob_sidecar_1/ssz_snappy",
       },
     ],
     [GossipType.data_column_sidecar]: [
@@ -253,7 +242,7 @@ describe("network / gossip / topic", () => {
     }
   });
 
-  it("should match the preset p2p size bounds for Gloas progressive objects", () => {
+  it("should bound Gloas progressive objects by their ssz max size", () => {
     const boundary = {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH};
 
     expect({
@@ -383,12 +372,6 @@ describe("network / gossip / topic", () => {
     }
   });
 
-  it("should use the Heze bid size limit post-Heze", () => {
-    const boundary = {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH};
-
-    expect(getMaxSize({type: GossipType.execution_payload_bid, boundary, encoding})).toBe(196934);
-  });
-
   it("should cap Gloas progressive gossip objects at or below their theoretical SSZ max", () => {
     const boundary = {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH};
 
@@ -416,8 +399,9 @@ describe("network / gossip / topic", () => {
 
     gossipTopicCache.setTopic(topicStr, topic);
 
-    expect(() => transform.outboundTransform(topicStr, new Uint8Array(16829 + 1))).toThrow(
-      "ssz_snappy encoded data length 16830"
+    const maxSize = ssz.gloas.SignedAggregateAndProof.maxSize;
+    expect(() => transform.outboundTransform(topicStr, new Uint8Array(maxSize + 1))).toThrow(
+      `ssz_snappy encoded data length ${maxSize + 1}`
     );
   });
 

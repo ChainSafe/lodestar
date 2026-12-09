@@ -1,6 +1,6 @@
-import {PublicKey, Signature, fastAggregateVerify} from "@chainsafe/lodestar-z/blst";
 import {ChainForkConfig} from "@lodestar/config";
-import {DOMAIN_SYNC_COMMITTEE, GENESIS_SLOT, MIN_SYNC_COMMITTEE_PARTICIPANTS} from "@lodestar/params";
+import {PublicKey, Signature, fastAggregateVerify} from "@lodestar/native/blst";
+import {DOMAIN_SYNC_COMMITTEE, MIN_SYNC_COMMITTEE_PARTICIPANTS} from "@lodestar/params";
 import {LightClientUpdate, Root, ssz} from "@lodestar/types";
 import type {ILightClientStore, SyncCommitteeFast} from "./store.js";
 import {
@@ -56,10 +56,7 @@ export function validateLightClientUpdate(
   } else {
     let finalizedRoot: Root;
 
-    if (update.finalizedHeader.beacon.slot === GENESIS_SLOT) {
-      if (!isZeroedHeader(update.finalizedHeader.beacon)) {
-        throw Error("finalizedHeader must be zero for not finality update");
-      }
+    if (isZeroedHeader(update.finalizedHeader.beacon)) {
       finalizedRoot = ZERO_HASH;
     } else {
       if (!isValidLightClientHeader(config, update.finalizedHeader)) {

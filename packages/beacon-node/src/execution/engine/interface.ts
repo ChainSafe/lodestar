@@ -6,19 +6,30 @@ import {
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   ForkPostFulu,
-  ForkPreFulu,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, capella} from "@lodestar/types";
-import {BlobAndProof} from "@lodestar/types/deneb";
+import {
+  BlobsBundle,
+  ColumnIndex,
+  ExecutionPayload,
+  ExecutionRequests,
+  Root,
+  RootHex,
+  Wei,
+  capella,
+} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
+import {LodestarError} from "@lodestar/utils";
 import {PayloadId, PayloadIdCache, WithdrawalV1} from "./payloadIdCache.js";
-import {ExecutionPayloadBody} from "./types.js";
+import {ExecutionPayloadBodyV2} from "./types.js";
 import {DATA} from "./utils.js";
 
-export {PayloadIdCache, type PayloadId, type WithdrawalV1};
+export {type PayloadId, PayloadIdCache, type WithdrawalV1};
 export type ClientVersion = routes.node.ClientVersion;
 export const ClientCode = routes.node.ClientCode;
+
+/** Cells and proofs of one blob at the requested columns in ascending column order, `null` where the EL lacks a cell */
+export type BlobCellsAndProofs = {cells: (Uint8Array | null)[]; proofs: (Uint8Array | null)[]};
 
 export enum ExecutionPayloadStatus {
   /** given payload is valid */
@@ -73,7 +84,11 @@ export type ExecutePayloadResponse =
       latestValidHash: null;
       validationError: null;
     }
-  | {status: ExecutionPayloadStatus.VALID; latestValidHash: RootHex; validationError: null}
+  | {
+      status: ExecutionPayloadStatus.VALID;
+      latestValidHash: RootHex;
+      validationError: null;
+    }
   | {status: ExecutionPayloadStatus.INVALID; latestValidHash: RootHex | null; validationError: string | null}
   | {
       status:
@@ -83,6 +98,17 @@ export type ExecutePayloadResponse =
       latestValidHash: null;
       validationError: string;
     };
+
+export type PayloadStatusResult = {
+  status: ExecutionPayloadStatus;
+  latestValidHash: RootHex | null;
+  validationError: string | null;
+};
+
+export type ForkchoiceUpdatedResult = {
+  payloadStatus: PayloadStatusResult;
+  payloadId: PayloadId | null;
+};
 
 export type ForkChoiceUpdateStatus =
   | ExecutionPayloadStatus.VALID
@@ -102,6 +128,18 @@ export type PayloadAttributes = {
 };
 
 export type VersionedHashes = Uint8Array[];
+
+export enum ExecutionEngineErrorCode {
+  /**
+   * `notifyForkchoiceUpdate` requested a payload while the execution client is syncing, the head block is not
+   * available to build on yet
+   */
+  SYNCING = "EXECUTION_ENGINE_ERROR_SYNCING",
+}
+
+export type ExecutionEngineErrorType = {code: ExecutionEngineErrorCode.SYNCING};
+
+export class ExecutionEngineError extends LodestarError<ExecutionEngineErrorType> {}
 
 /**
  * Execution engine represents an abstract protocol to interact with execution clients. Potential transports include:
@@ -142,15 +180,19 @@ export interface IExecutionEngine {
    * The call of the notify_forkchoice_updated function maps on the POS_FORKCHOICE_UPDATED event defined in the EIP-3675.
    * https://github.com/ethereum/consensus-specs/blob/v1.1.7/specs/merge/fork-choice.md#notify_forkchoice_updated
    *
-   * Should be called in response to fork-choice head and finalized events
+   * Should be called in response to fork-choice head and finalized events.
+   *
+   * An INVALID verdict is returned, not thrown: the caller feeds it back into fork choice together with the
+   * `latestValidHash`. Only SYNCING while building a payload is an error, thrown as `ExecutionEngineError` with code `SYNCING`.
    */
   notifyForkchoiceUpdate(
     fork: ForkName,
     headBlockHash: RootHex,
     safeBlockHash: RootHex,
     finalizedBlockHash: RootHex,
-    payloadAttributes?: PayloadAttributes
-  ): Promise<PayloadId | null>;
+    payloadAttributes?: PayloadAttributes,
+    signal?: AbortSignal
+  ): Promise<ForkchoiceUpdatedResult>;
 
   /**
    * Given the payload_id, get_payload returns the most recent version of the execution payload that has been built
@@ -161,7 +203,8 @@ export interface IExecutionEngine {
    */
   getPayload(
     fork: ForkName,
-    payloadId: PayloadId
+    payloadId: PayloadId,
+    signal?: AbortSignal
   ): Promise<{
     executionPayload: ExecutionPayload;
     executionPayloadValue: Wei;
@@ -170,18 +213,24 @@ export interface IExecutionEngine {
     shouldOverrideBuilder?: boolean;
   }>;
 
-  getPayloadBodiesByHash(fork: ForkName, blockHash: DATA[]): Promise<(ExecutionPayloadBody | null)[]>;
-
-  getPayloadBodiesByRange(fork: ForkName, start: number, count: number): Promise<(ExecutionPayloadBody | null)[]>;
+  /** Amsterdam: includes the block access list; REST returns null for bodies outside the Amsterdam era. */
+  getPayloadBodiesByHashV2(blockHash: DATA[]): Promise<(ExecutionPayloadBodyV2 | null)[]>;
 
   getBlobs(
     fork: ForkPostFulu,
     versionedHashes: VersionedHashes,
     buffers?: Uint8Array[]
   ): Promise<BlobAndProofV2[] | null>;
-  getBlobs(
-    fork: ForkPreFulu,
-    versionedHashes: VersionedHashes,
-    buffers?: Uint8Array[]
-  ): Promise<(BlobAndProof | null)[]>;
+
+  /** Whether the execution client advertises `engine_getBlobsV4` on the transport `getBlobsV4` would use */
+  supportsGetBlobsV4(): boolean;
+
+  /** `columns` must be sorted ascending, a missing blob is `null` */
+  getBlobsV4(versionedHashes: VersionedHashes, columns: ColumnIndex[]): Promise<(BlobCellsAndProofs | null)[] | null>;
+
+  /**
+   * Columns sent as `custodyColumns` on forkchoice updates from Amsterdam on, only while the execution client
+   * serves `engine_getBlobsV4`. An execution client told a partial custody set may not hold full blobs anymore.
+   */
+  setCustodyColumns(columns: ColumnIndex[]): void;
 }

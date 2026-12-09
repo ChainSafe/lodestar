@@ -48,7 +48,6 @@ describe("produceBlockBody", () => {
       {
         proposerBoost: true,
         proposerBoostReorg: true,
-        computeUnrealized: false,
         disableArchiveOnCheckpoint: true,
         suggestedFeeRecipient: defaultValidatorOptions.suggestedFeeRecipient,
         skipCreateStateCacheIfAvailable: true,
@@ -69,6 +68,7 @@ describe("produceBlockBody", () => {
         validatorMonitor: null,
         anchorState: new BeaconStateView(state),
         isAnchorStateFinalized: true,
+        earliestAvailableSlot: state.slot,
         executionEngine,
       }
     );
@@ -83,6 +83,7 @@ describe("produceBlockBody", () => {
 
   bench({
     id: "proposeBlockBody type=full, size=empty",
+    threshold: 5,
     minRuns: 5,
     maxMs: Infinity,
     timeoutBench: 60 * 1000,
@@ -96,14 +97,16 @@ describe("produceBlockBody", () => {
     fn: async ({chain, state, head, proposerIndex, proposerPubKey}) => {
       const slot = state.slot;
 
-      const commonBlockBodyPromise = produceCommonBlockBody.call(chain, BlockType.Full, state, {
+      const commonBlockBodyPromise = produceCommonBlockBody.call(chain, BlockType.Full, {
         slot: slot + 1,
         graffiti: Buffer.alloc(32),
         randaoReveal: Buffer.alloc(96),
         parentBlock: head,
+        parentState: state,
+        parentStateWithPayload: state,
       });
 
-      await produceBlockBody.call(chain, BlockType.Full, state, {
+      await produceBlockBody.call(chain, BlockType.Full, {
         slot: slot + 1,
         graffiti: Buffer.alloc(32),
         randaoReveal: Buffer.alloc(96),
@@ -111,6 +114,8 @@ describe("produceBlockBody", () => {
         proposerIndex,
         proposerPubKey,
         commonBlockBodyPromise,
+        parentState: state,
+        parentStateWithPayload: state,
       });
     },
   });

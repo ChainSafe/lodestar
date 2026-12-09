@@ -96,15 +96,9 @@ export async function waitForHead(
     if (!options.silent) {
       console.log(`\nWaiting for head=${options.head} slot=${options.slot} on node=${node.id}.`);
     }
-    let firstHeadEventSlot: number;
-
     const cb = (event: {block: string; slot: Slot}): void => {
-      if (!firstHeadEventSlot) {
-        firstHeadEventSlot = event.slot;
-      }
-
       // The syncing happens quickly and we already crossed the head slot
-      if (firstHeadEventSlot >= options.slot) {
+      if (event.slot >= options.slot) {
         env.tracker.off(node, SimulationTrackerEvent.Head, cb);
         resolve();
         return;
@@ -159,7 +153,10 @@ export async function fetchBlock(
   {tries, delay, slot, signal}: {slot: number; tries: number; delay: number; signal?: AbortSignal}
 ): Promise<SignedBeaconBlock | undefined> {
   for (let i = 0; i < tries; i++) {
-    const res = await node.beacon.api.beacon.getBlockV2({blockId: slot});
+    if (signal?.aborted) {
+      return;
+    }
+    const res = await node.beacon.api.beacon.getBlockV2({blockId: slot}, {signal});
     if (!res.ok) {
       await sleep(delay, signal);
       continue;

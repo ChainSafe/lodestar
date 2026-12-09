@@ -10,6 +10,9 @@ const MAX_PAYLOAD_IDS = SLOTS_PER_EPOCH;
 // Since we do no processing with this id, we have no need to deserialize it
 export type PayloadId = string;
 
+/** Payload id returned by the engine and when the payload was requested from it, monotonic `performance.now()` ms */
+export type PreparedPayloadId = {payloadId: PayloadId; preparedAtMs: number};
+
 export type WithdrawalV1 = {
   index: QUANTITY;
   validatorIndex: QUANTITY;
@@ -17,13 +20,13 @@ export type WithdrawalV1 = {
   amount: QUANTITY;
 };
 
-type FcuAttributes = {headBlockHash: DATA; finalizedBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals">;
+type FcuAttributes = {headBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals">;
 
 export class PayloadIdCache {
-  private readonly payloadIdByFcuAttributes = new Map<string, {payloadId: PayloadId; fullKey: string}>();
+  private readonly payloadIdByFcuAttributes = new Map<string, PreparedPayloadId & {fullKey: string}>();
 
-  getFullKey({headBlockHash, finalizedBlockHash, timestamp, prevRandao, suggestedFeeRecipient}: FcuAttributes): string {
-    return `${headBlockHash}-${finalizedBlockHash}-${timestamp}-${prevRandao}-${suggestedFeeRecipient}`;
+  getFullKey({headBlockHash, timestamp, prevRandao, suggestedFeeRecipient}: FcuAttributes): string {
+    return `${headBlockHash}-${timestamp}-${prevRandao}-${suggestedFeeRecipient}`;
   }
   getKey({timestamp}: Pick<FcuAttributes, "timestamp">): string {
     return timestamp;
@@ -37,7 +40,7 @@ export class PayloadIdCache {
   add(fcuAttributes: FcuAttributes, payloadId: PayloadId): void {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
-    this.payloadIdByFcuAttributes.set(key, {payloadId, fullKey});
+    this.payloadIdByFcuAttributes.set(key, {payloadId, preparedAtMs: performance.now(), fullKey});
   }
 
   prune(): void {
@@ -45,10 +48,12 @@ export class PayloadIdCache {
     pruneSetToMax(this.payloadIdByFcuAttributes, MAX_PAYLOAD_IDS);
   }
 
-  get(fcuAttributes: FcuAttributes): PayloadId | undefined {
+  get(fcuAttributes: FcuAttributes): PreparedPayloadId | undefined {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
     const payloadInfo = this.payloadIdByFcuAttributes.get(key);
-    return payloadInfo?.fullKey === fullKey ? payloadInfo.payloadId : undefined;
+    return payloadInfo?.fullKey === fullKey
+      ? {payloadId: payloadInfo.payloadId, preparedAtMs: payloadInfo.preparedAtMs}
+      : undefined;
   }
 }

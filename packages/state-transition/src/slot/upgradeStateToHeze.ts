@@ -26,9 +26,6 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
   stateHezeView.blockRoots = stateHezeCloned.blockRoots;
   stateHezeView.stateRoots = stateHezeCloned.stateRoots;
   stateHezeView.historicalRoots = stateHezeCloned.historicalRoots;
-  stateHezeView.eth1Data = stateHezeCloned.eth1Data;
-  stateHezeView.eth1DataVotes = stateHezeCloned.eth1DataVotes;
-  stateHezeView.eth1DepositIndex = stateHezeCloned.eth1DepositIndex;
   stateHezeView.validators = stateHezeCloned.validators;
   stateHezeView.balances = stateHezeCloned.balances;
   stateHezeView.randaoMixes = stateHezeCloned.randaoMixes;
@@ -46,7 +43,6 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
   stateHezeView.nextWithdrawalIndex = stateHezeCloned.nextWithdrawalIndex;
   stateHezeView.nextWithdrawalValidatorIndex = stateHezeCloned.nextWithdrawalValidatorIndex;
   stateHezeView.historicalSummaries = stateHezeCloned.historicalSummaries;
-  stateHezeView.depositRequestsStartIndex = stateHezeCloned.depositRequestsStartIndex;
   stateHezeView.depositBalanceToConsume = stateHezeCloned.depositBalanceToConsume;
   stateHezeView.exitBalanceToConsume = stateHezeCloned.exitBalanceToConsume;
   stateHezeView.earliestExitEpoch = stateHezeCloned.earliestExitEpoch;
@@ -62,22 +58,7 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
   stateHezeView.builderPendingPayments = stateHezeCloned.builderPendingPayments;
   stateHezeView.builderPendingWithdrawals = stateHezeCloned.builderPendingWithdrawals;
 
-  // [Modified in Heze:EIP7805] inclusion_list_bits = Bitvector[INCLUSION_LIST_COMMITTEE_SIZE]() (default zero)
-  const oldBid = stateHezeCloned.latestExecutionPayloadBid;
-  const newBid = ssz.heze.ExecutionPayloadBid.defaultViewDU();
-  newBid.parentBlockHash = oldBid.parentBlockHash;
-  newBid.parentBlockRoot = oldBid.parentBlockRoot;
-  newBid.blockHash = oldBid.blockHash;
-  newBid.prevRandao = oldBid.prevRandao;
-  newBid.feeRecipient = oldBid.feeRecipient;
-  newBid.gasLimit = oldBid.gasLimit;
-  newBid.builderIndex = oldBid.builderIndex;
-  newBid.slot = oldBid.slot;
-  newBid.value = oldBid.value;
-  newBid.executionPayment = oldBid.executionPayment;
-  newBid.blobKzgCommitments = oldBid.blobKzgCommitments;
-  newBid.executionRequestsRoot = oldBid.executionRequestsRoot;
-  stateHezeView.latestExecutionPayloadBid = newBid;
+  stateHezeView.latestExecutionPayloadBid = stateHezeCloned.latestExecutionPayloadBid;
 
   stateHezeView.payloadExpectedWithdrawals = stateHezeCloned.payloadExpectedWithdrawals;
   stateHezeView.ptcWindow = stateHezeCloned.ptcWindow;

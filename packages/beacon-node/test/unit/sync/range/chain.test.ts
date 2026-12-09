@@ -15,8 +15,11 @@ import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js"
 import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 import type {Metrics} from "../../../../src/metrics/metrics.js";
+import {PeerAction} from "../../../../src/network/index.js";
+import {MAX_BATCH_PROCESSING_ATTEMPTS} from "../../../../src/sync/constants.js";
 import {BatchError, BatchErrorCode} from "../../../../src/sync/range/batch.js";
 import {ChainTarget, SyncChain, SyncChainFns} from "../../../../src/sync/range/chain.js";
+import {DownloadByRangeError, DownloadByRangeErrorCode} from "../../../../src/sync/utils/downloadByRange.js";
 import {RangeSyncType} from "../../../../src/sync/utils/remoteSyncType.js";
 import {Clock} from "../../../../src/util/clock.js";
 import {CustodyConfig} from "../../../../src/util/dataColumns.js";
@@ -38,13 +41,11 @@ describe("sync / range / chain", () => {
       targetEpoch: 16,
     },
     {
-      // due to BATCH_BUFFER_SIZE and MAX_LOOK_AHEAD_EPOCHS, lodestar cannot deal with unlimited skipped slots
-      // having a test with 2 epochs of skipped slots is enough to test the logic
-      // this hasn't happened in any networks as of Aug 2025
-      id: "Simulate sync with 2 epochs of skipped slots",
+      // more 0-block epochs in a row than MAX_LOOK_AHEAD_EPOCHS, as on pq-devnet-0 (epochs 128..164)
+      id: "Simulate sync with 5 epochs of skipped slots",
       startEpoch: 0,
       targetEpoch: 16,
-      skippedSlots: new Set(linspace(3 * SLOTS_PER_EPOCH, 4 * SLOTS_PER_EPOCH)),
+      skippedSlots: new Set(linspace(3 * SLOTS_PER_EPOCH, 8 * SLOTS_PER_EPOCH - 1)),
     },
     // As of https://github.com/ChainSafe/lodestar/pull/8150, we abort the batch after a single processing error
     // {
@@ -87,6 +88,7 @@ describe("sync / range / chain", () => {
     };
   };
   const pruneBlockInputs: SyncChainFns["pruneBlockInputs"] = (_) => {};
+  const hasBlock: SyncChainFns["hasBlock"] = () => true;
 
   afterEach(() => {
     if (interval !== null) clearInterval(interval);
@@ -145,6 +147,7 @@ describe("sync / range / chain", () => {
             getConnectedPeerSyncMeta,
             reportPeer,
             pruneBlockInputs,
+            hasBlock,
             onEnd,
           }),
           {config, logger, clock, custodyConfig, metrics: null},
@@ -158,6 +161,252 @@ describe("sync / range / chain", () => {
       });
     });
   }
+
+  // 0-block epochs 3..7 sit between the parent batch (epoch 2) and the batch at epoch 8, whose first block fails once
+  // with PARENT_BLOCK_UNKNOWN. The parent batch and the 0-block batches after it must be downloaded again together
+  it.each([
+    {
+      fault: "ParentBatch, first block at batch.startSlot",
+      skipFrom: 3 * SLOTS_PER_EPOCH,
+      failSlot: 8 * SLOTS_PER_EPOCH,
+      expectParentRedownload: true,
+    },
+    {
+      fault: "Ambiguous, parent batch without tail block",
+      skipFrom: 3 * SLOTS_PER_EPOCH - 1,
+      failSlot: 8 * SLOTS_PER_EPOCH + 1,
+      expectParentRedownload: true,
+    },
+    {
+      fault: "Ambiguous, parent batch with tail block",
+      skipFrom: 3 * SLOTS_PER_EPOCH,
+      failSlot: 8 * SLOTS_PER_EPOCH + 1,
+      expectParentRedownload: true,
+    },
+  ])(
+    "recovers from a processing fault after 0-block epochs: $fault",
+    async ({skipFrom, failSlot, expectParentRedownload}) => {
+      const parentBatchStartSlot = 2 * SLOTS_PER_EPOCH;
+      let failed = false;
+      let parentRedownloads = 0;
+
+      const processChainSegment: SyncChainFns["processChainSegment"] = async (blocks) => {
+        const firstBlock = blocks[0];
+        if (!failed && firstBlock?.slot === failSlot) {
+          failed = true;
+          throw new BlockError(firstBlock.getBlock(), {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: "0x00"});
+        }
+      };
+
+      const downloadByRange: SyncChainFns["downloadByRange"] = async (_peer, request) => {
+        if (failed && request.startSlot === parentBatchStartSlot) parentRedownloads++;
+        const blocks: IBlockInput[] = [];
+        for (let i = request.startSlot; i < request.startSlot + request.count; i++) {
+          if (i >= skipFrom && i < failSlot) continue;
+          blocks.push(
+            BlockInputPreData.createFromBlock({
+              block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+              blockRootHex: "0x00",
+              forkName: config.getForkName(i),
+              daOutOfRange: false,
+              source: BlockInputSource.byRange,
+              seenTimestampSec: Math.floor(Date.now() / 1000),
+            })
+          );
+        }
+        return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+      };
+
+      const target: ChainTarget = {slot: computeStartSlotAtEpoch(12), root: ZERO_HASH};
+      await new Promise<void>((resolve, reject) => {
+        const syncChain = new SyncChain(
+          0,
+          target,
+          RangeSyncType.Finalized,
+          logSyncChainFns(logger, {
+            processChainSegment,
+            downloadByRange,
+            getConnectedPeerSyncMeta,
+            reportPeer,
+            pruneBlockInputs,
+            hasBlock,
+            onEnd: (err) => (err ? reject(err) : resolve()),
+          }),
+          {
+            config,
+            logger,
+            clock: new Clock({config, genesisTime: 0, signal: new AbortController().signal}),
+            custodyConfig,
+            metrics: null,
+          },
+          undefined
+        );
+        syncChain.addPeer(peer, target);
+        syncChain.startSyncing(0);
+      });
+
+      expect(failed).toBe(true);
+      expect(parentRedownloads > 0).toBe(expectParentRedownload);
+    }
+  );
+
+  // A lying peer returns 0 blocks for an epoch with blocks, the epoch must be downloaded again from the honest peer.
+  // Target is the first slot of epoch 8, epoch 4 starts with a skipped slot
+  it.each([
+    // epoch 2 has its tail block, so only the 0-block gap stops the unknown parent from being blamed on epoch 4 alone
+    {case: "middle epoch", liedEpoch: 3},
+    // no batch with blocks awaits validation, the first 0-block batch is the parent batch of epoch 1
+    {case: "first epoch", liedEpoch: 0},
+    // the terminal batch has 0 blocks but the target block is not known
+    {case: "terminal epoch", liedEpoch: 8},
+  ])("recovers from a peer returning 0 blocks for an epoch with blocks: $case", async ({liedEpoch}) => {
+    const peers = [peer, await getRandPeerIdStr()];
+    // Whichever peer is asked for the epoch first lies, the other one is honest
+    let liar: string | null = null;
+    const skipped = new Set([4 * SLOTS_PER_EPOCH]);
+    const imported = new Set<Slot>();
+    const liedEpochServedBy = new Map<string, number>();
+
+    const parentSlotOf = (slot: Slot): Slot | null => {
+      for (let s = slot - 1; s >= 0; s--) {
+        if (!skipped.has(s)) return s;
+      }
+      return null;
+    };
+
+    const processChainSegment: SyncChainFns["processChainSegment"] = async (blocks) => {
+      for (const blockInput of blocks) {
+        const parentSlot = parentSlotOf(blockInput.slot);
+        if (parentSlot !== null && !imported.has(parentSlot)) {
+          throw new BlockError(blockInput.getBlock(), {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: "0x00"});
+        }
+        imported.add(blockInput.slot);
+      }
+    };
+
+    const downloadByRange: SyncChainFns["downloadByRange"] = async (peerSyncMeta, request) => {
+      const blocks: IBlockInput[] = [];
+      if (request.startSlot === computeStartSlotAtEpoch(liedEpoch)) {
+        liedEpochServedBy.set(peerSyncMeta.peerId, (liedEpochServedBy.get(peerSyncMeta.peerId) ?? 0) + 1);
+        liar ??= peerSyncMeta.peerId;
+        if (peerSyncMeta.peerId === liar) return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+      }
+      for (let i = request.startSlot; i < request.startSlot + request.count; i++) {
+        if (skipped.has(i)) continue;
+        blocks.push(
+          BlockInputPreData.createFromBlock({
+            block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+            blockRootHex: "0x00",
+            forkName: config.getForkName(i),
+            daOutOfRange: false,
+            source: BlockInputSource.byRange,
+            seenTimestampSec: Math.floor(Date.now() / 1000),
+          })
+        );
+      }
+      return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+    };
+
+    const target: ChainTarget = {slot: computeStartSlotAtEpoch(8), root: ZERO_HASH};
+    const reportPeerSpy = vi.fn();
+    await new Promise<void>((resolve, reject) => {
+      const syncChain = new SyncChain(
+        0,
+        target,
+        RangeSyncType.Finalized,
+        logSyncChainFns(logger, {
+          processChainSegment,
+          downloadByRange,
+          getConnectedPeerSyncMeta,
+          reportPeer: reportPeerSpy,
+          pruneBlockInputs,
+          hasBlock: () => imported.has(target.slot),
+          onEnd: (err) => (err ? reject(err) : resolve()),
+        }),
+        {
+          config,
+          logger,
+          clock: new Clock({config, genesisTime: 0, signal: new AbortController().signal}),
+          custodyConfig,
+          metrics: null,
+        },
+        undefined
+      );
+      for (const p of peers) syncChain.addPeer(p, target);
+      syncChain.startSyncing(0);
+    });
+
+    // The retry prefers the peer not tried for the batch, so each peer is asked for the lied epoch exactly once
+    for (const p of peers) {
+      expect(liedEpochServedBy.get(p), `lied epoch requests to ${p === liar ? "liar" : "honest"} peer`).toBe(1);
+    }
+    expect(imported.has(target.slot)).toBe(true);
+    expect(reportPeerSpy).not.toHaveBeenCalled();
+  });
+
+  it("fails without reporting peers when the terminal batch keeps returning 0 blocks without the target block", async () => {
+    const target: ChainTarget = {slot: computeStartSlotAtEpoch(4), root: ZERO_HASH};
+    const imported = new Set<Slot>();
+    const reportPeerSpy = vi.fn();
+    let terminalRequests = 0;
+
+    const processChainSegment: SyncChainFns["processChainSegment"] = async (blocks) => {
+      for (const blockInput of blocks) imported.add(blockInput.slot);
+    };
+
+    const downloadByRange: SyncChainFns["downloadByRange"] = async (_peer, request) => {
+      const blocks: IBlockInput[] = [];
+      if (request.startSlot === target.slot) {
+        terminalRequests++;
+        return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+      }
+      for (let i = request.startSlot; i < request.startSlot + request.count; i++) {
+        blocks.push(
+          BlockInputPreData.createFromBlock({
+            block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+            blockRootHex: "0x00",
+            forkName: config.getForkName(i),
+            daOutOfRange: false,
+            source: BlockInputSource.byRange,
+            seenTimestampSec: Math.floor(Date.now() / 1000),
+          })
+        );
+      }
+      return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+    };
+
+    const err = await new Promise<Error | null>((resolve) => {
+      const syncChain = new SyncChain(
+        0,
+        target,
+        RangeSyncType.Finalized,
+        logSyncChainFns(logger, {
+          processChainSegment,
+          downloadByRange,
+          getConnectedPeerSyncMeta,
+          reportPeer: reportPeerSpy,
+          pruneBlockInputs,
+          hasBlock: () => imported.has(target.slot),
+          onEnd: (err) => resolve(err),
+        }),
+        {
+          config,
+          logger,
+          clock: new Clock({config, genesisTime: 0, signal: new AbortController().signal}),
+          custodyConfig,
+          metrics: null,
+        },
+        undefined
+      );
+      syncChain.addPeer(peer, target);
+      syncChain.startSyncing(0);
+    });
+
+    expect(err).toBeInstanceOf(BatchError);
+    expect((err as BatchError).type.code).toBe(BatchErrorCode.MAX_PROCESSING_ATTEMPTS);
+    expect(terminalRequests).toBe(MAX_BATCH_PROCESSING_ATTEMPTS + 1);
+    expect(reportPeerSpy).not.toHaveBeenCalled();
+  });
 
   it.each([
     {receivedSlots: [1, 3], expectedEnvelopeSlots: "[1, 3]"},
@@ -220,6 +469,7 @@ describe("sync / range / chain", () => {
           }),
           reportPeer,
           pruneBlockInputs,
+          hasBlock,
           onEnd: (err) => (err ? reject(err) : resolve()),
         },
         {
@@ -256,6 +506,7 @@ describe("sync / range / chain", () => {
       getConnectedPeerSyncMeta,
       reportPeer,
       pruneBlockInputs,
+      hasBlock,
       onEnd: () => {},
     });
 
@@ -325,6 +576,7 @@ describe("sync / range / chain", () => {
           downloadByRange,
           reportPeer,
           pruneBlockInputs,
+          hasBlock,
           getConnectedPeerSyncMeta,
           onEnd,
         }),
@@ -339,6 +591,70 @@ describe("sync / range / chain", () => {
 
       initialSync.startSyncing(startEpoch);
     });
+  });
+
+  it("Should retry a rate-limited peer if the chain is stopped and started during the backoff", async () => {
+    vi.useFakeTimers();
+    let downloads = 0;
+
+    const downloadByRange: SyncChainFns["downloadByRange"] = async (_peerMeta, request, _partialDownload) => {
+      downloads++;
+      if (downloads === 1) {
+        throw new RequestError({code: RequestErrorCode.RESP_RATE_LIMITED, rateLimitedUntilMs: Date.now() + 1000});
+      }
+
+      const blocks: IBlockInput[] = [];
+      for (let i = request.startSlot; i < request.startSlot + request.count; i += 1) {
+        blocks.push(
+          BlockInputPreData.createFromBlock({
+            block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+            blockRootHex: "0x00",
+            forkName: config.getForkName(i),
+            seenTimestampSec: 0,
+            daOutOfRange: false,
+            source: BlockInputSource.byRange,
+          })
+        );
+      }
+      return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+    };
+
+    const target: ChainTarget = {slot: computeStartSlotAtEpoch(2), root: ZERO_HASH};
+    const controller = new AbortController();
+    const clock = new Clock({config, genesisTime: 0, signal: controller.signal});
+    const initialSync = new SyncChain(
+      0,
+      target,
+      RangeSyncType.Finalized,
+      logSyncChainFns(logger, {
+        processChainSegment: async () => {},
+        downloadByRange,
+        getConnectedPeerSyncMeta,
+        reportPeer,
+        pruneBlockInputs,
+        hasBlock,
+        onEnd: () => {},
+      }),
+      {config, logger, clock, custodyConfig, metrics: null},
+      undefined
+    );
+
+    try {
+      initialSync.addPeer(peer, target);
+      initialSync.startSyncing(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(downloads).toBe(1);
+
+      initialSync.stopSyncing();
+      initialSync.startSyncing(0);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(downloads).toBeGreaterThanOrEqual(2);
+    } finally {
+      initialSync.remove();
+      controller.abort();
+      vi.useRealTimers();
+    }
   });
 
   it("Should handle rate-limited peer without counting as a failed download attempt", async () => {
@@ -397,6 +713,7 @@ describe("sync / range / chain", () => {
           getConnectedPeerSyncMeta,
           reportPeer,
           pruneBlockInputs,
+          hasBlock,
           onEnd,
         }),
         {config, logger, clock, custodyConfig, metrics: null},
@@ -471,6 +788,7 @@ describe("sync / range / chain", () => {
           getConnectedPeerSyncMeta,
           reportPeer,
           pruneBlockInputs,
+          hasBlock,
           onEnd,
         }),
         {config, logger, clock, custodyConfig, metrics: null},
@@ -483,6 +801,206 @@ describe("sync / range / chain", () => {
 
     expect(downloads).toBeGreaterThanOrEqual(2);
   });
+
+  it("reports only the block peer for an invalid cached block", async () => {
+    const reportPeerSpy = vi.fn();
+    let downloads = 0;
+
+    const downloadByRange: SyncChainFns["downloadByRange"] = async (_peerMeta, request) => {
+      downloads++;
+      if (downloads === 1) {
+        throw new DownloadByRangeError({
+          code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK,
+          slot: 0,
+          blockRoot: "0x00",
+          blockPeer: "attacker",
+        });
+      }
+
+      const blocks: IBlockInput[] = [];
+      for (let i = request.startSlot; i < request.startSlot + request.count; i += 1) {
+        blocks.push(
+          BlockInputPreData.createFromBlock({
+            block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+            blockRootHex: "0x00",
+            forkName: config.getForkName(i),
+            seenTimestampSec: 0,
+            daOutOfRange: false,
+            source: BlockInputSource.byRange,
+          })
+        );
+      }
+      return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+    };
+
+    const target: ChainTarget = {slot: computeStartSlotAtEpoch(2), root: ZERO_HASH};
+    await new Promise<void>((resolve, reject) => {
+      const onEnd: SyncChainFns["onEnd"] = (err) => (err ? reject(err) : resolve());
+      const clock = new Clock({config, genesisTime: 0, signal: new AbortController().signal});
+      const initialSync = new SyncChain(
+        0,
+        target,
+        RangeSyncType.Finalized,
+        logSyncChainFns(logger, {
+          processChainSegment: async () => {},
+          downloadByRange,
+          getConnectedPeerSyncMeta,
+          reportPeer: reportPeerSpy,
+          pruneBlockInputs,
+          hasBlock,
+          onEnd,
+        }),
+        {config, logger, clock, custodyConfig, metrics: null},
+        undefined
+      );
+
+      initialSync.addPeer(peer, target);
+      initialSync.startSyncing(0);
+    });
+
+    expect(reportPeerSpy).toHaveBeenCalledExactlyOnceWith("attacker", PeerAction.LowToleranceError, expect.any(String));
+    expect(reportPeerSpy).not.toHaveBeenCalledWith(peer, expect.anything(), expect.anything());
+  });
+
+  it.each([RangeSyncType.Finalized, RangeSyncType.Head])(
+    "reports the peer for a block over the blob limit during %s sync",
+    async (syncType) => {
+      const reportPeerSpy = vi.fn();
+      const peers = [peer, await getRandPeerIdStr()];
+      let offender: string | undefined;
+
+      const downloadByRange: SyncChainFns["downloadByRange"] = async (peerMeta, request) => {
+        if (offender === undefined) {
+          offender = peerMeta.peerId;
+          throw new DownloadByRangeError({
+            code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS,
+            slot: 0,
+            count: 2,
+            limit: 1,
+          });
+        }
+
+        const blocks: IBlockInput[] = [];
+        for (let i = request.startSlot; i < request.startSlot + request.count; i += 1) {
+          blocks.push(
+            BlockInputPreData.createFromBlock({
+              block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+              blockRootHex: "0x00",
+              forkName: config.getForkName(i),
+              seenTimestampSec: 0,
+              daOutOfRange: false,
+              source: BlockInputSource.byRange,
+            })
+          );
+        }
+        return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+      };
+
+      const target: ChainTarget = {slot: computeStartSlotAtEpoch(2), root: ZERO_HASH};
+      await new Promise<void>((resolve, reject) => {
+        const onEnd: SyncChainFns["onEnd"] = (err) => (err ? reject(err) : resolve());
+        const clock = new Clock({config, genesisTime: 0, signal: new AbortController().signal});
+        const syncChain = new SyncChain(
+          0,
+          target,
+          syncType,
+          logSyncChainFns(logger, {
+            processChainSegment: async () => {},
+            downloadByRange,
+            getConnectedPeerSyncMeta,
+            reportPeer: reportPeerSpy,
+            pruneBlockInputs,
+            hasBlock,
+            onEnd,
+          }),
+          {config, logger, clock, custodyConfig, metrics: null},
+          undefined
+        );
+
+        for (const p of peers) syncChain.addPeer(p, target);
+        syncChain.startSyncing(0);
+      });
+
+      expect(reportPeerSpy).toHaveBeenCalledExactlyOnceWith(offender, PeerAction.LowToleranceError, expect.any(String));
+    }
+  );
+
+  // The retry timer can fire before the backoff expires and the expiry can land between clock reads in its callback.
+  // Try each crossing point so the test does not depend on how many times the callback reads the clock.
+  it.each([0, 1, 2, 3, 4])(
+    "Should retry a rate-limited peer if the backoff expires after %i clock reads in the retry timer callback",
+    async (readsBeforeExpiry) => {
+      const rateLimitedUntilMs = 10_000;
+      let inRetryWindow = false;
+      let readsInRetryWindow = 0;
+      let downloads = 0;
+
+      vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]});
+      const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+        if (!inRetryWindow) return rateLimitedUntilMs - 1000;
+        return readsInRetryWindow++ < readsBeforeExpiry ? rateLimitedUntilMs - 1 : rateLimitedUntilMs;
+      });
+
+      const downloadByRange: SyncChainFns["downloadByRange"] = async (_peerMeta, request, _partialDownload) => {
+        downloads++;
+        if (downloads === 1) {
+          throw new RequestError({code: RequestErrorCode.RESP_RATE_LIMITED, rateLimitedUntilMs});
+        }
+
+        const blocks: IBlockInput[] = [];
+        for (let i = request.startSlot; i < request.startSlot + request.count; i += 1) {
+          blocks.push(
+            BlockInputPreData.createFromBlock({
+              block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+              blockRootHex: "0x00",
+              forkName: config.getForkName(i),
+              seenTimestampSec: 0,
+              daOutOfRange: false,
+              source: BlockInputSource.byRange,
+            })
+          );
+        }
+        return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+      };
+
+      const target: ChainTarget = {slot: computeStartSlotAtEpoch(2), root: ZERO_HASH};
+      const controller = new AbortController();
+      const clock = new Clock({config, genesisTime: 0, signal: controller.signal});
+      const initialSync = new SyncChain(
+        0,
+        target,
+        RangeSyncType.Finalized,
+        logSyncChainFns(logger, {
+          processChainSegment: async () => {},
+          downloadByRange,
+          getConnectedPeerSyncMeta,
+          reportPeer,
+          pruneBlockInputs,
+          hasBlock,
+          onEnd: () => {},
+        }),
+        {config, logger, clock, custodyConfig, metrics: null},
+        undefined
+      );
+
+      try {
+        initialSync.addPeer(peer, target);
+        initialSync.startSyncing(0);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(downloads).toBe(1);
+
+        inRetryWindow = true;
+        await vi.advanceTimersByTimeAsync(2000);
+
+        expect(downloads).toBeGreaterThanOrEqual(2);
+      } finally {
+        initialSync.remove();
+        controller.abort();
+        dateNowSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   describe("batch teardown peer reporting", () => {
     async function runToTeardown(
@@ -528,6 +1046,7 @@ describe("sync / range / chain", () => {
             getConnectedPeerSyncMeta,
             reportPeer: reportPeerSpy,
             pruneBlockInputs,
+            hasBlock,
             onEnd,
           }),
           {config, logger, clock, custodyConfig, metrics: null},
@@ -669,6 +1188,9 @@ function logSyncChainFns(logger: Logger, fns: SyncChainFns): SyncChainFns {
     pruneBlockInputs(blockInputs) {
       logger.debug("mock pruneBlockInputs", {blockInputsLength: blockInputs.length});
       return fns.pruneBlockInputs(blockInputs);
+    },
+    hasBlock(blockRoot) {
+      return fns.hasBlock(blockRoot);
     },
     onEnd(err, target) {
       logger.debug("mock onEnd", {target: target?.slot}, err ?? undefined);

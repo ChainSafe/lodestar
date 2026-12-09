@@ -21,15 +21,21 @@ export class ExecutionEngineDisabled implements IExecutionEngine {
     throw Error("Execution engine disabled");
   }
 
-  getPayloadBodiesByHash(): Promise<never> {
-    throw Error("Execution engine disabled");
-  }
-
-  getPayloadBodiesByRange(): Promise<never> {
+  getPayloadBodiesByHashV2(): Promise<never> {
     throw Error("Execution engine disabled");
   }
 
   getBlobs(): Promise<never> {
     throw Error("Execution engine disabled");
   }
+
+  supportsGetBlobsV4(): boolean {
+    return false;
+  }
+
+  getBlobsV4(): Promise<never> {
+    throw Error("Execution engine disabled");
+  }
+
+  setCustodyColumns(): void {}
 }

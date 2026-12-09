@@ -1,20 +1,28 @@
 import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {SerializedList} from "@chainsafe/ssz";
 import {ChainForkConfig, createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
-import {NUMBER_OF_COLUMNS} from "@lodestar/params";
+import {ForkName, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {fulu, gloas, ssz} from "@lodestar/types";
-import {bigIntToBytes, fromHex} from "@lodestar/utils";
+import {bigIntToBytes, fromHex, toRootHex} from "@lodestar/utils";
+import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
+import {BlockInputSource} from "../../../src/chain/blocks/blockInput/types.js";
+import {ChainEvent, ChainEventEmitter} from "../../../src/chain/emitter.js";
+import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {
   validateFuluBlockDataColumnSidecars,
   validateGloasBlockDataColumnSidecars,
 } from "../../../src/chain/validation/dataColumnSidecar.js";
 import {
   CustodyConfig,
+  DataColumnReconstructionCode,
   getDataColumnSidecarsFromBlock,
   getDataColumns,
   getValidatorsCustodyRequirement,
+  recoverDataColumnSidecars,
 } from "../../../src/util/dataColumns.js";
 import {kzg} from "../../../src/util/kzg.js";
 import {getMockedBeaconChain} from "../../mocks/mockedBeaconChain.js";
+import {generateBlockWithColumnSidecars} from "../../utils/blocksAndData.js";
 import {generateRandomBlob, transactionForKzgCommitment} from "../../utils/kzg.js";
 
 describe("getValidatorsCustodyRequirement", () => {
@@ -166,7 +174,10 @@ describe("data column sidecars", () => {
     const signedBeaconBlock = ssz.fulu.SignedBeaconBlock.defaultValue();
 
     for (const kzgCommitment of kzgCommitments) {
-      signedBeaconBlock.message.body.executionPayload.transactions.push(transactionForKzgCommitment(kzgCommitment));
+      signedBeaconBlock.message.body.executionPayload.transactions = SerializedList.fromArray([
+        ...signedBeaconBlock.message.body.executionPayload.transactions,
+        transactionForKzgCommitment(kzgCommitment),
+      ]);
       signedBeaconBlock.message.body.blobKzgCommitments.push(kzgCommitment);
     }
     const blockRoot = ssz.fulu.BeaconBlock.hashTreeRoot(signedBeaconBlock.message);
@@ -251,7 +262,10 @@ describe("data column sidecars", () => {
     const signedBeaconBlock = ssz.fulu.SignedBeaconBlock.defaultValue();
 
     for (const kzgCommitment of kzgCommitments) {
-      signedBeaconBlock.message.body.executionPayload.transactions.push(transactionForKzgCommitment(kzgCommitment));
+      signedBeaconBlock.message.body.executionPayload.transactions = SerializedList.fromArray([
+        ...signedBeaconBlock.message.body.executionPayload.transactions,
+        transactionForKzgCommitment(kzgCommitment),
+      ]);
       signedBeaconBlock.message.body.blobKzgCommitments.push(kzgCommitment);
     }
     const blockRoot = ssz.fulu.BeaconBlock.hashTreeRoot(signedBeaconBlock.message);
@@ -296,5 +310,70 @@ describe("data column sidecars", () => {
         columnSidecars as gloas.DataColumnSidecar[]
       )
     ).rejects.toThrow("Block has no blob commitments but data column sidecars were provided");
+  });
+});
+
+describe("recoverDataColumnSidecars", () => {
+  it("records the reconstructed columns of a fulu block for the repeat proposal check", async () => {
+    const {block, columnSidecars, rootHex} = generateBlockWithColumnSidecars({forkName: ForkName.fulu});
+    const allColumns = Array.from({length: NUMBER_OF_COLUMNS}, (_, i) => i);
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns: allColumns,
+      custodyColumns: allColumns,
+    });
+    for (const columnSidecar of columnSidecars.slice(0, NUMBER_OF_COLUMNS / 2)) {
+      input.addColumn({columnSidecar, blockRootHex: rootHex, source: BlockInputSource.gossip, seenTimestampSec: 0});
+    }
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+
+    const result = await recoverDataColumnSidecars(input, new ChainEventEmitter(), seenDataColumnSidecars, null);
+
+    expect(result).toBe(DataColumnReconstructionCode.SuccessResolved);
+    const {slot, proposerIndex} = block.message;
+    for (const columnIndex of [NUMBER_OF_COLUMNS / 2, NUMBER_OF_COLUMNS - 1]) {
+      expect(
+        seenDataColumnSidecars.isRepeatProposal(slot, proposerIndex, columnIndex, toRootHex(Buffer.alloc(32, 0xab))),
+        `column ${columnIndex}`
+      ).toBe(true);
+    }
+  });
+
+  it("does not publish a reconstructed column of a fulu block if another block root was seen for its tuple", async () => {
+    const {block, columnSidecars, rootHex} = generateBlockWithColumnSidecars({forkName: ForkName.fulu});
+    const allColumns = Array.from({length: NUMBER_OF_COLUMNS}, (_, i) => i);
+    const input = BlockInputColumns.createFromBlock({
+      forkName: ForkName.fulu,
+      block,
+      blockRootHex: rootHex,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+      sampledColumns: allColumns,
+      custodyColumns: allColumns,
+    });
+    for (const columnSidecar of columnSidecars.slice(0, NUMBER_OF_COLUMNS / 2)) {
+      input.addColumn({columnSidecar, blockRootHex: rootHex, source: BlockInputSource.gossip, seenTimestampSec: 0});
+    }
+    const occupiedColumn = NUMBER_OF_COLUMNS - 1;
+    const {slot, proposerIndex} = block.message;
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
+    seenDataColumnSidecars.add(slot, proposerIndex, occupiedColumn, toRootHex(Buffer.alloc(32, 0xab)));
+    const emitter = new ChainEventEmitter();
+    const publishedColumns: number[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => {
+      publishedColumns.push(...sidecars.map((sidecar) => sidecar.index));
+    });
+
+    const result = await recoverDataColumnSidecars(input, emitter, seenDataColumnSidecars, null);
+
+    expect(result).toBe(DataColumnReconstructionCode.SuccessResolved);
+    expect(publishedColumns).toEqual(allColumns.slice(NUMBER_OF_COLUMNS / 2, occupiedColumn));
+    expect(input.hasColumn(occupiedColumn)).toBe(true);
   });
 });

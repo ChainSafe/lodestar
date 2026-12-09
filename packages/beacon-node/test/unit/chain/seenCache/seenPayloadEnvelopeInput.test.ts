@@ -37,7 +37,7 @@ describe("SeenPayloadEnvelopeInput", () => {
     chainEvents = new ChainEventEmitter();
     abortController = new AbortController();
     forkChoice = {
-      getAllAncestorBlocks: vi.fn(),
+      isDescendant: vi.fn().mockReturnValue(false),
       hasBlockHex: vi.fn(),
     } as unknown as IForkChoice;
     serializedCache = new SerializedCache();
@@ -60,17 +60,20 @@ describe("SeenPayloadEnvelopeInput", () => {
     });
   });
 
-  function addPayloadInput(slot: number): string {
+  function addPayloadInput(slot: number, opts?: {unvalidated?: boolean}): string {
     const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot});
-    cache.add({
-      blockRootHex: rootHex,
-      block,
-      forkName: ForkName.gloas,
-      sampledColumns: [],
-      custodyColumns: [],
-      seenTimestampSec: Date.now() / 1000,
-      source: PayloadEnvelopeInputSource.gossip,
-    });
+    cache.add(
+      {
+        blockRootHex: rootHex,
+        block,
+        forkName: ForkName.gloas,
+        sampledColumns: [],
+        custodyColumns: [],
+        seenTimestampSec: Date.now() / 1000,
+        source: PayloadEnvelopeInputSource.gossip,
+      },
+      opts
+    );
     return rootHex;
   }
 
@@ -122,22 +125,27 @@ describe("SeenPayloadEnvelopeInput", () => {
     const newRootHex = addPayloadInput(2);
     const parentBlock = protoBlock(newRootHex, 2);
 
-    vi.mocked(forkChoice.getAllAncestorBlocks).mockReturnValue([parentBlock, protoBlock(oldRootHex, 1)]);
+    vi.mocked(forkChoice.isDescendant).mockImplementation((ancestorRoot) => ancestorRoot === oldRootHex);
     cache.pruneBelowParent(parentBlock);
 
     expect(cache.get(oldRootHex)).toBeUndefined();
     expect(cache.get(newRootHex)).toBeDefined();
   });
 
-  it("pruneBelowParent keeps ancestor payload inputs whose payload is not yet FULL", () => {
+  it("pruneBelowParent keeps payload inputs whose FULL variant is not an ancestor of the parent", () => {
     const oldRootHex = addPayloadInput(1);
     const newRootHex = addPayloadInput(2);
     const parentBlock = protoBlock(newRootHex, 2);
-    const emptyAncestor: ProtoBlock = {...protoBlock(oldRootHex, 1), payloadStatus: PayloadStatus.EMPTY};
 
-    vi.mocked(forkChoice.getAllAncestorBlocks).mockReturnValue([parentBlock, emptyAncestor]);
+    vi.mocked(forkChoice.isDescendant).mockReturnValue(false);
     cache.pruneBelowParent(parentBlock);
 
+    expect(forkChoice.isDescendant).toHaveBeenCalledWith(
+      oldRootHex,
+      PayloadStatus.FULL,
+      newRootHex,
+      parentBlock.payloadStatus
+    );
     expect(cache.get(oldRootHex)).toBeDefined();
   });
 
@@ -148,7 +156,7 @@ describe("SeenPayloadEnvelopeInput", () => {
     expect(cache.get(oldRootHex)?.hasComputedAllData()).toBe(false);
 
     const parentBlock = protoBlock(newRootHex, 2);
-    vi.mocked(forkChoice.getAllAncestorBlocks).mockReturnValue([parentBlock, protoBlock(oldRootHex, 1)]);
+    vi.mocked(forkChoice.isDescendant).mockReturnValue(true);
     cache.pruneBelowParent(parentBlock);
 
     expect(cache.get(oldRootHex)).toBeDefined();
@@ -158,7 +166,7 @@ describe("SeenPayloadEnvelopeInput", () => {
     const rootHex = addPayloadInput(1);
     const parentBlock = protoBlock(rootHex, 1);
 
-    vi.mocked(forkChoice.getAllAncestorBlocks).mockReturnValue([parentBlock]);
+    vi.mocked(forkChoice.isDescendant).mockReturnValue(true);
     cache.pruneBelowParent(parentBlock);
 
     expect(cache.get(rootHex)).toBeDefined();
@@ -200,6 +208,40 @@ describe("SeenPayloadEnvelopeInput", () => {
     expect(() => cache.remove(`0x${"ab".repeat(32)}`)).not.toThrow();
     expect(cache.get(rootHex)).toBeDefined();
     expect(cache.size()).toBe(1);
+  });
+
+  it("removeInvalid removes the given entry and leaves others", () => {
+    const rootHex1 = addPayloadInput(1);
+    const rootHex2 = addPayloadInput(2);
+    const input1 = cache.get(rootHex1);
+    if (input1 === undefined) throw Error("payload input not added");
+
+    cache.removeInvalid(input1);
+
+    expect(cache.get(rootHex1)).toBeUndefined();
+    expect(cache.get(rootHex2)).toBeDefined();
+    expect(cache.size()).toBe(1);
+  });
+
+  it("removeInvalid keeps an entry that was recreated for the same root", () => {
+    const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot: 1});
+    const props = {
+      blockRootHex: rootHex,
+      block,
+      forkName: ForkName.gloas,
+      sampledColumns: [],
+      custodyColumns: [],
+      seenTimestampSec: Date.now() / 1000,
+      source: PayloadEnvelopeInputSource.gossip,
+    };
+    const invalid = cache.add(props);
+    cache.removeInvalid(invalid);
+    const recreated = cache.add(props);
+    expect(recreated).not.toBe(invalid);
+
+    cache.removeInvalid(invalid);
+
+    expect(cache.get(rootHex)).toBe(recreated);
   });
 
   describe("getOrReload", () => {
@@ -329,7 +371,69 @@ describe("SeenPayloadEnvelopeInput", () => {
       expect(cache.get(firstInserted)).toBeUndefined();
     });
 
-    it("increments pruned{reason:cap} on a cap eviction", () => {
+    it("evicts unvalidated entries before other entries", () => {
+      const validated = addPayloadInput(GLOAS_SLOT + MAX);
+      const unvalidatedRoots: string[] = [];
+      for (let i = 0; i < MAX; i++) {
+        unvalidatedRoots.push(addPayloadInput(GLOAS_SLOT + i, {unvalidated: true}));
+      }
+
+      expect(cache.size()).toBe(MAX);
+      expect(cache.get(validated)).toBeDefined();
+      expect(cache.get(unvalidatedRoots[0])).toBeUndefined();
+      expect(cache.get(unvalidatedRoots.at(-1) as string)).toBeDefined();
+    });
+
+    it.each([
+      {order: "by-root then gossip", first: {unvalidated: true}, second: undefined},
+      {order: "gossip then by-root", first: undefined, second: {unvalidated: true}},
+      {order: "by-root then explicit ordinary", first: {unvalidated: true}, second: {unvalidated: false}},
+      {order: "explicit ordinary then by-root", first: {unvalidated: false}, second: {unvalidated: true}},
+    ])("keeps an entry at normal priority after $order", ({first, second}) => {
+      const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot: GLOAS_SLOT});
+      const props = {
+        blockRootHex: rootHex,
+        block,
+        forkName: ForkName.gloas,
+        sampledColumns: [],
+        custodyColumns: [],
+        seenTimestampSec: Date.now() / 1000,
+        source: PayloadEnvelopeInputSource.gossip,
+      };
+      const input = cache.add(props, first);
+      expect(cache.add(props, second)).toBe(input);
+      const unvalidatedRoots: string[] = [];
+      for (let i = 1; i <= MAX; i++) {
+        unvalidatedRoots.push(addPayloadInput(GLOAS_SLOT + i, {unvalidated: true}));
+      }
+
+      expect(cache.size()).toBe(MAX);
+      expect(cache.get(rootHex)).toBe(input);
+      expect(cache.get(unvalidatedRoots[0])).toBeUndefined();
+    });
+
+    it("evicts an unvalidated entry by insertion order once its block is imported", () => {
+      const imported = addPayloadInput(GLOAS_SLOT, {unvalidated: true});
+      const pending = addPayloadInput(GLOAS_SLOT + 1, {unvalidated: true});
+      vi.mocked(forkChoice.hasBlockHex).mockImplementation((rootHex) => rootHex === imported);
+      for (let i = 2; i < MAX; i++) {
+        addPayloadInput(GLOAS_SLOT + i);
+      }
+      expect(cache.size()).toBe(MAX);
+
+      addPayloadInput(GLOAS_SLOT + MAX);
+      expect(cache.get(pending)).toBeUndefined();
+      expect(cache.get(imported)).toBeDefined();
+
+      addPayloadInput(GLOAS_SLOT + MAX + 1);
+      expect(cache.get(imported)).toBeUndefined();
+      expect(cache.size()).toBe(MAX);
+    });
+
+    it.each([
+      {unvalidated: false, reason: "cap"},
+      {unvalidated: true, reason: "capUnvalidated"},
+    ])("increments pruned{reason:$reason} on a cap eviction with unvalidated=$unvalidated", ({unvalidated, reason}) => {
       const prunedInc = vi.fn();
       const metrics = {
         seenCache: {
@@ -357,19 +461,22 @@ describe("SeenPayloadEnvelopeInput", () => {
 
       for (let i = MAX; i >= 0; i--) {
         const {block, rootHex} = generateBlock({forkName: ForkName.gloas, slot: GLOAS_SLOT + i});
-        cacheWithMetrics.add({
-          blockRootHex: rootHex,
-          block,
-          forkName: ForkName.gloas,
-          sampledColumns: [],
-          custodyColumns: [],
-          seenTimestampSec: Date.now() / 1000,
-          source: PayloadEnvelopeInputSource.gossip,
-        });
+        cacheWithMetrics.add(
+          {
+            blockRootHex: rootHex,
+            block,
+            forkName: ForkName.gloas,
+            sampledColumns: [],
+            custodyColumns: [],
+            seenTimestampSec: Date.now() / 1000,
+            source: PayloadEnvelopeInputSource.gossip,
+          },
+          {unvalidated}
+        );
       }
 
       expect(cacheWithMetrics.size()).toBe(MAX);
-      expect(prunedInc).toHaveBeenCalledWith({reason: "cap"});
+      expect(prunedInc.mock.calls).toEqual([[{reason}]]);
     });
   });
 });

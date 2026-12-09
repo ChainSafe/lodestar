@@ -1,4 +1,3 @@
-import {BitArray} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   IForkChoice,
@@ -16,15 +15,16 @@ import {
   ForkPostGloas,
   ForkPreGloas,
   ForkSeq,
-  INCLUSION_LIST_COMMITTEE_SIZE,
   isForkPostAltair,
   isForkPostBellatrix,
   isForkPostGloas,
+  isForkPostHeze,
 } from "@lodestar/params";
 import {
   G2_POINT_AT_INFINITY,
   IBeaconStateView,
   type IBeaconStateViewBellatrix,
+  type IBeaconStateViewGloas,
   computeEpochAtSlot,
   computeTimeAtSlot,
   getExpectedGasLimit,
@@ -56,7 +56,6 @@ import {
   electra,
   fulu,
   gloas,
-  heze,
   ssz,
 } from "@lodestar/types";
 import {
@@ -73,11 +72,13 @@ import {
 } from "@lodestar/utils";
 import {ZERO_HASH_HEX} from "../../constants/index.js";
 import {numToQuantity} from "../../execution/engine/utils.js";
-import {IExecutionBuilder, IExecutionEngine, PayloadAttributes, PayloadId} from "../../execution/index.js";
+import {IExecutionBuilder, PayloadAttributes, PayloadId} from "../../execution/index.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {fromGraffitiBytes} from "../../util/graffiti.js";
 import {kzg} from "../../util/kzg.js";
+import {BeaconProposerCache} from "../beaconProposerCache.js";
 import type {BeaconChain} from "../chain.js";
+import {ForkChoiceExecutionEngine} from "../forkChoiceExecutionEngine.js";
 import {CommonBlockBody} from "../interface.js";
 import {ProposerPreferencesPool} from "../opPools/index.js";
 import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./validateBlobsAndKzgCommitments.js";
@@ -110,6 +111,12 @@ export type BlockAttributes = {
   graffiti: Bytes32;
   slot: Slot;
   parentBlock: ProtoBlock;
+  // the state of parentBlock processed to slot
+  parentState: IBeaconStateView;
+  // parentStateWithPayload is the same as parentState for pre-gloas or if building on EMPTY
+  parentStateWithPayload: IBeaconStateView;
+  // Parent's execution requests, undefined pre-gloas.
+  parentExecutionRequests?: gloas.ExecutionRequests;
   feeRecipient?: string;
   /** Verify that a locally produced execution payload uses `feeRecipient`. */
   strictFeeRecipientCheck?: boolean;
@@ -174,32 +181,9 @@ export type ProduceResult =
   | ProduceFullPhase0
   | ProduceBlinded;
 
-/**
- * Drop voluntary exits that `parent_execution_requests` have invalidated (e.g. a withdrawal
- * request initiating an exit on the same validator). Op pool selected against the unapplied
- * state, so re-validate against the post-apply state to avoid producing an invalid block.
- *
- * `getStateAfterParentPayload` is a thunk so the post-apply state is only materialized when
- * actually needed (i.e. when extending the parent payload and there are exits to filter).
- */
-function maybeFilterInvalidatedVoluntaryExits(
-  commonBlockBody: CommonBlockBody,
-  isExtendingPayload: boolean,
-  getStateAfterParentPayload: () => IBeaconStateViewBellatrix
-): CommonBlockBody["voluntaryExits"] {
-  if (!isExtendingPayload || commonBlockBody.voluntaryExits.length === 0) {
-    return commonBlockBody.voluntaryExits;
-  }
-  const state = getStateAfterParentPayload();
-  return commonBlockBody.voluntaryExits.filter((signedVoluntaryExit) =>
-    state.isValidVoluntaryExit(signedVoluntaryExit, false)
-  );
-}
-
 export async function produceBlockBody<T extends BlockType>(
   this: BeaconChain,
   blockType: T,
-  currentState: IBeaconStateView,
   blockAttr: BlockAttributes & {
     proposerIndex: ValidatorIndex;
     proposerPubKey: BLSPubkey;
@@ -220,6 +204,9 @@ export async function produceBlockBody<T extends BlockType>(
     proposerPubKey,
     commonBlockBodyPromise,
     builderBid,
+    parentState,
+    parentStateWithPayload,
+    parentExecutionRequests,
   } = blockAttr;
   let executionPayloadValue: Wei;
   let blockBody: AssembledBodyType<T>;
@@ -241,17 +228,17 @@ export async function produceBlockBody<T extends BlockType>(
   this.logger.verbose("Producing beacon block body", logMeta);
 
   if (builderBid !== undefined) {
-    if (!isStatePostGloas(currentState)) {
-      throw new Error("Expected Gloas state for builder bid block production");
+    if (!isStatePostGloas(parentState)) {
+      throw new Error(`Expected Gloas state for builder bid block production slot=${blockSlot}`);
+    }
+    if (parentExecutionRequests === undefined) {
+      throw new Error(`Expected parentExecutionRequests for gloas block production slot=${blockSlot}`);
     }
 
     const isExtendingPayload = byteArrayEquals(
       builderBid.message.parentBlockHash,
-      currentState.latestExecutionPayloadBid.blockHash
+      parentState.latestExecutionPayloadBid.blockHash
     );
-    const parentExecutionRequests = isExtendingPayload
-      ? await this.getParentExecutionRequests(parentBlock.slot, parentBlock.blockRoot)
-      : ssz.gloas.ExecutionRequests.defaultValue();
     executionPayloadValue = (BigInt(builderBid.message.value) + builderBid.message.executionPayment) * GWEI_TO_WEI;
 
     const commonBlockBody = await commonBlockBodyPromise;
@@ -261,10 +248,9 @@ export async function produceBlockBody<T extends BlockType>(
       parentBlock.blockRoot,
       blockSlot - 1
     );
+    // parentExecutionRequests fetched once by the entrypoint (isExtendingPayload aligns with the
+    // build-on-full decision used to select this bid; default value when building on an empty parent)
     gloasBody.parentExecutionRequests = parentExecutionRequests;
-    gloasBody.voluntaryExits = maybeFilterInvalidatedVoluntaryExits(commonBlockBody, isExtendingPayload, () =>
-      currentState.withParentPayloadApplied(parentExecutionRequests)
-    );
     blockBody = gloasBody as AssembledBodyType<T>;
 
     this.logger.verbose("Produced block with builder bid", {
@@ -277,8 +263,11 @@ export async function produceBlockBody<T extends BlockType>(
       isExtendingPayload,
     });
   } else if (isForkPostGloas(fork)) {
-    if (!isStatePostGloas(currentState)) {
-      throw new Error("Expected Gloas state for Gloas block production");
+    if (!isStatePostGloas(parentState)) {
+      throw new Error(`Expected Gloas state for Gloas block production slot=${blockSlot}`);
+    }
+    if (parentExecutionRequests === undefined) {
+      throw new Error(`Expected parentExecutionRequests for gloas block production slot=${blockSlot}`);
     }
 
     // TODO GLOAS: support non self-building here, the block type differentiation between
@@ -286,29 +275,28 @@ export async function produceBlockBody<T extends BlockType>(
     // this into a completely separate function and have pre/post gloas more separated
     const safeBlockHash = getSafeExecutionBlockHash(this.forkChoice, this.logger);
     const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
-    // TODO GLOAS: post-Gloas, proposer feeRecipient is also carried (signed) in
-    // ProposerPreferencesPool. Consider using this unified cache instead
-    // see https://github.com/ChainSafe/lodestar/issues/9379
-    const feeRecipient = requestedFeeRecipient ?? this.beaconProposerCache.getOrDefault(proposerIndex);
+    const {feeRecipient, feeRecipientType} = getProposerFeeRecipient(
+      requestedFeeRecipient,
+      getPooledProposerPreferences(this, blockSlot, parentBlock.blockRoot),
+      this.beaconProposerCache,
+      proposerIndex
+    );
+    Object.assign(logMeta, {feeRecipientType, feeRecipient});
 
     const endExecutionPayload = this.metrics?.executionBlockProductionTimeSteps.startTimer();
 
     // Get execution payload from EL
     let parentBlockHash: Bytes32;
-    let parentExecutionRequests: gloas.ExecutionRequests;
-    // Apply parent payload once here as it's reused by EL prep and voluntary exit filtering below
-    let stateAfterParentPayload: IBeaconStateViewBellatrix = currentState;
-    // Spec: should_build_on_full(store, head, slot). `parentBlock` is the proposer's head
-    // (set by chain.getProposerHead(slot)). Returns false when the PTC majority signalled
-    // the blob data is not available or the payload was not timely, forcing a build on EMPTY (reorg).
-    const isBuildingOnFull = this.forkChoice.shouldBuildOnFull(parentBlock, blockSlot);
+    const stateAfterParentPayload = parentStateWithPayload as IBeaconStateViewGloas;
+    // Spec: should_build_on_full(store, head, slot), decided by the caller when applying the parent payload
+    const isBuildingOnFull = byteArrayEquals(
+      stateAfterParentPayload.latestBlockHash,
+      parentState.latestExecutionPayloadBid.blockHash
+    );
     if (isBuildingOnFull) {
-      parentBlockHash = currentState.latestExecutionPayloadBid.blockHash;
-      parentExecutionRequests = await this.getParentExecutionRequests(parentBlock.slot, parentBlock.blockRoot);
-      stateAfterParentPayload = currentState.withParentPayloadApplied(parentExecutionRequests);
+      parentBlockHash = parentState.latestExecutionPayloadBid.blockHash;
     } else {
-      parentBlockHash = currentState.latestExecutionPayloadBid.parentBlockHash;
-      parentExecutionRequests = ssz.gloas.ExecutionRequests.defaultValue();
+      parentBlockHash = parentState.latestExecutionPayloadBid.parentBlockHash;
     }
     const prepareRes = await prepareExecutionPayload(
       this,
@@ -322,7 +310,7 @@ export async function produceBlockBody<T extends BlockType>(
       feeRecipient
     );
 
-    const {prepType, payloadId} = prepareRes;
+    const {prepType, payloadId, preparedAtMs} = prepareRes;
     Object.assign(logMeta, {executionPayloadPrepType: prepType});
 
     this.logger.verbose("Prepared execution payload from engine", {
@@ -335,9 +323,7 @@ export async function produceBlockBody<T extends BlockType>(
       isBuildingOnFull,
     });
 
-    if (prepType !== PayloadPreparationType.Cached) {
-      await sleep(PAYLOAD_GENERATION_TIME_MS);
-    }
+    await waitForPayloadGeneration(preparedAtMs);
 
     this.logger.verbose("Fetching execution payload from engine", {slot: blockSlot, payloadId});
     const payloadRes = await this.executionEngine.getPayload(fork, payloadId);
@@ -375,7 +361,7 @@ export async function produceBlockBody<T extends BlockType>(
       parentBlockHash,
       parentBlockRoot,
       blockHash: executionPayload.blockHash,
-      prevRandao: currentState.getRandaoMix(currentState.epoch),
+      prevRandao: parentState.getRandaoMix(parentState.epoch),
       feeRecipient: executionPayload.feeRecipient,
       gasLimit: BigInt(executionPayload.gasLimit),
       builderIndex: BUILDER_INDEX_SELF_BUILD,
@@ -385,10 +371,6 @@ export async function produceBlockBody<T extends BlockType>(
       blobKzgCommitments: blobsBundle.commitments,
       executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(executionRequests as gloas.ExecutionRequests),
     };
-    if (ForkSeq[fork] >= ForkSeq.heze) {
-      // TODO HEZE: populate from inclusion list pool once IL aggregation is wired up.
-      (bid as heze.ExecutionPayloadBid).inclusionListBits = BitArray.fromBitLen(INCLUSION_LIST_COMMITTEE_SIZE);
-    }
     const signedBid: gloas.SignedExecutionPayloadBid = {
       message: bid,
       signature: G2_POINT_AT_INFINITY,
@@ -401,12 +383,8 @@ export async function produceBlockBody<T extends BlockType>(
       parentBlock.blockRoot,
       blockSlot - 1
     );
+    // parentExecutionRequests fetched once by the entrypoint (default value when building on an empty parent)
     gloasBody.parentExecutionRequests = parentExecutionRequests;
-    gloasBody.voluntaryExits = maybeFilterInvalidatedVoluntaryExits(
-      commonBlockBody,
-      isBuildingOnFull,
-      () => stateAfterParentPayload
-    );
     blockBody = gloasBody as AssembledBodyType<T>;
 
     // Store execution payload data required to construct execution payload envelope later
@@ -436,19 +414,18 @@ export async function produceBlockBody<T extends BlockType>(
       shouldOverrideBuilder,
     });
   } else if (isForkPostBellatrix(fork)) {
-    if (!isStatePostBellatrix(currentState)) {
+    if (!isStatePostBellatrix(parentState)) {
       throw new Error("Expected Bellatrix state for execution block production");
     }
 
     const safeBlockHash = getSafeExecutionBlockHash(this.forkChoice, this.logger);
     const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
-    const feeRecipient = requestedFeeRecipient ?? this.beaconProposerCache.getOrDefault(proposerIndex);
-    const feeRecipientType = requestedFeeRecipient
-      ? "requested"
-      : this.beaconProposerCache.get(proposerIndex)
-        ? "cached"
-        : "default";
-
+    const {feeRecipient, feeRecipientType} = getProposerFeeRecipient(
+      requestedFeeRecipient,
+      null,
+      this.beaconProposerCache,
+      proposerIndex
+    );
     Object.assign(logMeta, {feeRecipientType, feeRecipient});
 
     if (blockType === BlockType.Blinded) {
@@ -466,10 +443,10 @@ export async function produceBlockBody<T extends BlockType>(
             this.logger,
             fork,
             parentBlockRoot,
-            currentState.latestExecutionPayloadHeader.blockHash,
+            parentState.latestExecutionPayloadHeader.blockHash,
             safeBlockHash,
             finalizedBlockHash ?? ZERO_HASH_HEX,
-            currentState,
+            parentState,
             executionBuilder.issueLocalFcUWithFeeRecipient
           );
         }
@@ -481,7 +458,7 @@ export async function produceBlockBody<T extends BlockType>(
           slot: blockSlot,
           proposerPubKey: toHex(proposerPubKey),
         });
-        const headerRes = await prepareExecutionPayloadHeader(this, fork, currentState, proposerPubKey);
+        const headerRes = await prepareExecutionPayloadHeader(this, fork, parentState, proposerPubKey);
 
         endExecutionPayloadHeader?.({
           step: BlockProductionStep.executionPayload,
@@ -516,7 +493,7 @@ export async function produceBlockBody<T extends BlockType>(
         });
       } else {
         const headerGasLimit = builderRes.header.gasLimit;
-        const parentGasLimit = currentState.latestExecutionPayloadHeader.gasLimit;
+        const parentGasLimit = parentState.latestExecutionPayloadHeader.gasLimit;
         const expectedGasLimit = getExpectedGasLimit(parentGasLimit, targetGasLimit);
 
         const lowerBound = Math.min(parentGasLimit, expectedGasLimit);
@@ -570,24 +547,17 @@ export async function produceBlockBody<T extends BlockType>(
           this.logger,
           fork,
           parentBlockRoot,
-          currentState.latestExecutionPayloadHeader.blockHash,
+          parentState.latestExecutionPayloadHeader.blockHash,
           safeBlockHash,
           finalizedBlockHash ?? ZERO_HASH_HEX,
-          currentState,
+          parentState,
           feeRecipient
         );
 
-        const {prepType, payloadId} = prepareRes;
+        const {prepType, payloadId, preparedAtMs} = prepareRes;
         Object.assign(logMeta, {executionPayloadPrepType: prepType});
 
-        if (prepType !== PayloadPreparationType.Cached) {
-          // Wait for 500ms to allow EL to add some txs to the payload
-          // the pitfalls of this have been put forward here, but 500ms delay for block proposal
-          // seems marginal even with unhealthy network
-          //
-          // See: https://discord.com/channels/595666850260713488/892088344438255616/1009882079632314469
-          await sleep(PAYLOAD_GENERATION_TIME_MS);
-        }
+        await waitForPayloadGeneration(preparedAtMs);
 
         this.logger.verbose("Fetching execution payload from engine", {slot: blockSlot, payloadId});
         const payloadRes = await this.executionEngine.getPayload(fork, payloadId);
@@ -681,12 +651,11 @@ export async function produceBlockBody<T extends BlockType>(
     executionPayloadValue = BigInt(0);
   }
 
-  const {graffiti, attestations, deposits, voluntaryExits, attesterSlashings, proposerSlashings} = blockBody;
+  const {graffiti, attestations, voluntaryExits, attesterSlashings, proposerSlashings} = blockBody;
 
   Object.assign(logMeta, {
     graffiti: fromGraffitiBytes(graffiti),
     attestations: attestations.length,
-    deposits: deposits.length,
     voluntaryExits: voluntaryExits.length,
     attesterSlashings: attesterSlashings.length,
     proposerSlashings: proposerSlashings.length,
@@ -730,7 +699,7 @@ export async function produceBlockBody<T extends BlockType>(
  */
 export async function prepareExecutionPayload(
   chain: {
-    executionEngine: IExecutionEngine;
+    executionEngine: ForkChoiceExecutionEngine;
     config: ChainForkConfig;
     forkChoice: IForkChoice;
     proposerPreferencesPool: ProposerPreferencesPool;
@@ -749,13 +718,12 @@ export async function prepareExecutionPayload(
   suggestedFeeRecipient: string,
   /** Attributes already computed for the same state and fee recipient, e.g. for the SSE event */
   payloadAttributes?: PayloadAttributes
-): Promise<{prepType: PayloadPreparationType; payloadId: PayloadId}> {
+): Promise<{prepType: PayloadPreparationType; payloadId: PayloadId; preparedAtMs: number}> {
   const timestamp = computeTimeAtSlot(chain.config, state.slot, state.genesisTime);
   const prevRandao = state.getRandaoMix(state.epoch);
 
   const payloadIdCached = chain.executionEngine.payloadIdCache.get({
     headBlockHash: toRootHex(parentBlockHash),
-    finalizedBlockHash,
     timestamp: numToQuantity(timestamp),
     prevRandao: toHex(prevRandao),
     suggestedFeeRecipient,
@@ -765,10 +733,11 @@ export async function prepareExecutionPayload(
   // the EL returns Syncing on this request to prepare a payload
   // TODO: Handle only this case, DO NOT put a generic try / catch that discards all errors
   let payloadId: PayloadId | null;
+  let preparedAtMs: number;
   let prepType: PayloadPreparationType;
 
   if (payloadIdCached) {
-    payloadId = payloadIdCached;
+    ({payloadId, preparedAtMs} = payloadIdCached);
     prepType = PayloadPreparationType.Cached;
   } else {
     // If there was a payload assigned to this timestamp, it would imply that there some sort
@@ -791,11 +760,13 @@ export async function prepareExecutionPayload(
 
     payloadId = await chain.executionEngine.notifyForkchoiceUpdate(
       fork,
+      toRootHex(parentBlockRoot),
       toRootHex(parentBlockHash),
       safeBlockHash,
       finalizedBlockHash,
       attributes
     );
+    preparedAtMs = performance.now();
     logger.verbose("Prepared payload id from execution engine", {payloadId});
   }
 
@@ -808,7 +779,23 @@ export async function prepareExecutionPayload(
   // We are only returning payloadId here because prepareExecutionPayload is also called from
   // prepareNextSlot, which is an advance call to execution engine to start building payload
   // Actual payload isn't produced till getPayload is called.
-  return {payloadId, prepType};
+  return {payloadId, prepType, preparedAtMs};
+}
+
+/**
+ * Give the engine PAYLOAD_GENERATION_TIME_MS since the payload was requested before fetching it. A payload prepared
+ * in advance usually had seconds, one prepared or re-prepared right before the slot gets the same time as a fresh one.
+ *
+ * The pitfalls of this delay have been put forward here, but 500ms delay for block proposal
+ * seems marginal even with unhealthy network
+ *
+ * See: https://discord.com/channels/595666850260713488/892088344438255616/1009882079632314469
+ */
+async function waitForPayloadGeneration(preparedAtMs: number): Promise<void> {
+  const remainingMs = PAYLOAD_GENERATION_TIME_MS - (performance.now() - preparedAtMs);
+  if (remainingMs > 0) {
+    await sleep(remainingMs);
+  }
 }
 
 async function prepareExecutionPayloadHeader(
@@ -845,6 +832,8 @@ export function getPayloadAttributesForSSE(
     prepareSlot,
     parentBlockRoot,
     parentBlockHash,
+    safeBlockHash,
+    finalizedBlockHash,
     feeRecipient,
   }: {
     /**
@@ -855,6 +844,8 @@ export function getPayloadAttributesForSSE(
     prepareSlot: Slot;
     parentBlockRoot: Root;
     parentBlockHash: Bytes32;
+    safeBlockHash: RootHex;
+    finalizedBlockHash: RootHex;
     feeRecipient: string;
   }
 ): SSEPayloadAttributes {
@@ -874,7 +865,10 @@ export function getPayloadAttributesForSSE(
     payloadAttributes,
   } as SSEPayloadAttributes;
 
-  if (!isForkPostGloas(fork)) {
+  if (isForkPostGloas(fork)) {
+    (ssePayloadAttributes as gloas.SSEPayloadAttributes).safeBlockHash = fromHex(safeBlockHash);
+    (ssePayloadAttributes as gloas.SSEPayloadAttributes).finalizedBlockHash = fromHex(finalizedBlockHash);
+  } else {
     // Removed in Gloas, builders can get the block number from the EL via the block hash if required
     (ssePayloadAttributes as bellatrix.SSEPayloadAttributes).parentBlockNumber = prepareState.payloadBlockNumber;
   }
@@ -955,11 +949,6 @@ function preparePayloadAttributes(
     );
   }
 
-  if (ForkSeq[fork] >= ForkSeq.heze) {
-    // TODO HEZE: populate from inclusion list pool once IL aggregation is wired up.
-    (payloadAttributes as heze.SSEPayloadAttributes["payloadAttributes"]).inclusionListTransactions = [];
-  }
-
   return payloadAttributes;
 }
 
@@ -967,9 +956,8 @@ function preparePayloadAttributes(
  * Resolve the proposer's preferred (target) gas limit for the Gloas `PayloadAttributesV4`
  * `targetGasLimit` field (consensus-specs#5235, execution-apis#796).
  *
- * Sourced from the `SignedProposerPreferences` the proposer's VC submitted to the pool
- * (same `(slot, dependent_root)` lookup as gossip bid validation). When no matching
- * preferences are pooled, target the parent payload's gas limit so the gas limit stays
+ * Sourced from the `SignedProposerPreferences` the proposer's VC submitted to the pool. When no
+ * matching preferences are pooled, target the parent payload's gas limit so the gas limit stays
  * unchanged (`is_gas_limit_target_compatible` then requires `gas_limit == parent_gas_limit`).
  *
  * The parent payload's gas_limit is read from fork choice — the variant matching
@@ -984,26 +972,9 @@ function getProposerTargetGasLimit(
   parentBlockHash: Bytes32
 ): bigint {
   const parentBlockRootHex = toRootHex(parentBlockRoot);
-  const parentBlock = chain.forkChoice.getBlockHexDefaultStatus(parentBlockRootHex);
-  const dependentRootHex = (() => {
-    if (parentBlock === null) {
-      return null;
-    }
-    try {
-      return getShufflingDependentRoot(
-        chain.forkChoice,
-        computeEpochAtSlot(prepareSlot),
-        computeEpochAtSlot(parentBlock.slot),
-        parentBlock
-      );
-    } catch {
-      return null;
-    }
-  })();
-
-  const pref = dependentRootHex !== null ? chain.proposerPreferencesPool.get(prepareSlot, dependentRootHex) : null;
-  if (pref !== null) {
-    return pref.message.targetGasLimit;
+  const preferences = getPooledProposerPreferences(chain, prepareSlot, parentBlockRootHex);
+  if (preferences !== null) {
+    return preferences.targetGasLimit;
   }
 
   const parentPayloadVariant = chain.forkChoice.getBlockHexAndBlockHash(parentBlockRootHex, toRootHex(parentBlockHash));
@@ -1015,11 +986,59 @@ function getProposerTargetGasLimit(
   return BigInt(parentPayloadVariant.executionPayloadGasLimit);
 }
 
+/** The proposer's request wins over its signed preferences, which win over its registered proposer data */
+function getProposerFeeRecipient(
+  requestedFeeRecipient: string | undefined,
+  pooledPreferences: gloas.ProposerPreferences | null,
+  beaconProposerCache: BeaconProposerCache,
+  proposerIndex: ValidatorIndex
+): {feeRecipient: string; feeRecipientType: "requested" | "preferences" | "cached" | "default"} {
+  if (requestedFeeRecipient !== undefined) {
+    return {feeRecipient: requestedFeeRecipient, feeRecipientType: "requested"};
+  }
+  if (pooledPreferences !== null) {
+    return {feeRecipient: toHex(pooledPreferences.feeRecipient), feeRecipientType: "preferences"};
+  }
+  const cachedFeeRecipient = beaconProposerCache.get(proposerIndex);
+  if (cachedFeeRecipient !== undefined) {
+    return {feeRecipient: cachedFeeRecipient, feeRecipientType: "cached"};
+  }
+  return {feeRecipient: beaconProposerCache.getOrDefault(proposerIndex), feeRecipientType: "default"};
+}
+
+/**
+ * The preferences the proposer of `slot` signed for the branch of `parentBlockRoot`, the same
+ * `(slot, dependent_root)` lookup as gossip bid validation. Null if none are pooled.
+ */
+export function getPooledProposerPreferences(
+  chain: {forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
+  slot: Slot,
+  parentBlockRootHex: RootHex
+): gloas.ProposerPreferences | null {
+  const parentBlock = chain.forkChoice.getBlockHexDefaultStatus(parentBlockRootHex);
+  if (parentBlock === null) {
+    return null;
+  }
+
+  let dependentRootHex: RootHex;
+  try {
+    dependentRootHex = getShufflingDependentRoot(
+      chain.forkChoice,
+      computeEpochAtSlot(slot),
+      computeEpochAtSlot(parentBlock.slot),
+      parentBlock
+    );
+  } catch {
+    return null;
+  }
+
+  return chain.proposerPreferencesPool.get(slot, dependentRootHex)?.message ?? null;
+}
+
 export async function produceCommonBlockBody<T extends BlockType>(
   this: BeaconChain,
   blockType: T,
-  currentState: IBeaconStateView,
-  {randaoReveal, graffiti, slot, parentBlock}: BlockAttributes
+  {randaoReveal, graffiti, slot, parentBlock, parentStateWithPayload}: BlockAttributes
 ): Promise<CommonBlockBody> {
   const stepsMetrics =
     blockType === BlockType.Full
@@ -1040,14 +1059,16 @@ export async function produceCommonBlockBody<T extends BlockType>(
   //   }
   // }
   const [attesterSlashings, proposerSlashings, voluntaryExits, blsToExecutionChanges] =
-    this.opPool.getSlashingsAndExits(currentState, blockType, this.metrics);
+    this.opPool.getSlashingsAndExits(parentStateWithPayload, blockType, this.metrics);
 
   const endAttestations = stepsMetrics?.startTimer();
+  // TODO: extract to a separate BeaconChain method to coordinate the 2 op-pools
   const attestations = this.aggregatedAttestationPool.getAttestationsForBlock(
     fork,
     this.forkChoice,
     this.shufflingCache,
-    currentState
+    parentStateWithPayload,
+    this.singleAttestationPool
   );
   endAttestations?.({
     step: BlockProductionStep.attestations,
@@ -1065,16 +1086,21 @@ export async function produceCommonBlockBody<T extends BlockType>(
   });
 
   // Live proposal production is supported from Fulu onward.
-  return {
+  const commonBlockBody: CommonBlockBody = {
     randaoReveal,
     graffiti,
-    eth1Data: currentState.eth1Data,
     proposerSlashings: this.opts.disableProposerSlashings === true ? [] : proposerSlashings,
     attesterSlashings,
     attestations,
-    deposits: [],
     voluntaryExits,
     blsToExecutionChanges,
     syncAggregate,
   };
+
+  if (!isForkPostHeze(fork)) {
+    commonBlockBody.eth1Data = parentStateWithPayload.eth1Data;
+    commonBlockBody.deposits = [];
+  }
+
+  return commonBlockBody;
 }

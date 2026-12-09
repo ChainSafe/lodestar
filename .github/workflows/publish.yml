@@ -1,7 +1,7 @@
 name: Publish
 
-# only one can run at a time
-concurrency: cd-publish
+# only one per ref can run at a time, so a tag publish does not wait for an unstable publish
+concurrency: cd-publish-${{ github.ref }}
 
 on:
   push:
@@ -15,6 +15,8 @@ permissions:
   contents: write # Required for OIDC
   id-token: write # Required to create a Github release
   pull-requests: write # Required to add tags to pull requests
+  attestations: write # Required by docker.yml reusable workflow
+  artifact-metadata: write # Required by docker.yml reusable workflow
 
 jobs:
   publish-stable:

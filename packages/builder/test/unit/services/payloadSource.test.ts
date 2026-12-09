@@ -61,7 +61,6 @@ describe("EnginePayloadSource", () => {
 
   it("supports post-Gloas forks without narrowing the fork", async () => {
     const hezePayloadAttributes = ssz.heze.PayloadAttributes.defaultValue();
-    hezePayloadAttributes.inclusionListTransactions = [Uint8Array.from([1, 2, 3])];
     notifyForkchoiceUpdate.mockResolvedValue(payloadId);
     getPayload.mockResolvedValue({
       executionPayload: ssz.heze.ExecutionPayload.defaultValue(),
@@ -92,7 +91,6 @@ describe("EnginePayloadSource", () => {
     );
     expect(getPayload).toHaveBeenCalledWith(ForkName.heze, payloadId, signal);
     expect(builtPayload.fork).toBe(ForkName.heze);
-    expect(hezePayloadAttributes.inclusionListTransactions).toHaveLength(1);
   });
 
   it("rejects a missing payload ID with a structured error", async () => {

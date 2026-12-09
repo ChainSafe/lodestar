@@ -1,9 +1,9 @@
 import {describe, it} from "vitest";
 import {chainConfig} from "@lodestar/config/default";
 import {ForkName, activePreset} from "@lodestar/params";
+import {pinnedSpecFixtureVersions} from "@lodestar/spec-test-util/fixtures";
 import {fetch} from "@lodestar/utils";
 import {specConstants} from "../../../../src/api/impl/config/constants.js";
-import specTestVersion from "../../../spec-tests-version.json" with {type: "json"};
 
 const CONSTANT_NAMES_SKIP_LIST = new Set([
   // This constant is an array, so it's skipped due to not being just a string.
@@ -13,14 +13,19 @@ const CONSTANT_NAMES_SKIP_LIST = new Set([
   "PAYLOAD_STATUS_VALID",
   "PAYLOAD_STATUS_INVALIDATED",
   "PAYLOAD_STATUS_NOT_VALIDATED",
-  // TODO GLOAS: Remove these exclusions once the spec pin includes consensus-specs#5613
-  "MAX_DATA_COLUMN_SIDECAR_SIZE",
-  "MAX_PARTIAL_DATA_COLUMN_SIDECAR_SIZE",
+  // EIP-7805 is no longer part of Heze, see https://github.com/ethereum/consensus-specs/pull/5927
+  "DOMAIN_INCLUSION_LIST_COMMITTEE",
+  "INCLUSION_LIST_COMMITTEE_SIZE",
+  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE",
+  "MAX_SIGNED_INCLUSION_LIST_SIZE",
+  "MAX_REQUEST_INCLUSION_LIST",
+  "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS",
+  "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST",
 ]);
 
 describe("api / impl / config", () => {
   it("Ensure all constants are exposed", async () => {
-    const constantNames = await downloadRemoteConstants(specTestVersion.ethereumConsensusSpecsTests.specVersion);
+    const constantNames = await downloadRemoteConstants(pinnedSpecFixtureVersions().consensus);
 
     const constantsInCode = new Set([
       // Constants for API only

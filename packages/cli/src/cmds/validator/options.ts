@@ -53,8 +53,6 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "builder.maxExecutionPayment"?: string;
     allowDangerousTrustedPayments?: boolean;
 
-    /** @deprecated */
-    useProduceBlockV3?: boolean;
     broadcastValidation?: string;
     blindedLocal?: boolean;
     payloadLocal?: boolean;
@@ -247,7 +245,8 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
   },
 
   strictFeeRecipientCheck: {
-    description: "Enable strict checking of the validator's `feeRecipient` with the one returned by engine",
+    description:
+      "Enable strict checking of the validator's `feeRecipient` with the one returned by engine. The validator client checks a configured `feeRecipient` before signing regardless of this flag",
     type: "boolean",
   },
 
@@ -267,7 +266,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
   "builder.selection": {
     type: "string",
     description:
-      "Builder block selection strategy `default`, `maxprofit`, `builderalways`, `executionalways`, or pre-Gloas `executiononly`",
+      "Builder block selection strategy `default`, `maxprofit`, `builderalways`, `executionalways`, or `executiononly`",
     defaultDescription: `${defaultOptions.builderSelection}`,
     group: "builder",
   },
@@ -290,7 +289,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "builder.urls": {
     description:
-      "URL(s) of external builders to request execution payload bids from. Auth data agreed with a builder may be appended as a hex fragment, e.g. https://builder.example.com#0x0123, otherwise the UTF-8 bytes of the URL are used. Only used post-Gloas",
+      "URL(s) of external builders to request execution payload bids from. Auth data agreed with a builder may be appended as a hex fragment, e.g. https://builder.example.com#0x0123, otherwise the hostname of the URL is used. Only used post-Gloas",
     type: "array",
     string: true,
     coerce: (urls: string[]): string[] => urls.flatMap((url) => url.split(",")),
@@ -310,12 +309,6 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description:
       "Allow configuring a builder max execution payment above 0. Trusted execution layer payments are only backed by the builder's promise to pay, not by its staked collateral, a builder that fails to pay cannot be penalized in protocol",
     group: "builder",
-  },
-
-  useProduceBlockV3: {
-    hidden: true,
-    deprecated: true,
-    type: "boolean",
   },
 
   broadcastValidation: {
@@ -416,9 +409,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     string: true, // Ensures the pubkey string is not automatically converted to numbers
     coerce: (pubkeys: string[]): string[] =>
       // Parse ["0x11,0x22"] to ["0x11", "0x22"]
-      pubkeys
-        .flatMap((item) => item.split(","))
-        .map(ensure0xPrefix),
+      pubkeys.flatMap((item) => item.split(",")).map(ensure0xPrefix),
     group: "externalSigner",
   },
 
@@ -518,9 +509,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     type: "array",
     coerce: (indexes: string[]): number[] =>
       // Parse ["11..13,15..17"] to ["11..13", "15..17"]
-      indexes
-        .flatMap((item) => item.split(","))
-        .flatMap(parseRange),
+      indexes.flatMap((item) => item.split(",")).flatMap(parseRange),
   },
 
   fromMnemonic: {
@@ -535,8 +524,6 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     type: "array",
     coerce: (indexes: string[]): number[] =>
       // Parse ["11..13,15..17"] to ["11..13", "15..17"]
-      indexes
-        .flatMap((item) => item.split(","))
-        .flatMap(parseRange),
+      indexes.flatMap((item) => item.split(",")).flatMap(parseRange),
   },
 };

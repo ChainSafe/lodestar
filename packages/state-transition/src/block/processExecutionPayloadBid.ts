@@ -1,11 +1,5 @@
-import {
-  BUILDER_INDEX_SELF_BUILD,
-  ForkSeq,
-  GENESIS_SLOT,
-  PAYLOAD_BUILDER_VERSION,
-  SLOTS_PER_EPOCH,
-} from "@lodestar/params";
-import {gloas, heze, ssz} from "@lodestar/types";
+import {BUILDER_INDEX_SELF_BUILD, GENESIS_SLOT, PAYLOAD_BUILDER_VERSION, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {gloas, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {G2_POINT_AT_INFINITY} from "../constants/constants.js";
 import {getExecutionPayloadBidSigningRoot} from "../signatureSets/executionPayloadBid.js";
@@ -21,7 +15,8 @@ import {
 
 export function processExecutionPayloadBid(
   state: CachedBeaconStateGloas | CachedBeaconStateHeze,
-  signedBid: gloas.SignedExecutionPayloadBid
+  signedBid: gloas.SignedExecutionPayloadBid,
+  verifySignature = true
 ): void {
   const bid = signedBid.message;
   const {builderIndex, value: amount} = bid;
@@ -57,7 +52,7 @@ export function processExecutionPayloadBid(
     }
 
     // Verify that the bid signature is valid
-    if (!verifyExecutionPayloadBidSignature(state, builder.pubkey, signedBid)) {
+    if (verifySignature && !verifyExecutionPayloadBidSignature(state, builder.pubkey, signedBid)) {
       throw Error(`Invalid execution payload bid: invalid signature for builder ${builderIndex}`);
     }
   }
@@ -114,11 +109,7 @@ export function processExecutionPayloadBid(
     state.builderPendingPayments.set(SLOTS_PER_EPOCH + (bid.slot % SLOTS_PER_EPOCH), pendingPaymentView);
   }
 
-  if (state.config.getForkSeq(state.slot) >= ForkSeq.heze) {
-    state.latestExecutionPayloadBid = ssz.heze.ExecutionPayloadBid.toViewDU(bid as heze.ExecutionPayloadBid);
-  } else {
-    state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(bid);
-  }
+  state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(bid);
 }
 
 function verifyExecutionPayloadBidSignature(

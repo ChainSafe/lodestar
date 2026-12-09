@@ -7,7 +7,7 @@ import {
   MAX_BUILDER_URL_SIZE,
 } from "@lodestar/params";
 import {Epoch, phase0, ssz, stringType} from "@lodestar/types";
-import {isValidAsciiHttpUrl} from "@lodestar/utils";
+import {isValidAsciiHttpUrl, toAsciiHttpUrl} from "@lodestar/utils";
 import {
   EmptyArgs,
   EmptyMeta,
@@ -107,7 +107,7 @@ export type BuilderBoostFactorData = ValueOf<typeof BuilderBoostFactorDataType>;
 export type BuilderEntryConfig = {
   /** URL the bid requests for this entry are sent to */
   url: string;
-  /** Auth data hex string as agreed with the builder, derived from the UTF-8 bytes of the builder url when omitted */
+  /** Auth data hex string as agreed with the builder, derived from the builder url hostname when omitted */
   authData?: string;
   /** Builder BLS pubkeys this entry accepts bids from, empty or omitted accepts any builder */
   builderPubkeys?: string[];
@@ -194,7 +194,11 @@ export function builderConfigDataFromJson(json: unknown): BuilderConfigData {
         throw Error(`builders[${i}].url must not exceed ${MAX_BUILDER_URL_SIZE} bytes`);
       }
       if (!isValidAsciiHttpUrl(url)) {
-        throw Error(`builders[${i}].url must be a valid HTTP or HTTPS URL using only ASCII characters`);
+        const asciiUrl = toAsciiHttpUrl(url);
+        throw Error(
+          `builders[${i}].url must be a valid HTTP or HTTPS URL using only ASCII characters` +
+            (asciiUrl !== null ? `, use ${asciiUrl} instead` : "")
+        );
       }
       if (auth_data !== undefined && (typeof auth_data !== "string" || !BUILDER_AUTH_DATA_PATTERN.test(auth_data))) {
         throw Error(
@@ -808,10 +812,16 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
           params: {pubkey},
           body: {builder_boost_factor: builderBoostFactor.toString(10)},
         }),
-        parseReqJson: ({params: {pubkey}, body: {builder_boost_factor}}) => ({
-          pubkey,
-          builderBoostFactor: BigInt(builder_boost_factor),
-        }),
+        parseReqJson: ({params: {pubkey}, body: {builder_boost_factor}}) => {
+          if (typeof builder_boost_factor !== "string" || !/^\d+$/.test(builder_boost_factor)) {
+            throw Error(`Builder boost factor is not valid builderBoostFactor=${builder_boost_factor}`);
+          }
+          const builderBoostFactor = BigInt(builder_boost_factor);
+          if (builderBoostFactor > UINT64_MAX) {
+            throw Error(`Builder boost factor is not valid builderBoostFactor=${builderBoostFactor}`);
+          }
+          return {pubkey, builderBoostFactor};
+        },
         schema: {
           params: {pubkey: Schema.StringRequired},
           body: Schema.Object,
@@ -915,11 +925,15 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
 }
 
 function parseGasLimit(gasLimitInput: string | number): number {
-  if ((typeof gasLimitInput !== "string" && typeof gasLimitInput !== "number") || `${gasLimitInput}`.trim() === "") {
+  if (typeof gasLimitInput === "string") {
+    if (!/^\d+$/.test(gasLimitInput)) {
+      throw Error(`Gas Limit is not valid gasLimit=${gasLimitInput}`);
+    }
+  } else if (typeof gasLimitInput !== "number") {
     throw Error("Not valid Gas Limit");
   }
   const gasLimit = Number(gasLimitInput);
-  if (Number.isNaN(gasLimit) || gasLimit === 0) {
+  if (!Number.isSafeInteger(gasLimit) || gasLimit <= 0) {
     throw Error(`Gas Limit is not valid gasLimit=${gasLimit}`);
   }
   return gasLimit;

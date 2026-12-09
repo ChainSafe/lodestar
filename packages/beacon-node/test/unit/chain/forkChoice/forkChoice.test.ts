@@ -1,9 +1,11 @@
 import {beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {config} from "@lodestar/config/default";
+import {getConfig} from "@lodestar/config/test-utils";
 import {CheckpointWithHex, ExecutionStatus, ForkChoice, PayloadStatus} from "@lodestar/fork-choice";
-import {FAR_FUTURE_EPOCH, MAX_EFFECTIVE_BALANCE} from "@lodestar/params";
+import {FAR_FUTURE_EPOCH, ForkName, MAX_EFFECTIVE_BALANCE, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
+  BeaconStateGloas,
   BeaconStateView,
   DataAvailabilityStatus,
   computeAnchorCheckpoint,
@@ -13,7 +15,12 @@ import {
   processSlots,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, Slot, ValidatorIndex, phase0, ssz} from "@lodestar/types";
-import {ChainEventEmitter, initializeForkChoice} from "../../../../src/chain/index.js";
+import {toRootHex} from "@lodestar/utils";
+import {
+  ChainEventEmitter,
+  initializeForkChoice,
+  initializeForkChoiceFromFinalizedState,
+} from "../../../../src/chain/index.js";
 import {createCachedBeaconStateTest} from "../../../utils/cachedBeaconState.js";
 import {generateState} from "../../../utils/state.js";
 import {generateSignedBlockAtSlot} from "../../../utils/typeGenerator.js";
@@ -51,7 +58,7 @@ describe("LodestarForkChoice", () => {
   justifiedBalances[2] = 3;
   const executionStatus = ExecutionStatus.PreMerge;
   const dataAvailabilityStatus = DataAvailabilityStatus.PreData;
-  const blockDelaySec = 0;
+  const blockDelayMs = 0;
 
   const hashBlock = (block: phase0.BeaconBlock): string => toHexString(ssz.phase0.BeaconBlock.hashTreeRoot(block));
 
@@ -64,12 +71,11 @@ describe("LodestarForkChoice", () => {
   beforeEach(() => {
     const emitter = new ChainEventEmitter();
     const currentSlot = 16;
-    forkChoice = initializeForkChoice(
+    forkChoice = initializeForkChoiceFromFinalizedState(
       config,
       emitter,
       currentSlot,
       state,
-      true,
       {},
       (_: CheckpointWithHex) => justifiedBalances,
       () => null,
@@ -104,8 +110,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         targetBlock.message,
         targetState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -113,8 +119,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         orphanedBlock.message,
         orphanedState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -124,8 +130,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         parentBlock.message,
         parentState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -136,8 +142,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         childBlock.message,
         childState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -203,8 +209,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block08.message,
         state08,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -212,8 +218,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block12.message,
         state12,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -221,8 +227,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block16.message,
         state16,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -230,8 +236,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block20.message,
         state20,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -239,8 +245,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block24.message,
         state24,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -248,8 +254,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block28.message,
         state28,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -263,8 +269,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         block32.message,
         state32,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -301,8 +307,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         targetBlock.message,
         targetState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -310,8 +316,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         orphanedBlock.message,
         orphanedState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -319,8 +325,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         parentBlock.message,
         parentState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -328,8 +334,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         childBlock.message,
         childState,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         currentSlot,
         executionStatus,
         dataAvailabilityStatus
@@ -364,7 +370,7 @@ describe("LodestarForkChoice", () => {
      * To simplify, go with epoch 0, 1, 2 instead of 9, 10, 11
      */
     it.skip("should not filter blocks with unrealized checkpoints = store checkpoints", () => {
-      const blockDelaySec = 0;
+      const blockDelayMs = 0;
       // C9 is the justified/finalized block
       const {blockHeader} = computeAnchorCheckpoint(config, anchorState);
       const finalizedRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockHeader);
@@ -376,8 +382,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         blockW.message,
         stateW,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         blockW.message.slot,
         executionStatus,
         dataAvailabilityStatus
@@ -389,8 +395,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         blockX.message,
         stateX,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         blockX.message.slot,
         executionStatus,
         dataAvailabilityStatus
@@ -402,8 +408,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         blockY.message,
         stateY,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         blockY.message.slot,
         executionStatus,
         dataAvailabilityStatus
@@ -444,8 +450,8 @@ describe("LodestarForkChoice", () => {
       forkChoice.onBlock(
         blockZ.message,
         stateZ,
-        blockDelaySec,
-        blockDelaySec,
+        blockDelayMs,
+        blockDelayMs,
         blockZ.message.slot,
         executionStatus,
         dataAvailabilityStatus
@@ -457,6 +463,43 @@ describe("LodestarForkChoice", () => {
         "blockY should be new head as it's a potential head and has same unrealized justified checkpoints & more attestations"
       );
     });
+
+    it.each([true, false])(
+      "should mark a Fulu anchor block of a Gloas state as FULL with its gas limit, finalized state: %s",
+      (isFinalizedState) => {
+        const gloasConfig = getConfig(ForkName.gloas, 1);
+        const forkSlot = SLOTS_PER_EPOCH;
+        const fuluPayload = new Uint8Array(32).fill(0x11);
+        const fuluGasLimit = 36_000_000;
+        const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
+        latestBlockHeader.slot = forkSlot - 1;
+        const latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
+        latestExecutionPayloadBid.blockHash = fuluPayload;
+        latestExecutionPayloadBid.parentBlockHash = new Uint8Array(32).fill(0x10);
+        latestExecutionPayloadBid.gasLimit = BigInt(fuluGasLimit);
+        const state = generateState({slot: forkSlot, latestBlockHeader}, gloasConfig) as BeaconStateGloas;
+        state.latestBlockHash = fuluPayload;
+        state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(latestExecutionPayloadBid);
+        const cachedState = createCachedBeaconStateTest(state, gloasConfig);
+        const anchorRoot = computeAnchorCheckpoint(gloasConfig, cachedState).checkpoint.root;
+        const forkChoice = initializeForkChoice(
+          gloasConfig,
+          new ChainEventEmitter(),
+          forkSlot + 1,
+          new BeaconStateView(cachedState),
+          isFinalizedState,
+          {},
+          () => getEffectiveBalanceIncrementsZeroed(0),
+          () => null,
+          null
+        );
+
+        expect(forkChoice.getBlockHexAndBlockHash(toRootHex(anchorRoot), toRootHex(fuluPayload))).toMatchObject({
+          payloadStatus: PayloadStatus.FULL,
+          executionPayloadGasLimit: fuluGasLimit,
+        });
+      }
+    );
   });
 });
 

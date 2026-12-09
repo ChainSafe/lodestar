@@ -1,6 +1,6 @@
 {
   "name": "@lodestar/params",
-  "version": "1.48.0",
+  "version": "2.0.0",
   "description": "Chain parameters required for lodestar",
   "author": "ChainSafe Systems",
   "license": "Apache-2.0",
@@ -67,6 +67,7 @@
     "blockchain"
   ],
   "devDependencies": {
+    "@lodestar/spec-test-util": "workspace:^",
     "@types/js-yaml": "^4.0.5",
     "axios": "^1.13.2",
     "js-yaml": "^4.1.0"

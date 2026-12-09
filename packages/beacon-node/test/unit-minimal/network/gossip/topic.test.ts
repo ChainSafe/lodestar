@@ -36,7 +36,7 @@ describe("network / gossip / topic", () => {
   }
 
   for (const fork of [ForkName.gloas, ForkName.heze]) {
-    it(`should match the preset p2p size bounds for ${fork} progressive objects`, () => {
+    it(`should bound ${fork} progressive objects by their ssz max size`, () => {
       const boundary = {fork, epoch: 0};
 
       expect({
@@ -58,7 +58,7 @@ describe("network / gossip / topic", () => {
       }).toEqual({
         [GossipType.beacon_aggregate_and_proof]: 1462,
         [GossipType.attester_slashing]: 131536,
-        [GossipType.execution_payload_bid]: fork === ForkName.heze ? 196934 : 196932,
+        [GossipType.execution_payload_bid]: 196932,
       });
     });
 
