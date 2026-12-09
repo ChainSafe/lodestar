@@ -182,9 +182,9 @@ export class ClTelemetry {
     return this.attempts.get(data);
   }
 
-  /** Tracks an attempt until it closes. False when as many are open as may be tracked. */
+  /** Tracks an attempt until it closes, within the pending summaries the process shares */
   track(attempt: ClGossipAttempt): boolean {
-    if (this.open.size >= MAX_TRACKED) {
+    if (this.open.size >= MAX_TRACKED || !this.session.takeSummarySlot()) {
       this.session.metrics?.observationLosses.inc({event: ClEvent.objectProcessed, reason: "capacity"});
       return false;
     }
@@ -193,7 +193,7 @@ export class ClTelemetry {
   }
 
   untrack(attempt: ClGossipAttempt): void {
-    this.open.delete(attempt);
+    if (this.open.delete(attempt)) this.session.releaseSummarySlot();
   }
 
   /** What this node imports of `object` from here on belongs to this delivery and attempt */

@@ -143,6 +143,7 @@ pub const EpochCache = struct {
     fn initEpochShufflingRc(
         allocator: Allocator,
         io: std.Io,
+        config: *const BeaconConfig,
         state: *AnyBeaconState,
         active_indices: []u32,
         epoch: Epoch,
@@ -150,7 +151,7 @@ pub const EpochCache = struct {
         const rc = try allocator.create(EpochShufflingRc);
         errdefer allocator.destroy(rc);
 
-        const epoch_shuffling = try computeEpochShuffling(allocator, io, state, active_indices, epoch);
+        const epoch_shuffling = try computeEpochShuffling(allocator, io, &config.chain, state, active_indices, epoch);
         rc.init(allocator, epoch_shuffling);
         return rc;
     }
@@ -316,7 +317,7 @@ pub const EpochCache = struct {
             const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, config, state, active_indices, previous_epoch);
         };
         errdefer previous_shuffling_rc.unref();
 
@@ -324,7 +325,7 @@ pub const EpochCache = struct {
             const active_indices = try current_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, current_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, config, state, active_indices, current_epoch);
         };
         errdefer current_shuffling_rc.unref();
 
@@ -332,7 +333,7 @@ pub const EpochCache = struct {
             const active_indices = try next_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, next_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, config, state, active_indices, next_epoch);
         };
         errdefer next_shuffling_rc.unref();
 
@@ -627,6 +628,7 @@ pub const EpochCache = struct {
             break :blk try initEpochShufflingRc(
                 self.allocator,
                 io,
+                self.config,
                 state,
                 next_shuffling_active_indices,
                 epoch_after_upcoming,

@@ -27,6 +27,8 @@ export interface IAttnetsService extends SubnetsService {
   shouldProcess(subnet: SubnetID, slot: Slot): boolean;
   /** Block proposal slots of validators connected to this node, see `slotsToSubscribeBeforeProposalDuty` */
   addLocalProposalSlots(slots: Slot[]): void;
+  /** An accepted beacon_attestation subscribe or unsubscribe, for the subscription history */
+  recordAttnetSubscription(boundary: ForkBoundary, operation: "subscribe" | "unsubscribe", subnet: number): void;
 }
 
 export type RandBetweenFn = (min: number, max: number) => number;
@@ -34,6 +36,8 @@ export type ShuffleFn = <T>(arr: T[]) => T[];
 
 export type SubnetsServiceOpts = {
   subscribeAllSubnets?: boolean;
+  /** Record the effective beacon_attestation subscriptions for the `cl-attestation` telemetry */
+  clAttnetSubscriptions?: boolean;
   slotsToSubscribeBeforeAggregatorDuty: number;
   /**
    * Subscribe to all attestation subnets this many slots before a block proposal of a connected validator, so that
@@ -54,6 +58,7 @@ type PeerIdStr = string;
 export type GossipSubscriber = {
   subscribeTopic(topic: GossipTopic): void;
   unsubscribeTopic(topic: GossipTopic): void;
+  getTopics(): string[];
   mesh: Map<TopicStr, Set<PeerIdStr>>;
 };
 

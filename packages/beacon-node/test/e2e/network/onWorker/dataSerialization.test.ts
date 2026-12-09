@@ -109,6 +109,14 @@ describe("data serialization through worker boundary", () => {
       windows: [{topic: "test-topic", startMonoNs: 1_000_000_000n, counts: [180_000, 1, 720_000, 4]}],
       lostWindows: 0,
     },
+    [NetworkEvent.clAttnetSubscription]: {
+      forkDigest: "0x6a95a1a9",
+      subscriptionSeq: 0,
+      operation: "snapshot",
+      subnets: [1, 5],
+      wallNs: "1600000000000000000",
+      hrtimeNs: "1000000000",
+    },
   });
 
   const committeeSubscription: CommitteeSubscription = {

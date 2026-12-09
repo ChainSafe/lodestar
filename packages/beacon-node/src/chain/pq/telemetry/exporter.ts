@@ -35,7 +35,9 @@ export type PqTelemetryMetrics = {
   dropped: {inc(labels: {event: TelemetryEvent; reason: DropReason}, value?: number): void};
   exportErrors: {inc(value?: number): void};
   /** Of `pq.aggregate_traffic`: windows, of every topic at once, that closed and were not taken in time */
-  observationLosses: {inc(labels: {event: TelemetryEvent; reason: "capacity"}, value?: number): void};
+  observationLosses: {
+    inc(labels: {event: TelemetryEvent; reason: "capacity" | "other"}, value?: number): void;
+  };
 };
 
 export type OtlpProtocol = "grpc" | "http/protobuf";

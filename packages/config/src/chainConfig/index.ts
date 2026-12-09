@@ -1,7 +1,9 @@
 import {ACTIVE_PRESET} from "@lodestar/params";
+import {validateCommitteeCounts} from "../utils/validateCommitteeCounts.js";
 import {defaultChainConfig} from "./default.js";
 import {ChainConfig} from "./types.js";
 
+export {validateCommitteeCountsAtGenesis} from "../utils/validateCommitteeCounts.js";
 export * from "./default.js";
 export {
   chainConfigFromJson,
@@ -48,6 +50,8 @@ export function createChainConfig(input: Partial<ChainConfig>): ChainConfig {
       );
     }
   }
+
+  validateCommitteeCounts(config);
 
   return config;
 }

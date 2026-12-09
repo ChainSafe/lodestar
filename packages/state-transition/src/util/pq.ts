@@ -21,6 +21,7 @@ import {
   XMSS_SIGNATURE_SIZE,
 } from "@lodestar/params";
 import {Epoch, Slot, ValidatorIndex, pq, ssz} from "@lodestar/types";
+import {byteArrayEquals} from "@lodestar/utils";
 import {BeaconStateAllForks, CachedBeaconStateAllForks} from "../types.js";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "./epoch.js";
 import {computeEpochShuffling} from "./epochShuffling.js";
@@ -106,6 +107,15 @@ export function toApiPubkey(pubkey: Uint8Array): Uint8Array {
 /** The leanXMSS public key a request's `pubkey` names, without regard for legacy requests */
 export function fromRequestPubkey(pubkey: Uint8Array): pq.XMSSPubkey {
   return pubkey.subarray(XMSS_REQUEST_PREFIX_SIZE);
+}
+
+/**
+ * True if a request's `pubkey` names `pubkey`, a compressed BLS or a leanXMSS public key.
+ * A legacy request names the whole BLS key, any other names the leanXMSS key after its prefix.
+ */
+export function isRequestForPubkey(requestPubkey: Uint8Array, pubkey: Uint8Array): boolean {
+  const namedPubkey = isLegacyPubkey(requestPubkey) ? requestPubkey : fromRequestPubkey(requestPubkey);
+  return byteArrayEquals(namedPubkey, pubkey);
 }
 
 function legacyDigest(pubkey: Uint8Array, domain: number): Uint8Array {
@@ -197,7 +207,7 @@ export function initializeAggregationCommitteeWindow(state: CachedBeaconStateAll
     const epoch = state.epochCtx.epoch + epochOffset;
     const shuffling =
       state.epochCtx.getShufflingAtEpochOrNull(epoch) ??
-      computeEpochShuffling(state, getActiveValidatorIndices(state, epoch), epoch);
+      computeEpochShuffling(state.config, state, getActiveValidatorIndices(state, epoch), epoch);
     window.push(
       ...computeAggregationCommitteesForEpoch(
         state,

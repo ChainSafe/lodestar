@@ -179,6 +179,7 @@ pub const TestCachedBeaconState = struct {
     epoch_transition_cache: *state_transition.EpochTransitionCache,
     owned_config_name: []const u8,
     owned_blob_schedule: []const ChainConfig.BlobScheduleEntry,
+    owned_committee_counts: []const u64,
 
     pub fn init(allocator: Allocator, pool: *Node.Pool, validator_count: usize) !TestCachedBeaconState {
         const configured_epoch = active_chain_config.ELECTRA_FORK_EPOCH;
@@ -218,8 +219,11 @@ pub const TestCachedBeaconState = struct {
         errdefer allocator.free(owned_config_name);
         const owned_blob_schedule = try allocator.dupe(ChainConfig.BlobScheduleEntry, chain_config.BLOB_SCHEDULE);
         errdefer allocator.free(owned_blob_schedule);
+        const owned_committee_counts = try allocator.dupe(u64, chain_config.X_COMMITTEE_COUNTS);
+        errdefer allocator.free(owned_committee_counts);
         chain_config.CONFIG_NAME = owned_config_name;
         chain_config.BLOB_SCHEDULE = owned_blob_schedule;
+        chain_config.X_COMMITTEE_COUNTS = owned_committee_counts;
 
         const pubkey_cache = try allocator.create(PubkeyCache);
         errdefer allocator.destroy(pubkey_cache);
@@ -273,6 +277,7 @@ pub const TestCachedBeaconState = struct {
             .epoch_transition_cache = epoch_transition_cache,
             .owned_config_name = owned_config_name,
             .owned_blob_schedule = owned_blob_schedule,
+            .owned_committee_counts = owned_committee_counts,
         };
     }
 
@@ -285,6 +290,7 @@ pub const TestCachedBeaconState = struct {
         @import("../state_transition.zig").deinitReusedEpochTransitionCache();
         self.allocator.destroy(self.epoch_transition_cache);
         self.allocator.destroy(self.config);
+        self.allocator.free(self.owned_committee_counts);
         self.allocator.free(self.owned_blob_schedule);
         self.allocator.free(self.owned_config_name);
     }

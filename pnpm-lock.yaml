@@ -398,6 +398,9 @@ importers:
       '@lodestar/test-utils':
         specifier: workspace:^
         version: link:../test-utils
+      '@opentelemetry/otlp-transformer':
+        specifier: ^0.301.2
+        version: 0.301.2(@opentelemetry/api@1.10.0)
       '@types/js-yaml':
         specifier: ^4.0.5
         version: 4.0.5
@@ -528,6 +531,9 @@ importers:
       deepmerge:
         specifier: ^4.3.1
         version: 4.3.1
+      ethereum-cryptography:
+        specifier: ^2.2.1
+        version: 2.2.1
       ethers:
         specifier: ^6.7.0
         version: 6.7.0
@@ -583,9 +589,6 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3
-      ethereum-cryptography:
-        specifier: ^2.2.1
-        version: 2.2.1
       fastify:
         specifier: ^5.8.1
         version: 5.12.6

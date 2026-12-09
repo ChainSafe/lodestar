@@ -23,6 +23,7 @@ import {
   ForkName,
   type ForkPostFulu,
   type ForkPostGloas,
+  ForkSeq,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
@@ -128,6 +129,8 @@ import {
   OtlpPqTelemetryExporter,
   PqTelemetry,
   TelemetrySession,
+  VoteTelemetry,
+  allVoteSlotPositions,
   readOtlpEnv,
 } from "./pq/telemetry/index.js";
 import {PqTiming} from "./pq/timing.js";
@@ -235,6 +238,8 @@ export class BeaconChain implements IBeaconChain {
   readonly telemetry: TelemetrySession | null = null;
   readonly pqTelemetry: PqTelemetry | null = null;
   readonly clTelemetry: ClTelemetry | null = null;
+  readonly ptcTelemetry: VoteTelemetry | null = null;
+  readonly attestationTelemetry: VoteTelemetry | null = null;
   readonly pqAttestationPool: PqAttestationPool;
   readonly pqAggregationScheduler: PqAggregationScheduler;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
@@ -408,6 +413,37 @@ export class BeaconChain implements IBeaconChain {
             genesisTime: this.genesisTime,
             slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
           },
+          this.telemetry
+        );
+      }
+      const voteTelemetryOpts = {
+        nodeId: otlpEnv.nodeId,
+        clientCommit: opts.telemetry.version,
+        genesisTime: this.genesisTime,
+        slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
+        getCurrentSlot: () => this.clock.currentSlot,
+      };
+      if (telemetryFamilies.includes("cl-ptc")) {
+        this.ptcTelemetry = new VoteTelemetry(
+          config,
+          "payload_attestation_message",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.ptcSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          voteTelemetryOpts,
+          this.telemetry
+        );
+      }
+      if (telemetryFamilies.includes("cl-attestation")) {
+        this.attestationTelemetry = new VoteTelemetry(
+          config,
+          "single_attestation",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          voteTelemetryOpts,
           this.telemetry
         );
       }
@@ -2061,6 +2097,7 @@ export class BeaconChain implements IBeaconChain {
    * the network only subscribes to all attestation subnets before them. Proposals only change when the decision block
    * of next epoch proposers changes (the head enters a new epoch or reorgs that block) or a new validator connects,
    * set localProposalsKey to null before calling for the latter.
+   * Proposals from pq are not tracked, a pq block packs from PqAttestationPool only.
    * Never throws, it runs during block import.
    */
   private refreshLocalProposals(): void {
@@ -2090,6 +2127,7 @@ export class BeaconChain implements IBeaconChain {
         const proposalSlot = startSlot + i;
         if (
           proposalSlot >= clockSlot &&
+          this.config.getForkSeq(proposalSlot) < ForkSeq.pq &&
           this.beaconProposerCache.has(proposerIndex) &&
           this.proposerTracker.addProposal(proposalSlot)
         ) {
