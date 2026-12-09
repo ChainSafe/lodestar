@@ -16,7 +16,6 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const ssz = @import("ssz");
 const consensus_types = @import("consensus_types");
 const phase0 = consensus_types.phase0;
 

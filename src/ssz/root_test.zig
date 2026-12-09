@@ -9,7 +9,6 @@ const CompatibleUnionType = @import("type/compatible_union.zig").CompatibleUnion
 const testing = std.testing;
 const ssz = @import("root.zig");
 const types = ssz.types;
-const HasherData = ssz.HasherData;
 
 test "SSZ bit schemas use the standalone packed value types" {
     const bit_array = @import("bit_array");
@@ -29,7 +28,6 @@ test "SSZ bit schemas use the standalone packed value types" {
 test "redundant SSZ helper APIs are not exposed" {
     try testing.expect(!@hasDecl(types, "isProgressiveListType"));
     try testing.expect(!@hasDecl(types, "isCompatibleUnionType"));
-    try testing.expect(!@hasDecl(HasherData, "getAllocator"));
 }
 
 test "memory_safety: progressive tree deserialization uses the standard pool API" {

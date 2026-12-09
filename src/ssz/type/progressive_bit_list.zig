@@ -1,7 +1,6 @@
 const std = @import("std");
 const BitList = @import("bit_array").BitList;
 const unlimited = @import("bit_array").unlimited;
-const expectEqualSerializedAlloc = @import("test_utils.zig").expectEqualSerializedAlloc;
 const TypeKind = @import("type_kind.zig").TypeKind;
 const BoolType = @import("bool.zig").BoolType;
 const hexToBytes = @import("hex").hexToBytes;
