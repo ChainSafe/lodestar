@@ -213,7 +213,7 @@ describe("network / waggle / AggregateDissemination", () => {
   it("a receiver asks a peer for one chunk at a time and reassembles the proof", () => {
     const origin = node(true);
     const receiver = node(true);
-    const [originPeer, receiverPeer] = peers;
+    const [originPeer, receiverPeer, bystander] = peers;
     origin.engine.publishLocalAggregate(signedHeader, proof);
 
     const announcement = origin.engine.getMetadata(objectId, receiverPeer) as Uint8Array;
@@ -249,7 +249,8 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.completed.length).toBe(1);
     expect(Buffer.from(receiver.completed[0]).equals(Buffer.from(proof))).toBe(true);
     expect(receiver.callbacks.penalize).not.toHaveBeenCalled();
-    expect(decodeMetadata(receiver.engine.getMetadata(objectId, originPeer))).toEqual({have: allChunks, request: []});
+    expect(decodeMetadata(receiver.engine.getMetadata(objectId, bystander))).toEqual({have: allChunks, request: []});
+    expect(receiver.engine.getMetadata(objectId, originPeer)).toBeUndefined();
 
     const telemetry = receiver.completedTelemetry[0];
     expect(telemetry).toBeDefined();
@@ -320,6 +321,62 @@ describe("network / waggle / AggregateDissemination", () => {
 
     vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
     expect(decodeMetadata(receiver.engine.getMetadata(objectId, bystander)).have.length).toBe(3);
+  });
+
+  it("nothing is announced to a peer known to hold every chunk of the aggregate", () => {
+    const origin = node();
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const [holding, behind, unknown] = peers;
+
+    origin.engine.onPeerMetadata({from: holding, objectId, metadata: encodeMetadata(allChunks)});
+    origin.engine.onPeerMetadata({from: behind, objectId, metadata: encodeMetadata([0, 1])});
+
+    expect(origin.engine.getMetadata(objectId, holding)).toBeUndefined();
+    expect(decodeMetadata(origin.engine.getMetadata(objectId, behind)).have).toEqual(allChunks);
+    expect(decodeMetadata(origin.engine.getMetadata(objectId, unknown)).have).toEqual(allChunks);
+  });
+
+  it("a peer that holds the same chunks as this node and no more is still told", () => {
+    const origin = node();
+    const receiver = node();
+    const [originPeer, receiverPeer, sameChunks] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const sent = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: sent.pieces});
+    receiver.validateHeaders();
+    const held = [decodePiece(sent.pieces).chunk.index];
+    receiver.engine.onPeerMetadata({from: sameChunks, objectId, metadata: encodeMetadata(held)});
+    vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+
+    expect(decodeMetadata(receiver.engine.getMetadata(objectId, sameChunks))).toEqual({have: held, request: []});
+  });
+
+  it("a chunk only this node sent the peer does not enable omission until the peer confirms it", () => {
+    const origin = node();
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const [peer] = peers;
+    const allButOne = allChunks.filter((index) => index !== 5);
+
+    origin.engine.onPeerMetadata({from: peer, objectId, metadata: encodeMetadata(allButOne)});
+    const served = origin.engine.getPieces(objectId, undefined, peer);
+    expect(decodePiece((served as {pieces: Uint8Array}).pieces).chunk.index).toBe(5);
+    expect(origin.engine.getMetadata(objectId, peer)).toBeDefined();
+
+    origin.engine.onPeerMetadata({from: peer, objectId, metadata: encodeMetadata(allChunks)});
+    expect(origin.engine.getMetadata(objectId, peer)).toBeUndefined();
+  });
+
+  it("a pending request keeps metadata flowing to a peer that holds everything", () => {
+    const receiver = node();
+    const [originPeer] = peers;
+
+    const announcement = encodeMetadata(allChunks);
+    expect(receiver.engine.onMetadata({from: originPeer, objectId, metadata: announcement})).toBe("track");
+    expect(receiver.engine.onPeerMetadata({from: originPeer, objectId, metadata: announcement})).toBe("track");
+    vi.advanceTimersByTime(REQUEST_DELAY_MS + TICK_INTERVAL_MS);
+
+    expect(decodeMetadata(receiver.engine.getMetadata(objectId, originPeer)).request.length).toBe(1);
   });
 
   it("a peer whose have shrinks or that asks for a chunk it announced breaks the rules", () => {

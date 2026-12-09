@@ -134,7 +134,8 @@ type ChunkOutcome = "gained" | "duplicate" | "invalid";
  * - Push: each chunk goes to `PUSH_PEERS` peers that are not known to hold it. The aggregator
  *   pushes all of its chunks, every other node only those it gets within `PUSH_PHASE_MS` of the
  *   first one.
- * - Announce: every peer is told our `have`, at most once per `ANNOUNCE_INTERVAL_MS`.
+ * - Announce: every peer not known to hold every chunk is told our `have`, at most once per
+ *   `ANNOUNCE_INTERVAL_MS`.
  * - Request: each peer is asked for one chunk at a time among those it announced, the chunk the
  *   fewest peers announced first, and never a chunk another peer is being asked for.
  * - Serve: a chunk a peer asked for is sent unless the peer got it from us before.
@@ -254,6 +255,11 @@ export class AggregateDissemination {
   /**
    * What `peer` is told about the aggregate: the chunks we hold, and the one chunk we ask it for.
    * Nothing while we hold no chunk and ask the peer for none.
+   *
+   * Nothing either, unless we ask it for a chunk, while the peer is known to hold every chunk of
+   * the aggregate, the announce omission the WOOF spec allows: a complete peer requests nothing,
+   * pushes nothing, and learns nothing from our `have`. A peer merely covering the chunks we
+   * announce still hears from us, so its push phase does not push us chunks we already hold.
    */
   getMetadata = (objectId: Uint8Array, peer?: PeerId): Uint8Array | undefined => {
     const aggregate = this.tracked.get(keyOfBytes(objectId));
@@ -261,9 +267,13 @@ export class AggregateDissemination {
       return undefined;
     }
 
-    const requested = peer != null ? aggregate.peers.get(peer.toString())?.requested : null;
+    const peerState = peer != null ? aggregate.peers.get(peer.toString()) : undefined;
+    const requested = peerState?.requested;
     const requestIndex = requested != null && aggregate.chunks[requested.index] === null ? requested.index : null;
-    if (requestIndex === null && aggregate.announcedCount === 0) {
+    if (
+      requestIndex === null &&
+      (aggregate.announcedCount === 0 || (peerState != null && confirmedEveryChunk(peerState)))
+    ) {
       return undefined;
     }
 
@@ -848,6 +858,19 @@ function markReceived(peerState: PeerAggregateState, index: number): void {
   if (peerState.requested?.index === index) {
     peerState.requested = null;
   }
+}
+
+/**
+ * Whether the peer announced or sent us every chunk. A chunk this node sent the peer does not
+ * count, since that send may have been dropped before delivery.
+ */
+function confirmedEveryChunk(peerState: PeerAggregateState): boolean {
+  for (let index = 0; index < TOTAL_PROOF_CHUNKS; index++) {
+    if (!peerState.announced[index] && !peerState.receivedChunks.has(index)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** What this node assumes the peer holds and still waits for, in the peer's own format */
