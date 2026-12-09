@@ -11,6 +11,9 @@ pub const quorum = 10;
 pub const sample_target = 2 * quorum;
 pub const lifetime_ms: u64 = 300_000;
 pub const probe_interval_ms: u64 = 1_000;
+
+tables: [2]Table = .{ .{}, .{} },
+
 pub const Policy = struct { enabled: bool = false, fixed_port: ?u16 = null };
 
 const Entry = struct {
@@ -24,7 +27,6 @@ const Table = struct {
     entries: [capacity]?Entry = @splat(null),
 };
 const AddressVotes = @This();
-tables: [2]Table = .{ .{}, .{} },
 
 pub fn init(self: *AddressVotes, policy: [2]Policy) void {
     self.* = .{};

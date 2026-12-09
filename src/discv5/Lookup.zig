@@ -16,6 +16,18 @@ const request_distance_count: usize = 3;
 pub const candidate_capacity: usize = RoutingTable.table_capacity;
 pub const discovered_port_min: u16 = 1_025;
 
+local_id: types.NodeId,
+target: types.NodeId,
+candidates: *Candidates,
+candidate_count: u16,
+waiting_count: u8,
+queries_started: u16,
+capacity_drops: u32,
+finish_reason: ?FinishReason,
+filter: ?Filter = null,
+ip_mode: types.Mode,
+query_limit: u16 = candidate_capacity,
+
 pub const Error = Engine.Error || error{
     InvalidSeed,
     TooManySeeds,
@@ -60,18 +72,6 @@ pub const Filter = struct {
 pub const Candidates = [candidate_capacity]Candidate;
 
 const Lookup = @This();
-
-local_id: types.NodeId,
-target: types.NodeId,
-candidates: *Candidates,
-candidate_count: u16,
-waiting_count: u8,
-queries_started: u16,
-capacity_drops: u32,
-finish_reason: ?FinishReason,
-filter: ?Filter = null,
-ip_mode: types.Mode,
-query_limit: u16 = candidate_capacity,
 
 /// Borrows `candidates` for the life of the lookup and allocates nothing.
 pub fn init(
@@ -226,7 +226,7 @@ pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: CallTable.Handle) bo
         self.failCandidate(core, index, handle);
         return true;
     }
-    _ = core.cancelCall(handle);
+    _ = core.calls.cancel(handle);
     candidate.requeued_families |= family;
     candidate.attempted_families &= ~family;
     candidate.state = .unqueried;
@@ -235,7 +235,7 @@ pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: CallTable.Handle) bo
 }
 
 fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: CallTable.Handle) void {
-    _ = core.cancelCall(handle);
+    _ = core.calls.cancel(handle);
     const candidate = &self.candidates[index];
     candidate.state = .failed;
     for (candidate.record.endpoints()) |endpoint| {
@@ -253,7 +253,7 @@ pub fn cancel(self: *Lookup, core: *Engine) void {
     if (self.isFinished()) return;
     for (self.candidates[0..self.candidate_count]) |*candidate| switch (candidate.state) {
         .waiting => |handle| {
-            _ = core.cancelCall(handle);
+            _ = core.calls.cancel(handle);
             candidate.state = .failed;
         },
         else => {},
@@ -346,7 +346,7 @@ fn nextCandidateIndex(self: *const Lookup, core: ?*const Engine) ?usize {
                 continue;
         }
         if (core) |engine| {
-            if (engine.isPeerBusy(&candidate.peer.node_id)) continue;
+            if (engine.calls.isPeerBusy(&candidate.peer.node_id)) continue;
         }
         const preferred = self.matches(&candidate.record);
         if (selected) |previous| {
