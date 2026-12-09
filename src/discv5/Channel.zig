@@ -369,7 +369,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
         .ephemeral_key = &ephemeral_public_key,
         .enr = local_enr,
     });
-    const nonce = handshakeNonce(args.entropy);
+    const nonce = SessionStore.makeNonce(SessionStore.first_nonce_counter, &args.entropy.nonce_tail);
     const encoded = try packet.encodeHandshake(out, .{
         .packet = .{
             .masking_iv = &args.entropy.masking_iv,
@@ -516,11 +516,6 @@ fn encodeOrdinary(
         .source_id = &self.local_record.node_id,
     });
     return .{ .packet_length = @intCast(encoded.len), .nonce = nonce.* };
-}
-
-/// Returns the nonce `answerChallenge` will use for `entropy`, so a caller can reserve it first.
-pub fn handshakeNonce(entropy: *const HandshakeEntropy) [constants.nonce_size]u8 {
-    return SessionStore.makeNonce(SessionStore.first_nonce_counter, &entropy.nonce_tail);
 }
 
 fn rejected(reason: types.RejectReason) Inbound {
