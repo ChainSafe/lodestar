@@ -343,7 +343,7 @@ test "peer discovery reserves output for the responder alongside a full referral
             try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
             const id = try d.wire.message.RequestId.init(&.{1});
             const started = (try lookup.startNext(&a.transport.engine, &packet, id, now, &entropy)).?;
-            defer _ = a.transport.engine.cancelCall(started.call.handle);
+            defer _ = a.transport.engine.calls.cancel(started.call.handle);
             controller.lookup = lookup;
             const progress: d.Transport.AdvanceResult = .{ .now_ms = now, .event = .{ .response = .{
                 .peer = peer,
@@ -724,7 +724,7 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
                 .ip6 = @as([15]u8, @splat(0)) ++ .{1},
                 .quic6 = 9003,
             }, &context);
-            try b.transport.engine.updateLocalRecord(&dual);
+            try b.transport.engine.channel.updateLocalRecord(&dual);
         }
         var fork = context;
         if (mode == 0) fork.digest[0] = 9;
