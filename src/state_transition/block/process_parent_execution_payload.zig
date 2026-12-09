@@ -15,10 +15,10 @@ const processBuilderDepositRequest = @import("./process_builder_deposit_request.
 const processBuilderExitRequest = @import("./process_builder_exit_request.zig").processBuilderExitRequestWithIndex;
 const validator_pq = @import("./process_validator_pq_registration_request.zig");
 const IndexedValidatorPqRegistrations = validator_pq.IndexedValidatorPqRegistrations;
-const processValidatorPqRegistrationRequest = validator_pq.processValidatorPqRegistrationRequestWithIndex;
+const processValidatorPqRegistrationRequest = validator_pq.processValidatorPqRegistrationRequest;
 const builder_pq = @import("./process_builder_pq_registration_request.zig");
 const IndexedBuilderPqRegistrations = builder_pq.IndexedBuilderPqRegistrations;
-const processBuilderPqRegistrationRequest = builder_pq.processBuilderPqRegistrationRequestWithIndex;
+const processBuilderPqRegistrationRequest = builder_pq.processBuilderPqRegistrationRequest;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
 

@@ -15,12 +15,18 @@ import {
 import {ssz} from "@lodestar/types";
 import {IndexedBuilderState} from "../../../src/block/indexedBuilderState.js";
 import {initiateValidatorExit} from "../../../src/block/initiateValidatorExit.js";
-import {processBuilderPqRegistrationRequest} from "../../../src/block/processBuilderPqRegistrationRequest.js";
+import {
+  IndexedBuilderPqRegistrations,
+  processBuilderPqRegistrationRequest,
+} from "../../../src/block/processBuilderPqRegistrationRequest.js";
 import {
   applyParentExecutionPayload,
   processParentExecutionPayload,
 } from "../../../src/block/processParentExecutionPayload.js";
-import {processValidatorPqRegistrationRequest} from "../../../src/block/processValidatorPqRegistrationRequest.js";
+import {
+  IndexedValidatorPqRegistrations,
+  processValidatorPqRegistrationRequest,
+} from "../../../src/block/processValidatorPqRegistrationRequest.js";
 import {createCachedBeaconState} from "../../../src/index.js";
 import {CachedBeaconStateHeze} from "../../../src/types.js";
 import {initiateBuilderExit} from "../../../src/util/gloas.js";
@@ -120,6 +126,9 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     const pqASamePrefix = new Uint8Array(64);
     pqASamePrefix.set(pqA.subarray(0, 32), 0);
     pqASamePrefix.fill(0xcc, 32);
+    const pqAOtherSuffix = new Uint8Array(64);
+    pqAOtherSuffix.set(pqA.subarray(0, 32), 0);
+    pqAOtherSuffix.fill(0xee, 32);
 
     const requests = ssz.heze.ExecutionRequests.defaultValue();
     requests.validatorPqRegistrations.push(
@@ -136,7 +145,9 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       // Overwrite v0 with pqB, releasing pqA's prefix
       {sourceAddress: v0.withdrawalCredentials.subarray(12), validatorPubkey: v0.pubkey, pqData: pqB},
       // Now v1 can claim pqA
-      {sourceAddress: v1.withdrawalCredentials.subarray(12), validatorPubkey: v1.pubkey, pqData: pqA}
+      {sourceAddress: v1.withdrawalCredentials.subarray(12), validatorPubkey: v1.pubkey, pqData: pqA},
+      // v1 keeps its public key and only changes the second half
+      {sourceAddress: v1.withdrawalCredentials.subarray(12), validatorPubkey: v1.pubkey, pqData: pqAOtherSuffix}
     );
 
     applyParentExecutionPayload(state, requests);
@@ -145,23 +156,32 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     expect(state.validatorPqRegistrations.getReadonly(0).validatorIndex).toBe(0);
     expect(state.validatorPqRegistrations.getReadonly(0).pqData).toEqual(pqB);
     expect(state.validatorPqRegistrations.getReadonly(1).validatorIndex).toBe(1);
-    expect(state.validatorPqRegistrations.getReadonly(1).pqData).toEqual(pqA);
+    expect(state.validatorPqRegistrations.getReadonly(1).pqData).toEqual(pqAOtherSuffix);
   });
 
   it("removes validator PQ registration on initiateValidatorExit preserving order", () => {
     const state = buildHezeState();
     const v0 = state.validators.getReadonly(0);
     const v1 = state.validators.getReadonly(1);
-    processValidatorPqRegistrationRequest(state, {
-      sourceAddress: v0.withdrawalCredentials.subarray(12),
-      validatorPubkey: v0.pubkey,
-      pqData: new Uint8Array(64).fill(0x11),
-    });
-    processValidatorPqRegistrationRequest(state, {
-      sourceAddress: v1.withdrawalCredentials.subarray(12),
-      validatorPubkey: v1.pubkey,
-      pqData: new Uint8Array(64).fill(0x22),
-    });
+    const indexed = new IndexedValidatorPqRegistrations(state);
+    processValidatorPqRegistrationRequest(
+      state,
+      {
+        sourceAddress: v0.withdrawalCredentials.subarray(12),
+        validatorPubkey: v0.pubkey,
+        pqData: new Uint8Array(64).fill(0x11),
+      },
+      indexed
+    );
+    processValidatorPqRegistrationRequest(
+      state,
+      {
+        sourceAddress: v1.withdrawalCredentials.subarray(12),
+        validatorPubkey: v1.pubkey,
+        pqData: new Uint8Array(64).fill(0x22),
+      },
+      indexed
+    );
 
     initiateValidatorExit(ForkSeq.heze, state, state.validators.get(0), 0);
 
@@ -176,22 +196,35 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     const pq0 = new Uint8Array(32).fill(0x41);
     const pq1 = new Uint8Array(32).fill(0x42);
     const indexed = new IndexedBuilderState(state);
+    const pqIndexed = new IndexedBuilderPqRegistrations(state);
 
-    processBuilderPqRegistrationRequest(indexed, {
-      sourceAddress: b0.executionAddress,
-      builderPubkey: b0.pubkey,
-      pqData: pq0,
-    });
-    processBuilderPqRegistrationRequest(indexed, {
-      sourceAddress: b1.executionAddress,
-      builderPubkey: b1.pubkey,
-      pqData: pq0,
-    });
-    processBuilderPqRegistrationRequest(indexed, {
-      sourceAddress: b1.executionAddress,
-      builderPubkey: b1.pubkey,
-      pqData: pq1,
-    });
+    processBuilderPqRegistrationRequest(
+      indexed,
+      {
+        sourceAddress: b0.executionAddress,
+        builderPubkey: b0.pubkey,
+        pqData: pq0,
+      },
+      pqIndexed
+    );
+    processBuilderPqRegistrationRequest(
+      indexed,
+      {
+        sourceAddress: b1.executionAddress,
+        builderPubkey: b1.pubkey,
+        pqData: pq0,
+      },
+      pqIndexed
+    );
+    processBuilderPqRegistrationRequest(
+      indexed,
+      {
+        sourceAddress: b1.executionAddress,
+        builderPubkey: b1.pubkey,
+        pqData: pq1,
+      },
+      pqIndexed
+    );
 
     expect(state.builderPqRegistrations.length).toBe(2);
 

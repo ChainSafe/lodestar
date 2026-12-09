@@ -108,6 +108,8 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     const pq_b: [64]u8 = @splat(0xbb);
     var pq_a_same_prefix: [64]u8 = @splat(0xcc);
     @memcpy(pq_a_same_prefix[0..32], pq_a[0..32]);
+    var pq_a_other_suffix: [64]u8 = @splat(0xee);
+    @memcpy(pq_a_other_suffix[0..32], pq_a[0..32]);
 
     var requests = ct.heze.ExecutionRequests.default_value;
     defer ct.heze.ExecutionRequests.value.deinit(allocator, &requests);
@@ -116,6 +118,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
         .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_same_prefix },
         .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_b },
         .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a },
+        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_other_suffix },
     });
     try requests.builder_pq_registrations.appendSlice(allocator, &.{
         .{ .source_address = b0.execution_address, .builder_pubkey = b0.pubkey, .pq_data = @splat(0x31) },
@@ -134,7 +137,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     try std.testing.expectEqual(@as(u64, 0), vr0.validator_index);
     try std.testing.expectEqualSlices(u8, &pq_b, &vr0.pq_data);
     try std.testing.expectEqual(@as(u64, 1), vr1.validator_index);
-    try std.testing.expectEqualSlices(u8, &pq_a, &vr1.pq_data);
+    try std.testing.expectEqualSlices(u8, &pq_a_other_suffix, &vr1.pq_data);
 
     var bld_regs = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try bld_regs.length());
@@ -153,28 +156,6 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var br0: ct.heze.BuilderPQRegistration.Type = undefined;
     try bld_regs_after.getValue(undefined, 0, &br0);
     try std.testing.expectEqualSlices(u8, &b1.pubkey, &br0.builder_pubkey);
-
-    // Unindexed standalone calls also work
-    const pq_c: [64]u8 = @splat(0xdd);
-    const val_req: ct.heze.ValidatorPQRegistrationRequest.Type = .{
-        .source_address = addr1,
-        .validator_pubkey = pk1,
-        .pq_data = pq_c,
-    };
-    try processValidatorPqRegistrationRequest(.heze, std.testing.io, cache, state, &val_req);
-    val_regs_after = try state.inner.getReadonly("validator_pq_registrations");
-    try val_regs_after.getValue(undefined, 0, &vr0);
-    try std.testing.expectEqualSlices(u8, &pq_c, &vr0.pq_data);
-
-    const bld_req: ct.heze.BuilderPQRegistrationRequest.Type = .{
-        .source_address = b1.execution_address,
-        .builder_pubkey = b1.pubkey,
-        .pq_data = @splat(0x33),
-    };
-    try processBuilderPqRegistrationRequest(.heze, allocator, state, &bld_req);
-    bld_regs_after = try state.inner.getReadonly("builder_pq_registrations");
-    try bld_regs_after.getValue(undefined, 0, &br0);
-    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0x33)), &br0.pq_data);
 }
 
 test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {

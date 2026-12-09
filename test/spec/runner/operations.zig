@@ -220,7 +220,13 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 },
                 .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
-                .builder_pq_registration_request => try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op),
+                .builder_pq_registration_request => {
+                    var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
+                    defer indexed_builder.deinit();
+                    var indexed_pq = try state_transition.IndexedBuilderPqRegistrations(fork).init(allocator, io, state);
+                    defer indexed_pq.deinit();
+                    try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op, &indexed_builder, &indexed_pq);
+                },
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -294,7 +300,11 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op),
+                .validator_pq_registration_request => {
+                    var indexed = try state_transition.IndexedValidatorPqRegistrations(fork).init(allocator, io, state);
+                    defer indexed.deinit();
+                    try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op, &indexed);
+                },
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

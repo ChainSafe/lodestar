@@ -4,38 +4,42 @@ import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze} from "../types.js";
 import {hasCompoundingWithdrawalCredential, isValidatorKnown} from "../util/electra.js";
 
+type IndexedValidatorPqRegistration = {index: number; pqPubkeyHex: RootHex};
+
 /**
  * Block-scoped index over `state.validatorPqRegistrations` for O(1) prefix uniqueness and overwrite lookups.
  * Only valid while `state.validatorPqRegistrations` is mutated exclusively via `upsert()`.
  */
 export class IndexedValidatorPqRegistrations {
   private readonly pqPubkeyCounts = new Map<RootHex, number>();
-  private readonly indexByValidatorIndex = new Map<ValidatorIndex, number>();
+  private readonly registrationByValidatorIndex = new Map<ValidatorIndex, IndexedValidatorPqRegistration>();
 
   constructor(private readonly state: CachedBeaconStateHeze) {
     state.validatorPqRegistrations.commit();
     const values = state.validatorPqRegistrations.getAllReadonlyValues();
     for (let i = 0; i < values.length; i++) {
       const registration = values[i];
-      this.incrementPqPubkey(toRootHex(registration.pqData.subarray(0, 32)));
-      if (!this.indexByValidatorIndex.has(registration.validatorIndex)) {
-        this.indexByValidatorIndex.set(registration.validatorIndex, i);
+      const pqPubkeyHex = toRootHex(registration.pqData.subarray(0, 32));
+      this.incrementPqPubkey(pqPubkeyHex);
+      if (!this.registrationByValidatorIndex.has(registration.validatorIndex)) {
+        this.registrationByValidatorIndex.set(registration.validatorIndex, {index: i, pqPubkeyHex});
       }
     }
   }
 
-  hasPqPubkey(pqPubkeyHex: RootHex): boolean {
-    return this.pqPubkeyCounts.has(pqPubkeyHex);
+  isPqPubkeyRegisteredByOther(validatorIndex: ValidatorIndex, pqPubkeyHex: RootHex): boolean {
+    const count = this.pqPubkeyCounts.get(pqPubkeyHex) ?? 0;
+    const ownCount = this.registrationByValidatorIndex.get(validatorIndex)?.pqPubkeyHex === pqPubkeyHex ? 1 : 0;
+    return count > ownCount;
   }
 
   upsert(validatorIndex: ValidatorIndex, pqData: Uint8Array, pqPubkeyHex: RootHex): void {
-    const existingIndex = this.indexByValidatorIndex.get(validatorIndex);
-    if (existingIndex !== undefined) {
-      const registration = this.state.validatorPqRegistrations.get(existingIndex);
-      const oldPqPubkeyHex = toRootHex(registration.pqData.subarray(0, 32));
-      registration.pqData = pqData;
-      this.decrementPqPubkey(oldPqPubkeyHex);
+    const existing = this.registrationByValidatorIndex.get(validatorIndex);
+    if (existing !== undefined) {
+      this.state.validatorPqRegistrations.get(existing.index).pqData = pqData;
+      this.decrementPqPubkey(existing.pqPubkeyHex);
       this.incrementPqPubkey(pqPubkeyHex);
+      existing.pqPubkeyHex = pqPubkeyHex;
       return;
     }
 
@@ -46,7 +50,7 @@ export class IndexedValidatorPqRegistrations {
         pqData,
       })
     );
-    this.indexByValidatorIndex.set(validatorIndex, newIndex);
+    this.registrationByValidatorIndex.set(validatorIndex, {index: newIndex, pqPubkeyHex});
     this.incrementPqPubkey(pqPubkeyHex);
   }
 
@@ -67,7 +71,7 @@ export class IndexedValidatorPqRegistrations {
 export function processValidatorPqRegistrationRequest(
   state: CachedBeaconStateHeze,
   request: heze.ValidatorPQRegistrationRequest,
-  indexedRegistrations?: IndexedValidatorPqRegistrations
+  indexedRegistrations: IndexedValidatorPqRegistrations
 ): void {
   const validatorIndex = state.epochCtx.getValidatorIndex(request.validatorPubkey);
   if (!isValidatorKnown(state, validatorIndex)) {
@@ -85,37 +89,9 @@ export function processValidatorPqRegistrationRequest(
     return;
   }
 
-  const pqPubkey = request.pqData.subarray(0, 32);
-  if (indexedRegistrations !== undefined) {
-    const pqPubkeyHex = toRootHex(pqPubkey);
-    if (indexedRegistrations.hasPqPubkey(pqPubkeyHex)) {
-      return;
-    }
-    indexedRegistrations.upsert(validatorIndex, request.pqData, pqPubkeyHex);
+  const pqPubkeyHex = toRootHex(request.pqData.subarray(0, 32));
+  if (indexedRegistrations.isPqPubkeyRegisteredByOther(validatorIndex, pqPubkeyHex)) {
     return;
   }
-
-  const registrations = state.validatorPqRegistrations;
-  let existingIndex = -1;
-  for (let i = 0; i < registrations.length; i++) {
-    const registration = registrations.getReadonly(i);
-    if (byteArrayEquals(registration.pqData.subarray(0, 32), pqPubkey)) {
-      return;
-    }
-    if (existingIndex === -1 && registration.validatorIndex === validatorIndex) {
-      existingIndex = i;
-    }
-  }
-
-  if (existingIndex !== -1) {
-    registrations.get(existingIndex).pqData = request.pqData;
-    return;
-  }
-
-  registrations.push(
-    ssz.heze.ValidatorPQRegistration.toViewDU({
-      validatorIndex,
-      pqData: request.pqData,
-    })
-  );
+  indexedRegistrations.upsert(validatorIndex, request.pqData, pqPubkeyHex);
 }

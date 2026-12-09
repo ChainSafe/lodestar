@@ -166,9 +166,11 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
     state,
     testCase: {validator_pq_registration_request: heze.ValidatorPQRegistrationRequest}
   ) => {
+    const hezeState = state as CachedBeaconStateHeze;
     blockFns.processValidatorPqRegistrationRequest(
-      state as CachedBeaconStateHeze,
-      testCase.validator_pq_registration_request
+      hezeState,
+      testCase.validator_pq_registration_request,
+      new blockFns.IndexedValidatorPqRegistrations(hezeState)
     );
   },
 
@@ -176,9 +178,11 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
     state,
     testCase: {builder_pq_registration_request: heze.BuilderPQRegistrationRequest}
   ) => {
+    const hezeState = state as CachedBeaconStateHeze;
     blockFns.processBuilderPqRegistrationRequest(
-      new IndexedBuilderState(state as CachedBeaconStateHeze),
-      testCase.builder_pq_registration_request
+      new IndexedBuilderState(hezeState),
+      testCase.builder_pq_registration_request,
+      new blockFns.IndexedBuilderPqRegistrations(hezeState)
     );
   },
 };
