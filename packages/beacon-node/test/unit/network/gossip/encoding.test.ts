@@ -59,4 +59,21 @@ describe("network / gossip / encoding / DataTransformSnappy", () => {
     expect(decoded).toEqual(data);
     expect(ssz.phase0.SignedVoluntaryExit.deserialize(decoded)).toEqual(exit);
   });
+
+  it("decodes a frame made of maximal-length copy elements", () => {
+    const data = ssz.phase0.SignedVoluntaryExit.serialize(ssz.phase0.SignedVoluntaryExit.defaultValue());
+    // 1-byte literal followed by 64-byte and 47-byte copies at offset 1
+    const compressed = new Uint8Array([data.length, 0x00, 0x00, 0xfe, 0x01, 0x00, 0xba, 0x01, 0x00]);
+
+    expect(new Uint8Array(transform.inboundTransform(topicStr, compressed))).toEqual(data);
+  });
+
+  it("rejects a frame declaring more data than its compressed length can encode", () => {
+    const data = ssz.phase0.SignedVoluntaryExit.serialize(ssz.phase0.SignedVoluntaryExit.defaultValue());
+    const compressed = new Uint8Array([data.length, 0x00, 0x00, 0x00, 0x00]);
+
+    expect(() => transform.inboundTransform(topicStr, compressed)).toThrow(
+      `ssz_snappy decoded data length ${data.length} > 107`
+    );
+  });
 });
