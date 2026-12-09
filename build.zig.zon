@@ -268,11 +268,11 @@
         },
         .consensus_types = .{
             .root_source_file = "src/consensus_types/root.zig",
-            .imports = .{ .build_options, .ssz, .constants, .preset },
+            .imports = .{ .ssz, .constants, .preset },
         },
         .config = .{
             .root_source_file = "src/config/root.zig",
-            .imports = .{ .build_options, .preset, .consensus_types, .hex, .constants },
+            .imports = .{ .preset, .consensus_types, .hex, .constants },
         },
         .fork_types = .{
             .root_source_file = "src/fork_types/root.zig",
