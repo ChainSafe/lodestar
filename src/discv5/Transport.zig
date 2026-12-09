@@ -14,6 +14,14 @@ const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 const KeyPair = @import("identity/crypto.zig").KeyPair;
 
+engine: Engine,
+sockets: SocketPair,
+send_drops: SocketPair.SendDrops = .{},
+scratch: Engine.Scratch = .{},
+response: PendingResponse = .{},
+output: [constants.packet_size_max]u8 = undefined,
+receive_buffer: [constants.packet_size_max]u8 = undefined,
+
 pub const Error = Engine.Error || SocketPair.DatagramError ||
     SocketPair.SendError || std.Io.RandomSecureError || error{
     ClockOutOfRange,
@@ -44,15 +52,9 @@ pub const AdvanceResult = struct {
     failure: ?Failure = null,
 };
 
-const Transport = @This();
+pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 
-engine: Engine,
-sockets: SocketPair,
-send_drops: SocketPair.SendDrops = .{},
-scratch: Engine.Scratch = .{},
-response: PendingResponse = .{},
-output: [constants.packet_size_max]u8 = undefined,
-receive_buffer: [constants.packet_size_max]u8 = undefined,
+const Transport = @This();
 
 /// Takes ownership of bound sockets on success. Initialize at the final address.
 pub fn init(self: *Transport, allocator: std.mem.Allocator, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) !void {
@@ -156,8 +158,6 @@ pub fn transmit(
         return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
     };
 }
-
-pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 
 /// Reads at most one datagram without waiting. Input bytes borrow receive_buffer until the next
 /// receive. Pass this result to advance even on failure, so expiry delivery still progresses.

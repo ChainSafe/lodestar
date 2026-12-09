@@ -7,9 +7,11 @@ const message = @import("wire/message.zig");
 const constants = @import("wire/constants.zig");
 const types = @import("types.zig");
 
-const CallTable = @This();
-
 pub const capacity_max: usize = 256;
+
+entries: []?Entry,
+next_generation: u64 = 1,
+next_deadline_ms: ?u64 = null,
 
 pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
 
@@ -88,9 +90,7 @@ const Entry = struct {
     remote_public_key: [33]u8,
 };
 
-entries: []?Entry,
-next_generation: u64 = 1,
-next_deadline_ms: ?u64 = null,
+const CallTable = @This();
 
 pub fn init(
     self: *CallTable,

@@ -14,6 +14,11 @@ const message = @import("wire/message.zig");
 const SessionStore = @import("SessionStore.zig");
 const Admission = @import("Admission.zig");
 
+config: Config,
+channel: Channel,
+calls: CallTable,
+routing: RoutingTable,
+
 pub const Error = CallTable.Error || Channel.Error || RoutingTable.Error || error{
     ClockOverflow,
     HandshakeUnsent,
@@ -119,11 +124,6 @@ pub const Config = struct {
 };
 
 const Engine = @This();
-
-config: Config,
-channel: Channel,
-calls: CallTable,
-routing: RoutingTable,
 
 pub fn init(
     self: *Engine,
