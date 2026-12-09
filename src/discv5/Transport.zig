@@ -57,7 +57,7 @@ pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 
 const Transport = @This();
 
-/// Takes ownership of bound sockets on success. Initialize at the final address.
+/// Takes ownership of bound sockets on success.
 pub fn init(self: *Transport, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) InitError!void {
     var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
