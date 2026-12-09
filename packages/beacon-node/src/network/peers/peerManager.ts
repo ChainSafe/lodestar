@@ -50,6 +50,11 @@ const STATUS_INBOUND_GRACE_PERIOD = 15 * 1000;
 const CHECK_PING_STATUS_INTERVAL = 10 * 1000;
 /** A peer is considered long connection if it's >= 1 day */
 const LONG_PEER_CONNECTION_MS = 24 * 60 * 60 * 1000;
+/**
+ * Peers rate limit Goodbye to 1 per 10s and ban a sender that exceeds it, even across reconnects.
+ * The extra 2s absorbs delivery jitter between our clock and theirs.
+ */
+const GOODBYE_MIN_INTERVAL_MS = 12 * 1000;
 /** Ref https://github.com/ChainSafe/lodestar/issues/3423 */
 const DEFAULT_DISCV5_FIRST_QUERY_DELAY_MS = 1000;
 /**
@@ -168,8 +173,10 @@ export class PeerManager {
   private opts: PeerManagerOpts;
   private intervals: NodeJS.Timeout[] = [];
   private updatingPeerEnrs = false;
-  /** Peers rate-limit Goodbye and may ban a sender that exceeds it, so a peer gets at most one at a time */
+  /** Concurrent callers share one goodbye, so a second call cannot disconnect before the first goodbye is sent */
   private readonly goodbyesInFlight = new Map<PeerIdStr, Promise<void>>();
+  /** Kept across disconnects, a peer may reconnect right after a goodbye */
+  private readonly lastGoodbyeSentAt = new Map<PeerIdStr, number>();
 
   constructor(modules: PeerManagerModules, opts: PeerManagerOpts, discovery: PeerDiscovery | null) {
     const {networkConfig} = modules;
@@ -557,6 +564,11 @@ export class PeerManager {
 
     // Decay scores before reading them. Also prunes scores
     this.peerRpcScores.update();
+
+    const now = Date.now();
+    for (const [peerIdStr, sentAt] of this.lastGoodbyeSentAt) {
+      if (now - sentAt >= GOODBYE_MIN_INTERVAL_MS) this.lastGoodbyeSentAt.delete(peerIdStr);
+    }
 
     // ban and disconnect peers with bad score, collect rest of healthy peers
     const connectedHealthyPeers: PeerId[] = [];
@@ -997,7 +1009,6 @@ export class PeerManager {
     const reason = GOODBYE_KNOWN_CODES[goodbye.toString()] || "";
     const peerIdStr = peer.toString();
     try {
-      this.metrics?.peerGoodbyeSent.inc({reason});
       this.logger.debug("initiating goodbyeAndDisconnect peer", {reason, peerId: prettyPrintPeerId(peer)});
 
       const conn = getConnection(this.libp2p, peerIdStr);
@@ -1005,8 +1016,15 @@ export class PeerManager {
         this.metrics?.peerLongConnectionDisconnect.inc({reason});
       }
 
-      // Wrap with shorter timeout than regular ReqResp requests to speed up shutdown
-      await withTimeout(() => this.reqResp.sendGoodbye(peer, BigInt(goodbye)), 1_000);
+      const lastSentAt = this.lastGoodbyeSentAt.get(peerIdStr);
+      if (lastSentAt !== undefined && Date.now() - lastSentAt < GOODBYE_MIN_INTERVAL_MS) {
+        this.logger.debug("Skip goodbye sent recently", {peerId: prettyPrintPeerId(peer)});
+      } else {
+        this.lastGoodbyeSentAt.set(peerIdStr, Date.now());
+        this.metrics?.peerGoodbyeSent.inc({reason});
+        // Wrap with shorter timeout than regular ReqResp requests to speed up shutdown
+        await withTimeout(() => this.reqResp.sendGoodbye(peer, BigInt(goodbye)), 1_000);
+      }
     } catch (e) {
       this.logger.verbose("Failed to send goodbye", {peer: prettyPrintPeerId(peer)}, e as Error);
     } finally {

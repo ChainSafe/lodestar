@@ -70,7 +70,9 @@ describe("network / peers / PeerManager ENRs", () => {
     const libp2pEvents = new EventTarget();
     const connectionEvents = new EventTarget();
     const connections = new Map<string, {key: PeerId; value: Connection[]}>();
+    const hangUp = vi.fn<Libp2p["hangUp"]>().mockResolvedValue(undefined);
     const libp2p = {
+      hangUp,
       addEventListener: libp2pEvents.addEventListener.bind(libp2pEvents),
       removeEventListener: libp2pEvents.removeEventListener.bind(libp2pEvents),
       peerStore: {merge: vi.fn().mockResolvedValue(undefined)},
@@ -170,6 +172,7 @@ describe("network / peers / PeerManager ENRs", () => {
     return {
       manager,
       reqResp,
+      hangUp,
       peerRpcScores: modules.peerRpcScores,
       discovery,
       peersData,
@@ -183,8 +186,10 @@ describe("network / peers / PeerManager ENRs", () => {
     };
   }
 
-  it("sends one goodbye to a banned peer when heartbeats overlap", async () => {
-    const {manager, reqResp, peerRpcScores, connect} = setup();
+  it("sends one goodbye to a banned peer when heartbeats overlap and disconnects after it", async () => {
+    const {manager, reqResp, hangUp, peerRpcScores, connect} = setup();
+    const goodbye = defer<void>();
+    reqResp.sendGoodbye.mockReturnValue(goodbye.promise);
     const peerId = createEnr(1).peerId;
     connect(peerId);
     peerRpcScores.applyAction(peerId, PeerAction.Fatal, "test");
@@ -193,6 +198,29 @@ describe("network / peers / PeerManager ENRs", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+    expect(hangUp).not.toHaveBeenCalled();
+
+    goodbye.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hangUp).toHaveBeenCalledOnce();
+  });
+
+  it("does not send another goodbye to a banned peer that reconnects within the goodbye rate limit", async () => {
+    const {manager, reqResp, peerRpcScores, connect} = setup();
+    const peerId = createEnr(1).peerId;
+    connect(peerId);
+    peerRpcScores.applyAction(peerId, PeerAction.Fatal, "test");
+    manager.onCommitteeSubscriptions();
+    await vi.advanceTimersByTimeAsync(0);
+
+    connect(peerId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    connect(peerId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reqResp.sendGoodbye).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a connected peer ENR in API responses after discovery cache eviction", async () => {
