@@ -74,7 +74,7 @@ pub fn processAttestationsAltair(
     for (attestations) |*attestation| {
         max_bit_len = @max(max_bit_len, attestation.aggregation_bits.bit_len);
     }
-    // Gloas aggregation bits have no SSZ limit; validateAttestation rejects longer ones before use.
+    // validateAttestation rejects bits longer than MAX_AGGREGATION_BITS before they are read.
     const buffer_len = @min(max_bit_len, MAX_AGGREGATION_BITS);
 
     const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, buffer_len);
