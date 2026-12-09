@@ -22,6 +22,13 @@ pub const Error = error{
 pub const ProofType = enum {
     single,
     compactMulti,
+
+    pub fn toString(self: ProofType) []const u8 {
+        return switch (self) {
+            .single => "single",
+            .compactMulti => "compactMulti",
+        };
+    }
 };
 
 /// Input for creating a single proof
@@ -241,6 +248,18 @@ pub fn createProof(
         },
     }
 }
+
+/// Compact multi-proof result
+pub const CompactMultiProof = struct {
+    leaves: [][32]u8,
+    descriptor: []u8,
+
+    pub fn deinit(self: *CompactMultiProof, allocator: Allocator) void {
+        allocator.free(self.leaves);
+        allocator.free(self.descriptor);
+        self.* = undefined;
+    }
+};
 
 pub const Proof = union(ProofType) {
     single: struct {

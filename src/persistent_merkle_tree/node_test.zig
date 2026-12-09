@@ -7,16 +7,6 @@ const Node = @import("Node.zig");
 const Gindex = @import("gindex.zig").Gindex;
 const ChunkedLeaf = @import("ChunkedLeaf.zig");
 
-fn isBranchLazy(node_id: Node.Id, pool: *Node.Pool) bool {
-    if (node_id.getState(pool).kind() != .branch) return false;
-    return std.mem.eql(u8, &pool.nodes.items(.root)[@backingInt(node_id)], &Node.lazy_sentinel);
-}
-
-fn isBranchComputed(node_id: Node.Id, pool: *Node.Pool) bool {
-    if (node_id.getState(pool).kind() != .branch) return false;
-    return !std.mem.eql(u8, &pool.nodes.items(.root)[@backingInt(node_id)], &Node.lazy_sentinel);
-}
-
 // Allocate until the fixed pool is full. Returns the filler nodes to the caller for cleanup.
 fn fillPoolToCapacity(pool: *Node.Pool, out: *std.ArrayList(Node.Id)) !void {
     while (pool.createLeafFromUint(0)) |id| {
@@ -88,8 +78,8 @@ test "Node.State predicates" {
     try std.testing.expect(zero_state.isZero());
     try std.testing.expect(!zero_state.isLeaf());
     try std.testing.expect(!zero_state.isBranch());
-    try std.testing.expect(!isBranchLazy(zero0, p));
-    try std.testing.expect(!isBranchComputed(zero0, p));
+    try std.testing.expect(!zero0.isBranchLazy(p));
+    try std.testing.expect(!zero0.isBranchComputed(p));
     try std.testing.expect(!zero_state.isFree());
 
     // Leaf
@@ -98,16 +88,16 @@ test "Node.State predicates" {
     try std.testing.expect(leaf_state.isLeaf());
     try std.testing.expect(!leaf_state.isZero());
     try std.testing.expect(!leaf_state.isBranch());
-    try std.testing.expect(!isBranchLazy(leaf, p));
-    try std.testing.expect(!isBranchComputed(leaf, p));
+    try std.testing.expect(!leaf.isBranchLazy(p));
+    try std.testing.expect(!leaf.isBranchComputed(p));
     try std.testing.expect(!leaf_state.isFree());
 
     // Lazy branch (root not yet computed)
     const branch = try pool.createBranch(leaf, leaf);
     defer pool.unref(branch);
     try std.testing.expect(branch.getState(p).isBranch());
-    try std.testing.expect(isBranchLazy(branch, p));
-    try std.testing.expect(!isBranchComputed(branch, p));
+    try std.testing.expect(branch.isBranchLazy(p));
+    try std.testing.expect(!branch.isBranchComputed(p));
     try std.testing.expect(!branch.getState(p).isZero());
     try std.testing.expect(!branch.getState(p).isLeaf());
     try std.testing.expect(!branch.getState(p).isFree());
@@ -115,8 +105,8 @@ test "Node.State predicates" {
     // After computing the root the same slot reports computed.
     _ = branch.getRoot(p);
     try std.testing.expect(branch.getState(p).isBranch());
-    try std.testing.expect(isBranchComputed(branch, p));
-    try std.testing.expect(!isBranchLazy(branch, p));
+    try std.testing.expect(branch.isBranchComputed(p));
+    try std.testing.expect(!branch.isBranchLazy(p));
     try std.testing.expect(!branch.getState(p).isZero());
     try std.testing.expect(!branch.getState(p).isLeaf());
 
@@ -1152,7 +1142,7 @@ test "getRoot hashes both spine directions at the maximum supported depth" {
         failing.fail_index = failing.alloc_index;
         failing.resize_fail_index = failing.resize_index;
         try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
-        try std.testing.expect(isBranchComputed(root, &pool));
+        try std.testing.expect(root.isBranchComputed(&pool));
         try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
         try std.testing.expect(!failing.has_induced_failure);
     }
@@ -1224,7 +1214,7 @@ test "getRoot preserves shared branches and mixed cached payload roots" {
     try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
     try std.testing.expectEqual(@as(usize, 1), calls);
     for ([_]Node.Id{ root, left, right, shared }) |branch| {
-        try std.testing.expect(isBranchComputed(branch, &pool));
+        try std.testing.expect(branch.isBranchComputed(&pool));
     }
     try std.testing.expectEqualSlices(u8, &leaf_value, leaf.getRoot(&pool));
     try std.testing.expectEqualSlices(u8, &chunked_root, chunked.getRoot(&pool));
@@ -1304,7 +1294,7 @@ test "getRootParallel should match getRoot across batches and shared lazy leaves
     defer for (trees) |tree| pool.unref(tree);
 
     const expected = trees[0].getRoot(&pool).*;
-    try std.testing.expect(isBranchLazy(trees[1], &pool));
+    try std.testing.expect(trees[1].isBranchLazy(&pool));
     const actual = try trees[1].getRootParallel(&pool, std.testing.io);
     try std.testing.expectEqualSlices(u8, &expected, actual);
 

@@ -2,13 +2,18 @@
 
 const std = @import("std");
 const GindexUint = @import("hashing").GindexUint;
+const max_depth = @import("hashing").max_depth;
 const Gindex = @import("gindex.zig").Gindex;
 
 test {
+    var bits: [max_depth]u1 = undefined;
+
     const a: Gindex = @fromBackingInt(9);
+    try std.testing.expectEqualSlices(u1, &[_]u1{ 0, 0, 1 }, a.toPathBits(&bits));
     try std.testing.expectEqual(@as(Gindex.Path, @fromBackingInt(4)), a.toPath());
 
     const b: Gindex = @fromBackingInt(10);
+    try std.testing.expectEqualSlices(u1, &[_]u1{ 0, 1, 0 }, b.toPathBits(&bits));
     try std.testing.expectEqual(@as(Gindex.Path, @fromBackingInt(2)), b.toPath());
 }
 

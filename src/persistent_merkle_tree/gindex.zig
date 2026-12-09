@@ -25,6 +25,52 @@ pub const Gindex = enum(GindexUint) {
         return if (@backingInt(gindex) == 0) 0 else @intCast(@bitSizeOf(Gindex) - @clz(@backingInt(gindex)) - 1);
     }
 
+    pub fn toPathBits(gindex: Gindex, out: []u1) []u1 {
+        const len_u8 = gindex.pathLen();
+        std.debug.assert(len_u8 <= out.len);
+
+        var len: usize = len_u8;
+        var path = @as(GindexUint, @backingInt(gindex)) & ((@as(GindexUint, 1) << @intCast(len_u8)) - 1);
+
+        while (len > 0) {
+            len -= 1;
+            out[len] = @intCast(path & 1);
+            path >>= 1;
+        }
+        return out[0..len_u8];
+    }
+
+    // A Gindex is a prefix path if it is part of the path of another Gindex.
+    pub fn isPrefixPath(self: Gindex, maybe_child: Gindex) bool {
+        const parent_path_len = self.pathLen();
+        const child_path_len = maybe_child.pathLen();
+
+        if (parent_path_len > child_path_len) return false;
+
+        var parent_path = self.toPath();
+        var child_path = maybe_child.toPath();
+
+        for (0..parent_path_len) |_| {
+            if (parent_path.left() != child_path.left()) {
+                return false;
+            }
+            parent_path.next();
+            child_path.next();
+        }
+        return true;
+    }
+
+    /// Assumes that `child` is a prefix path of `self`.
+    pub fn getChildGindex(self: Gindex, child: Gindex) Gindex {
+        const self_path_len = self.pathLen();
+        const child_path_len = child.pathLen();
+
+        // The self path is a prefix of the child path, so we can just shift
+        // the child path to the right by the difference in lengths.
+        const shift = child_path_len - self_path_len;
+        return @fromBackingInt(@backingInt(child) >> shift);
+    }
+
     pub fn toPath(gindex: Gindex) Path {
         return @fromBackingInt(if (@backingInt(gindex) == 0) 0 else @as(GindexUint, @intCast(@bitReverse(@backingInt(gindex)) >> @intCast(@clz(@backingInt(gindex)) + 1))));
     }
@@ -48,6 +94,14 @@ pub const Gindex = enum(GindexUint) {
             path.* = @fromBackingInt(@backingInt(path.*) >> n);
         }
     };
+
+    pub fn sortAsc(items: []Gindex) void {
+        std.sort.pdq(Gindex, items, {}, struct {
+            pub fn lessThan(_: void, a: Gindex, b: Gindex) bool {
+                return @backingInt(a) < @backingInt(b);
+            }
+        }.lessThan);
+    }
 
     /// Concatenate multiple Generalized Indices.
     /// Given generalized indices i1 for A -> B, i2 for B -> C, ..., i_n for Y -> Z,
