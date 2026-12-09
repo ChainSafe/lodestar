@@ -1,6 +1,9 @@
 const std = @import("std");
 const types = @import("types.zig");
-const Admission = @This();
+
+sources: std.array_hash_map.Auto(types.Address, Source),
+global: [stage_count]Bucket = @splat(.{}),
+challenge_shares: [@typeInfo(ChallengeShare).@"enum".field_names.len]Bucket = @splat(.{}),
 
 pub const Stage = enum { challenge, handshake, packet, response, record };
 const stage_count = @typeInfo(Stage).@"enum".field_names.len;
@@ -26,14 +29,6 @@ pub const packet_global_quota: Quota = .{ .interval_ms = 10, .burst = 4 * packet
 pub const record_source_quota: Quota = .{ .interval_ms = 5, .burst = 2 * types.findnode_result_max };
 // The default 64 call slots can each return 16 useful records within a one-second timeout.
 pub const record_global_quota: Quota = .{ .interval_ms = 1, .burst = 64 * types.findnode_result_max };
-
-fn quotas(stage: Stage) struct { source: Quota, global: Quota } {
-    return switch (stage) {
-        .challenge, .handshake => .{ .source = source_quota, .global = global_quota },
-        .packet, .response => .{ .source = packet_source_quota, .global = packet_global_quota },
-        .record => .{ .source = record_source_quota, .global = record_global_quota },
-    };
-}
 
 // Every live source has a charge within its bucket's maximum debt window.
 pub const source_capacity = blk: {
@@ -64,9 +59,15 @@ const Source = struct {
     }
 };
 
-sources: std.array_hash_map.Auto(types.Address, Source),
-global: [stage_count]Bucket = @splat(.{}),
-challenge_shares: [@typeInfo(ChallengeShare).@"enum".field_names.len]Bucket = @splat(.{}),
+const Admission = @This();
+
+fn quotas(stage: Stage) struct { source: Quota, global: Quota } {
+    return switch (stage) {
+        .challenge, .handshake => .{ .source = source_quota, .global = global_quota },
+        .packet, .response => .{ .source = packet_source_quota, .global = packet_global_quota },
+        .record => .{ .source = record_source_quota, .global = record_global_quota },
+    };
+}
 
 pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!Admission {
     var sources: std.array_hash_map.Auto(types.Address, Source) = .empty;

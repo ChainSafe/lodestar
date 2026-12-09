@@ -23,6 +23,12 @@ pub const table_capacity: usize = bucket_size * bucket_count;
 pub const bucket_subnet_limit: usize = 2;
 pub const table_subnet_limit: usize = 10;
 
+local_id: types.NodeId,
+entries: []Entry,
+pending: []?Pending,
+counts: [bucket_count]u8,
+total: u16,
+
 pub const InitError = std.mem.Allocator.Error;
 
 pub const Error = error{
@@ -61,13 +67,24 @@ const Pending = struct {
     replace_id: types.NodeId,
 };
 
-const RoutingTable = @This();
+pub const Iterator = struct {
+    table: *const RoutingTable,
+    cursor: *usize,
+    remaining: usize = table_capacity,
 
-local_id: types.NodeId,
-entries: []Entry,
-pending: []?Pending,
-counts: [bucket_count]u8,
-total: u16,
+    pub fn next(self: *Iterator) ?*const Entry {
+        while (self.remaining > 0) {
+            self.remaining -= 1;
+            const offset = self.cursor.*;
+            self.cursor.* = (offset + 1) % table_capacity;
+            if (offset % bucket_size >= self.table.counts[offset / bucket_size]) continue;
+            return &self.table.entries[offset];
+        }
+        return null;
+    }
+};
+
+const RoutingTable = @This();
 
 pub fn init(
     self: *RoutingTable,
@@ -127,23 +144,6 @@ pub fn iterator(self: *const RoutingTable, cursor: *usize) Iterator {
     std.debug.assert(cursor.* < table_capacity);
     return .{ .table = self, .cursor = cursor };
 }
-
-pub const Iterator = struct {
-    table: *const RoutingTable,
-    cursor: *usize,
-    remaining: usize = table_capacity,
-
-    pub fn next(self: *Iterator) ?*const Entry {
-        while (self.remaining > 0) {
-            self.remaining -= 1;
-            const offset = self.cursor.*;
-            self.cursor.* = (offset + 1) % table_capacity;
-            if (offset % bucket_size >= self.table.counts[offset / bucket_size]) continue;
-            return &self.table.entries[offset];
-        }
-        return null;
-    }
-};
 
 pub fn maintenanceTarget(
     self: *const RoutingTable,
