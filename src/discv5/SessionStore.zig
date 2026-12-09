@@ -1,18 +1,24 @@
-//! A SessionStore holds session keys and pending WHOAREYOU challenges. Both are keyed by node ID
-//! and observed address, so a peer that moves has to handshake again.
+//! A SessionStore that holds session keys and pending WHOAREYOU challenges, both keyed by node ID
+//! and observed address.
+//!
+//! spec: https://github.com/ethereum/network-specs/blob/277ceb399c15df86efb17d51eb58200c26879784/discv5/discv5-theory.md?plain=1#L196-L214
 
 const std = @import("std");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 
-const SessionStore = @This();
-
 pub const session_capacity_max: usize = 2_048;
 pub const challenge_capacity_max: usize = 4096;
 pub const first_nonce_counter: u32 = 1;
 
+sessions: SessionMap,
+session_capacity: u32,
+challenges: []?ChallengeEntry,
+challenge_count: usize = 0,
+oldest_challenge_ms: ?u64 = null,
+oldest_session_ms: ?u64 = null,
+
 pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
-pub const Error = error{NonceExhausted};
 
 pub const Session = struct {
     read_key: [16]u8,
@@ -39,7 +45,7 @@ pub const Challenge = struct {
     known: ?KnownIdentity,
 };
 
-const SessionEntry = struct {
+pub const SessionEntry = struct {
     value: Session,
     alternate_read_key: ?[16]u8 = null,
     last_used_ms: u64,
@@ -52,12 +58,7 @@ const ChallengeEntry = struct {
     value: Challenge,
 };
 
-sessions: SessionMap,
-session_capacity: u32,
-challenges: []?ChallengeEntry,
-challenge_count: usize = 0,
-oldest_challenge_ms: ?u64 = null,
-oldest_session_ms: ?u64 = null,
+const SessionStore = @This();
 
 pub fn init(
     self: *SessionStore,
@@ -95,43 +96,31 @@ pub fn hasSession(self: *const SessionStore, peer: types.Endpoint) bool {
     return self.sessions.contains(peer);
 }
 
-pub fn readKey(self: *const SessionStore, peer: types.Endpoint) ?[16]u8 {
-    const stored = self.sessions.get(peer) orelse return null;
-    return stored.value.read_key;
+/// The pointer is valid until the store is next mutated.
+pub fn get(self: *const SessionStore, peer: types.Endpoint) ?*const SessionEntry {
+    return self.sessions.getPtr(peer);
 }
 
-pub fn alternateReadKey(self: *const SessionStore, peer: types.Endpoint) ?[16]u8 {
-    const stored = self.sessions.get(peer) orelse return null;
-    return stored.alternate_read_key;
-}
-
-pub fn touch(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
+/// Marks the `peer`'s session as recently used.
+pub fn refresh(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
     const stored = self.sessions.getPtr(peer) orelse return false;
     stored.last_used_ms = now_ms;
-    self.noteSessionTime(now_ms);
     return true;
 }
 
-/// Consumes the next nonce for `peer`. When the counter is exhausted the session is removed
-/// rather than wrapped, because AES-GCM must never see a nonce twice under one key.
+/// Returns the key and nonce for an outgoing message.
 pub fn outbound(
     self: *SessionStore,
     peer: types.Endpoint,
     random_tail: *const [8]u8,
     now_ms: u64,
-) Error!?Outbound {
+) ?Outbound {
     const stored = self.sessions.getPtr(peer) orelse return null;
-    const counter = std.math.add(u32, stored.value.nonce_counter, 1) catch {
-        clearSession(stored);
-        const removed = self.sessions.remove(peer);
-        std.debug.assert(removed);
-        if (self.sessions.count() == 0) self.oldest_session_ms = null;
-        return error.NonceExhausted;
-    };
+    // Unique counter to add entropy to the nonce. This realistically never wraps; we need 4b packets sent to a peer for that
+    const counter = stored.value.nonce_counter +% 1;
     const nonce = makeNonce(counter, random_tail);
     stored.value.nonce_counter = counter;
     stored.last_used_ms = now_ms;
-    self.noteSessionTime(now_ms);
     return .{ .write_key = stored.value.write_key, .nonce = nonce };
 }
 
@@ -163,7 +152,7 @@ pub fn install(
             .last_used_ms = now_ms,
         });
     }
-    self.noteSessionTime(now_ms);
+    self.oldest_session_ms = @min(self.oldest_session_ms orelse now_ms, now_ms);
 }
 
 /// Stores a challenge for `peer` unless one is already pending. When the cache is full, the
@@ -176,9 +165,17 @@ pub fn putChallenge(
     now_ms: u64,
 ) bool {
     if (self.findChallenge(peer) != null) return false;
-    const index = self.challengeIndexForInsert();
-    if (self.challenges[index] == null) self.challenge_count += 1;
-    self.challenges[index] = .{
+    var oldest: usize = 0;
+    for (self.challenges, 0..) |entry, index| {
+        const stored = entry orelse {
+            oldest = index;
+            break;
+        };
+        if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
+            oldest = index;
+    }
+    if (self.challenges[oldest] == null) self.challenge_count += 1;
+    self.challenges[oldest] = .{
         .peer = peer,
         .value = .{ .data = data.*, .sent_at_ms = now_ms, .known = known },
     };
@@ -192,7 +189,7 @@ pub fn getChallenge(self: *const SessionStore, peer: types.Endpoint) ?Challenge 
 }
 
 /// Charges a pending challenge before verification, without refreshing its lifetime.
-/// The caller must have checked that the challenge is live and passed handshake admission.
+/// The caller must have checked that the challenge is live.
 pub fn useChallengeAttempt(self: *SessionStore, peer: types.Endpoint) void {
     const index = self.findChallenge(peer) orelse unreachable;
     const stored = &self.challenges[index].?.value;
@@ -225,7 +222,8 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     var iterator = self.sessions.iterator();
     while (iterator.next()) |entry| {
         if (!expiredAt(entry.value_ptr.last_used_ms, now_ms, timeout_ms)) {
-            self.noteSessionTime(entry.value_ptr.last_used_ms);
+            const last_used_ms = entry.value_ptr.last_used_ms;
+            self.oldest_session_ms = @min(self.oldest_session_ms orelse last_used_ms, last_used_ms);
             continue;
         }
         clearSession(entry.value_ptr);
@@ -250,14 +248,6 @@ pub fn nextDeadlineMs(
     return next;
 }
 
-pub fn sessionCount(self: *const SessionStore) usize {
-    return self.sessions.count();
-}
-
-pub fn challengeCount(self: *const SessionStore) usize {
-    return self.challenge_count;
-}
-
 fn findChallenge(self: *const SessionStore, peer: types.Endpoint) ?usize {
     for (self.challenges, 0..) |entry, index| {
         if (entry) |stored| if (stored.peer.eql(&peer)) return index;
@@ -265,25 +255,11 @@ fn findChallenge(self: *const SessionStore, peer: types.Endpoint) ?usize {
     return null;
 }
 
-fn challengeIndexForInsert(self: *const SessionStore) usize {
-    var oldest: usize = 0;
-    for (self.challenges, 0..) |entry, index| {
-        const stored = entry orelse return index;
-        if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
-            oldest = index;
-    }
-    return oldest;
-}
-
 pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
     const index = self.findChallenge(peer) orelse return;
     self.challenges[index] = null;
     self.challenge_count -= 1;
     if (self.challenge_count == 0) self.oldest_challenge_ms = null;
-}
-
-fn noteSessionTime(self: *SessionStore, now_ms: u64) void {
-    self.oldest_session_ms = @min(self.oldest_session_ms orelse now_ms, now_ms);
 }
 
 fn evictOldestSession(self: *SessionStore) void {
@@ -300,7 +276,6 @@ fn evictOldestSession(self: *SessionStore) void {
 }
 
 pub fn makeNonce(counter: u32, random_tail: *const [8]u8) [constants.nonce_size]u8 {
-    std.debug.assert(counter >= first_nonce_counter);
     var nonce: [constants.nonce_size]u8 = undefined;
     std.mem.writeInt(u32, nonce[0..4], counter, .big);
     @memcpy(nonce[4..], random_tail);

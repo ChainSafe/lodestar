@@ -14,6 +14,14 @@ const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 const KeyPair = @import("identity/crypto.zig").KeyPair;
 
+engine: Engine,
+sockets: SocketPair,
+send_drops: SocketPair.SendDrops = .{},
+scratch: Engine.Scratch = .{},
+response: PendingResponse = .{},
+output: [constants.packet_size_max]u8 = undefined,
+receive_buffer: [constants.packet_size_max]u8 = undefined,
+
 pub const Error = Engine.Error || SocketPair.DatagramError ||
     SocketPair.SendError || std.Io.RandomSecureError || error{
     ClockOutOfRange,
@@ -44,15 +52,9 @@ pub const AdvanceResult = struct {
     failure: ?Failure = null,
 };
 
-const Transport = @This();
+pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 
-engine: Engine,
-sockets: SocketPair,
-send_drops: SocketPair.SendDrops = .{},
-scratch: Engine.Scratch = .{},
-response: PendingResponse = .{},
-output: [constants.packet_size_max]u8 = undefined,
-receive_buffer: [constants.packet_size_max]u8 = undefined,
+const Transport = @This();
 
 /// Takes ownership of bound sockets on success. Initialize at the final address.
 pub fn init(self: *Transport, allocator: std.mem.Allocator, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) !void {
@@ -64,10 +66,6 @@ pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
     self.engine.deinit(allocator);
     self.sockets.close(io);
     self.* = undefined;
-}
-
-pub fn localAddress(self: *const Transport) types.Address {
-    return self.sockets.localAddress();
 }
 
 /// Encodes and sends one request immediately. A failed send cancels the call, so no unsent
@@ -91,7 +89,7 @@ pub fn startCall(
         &self.output,
     );
     self.transmit(io, peer.address, null, self.output[0..started.packet_length]) catch |err| {
-        const cancelled = self.engine.cancelCall(started.handle);
+        const cancelled = self.engine.calls.cancel(started.handle);
         std.debug.assert(cancelled);
         return err;
     };
@@ -161,8 +159,6 @@ pub fn transmit(
     };
 }
 
-pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
-
 /// Reads at most one datagram without waiting. Input bytes borrow receive_buffer until the next
 /// receive. Pass this result to advance even on failure, so expiry delivery still progresses.
 pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
@@ -209,20 +205,18 @@ fn processDatagram(
     datagram: SocketPair.Datagram,
     result: *AdvanceResult,
 ) Error!void {
-    const outcome = try self.engine.receiveEstablished(datagram.bytes, datagram.from, result.now_ms, &self.scratch) orelse admitted: {
-        if (!self.engine.admitDatagram(&datagram.from, result.now_ms)) {
-            result.datagram = .{ .rejected = .admission_limited };
-            return;
-        }
-        var entropy = try receiveEntropy(io);
-        defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-        break :admitted try self.engine.receiveAdmitted(
-            &self.output,
-            datagram.bytes,
-            datagram.from,
-            .{ .now_ms = result.now_ms, .entropy = entropy },
-            &self.scratch,
-        );
+    const outcome = switch (try self.engine.receive(datagram.bytes, datagram.from, result.now_ms, &self.scratch, &self.output)) {
+        .done => |outcome| outcome,
+        .needs_challenge => |pending| blk: {
+            var entropy = try randomEntropy(Engine.ChallengeEntropy, io);
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
+            break :blk try self.engine.finishChallenge(pending, &entropy, result.now_ms, &self.output);
+        },
+        .needs_handshake => |pending| blk: {
+            var entropy = try randomEntropy(Engine.HandshakeEntropy, io);
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
+            break :blk try self.engine.finishHandshake(pending, &entropy, result.now_ms, &self.output);
+        },
     };
     const accepted = switch (outcome) {
         .accepted => |accepted| accepted,
@@ -308,13 +302,11 @@ fn requestId(io: std.Io) std.Io.RandomSecureError!message.RequestId {
 }
 
 fn startEntropy(io: std.Io) std.Io.RandomSecureError!Engine.StartEntropy {
-    var entropy: Engine.StartEntropy = undefined;
-    try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
-    return entropy;
+    return randomEntropy(Engine.StartEntropy, io);
 }
 
-fn receiveEntropy(io: std.Io) std.Io.RandomSecureError!Engine.ReceiveEntropy {
-    var entropy: Engine.ReceiveEntropy = undefined;
+fn randomEntropy(comptime T: type, io: std.Io) std.Io.RandomSecureError!T {
+    var entropy: T = undefined;
     try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
     return entropy;
 }

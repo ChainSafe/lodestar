@@ -243,7 +243,7 @@ pub fn main(init: std.process.Init) !void {
     const encoded = std.base64.url_safe_no_pad.Encoder.encode(text[enr_text_prefix.len..], record.slice());
     text[enr_text_prefix.len + encoded.len] = '\n';
     try std.Io.File.stdout().writeStreamingAll(io, text[0 .. enr_text_prefix.len + encoded.len + 1]);
-    log.info("listening now_ms={d} address={f} node_id={x}", .{ now_ms, node.transport.localAddress().toNetwork(), record.node_id });
+    log.info("listening now_ms={d} address={f} node_id={x}", .{ now_ms, node.transport.sockets.localAddress().toNetwork(), record.node_id });
 
     var expired: [expired_calls_max]CallTable.Expired = undefined;
     while (true) try node.step(io, &expired);

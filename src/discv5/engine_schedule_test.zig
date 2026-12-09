@@ -49,7 +49,7 @@ const Network = struct {
     fn deliver(self: *Network, input: *const Datagram, out: *Datagram, now_ms: u64) !bool {
         const recipient: u1 = 1 - input.sender;
         out.sender = recipient;
-        const outcome = try self.nodes[recipient].receive(&out.bytes, input.bytes[0..input.length], support.endpoint(&self.records[input.sender]).address, support.receiveArgs(now_ms, @intCast(20 + now_ms % 128)), &self.scratch[recipient]);
+        const outcome = try support.receiveEngine(&self.nodes[recipient], input.bytes[0..input.length], support.endpoint(&self.records[input.sender]).address, now_ms, @intCast(20 + now_ms % 128), &self.scratch[recipient], &out.bytes);
         const accepted = switch (outcome) {
             .accepted => |accepted| accepted,
             .rejected => return false,
