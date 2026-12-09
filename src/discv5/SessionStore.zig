@@ -114,6 +114,7 @@ pub fn outbound(
     now_ms: u64,
 ) ?Outbound {
     const stored = self.sessions.getPtr(peer) orelse return null;
+    // Unique counter to add entropy to the nonce. This realistically never wraps; we need 4b packets sent to a peer for that
     const counter = stored.value.nonce_counter +% 1;
     const nonce = makeNonce(counter, random_tail);
     stored.value.nonce_counter = counter;
