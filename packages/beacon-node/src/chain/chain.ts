@@ -493,7 +493,7 @@ export class BeaconChain implements IBeaconChain {
     this.forkChoice = forkChoice;
     this.executionEngine = new ForkChoiceExecutionEngine(executionEngine, {
       forkChoice,
-      recomputeHeadAfterELInvalidResponse: () => this.recomputeHeadAfterELInvalidResponse(),
+      recomputeHeadAfterELInvalidResponse: () => this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid),
       logger,
       metrics,
     });
@@ -1429,27 +1429,55 @@ export class BeaconChain implements IBeaconChain {
     };
   }
 
-  recomputeForkChoiceHead(caller: ForkchoiceCaller): ProtoBlock {
+  recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock {
     this.metrics?.forkChoice.requests.inc();
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller});
 
+    const prevHead = this.forkChoice.getHead();
+    let head: ProtoBlock;
     try {
-      const prevHead = this.forkChoice.getHead();
-      const head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
-      this.emitHeadEvents(prevHead, head);
-      return head;
+      head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
     } catch (e) {
       this.metrics?.forkChoice.errors.inc({entrypoint: UpdateHeadOpt.GetCanonicalHead});
       throw e;
     } finally {
       timer?.();
     }
+
+    this.processHeadChange(prevHead, head, {
+      headState,
+      executionInvalid: caller === ForkchoiceCaller.executionInvalid,
+    });
+    return head;
+  }
+
+  /**
+   * The single owner of chain side effects for a canonical head change observed around a fork choice operation
+   * (`updateAndGetHead()`, `updateTime()`, `onExecutionPayload()`). Callers capture the cached head before and after.
+   *
+   * A payload status change of the same block only emits `head_v2`, its head state and reorg bookkeeping are
+   * unchanged, except after an execution invalidation which always refreshes them.
+   */
+  processHeadChange(
+    prevHead: ProtoBlock,
+    newHead: ProtoBlock,
+    opts?: {headState?: IBeaconStateView; executionInvalid?: boolean}
+  ): void {
+    const headRootChanged = newHead.blockRoot !== prevHead.blockRoot;
+    if (!headRootChanged && newHead.payloadStatus === prevHead.payloadStatus) {
+      return;
+    }
+
+    this.emitHeadEvents(newHead, headRootChanged);
+    if (headRootChanged || opts?.executionInvalid) {
+      this.onHeadChanged(prevHead, newHead, opts?.headState);
+    }
   }
 
   /**
    * Apply chain side effects of a fork choice head change: head state, head metrics, and reorg detection
    */
-  onHeadChanged(oldHead: ProtoBlock, newHead: ProtoBlock, maybeHeadState?: IBeaconStateView): void {
+  private onHeadChanged(oldHead: ProtoBlock, newHead: ProtoBlock, maybeHeadState?: IBeaconStateView): void {
     // Set head state as strong reference
     this.regen.updateHeadState(newHead, maybeHeadState);
 
@@ -1488,28 +1516,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  private recomputeHeadAfterELInvalidResponse(): void {
-    // validateLatestHash only re-scores proto-array, the cached head is still the old one
-    const oldHead = this.forkChoice.getHead();
-    const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid);
-    if (newHead.blockRoot === oldHead.blockRoot && newHead.payloadStatus === oldHead.payloadStatus) {
-      return;
-    }
-    this.onHeadChanged(oldHead, newHead);
-  }
-
-  /**
-   * Emit `head` and `head_v2` when the fork choice head differs between two observations. Every caller that
-   * can move the head, `updateAndGetHead()`, `updateTime()` and `onExecutionPayload()`, must capture the head before
-   * and pass both.
-   */
-  emitHeadEvents(prevHead: ProtoBlock, head: ProtoBlock): void {
-    const headRootChanged = head.blockRoot !== prevHead.blockRoot;
-
-    if (!headRootChanged && prevHead.payloadStatus === head.payloadStatus) {
-      return;
-    }
-
+  private emitHeadEvents(head: ProtoBlock, headRootChanged: boolean): void {
     try {
       const previousDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.previous);
       const currentDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.current);
@@ -1572,8 +1579,10 @@ export class BeaconChain implements IBeaconChain {
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller: FindHeadFnName.getProposerHead});
     const msFromSlot = this.clock.msFromSlot(slot);
 
+    // Selection recomputes the canonical head before choosing a possibly different proposal parent
+    const prevHead = this.forkChoice.getHead();
+    let proposerHead: ProtoBlock;
     try {
-      // Do not emit head event here, when proposing we rely on the one emitted when importing our own block
       const {head, isHeadTimely, notReorgedReason} = this.forkChoice.updateAndGetHead({
         mode: UpdateHeadOpt.GetProposerHead,
         msFromSlot,
@@ -1583,13 +1592,21 @@ export class BeaconChain implements IBeaconChain {
       if (isHeadTimely && notReorgedReason !== undefined) {
         this.metrics?.forkChoice.notReorgedReason.inc({reason: notReorgedReason});
       }
-      return head;
+      proposerHead = head;
     } catch (e) {
       this.metrics?.forkChoice.errors.inc({entrypoint: UpdateHeadOpt.GetProposerHead});
+      try {
+        this.processHeadChange(prevHead, this.forkChoice.getHead());
+      } catch (processError) {
+        this.logger.error("Error processing head change after proposer head failure", {slot}, processError as Error);
+      }
       throw e;
     } finally {
       timer?.();
     }
+
+    this.processHeadChange(prevHead, this.forkChoice.getHead());
+    return proposerHead;
   }
 
   /**
@@ -1928,7 +1945,7 @@ export class BeaconChain implements IBeaconChain {
       }
       throw e;
     }
-    this.emitHeadEvents(prevHead, this.forkChoice.getHead());
+    this.processHeadChange(prevHead, this.forkChoice.getHead());
     this.metrics?.clockSlot.set(slot);
 
     this.attestationPool.prune(slot);
