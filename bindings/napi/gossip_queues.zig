@@ -5,6 +5,7 @@ const js = @import("zapi:zapi").js;
 const napi = @import("zapi:zapi").napi;
 const GossipQueue = @import("gossip_queue");
 const WorkerPool = @import("gossip_validation").WorkerPool;
+const dependency = @import("gossip_validation").dependency;
 const native_validation = @import("./gossip_validation_state.zig");
 const alloc = std.heap.c_allocator;
 const RegisteredQueue = struct {
@@ -308,6 +309,81 @@ pub fn checks(id_arg: js.Number, slot_arg: js.Number) !js.Array {
 }
 
 const Classification = struct { token: GossipQueue.Token, decision: GossipQueue.Decision };
+
+const Search = struct {
+    peer: GossipQueue.Peer,
+    kind: GossipQueue.Kind,
+    slot: u64,
+    root: [32]u8,
+    block: bool,
+    payload: bool,
+};
+
+/// Decides the dependency checks `checks` would hand the host against the attached fork choice
+/// store, and returns the unknown blocks and payloads the checked messages name, for the host to
+/// search. The checks are classified already: nothing goes to `drain`. Null without an attached
+/// store, off its environment or inside a provider call: the host decides through `checks`.
+pub fn checkNative(id_arg: js.Number, slot_arg: js.Number) !js.Value {
+    const id = try id_arg.toU32Exact();
+    const slot = try slot_arg.toSafeInteger();
+    const env = js.env();
+    const store = native_validation.ownerStore() orelse return .{ .val = try env.getNull() };
+    var searches: [GossipQueue.batch_max]Search = undefined;
+    var search_count: usize = 0;
+    {
+        lock.lockUncancelable(js.io());
+        defer lock.unlock(js.io());
+        const q = try lookup(id, true);
+        q.signalled = false;
+        const queue = &q.queue;
+        const now = nowMs();
+        queue.maintain(now, slot);
+        const batch = queue.claimChecks(now, GossipQueue.batch_max);
+        for (batch.tokens[0..batch.len]) |token| {
+            const c = queue.get(token).?;
+            const outcome = dependency.decide(store, .{
+                .need = switch (c.kind) {
+                    .beacon_block => .block,
+                    .execution_payload_bid => .bid,
+                    .beacon_attestation, .beacon_aggregate_and_proof => .vote,
+                    .data_column_sidecar, .payload_attestation_message => .payload_search,
+                    else => .other,
+                },
+                .root = c.metadata.root.?,
+                .parent_block_hash = c.metadata.parent_hash,
+                // A data column belongs to its block's payload.
+                .payload_present = c.metadata.payload_present or c.kind == .data_column_sidecar,
+            });
+            _ = queue.classify(token, switch (outcome.decision) {
+                .ready => .ready,
+                .await_block => .await_block,
+                .await_payload => .await_payload,
+            });
+            if (!outcome.search_block and !outcome.search_payload) continue;
+            searches[search_count] = .{
+                .peer = c.peer,
+                .kind = c.kind,
+                .slot = c.metadata.slot.?,
+                .root = c.metadata.root.?,
+                .block = outcome.search_block,
+                .payload = outcome.search_payload,
+            };
+            search_count += 1;
+        }
+    }
+    const result = try env.createArrayWithLength(search_count);
+    for (searches[0..search_count], 0..) |search, i| {
+        const obj = try env.createObject();
+        try obj.setNamedProperty("peerId", try env.createStringUtf8(std.mem.sliceTo(&search.peer, 0)));
+        try obj.setNamedProperty("kind", try env.createStringUtf8(@tagName(search.kind)));
+        try obj.setNamedProperty("slot", js.Number.from(search.slot).val);
+        try obj.setNamedProperty("root", try copyBytes(&search.root));
+        try obj.setNamedProperty("block", js.Boolean.from(search.block).val);
+        try obj.setNamedProperty("payload", js.Boolean.from(search.payload).val);
+        try result.setElement(@intCast(i), obj);
+    }
+    return .{ .val = result };
+}
 
 /// Pool slots claimed in one drain, submitted after the queue lock is released.
 const NativeClaims = struct {

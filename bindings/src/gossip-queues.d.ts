@@ -12,6 +12,15 @@ export interface DependencyCheck {
   parentBlockHash: Uint8Array | null;
   peerId: string;
 }
+/** An unknown block or payload a checked message names, for the host to search. */
+export interface DependencySearch {
+  kind: string;
+  slot: number;
+  root: Uint8Array;
+  peerId: string;
+  block: boolean;
+  payload: boolean;
+}
 export interface GossipDelivery {
   token: bigint;
   context: string;
@@ -80,6 +89,12 @@ export const gossipQueues: {
   };
   dump(id: number, kind: string): {context: string; data: Uint8Array}[];
   checks(id: number, slot: number): DependencyCheck[];
+  /**
+   * Decides the checks `checks` would return against the native fork choice store and returns
+   * what they ask the host to search; nothing goes to `drain`. Null when no native store can
+   * decide, and the host checks through `checks`.
+   */
+  checkNative(id: number, slot: number): DependencySearch[] | null;
   /**
    * Apply one decision per claimed token and select the jobs eligible in this turn. With native
    * validation configured, ready attestation batches go to its workers instead; `latestSlot` and

@@ -6,6 +6,7 @@ import {gossipQueues} from "@lodestar/native/gossip-queues";
 import {ForkName} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
+import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../../../src/chain/emitter.js";
 import {IBeaconChain} from "../../../../src/chain/interface.js";
 import {INetworkCore} from "../../../../src/network/core/index.js";
@@ -354,6 +355,41 @@ it.each([
     configure.mockRestore();
     poll.mockRestore();
     resubmit.mockRestore();
+    await f.processor.stop();
+  }
+});
+
+it("searches what native dependency checks report instead of checking in TypeScript", async () => {
+  const configure = vi.spyOn(gossipQueues, "configureNativeValidation").mockImplementation(() => {});
+  const searches = [
+    {kind: GossipType.beacon_attestation, slot: 64, root, peerId: source, block: true, payload: true},
+    {kind: GossipType.data_column_sidecar, slot: 64, root, peerId: source, block: false, payload: true},
+    {kind: GossipType.beacon_attestation, slot: 0, root, peerId: source, block: true, payload: false},
+  ];
+  const checkNative = vi.spyOn(gossipQueues, "checkNative").mockReturnValueOnce(searches).mockReturnValue([]);
+  const checks = vi.spyOn(gossipQueues, "checks");
+  const window = () => ({latestSlot: 64, earliestEpoch: 0});
+  const validator = {mode: "on", window} as unknown as IBeaconChain["nativeAttestationValidator"];
+  const f = fixture(true, validator);
+  const processor = f.processor as NativeGossipProcessor;
+  const searchBlock = vi.spyOn(processor, "searchUnknownBlock");
+  const searchEnvelope = vi.spyOn(processor, "searchUnknownEnvelope");
+  try {
+    await vi.waitFor(() => expect(checkNative).toHaveBeenCalled());
+    const slotRoot = {slot: 64, root: rootHex};
+    const network = BlockInputSource.network_processor;
+    // The third names a slot too old to search.
+    expect(searchBlock.mock.calls).toEqual([[slotRoot, network, source]]);
+    expect(searchEnvelope.mock.calls).toEqual([
+      [slotRoot, network, source],
+      [slotRoot, network, undefined, true],
+    ]);
+    expect(checks).not.toHaveBeenCalled();
+    expect(f.logger.error).not.toHaveBeenCalled();
+  } finally {
+    configure.mockRestore();
+    checkNative.mockRestore();
+    checks.mockRestore();
     await f.processor.stop();
   }
 });

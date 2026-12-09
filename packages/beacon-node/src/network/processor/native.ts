@@ -3,6 +3,7 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
 import {
   DependencyCheck,
+  DependencySearch,
   GossipDelivery,
   GossipDependencyDecision,
   NativeShufflingMiss,
@@ -148,8 +149,17 @@ export class NativeGossipProcessor {
       : !chain.regenCanAcceptWork()
         ? CannotAcceptWorkReason.regen
         : null;
+    const slot = Math.max(0, chain.clock.currentSlot);
+    const searches = this.nativeLane ? gossipQueues.checkNative(this.id, slot) : null;
+    for (const search of searches ?? []) {
+      try {
+        this.searchDependency(search);
+      } catch (error) {
+        logger.error("Error searching native gossip dependency", {slot: search.slot}, error as Error);
+      }
+    }
     const known = new Map<string, boolean>();
-    const checks = gossipQueues.checks(this.id, Math.max(0, chain.clock.currentSlot));
+    const checks = searches === null ? gossipQueues.checks(this.id, slot) : [];
     const tokens = new BigUint64Array(checks.length);
     const decisions = new Uint8Array(checks.length);
     for (const [i, check] of checks.entries()) {
@@ -317,16 +327,34 @@ export class NativeGossipProcessor {
     };
   }
 
+  private maySearch(slotRoot: SlotRootHex, peer: PeerIdStr): boolean {
+    const currentSlot = this.modules.chain.clock.currentSlot;
+    return (
+      slotRoot.slot > currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE &&
+      slotRoot.slot <= currentSlot + 1 &&
+      this.searches.hasRoom(slotRoot, peer)
+    );
+  }
+
+  private searchDependency(search: DependencySearch): void {
+    const slotRoot = {slot: search.slot, root: toRootHex(search.root)};
+    if (!this.maySearch(slotRoot, search.peerId)) return;
+    const source = BlockInputSource.network_processor;
+    if (search.block) this.searchUnknownBlock(slotRoot, source, search.peerId);
+    if (!search.payload) return;
+    if (search.kind === GossipType.data_column_sidecar || search.kind === GossipType.payload_attestation_message) {
+      this.searchUnknownEnvelope(slotRoot, source, undefined, true);
+    } else {
+      this.searchUnknownEnvelope(slotRoot, source, search.peerId);
+    }
+  }
+
   private checkDependency(check: DependencyCheck, blocks: Map<string, boolean>): GossipDependencyDecision {
     const {forkChoice} = this.modules.chain;
     const root = `0x${Buffer.from(check.root).toString("hex")}`;
     const slotRoot = {slot: check.slot, root};
     const source = BlockInputSource.network_processor;
-    const currentSlot = this.modules.chain.clock.currentSlot;
-    const maySearch =
-      slotRoot.slot > currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE &&
-      slotRoot.slot <= currentSlot + 1 &&
-      this.searches.hasRoom(slotRoot, check.peerId);
+    const maySearch = this.maySearch(slotRoot, check.peerId);
     let blockKnown = blocks.get(root);
     if (blockKnown === undefined) {
       blockKnown = forkChoice.hasBlockHexUnsafe(root);

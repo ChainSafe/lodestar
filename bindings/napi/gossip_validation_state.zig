@@ -174,6 +174,14 @@ pub fn cacheShufflings(view: *BeaconStateView) !void {
     if (added) published_tree = null;
 }
 
+/// The attached store, on the owner environment outside a provider call.
+pub fn ownerStore() ?*const Store {
+    if (owner.load(.acquire) != js.env().env) return null;
+    const a = attached orelse return null;
+    if (a.fork_choice.inner.in_provider) return null;
+    return &a.fork_choice.inner.store;
+}
+
 /// Whether a snapshot is published, so native validation can decide anything.
 pub fn ready() bool {
     const entry = publisher.acquire(js.io()) orelse return false;
