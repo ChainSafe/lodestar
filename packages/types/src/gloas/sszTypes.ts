@@ -26,7 +26,6 @@ import {
   MAX_BUILDER_AUTH_DATA_SIZE,
   MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
   MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD,
-  MAX_BYTES_PER_TRANSACTION,
   MAX_COMMITTEES_PER_SLOT,
   MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD,
   MAX_PAYLOAD_ATTESTATIONS,
@@ -92,7 +91,7 @@ export const AttestingIndices = new ProgressiveListBasicType(ValidatorIndex, {
   typeName: "AttestingIndices",
   limit: MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT,
 });
-export const Transaction = new ProgressiveByteListType({typeName: "Transaction", limit: MAX_BYTES_PER_TRANSACTION});
+export const Transaction = new ProgressiveByteListType({typeName: "Transaction"});
 export const Transactions = new ProgressiveSerializedListType(Transaction, {
   typeName: "Transactions",
   limit: MAX_TRANSACTIONS_PER_PAYLOAD,

@@ -15,7 +15,6 @@ import {
   MAX_BLS_TO_EXECUTION_CHANGES,
   MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
   MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD,
-  MAX_BYTES_PER_TRANSACTION,
   MAX_COMMITTEES_PER_SLOT,
   MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD,
   MAX_PAYLOAD_ATTESTATIONS,
@@ -174,7 +173,7 @@ describe("Gloas EIP-7688 SSZ types", () => {
     ]) {
       expect(type.limit, type.typeName).toBe(Number.MAX_SAFE_INTEGER);
     }
-    expect(ssz.gloas.Transaction.limitBytes).toBe(MAX_BYTES_PER_TRANSACTION);
+    expect(ssz.gloas.Transaction.limitBytes).toBe(ssz.gloas.BlockAccessList.limitBytes);
   });
 
   it("rejects Gloas blocks with legacy deposits when deserializing", () => {
