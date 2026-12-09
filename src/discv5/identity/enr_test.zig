@@ -7,6 +7,14 @@ const rlp = @import("../wire/rlp.zig");
 // A record list prefix of two bytes and the 66-byte signature item precede the signed content.
 const signed_content_offset = 68;
 
+const Bootnode = struct {
+    text: []const u8,
+    ip4: []const u8,
+    udp: u16,
+    ip6: ?[]const u8 = null,
+    udp6: u16 = 0,
+};
+
 test "ENR content hash identifies signed fields independently of signature nonce" {
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const original = try enr.Record.initTrusted(&key, 7, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } });
@@ -468,14 +476,6 @@ fn writePairs(writer: *rlp.Writer, pairs: []const [2][]const u8) !void {
 fn address(ip: []const u8, port: u16) !types.Address {
     return types.Address.fromNetwork(try types.Address.parseIpText(ip, port));
 }
-
-const Bootnode = struct {
-    text: []const u8,
-    ip4: []const u8,
-    udp: u16,
-    ip6: ?[]const u8 = null,
-    udp6: u16 = 0,
-};
 
 const bootnodes = [_]Bootnode{
     .{ .text = "enr:-Iu4QLm7bZGdAt9NSeJG0cEnJohWcQTQaI9wFLu3Q7eHIDfrI4cwtzvEW3F3VbG9XdFXlrHyFGeXPn9snTCQJ9bnMRABgmlkgnY0gmlwhAOTJQCJc2VjcDI1NmsxoQIZdZD6tDYpkpEfVo5bgiU8MGRjhcOmHGD2nErK0UKRrIN0Y3CCIyiDdWRwgiMo", .ip4 = "3.147.37.0", .udp = 9000 },
