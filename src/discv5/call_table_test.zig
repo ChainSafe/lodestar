@@ -51,7 +51,19 @@ test "call table owns encoded request bytes and tracks challenge nonce" {
     try table.markSent(handle, &nonce, 10);
     try std.testing.expectEqual(
         handle,
+        (try table.matchChallenge(peer.address, &nonce, 9)).?,
+    );
+    try std.testing.expectEqual(
+        handle,
+        (try table.matchChallenge(peer.address, &nonce, 9)).?,
+    );
+    try std.testing.expectEqual(
+        handle,
         (try table.acceptChallenge(peer.address, &nonce, 9)).?,
+    );
+    try std.testing.expectError(
+        error.HandshakeAttempted,
+        table.matchChallenge(peer.address, &nonce, 9),
     );
     try std.testing.expectError(
         error.HandshakeAttempted,

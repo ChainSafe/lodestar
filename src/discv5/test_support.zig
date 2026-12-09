@@ -176,13 +176,19 @@ pub fn handshakeEntropy(seed: u8) Channel.HandshakeEntropy {
     };
 }
 
-pub fn receiveArgs(now_ms: u64, seed: u8) Engine.ReceiveArgs {
-    return .{
-        .now_ms = now_ms,
-        .entropy = .{
-            .challenge = challengeEntropy(seed),
-            .handshake = handshakeEntropy(seed +% 2),
-        },
+pub fn receiveEngine(
+    engine: *Engine,
+    raw: []const u8,
+    from: types.Address,
+    now_ms: u64,
+    seed: u8,
+    scratch: *Engine.Scratch,
+    out: []u8,
+) Engine.Error!Engine.Outcome {
+    return switch (try engine.receive(raw, from, now_ms, scratch, out)) {
+        .done => |outcome| outcome,
+        .needs_challenge => |pending| engine.finishChallenge(pending, &challengeEntropy(seed), now_ms, out),
+        .needs_handshake => |pending| engine.finishHandshake(pending, &handshakeEntropy(seed +% 2), now_ms, out),
     };
 }
 

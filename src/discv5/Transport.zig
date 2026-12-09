@@ -205,20 +205,18 @@ fn processDatagram(
     datagram: SocketPair.Datagram,
     result: *AdvanceResult,
 ) Error!void {
-    const outcome = try self.engine.receiveEstablished(datagram.bytes, datagram.from, result.now_ms, &self.scratch) orelse admitted: {
-        if (!self.engine.admitDatagram(&datagram.from, result.now_ms)) {
-            result.datagram = .{ .rejected = .admission_limited };
-            return;
-        }
-        var entropy = try receiveEntropy(io);
-        defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-        break :admitted try self.engine.receiveAdmitted(
-            &self.output,
-            datagram.bytes,
-            datagram.from,
-            .{ .now_ms = result.now_ms, .entropy = entropy },
-            &self.scratch,
-        );
+    const outcome = switch (try self.engine.receive(datagram.bytes, datagram.from, result.now_ms, &self.scratch, &self.output)) {
+        .done => |outcome| outcome,
+        .needs_challenge => |pending| blk: {
+            var entropy = try randomEntropy(Engine.ChallengeEntropy, io);
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
+            break :blk try self.engine.finishChallenge(pending, &entropy, result.now_ms, &self.output);
+        },
+        .needs_handshake => |pending| blk: {
+            var entropy = try randomEntropy(Engine.HandshakeEntropy, io);
+            defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
+            break :blk try self.engine.finishHandshake(pending, &entropy, result.now_ms, &self.output);
+        },
     };
     const accepted = switch (outcome) {
         .accepted => |accepted| accepted,
@@ -304,13 +302,11 @@ fn requestId(io: std.Io) std.Io.RandomSecureError!message.RequestId {
 }
 
 fn startEntropy(io: std.Io) std.Io.RandomSecureError!Engine.StartEntropy {
-    var entropy: Engine.StartEntropy = undefined;
-    try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
-    return entropy;
+    return randomEntropy(Engine.StartEntropy, io);
 }
 
-fn receiveEntropy(io: std.Io) std.Io.RandomSecureError!Engine.ReceiveEntropy {
-    var entropy: Engine.ReceiveEntropy = undefined;
+fn randomEntropy(comptime T: type, io: std.Io) std.Io.RandomSecureError!T {
+    var entropy: T = undefined;
     try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
     return entropy;
 }

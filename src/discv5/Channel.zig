@@ -72,29 +72,14 @@ pub const Sealed = struct {
 pub const Authenticated = struct {
     peer: types.Endpoint,
     nonce: [constants.nonce_size]u8,
+    /// Borrows scratch until the next decrypt.
     plaintext: []const u8,
     record: ?enr.Record,
 };
 
-pub const Unauthenticated = struct {
-    peer: types.Endpoint,
-    request_nonce: [constants.nonce_size]u8,
-};
-
-pub const Whoareyou = struct {
-    from: types.Address,
-    request_nonce: [constants.nonce_size]u8,
-    /// The unmasked 63-byte WHOAREYOU packet, which both sides use as the key agreement salt.
-    challenge_data: [constants.whoareyou_packet_size]u8,
-    enr_sequence: u64,
-};
-
-/// The classification of one datagram. Only `authenticated` carries plaintext, and that
-/// plaintext borrows scratch until the next receive.
-pub const Inbound = union(enum) {
+/// Result of verifying an inbound handshake packet against a pending challenge.
+pub const HandshakeResult = union(enum) {
     authenticated: Authenticated,
-    unauthenticated: Unauthenticated,
-    whoareyou: Whoareyou,
     rejected: types.RejectReason,
 };
 
@@ -220,86 +205,64 @@ pub fn sealEstablished(
     );
 }
 
-/// Attempts only ordinary session authentication. A miss performs no handshake work and
-/// creates no challenge; callers must apply admission before recovery. Exact endpoint and
-/// node-id lookup plus a valid primary or alternate key tag are required for success.
-/// Header unmasking and up to two AEAD attempts are bounded per packet, not globally.
-/// Like `receive`, plaintext borrows scratch and successful authentication refreshes the session.
-pub fn receiveEstablished(
-    self: *Channel,
+/// Unmasks and structurally validates one datagram. Never proves sender identity; the result
+/// borrows `raw` and `scratch.packet_decode` until either is reused.
+pub fn decode(
+    self: *const Channel,
     raw: []const u8,
+    scratch: *Scratch,
+) packet.Error!packet.Packet {
+    return packet.decode(raw, &self.local_record.node_id, &scratch.packet_decode);
+}
+
+/// Attempts ordinary session authentication on a decoded `.message` packet using the primary
+/// or alternate read key. A miss performs no handshake work and creates no challenge.
+/// Plaintext borrows `scratch.packet_decrypt` until the next decrypt; success refreshes the session.
+pub fn openOrdinary(
+    self: *Channel,
+    decoded: *const packet.Packet,
     from: types.Address,
     now_ms: u64,
     scratch: *Scratch,
 ) ?Authenticated {
-    const decoded = packet.decode(raw, &self.local_record.node_id, &scratch.packet_decode) catch return null;
-    const ordinary = switch (decoded.form) {
-        .message => |ordinary| ordinary,
-        else => return null,
+    const ordinary = decoded.form.message;
+    const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
+    const session = self.sessions.get(peer) orelse return null;
+    const plaintext = packet.decrypt(
+        decoded,
+        &session.value.read_key,
+        &scratch.packet_decrypt,
+    ) catch |err| retry: switch (err) {
+        error.DecryptionFailed => {
+            const alternate_key = if (session.alternate_read_key) |*key| key else return null;
+            break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch |alternate_err| switch (alternate_err) {
+                error.DecryptionFailed => return null,
+                else => unreachable,
+            };
+        },
+        else => unreachable,
     };
-    return switch (self.receiveOrdinary(&decoded, .{ .node_id = ordinary.source_id, .address = from }, now_ms, scratch)) {
-        .authenticated => |authenticated| authenticated,
-        else => null,
+    const refreshed = self.sessions.refresh(peer, now_ms);
+    std.debug.assert(refreshed);
+    return .{
+        .peer = peer,
+        .nonce = decoded.static_header.nonce,
+        .plaintext = plaintext,
+        .record = null,
     };
 }
 
-/// Classifies one datagram. This never fails, since every peer-caused problem is reported as
-/// `rejected`. Direct callers must bound their own input rate; Engine attempts established
-/// authentication before admitting recovery and handshake work.
-pub fn receive(
+/// Re-encodes an existing live WHOAREYOU unchanged without spending admission or entropy.
+/// Returns null when no live challenge exists for `peer`.
+pub fn resendChallenge(
     self: *Channel,
-    raw: []const u8,
-    from: types.Address,
+    out: []u8,
+    peer: types.Endpoint,
     now_ms: u64,
-    scratch: *Scratch,
-) Inbound {
-    return self.receivePacket(raw, from, now_ms, scratch, true);
-}
-
-/// Continues after `receiveEstablished` returned null for this same datagram and session
-/// state. Admission belongs to the caller. Re-decodes the bounded header, but does not
-/// repeat failed ordinary-session AEAD attempts. Direct callers should use `receive`.
-pub fn receiveAfterSessionMiss(
-    self: *Channel,
-    raw: []const u8,
-    from: types.Address,
-    now_ms: u64,
-    scratch: *Scratch,
-) Inbound {
-    return self.receivePacket(raw, from, now_ms, scratch, false);
-}
-
-fn receivePacket(
-    self: *Channel,
-    raw: []const u8,
-    from: types.Address,
-    now_ms: u64,
-    scratch: *Scratch,
-    try_session: bool,
-) Inbound {
-    const decoded = packet.decode(raw, &self.local_record.node_id, &scratch.packet_decode) catch
-        return rejected(.malformed_packet);
-    return switch (decoded.form) {
-        .message => |ordinary| if (try_session) self.receiveOrdinary(
-            &decoded,
-            .{ .node_id = ordinary.source_id, .address = from },
-            now_ms,
-            scratch,
-        ) else unauthenticated(&decoded, .{ .node_id = ordinary.source_id, .address = from }),
-        .whoareyou => |who| .{ .whoareyou = .{
-            .from = from,
-            .request_nonce = decoded.static_header.nonce,
-            .challenge_data = decoded.associated_data[0..constants.whoareyou_packet_size].*,
-            .enr_sequence = who.enr_sequence,
-        } },
-        .handshake => |authdata| self.receiveHandshake(
-            &decoded,
-            authdata,
-            .{ .node_id = authdata.source_id, .address = from },
-            now_ms,
-            scratch,
-        ),
-    };
+) Error!?u16 {
+    const pending = self.liveChallenge(peer, now_ms) orelse return null;
+    const resent = try packet.resendWhoareyou(out, &peer.node_id, &pending.data);
+    return @intCast(resent.len);
 }
 
 /// Sends a WHOAREYOU for the packet that carried `request_nonce`. `known` sets the ENR sequence
@@ -317,10 +280,7 @@ pub fn challenge(
     entropy: *const ChallengeEntropy,
     now_ms: u64,
 ) Error!u16 {
-    if (self.liveChallenge(peer, now_ms)) |pending| {
-        const resent = try packet.resendWhoareyou(out, &peer.node_id, &pending.data);
-        return @intCast(resent.len);
-    }
+    if (try self.resendChallenge(out, peer, now_ms)) |len| return len;
     if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
     if (!self.admission.allowChallenge(share, &peer.address, now_ms)) return error.AdmissionLimited;
     var challenge_data: [constants.whoareyou_packet_size]u8 = undefined;
@@ -404,74 +364,45 @@ pub fn nextDeadlineMs(self: *const Channel) ?u64 {
     );
 }
 
-fn receiveOrdinary(
+/// Verifies a decoded `.handshake` packet against the pending challenge for `(source_id, from)`,
+/// derives and installs the new session, and decrypts the carried request. Plaintext borrows
+/// `scratch.packet_decrypt` until the next decrypt.
+pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,
-    peer: types.Endpoint,
+    from: types.Address,
     now_ms: u64,
     scratch: *Scratch,
-) Inbound {
-    const session = self.sessions.get(peer) orelse return unauthenticated(decoded, peer);
-    const plaintext = packet.decrypt(
-        decoded,
-        &session.value.read_key,
-        &scratch.packet_decrypt,
-    ) catch |err| retry: switch (err) {
-        error.DecryptionFailed => {
-            const alternate_key = if (session.alternate_read_key) |*key| key else return unauthenticated(decoded, peer);
-            break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch |alternate_err|
-                return switch (alternate_err) {
-                    error.DecryptionFailed => unauthenticated(decoded, peer),
-                    else => rejected(.malformed_packet),
-                };
-        },
-        else => return rejected(.malformed_packet),
-    };
-    const refreshed = self.sessions.refresh(peer, now_ms);
-    std.debug.assert(refreshed);
-    return .{ .authenticated = .{
-        .peer = peer,
-        .nonce = decoded.static_header.nonce,
-        .plaintext = plaintext,
-        .record = null,
-    } };
-}
-
-fn receiveHandshake(
-    self: *Channel,
-    decoded: *const packet.Packet,
-    authdata: packet.HandshakeAuthdata,
-    peer: types.Endpoint,
-    now_ms: u64,
-    scratch: *Scratch,
-) Inbound {
+) HandshakeResult {
+    const authdata = decoded.form.handshake;
+    const peer: types.Endpoint = .{ .node_id = authdata.source_id, .address = from };
     const stored = self.liveChallenge(peer, now_ms) orelse
-        return rejected(.unexpected_handshake);
-    if (!self.admission.allow(.handshake, &peer.address, now_ms)) return rejected(.admission_limited);
+        return .{ .rejected = .unexpected_handshake };
+    if (!self.admission.allow(.handshake, &peer.address, now_ms)) return .{ .rejected = .admission_limited };
     // Failed authentication may retry, but each attempt spends a fixed per-challenge budget.
     self.sessions.useChallengeAttempt(peer);
     const identity = selectIdentity(authdata.enr, stored.known, &peer.node_id) catch |err|
-        return rejected(switch (err) {
+        return .{ .rejected = switch (err) {
             error.MissingIdentity => .invalid_handshake,
             else => .invalid_record,
-        });
+        } };
     handshake.verifyProof(
         authdata.id_signature,
         &identity.public_key,
         &stored.data,
         authdata.ephemeral_key,
         &self.local_record.node_id,
-    ) catch return rejected(.invalid_handshake);
+    ) catch return .{ .rejected = .invalid_handshake };
     var keys = handshake.deriveKeys(
         &self.local_key,
         authdata.ephemeral_key,
         &peer.node_id,
         &self.local_record.node_id,
         &stored.data,
-    ) catch return rejected(.invalid_handshake);
+    ) catch return .{ .rejected = .invalid_handshake };
     defer std.crypto.secureZero(u8, std.mem.asBytes(&keys));
     const plaintext = packet.decrypt(decoded, &keys.initiator, &scratch.packet_decrypt) catch
-        return rejected(.invalid_handshake);
+        return .{ .rejected = .invalid_handshake };
     self.sessions.removeChallenge(peer);
     var active = SessionStore.Session{
         .read_key = keys.initiator,
@@ -521,17 +452,6 @@ fn encodeOrdinary(
 /// Returns the nonce `answerChallenge` will use for `entropy`, so a caller can reserve it first.
 pub fn handshakeNonce(entropy: *const HandshakeEntropy) [constants.nonce_size]u8 {
     return SessionStore.makeNonce(SessionStore.first_nonce_counter, &entropy.nonce_tail);
-}
-
-fn rejected(reason: types.RejectReason) Inbound {
-    return .{ .rejected = reason };
-}
-
-fn unauthenticated(decoded: *const packet.Packet, peer: types.Endpoint) Inbound {
-    return .{ .unauthenticated = .{
-        .peer = peer,
-        .request_nonce = decoded.static_header.nonce,
-    } };
 }
 
 fn selectIdentity(
