@@ -59,14 +59,6 @@ const Nodes = struct {
     }
 };
 
-fn loopback(last: u8, port: u16) types.Address {
-    return .{ .ip4 = .{ .octets = .{ 127, 0, 0, last }, .port = port } };
-}
-
-fn ping(id: u8, sequence: u64) !message.Message {
-    return .{ .ping = .{ .request_id = try message.RequestId.init(&.{id}), .enr_sequence = sequence } };
-}
-
 /// Records whether each datagram carried a source pin, then sends it.
 const Pins = struct {
     pinned: [8]bool = undefined,
@@ -81,6 +73,14 @@ const Pins = struct {
         return io.vtable.operate(io.userdata, operation);
     }
 };
+
+fn loopback(last: u8, port: u16) types.Address {
+    return .{ .ip4 = .{ .octets = .{ 127, 0, 0, last }, .port = port } };
+}
+
+fn ping(id: u8, sequence: u64) !message.Message {
+    return .{ .ping = .{ .request_id = try message.RequestId.init(&.{id}), .enr_sequence = sequence } };
+}
 
 test "a wildcard node answers every packet from the address its request was sent to" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;

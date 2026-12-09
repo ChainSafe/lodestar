@@ -17,6 +17,154 @@ const keyPair = test_support.keyPair;
 const loopback = test_support.loopback;
 const sealEntropy = test_support.sealEntropy;
 
+const Pair = struct {
+    address_a: types.Address,
+    address_b: types.Address,
+    record_a: enr.Record,
+    record_b: enr.Record,
+    node_a: Channel,
+    node_b: Channel,
+    scratch: Channel.Scratch,
+    a_to_b: [constants.packet_size_max]u8,
+    b_to_a: [constants.packet_size_max]u8,
+
+    fn init(self: *Pair) !void {
+        try self.initSequence(1);
+    }
+
+    fn initSequence(self: *Pair, sequence: u64) !void {
+        self.address_a = loopback(1, 9_001);
+        self.address_b = loopback(2, 9_002);
+        const key_a = try keyPair(0x11);
+        const key_b = try keyPair(0x22);
+        self.record_a = try enr.Record.initTrusted(&key_a, sequence, self.address_a);
+        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.address_b);
+        try self.node_a.init(std.testing.allocator, key_a, self.record_a, channelConfig());
+        errdefer self.node_a.deinit(std.testing.allocator);
+        try self.node_b.init(std.testing.allocator, key_b, self.record_b, channelConfig());
+        self.scratch = .{};
+    }
+
+    fn deinit(self: *Pair) void {
+        self.node_b.deinit(std.testing.allocator);
+        self.node_a.deinit(std.testing.allocator);
+    }
+
+    fn peerA(self: *const Pair) types.Endpoint {
+        return .{ .node_id = self.record_a.node_id, .address = self.address_a };
+    }
+
+    fn peerB(self: *const Pair) types.Endpoint {
+        return .{ .node_id = self.record_b.node_id, .address = self.address_b };
+    }
+
+    fn identityA(self: *const Pair) Channel.KnownIdentity {
+        return .{ .sequence = self.record_a.sequence, .public_key = self.record_a.public_key };
+    }
+
+    /// A sends a cold packet and B challenges it. Returns the WHOAREYOU as A decoded it.
+    fn challenge(
+        self: *Pair,
+        plaintext: []const u8,
+        known: ?Channel.KnownIdentity,
+        now_ms: u64,
+    ) !Channel.Whoareyou {
+        const seal_entropy = sealEntropy(0x10);
+        const sealed = try self.node_a.seal(
+            &self.a_to_b,
+            self.peerB(),
+            plaintext,
+            &seal_entropy,
+            now_ms,
+        );
+        const inbound = self.node_b.receive(
+            self.a_to_b[0..sealed.packet_length],
+            self.address_a,
+            now_ms,
+            &self.scratch,
+        );
+        try std.testing.expect(inbound == .unauthenticated);
+        try std.testing.expectEqual(sealed.nonce, inbound.unauthenticated.request_nonce);
+        const challenge_entropy = challengeEntropy(0x20);
+        const length = try self.node_b.challenge(
+            &self.b_to_a,
+            inbound.unauthenticated.peer,
+            &inbound.unauthenticated.request_nonce,
+            known,
+            .open,
+            &challenge_entropy,
+            now_ms,
+        );
+        try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), length);
+        const who = self.node_a.receive(
+            self.b_to_a[0..length],
+            self.address_b,
+            now_ms,
+            &self.scratch,
+        );
+        try std.testing.expect(who == .whoareyou);
+        try std.testing.expectEqual(sealed.nonce, who.whoareyou.request_nonce);
+        return who.whoareyou;
+    }
+
+    /// Runs `challenge` and answers it. Returns the handshake packet length in `a_to_b`.
+    fn challengeAndHandshake(
+        self: *Pair,
+        plaintext: []const u8,
+        known: ?Channel.KnownIdentity,
+        now_ms: u64,
+    ) !u16 {
+        const who = try self.challenge(plaintext, known, now_ms);
+        const entropy = handshakeEntropy(0x30);
+        const handshake = try self.node_a.answerChallenge(&self.a_to_b, .{
+            .peer = self.peerB(),
+            .remote_public_key = &self.record_b.public_key,
+            .plaintext = plaintext,
+            .challenge_data = &who.challenge_data,
+            .enr_sequence = who.enr_sequence,
+            .entropy = &entropy,
+            .now_ms = now_ms,
+        });
+        try std.testing.expectEqual(Channel.handshakeNonce(&entropy), handshake.nonce);
+        return handshake.packet_length;
+    }
+};
+
+const VectorNode = struct {
+    channel: Channel,
+    scratch: Channel.Scratch,
+
+    fn init(self: *VectorNode) !void {
+        const key_a = try crypto.keyPairFromSecret(&vector_key_a);
+        const record_a = try enr.Record.initTrusted(&key_a, 1, vector_peer_a.address);
+        try std.testing.expectEqual(vector_id_a, record_a.node_id);
+        const key_b = try crypto.keyPairFromSecret(&vector_key_b);
+        const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 30_303));
+        try std.testing.expectEqual(vector_id_b, record_b.node_id);
+        try self.channel.init(std.testing.allocator, key_b, record_b, channelConfig());
+        self.scratch = .{};
+    }
+
+    fn deinit(self: *VectorNode) void {
+        self.channel.deinit(std.testing.allocator);
+    }
+
+    fn issueChallenge(
+        self: *VectorNode,
+        known: ?Channel.KnownIdentity,
+        expected: [constants.whoareyou_packet_size]u8,
+    ) !void {
+        var out: [constants.whoareyou_packet_size]u8 = undefined;
+        const entropy: Channel.ChallengeEntropy = .{
+            .masking_iv = @as([16]u8, @splat(0)),
+            .id_nonce = hexBytes(16, "0102030405060708090a0b0c0d0e0f10"),
+        };
+        const nonce = hexBytes(12, "0102030405060708090a0b0c");
+        _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, .open, &entropy, 0);
+        try std.testing.expectEqual(expected, self.channel.sessions.getChallenge(vector_peer_a).?.data);
+    }
+};
+
 test "cold packet is challenged and the handshake delivers the sender record" {
     var pair: Pair = undefined;
     try pair.init();
@@ -586,119 +734,6 @@ fn allocateChannel(allocator: std.mem.Allocator) !void {
     defer channel.deinit(allocator);
 }
 
-const Pair = struct {
-    address_a: types.Address,
-    address_b: types.Address,
-    record_a: enr.Record,
-    record_b: enr.Record,
-    node_a: Channel,
-    node_b: Channel,
-    scratch: Channel.Scratch,
-    a_to_b: [constants.packet_size_max]u8,
-    b_to_a: [constants.packet_size_max]u8,
-
-    fn init(self: *Pair) !void {
-        try self.initSequence(1);
-    }
-
-    fn initSequence(self: *Pair, sequence: u64) !void {
-        self.address_a = loopback(1, 9_001);
-        self.address_b = loopback(2, 9_002);
-        const key_a = try keyPair(0x11);
-        const key_b = try keyPair(0x22);
-        self.record_a = try enr.Record.initTrusted(&key_a, sequence, self.address_a);
-        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.address_b);
-        try self.node_a.init(std.testing.allocator, key_a, self.record_a, channelConfig());
-        errdefer self.node_a.deinit(std.testing.allocator);
-        try self.node_b.init(std.testing.allocator, key_b, self.record_b, channelConfig());
-        self.scratch = .{};
-    }
-
-    fn deinit(self: *Pair) void {
-        self.node_b.deinit(std.testing.allocator);
-        self.node_a.deinit(std.testing.allocator);
-    }
-
-    fn peerA(self: *const Pair) types.Endpoint {
-        return .{ .node_id = self.record_a.node_id, .address = self.address_a };
-    }
-
-    fn peerB(self: *const Pair) types.Endpoint {
-        return .{ .node_id = self.record_b.node_id, .address = self.address_b };
-    }
-
-    fn identityA(self: *const Pair) Channel.KnownIdentity {
-        return .{ .sequence = self.record_a.sequence, .public_key = self.record_a.public_key };
-    }
-
-    /// A sends a cold packet and B challenges it. Returns the WHOAREYOU as A decoded it.
-    fn challenge(
-        self: *Pair,
-        plaintext: []const u8,
-        known: ?Channel.KnownIdentity,
-        now_ms: u64,
-    ) !Channel.Whoareyou {
-        const seal_entropy = sealEntropy(0x10);
-        const sealed = try self.node_a.seal(
-            &self.a_to_b,
-            self.peerB(),
-            plaintext,
-            &seal_entropy,
-            now_ms,
-        );
-        const inbound = self.node_b.receive(
-            self.a_to_b[0..sealed.packet_length],
-            self.address_a,
-            now_ms,
-            &self.scratch,
-        );
-        try std.testing.expect(inbound == .unauthenticated);
-        try std.testing.expectEqual(sealed.nonce, inbound.unauthenticated.request_nonce);
-        const challenge_entropy = challengeEntropy(0x20);
-        const length = try self.node_b.challenge(
-            &self.b_to_a,
-            inbound.unauthenticated.peer,
-            &inbound.unauthenticated.request_nonce,
-            known,
-            .open,
-            &challenge_entropy,
-            now_ms,
-        );
-        try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), length);
-        const who = self.node_a.receive(
-            self.b_to_a[0..length],
-            self.address_b,
-            now_ms,
-            &self.scratch,
-        );
-        try std.testing.expect(who == .whoareyou);
-        try std.testing.expectEqual(sealed.nonce, who.whoareyou.request_nonce);
-        return who.whoareyou;
-    }
-
-    /// Runs `challenge` and answers it. Returns the handshake packet length in `a_to_b`.
-    fn challengeAndHandshake(
-        self: *Pair,
-        plaintext: []const u8,
-        known: ?Channel.KnownIdentity,
-        now_ms: u64,
-    ) !u16 {
-        const who = try self.challenge(plaintext, known, now_ms);
-        const entropy = handshakeEntropy(0x30);
-        const handshake = try self.node_a.answerChallenge(&self.a_to_b, .{
-            .peer = self.peerB(),
-            .remote_public_key = &self.record_b.public_key,
-            .plaintext = plaintext,
-            .challenge_data = &who.challenge_data,
-            .enr_sequence = who.enr_sequence,
-            .entropy = &entropy,
-            .now_ms = now_ms,
-        });
-        try std.testing.expectEqual(Channel.handshakeNonce(&entropy), handshake.nonce);
-        return handshake.packet_length;
-    }
-};
-
 test "channel exposes the next challenge or idle session deadline" {
     var pair: Pair = undefined;
     try pair.init();
@@ -901,41 +936,6 @@ const vector_key_b = hexBytes(32, "66fb62bfbd66b9177a138c1e5cddbe4f7c30c343e94e6
 const vector_id_a = hexBytes(32, "aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb");
 const vector_id_b = hexBytes(32, "bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9");
 const vector_peer_a: types.Endpoint = .{ .node_id = vector_id_a, .address = loopback(1, 30_303) };
-
-const VectorNode = struct {
-    channel: Channel,
-    scratch: Channel.Scratch,
-
-    fn init(self: *VectorNode) !void {
-        const key_a = try crypto.keyPairFromSecret(&vector_key_a);
-        const record_a = try enr.Record.initTrusted(&key_a, 1, vector_peer_a.address);
-        try std.testing.expectEqual(vector_id_a, record_a.node_id);
-        const key_b = try crypto.keyPairFromSecret(&vector_key_b);
-        const record_b = try enr.Record.initTrusted(&key_b, 1, loopback(2, 30_303));
-        try std.testing.expectEqual(vector_id_b, record_b.node_id);
-        try self.channel.init(std.testing.allocator, key_b, record_b, channelConfig());
-        self.scratch = .{};
-    }
-
-    fn deinit(self: *VectorNode) void {
-        self.channel.deinit(std.testing.allocator);
-    }
-
-    fn issueChallenge(
-        self: *VectorNode,
-        known: ?Channel.KnownIdentity,
-        expected: [constants.whoareyou_packet_size]u8,
-    ) !void {
-        var out: [constants.whoareyou_packet_size]u8 = undefined;
-        const entropy: Channel.ChallengeEntropy = .{
-            .masking_iv = @as([16]u8, @splat(0)),
-            .id_nonce = hexBytes(16, "0102030405060708090a0b0c0d0e0f10"),
-        };
-        const nonce = hexBytes(12, "0102030405060708090a0b0c");
-        _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, .open, &entropy, 0);
-        try std.testing.expectEqual(expected, self.channel.sessions.getChallenge(vector_peer_a).?.data);
-    }
-};
 
 fn vectorChallengeData(sequence: u8) [constants.whoareyou_packet_size]u8 {
     var data = hexBytes(
