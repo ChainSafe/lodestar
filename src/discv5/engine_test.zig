@@ -587,7 +587,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     const refused = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(24, 0x30), &pair.scratch_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, refused.rejected);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challengeCount());
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenge_count);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.expire(1_000).sessions);
 }
 
@@ -612,7 +612,7 @@ test "alternate session read key authenticates without spoofable admission credi
     try std.testing.expect(received == .accepted);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challengeCount());
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
 }
 
 test "engine derives challenge storage from quotas and lifetime within the configured ceiling" {
@@ -733,7 +733,7 @@ test "an existing session does not exempt valid handshakes from admission" {
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .request);
         try std.testing.expect(received.accepted.event.request.record != null);
-        try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challengeCount());
+        try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
     }
 }
 
@@ -937,7 +937,7 @@ const Pair = struct {
         );
         try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
         try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessions.count());
-        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challengeCount());
+        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenge_count);
         return authenticated.accepted.event.request;
     }
 

@@ -250,10 +250,6 @@ pub fn nextDeadlineMs(
     return next;
 }
 
-pub fn challengeCount(self: *const SessionStore) usize {
-    return self.challenge_count;
-}
-
 fn findChallenge(self: *const SessionStore, peer: types.Endpoint) ?usize {
     for (self.challenges, 0..) |entry, index| {
         if (entry) |stored| if (stored.peer.eql(&peer)) return index;
