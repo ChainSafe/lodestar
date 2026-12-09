@@ -8,9 +8,10 @@ import {BeaconConfig} from "@lodestar/config";
 import {ATTESTATION_SUBNET_COUNT, PTC_SIZE, SLOTS_PER_EPOCH, TARGET_AGGREGATORS_PER_COMMITTEE} from "@lodestar/params";
 import {computeCommitteeCount, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
+import {NetworkConfig} from "../networkConfig.js";
 import {Eth2Context} from "./gossipsub.js";
 import {GossipType} from "./interface.js";
-import {stringifyGossipTopic} from "./topic.js";
+import {getCoreTopicsAtFork, stringifyGossipTopic} from "./topic.js";
 
 export const GOSSIP_D = 8;
 export const GOSSIP_D_LOW = 6;
@@ -28,6 +29,7 @@ const EXECUTION_PAYLOAD_WEIGHT = 0.5;
 const PAYLOAD_ATTESTATION_WEIGHT = 0.05;
 const EXECUTION_PAYLOAD_BID_WEIGHT = 0.05;
 const PROPOSER_PREFERENCES_WEIGHT = 0.05;
+const INVALID_MESSAGE_ONLY_WEIGHT = 0.05;
 
 const beaconAttestationSubnetWeight = 1 / ATTESTATION_SUBNET_COUNT;
 const maxPositiveScore =
@@ -86,12 +88,13 @@ type TopicScoreInput = {
  * Explanation of each param https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/gossipsub-v1.1.md#peer-scoring
  */
 export function computeGossipPeerScoreParams({
-  config,
+  networkConfig,
   eth2Context,
 }: {
-  config: BeaconConfig;
+  networkConfig: NetworkConfig;
   eth2Context: Eth2Context;
 }): Partial<PeerScoreParams> {
+  const {config} = networkConfig;
   const decayIntervalMs = config.SLOT_DURATION_MS;
   const decayToZero = 0.01;
   const epochDurationMs = config.SLOT_DURATION_MS * SLOTS_PER_EPOCH;
@@ -105,7 +108,7 @@ export function computeGossipPeerScoreParams({
   const topicScoreCap = maxPositiveScore * 0.5;
 
   const params = {
-    topics: getAllTopicsScoreParams(config, eth2Context, {
+    topics: getAllTopicsScoreParams(networkConfig, eth2Context, {
       epochDurationMs,
       slotDurationMs,
       scoreParameterDecayFn,
@@ -127,10 +130,11 @@ export function computeGossipPeerScoreParams({
 }
 
 function getAllTopicsScoreParams(
-  config: BeaconConfig,
+  networkConfig: NetworkConfig,
   eth2Context: Eth2Context,
   precomputedParams: PreComputedParams
 ): Record<string, TopicScoreParams> {
+  const {config} = networkConfig;
   const {epochDurationMs, slotDurationMs} = precomputedParams;
   const topicsParams: Record<string, TopicScoreParams> = {};
   // Gossipsub copies the score parameters at construction, including those for future subscriptions.
@@ -304,6 +308,17 @@ function getAllTopicsScoreParams(
       topicsParams[topicStr] = beaconAttestationParams;
     }
   }
+
+  const invalidMessageOnlyParams = getInvalidMessageOnlyTopicScoreParams(precomputedParams);
+  for (const boundary of boundaries) {
+    const topics = getCoreTopicsAtFork(networkConfig, boundary.fork, {
+      subscribeAllSubnets: true,
+      subscribeAllColumnSubnets: true,
+    });
+    for (const topic of topics) {
+      topicsParams[stringifyGossipTopic(config, {...topic, boundary})] ??= invalidMessageOnlyParams;
+    }
+  }
   return topicsParams;
 }
 
@@ -357,6 +372,30 @@ function getTopicScoreParams(
   params.invalidMessageDeliveriesWeight = (-1 * maxPositiveScore) / params.topicWeight;
   params.invalidMessageDeliveriesDecay = scoreParameterDecayFn(epochDurationMs * 50);
   return params;
+}
+
+function getInvalidMessageOnlyTopicScoreParams({
+  epochDurationMs,
+  scoreParameterDecayFn,
+}: PreComputedParams): TopicScoreParams {
+  return {
+    ...defaultTopicScoreParams,
+    topicWeight: INVALID_MESSAGE_ONLY_WEIGHT,
+    timeInMeshWeight: 0,
+    firstMessageDeliveriesWeight: 0,
+    firstMessageDeliveriesDecay: 0,
+    firstMessageDeliveriesCap: 0,
+    meshMessageDeliveriesWeight: 0,
+    meshMessageDeliveriesThreshold: 0,
+    meshMessageDeliveriesDecay: 0,
+    meshMessageDeliveriesCap: 0,
+    meshMessageDeliveriesWindow: 0,
+    meshMessageDeliveriesActivation: 0,
+    meshFailurePenaltyDecay: 0,
+    meshFailurePenaltyWeight: 0,
+    invalidMessageDeliveriesWeight: (-1 * maxPositiveScore) / INVALID_MESSAGE_ONLY_WEIGHT,
+    invalidMessageDeliveriesDecay: scoreParameterDecayFn(epochDurationMs * 50),
+  };
 }
 
 function scoreParameterDecayWithBase(decayTimeMs: number, decayIntervalMs: number, decayToZero: number): number {
