@@ -504,9 +504,9 @@ export function createLodestarMetrics(
         name: "pq_measurement_export_errors_total",
         help: "Total count of failed calls to export pq measurement records",
       }),
-      observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity"}>({
+      observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
         name: "pq_measurement_observation_losses_total",
-        help: "Total count of observations lost before a measurement record was made of them: for pq.aggregate_traffic in windows of every topic at once, for eth.cl.object_processed in gossip messages",
+        help: "Total count of observations lost before a measurement record was made of them: for pq.aggregate_traffic in windows of every topic at once, for eth.cl.object_processed in gossip messages, for the vote profiles in receipts, publications and subscription records",
         labelNames: ["event", "reason"],
       }),
     },

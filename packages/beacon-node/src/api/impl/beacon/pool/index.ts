@@ -9,8 +9,17 @@ import {
   isForkPostElectra,
   isForkPostGloas,
 } from "@lodestar/params";
-import {getGloasMessageTypes, isStatePostAltair} from "@lodestar/state-transition";
-import {AttesterSlashing, Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
+import {computeEpochAtSlot, getGloasMessageTypes, isStatePostAltair} from "@lodestar/state-transition";
+import {
+  AttesterSlashing,
+  Epoch,
+  SingleAttestation,
+  gloas,
+  isElectraAttestation,
+  pq,
+  ssz,
+  sszTypesFor,
+} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
   AttestationError,
@@ -179,7 +188,26 @@ export function getBeaconPoolApi({
               );
             }
 
-            const sentPeers = await network.publishBeaconAttestation(attestation, subnet);
+            const voteObserver = isForkPostElectra(fork)
+              ? chain.attestationTelemetry?.votePublication(
+                  slot,
+                  chain.config.forkBoundary2ForkDigestHex(
+                    chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))
+                  ),
+                  () => {
+                    const single = attestation as SingleAttestation<ForkPostElectra>;
+                    return {
+                      kind: "single_attestation",
+                      value: single,
+                      signedVoteRoot: isPqSingleAttestation(single)
+                        ? ssz.pq.SingleAttestation.hashTreeRoot(single)
+                        : ssz.electra.SingleAttestation.hashTreeRoot(single),
+                    };
+                  },
+                  subnet
+                )
+              : undefined;
+            const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
               indexedAttestation,
@@ -335,7 +363,23 @@ export function getBeaconPoolApi({
               data: payloadAttestationMessage,
             });
 
-            await network.publishPayloadAttestationMessage(payloadAttestationMessage);
+            const voteObserver = chain.ptcTelemetry?.votePublication(
+              slot,
+              chain.config.forkBoundary2ForkDigestHex(chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))),
+              () => ({
+                kind: "payload_attestation_message",
+                value: payloadAttestationMessage,
+                signedVoteRoot:
+                  chain.config.getForkName(slot) === ForkName.pq
+                    ? ssz.pq.PayloadAttestationMessage.hashTreeRoot(
+                        payloadAttestationMessage as pq.PayloadAttestationMessage
+                      )
+                    : ssz.gloas.PayloadAttestationMessage.hashTreeRoot(
+                        payloadAttestationMessage as gloas.PayloadAttestationMessage
+                      ),
+              })
+            );
+            await network.publishPayloadAttestationMessage(payloadAttestationMessage, voteObserver);
           } catch (e) {
             const logCtx = {
               slot: payloadAttestationMessage.data.slot,

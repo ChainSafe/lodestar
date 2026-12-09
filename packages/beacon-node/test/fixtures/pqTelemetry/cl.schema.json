@@ -12,7 +12,8 @@
         "eth.cl.object_publication",
         "eth.cl.object_received",
         "eth.cl.object_processed",
-        "eth.cl.object_stage"
+        "eth.cl.object_stage",
+        "eth.cl.attestation_subscription"
       ]
     },
     "node_id": {
@@ -409,7 +410,9 @@
           "type": "string",
           "enum": [
             "beacon_block",
-            "execution_payload_envelope"
+            "execution_payload_envelope",
+            "payload_attestation_message",
+            "single_attestation"
           ]
         },
         "hooks": {
@@ -451,7 +454,6 @@
               "replay"
             ]
           },
-          "minItems": 1,
           "maxItems": 5,
           "uniqueItems": true
         },
@@ -469,6 +471,14 @@
           "minItems": 0,
           "maxItems": 4,
           "uniqueItems": true
+        },
+        "receipt_identity": {
+          "type": "string",
+          "enum": [
+            "gossip_id",
+            "signed_vote_root",
+            "not_exposed"
+          ]
         }
       },
       "required": [
@@ -480,7 +490,73 @@
         "receive_sources",
         "publication_roles"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "object_kind": {
+                "enum": [
+                  "payload_attestation_message",
+                  "single_attestation"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "receipt_identity"
+            ],
+            "properties": {
+              "receive_sources": {
+                "items": {
+                  "enum": [
+                    "gossip",
+                    "rpc"
+                  ]
+                }
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "receipt_identity": {
+                      "const": "not_exposed"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "receive_sources": {
+                      "maxItems": 0
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "receive_sources": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "receipt_identity"
+              ]
+            },
+            "properties": {
+              "receive_sources": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
     },
     "context": {
       "type": "object",
@@ -581,10 +657,16 @@
           "type": "object",
           "properties": {
             "dedup_slots": {
-              "const": 64
+              "enum": [
+                64,
+                4
+              ]
             },
             "max_tracked_receipts": {
-              "const": 4096
+              "enum": [
+                4096,
+                16384
+              ]
             },
             "summary_timeout_slots": {
               "const": 2
@@ -596,6 +678,15 @@
             "summary_timeout_slots"
           ],
           "additionalProperties": false
+        },
+        "attestation_sampling": {
+          "$ref": "#/$defs/vote_slot_sampling"
+        },
+        "attestation_subscriptions": {
+          "$ref": "#/$defs/hook"
+        },
+        "ptc_sampling": {
+          "$ref": "#/$defs/vote_slot_sampling"
         }
       },
       "required": [
@@ -610,7 +701,122 @@
         "coverage",
         "limits"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentSchemas": {
+        "ptc_sampling": {
+          "properties": {
+            "coverage": {
+              "contains": {
+                "properties": {
+                  "object_kind": {
+                    "const": "payload_attestation_message"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "coverage": {
+                "contains": {
+                  "properties": {
+                    "object_kind": {
+                      "enum": [
+                        "payload_attestation_message",
+                        "single_attestation"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "coverage": {
+                "maxItems": 1
+              },
+              "limits": {
+                "properties": {
+                  "dedup_slots": {
+                    "const": 4
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "limits": {
+                "properties": {
+                  "dedup_slots": {
+                    "const": 64
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "coverage": {
+                "contains": {
+                  "properties": {
+                    "object_kind": {
+                      "const": "single_attestation"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "attestation_sampling",
+              "attestation_subscriptions"
+            ],
+            "properties": {
+              "limits": {
+                "properties": {
+                  "max_tracked_receipts": {
+                    "const": 16384
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "attestation_sampling"
+                  ]
+                },
+                {
+                  "required": [
+                    "attestation_subscriptions"
+                  ]
+                }
+              ]
+            },
+            "properties": {
+              "limits": {
+                "properties": {
+                  "max_tracked_receipts": {
+                    "const": 4096
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "object_publication": {
       "type": "object",
@@ -622,12 +828,12 @@
           "type": "string",
           "enum": [
             "beacon_block",
-            "execution_payload_envelope"
+            "execution_payload_envelope",
+            "payload_attestation_message",
+            "single_attestation"
           ]
         },
-        "object": {
-          "$ref": "#/$defs/object"
-        },
+        "object": {},
         "message": {
           "$ref": "#/$defs/message"
         },
@@ -654,6 +860,9 @@
         },
         "closed": {
           "$ref": "#/$defs/closed"
+        },
+        "attestation_subnet": {
+          "$ref": "#/$defs/attestation_subnet"
         }
       },
       "required": [
@@ -844,6 +1053,66 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_kind": {
+                "const": "payload_attestation_message"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "object": {
+                "$ref": "#/$defs/payload_attestation_message"
+              }
+            }
+          },
+          "else": {
+            "if": {
+              "properties": {
+                "object_kind": {
+                  "const": "single_attestation"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "attestation_subnet"
+              ],
+              "properties": {
+                "object": {
+                  "$ref": "#/$defs/single_attestation"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "object": {
+                  "$ref": "#/$defs/object"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "object_kind": {
+                  "const": "single_attestation"
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "attestation_subnet"
+              ]
+            }
+          }
         }
       ]
     },
@@ -857,7 +1126,9 @@
           "type": "string",
           "enum": [
             "beacon_block",
-            "execution_payload_envelope"
+            "execution_payload_envelope",
+            "payload_attestation_message",
+            "single_attestation"
           ]
         },
         "message": {
@@ -875,6 +1146,10 @@
         },
         "received": {
           "$ref": "#/$defs/time"
+        },
+        "object": {},
+        "attestation_subnet": {
+          "$ref": "#/$defs/attestation_subnet"
         }
       },
       "required": [
@@ -884,7 +1159,101 @@
         "source",
         "received"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "object_kind": {
+                "enum": [
+                  "payload_attestation_message",
+                  "single_attestation"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "object"
+            ],
+            "properties": {
+              "source": {
+                "enum": [
+                  "gossip",
+                  "rpc"
+                ]
+              },
+              "object": {
+                "properties": {
+                  "fork_digest": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "anyOf": [
+              {
+                "properties": {
+                  "message": {
+                    "required": [
+                      "gossip_id"
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "object": {
+                    "properties": {
+                      "signed_vote_root": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "object"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_kind": {
+                "const": "single_attestation"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "attestation_subnet"
+            ],
+            "properties": {
+              "object": {
+                "$ref": "#/$defs/single_attestation"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "attestation_subnet"
+              ]
+            },
+            "properties": {
+              "object": {
+                "$ref": "#/$defs/payload_attestation_message"
+              }
+            }
+          }
+        }
+      ]
     },
     "object_processed": {
       "type": "object",
@@ -1815,6 +2184,231 @@
           "additionalProperties": false
         }
       ]
+    },
+    "payload_attestation_message": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "payload_attestation_message"
+        },
+        "fork_digest": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{8}$"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "missing": {
+                  "const": "not_exposed"
+                }
+              },
+              "required": [
+                "missing"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "validator_index": {
+          "$ref": "#/$defs/uint64_decimal"
+        },
+        "beacon_block_root": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "payload_present": {
+          "type": "boolean"
+        },
+        "blob_data_available": {
+          "type": "boolean"
+        },
+        "signed_vote_root": {
+          "$ref": "#/$defs/root_or_missing"
+        }
+      },
+      "required": [
+        "kind",
+        "fork_digest",
+        "slot",
+        "validator_index",
+        "beacon_block_root",
+        "payload_present",
+        "blob_data_available",
+        "signed_vote_root"
+      ],
+      "additionalProperties": false
+    },
+    "fork_digest": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{8}$"
+    },
+    "attestation_subnet": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 63
+        },
+        {
+          "type": "object",
+          "properties": {
+            "missing": {
+              "const": "not_exposed"
+            }
+          },
+          "required": [
+            "missing"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "single_attestation": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "single_attestation"
+        },
+        "fork_digest": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/fork_digest"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "missing": {
+                  "const": "not_exposed"
+                }
+              },
+              "required": [
+                "missing"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "slot": {
+          "$ref": "#/$defs/count"
+        },
+        "committee_index": {
+          "$ref": "#/$defs/uint64_decimal"
+        },
+        "attester_index": {
+          "$ref": "#/$defs/uint64_decimal"
+        },
+        "beacon_block_root": {
+          "$ref": "#/$defs/root"
+        },
+        "signed_vote_root": {
+          "$ref": "#/$defs/root_or_missing"
+        }
+      },
+      "required": [
+        "kind",
+        "fork_digest",
+        "slot",
+        "committee_index",
+        "attester_index",
+        "beacon_block_root",
+        "signed_vote_root"
+      ],
+      "additionalProperties": false
+    },
+    "vote_slot_sampling": {
+      "type": "object",
+      "properties": {
+        "slots_per_epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "slot_positions": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "slots_per_epoch",
+        "slot_positions"
+      ],
+      "additionalProperties": false
+    },
+    "attestation_subscription": {
+      "type": "object",
+      "properties": {
+        "fork_digest": {
+          "$ref": "#/$defs/fork_digest"
+        },
+        "subscription_seq": {
+          "$ref": "#/$defs/count"
+        },
+        "operation": {
+          "type": "string",
+          "enum": [
+            "snapshot",
+            "subscribe",
+            "unsubscribe"
+          ]
+        },
+        "subnets": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "uniqueItems": true,
+          "maxItems": 64
+        },
+        "observed": {
+          "$ref": "#/$defs/time"
+        }
+      },
+      "required": [
+        "fork_digest",
+        "subscription_seq",
+        "operation",
+        "subnets",
+        "observed"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "subscribe",
+                  "unsubscribe"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "subnets": {
+                "minItems": 1,
+                "maxItems": 1
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [
@@ -1894,6 +2488,22 @@
         "properties": {
           "data": {
             "$ref": "#/$defs/object_stage"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_name": {
+            "const": "eth.cl.attestation_subscription"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/attestation_subscription"
           }
         }
       }

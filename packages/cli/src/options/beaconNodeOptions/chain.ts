@@ -1,6 +1,13 @@
-import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
+import {
+  ArchiveMode,
+  DEFAULT_ARCHIVE_MODE,
+  IBeaconNodeOptions,
+  defaultOptions,
+  parseVoteSlotPositions,
+} from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
+import {YargsError} from "../../util/index.js";
 import {CircuitBreakerArgs} from "./builder.js";
 
 export type ChainArgs = {
@@ -32,6 +39,8 @@ export type ChainArgs = {
   pqTimingOutput?: string;
   pqMeasurement?: boolean;
   telemetryEvents?: string;
+  telemetryPtcSlots?: string;
+  telemetryAttestationSlots?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -121,7 +130,21 @@ export const options: CliCommandOptions<ChainArgs> = {
   telemetryEvents: {
     type: "string",
     description:
-      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of pq aggregates, proofs and duties, and `cl`, the events of blocks and payload envelopes. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of pq aggregates, proofs and duties, `cl`, the events of blocks and payload envelopes, `cl-ptc`, the publication and receipt of individual PTC votes, and `cl-attestation`, those of individual attestations with the subnet subscription history. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+    group: "chain",
+  },
+
+  telemetryPtcSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-ptc` telemetry measures, comma-separated. Without it, every slot is measured",
+    group: "chain",
+  },
+
+  telemetryAttestationSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-attestation` telemetry measures, comma-separated. Without it, every slot is measured",
     group: "chain",
   },
 
@@ -396,3 +419,27 @@ An existing large database is pruned gradually, up to 4096 slots of blocks on st
     group: "chain",
   },
 };
+
+/**
+ * Parses a `--telemetry-ptc-slots` or `--telemetry-attestation-slots` value against its selected
+ * event family, as a startup configuration error when it is invalid
+ */
+export function parseVoteSlotsArg(
+  value: string | undefined,
+  flag: string,
+  familySelected: boolean,
+  slotsPerEpoch: number
+): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!familySelected) {
+    throw new YargsError(`--${flag} needs its event family in --telemetry-events`);
+  }
+  if (Array.isArray(value)) {
+    throw new YargsError(`--${flag} may be given once`);
+  }
+  try {
+    return parseVoteSlotPositions(value, slotsPerEpoch);
+  } catch (e) {
+    throw new YargsError(`Invalid --${flag}: ${(e as Error).message}`);
+  }
+}
