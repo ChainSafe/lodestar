@@ -2,7 +2,7 @@ import {FAR_FUTURE_EPOCH} from "@lodestar/params";
 import {RootHex, ValidatorIndex, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze} from "../types.js";
-import {hasCompoundingWithdrawalCredential, isValidatorKnown} from "../util/electra.js";
+import {hasExecutionWithdrawalCredential, isValidatorKnown} from "../util/electra.js";
 
 type IndexedValidatorPqRegistration = {index: number; pqPubkeyHex: RootHex};
 
@@ -82,7 +82,7 @@ export function processValidatorPqRegistrationRequest(
   if (validator.exitEpoch !== FAR_FUTURE_EPOCH) {
     return;
   }
-  if (!hasCompoundingWithdrawalCredential(validator.withdrawalCredentials)) {
+  if (!hasExecutionWithdrawalCredential(validator.withdrawalCredentials)) {
     return;
   }
   if (!byteArrayEquals(validator.withdrawalCredentials.subarray(12), request.sourceAddress)) {

@@ -52,10 +52,10 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var prev_participation = try state.previousEpochParticipation();
     var curr_participation = try state.currentEpochParticipation();
     var inactivity_scores = try state.inactivityScores();
-    for ([_][48]u8{ pk0, pk1 }, [_][20]u8{ addr0, addr1 }) |pk, addr| {
+    for ([_][48]u8{ pk0, pk1 }, [_][20]u8{ addr0, addr1 }, [_]u8{ c.COMPOUNDING_WITHDRAWAL_PREFIX, c.ETH1_ADDRESS_WITHDRAWAL_PREFIX }) |pk, addr, prefix| {
         var v = ct.phase0.Validator.default_value;
         v.pubkey = pk;
-        v.withdrawal_credentials = makeWithdrawalCredentials(c.COMPOUNDING_WITHDRAWAL_PREFIX, addr);
+        v.withdrawal_credentials = makeWithdrawalCredentials(prefix, addr);
         v.effective_balance = 32_000_000_000;
         v.exit_epoch = c.FAR_FUTURE_EPOCH;
         v.withdrawable_epoch = c.FAR_FUTURE_EPOCH;

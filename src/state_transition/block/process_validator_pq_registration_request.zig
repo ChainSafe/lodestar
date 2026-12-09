@@ -5,7 +5,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const c = @import("constants");
-const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const hasExecutionWithdrawalCredential = @import("../utils/electra.zig").hasExecutionWithdrawalCredential;
 
 pub const Bytes32HashContext = struct {
     hash_key: [16]u8,
@@ -135,7 +135,7 @@ pub fn processValidatorPqRegistrationRequest(
     if (try validator.get("exit_epoch") != c.FAR_FUTURE_EPOCH) return;
 
     const withdrawal_credentials = try validator.getFieldRoot("withdrawal_credentials");
-    if (!hasCompoundingWithdrawalCredential(withdrawal_credentials)) return;
+    if (!hasExecutionWithdrawalCredential(withdrawal_credentials)) return;
     if (!std.mem.eql(u8, withdrawal_credentials[12..], &request.source_address)) return;
 
     if (indexed.isPqPubkeyRegisteredByOther(validator_index, request.pq_data[0..32].*)) return;

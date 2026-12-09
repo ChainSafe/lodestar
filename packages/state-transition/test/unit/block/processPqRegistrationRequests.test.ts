@@ -3,6 +3,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {
+  BLS_WITHDRAWAL_PREFIX,
   COMPOUNDING_WITHDRAWAL_PREFIX,
   ETH1_ADDRESS_WITHDRAWAL_PREFIX,
   FAR_FUTURE_EPOCH,
@@ -63,10 +64,11 @@ function buildHezeState(opts?: {hezeForkEpoch?: number; slot?: number; parentBid
   pubkeyCache.reset();
   for (let i = 0; i < 3; i++) {
     const pubkey = interopSecretKey(i).toPublicKey().toBytes();
-    const creds =
-      i === 2
-        ? makeWithdrawalCredentials(ETH1_ADDRESS_WITHDRAWAL_PREFIX, addr2)
-        : makeWithdrawalCredentials(COMPOUNDING_WITHDRAWAL_PREFIX, i === 0 ? addr0 : addr1);
+    const creds = [
+      makeWithdrawalCredentials(COMPOUNDING_WITHDRAWAL_PREFIX, addr0),
+      makeWithdrawalCredentials(ETH1_ADDRESS_WITHDRAWAL_PREFIX, addr1),
+      makeWithdrawalCredentials(BLS_WITHDRAWAL_PREFIX, addr2),
+    ][i];
     view.validators.push(
       ssz.phase0.Validator.toViewDU({
         pubkey,
@@ -134,7 +136,7 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     requests.validatorPqRegistrations.push(
       // Valid registration for v0
       {sourceAddress: v0.withdrawalCredentials.subarray(12), validatorPubkey: v0.pubkey, pqData: pqA},
-      // Rejected: 0x01 withdrawal credential
+      // Rejected: 0x00 withdrawal credential
       {
         sourceAddress: v2.withdrawalCredentials.subarray(12),
         validatorPubkey: v2.pubkey,
