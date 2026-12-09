@@ -16,11 +16,11 @@ test "session store keeps key direction and bounded nonces" {
 
     try std.testing.expectEqual(read_key, table.get(peer).?.value.read_key);
     try std.testing.expect(table.refresh(peer, 2));
-    const first = (try table.outbound(peer, &(@as([8]u8, @splat(0x33))), 3)).?;
+    const first = table.outbound(peer, &(@as([8]u8, @splat(0x33))), 3).?;
     try std.testing.expectEqual(write_key, first.write_key);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1 }, first.nonce[0..4]);
     try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0x33))), first.nonce[4..]);
-    const second = (try table.outbound(peer, &(@as([8]u8, @splat(0x44))), 4)).?;
+    const second = table.outbound(peer, &(@as([8]u8, @splat(0x44))), 4).?;
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 2 }, second.nonce[0..4]);
 }
 
@@ -40,7 +40,7 @@ test "session store rejects zero and excessive configured capacities" {
     );
 }
 
-test "nonce exhaustion retires the unusable session" {
+test "nonce counter wraps and keeps the session" {
     var table: SessionStore = undefined;
     try table.init(std.testing.allocator, 1, 1);
     defer table.deinit(std.testing.allocator);
@@ -52,12 +52,9 @@ test "nonce exhaustion retires the unusable session" {
         .nonce_counter = std.math.maxInt(u32),
     };
     table.install(peer, &active, 1);
-    try std.testing.expectError(
-        error.NonceExhausted,
-        table.outbound(peer, &(@as([8]u8, @splat(0x22))), 2),
-    );
-    try std.testing.expectEqual(@as(usize, 0), table.sessions.count());
-    try std.testing.expect((try table.outbound(peer, &(@as([8]u8, @splat(0x22))), 3)) == null);
+    const wrapped = table.outbound(peer, &(@as([8]u8, @splat(0x22))), 2).?;
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, wrapped.nonce[0..4]);
+    try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
 }
 
 test "challenge churn preserves established sessions" {
@@ -132,9 +129,9 @@ test "reinstalling the same key cannot reset the outbound nonce counter" {
     };
     table.install(peer, &active, 1);
     const tail = @as([8]u8, @splat(0x33));
-    _ = (try table.outbound(peer, &tail, 2)).?;
+    _ = table.outbound(peer, &tail, 2).?;
     table.install(peer, &active, 3);
-    const outbound = (try table.outbound(peer, &tail, 4)).?;
+    const outbound = table.outbound(peer, &tail, 4).?;
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 2 }, outbound.nonce[0..4]);
 }
 

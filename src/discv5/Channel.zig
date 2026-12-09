@@ -18,7 +18,7 @@ config: Config,
 sessions: SessionStore,
 admission: Admission,
 
-pub const Error = crypto.Error || packet.Error || SessionStore.Error || error{
+pub const Error = crypto.Error || packet.Error || error{
     InvalidLocalRecord,
     MissingSession,
     RequestTooLargeForHandshake,
@@ -185,7 +185,7 @@ pub fn seal(
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    var outbound = try self.sessions.outbound(peer, &entropy.nonce_tail, now_ms);
+    var outbound = self.sessions.outbound(peer, &entropy.nonce_tail, now_ms);
     defer if (outbound) |*active| {
         std.crypto.secureZero(u8, std.mem.asBytes(active));
     };
@@ -207,7 +207,7 @@ pub fn sealEstablished(
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    var outbound = (try self.sessions.outbound(peer, &entropy.nonce_tail, now_ms)) orelse
+    var outbound = self.sessions.outbound(peer, &entropy.nonce_tail, now_ms) orelse
         return error.MissingSession;
     defer std.crypto.secureZero(u8, std.mem.asBytes(&outbound));
     return self.encodeOrdinary(
