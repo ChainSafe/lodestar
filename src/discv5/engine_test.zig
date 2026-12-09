@@ -18,6 +18,205 @@ const loopback = test_support.loopback;
 const receiveArgs = test_support.receiveArgs;
 const sealEntropy = test_support.sealEntropy;
 
+const Pair = struct {
+    address_a: types.Address,
+    address_b: types.Address,
+    record_a: enr.Record,
+    record_b: enr.Record,
+    node_a: Engine,
+    node_b: Engine,
+    a_to_b: [1_280]u8,
+    b_to_a: [1_280]u8,
+    scratch_a: Engine.Scratch,
+    scratch_b: Engine.Scratch,
+
+    const Recovery = struct {
+        started: Engine.StartResult,
+        handshake_length: u16,
+    };
+
+    fn init(self: *Pair) !void {
+        self.address_a = loopback(1, 9_001);
+        self.address_b = loopback(2, 9_002);
+        const key_a = try keyPair(0x11);
+        const key_b = try keyPair(0x22);
+        self.record_a = try enr.Record.initTrusted(&key_a, 1, self.address_a);
+        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.address_b);
+        try self.node_a.init(std.testing.allocator, key_a, self.record_a, engineConfig());
+        errdefer self.node_a.deinit(std.testing.allocator);
+        try self.node_b.init(std.testing.allocator, key_b, self.record_b, engineConfig());
+        self.scratch_a = .{};
+        self.scratch_b = .{};
+    }
+
+    fn deinit(self: *Pair) void {
+        self.node_b.deinit(std.testing.allocator);
+        self.node_a.deinit(std.testing.allocator);
+    }
+
+    fn beginRecovery(self: *Pair) !Recovery {
+        const ping_message = self.ping(1);
+        var too_small: [1]u8 = undefined;
+        try std.testing.expectError(error.BufferTooSmall, self.node_a.startCall(
+            self.peerB(),
+            &self.record_b,
+            &ping_message,
+            1,
+            &sealEntropy(0x08),
+            &too_small,
+        ));
+        try std.testing.expectEqual(@as(usize, 0), self.node_a.calls.count());
+        const started = try self.node_a.startCall(
+            self.peerB(),
+            &self.record_b,
+            &ping_message,
+            1,
+            &sealEntropy(0x10),
+            &self.a_to_b,
+        );
+        try std.testing.expectError(error.PeerBusy, self.node_a.startCall(
+            self.peerB(),
+            &self.record_b,
+            &ping_message,
+            1,
+            &sealEntropy(0x20),
+            &self.a_to_b,
+        ));
+        const challenge = try self.node_b.receive(
+            &self.b_to_a,
+            self.a_to_b[0..started.packet_length],
+            self.address_a,
+            receiveArgs(2, 0x30),
+            &self.scratch_b,
+        );
+        try std.testing.expectEqual(@as(u16, 63), challenge.accepted.packet_length);
+        const response = try self.node_a.receive(
+            &self.a_to_b,
+            self.b_to_a[0..challenge.accepted.packet_length],
+            self.address_b,
+            receiveArgs(3, 0x40),
+            &self.scratch_a,
+        );
+        try std.testing.expect(response.accepted.packet_length > 63);
+        const handshake_packet = try packet.decode(
+            self.a_to_b[0..response.accepted.packet_length],
+            &self.record_b.node_id,
+            &self.scratch_b.channel.packet_decode,
+        );
+        try std.testing.expectEqualSlices(
+            u8,
+            &.{ 0, 0, 0, 1 },
+            handshake_packet.static_header.nonce[0..4],
+        );
+        return .{ .started = started, .handshake_length = response.accepted.packet_length };
+    }
+
+    fn authenticate(self: *Pair, handshake_length: u16) !Engine.AuthenticatedRequest {
+        const authenticated = try self.node_b.receive(
+            &self.b_to_a,
+            self.a_to_b[0..handshake_length],
+            self.address_a,
+            receiveArgs(5, 0x60),
+            &self.scratch_b,
+        );
+        try std.testing.expect(authenticated.accepted.event == .request);
+        try std.testing.expect(authenticated.accepted.event.request.record != null);
+        try std.testing.expectEqual(
+            self.record_a.node_id,
+            authenticated.accepted.event.request.record.?.node_id,
+        );
+        try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
+        try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessions.count());
+        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenge_count);
+        return authenticated.accepted.event.request;
+    }
+
+    fn completePong(
+        self: *Pair,
+        started: Engine.StartResult,
+        request: *const Engine.AuthenticatedRequest,
+    ) !void {
+        var response: PendingResponse = .{};
+        try self.node_b.prepareStandardResponse(request, &response);
+        var too_small: [1]u8 = undefined;
+        try std.testing.expectError(
+            error.BufferTooSmall,
+            self.node_b.encodeNextStandardResponse(
+                &too_small,
+                &response,
+                6,
+                &sealEntropy(0x70),
+            ),
+        );
+        try std.testing.expect(!response.complete());
+        const length = (try self.node_b.encodeNextStandardResponse(
+            &self.b_to_a,
+            &response,
+            6,
+            &sealEntropy(0x70),
+        )).?;
+        const response_packet = try packet.decode(
+            self.b_to_a[0..length],
+            &self.record_a.node_id,
+            &self.scratch_a.channel.packet_decode,
+        );
+        try std.testing.expectEqualSlices(
+            u8,
+            &.{ 0, 0, 0, 1 },
+            response_packet.static_header.nonce[0..4],
+        );
+        try std.testing.expect(response.complete());
+        try std.testing.expect((try self.node_b.encodeNextStandardResponse(
+            &self.b_to_a,
+            &response,
+            6,
+            &sealEntropy(0x70),
+        )) == null);
+        const completed = try self.node_a.receive(
+            &self.a_to_b,
+            self.b_to_a[0..length],
+            self.address_b,
+            receiveArgs(7, 0x80),
+            &self.scratch_a,
+        );
+        try std.testing.expect(completed.accepted.event == .response);
+        try std.testing.expect(completed.accepted.event.response.matched.terminal);
+        try std.testing.expectEqual(
+            started.handle,
+            completed.accepted.event.response.matched.handle,
+        );
+        const pong = completed.accepted.event.response.matched.response.pong;
+        try std.testing.expectEqual(self.record_b.sequence, pong.enr_sequence);
+        try std.testing.expectEqual(self.address_a.ip4.octets, pong.recipient_ip.ip4);
+        try std.testing.expectEqual(self.address_a.ip4.port, pong.recipient_port);
+        const peer_b = self.peerB();
+        _ = try self.node_a.confirmPeer(&peer_b, &self.record_b, 7);
+        try std.testing.expect(self.node_a.routing.contains(&self.record_b.node_id));
+
+        var records: [2]enr.Record = undefined;
+        const distance = types.logDistance(&self.record_a.node_id, &self.record_b.node_id);
+        const selected = try self.node_a.routing.findNodes(self.node_a.localRecord(), self.address_b, &.{ 0, distance }, &records);
+        try std.testing.expectEqual(@as(usize, 2), selected.len);
+        try std.testing.expectEqual(self.record_a.node_id, selected[0].node_id);
+        try std.testing.expectEqual(self.record_b.node_id, selected[1].node_id);
+    }
+
+    fn ping(self: *const Pair, id: u8) message.Message {
+        return .{ .ping = .{
+            .request_id = message.RequestId.init(&.{id}) catch unreachable,
+            .enr_sequence = self.record_a.sequence,
+        } };
+    }
+
+    fn peerA(self: *const Pair) types.Endpoint {
+        return .{ .node_id = self.record_a.node_id, .address = self.address_a };
+    }
+
+    fn peerB(self: *const Pair) types.Endpoint {
+        return .{ .node_id = self.record_b.node_id, .address = self.address_b };
+    }
+};
+
 test "NODES with only malformed ENRs completes without publishing records" {
     var pair: Pair = undefined;
     try pair.init();
@@ -827,205 +1026,6 @@ test "TALKREQ and TALKRESP preserve an empty request ID" {
     const completed = try pair.node_a.receive(&pair.a_to_b, pair.b_to_a[0..reply_length], pair.address_b, receiveArgs(11, 0xc3), &pair.scratch_a);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);
 }
-
-const Pair = struct {
-    address_a: types.Address,
-    address_b: types.Address,
-    record_a: enr.Record,
-    record_b: enr.Record,
-    node_a: Engine,
-    node_b: Engine,
-    a_to_b: [1_280]u8,
-    b_to_a: [1_280]u8,
-    scratch_a: Engine.Scratch,
-    scratch_b: Engine.Scratch,
-
-    const Recovery = struct {
-        started: Engine.StartResult,
-        handshake_length: u16,
-    };
-
-    fn init(self: *Pair) !void {
-        self.address_a = loopback(1, 9_001);
-        self.address_b = loopback(2, 9_002);
-        const key_a = try keyPair(0x11);
-        const key_b = try keyPair(0x22);
-        self.record_a = try enr.Record.initTrusted(&key_a, 1, self.address_a);
-        self.record_b = try enr.Record.initTrusted(&key_b, 1, self.address_b);
-        try self.node_a.init(std.testing.allocator, key_a, self.record_a, engineConfig());
-        errdefer self.node_a.deinit(std.testing.allocator);
-        try self.node_b.init(std.testing.allocator, key_b, self.record_b, engineConfig());
-        self.scratch_a = .{};
-        self.scratch_b = .{};
-    }
-
-    fn deinit(self: *Pair) void {
-        self.node_b.deinit(std.testing.allocator);
-        self.node_a.deinit(std.testing.allocator);
-    }
-
-    fn beginRecovery(self: *Pair) !Recovery {
-        const ping_message = self.ping(1);
-        var too_small: [1]u8 = undefined;
-        try std.testing.expectError(error.BufferTooSmall, self.node_a.startCall(
-            self.peerB(),
-            &self.record_b,
-            &ping_message,
-            1,
-            &sealEntropy(0x08),
-            &too_small,
-        ));
-        try std.testing.expectEqual(@as(usize, 0), self.node_a.calls.count());
-        const started = try self.node_a.startCall(
-            self.peerB(),
-            &self.record_b,
-            &ping_message,
-            1,
-            &sealEntropy(0x10),
-            &self.a_to_b,
-        );
-        try std.testing.expectError(error.PeerBusy, self.node_a.startCall(
-            self.peerB(),
-            &self.record_b,
-            &ping_message,
-            1,
-            &sealEntropy(0x20),
-            &self.a_to_b,
-        ));
-        const challenge = try self.node_b.receive(
-            &self.b_to_a,
-            self.a_to_b[0..started.packet_length],
-            self.address_a,
-            receiveArgs(2, 0x30),
-            &self.scratch_b,
-        );
-        try std.testing.expectEqual(@as(u16, 63), challenge.accepted.packet_length);
-        const response = try self.node_a.receive(
-            &self.a_to_b,
-            self.b_to_a[0..challenge.accepted.packet_length],
-            self.address_b,
-            receiveArgs(3, 0x40),
-            &self.scratch_a,
-        );
-        try std.testing.expect(response.accepted.packet_length > 63);
-        const handshake_packet = try packet.decode(
-            self.a_to_b[0..response.accepted.packet_length],
-            &self.record_b.node_id,
-            &self.scratch_b.channel.packet_decode,
-        );
-        try std.testing.expectEqualSlices(
-            u8,
-            &.{ 0, 0, 0, 1 },
-            handshake_packet.static_header.nonce[0..4],
-        );
-        return .{ .started = started, .handshake_length = response.accepted.packet_length };
-    }
-
-    fn authenticate(self: *Pair, handshake_length: u16) !Engine.AuthenticatedRequest {
-        const authenticated = try self.node_b.receive(
-            &self.b_to_a,
-            self.a_to_b[0..handshake_length],
-            self.address_a,
-            receiveArgs(5, 0x60),
-            &self.scratch_b,
-        );
-        try std.testing.expect(authenticated.accepted.event == .request);
-        try std.testing.expect(authenticated.accepted.event.request.record != null);
-        try std.testing.expectEqual(
-            self.record_a.node_id,
-            authenticated.accepted.event.request.record.?.node_id,
-        );
-        try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
-        try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessions.count());
-        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenge_count);
-        return authenticated.accepted.event.request;
-    }
-
-    fn completePong(
-        self: *Pair,
-        started: Engine.StartResult,
-        request: *const Engine.AuthenticatedRequest,
-    ) !void {
-        var response: PendingResponse = .{};
-        try self.node_b.prepareStandardResponse(request, &response);
-        var too_small: [1]u8 = undefined;
-        try std.testing.expectError(
-            error.BufferTooSmall,
-            self.node_b.encodeNextStandardResponse(
-                &too_small,
-                &response,
-                6,
-                &sealEntropy(0x70),
-            ),
-        );
-        try std.testing.expect(!response.complete());
-        const length = (try self.node_b.encodeNextStandardResponse(
-            &self.b_to_a,
-            &response,
-            6,
-            &sealEntropy(0x70),
-        )).?;
-        const response_packet = try packet.decode(
-            self.b_to_a[0..length],
-            &self.record_a.node_id,
-            &self.scratch_a.channel.packet_decode,
-        );
-        try std.testing.expectEqualSlices(
-            u8,
-            &.{ 0, 0, 0, 1 },
-            response_packet.static_header.nonce[0..4],
-        );
-        try std.testing.expect(response.complete());
-        try std.testing.expect((try self.node_b.encodeNextStandardResponse(
-            &self.b_to_a,
-            &response,
-            6,
-            &sealEntropy(0x70),
-        )) == null);
-        const completed = try self.node_a.receive(
-            &self.a_to_b,
-            self.b_to_a[0..length],
-            self.address_b,
-            receiveArgs(7, 0x80),
-            &self.scratch_a,
-        );
-        try std.testing.expect(completed.accepted.event == .response);
-        try std.testing.expect(completed.accepted.event.response.matched.terminal);
-        try std.testing.expectEqual(
-            started.handle,
-            completed.accepted.event.response.matched.handle,
-        );
-        const pong = completed.accepted.event.response.matched.response.pong;
-        try std.testing.expectEqual(self.record_b.sequence, pong.enr_sequence);
-        try std.testing.expectEqual(self.address_a.ip4.octets, pong.recipient_ip.ip4);
-        try std.testing.expectEqual(self.address_a.ip4.port, pong.recipient_port);
-        const peer_b = self.peerB();
-        _ = try self.node_a.confirmPeer(&peer_b, &self.record_b, 7);
-        try std.testing.expect(self.node_a.routing.contains(&self.record_b.node_id));
-
-        var records: [2]enr.Record = undefined;
-        const distance = types.logDistance(&self.record_a.node_id, &self.record_b.node_id);
-        const selected = try self.node_a.routing.findNodes(self.node_a.localRecord(), self.address_b, &.{ 0, distance }, &records);
-        try std.testing.expectEqual(@as(usize, 2), selected.len);
-        try std.testing.expectEqual(self.record_a.node_id, selected[0].node_id);
-        try std.testing.expectEqual(self.record_b.node_id, selected[1].node_id);
-    }
-
-    fn ping(self: *const Pair, id: u8) message.Message {
-        return .{ .ping = .{
-            .request_id = message.RequestId.init(&.{id}) catch unreachable,
-            .enr_sequence = self.record_a.sequence,
-        } };
-    }
-
-    fn peerA(self: *const Pair) types.Endpoint {
-        return .{ .node_id = self.record_a.node_id, .address = self.address_a };
-    }
-
-    fn peerB(self: *const Pair) types.Endpoint {
-        return .{ .node_id = self.record_b.node_id, .address = self.address_b };
-    }
-};
 
 test "engine rejects a local record owned by another key" {
     const key_a = try keyPair(0x11);

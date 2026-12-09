@@ -5,11 +5,16 @@ const std = @import("std");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 
-const SessionStore = @This();
-
 pub const session_capacity_max: usize = 2_048;
 pub const challenge_capacity_max: usize = 4096;
 pub const first_nonce_counter: u32 = 1;
+
+sessions: SessionMap,
+session_capacity: u32,
+challenges: []?ChallengeEntry,
+challenge_count: usize = 0,
+oldest_challenge_ms: ?u64 = null,
+oldest_session_ms: ?u64 = null,
 
 pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
 pub const Error = error{NonceExhausted};
@@ -52,12 +57,7 @@ const ChallengeEntry = struct {
     value: Challenge,
 };
 
-sessions: SessionMap,
-session_capacity: u32,
-challenges: []?ChallengeEntry,
-challenge_count: usize = 0,
-oldest_challenge_ms: ?u64 = null,
-oldest_session_ms: ?u64 = null,
+const SessionStore = @This();
 
 pub fn init(
     self: *SessionStore,

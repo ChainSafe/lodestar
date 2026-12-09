@@ -10,6 +10,8 @@ const address4 = test_support.address4;
 const address6 = test_support.address6;
 const fakeRecord = test_support.fakeRecord;
 
+const QuotaSlot = struct { bucket: usize, address: types.Address };
+
 test "inbound contacts preserve record freshness, pending replacement and the incoming cap" {
     var table: RoutingTable = undefined;
     try table.init(std.testing.allocator, @splat(0));
@@ -1234,8 +1236,6 @@ test "randomized routing updates preserve membership and subnet quota invariants
     try std.testing.expect(replacements > 0);
     try std.testing.expect(address_limits > 0);
 }
-
-const QuotaSlot = struct { bucket: usize, address: types.Address };
 
 fn expectRoutingInvariants(table: *const RoutingTable) !void {
     var slots: [RoutingTable.table_capacity + RoutingTable.bucket_count]QuotaSlot = undefined;

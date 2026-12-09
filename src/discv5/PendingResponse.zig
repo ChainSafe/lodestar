@@ -7,7 +7,15 @@ const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 
-const PendingResponse = @This();
+peer: types.Endpoint = undefined,
+records: [types.findnode_result_max]enr.Record = undefined,
+boundaries: [types.findnode_response_packets_max + 1]u8 = undefined,
+encoded: u8 = 0,
+body: union(enum) {
+    none,
+    pong: message.Pong,
+    nodes: Nodes,
+} = .none,
 
 const Nodes = struct {
     request_id: message.RequestId,
@@ -24,15 +32,7 @@ const request_id_size_max: usize = 1 + 8;
 /// A NODES total of 1 through 16 is a single byte.
 const total_size: usize = 1;
 
-peer: types.Endpoint = undefined,
-records: [types.findnode_result_max]enr.Record = undefined,
-boundaries: [types.findnode_response_packets_max + 1]u8 = undefined,
-encoded: u8 = 0,
-body: union(enum) {
-    none,
-    pong: message.Pong,
-    nodes: Nodes,
-} = .none,
+const PendingResponse = @This();
 
 /// The returned NODES message borrows `raw` for its record slices.
 pub fn next(self: *const PendingResponse, raw: *RawRecords) ?message.Message {
