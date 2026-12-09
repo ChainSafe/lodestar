@@ -278,7 +278,7 @@ Will double processing times. Use only for debugging purposes.",
     hidden: true,
     type: "boolean",
     description:
-      "Ignore attester slashings with more than 512 indices in either attestation on gossip and refuse them over the API. Skip them in proposals and reject blocks containing them. Nodes using this flag can diverge from other nodes.",
+      "Ignore attester slashings with more than 512 indices in either attestation on gossip, refuse them over the API, and skip them in proposals. Ignore blocks containing them on gossip and refuse to import them. Nodes using this flag can diverge from other nodes.",
     defaultDescription: String(defaultOptions.chain.limitAttesterSlashingIndices),
     group: "chain",
   },

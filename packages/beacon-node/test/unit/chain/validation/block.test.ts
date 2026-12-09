@@ -80,7 +80,7 @@ describe("gossip block validation", () => {
     setupChain();
   });
 
-  it("rejects a block containing an oversized attester slashing", async () => {
+  it("ignores a block containing an oversized attester slashing", async () => {
     chain.opts.limitAttesterSlashingIndices = true;
     const block = ssz.phase0.SignedBeaconBlock.defaultValue();
     block.message.slot = clockSlot;
@@ -89,10 +89,10 @@ describe("gossip block validation", () => {
     slashing.attestation2.attestingIndices = Array.from({length: 513}, (_, i) => i);
     block.message.body.attesterSlashings = [slashing];
 
-    await expectRejectedWithLodestarError(
-      validateGossipBlock(config, chain, block, ForkName.phase0),
-      BlockErrorCode.SLASHING_LIMIT_EXCEEDED
-    );
+    await expect(validateGossipBlock(config, chain, block, ForkName.phase0)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
+    });
   });
 
   it("FUTURE_SLOT", async () => {
