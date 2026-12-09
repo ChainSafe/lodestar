@@ -1289,8 +1289,8 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try pair.completePong(recovery.started, &first);
     var expired: [4]CallTable.Expired = undefined;
     _ = pair.node_b.expire(1_006, &expired);
-    try std.testing.expect(!pair.node_b.channel.hasSession(pair.peerA()));
-    try std.testing.expect(pair.node_a.channel.hasSession(pair.peerB()));
+    try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_a.channel.sessions.hasSession(pair.peerB()));
 
     const ping = pair.ping(2);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1_006, &sealEntropy(0xa0), &pair.a_to_b);
@@ -1300,7 +1300,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
     const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, receiveArgs(1_009, 0xa5), &pair.scratch_b);
     try std.testing.expect(received.accepted.event == .request);
-    try std.testing.expect(pair.node_b.channel.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
     var response: PendingResponse = .{};
     try pair.node_b.prepareStandardResponse(&received.accepted.event.request, &response);
     const length = (try pair.node_b.encodeNextStandardResponse(&pair.b_to_a, &response, 1_010, &sealEntropy(0xa7))).?;

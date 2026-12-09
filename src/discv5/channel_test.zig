@@ -41,8 +41,8 @@ test "cold packet is challenged and the handshake delivers the sender record" {
     try std.testing.expectEqualSlices(u8, plaintext, inbound.authenticated.plaintext);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31, 0x31 }, &inbound.authenticated.nonce);
     try std.testing.expectEqual(pair.record_a.node_id, inbound.authenticated.record.?.node_id);
-    try std.testing.expect(pair.node_a.hasSession(pair.peerB()));
-    try std.testing.expect(pair.node_b.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_a.sessions.hasSession(pair.peerB()));
+    try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
 
     const entropy = sealEntropy(0x40);
@@ -80,7 +80,7 @@ test "handshake omits the local record when the challenger already knows it" {
     );
     try std.testing.expect(inbound == .authenticated);
     try std.testing.expect(inbound.authenticated.record == null);
-    try std.testing.expect(pair.node_b.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
 }
 
 test "handshake without a record needs an identity captured at challenge time" {
@@ -165,7 +165,7 @@ test "forged handshake proofs leave the final attempt for the genuine packet" {
     const received = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 4, &pair.scratch);
     try std.testing.expect(received == .authenticated);
     try std.testing.expectEqualStrings("ping", received.authenticated.plaintext);
-    try std.testing.expect(pair.node_b.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challengeCount());
 }
 
@@ -523,7 +523,7 @@ test "handshake rejects a request that cannot fit beside the local record" {
             },
         ),
     );
-    try std.testing.expect(!pair.node_a.hasSession(pair.peerB()));
+    try std.testing.expect(!pair.node_a.sessions.hasSession(pair.peerB()));
 }
 
 test "established seal requires a session" {
@@ -551,10 +551,10 @@ test "expire removes stale challenges and idle sessions" {
 
     const length = try pair.challengeAndHandshake("ping", null, 200);
     _ = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 200, &pair.scratch);
-    try std.testing.expect(pair.node_b.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
     const sessions = pair.node_b.expire(200 + channelConfig().session_idle_timeout_ms);
     try std.testing.expectEqual(@as(usize, 1), sessions.sessions);
-    try std.testing.expect(!pair.node_b.hasSession(pair.peerA()));
+    try std.testing.expect(!pair.node_b.sessions.hasSession(pair.peerA()));
 }
 
 test "channel rejects a foreign local record and zero timeouts" {
@@ -751,7 +751,7 @@ test "sequence zero handshake includes identity for unknown and known zero chall
         const inbound = pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 2, &pair.scratch);
         try std.testing.expect(inbound == .authenticated);
         try std.testing.expectEqualStrings("ping", inbound.authenticated.plaintext);
-        try std.testing.expect(pair.node_b.hasSession(pair.peerA()));
+        try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
         try std.testing.expectEqual(!known, inbound.authenticated.record != null);
     }
 }
@@ -863,7 +863,7 @@ test "official handshake vector with ENR authenticates an unknown sender" {
     const record = inbound.authenticated.record.?;
     try std.testing.expectEqual(vector_id_a, record.node_id);
     try std.testing.expectEqual(@as(u64, 1), record.sequence);
-    try std.testing.expect(node.channel.hasSession(vector_peer_a));
+    try std.testing.expect(node.channel.sessions.hasSession(vector_peer_a));
     try std.testing.expectEqual(@as(usize, 0), node.channel.sessions.challengeCount());
 }
 
@@ -879,7 +879,7 @@ test "official handshake vector without ENR authenticates against the known iden
     const inbound = node.channel.receive(&raw, vector_peer_a.address, 1, &node.scratch);
     try expectVectorPing(inbound, 1);
     try std.testing.expect(inbound.authenticated.record == null);
-    try std.testing.expect(node.channel.hasSession(vector_peer_a));
+    try std.testing.expect(node.channel.sessions.hasSession(vector_peer_a));
     try std.testing.expectEqual(@as(usize, 0), node.channel.sessions.challengeCount());
 }
 
