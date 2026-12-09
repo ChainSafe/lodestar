@@ -309,9 +309,16 @@ export class PqAttestationPool {
           : XMSS_AGGREGATE_MAX_CHILDREN;
       if (msToSlot <= MERGE_TIME_SLACK_MS || budget < 1) return null;
       if (selection.committees.length > budget) {
+        // Only an attestation included at the minimum delay earns its head flag, and an older one
+        // is likely in the block before this one
+        const timelySlot = blockSlot - MIN_ATTESTATION_INCLUSION_DELAY_PQ;
         const ranked = selection.committees
-          .map((committee) => ({committee, participation: countNew([committee], filters)}))
-          .sort((a, b) => b.participation - a.participation);
+          .map((committee) => ({
+            committee,
+            isTimely: committee.data.slot === timelySlot,
+            participation: countNew([committee], filters),
+          }))
+          .sort((a, b) => Number(b.isTimely) - Number(a.isTimely) || b.participation - a.participation);
         selection = this.select(
           blockSlot,
           filters,
