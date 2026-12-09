@@ -160,7 +160,12 @@ export class PqTelemetry {
         caller_scope:
           "aggregateXmssSignatures of @lodestar/native/leanvm, from call to settlement: input copy, the libuv " +
           "worker queue, the wait behind another proof and lean_vm::aggregate",
-        proof_verify_scope: "unavailable: not instrumented",
+        proof_verify_scope:
+          "caller: PqVerifier.verifyProofSets in validateGossipAggregateAndProof, from call to settlement on the " +
+          "main thread: the sort of the claims, then verifyXmssAggregate of @lodestar/native/leanvm with its input " +
+          "copy, the libuv worker queue, which the prover shares, the decoding of the proof and " +
+          "leanvm_proof_verify. The claims are built and the aggregator's signature is checked before it. An " +
+          "attempt that ends before it has no value",
         validation_batching: "individual",
         validation_batch: "not applicable: an aggregate is validated, and its proof verified, in a call of its own",
       },
