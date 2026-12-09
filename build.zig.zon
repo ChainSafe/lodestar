@@ -260,7 +260,7 @@
         },
         .persistent_merkle_tree = .{
             .root_source_file = "src/persistent_merkle_tree/root.zig",
-            .imports = .{ .build_options, .hex, .hashing },
+            .imports = .{ .build_options, .hashing },
         },
         .ssz = .{
             .root_source_file = "src/ssz/root.zig",
@@ -420,7 +420,7 @@
         .bench_merkle_gindex = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/gindex.zig",
-                .imports = .{ .hashing, .persistent_merkle_tree, .zbench },
+                .imports = .{ .persistent_merkle_tree, .zbench },
             },
         },
         .bench_merkle_node = .{

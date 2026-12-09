@@ -94,9 +94,6 @@ pub const State = enum(u32) {
     pub inline fn isBranch(s: State) bool {
         return s.kind() == .branch;
     }
-    pub inline fn isChunkedLeaf(s: State) bool {
-        return s.kind() == .chunked_leaf;
-    }
     pub inline fn isContainerStruct(s: State) bool {
         return s.kind() == .container_struct;
     }
@@ -820,15 +817,6 @@ pub const Pool = struct {
 pub const Id = enum(u32) {
     _,
 
-    /// Returns true if navigation to a child node is impossible at `node`.
-    ///
-    /// Matches legacy semantics: leaves and `Id(0)` (the depth-0 zero
-    /// sentinel) have no navigable children. Zero nodes at depth >= 1
-    /// remain navigable — both children point to `zero(d-1)`.
-    pub inline fn noChild(node_id: Id, kind: NodeKind) bool {
-        return noChildKind(node_id, kind);
-    }
-
     /// Returns the root hash, computing lazy branches with bounded, allocation-free traversal.
     /// Branch paths must be acyclic and contain at most `max_depth` branches.
     /// Traversal-bound violations indicate invalid native tree construction and panic.
@@ -1094,81 +1082,10 @@ pub const Id = enum(u32) {
         return &storage.chunks;
     }
 
-    pub fn setChunkedLeafChunk(node_id: Id, pool: *Pool, intra_index: u16, chunk: *const [32]u8) Error!Id {
-        std.debug.assert(intra_index < ChunkedLeaf.K);
-
-        const idx = @backingInt(node_id);
-        if (pool.nodes.items(.state)[idx].kind() != .chunked_leaf) return error.InvalidNode;
-        const old_storage = chunkedLeafPtr(pool.nodes.items(.payload), idx);
-
-        const new_storage = try pool.allocChunkedLeaf();
-        errdefer pool.freeChunkedLeaf(new_storage);
-
-        new_storage.chunks = old_storage.chunks;
-        new_storage.len = old_storage.len;
-        new_storage.chunks[intra_index] = chunk.*;
-
-        const new_id = try pool.create();
-        const new_idx = @backingInt(new_id);
-        pool.nodes.items(.state)[new_idx] = State.initInUse(.chunked_leaf, 0);
-        pool.nodes.items(.payload)[new_idx] = ptrAsPayload(@ptrCast(new_storage));
-        pool.nodes.items(.root)[new_idx] = lazy_sentinel;
-        return new_id;
-    }
-
-    /// Returns a new chunked_leaf `Id` with each `intra_indices[i]` chunk replaced by
-    /// `new_chunks[i]`. Heap blob cloned once; all updates applied in-place
-    /// in the new blob. Returns `error.InvalidNode` if the receiver is not
-    /// a chunked_leaf variant. `intra_indices` and `new_chunks` must have equal length.
-    pub fn setChunkedLeafChunks(
-        node_id: Id,
-        pool: *Pool,
-        intra_indices: []const u16,
-        new_chunks: []const *const [32]u8,
-    ) Error!Id {
-        std.debug.assert(intra_indices.len == new_chunks.len);
-
-        const idx = @backingInt(node_id);
-        if (pool.nodes.items(.state)[idx].kind() != .chunked_leaf) return error.InvalidNode;
-        const old_storage = chunkedLeafPtr(pool.nodes.items(.payload), idx);
-
-        const new_storage = try pool.allocChunkedLeaf();
-        errdefer pool.freeChunkedLeaf(new_storage);
-
-        new_storage.chunks = old_storage.chunks;
-        new_storage.len = old_storage.len;
-
-        for (intra_indices, new_chunks) |i, ptr| {
-            std.debug.assert(i < ChunkedLeaf.K);
-            new_storage.chunks[i] = ptr.*;
-        }
-
-        const new_id = try pool.create();
-        const new_idx = @backingInt(new_id);
-        pool.nodes.items(.state)[new_idx] = State.initInUse(.chunked_leaf, 0);
-        pool.nodes.items(.payload)[new_idx] = ptrAsPayload(@ptrCast(new_storage));
-        pool.nodes.items(.root)[new_idx] = lazy_sentinel;
-        return new_id;
-    }
-
     /// Returns the slot's packed `State`. Call methods on the result
     /// (`isFree()`, `kind()`, `refCount()`).
     pub inline fn getState(node_id: Id, pool: *Pool) State {
         return pool.nodes.items(.state)[@backingInt(node_id)];
-    }
-
-    /// Returns true iff this is a `.branch` slot whose root is still the
-    /// lazy sentinel. Lives on `Id` (not `State`) because it needs the
-    /// `root` column too.
-    pub inline fn isBranchLazy(node_id: Id, pool: *Pool) bool {
-        if (node_id.getState(pool).kind() != .branch) return false;
-        return std.mem.eql(u8, &pool.nodes.items(.root)[@backingInt(node_id)], &lazy_sentinel);
-    }
-
-    /// Returns true iff this is a `.branch` slot with a cached (non-lazy) root.
-    pub inline fn isBranchComputed(node_id: Id, pool: *Pool) bool {
-        if (node_id.getState(pool).kind() != .branch) return false;
-        return !std.mem.eql(u8, &pool.nodes.items(.root)[@backingInt(node_id)], &lazy_sentinel);
     }
 
     pub fn getNode(root_node: Id, pool: *Pool, gindex: Gindex) Error!Id {
