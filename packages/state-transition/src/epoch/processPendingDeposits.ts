@@ -6,6 +6,7 @@ import {
   MAX_PENDING_DEPOSITS_PER_EPOCH,
 } from "@lodestar/params";
 import {electra} from "@lodestar/types";
+import {byteArrayEquals} from "@lodestar/utils";
 import {addValidatorToRegistry, isValidDepositSignature} from "../block/processDeposit.js";
 import {CachedBeaconStateElectra, EpochTransitionCache} from "../types.js";
 import {increaseBalance} from "../util/balance.js";
@@ -76,8 +77,7 @@ export function processPendingDeposits(state: CachedBeaconStateElectra, cache: E
         isValidatorWithdrawn = validator.withdrawableEpoch < nextEpoch;
       }
 
-      // From pq a legacy deposit's validator never becomes active, so it does not consume churn
-      if (isValidatorWithdrawn || (fork === ForkSeq.pq && isLegacyPubkey(deposit.pubkey))) {
+      if (isValidatorWithdrawn) {
         // Deposited balance will never become active. Increase balance but do not consume churn
         applyPendingDeposit(fork, state, deposit, cache);
       } else if (isValidatorExited) {
@@ -172,6 +172,15 @@ function applyPendingDeposit(
       }
     }
   } else {
+    // From pq anyone can deposit for the key derived from a BLS public key, so a legacy deposit
+    // tops up only a validator with its withdrawal credentials and is discarded otherwise
+    if (
+      fork === ForkSeq.pq &&
+      isLegacyPubkey(pubkey) &&
+      !byteArrayEquals(withdrawalCredentials, state.validators.getReadonly(validatorIndex).withdrawalCredentials)
+    ) {
+      return;
+    }
     // Increase balance
     increaseBalance(state, validatorIndex, amount);
     if (cachedBalances) {
