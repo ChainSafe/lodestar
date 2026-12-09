@@ -264,7 +264,7 @@
         },
         .ssz = .{
             .root_source_file = "src/ssz/root.zig",
-            .imports = .{ .build_options, .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
+            .imports = .{ .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
         },
         .consensus_types = .{
             .root_source_file = "src/consensus_types/root.zig",
@@ -396,19 +396,19 @@
         .bench_ssz_attestation = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/attestation.zig",
-                .imports = .{ .config, .consensus_types, .download_era_options, .era, .ssz, .zbench },
+                .imports = .{ .config, .consensus_types, .download_era_options, .era, .zbench },
             },
         },
         .bench_ssz_block = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/block.zig",
-                .imports = .{ .config, .consensus_types, .download_era_options, .era, .ssz, .zbench },
+                .imports = .{ .config, .consensus_types, .download_era_options, .era, .zbench },
             },
         },
         .bench_ssz_state = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/state.zig",
-                .imports = .{ .config, .consensus_types, .download_era_options, .era, .ssz, .zbench },
+                .imports = .{ .config, .consensus_types, .download_era_options, .era, .zbench },
             },
         },
         .bench_list_chunked_leaf = .{

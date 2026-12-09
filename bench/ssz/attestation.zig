@@ -2,7 +2,6 @@ const std = @import("std");
 // TODO make this fork-agnostic
 const Attestation = @import("consensus_types").fulu.Attestation;
 const SignedBeaconBlock = @import("consensus_types").fulu.SignedBeaconBlock;
-const ssz = @import("ssz");
 const zbench = @import("zbench");
 const download_era_options = @import("download_era_options");
 const era = @import("era");
@@ -74,27 +73,6 @@ const ValidateAttestation = struct {
     pub fn run(self: *ValidateAttestation, allocator: std.mem.Allocator) void {
         _ = allocator;
         Attestation.bytes.validate(self.bytes) catch unreachable;
-    }
-};
-
-const HashAttestation = struct {
-    attestation: *Attestation.Type,
-    pub fn run(self: *HashAttestation, allocator: std.mem.Allocator) void {
-        var scratch = ssz.Hasher(Attestation).init(allocator) catch unreachable;
-        defer scratch.deinit(allocator);
-
-        var out: [32]u8 = undefined;
-        ssz.Hasher(Attestation).hash(&scratch, self.attestation, &out) catch unreachable;
-    }
-};
-
-const HashAttestationNoAlloc = struct {
-    attestation: *Attestation.Type,
-    scratch: *ssz.HasherData,
-    pub fn run(self: *HashAttestationNoAlloc, allocator: std.mem.Allocator) void {
-        _ = allocator;
-        var out: [32]u8 = undefined;
-        ssz.Hasher(Attestation).hash(self.scratch, self.attestation, &out) catch unreachable;
     }
 };
 
@@ -170,18 +148,6 @@ pub fn main(init: std.process.Init) !void {
 
     const validate_attestation = ValidateAttestation{ .bytes = attestation_bytes };
     try bench.addParam("validate attestation", &validate_attestation, .{});
-
-    const hash_attestation = HashAttestation{ .attestation = attestation };
-    try bench.addParam("hash attestation", &hash_attestation, .{});
-
-    var scratch = ssz.Hasher(Attestation).init(allocator) catch unreachable;
-    defer scratch.deinit(allocator);
-
-    var root: [32]u8 = undefined;
-    ssz.Hasher(Attestation).hash(&scratch, attestation, &root) catch unreachable;
-
-    const hash_attestation_no_alloc = HashAttestationNoAlloc{ .attestation = attestation, .scratch = &scratch };
-    try bench.addParam("hash attestation prealloc", &hash_attestation_no_alloc, .{});
 
     const hash_attestation_oneshot = HashAttestationOneshot{ .attestation = attestation };
     try bench.addParam("hash attestation oneshot", &hash_attestation_oneshot, .{});

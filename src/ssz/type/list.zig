@@ -696,10 +696,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
         pub const Element: type = ST;
         pub const limit: usize = _limit;
         pub const Type: type = std.ArrayList(Element.Type);
-        pub const TreeView: type = if (isBasicType(Element))
-            ListBasicTreeView(@This())
-        else
-            ListCompositeTreeView(@This());
+        pub const TreeView: type = ListCompositeTreeView(@This());
         pub const min_size: usize = 0;
         pub const max_size: usize = Element.max_size * limit + 4 * limit;
         pub const max_chunk_count: usize = limit;

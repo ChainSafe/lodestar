@@ -2,6 +2,12 @@ const std = @import("std");
 const progressive = @import("progressive.zig");
 const Node = @import("persistent_merkle_tree").Node;
 
+fn merkleizeChunks(chunks: []const [32]u8, out: *[32]u8) !void {
+    var accumulator = try progressive.MerkleAccumulator.init(chunks.len);
+    for (chunks) |*chunk| try accumulator.append(chunk);
+    try accumulator.finish(out);
+}
+
 test "progressive tree builder needs no scratch allocation" {
     const allocator = std.testing.allocator;
     inline for (.{ 0, 1, 2, 5, 6, 21, 22, 85, 86, 341, 342 }) |count| {
@@ -13,7 +19,7 @@ test "progressive tree builder needs no scratch allocation" {
         for (&chunks, 0..) |*chunk, i| chunk.* = @splat(@truncate(i));
         const tree = try buildProgressiveChunks(&pool, count);
         var expected: [32]u8 = undefined;
-        try progressive.merkleizeChunks(allocator, &chunks, &expected);
+        try merkleizeChunks(&chunks, &expected);
         try std.testing.expectEqualSlices(u8, &expected, tree.getRoot(&pool));
         pool.unref(tree);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -30,9 +36,8 @@ test "progressive Merkleization matches tree roots without scratch allocation" {
         for (&chunks, 0..) |*chunk, i| chunk.* = @splat(@truncate(i));
         const tree = try buildProgressiveChunks(&pool, count);
         defer pool.unref(tree);
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         var root: [32]u8 = undefined;
-        try progressive.merkleizeChunks(failing.allocator(), &chunks, &root);
+        try merkleizeChunks(&chunks, &root);
         try std.testing.expectEqualSlices(u8, tree.getRoot(&pool), &root);
         try progressive.merkleizeChunksComptime(count, &chunks, &root);
         try std.testing.expectEqualSlices(u8, tree.getRoot(&pool), &root);
@@ -70,7 +75,7 @@ test "memory_safety: progressive streaming builder reclaims every partial tree" 
             var chunks: [86][32]u8 = undefined;
             for (chunks[0..count], 0..) |*chunk, i| chunk.* = @splat(@truncate(i));
             var expected: [32]u8 = undefined;
-            try progressive.merkleizeChunks(allocator, chunks[0..count], &expected);
+            try merkleizeChunks(chunks[0..count], &expected);
             try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
             pool.unref(root);
             try std.testing.expectEqual(baseline, pool.getNodesInUse());
