@@ -5,19 +5,13 @@ import {
   defaultTopicScoreParams,
 } from "@libp2p/gossipsub/score";
 import {BeaconConfig} from "@lodestar/config";
-import {
-  ATTESTATION_SUBNET_COUNT,
-  ForkSeq,
-  PTC_SIZE,
-  SLOTS_PER_EPOCH,
-  SYNC_COMMITTEE_SUBNET_COUNT,
-  TARGET_AGGREGATORS_PER_COMMITTEE,
-} from "@lodestar/params";
+import {ATTESTATION_SUBNET_COUNT, PTC_SIZE, SLOTS_PER_EPOCH, TARGET_AGGREGATORS_PER_COMMITTEE} from "@lodestar/params";
 import {computeCommitteeCount, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
+import {NetworkConfig} from "../networkConfig.js";
 import {Eth2Context} from "./gossipsub.js";
 import {GossipType} from "./interface.js";
-import {stringifyGossipTopic} from "./topic.js";
+import {getCoreTopicsAtFork, stringifyGossipTopic} from "./topic.js";
 
 export const GOSSIP_D = 8;
 export const GOSSIP_D_LOW = 6;
@@ -94,12 +88,13 @@ type TopicScoreInput = {
  * Explanation of each param https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/gossipsub-v1.1.md#peer-scoring
  */
 export function computeGossipPeerScoreParams({
-  config,
+  networkConfig,
   eth2Context,
 }: {
-  config: BeaconConfig;
+  networkConfig: NetworkConfig;
   eth2Context: Eth2Context;
 }): Partial<PeerScoreParams> {
+  const {config} = networkConfig;
   const decayIntervalMs = config.SLOT_DURATION_MS;
   const decayToZero = 0.01;
   const epochDurationMs = config.SLOT_DURATION_MS * SLOTS_PER_EPOCH;
@@ -113,7 +108,7 @@ export function computeGossipPeerScoreParams({
   const topicScoreCap = maxPositiveScore * 0.5;
 
   const params = {
-    topics: getAllTopicsScoreParams(config, eth2Context, {
+    topics: getAllTopicsScoreParams(networkConfig, eth2Context, {
       epochDurationMs,
       slotDurationMs,
       scoreParameterDecayFn,
@@ -135,16 +130,16 @@ export function computeGossipPeerScoreParams({
 }
 
 function getAllTopicsScoreParams(
-  config: BeaconConfig,
+  networkConfig: NetworkConfig,
   eth2Context: Eth2Context,
   precomputedParams: PreComputedParams
 ): Record<string, TopicScoreParams> {
+  const {config} = networkConfig;
   const {epochDurationMs, slotDurationMs} = precomputedParams;
   const topicsParams: Record<string, TopicScoreParams> = {};
   // Gossipsub copies the score parameters at construction, including those for future subscriptions.
   const boundaries = getActiveForkBoundaries(config, eth2Context.currentEpoch, Infinity);
   const beaconAttestationSubnetWeight = 1 / ATTESTATION_SUBNET_COUNT;
-  const invalidMessageOnlyParams = getInvalidMessageOnlyTopicScoreParams(precomputedParams);
   for (const boundary of boundaries) {
     const currentSlot = Math.max(
       eth2Context.currentSlot,
@@ -312,48 +307,18 @@ function getAllTopicsScoreParams(
       });
       topicsParams[topicStr] = beaconAttestationParams;
     }
-
-    if (ForkSeq[boundary.fork] >= ForkSeq.altair) {
-      topicsParams[
-        stringifyGossipTopic(config, {
-          type: GossipType.sync_committee_contribution_and_proof,
-          boundary,
-        })
-      ] = invalidMessageOnlyParams;
-      topicsParams[
-        stringifyGossipTopic(config, {
-          type: GossipType.light_client_finality_update,
-          boundary,
-        })
-      ] = invalidMessageOnlyParams;
-      topicsParams[
-        stringifyGossipTopic(config, {
-          type: GossipType.light_client_optimistic_update,
-          boundary,
-        })
-      ] = invalidMessageOnlyParams;
-      for (let subnet = 0; subnet < SYNC_COMMITTEE_SUBNET_COUNT; subnet++) {
-        const topicStr = stringifyGossipTopic(config, {
-          type: GossipType.sync_committee,
-          subnet,
-          boundary,
-        });
-        topicsParams[topicStr] = invalidMessageOnlyParams;
-      }
-    }
-
-    if (ForkSeq[boundary.fork] >= ForkSeq.fulu) {
-      for (let subnet = 0; subnet < config.DATA_COLUMN_SIDECAR_SUBNET_COUNT; subnet++) {
-        const topicStr = stringifyGossipTopic(config, {
-          type: GossipType.data_column_sidecar,
-          subnet,
-          boundary,
-        });
-        topicsParams[topicStr] = invalidMessageOnlyParams;
-      }
-    }
   }
 
+  const invalidMessageOnlyParams = getInvalidMessageOnlyTopicScoreParams(precomputedParams);
+  for (const boundary of boundaries) {
+    const topics = getCoreTopicsAtFork(networkConfig, boundary.fork, {
+      subscribeAllSubnets: true,
+      subscribeAllColumnSubnets: true,
+    });
+    for (const topic of topics) {
+      topicsParams[stringifyGossipTopic(config, {...topic, boundary})] ??= invalidMessageOnlyParams;
+    }
+  }
   return topicsParams;
 }
 
