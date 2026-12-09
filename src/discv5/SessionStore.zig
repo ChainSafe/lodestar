@@ -100,10 +100,10 @@ pub fn get(self: *const SessionStore, peer: types.Endpoint) ?*const SessionEntry
     return self.sessions.getPtr(peer);
 }
 
-pub fn touch(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
+/// Marks the `peer`'s session as recently used.
+pub fn refresh(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
     const stored = self.sessions.getPtr(peer) orelse return false;
     stored.last_used_ms = now_ms;
-    self.noteSessionTime(now_ms);
     return true;
 }
 
@@ -126,7 +126,6 @@ pub fn outbound(
     const nonce = makeNonce(counter, random_tail);
     stored.value.nonce_counter = counter;
     stored.last_used_ms = now_ms;
-    self.noteSessionTime(now_ms);
     return .{ .write_key = stored.value.write_key, .nonce = nonce };
 }
 
@@ -158,7 +157,7 @@ pub fn install(
             .last_used_ms = now_ms,
         });
     }
-    self.noteSessionTime(now_ms);
+    self.oldest_session_ms = @min(self.oldest_session_ms orelse now_ms, now_ms);
 }
 
 /// Stores a challenge for `peer` unless one is already pending. When the cache is full, the
@@ -220,7 +219,8 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     var iterator = self.sessions.iterator();
     while (iterator.next()) |entry| {
         if (!expiredAt(entry.value_ptr.last_used_ms, now_ms, timeout_ms)) {
-            self.noteSessionTime(entry.value_ptr.last_used_ms);
+            const last_used_ms = entry.value_ptr.last_used_ms;
+            self.oldest_session_ms = @min(self.oldest_session_ms orelse last_used_ms, last_used_ms);
             continue;
         }
         clearSession(entry.value_ptr);
@@ -271,10 +271,6 @@ pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
     self.challenges[index] = null;
     self.challenge_count -= 1;
     if (self.challenge_count == 0) self.oldest_challenge_ms = null;
-}
-
-fn noteSessionTime(self: *SessionStore, now_ms: u64) void {
-    self.oldest_session_ms = @min(self.oldest_session_ms orelse now_ms, now_ms);
 }
 
 fn evictOldestSession(self: *SessionStore) void {

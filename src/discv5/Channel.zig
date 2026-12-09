@@ -224,7 +224,7 @@ pub fn sealEstablished(
 /// creates no challenge; callers must apply admission before recovery. Exact endpoint and
 /// node-id lookup plus a valid primary or alternate key tag are required for success.
 /// Header unmasking and up to two AEAD attempts are bounded per packet, not globally.
-/// Like `receive`, plaintext borrows scratch and successful authentication touches the session.
+/// Like `receive`, plaintext borrows scratch and successful authentication refreshes the session.
 pub fn receiveEstablished(
     self: *Channel,
     raw: []const u8,
@@ -427,8 +427,8 @@ fn receiveOrdinary(
         },
         else => return rejected(.malformed_packet),
     };
-    const touched = self.sessions.touch(peer, now_ms);
-    std.debug.assert(touched);
+    const refreshed = self.sessions.refresh(peer, now_ms);
+    std.debug.assert(refreshed);
     return .{ .authenticated = .{
         .peer = peer,
         .nonce = decoded.static_header.nonce,
