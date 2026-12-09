@@ -840,11 +840,11 @@ test "a lookup response does not bring back an entry its newer record superseded
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const seed = fakeEntry(2);
-    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&seed.peer, &seed.record));
+    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsert(&seed.peer, &seed.record, null));
     for (3..3 + RoutingTable.bucket_subnet_limit) |k| {
         const id = nodeId(@intCast(k));
         const address = address4(198, 51, 100, @intCast(k), 9_000);
-        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0);
+        _ = try core.routing.upsert(&.{ .node_id = id, .address = address }, &fakeRecord(id, address, 1), 0);
     }
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
@@ -855,7 +855,7 @@ test "a lookup response does not bring back an entry its newer record superseded
     const started = (try lookup.startNext(&core, &out, id, 1, &sealEntropy(1))).?;
 
     const full = address4(198, 51, 100, 9, 9_000);
-    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = seed.peer.node_id, .address = full }, &fakeRecord(seed.peer.node_id, full, 2)));
+    try std.testing.expectError(error.AddressLimit, core.routing.upsert(&.{ .node_id = seed.peer.node_id, .address = full }, &fakeRecord(seed.peer.node_id, full, 2), null));
     try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
 
     try completeNodes(&core, &lookup, started, id, &.{}, 2);

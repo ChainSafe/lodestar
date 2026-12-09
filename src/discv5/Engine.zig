@@ -364,7 +364,7 @@ pub fn confirmPeer(
     record: *const enr.Record,
     now_ms: u64,
 ) RoutingTable.Error!RoutingTable.PutResult {
-    return self.routing.upsertVerified(peer, record, now_ms);
+    return self.routing.upsert(peer, record, now_ms);
 }
 
 fn receiveAuthenticated(
@@ -545,10 +545,7 @@ fn routeAuthenticated(
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    _ = (if (responded)
-        self.routing.upsertVerified(&peer, &record, now_ms)
-    else
-        self.routing.upsertContact(&peer, &record)) catch return;
+    _ = self.routing.upsert(&peer, &record, if (responded) now_ms else null) catch return;
 }
 
 fn toOutcome(result: Error!Outcome) Error!Outcome {

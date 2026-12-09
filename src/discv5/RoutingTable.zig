@@ -218,30 +218,15 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
     return true;
 }
 
-/// Retains authenticated inbound contact/record updates without claiming a response.
-pub fn upsertContact(
-    self: *RoutingTable,
-    peer: *const types.Endpoint,
-    record: *const enr.Record,
-) Error!PutResult {
-    return self.upsert(peer, record, null);
-}
-
-/// Admits or refreshes a matched responder. Selection origin is immutable: probing an
-/// incoming contact does not make it an independently selected outgoing contact.
-pub fn upsertVerified(
-    self: *RoutingTable,
-    peer: *const types.Endpoint,
-    record: *const enr.Record,
-    now_ms: u64,
-) Error!PutResult {
-    return self.upsert(peer, record, now_ms);
-}
-
-// A full bucket retains one candidate while its incumbent is revalidated. `record` must have a
-// verified signature and `peer` must have authenticated from an address in it: a newer record
-// that drops the stored endpoint removes the entry when its new address has no quota left.
-fn upsert(
+/// Admits or refreshes an authenticated peer. `verified_ms` is when the peer answered one of our
+/// requests; null retains an inbound contact or record update without claiming a response.
+/// Selection origin is immutable: probing an incoming contact does not make it an independently
+/// selected outgoing contact.
+///
+/// A full bucket retains one candidate while its incumbent is revalidated. `record` must have a
+/// verified signature and `peer` must have authenticated from an address in it: a newer record
+/// that drops the stored endpoint removes the entry when its new address has no quota left.
+pub fn upsert(
     self: *RoutingTable,
     peer: *const types.Endpoint,
     record: *const enr.Record,

@@ -33,7 +33,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
             const call = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now, &test_support.sealEntropy(1))).?;
             occupied = call.call.handle;
         }
-        _ = try pair.transport_a.engine.routing.upsertContact(&endpoint(&pair.record_b), &pair.record_b);
+        _ = try pair.transport_a.engine.routing.upsert(&endpoint(&pair.record_b), &pair.record_b, null);
         const key_b = try test_support.keyPair(0x22);
         const updated = try enr.Record.initTrusted(&key_b, 2, pair.record_b.endpoint().?);
         try pair.transport_b.engine.updateLocalRecord(&updated);
@@ -409,7 +409,7 @@ test "a local send failure after an endpoint move is retried on the retry interv
     var moved_address = pair.record_b.endpoint().?;
     moved_address.ip4.port = if (moved_address.ip4.port == 65_535) 65_534 else moved_address.ip4.port + 1;
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(0x22), 2, moved_address);
-    _ = try core.routing.upsertContact(&endpoint(&moved), &moved);
+    _ = try core.routing.upsert(&endpoint(&moved), &moved, null);
     try std.testing.expectEqual(@as(?u64, null), core.routing.get(&moved.node_id).?.last_verified_ms);
 
     var maintenance: Maintenance = undefined;

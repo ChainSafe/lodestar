@@ -20,7 +20,7 @@ test "maintenance promptly probes unverified contacts and retries failed seeds o
         const remote = try record(2, 1);
         const peer = test_support.endpoint(&remote);
         switch (origin) {
-            .incoming => _ = try core.routing.upsertContact(&peer, &remote),
+            .incoming => _ = try core.routing.upsert(&peer, &remote, null),
             .seed => _ = try core.routing.addKnown(&peer, &remote),
             .responsive => _ = try core.confirmPeer(&peer, &remote, 0),
         }
@@ -784,7 +784,7 @@ test "observation incoming-only table cannot establish a quorum even after ping-
         id[i / 8] ^= @as(u8, 0x80) >> @as(u3, @intCast(i % 8));
         const remote = test_support.fakeRecord(id, test_support.address4(203, @intCast(i + 1), 1, 1, 9000), 1);
         const peer = test_support.endpoint(&remote);
-        _ = try core.routing.upsertContact(&peer, &remote);
+        _ = try core.routing.upsert(&peer, &remote, null);
         _ = try core.confirmPeer(&peer, &remote, 0);
     }
     try std.testing.expectEqual(@as(usize, Votes.quorum), core.routing.count());
@@ -951,7 +951,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     const moved = try enr.Record.initTrusted(&key, 2, moved_address);
     const moved_peer = test_support.endpoint(&moved);
     try std.testing.expect(!first.peer.eql(&moved_peer));
-    try std.testing.expectEqual(RoutingTable.PutResult.updated, try core.routing.upsertContact(&moved_peer, &moved));
+    try std.testing.expectEqual(RoutingTable.PutResult.updated, try core.routing.upsert(&moved_peer, &moved, null));
     try std.testing.expectEqual(moved_peer, core.routing.get(&moved.node_id).?.peer);
     try std.testing.expectEqual(@as(?u64, null), core.routing.get(&moved.node_id).?.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
@@ -995,7 +995,7 @@ test "a peer that moves on every probe and never answers is unresponsive within 
         probes += 1;
         try std.testing.expectEqual(test_support.endpoint(&remote), probe.peer);
         remote = try enr.Record.initTrusted(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_100 + @as(u16, probes)));
-        _ = try core.routing.upsertContact(&test_support.endpoint(&remote), &remote);
+        _ = try core.routing.upsert(&test_support.endpoint(&remote), &remote, null);
         try std.testing.expectEqual(@as(?u64, null), core.routing.get(&remote.node_id).?.last_verified_ms);
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
@@ -1005,7 +1005,7 @@ test "a peer that moves on every probe and never answers is unresponsive within 
     try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
     try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, failed.probe_after_ms);
     remote = try enr.Record.initTrusted(&key, remote.sequence + 1, test_support.address4(203, 2, 1, 1, 9_200));
-    _ = try core.routing.upsertContact(&test_support.endpoint(&remote), &remote);
+    _ = try core.routing.upsert(&test_support.endpoint(&remote), &remote, null);
     try std.testing.expectEqual(failed.probe_after_ms, core.routing.get(&remote.node_id).?.probe_after_ms);
     try std.testing.expect((try start(&controller, &core, &out, 9, now_ms + 1_000)) == null);
 }
@@ -1022,7 +1022,7 @@ test "a peer that moves during a probe and answers at its new endpoint stays ver
     const first = (try start(&controller, &core, &out, 1, 10)).?;
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
     const moved_peer = test_support.endpoint(&moved);
-    _ = try core.routing.upsertContact(&moved_peer, &moved);
+    _ = try core.routing.upsert(&moved_peer, &moved, null);
     test_support.installSession(&core, moved_peer, 0x55);
     try std.testing.expect(controller.onFailure(&core, first.call.handle, 110, .expired));
     try std.testing.expectEqual(@as(?u64, 110 + testConfig().retry_interval_ms), controller.next_start_ms);
@@ -1060,9 +1060,9 @@ test "a peer that moves away and back during a probe still earns one more attemp
         try std.testing.expectEqual(home_peer, probe.peer);
         if (probes == 1) {
             const away = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 1, 9_100));
-            _ = try core.routing.upsertContact(&test_support.endpoint(&away), &away);
+            _ = try core.routing.upsert(&test_support.endpoint(&away), &away, null);
             const back = try record(2, 3);
-            _ = try core.routing.upsertContact(&home_peer, &back);
+            _ = try core.routing.upsert(&home_peer, &back, null);
             try std.testing.expectEqual(home_peer, core.routing.get(&home.node_id).?.peer);
             try std.testing.expectEqual(@as(?u64, null), core.routing.get(&home.node_id).?.last_verified_ms);
         }
@@ -1104,7 +1104,7 @@ test "a silent dual-stack peer cannot keep or regain liveness by sending request
         const probe = (try start(&controller, &core, &out, probes + 1, now_ms)) orelse break;
         probes += 1;
         try std.testing.expectEqual(stored, probe.peer);
-        _ = try core.routing.upsertContact(&other, &remote);
+        _ = try core.routing.upsert(&other, &remote, null);
         try std.testing.expectEqual(@as(?u64, 0), core.routing.get(&remote.node_id).?.last_verified_ms);
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
@@ -1115,7 +1115,7 @@ test "a silent dual-stack peer cannot keep or regain liveness by sending request
     try std.testing.expectEqual(@as(?u64, null), failed.last_verified_ms);
     try std.testing.expectEqual(now_ms + controller.config.reprobe_interval_ms, failed.probe_after_ms);
 
-    _ = try core.routing.upsertContact(&other, &remote);
+    _ = try core.routing.upsert(&other, &remote, null);
     const moved = core.routing.get(&remote.node_id).?;
     try std.testing.expectEqual(other, moved.peer);
     try std.testing.expectEqual(@as(?u64, null), moved.last_verified_ms);
@@ -1131,7 +1131,7 @@ test "a silent dual-stack peer cannot keep or regain liveness by sending request
         probes += 1;
         try std.testing.expectEqual(target, probe.peer);
         std.mem.swap(@TypeOf(target), &target, &away);
-        _ = try core.routing.upsertContact(&target, &remote);
+        _ = try core.routing.upsert(&target, &remote, null);
         try std.testing.expect(controller.onFailure(&core, probe.call.handle, now_ms + 100, .expired));
         now_ms = controller.next_start_ms.?;
     }
@@ -1156,14 +1156,14 @@ test "a dual-stack peer whose verified endpoint died is verified at its other en
     var out: [1_280]u8 = undefined;
     const stale = (try start(&controller, &core, &out, 1, 10)).?;
     try std.testing.expectEqual(dead, stale.peer);
-    _ = try core.routing.upsertContact(&alive, &remote);
+    _ = try core.routing.upsert(&alive, &remote, null);
     try std.testing.expectEqual(dead, core.routing.get(&remote.node_id).?.peer);
     try std.testing.expect(controller.onFailure(&core, stale.call.handle, 110, .expired));
     const lost = core.routing.get(&remote.node_id).?;
     try std.testing.expectEqual(dead, lost.peer);
     try std.testing.expectEqual(@as(?u64, null), lost.last_verified_ms);
 
-    _ = try core.routing.upsertContact(&alive, &remote);
+    _ = try core.routing.upsert(&alive, &remote, null);
     try std.testing.expectEqual(alive, core.routing.get(&remote.node_id).?.peer);
     try std.testing.expect((try start(&controller, &core, &out, 8, lost.probe_after_ms - 100)) == null);
     const ping_id = try message.RequestId.init(&.{9});
@@ -1424,12 +1424,12 @@ test "a PONG to a probe in flight does not bring back an entry its newer record 
         const old = try record(2, 1);
         const old_peer = test_support.endpoint(&old);
         const local_peer = test_support.endpoint(core.localRecord());
-        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&old_peer, &old));
+        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsert(&old_peer, &old, null));
         for (1..RoutingTable.bucket_subnet_limit + 1) |salt| {
             var id = old.node_id;
             id[31] ^= @intCast(salt);
             const address = test_support.address4(198, 51, 100, @intCast(salt), 9_000);
-            _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 10);
+            _ = try core.routing.upsert(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 10);
         }
         test_support.installSession(&core, old_peer, 0x55);
 
@@ -1481,7 +1481,7 @@ test "NODES to an ENR fetch in flight does not bring back an entry its newer rec
         var id = old.node_id;
         id[31] ^= @intCast(salt);
         const address = test_support.address4(198, 51, 100, @intCast(salt), 9_000);
-        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5);
+        _ = try core.routing.upsert(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5);
     }
     test_support.installSession(&core, peer, 0x55);
     var controller: Maintenance = undefined;
@@ -1503,7 +1503,7 @@ test "NODES to an ENR fetch in flight does not bring back an entry its newer rec
     try std.testing.expectEqual(peer, fetch.peer);
 
     const full = test_support.address4(198, 51, 100, 9, 9_500);
-    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = old.node_id, .address = full }, &test_support.fakeRecord(old.node_id, full, 2)));
+    try std.testing.expectError(error.AddressLimit, core.routing.upsert(&.{ .node_id = old.node_id, .address = full }, &test_support.fakeRecord(old.node_id, full, 2), null));
     try std.testing.expect(!core.routing.contains(&old.node_id));
 
     const returned = try record(2, 3);
@@ -1527,13 +1527,13 @@ test "a replacement probe ends when a newer record supersedes its incumbent" {
             test_support.address4(198, 51, 100, @intCast(salt), 9_000)
         else
             test_support.address4(10, @intCast(salt), 0, 1, 9_000);
-        _ = try core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5);
+        _ = try core.routing.upsert(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 5);
     }
-    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertContact(&old_peer, &old));
+    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsert(&old_peer, &old, null));
     var candidate_id = old.node_id;
     candidate_id[31] ^= RoutingTable.bucket_size;
     const candidate_address = test_support.address4(10, 200, 0, 1, 9_000);
-    _ = try core.routing.upsertVerified(&.{ .node_id = candidate_id, .address = candidate_address }, &test_support.fakeRecord(candidate_id, candidate_address, 1), 6);
+    _ = try core.routing.upsert(&.{ .node_id = candidate_id, .address = candidate_address }, &test_support.fakeRecord(candidate_id, candidate_address, 1), 6);
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&core.routing));
 
     var controller: Maintenance = undefined;
@@ -1545,7 +1545,7 @@ test "a replacement probe ends when a newer record supersedes its incumbent" {
     try std.testing.expect(controller.pending.?.origin == .replacement);
 
     const full = test_support.address4(198, 51, 100, 9, 9_500);
-    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = old.node_id, .address = full }, &test_support.fakeRecord(old.node_id, full, 2)));
+    try std.testing.expectError(error.AddressLimit, core.routing.upsert(&.{ .node_id = old.node_id, .address = full }, &test_support.fakeRecord(old.node_id, full, 2), null));
     try std.testing.expect(!core.routing.contains(&old.node_id));
     try std.testing.expect(core.routing.contains(&candidate_id));
 
