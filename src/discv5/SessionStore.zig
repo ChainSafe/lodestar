@@ -105,7 +105,7 @@ pub fn alternateReadKey(self: *const SessionStore, peer: types.Endpoint) ?[16]u8
     return stored.alternate_read_key;
 }
 
-/// Refreshes the `peer`'s session key
+/// Marks the `peer`'s session as recently used.
 pub fn refresh(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
     const stored = self.sessions.getPtr(peer) orelse return false;
     stored.last_used_ms = now_ms;
