@@ -39,7 +39,7 @@ pub const Challenge = struct {
     known: ?KnownIdentity,
 };
 
-const SessionEntry = struct {
+pub const SessionEntry = struct {
     value: Session,
     alternate_read_key: ?[16]u8 = null,
     last_used_ms: u64,
@@ -95,14 +95,9 @@ pub fn hasSession(self: *const SessionStore, peer: types.Endpoint) bool {
     return self.sessions.contains(peer);
 }
 
-pub fn readKey(self: *const SessionStore, peer: types.Endpoint) ?[16]u8 {
-    const stored = self.sessions.get(peer) orelse return null;
-    return stored.value.read_key;
-}
-
-pub fn alternateReadKey(self: *const SessionStore, peer: types.Endpoint) ?[16]u8 {
-    const stored = self.sessions.get(peer) orelse return null;
-    return stored.alternate_read_key;
+/// The pointer is valid until the store is next mutated.
+pub fn get(self: *const SessionStore, peer: types.Endpoint) ?*const SessionEntry {
+    return self.sessions.getPtr(peer);
 }
 
 pub fn touch(self: *SessionStore, peer: types.Endpoint, now_ms: u64) bool {
