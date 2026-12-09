@@ -1,6 +1,14 @@
 const std = @import("std");
 const types = @import("types.zig");
 
+const AddressClass = enum {
+    invalid,
+    public,
+    private,
+    loopback,
+    link_local,
+};
+
 /// LAN contacts do not need routing diversity quotas. This does not change relay scope
 /// or the distinct-subnet requirement for address observations.
 pub fn isLan(address: types.Address) bool {
@@ -32,14 +40,6 @@ pub fn relayAllowed(source: types.Address, candidate: types.Address) bool {
         .invalid => false,
     };
 }
-
-const AddressClass = enum {
-    invalid,
-    public,
-    private,
-    loopback,
-    link_local,
-};
 
 fn addressClass(address: types.Address) AddressClass {
     return switch (address) {

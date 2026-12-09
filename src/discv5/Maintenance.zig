@@ -9,6 +9,19 @@ const types = @import("types.zig");
 const AddressVotes = @import("AddressVotes.zig");
 
 pub const probe_attempts_max: u8 = 2;
+
+config: Config,
+ip_mode: types.Mode,
+pending: ?Pending = null,
+probe_cursor: usize = 0,
+enr_cursor: usize = 0,
+probe_due_ms: u64,
+next_start_ms: ?u64,
+observations: ?*AddressVotes = null,
+observation_due_ms: u64 = 0,
+prefer_observation: bool = false,
+observation_family: u1 = 0,
+
 pub const Error = Engine.Error || error{InvalidConfig};
 pub const Failure = enum { expired, local };
 pub const Config = struct {
@@ -41,17 +54,6 @@ const Pending = struct {
 };
 
 const Maintenance = @This();
-config: Config,
-ip_mode: types.Mode,
-pending: ?Pending = null,
-probe_cursor: usize = 0,
-enr_cursor: usize = 0,
-probe_due_ms: u64,
-next_start_ms: ?u64,
-observations: ?*AddressVotes = null,
-observation_due_ms: u64 = 0,
-prefer_observation: bool = false,
-observation_family: u1 = 0,
 
 pub fn init(
     self: *Maintenance,
@@ -75,13 +77,13 @@ pub fn nextDeadlineMs(self: *const Maintenance, core: *const Engine) ?u64 {
     var next = self.next_start_ms orelse return null;
     if (self.pending == null) {
         if (core.routing.revalidationTarget()) |entry| {
-            if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) return 0;
+            if (self.ip_mode.supports(entry.peer.address) and !core.calls.isPeerBusy(&entry.peer.node_id)) return 0;
         }
         var cursor: usize = 0;
         var iterator = core.routing.iterator(&cursor);
         while (iterator.next()) |entry| {
             if (entry.enr_sequence_hint <= entry.record.sequence or
-                !self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
+                !self.ip_mode.supports(entry.peer.address) or core.calls.isPeerBusy(&entry.peer.node_id)) continue;
             next = @min(next, entry.enr_refresh_after_ms);
         }
     }
@@ -190,7 +192,7 @@ pub fn onFailure(
     if (self.pending) |*pending| {
         if (pending.handle) |owned| {
             if (std.meta.eql(handle, owned)) {
-                _ = core.cancelCall(handle);
+                _ = core.calls.cancel(handle);
                 if (pending.origin == .observation) {
                     if (reason == .local) self.observations.?.localFailure(&pending.entry.peer, handle);
                     self.pending = null;
@@ -268,7 +270,7 @@ pub fn onFailure(
 
 pub fn cancel(self: *Maintenance, core: *Engine) void {
     if (self.pending) |pending| {
-        if (pending.handle) |handle| _ = core.cancelCall(handle);
+        if (pending.handle) |handle| _ = core.calls.cancel(handle);
     }
     self.pending = null;
     self.next_start_ms = null;
@@ -277,7 +279,7 @@ pub fn cancel(self: *Maintenance, core: *Engine) void {
 fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const Engine.StartEntropy) void {
     if (self.pending) |pending| {
         if (pending.handle != null) return;
-        if (!core.isPeerBusy(&pending.entry.peer.node_id) and
+        if (!core.calls.isPeerBusy(&pending.entry.peer.node_id) and
             (pending.origin != .observation or pending.kind != .ping or self.observations.?.canProbe(&pending.entry.peer, now_ms))) return;
         self.pending = null;
         self.probe_due_ms = @min(self.probe_due_ms, now_ms);
@@ -296,7 +298,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
             continue;
         }
         if (core.routing.revalidationTarget()) |entry| {
-            if (self.ip_mode.supports(entry.peer.address) and !core.isPeerBusy(&entry.peer.node_id)) {
+            if (self.ip_mode.supports(entry.peer.address) and !core.calls.isPeerBusy(&entry.peer.node_id)) {
                 self.pending = .{ .entry = entry, .ready_ms = now_ms, .origin = .replacement };
                 self.prefer_observation = true;
                 return;
@@ -305,7 +307,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
         var refreshes = core.routing.iterator(&self.enr_cursor);
         while (refreshes.next()) |entry| {
             if (entry.enr_sequence_hint <= entry.record.sequence or now_ms < entry.enr_refresh_after_ms) continue;
-            if (!self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
+            if (!self.ip_mode.supports(entry.peer.address) or core.calls.isPeerBusy(&entry.peer.node_id)) continue;
             self.pending = .{ .entry = entry.*, .kind = .enr, .ready_ms = now_ms };
             self.prefer_observation = true;
             return;
@@ -313,7 +315,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
         if (now_ms < self.probe_due_ms) continue;
         self.probe_due_ms = now_ms +| self.config.probe_interval_ms;
         const entry = core.routing.maintenanceTarget(&self.probe_cursor, now_ms, self.config.stale_after_ms) orelse continue;
-        if (!self.ip_mode.supports(entry.peer.address) or core.isPeerBusy(&entry.peer.node_id)) continue;
+        if (!self.ip_mode.supports(entry.peer.address) or core.calls.isPeerBusy(&entry.peer.node_id)) continue;
         self.pending = .{ .entry = entry, .ready_ms = now_ms };
         self.prefer_observation = true;
         return;
@@ -333,7 +335,7 @@ fn selectObservation(self: *Maintenance, core: *Engine, family: usize, now_ms: u
         if (stored.direction != .outgoing) continue;
         var entry = stored.*;
         const address = entry.record.endpointFor(mode) orelse continue;
-        if (!self.ip_mode.supports(address) or core.isPeerBusy(&entry.peer.node_id)) continue;
+        if (!self.ip_mode.supports(address) or core.calls.isPeerBusy(&entry.peer.node_id)) continue;
         entry.peer.address = address;
         if (!observations.canProbe(&entry.peer, now_ms)) continue;
         self.pending = .{ .entry = entry, .ready_ms = now_ms, .origin = .observation };

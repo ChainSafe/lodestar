@@ -21,7 +21,7 @@ test "driver step returns call expiries when rejecting a malformed datagram" {
     var host: test_support.ManualIo = .{};
     const handle = try pair.transport_a.startCall(host.io(), endpoint(&pair.record_b), &pair.record_b, &request, try Transport.monotonicMilliseconds(host.io()));
     host.receive_advance_ms = 1;
-    host.datagram = .{ .from = pair.transport_b.localAddress(), .bytes = &.{0xff} };
+    host.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff} };
 
     var expired: [4]CallTable.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -68,7 +68,7 @@ test "driver step preserves received input when its post-wait clock fails" {
     var pair: Pair = undefined;
     try pair.init(host.io(), 100, false);
     defer pair.deinit();
-    host.datagram = .{ .from = pair.transport_b.localAddress(), .bytes = &.{0xff} };
+    host.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff} };
     const Clock = struct {
         fn read(context: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
             const state: *test_support.ManualIo = @ptrCast(@alignCast(context.?));
