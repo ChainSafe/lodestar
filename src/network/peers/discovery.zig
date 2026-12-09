@@ -174,7 +174,7 @@ pub const Discovery = struct {
     /// Install only a record prepared by this owner without intervening state changes.
     pub fn advertise(self: *Discovery, record: ?*const d.identity.enr.Record, endpoints: advertisement.Endpoints, context: *const types.ForkContext) void {
         std.debug.assert(!self.stopped);
-        if (record) |value| self.transport.engine.updateLocalRecord(value) catch unreachable;
+        if (record) |value| self.transport.engine.channel.updateLocalRecord(value) catch unreachable;
         self.endpoints = endpoints;
         if (!std.mem.eql(u8, &self.context.digest, &context.digest)) self.cancelForeground();
         self.context = context.*;
