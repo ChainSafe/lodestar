@@ -26,7 +26,6 @@ export class BlobSidecarsArchiveRepository extends Repository<Slot, BlobSidecars
     return bytesToInt(super.decodeKey(data) as unknown as Uint8Array, "be");
   }
 
-  /** Archive entries and delete the hot keys (pre-encoded) in one atomic batch */
   async batchArchiveAndDeleteHot(entries: KeyValue<Slot, Uint8Array>[], hotKeys: Uint8Array[]): Promise<void> {
     const batch: DbBatch<Uint8Array, Uint8Array> = [];
     for (const {key, value} of entries) batch.push({type: "put", key: this.encodeKey(key), value});

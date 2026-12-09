@@ -98,7 +98,6 @@ describe("block archiver task", () => {
         parentRoot: Buffer.from(data.parentRoot),
       }));
 
-    // archive and delete canonical blocks in one batch
     expect(dbStub.blockArchive.batchArchiveAndDeleteHot).toHaveBeenNthCalledWith(1, expectedData);
     // delete non canonical blocks
     expect(dbStub.block.batchDelete).toHaveBeenCalledOnce();
