@@ -114,15 +114,24 @@ pub const MessageResult = struct {
     subnet: u8 = 0,
 };
 
+/// The shuffling a `missing_shuffling` batch needs when the snapshot only lacks a kept one: that
+/// of `epoch` for votes for `block_root`.
+pub const ShufflingMiss = struct {
+    epoch: u64,
+    block_root: [32]u8,
+};
+
 pub const BatchResult = struct {
     /// Set when the shared data passed its checks.
     data_root: [32]u8 = @splat(0),
     signing_root: [32]u8 = @splat(0),
+    shuffling_miss: ?ShufflingMiss = null,
 };
 
 const DataCheck = struct {
     code: Code,
     shuffling: ?*const EpochShuffling = null,
+    miss: ?ShufflingMiss = null,
 };
 
 /// `fork` is the fork of the topic the attestation arrived on.
@@ -172,7 +181,8 @@ fn checkData(ctx: *const Context, window: Window, fork: ForkSeq, data: *const At
     if (!std.mem.eql(u8, &expected_target, &data.target.root)) return .{ .code = .invalid_target_root };
 
     const dependent_root = projection.shufflingDependentRoot(head, epoch) orelse return .{ .code = .missing_shuffling };
-    const shuffling = ctx.shufflingFor(epoch, &dependent_root) orelse return .{ .code = .missing_shuffling };
+    const shuffling = ctx.shufflingFor(epoch, &dependent_root) orelse
+        return .{ .code = .missing_shuffling, .miss = .{ .epoch = epoch, .block_root = projection.roots[head] } };
     return .{ .code = .valid, .shuffling = shuffling };
 }
 
@@ -204,12 +214,14 @@ pub fn validateBatch(
     std.debug.assert(messages.len == forks.len);
     std.debug.assert(messages.len == skip_signature.len);
     @memset(results, .{});
+    batch.* = .{};
     if (messages.len == 0 or messages[0].len != single_attestation_len) return;
     const data_bytes = messages[0][data_start..data_end];
 
     var data: AttestationData.Type = undefined;
     try AttestationData.deserializeFromBytes(data_bytes, &data);
     const check = checkData(ctx, window, forks[0], &data);
+    batch.shuffling_miss = check.miss;
 
     if (check.code == .valid) {
         try AttestationData.hashTreeRoot(&data, &batch.data_root);

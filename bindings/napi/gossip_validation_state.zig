@@ -248,6 +248,7 @@ pub fn recheck(first_message: []const u8, results: []attestation.MessageResult) 
 /// Worker thread: validates a batch claimed from a gossip queue, seen attesters included.
 pub fn validateQueued(slot: *WorkerPool.Slot) void {
     const n = slot.count;
+    slot.batch = .{};
     // The host marks messages of forks before electra, which native validation does not serve,
     // with no subnet. None of the batch is validated, so no attester of it is marked seen here.
     for (slot.subnets[0..n]) |subnet| {

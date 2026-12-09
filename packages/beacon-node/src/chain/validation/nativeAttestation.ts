@@ -16,11 +16,19 @@ import {Epoch, SingleAttestation, ValidatorIndex, phase0, ssz} from "@lodestar/t
 import {Logger, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import type {NativeAttestationRef} from "../../network/processor/types.js";
+import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {getCommitteeIndexFromSingleAttestationSerialized} from "../../util/sszBytes.js";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
+import {RegenCaller} from "../regen/index.js";
 import {SeenAttesters} from "../seenCache/seenAttesters.js";
-import {BatchResult, GossipAttestation, Step0Result, validateGossipAttestationsSameAttData} from "./attestation.js";
+import {
+  BatchResult,
+  GossipAttestation,
+  Step0Result,
+  getShufflingForAttestationVerification,
+  validateGossipAttestationsSameAttData,
+} from "./attestation.js";
 
 /** Size of an electra `SingleAttestation`, the only format the native path reads. */
 const SINGLE_ATTESTATION_SIZE = 240;
@@ -112,7 +120,8 @@ export class NativeSeenAttesters extends SeenAttesters {
  * blocks there validate natively too.
  *
  * The native checks mirror `validateGossipAttestationsSameAttData` and decide every attestation the
- * gossip queue hands them; what the snapshot cannot support is ignored. Native code rechecks
+ * gossip queue hands them; what the snapshot cannot support is ignored. A batch missing a kept
+ * shuffling is validated once more after `supplyShuffling`. Native code rechecks
  * acceptances against the live store before handing them back. In `on` mode the TypeScript path
  * validates what native validation does not decide: batches before a snapshot is published,
  * and forks before electra. In `shadow` mode the TypeScript verdicts are used and native ones, run
@@ -140,6 +149,39 @@ export class NativeAttestationValidator {
     // Native seen attesters exist from the first move; the clock's epoch event moves them on.
     if (chain.seenAttesters instanceof NativeSeenAttesters) {
       gossipValidation.advanceSeen(Math.max(chain.clock.currentEpoch, 0));
+    }
+  }
+
+  /**
+   * Regenerates the state holding the shuffling of `epoch` for votes for `blockRoot`, as TypeScript
+   * validation does on a shuffling cache miss; the shuffling cache hands that state to native code.
+   * A shuffling the TypeScript cache already holds comes with no state, so it is not supplied.
+   */
+  async supplyShuffling(epoch: Epoch, blockRoot: Uint8Array): Promise<void> {
+    if (this.closed) return;
+    const metric = this.metrics?.nativeGossipValidation.shufflingMisses;
+    const root = toRootHex(blockRoot);
+    try {
+      const block = this.chain.forkChoice.getBlockHexDefaultStatus(root);
+      if (block === null) {
+        metric?.inc({supply: "unknown_block"});
+        return;
+      }
+      const dependentRoot = getShufflingDependentRoot(
+        this.chain.forkChoice,
+        epoch,
+        computeEpochAtSlot(block.slot),
+        block
+      );
+      if (this.chain.shufflingCache.has(epoch, dependentRoot)) {
+        metric?.inc({supply: "cached"});
+        return;
+      }
+      await getShufflingForAttestationVerification(this.chain, epoch, block, RegenCaller.validateGossipAttestation);
+      metric?.inc({supply: "supplied"});
+    } catch (e) {
+      metric?.inc({supply: "failed"});
+      this.logger.debug("No shuffling for native gossip validation", {epoch, root}, e as Error);
     }
   }
 

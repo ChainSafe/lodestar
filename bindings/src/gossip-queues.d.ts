@@ -30,6 +30,13 @@ export interface NativeValidatedBatch {
   queueSeconds: Float64Array;
   results: NativeAttestationResults;
 }
+/** A batch waiting for the host to supply the shuffling of `epoch` for votes for `blockRoot`. */
+export interface NativeShufflingMiss {
+  /** Worker pool slot holding the batch, for `resubmitNative`. */
+  poolSlot: number;
+  epoch: number;
+  blockRoot: Uint8Array;
+}
 export interface GossipWaitStats {
   current: number;
   entered: number;
@@ -99,6 +106,12 @@ export const gossipQueues: {
    * snapshot is published. `onComplete` runs when batches are ready for `pollCompleted`.
    */
   configureNativeValidation(id: number, workers: number, onComplete: () => void): void;
-  /** Validated batches since the last call. The host completes every token. */
-  pollCompleted(id: number): NativeValidatedBatch[];
+  /**
+   * Validated batches since the last call; the host completes every token. A batch missing a
+   * kept shuffling is reported once as a miss instead. The host must pass every miss to
+   * `resubmitNative` exactly once, or its slot and messages stay held until the queue closes.
+   */
+  pollCompleted(id: number): {batches: NativeValidatedBatch[]; misses: NativeShufflingMiss[]};
+  /** Validates a reported miss once more, whether or not its shuffling could be supplied. */
+  resubmitNative(id: number, poolSlot: number): void;
 };

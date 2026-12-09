@@ -64,7 +64,7 @@ function attestation(id: number, payload = false, slot = 64): IncomingMessage {
   );
 }
 
-function fixture(native = false) {
+function fixture(native = false, nativeAttestationValidator: IBeaconChain["nativeAttestationValidator"] = null) {
   const clock = new ClockStopped(64);
   const events = new NetworkEventBus();
   const logger = getMockedLogger();
@@ -80,6 +80,7 @@ function fixture(native = false) {
     seenBlock: () => false,
     seenPayloadEnvelope: () => false,
     forkChoice: {...baseChain.forkChoice, hasBlockHexUnsafe, hasPayloadHexUnsafe},
+    nativeAttestationValidator,
   };
   const single = vi.fn<GossipHandlerFn>(async () => {});
   const batch = vi.fn<BatchGossipHandlerFn>(async (items) => items.map(() => null));
@@ -311,6 +312,48 @@ it("retains attestations for an unknown block and validates the group on import"
     expect(f.results.map((result) => result.msgId).sort()).toEqual(["18", "19"]);
     for (const result of f.results) expect(result.acceptance, result.msgId).toBe("accept");
   } finally {
+    await f.processor.stop();
+  }
+});
+
+it.each([
+  ["resubmits once the host supplied", "resolve"],
+  ["resubmits once the host failed to supply", "reject"],
+  ["does not resubmit after stop", "stop"],
+] as const)("%s the shuffling a native batch missed", async (_, outcome) => {
+  let onComplete = (): void => {};
+  const configure = vi.spyOn(gossipQueues, "configureNativeValidation").mockImplementation((_id, _workers, cb) => {
+    onComplete = cb;
+  });
+  const blockRoot = new Uint8Array(32).fill(7);
+  const poll = vi
+    .spyOn(gossipQueues, "pollCompleted")
+    .mockReturnValue({batches: [], misses: [{poolSlot: 3, epoch: 2, blockRoot}]});
+  const resubmit = vi.spyOn(gossipQueues, "resubmitNative").mockImplementation(() => {});
+  let supply = (): void => {};
+  const supplyShuffling = vi.fn(async () => {
+    if (outcome === "reject") throw Error("regen");
+    if (outcome === "stop") await new Promise<void>((resolve) => (supply = resolve));
+  });
+  const window = () => ({latestSlot: 64, earliestEpoch: 0});
+  const validator = {mode: "on", supplyShuffling, window} as unknown as IBeaconChain["nativeAttestationValidator"];
+  const f = fixture(true, validator);
+  try {
+    onComplete();
+    expect(supplyShuffling).toHaveBeenCalledWith(2, blockRoot);
+    if (outcome === "stop") {
+      await f.processor.stop();
+      supply();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(resubmit).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(resubmit).toHaveBeenCalledWith(expect.any(Number), 3));
+    }
+    expect(f.logger.error).not.toHaveBeenCalled();
+  } finally {
+    configure.mockRestore();
+    poll.mockRestore();
+    resubmit.mockRestore();
     await f.processor.stop();
   }
 });

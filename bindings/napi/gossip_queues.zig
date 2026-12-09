@@ -35,6 +35,13 @@ const NativeLane = struct {
         slots: [GossipQueue.batch_max]?u64 = undefined,
         groups: [GossipQueue.batch_max]?GossipQueue.AttestationDataBytes = undefined,
         queued_ms: [GossipQueue.batch_max]u64 = undefined,
+        retry: enum {
+            none,
+            /// Waits for the host to supply the shuffling the batch missed.
+            parked,
+            /// Validated once more after a reported miss.
+            resubmitted,
+        } = .none,
 
         fn release(self: *Claimed) void {
             for (self.receipts[0..self.count], self.data[0..self.count]) |receipt, data| {
@@ -42,6 +49,7 @@ const NativeLane = struct {
                 alloc.free(data);
             }
             self.count = 0;
+            self.retry = .none;
         }
     };
 
@@ -615,8 +623,10 @@ pub fn configureNativeValidation(id_arg: js.Number, workers_arg: js.Number, on_c
 }
 
 /// Collects validated attestation batches: per batch the claimed tokens, receipts and messages,
-/// with the native results. The host completes every token.
-pub fn pollCompleted(id_arg: js.Number) !js.Array {
+/// with the native results. The host completes every token. A batch missing a kept shuffling is
+/// reported as a miss instead, once: the host supplies the state holding it and must call
+/// `resubmitNative` exactly once, or the batch holds its slot until the queue closes.
+pub fn pollCompleted(id_arg: js.Number) !js.Value {
     const id = try id_arg.toU32Exact();
     const lane = blk: {
         lock.lockUncancelable(js.io());
@@ -624,7 +634,24 @@ pub fn pollCompleted(id_arg: js.Number) !js.Array {
         break :blk (try lookup(id, true)).lane orelse return error.NativeValidationNotConfigured;
     };
     var done: [WorkerPool.max_slots]u8 = undefined;
-    const n = lane.pool.collect(&done);
+    const collected = lane.pool.collect(&done);
+    var parked: [WorkerPool.max_slots]u8 = undefined;
+    var parked_count: usize = 0;
+    var n: usize = 0;
+    for (done[0..collected]) |index| {
+        const claimed = &lane.claims[index];
+        std.debug.assert(claimed.retry != .parked);
+        if (claimed.retry == .none and lane.pool.slots[index].batch.shuffling_miss != null) {
+            claimed.retry = .parked;
+            parked[parked_count] = index;
+            parked_count += 1;
+        } else {
+            done[n] = index;
+            n += 1;
+        }
+    }
+    // A miss the host never learns of would hold its slot forever: validate it once more instead.
+    errdefer for (parked[0..parked_count]) |index| resubmit(lane, index);
     defer for (done[0..n]) |index| {
         lane.claims[index].release();
         lane.pool.release(index);
@@ -641,14 +668,50 @@ pub fn pollCompleted(id_arg: js.Number) !js.Array {
         } else |_| {}
     }
     const env = js.env();
-    const out = try env.createArrayWithLength(n);
+    const batches = try env.createArrayWithLength(n);
     for (done[0..n], 0..) |index, b| {
         const slot = &lane.pool.slots[index];
         const claimed = &lane.claims[index];
         native_validation.recheck(slot.messages[0], slot.results[0..slot.count]);
-        try out.setElement(@intCast(b), try batchValue(env, slot, claimed));
+        try batches.setElement(@intCast(b), try batchValue(env, slot, claimed));
     }
+    const misses = try env.createArrayWithLength(parked_count);
+    for (parked[0..parked_count], 0..) |index, m| {
+        const miss = lane.pool.slots[index].batch.shuffling_miss.?;
+        const obj = try env.createObject();
+        try obj.setNamedProperty("poolSlot", js.Number.from(index).val);
+        try obj.setNamedProperty("epoch", js.Number.from(miss.epoch).val);
+        try obj.setNamedProperty("blockRoot", try copyBytes(&miss.block_root));
+        try misses.setElement(@intCast(m), obj);
+    }
+    const out = try env.createObject();
+    try out.setNamedProperty("batches", batches);
+    try out.setNamedProperty("misses", misses);
     return .{ .val = out };
+}
+
+/// Validates once more a batch `pollCompleted` reported as a miss, whether or not the host could
+/// supply its shuffling.
+pub fn resubmitNative(id_arg: js.Number, pool_slot_arg: js.Number) !void {
+    const id = try id_arg.toU32Exact();
+    const index = try pool_slot_arg.toU32Exact();
+    const lane = blk: {
+        lock.lockUncancelable(js.io());
+        defer lock.unlock(js.io());
+        break :blk (try lookup(id, true)).lane orelse return error.NativeValidationNotConfigured;
+    };
+    if (index >= WorkerPool.max_slots or lane.claims[index].retry != .parked) return error.NativeBatchNotParked;
+    // Publishes the shufflings the host kept meanwhile.
+    native_validation.refresh();
+    resubmit(lane, @intCast(index));
+}
+
+fn resubmit(lane: *NativeLane, index: u8) void {
+    const claimed = &lane.claims[index];
+    std.debug.assert(claimed.retry == .parked);
+    claimed.retry = .resubmitted;
+    lane.pool.slots[index].window = lane.window;
+    lane.pool.submit(index);
 }
 
 fn batchValue(env: napi.Env, slot: *const WorkerPool.Slot, claimed: *const NativeLane.Claimed) !napi.Value {

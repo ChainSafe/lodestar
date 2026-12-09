@@ -100,7 +100,8 @@ describe("native validation lane", () => {
     expect(jobs).toHaveLength(0);
     await completed;
 
-    const batches = gossipQueues.pollCompleted(id);
+    const {batches, misses} = gossipQueues.pollCompleted(id);
+    expect(misses).toEqual([]);
     expect(batches).toHaveLength(1);
     const [batch] = batches;
     expect(batch.messages.map((m) => String(m[8]))).toEqual(batch.receipts);
@@ -110,7 +111,7 @@ describe("native validation lane", () => {
     expect(gossipQueues.stats(id).topics.beacon_attestation.executing).toBe(FULL_GROUP);
     for (const token of batch.tokens) expect(gossipQueues.complete(id, token)).toBe(true);
     expect(gossipQueues.stats(id).topics.beacon_attestation.executing).toBe(0);
-    expect(gossipQueues.pollCompleted(id)).toEqual([]);
+    expect(gossipQueues.pollCompleted(id)).toEqual({batches: [], misses: []});
   });
 
   it("decides against the attached store as blocks arrive", async () => {

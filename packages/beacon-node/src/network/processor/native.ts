@@ -5,11 +5,13 @@ import {
   DependencyCheck,
   GossipDelivery,
   GossipDependencyDecision,
+  NativeShufflingMiss,
   NativeValidatedBatch,
   gossipDependencyDecision,
   gossipQueues,
 } from "@lodestar/native/gossip-queues";
 import {SlotRootHex} from "@lodestar/types";
+import {toRootHex} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {GossipErrorCode} from "../../chain/errors/gossipValidation.js";
@@ -185,8 +187,9 @@ export class NativeGossipProcessor {
   private readonly onNativeComplete = (): void => {
     if (this.stopped) return;
     let batches: NativeValidatedBatch[];
+    let misses: NativeShufflingMiss[];
     try {
-      batches = gossipQueues.pollCompleted(this.id);
+      ({batches, misses} = gossipQueues.pollCompleted(this.id));
     } catch (error) {
       this.modules.logger.error("Failed to collect native gossip validation", {queueId: this.id}, error as Error);
       this.wake();
@@ -207,9 +210,29 @@ export class NativeGossipProcessor {
         this.modules.logger.error("Error executing native gossip job", {}, error)
       );
     }
+    for (const miss of misses) void this.supplyShuffling(miss);
     // Workers freed their slots.
     this.wake();
   };
+
+  /** Regenerates the state holding the shuffling a native batch missed, then validates it again. */
+  private async supplyShuffling(miss: NativeShufflingMiss): Promise<void> {
+    try {
+      await this.modules.chain.nativeAttestationValidator?.supplyShuffling(miss.epoch, miss.blockRoot);
+    } catch (error) {
+      this.modules.logger.debug(
+        "Failed to supply a native gossip shuffling",
+        {epoch: miss.epoch, blockRoot: toRootHex(miss.blockRoot)},
+        error as Error
+      );
+    }
+    if (this.stopped) return;
+    try {
+      gossipQueues.resubmitNative(this.id, miss.poolSlot);
+    } catch (error) {
+      this.modules.logger.error("Failed to resubmit native gossip validation", {queueId: this.id}, error as Error);
+    }
+  }
 
   private async processJob(job: GossipDelivery[], native?: NativeValidatedBatch["results"]): Promise<void> {
     const {events, metrics, core} = this.modules;

@@ -7,10 +7,13 @@ import {
 } from "@lodestar/native/gossip-validation";
 import {ForkName} from "@lodestar/params";
 import {IBeaconStateView, NativeBeaconStateView} from "@lodestar/state-transition";
+import {toRootHex} from "@lodestar/utils";
 import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../src/chain/errors/index.js";
 import {IBeaconChain} from "../../../../../src/chain/index.js";
+import {RegenCaller} from "../../../../../src/chain/regen/index.js";
 import {
   GossipAttestation,
+  getShufflingForAttestationVerification,
   validateGossipAttestationsSameAttData,
 } from "../../../../../src/chain/validation/attestation.js";
 import {
@@ -35,7 +38,11 @@ vi.mock("@lodestar/native/gossip-validation", async (importOriginal) => {
 });
 vi.mock("../../../../../src/chain/validation/attestation.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../../../src/chain/validation/attestation.js")>();
-  return {...original, validateGossipAttestationsSameAttData: vi.fn()};
+  return {
+    ...original,
+    validateGossipAttestationsSameAttData: vi.fn(),
+    getShufflingForAttestationVerification: vi.fn(),
+  };
 });
 
 const {
@@ -134,6 +141,34 @@ describe("NativeAttestationValidator", () => {
     validator.close();
     expect(setStateListener).toHaveBeenLastCalledWith(null);
     expect(gossipValidation.detach).toHaveBeenCalledOnce();
+  });
+
+  it("supplies a missed shuffling through TypeScript regen for blocks fork choice holds", async () => {
+    const getShuffling = vi.mocked(getShufflingForAttestationVerification);
+    const known = new Uint8Array(32).fill(1);
+    const block = {blockRoot: toRootHex(known), slot: 0};
+    const dependentRoot = toRootHex(new Uint8Array(32).fill(3));
+    const cached = new Set<string>();
+    Object.assign(chain, {
+      forkChoice: {
+        getBlockHexDefaultStatus: (root: string) => (root === block.blockRoot ? block : null),
+        getDependentRoot: () => dependentRoot,
+      },
+      shufflingCache: {has: (epoch: number, root: string) => cached.has(`${epoch}:${root}`), setStateListener: vi.fn()},
+    });
+
+    await validator.supplyShuffling(1, known);
+    expect(getShuffling).toHaveBeenCalledWith(chain, 1, block, RegenCaller.validateGossipAttestation);
+    getShuffling.mockRejectedValueOnce(Error("regen"));
+    await expect(validator.supplyShuffling(1, known)).resolves.toBeUndefined();
+    getShuffling.mockClear();
+    await validator.supplyShuffling(1, new Uint8Array(32).fill(2));
+    cached.add(`1:${dependentRoot}`);
+    await validator.supplyShuffling(1, known);
+    validator.close();
+    cached.clear();
+    await validator.supplyShuffling(1, known);
+    expect(getShuffling).not.toHaveBeenCalled();
   });
 
   it("warns and keeps running when attaching fails", () => {

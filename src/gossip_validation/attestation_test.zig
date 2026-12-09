@@ -257,7 +257,7 @@ test "messages that cannot share the batch data are undecidable" {
     try std.testing.expectEqual(attestation.Code.undecidable, results[2].code);
 }
 
-test "a vote whose shuffling the snapshot lacks is ignored" {
+test "a vote whose shuffling the snapshot lacks is ignored, naming the epoch and block it needs" {
     const f = try Fixture.create(std.testing.allocator);
     defer f.destroy();
     const committee = f.committee();
@@ -269,6 +269,11 @@ test "a vote whose shuffling the snapshot lacks is ignored" {
     var batch: attestation.BatchResult = .{};
     try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{.fulu}, &.{false}, null, window, &.{&m}, &one, &batch);
     try std.testing.expectEqual(attestation.Code.missing_shuffling, one[0].code);
+    try std.testing.expectEqualDeep(attestation.ShufflingMiss{ .epoch = 2, .block_root = root(4) }, batch.shuffling_miss.?);
+
+    const unreadable = m[0 .. m.len - 1];
+    try attestation.validateBatch(&ctx, f.pool, &f.pubkeys, std.testing.io, &.{f.subnet()}, &.{.fulu}, &.{false}, null, window, &.{unreadable}, &one, &batch);
+    try std.testing.expectEqual(null, batch.shuffling_miss);
 }
 
 test "a vote uses the shuffling of its decision root among several of its epoch" {
