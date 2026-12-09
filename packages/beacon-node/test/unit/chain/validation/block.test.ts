@@ -80,7 +80,7 @@ describe("gossip block validation", () => {
     setupChain();
   });
 
-  it("ignores a block containing an oversized attester slashing", async () => {
+  it("rejects a block containing an oversized attester slashing", async () => {
     chain.opts.limitAttesterSlashingIndices = true;
     const block = ssz.phase0.SignedBeaconBlock.defaultValue();
     block.message.slot = clockSlot;
@@ -90,7 +90,7 @@ describe("gossip block validation", () => {
     block.message.body.attesterSlashings = [slashing];
 
     await expect(validateGossipBlock(config, chain, block, ForkName.phase0)).rejects.toMatchObject({
-      action: GossipAction.IGNORE,
+      action: GossipAction.REJECT,
       type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
     });
   });

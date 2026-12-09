@@ -101,7 +101,7 @@ export async function validateGossipBlock(
   }
 
   if (chain.opts.limitAttesterSlashingIndices && block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)) {
-    throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
   }
 
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
