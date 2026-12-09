@@ -36,7 +36,7 @@ const Peers = struct {
         const owner = node.discovery.?;
         for (self.nodes[0..peers]) |*remote| {
             const record = remote.engine.localRecord();
-            const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = remote.localAddress() };
+            const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = remote.sockets.localAddress() };
             const now_ms = try d.Transport.monotonicMilliseconds(std.testing.io);
             const handle = try owner.transport.startCall(std.testing.io, peer, record, &.{ .ping = .{
                 .request_id = try .init(&.{id}),
@@ -83,7 +83,7 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     const learned = node.advertisementEndpoints().?;
     try std.testing.expect(learned.ip4 != null);
     try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, learned.ip4.?);
-    try std.testing.expectEqual(node.discovery.?.transport.localAddress().port(), learned.udp.?);
+    try std.testing.expectEqual(node.discovery.?.transport.sockets.localAddress().port(), learned.udp.?);
     try std.testing.expectEqual(node.transport.localAddress().port(), learned.quic.?);
     try std.testing.expectEqual(initial + 1, node.localRecord().?.sequence);
     const identify = node.protocols.identify.local;
