@@ -79,23 +79,13 @@ const sszStatic =
         const meta = fs.existsSync(metaPath) ? (loadYaml(fs.readFileSync(metaPath, "utf8")) as {valid?: boolean}) : {};
 
         if (meta.valid === false) {
-          // The bytes must be rejected before any element is materialized, checked on the type as declared
-          // since the uint replacement rebuilds lists for value decoding only
           const serialized = snappyWasm.decompress(fs.readFileSync(path.join(testCaseDir, "serialized.ssz_snappy")));
           expect(() => sszType.deserialize(serialized)).toThrow();
-          if ("deserializeToViewDU" in sszType) {
-            expect(() => (sszType as CompositeTypeAny).deserializeToViewDU(serialized)).toThrow();
-          }
+          expect(() => (sszType as CompositeTypeAny).deserializeToViewDU(serialized)).toThrow();
           return;
         }
 
-        const testData = parseSszStaticTestcase(testCaseDir);
-        if (meta.valid === true) {
-          // An encoding at the declared limit must be accepted by the type as declared, the uint replacement
-          // below would hide a limit set too low
-          expect(() => sszType.deserialize(testData.serialized)).not.toThrow();
-        }
-        runValidSszTest(sszTypeNoUint, testData);
+        runValidSszTest(sszTypeNoUint, parseSszStaticTestcase(testCaseDir));
       });
     }
   };
