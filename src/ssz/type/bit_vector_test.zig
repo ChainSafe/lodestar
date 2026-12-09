@@ -23,9 +23,9 @@ test "BitVectorType - sanity" {
     try std.testing.expectEqual(true, try b.get(length - 1));
 
     var b_buf: [Bits.fixed_size]u8 = undefined;
-    _ = Bits.serializeIntoBytes(&b, &b_buf);
+    _ = Bits.value.toBytes(&b, &b_buf);
     var b_decoded = Bits.default_value;
-    try Bits.deserializeFromBytes(&b_buf, &b_decoded);
+    try Bits.bytes.toValue(&b_buf, &b_decoded);
 }
 
 test "clone" {
@@ -36,7 +36,7 @@ test "clone" {
     try b.set(length - 1, true);
 
     var cloned: Bits.Type = undefined;
-    try Bits.clone(&b, &cloned);
+    try Bits.value.clone(&b, &cloned);
     try std.testing.expect(&b != &cloned);
     try std.testing.expect(std.mem.eql(u8, b.data[0..], cloned.data[0..]));
 
@@ -75,24 +75,24 @@ test "BitVectorType - tree roundtrip 128 bits" {
 
     for (test_cases) |tc| {
         var value: Bits.Type = undefined;
-        try Bits.deserializeFromBytes(&tc.serialized, &value);
+        try Bits.bytes.toValue(&tc.serialized, &value);
 
         const tree_node = try Bits.tree.fromValue(&pool, &value);
 
         var value_from_tree: Bits.Type = undefined;
         try Bits.tree.toValue(tree_node, &pool, &value_from_tree);
 
-        try std.testing.expect(Bits.equals(&value, &value_from_tree));
+        try std.testing.expect(Bits.value.equals(&value, &value_from_tree));
 
         const tree_size = Bits.fixed_size;
         try std.testing.expectEqual(tc.serialized.len, tree_size);
 
         var tree_serialized: [Bits.fixed_size]u8 = undefined;
-        _ = try Bits.tree.serializeIntoBytes(tree_node, &pool, &tree_serialized);
+        _ = try Bits.tree.toBytes(tree_node, &pool, &tree_serialized);
         try std.testing.expectEqualSlices(u8, &tc.serialized, &tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(&value, &hash_root);
+        try Bits.value.hashTreeRoot(&value, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
@@ -131,29 +131,29 @@ test "BitVectorType - tree roundtrip 512 bits" {
 
     for (test_cases) |tc| {
         var value: Bits.Type = undefined;
-        try Bits.deserializeFromBytes(&tc.serialized, &value);
+        try Bits.bytes.toValue(&tc.serialized, &value);
 
         const tree_node = try Bits.tree.fromValue(&pool, &value);
 
         var value_from_tree: Bits.Type = undefined;
         try Bits.tree.toValue(tree_node, &pool, &value_from_tree);
 
-        try std.testing.expect(Bits.equals(&value, &value_from_tree));
+        try std.testing.expect(Bits.value.equals(&value, &value_from_tree));
 
         const tree_size = Bits.fixed_size;
         try std.testing.expectEqual(tc.serialized.len, tree_size);
 
         var tree_serialized: [Bits.fixed_size]u8 = undefined;
-        _ = try Bits.tree.serializeIntoBytes(tree_node, &pool, &tree_serialized);
+        _ = try Bits.tree.toBytes(tree_node, &pool, &tree_serialized);
         try std.testing.expectEqualSlices(u8, &tc.serialized, &tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(&value, &hash_root);
+        try Bits.value.hashTreeRoot(&value, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
 
-test "BitVectorType - tree.deserializeFromBytes 128 bits" {
+test "BitVectorType - tree.fromBytes 128 bits" {
     const allocator = std.testing.allocator;
 
     const Bits = BitVectorType(128);
@@ -181,7 +181,7 @@ test "BitVectorType - tree.deserializeFromBytes 128 bits" {
     defer pool.deinit();
 
     for (test_cases) |tc| {
-        const tree_node = try Bits.tree.deserializeFromBytes(&pool, &tc.serialized);
+        const tree_node = try Bits.tree.fromBytes(&pool, &tc.serialized);
 
         const node_root = tree_node.getRoot(&pool);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, node_root);
@@ -190,11 +190,11 @@ test "BitVectorType - tree.deserializeFromBytes 128 bits" {
         try Bits.tree.toValue(tree_node, &pool, &value_from_tree);
 
         var tree_serialized: [Bits.fixed_size]u8 = undefined;
-        _ = try Bits.tree.serializeIntoBytes(tree_node, &pool, &tree_serialized);
+        _ = try Bits.tree.toBytes(tree_node, &pool, &tree_serialized);
         try std.testing.expectEqualSlices(u8, &tc.serialized, &tree_serialized);
 
         var hash_root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(&value_from_tree, &hash_root);
+        try Bits.value.hashTreeRoot(&value_from_tree, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
     }
 }
@@ -276,18 +276,18 @@ test "BitVectorType equals" {
     try c.set(5, true);
     try c.set(14, true);
 
-    try std.testing.expect(BV.equals(&a, &b));
-    try std.testing.expect(!BV.equals(&a, &c));
+    try std.testing.expect(BV.value.equals(&a, &b));
+    try std.testing.expect(!BV.value.equals(&a, &c));
 }
 
 test "BitVectorType - default_root" {
     const Bits128 = BitVectorType(128);
     var expected_root: [32]u8 = undefined;
-    try Bits128.hashTreeRoot(&Bits128.default_value, &expected_root);
+    try Bits128.value.hashTreeRoot(&Bits128.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &Bits128.default_root, &expected_root);
 
     const Bits513 = BitVectorType(513);
-    try Bits513.hashTreeRoot(&Bits513.default_value, &expected_root);
+    try Bits513.value.hashTreeRoot(&Bits513.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &Bits513.default_root, &expected_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
@@ -300,7 +300,7 @@ test "BitVectorType - default_root" {
     try std.testing.expectEqualSlices(u8, &Bits513.default_root, node_513.getRoot(&pool));
 }
 
-test "memory_safety: BitVector tree.deserializeFromBytes should reclaim partial leaves on pool exhaustion" {
+test "memory_safety: BitVector tree.fromBytes should reclaim partial leaves on pool exhaustion" {
     const VectorType = BitVectorType(512);
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1 });
     defer pool.deinit();
@@ -310,7 +310,7 @@ test "memory_safety: BitVector tree.deserializeFromBytes should reclaim partial 
 
     try std.testing.expectError(
         error.PoolExhausted,
-        VectorType.tree.deserializeFromBytes(&pool, &bytes),
+        VectorType.tree.fromBytes(&pool, &bytes),
     );
     // The first leaf must not remain in the pool after the second leaf allocation fails.
     try std.testing.expectEqual(baseline, pool.getNodesInUse());

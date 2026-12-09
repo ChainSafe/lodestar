@@ -42,7 +42,7 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     const cache = try EpochCache.createFromState(allocator, std.testing.io, &any_state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
     defer cache.deinit();
     var requests = ct.gloas.ExecutionRequests.default_value;
-    defer ct.gloas.ExecutionRequests.deinit(allocator, &requests);
+    defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.builder_exits.append(allocator, .{ .pubkey = builder.pubkey, .source_address = builder.execution_address });
     try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &requests, null);
     try builders.getValue(undefined, 0, &builder);

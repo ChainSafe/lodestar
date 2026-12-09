@@ -68,7 +68,7 @@ export class IndexedBuilderPqRegistrations {
 export function processBuilderPqRegistrationRequest(
   indexedState: IndexedBuilderState,
   request: heze.BuilderPQRegistrationRequest,
-  indexedRegistrations?: IndexedBuilderPqRegistrations
+  indexedRegistrations: IndexedBuilderPqRegistrations
 ): void {
   const state = indexedState.state as CachedBeaconStateHeze;
   const builderIndex = indexedState.findBuilderIndexByPubkey(request.builderPubkey);
@@ -84,36 +84,9 @@ export function processBuilderPqRegistrationRequest(
     return;
   }
 
-  if (indexedRegistrations !== undefined) {
-    const pqDataHex = toRootHex(request.pqData);
-    if (indexedRegistrations.hasPqData(pqDataHex)) {
-      return;
-    }
-    indexedRegistrations.upsert(request.builderPubkey, toPubkeyHex(request.builderPubkey), request.pqData, pqDataHex);
+  const pqDataHex = toRootHex(request.pqData);
+  if (indexedRegistrations.hasPqData(pqDataHex)) {
     return;
   }
-
-  const registrations = state.builderPqRegistrations;
-  let existingIndex = -1;
-  for (let i = 0; i < registrations.length; i++) {
-    const registration = registrations.getReadonly(i);
-    if (byteArrayEquals(registration.pqData, request.pqData)) {
-      return;
-    }
-    if (existingIndex === -1 && byteArrayEquals(registration.builderPubkey, request.builderPubkey)) {
-      existingIndex = i;
-    }
-  }
-
-  if (existingIndex !== -1) {
-    registrations.get(existingIndex).pqData = request.pqData;
-    return;
-  }
-
-  registrations.push(
-    ssz.heze.BuilderPQRegistration.toViewDU({
-      builderPubkey: request.builderPubkey,
-      pqData: request.pqData,
-    })
-  );
+  indexedRegistrations.upsert(request.builderPubkey, toPubkeyHex(request.builderPubkey), request.pqData, pqDataHex);
 }

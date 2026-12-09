@@ -115,23 +115,10 @@ pub fn processBuilderPqRegistrationRequest(
     allocator: Allocator,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderPQRegistrationRequest.Type,
+    indexed_builder: *const IndexedBuilderState(fork),
+    indexed_pq: *IndexedBuilderPqRegistrations(fork),
 ) !void {
-    try processBuilderPqRegistrationRequestWithIndex(fork, allocator, state, request, null, null);
-}
-
-pub fn processBuilderPqRegistrationRequestWithIndex(
-    comptime fork: ForkSeq,
-    allocator: Allocator,
-    state: *BeaconState(fork),
-    request: *const ForkTypes(fork).BuilderPQRegistrationRequest.Type,
-    indexed_builder: ?*const IndexedBuilderState(fork),
-    indexed_pq: ?*IndexedBuilderPqRegistrations(fork),
-) !void {
-    const maybe_builder_index = if (indexed_builder) |cache|
-        cache.find(&request.builder_pubkey)
-    else
-        try findBuilderIndexByPubkey(fork, allocator, state, &request.builder_pubkey);
-    const builder_index = maybe_builder_index orelse return;
+    const builder_index = indexed_builder.find(&request.builder_pubkey) orelse return;
 
     var builders = try state.inner.getReadonly("builders");
     var builder: ForkTypes(fork).Builder.Type = undefined;
@@ -140,37 +127,6 @@ pub fn processBuilderPqRegistrationRequestWithIndex(
     if (builder.withdrawable_epoch != c.FAR_FUTURE_EPOCH) return;
     if (!std.mem.eql(u8, &builder.execution_address, &request.source_address)) return;
 
-    if (indexed_pq) |cache| {
-        if (cache.hasPqData(request.pq_data)) return;
-        try cache.upsert(request.builder_pubkey, request.pq_data);
-        return;
-    }
-
-    var registrations = try state.inner.get("builder_pq_registrations");
-    try registrations.commit();
-    const len = try registrations.length();
-    var existing_index: ?usize = null;
-    var it = registrations.iteratorReadonly(0);
-    for (0..len) |index| {
-        const reg = try it.nextValue();
-        if (std.mem.eql(u8, &reg.pq_data, &request.pq_data)) return;
-        if (existing_index == null and std.mem.eql(u8, &reg.builder_pubkey, &request.builder_pubkey)) {
-            existing_index = index;
-        }
-    }
-
-    if (existing_index) |index| {
-        const updated: ForkTypes(fork).BuilderPQRegistration.Type = .{
-            .builder_pubkey = request.builder_pubkey,
-            .pq_data = request.pq_data,
-        };
-        try registrations.setValue(index, &updated);
-        return;
-    }
-
-    const added: ForkTypes(fork).BuilderPQRegistration.Type = .{
-        .builder_pubkey = request.builder_pubkey,
-        .pq_data = request.pq_data,
-    };
-    try registrations.pushValue(&added);
+    if (indexed_pq.hasPqData(request.pq_data)) return;
+    try indexed_pq.upsert(request.builder_pubkey, request.pq_data);
 }
