@@ -45,6 +45,7 @@ describe("downloadByRoot.ts", () => {
   function getChain(): IBeaconChain {
     return {
       config: beaconConfig,
+      opts: {},
       forkChoice: {getFinalizedBlock: () => ({slot: 0})},
       pubkeyCache,
       bls: new BlsSingleThreadVerifier({metrics: null}),
@@ -150,8 +151,14 @@ describe("downloadByRoot.ts", () => {
       ).rejects.toThrow(DownloadByRootError);
     });
 
-    it("should throw error when block root doesn't match requested root", async () => {
-      const {block} = generateSignedBlock(ForkName.capella);
+    it("checks the requested root before applying the attester slashing limit", async () => {
+      const block = ssz.capella.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.capella;
+      const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+      slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+      block.message.body.attesterSlashings = [slashing];
+      const chain = getChain();
+      chain.opts.limitAttesterSlashingIndices = true;
       network = {
         sendBeaconBlocksByRoot: vi.fn(() => [block]),
       } as unknown as INetwork;
@@ -161,12 +168,12 @@ describe("downloadByRoot.ts", () => {
       await expect(
         fetchAndValidateBlock({
           config,
-          chain: getChain(),
+          chain,
           network,
           peerIdStr,
           blockRoot: invalidRoot,
         })
-      ).rejects.toThrow(DownloadByRootError);
+      ).rejects.toMatchObject({type: {code: DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT}});
     });
   });
 

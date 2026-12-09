@@ -1307,13 +1307,17 @@ export class BlockInputSync {
         return;
       }
 
-      if (
-        res.err instanceof DownloadByRootError &&
-        res.err.type.code === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT
-      ) {
-        this.logger.debug("Downloaded block is before finalized slot", logCtx, res.err);
-        this.removeAllDescendants(block, DroppedItemReason.belowFinalized);
-        return;
+      if (res.err instanceof DownloadByRootError) {
+        switch (res.err.type.code) {
+          case DownloadByRootErrorCode.BELOW_FINALIZED_SLOT:
+            this.logger.debug("Downloaded block is before finalized slot", logCtx, res.err);
+            this.removeAllDescendants(block, DroppedItemReason.belowFinalized);
+            return;
+          case DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED:
+            this.logger.debug("Downloaded block exceeds the attester slashing limit", logCtx, res.err);
+            this.removeAllDescendants(block, DroppedItemReason.invalidBlock);
+            return;
+        }
       }
 
       this.metrics?.blockInputSync.downloadedBlocksError.inc();
@@ -2153,7 +2157,10 @@ export class BlockInputSync {
         if (e instanceof DownloadByRootError) {
           const errorCode = e.type.code;
           downloadByRootMetrics?.error.inc({code: errorCode, client: peerClient});
-          if (errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT) {
+          if (
+            errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT ||
+            errorCode === DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED
+          ) {
             throw e;
           }
           // Low as in range sync, not Fatal as peers may serve unverified copies of a root with a bad signature
