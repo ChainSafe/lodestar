@@ -587,7 +587,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     const refused = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..sealed.packet_length], pair.address_a, receiveArgs(24, 0x30), &pair.scratch_b);
     try std.testing.expectEqual(types.RejectReason.admission_limited, refused.rejected);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challengeCount());
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenge_count);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.expire(1_000).sessions);
 }
 
@@ -612,7 +612,7 @@ test "alternate session read key authenticates without spoofable admission credi
     try std.testing.expect(received == .accepted);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.channel.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challengeCount());
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
 }
 
 test "engine derives challenge storage from quotas and lifetime within the configured ceiling" {
@@ -733,7 +733,7 @@ test "an existing session does not exempt valid handshakes from admission" {
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .request);
         try std.testing.expect(received.accepted.event.request.record != null);
-        try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challengeCount());
+        try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
     }
 }
 
@@ -937,7 +937,7 @@ const Pair = struct {
         );
         try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
         try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessionCount());
-        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challengeCount());
+        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenge_count);
         return authenticated.accepted.event.request;
     }
 
@@ -1289,8 +1289,8 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try pair.completePong(recovery.started, &first);
     var expired: [4]CallTable.Expired = undefined;
     _ = pair.node_b.expire(1_006, &expired);
-    try std.testing.expect(!pair.node_b.channel.hasSession(pair.peerA()));
-    try std.testing.expect(pair.node_a.channel.hasSession(pair.peerB()));
+    try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_a.channel.sessions.hasSession(pair.peerB()));
 
     const ping = pair.ping(2);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1_006, &sealEntropy(0xa0), &pair.a_to_b);
@@ -1300,7 +1300,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
     const received = try pair.node_b.receive(&pair.b_to_a, pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, receiveArgs(1_009, 0xa5), &pair.scratch_b);
     try std.testing.expect(received.accepted.event == .request);
-    try std.testing.expect(pair.node_b.channel.hasSession(pair.peerA()));
+    try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
     var response: PendingResponse = .{};
     try pair.node_b.prepareStandardResponse(&received.accepted.event.request, &response);
     const length = (try pair.node_b.encodeNextStandardResponse(&pair.b_to_a, &response, 1_010, &sealEntropy(0xa7))).?;

@@ -95,13 +95,13 @@ test "install preserves a challenge until explicit consumption" {
     const key = @as([16]u8, @splat(0x11));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };
     table.install(peer, &active, 20);
-    try std.testing.expectEqual(@as(usize, 1), table.challengeCount());
+    try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
     table.removeChallenge(peer);
-    try std.testing.expectEqual(@as(usize, 0), table.challengeCount());
+    try std.testing.expectEqual(@as(usize, 0), table.challenge_count);
 
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 30));
     try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(40, 10));
-    try std.testing.expectEqual(@as(usize, 0), table.challengeCount());
+    try std.testing.expectEqual(@as(usize, 0), table.challenge_count);
     try std.testing.expectEqual(@as(usize, 1), table.sessionCount());
 }
 
@@ -118,7 +118,7 @@ test "idle session expiration is independent from challenges" {
     try std.testing.expectEqual(key, table.get(peer).?.value.read_key);
     try std.testing.expectEqual(@as(usize, 1), table.expireSessions(20, 10));
     try std.testing.expectEqual(@as(usize, 0), table.sessionCount());
-    try std.testing.expectEqual(@as(usize, 1), table.challengeCount());
+    try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
 }
 
 test "reinstalling the same key cannot reset the outbound nonce counter" {

@@ -155,10 +155,6 @@ pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
     self.* = undefined;
 }
 
-pub fn hasSession(self: *const Channel, peer: types.Endpoint) bool {
-    return self.sessions.hasSession(peer);
-}
-
 /// Installs an immutable authenticated Record from an ENR constructor. Identity and freshness
 /// remain channel invariants; hostile encoded bytes must pass Record.init before this call.
 pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
