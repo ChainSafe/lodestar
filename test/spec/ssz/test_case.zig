@@ -17,7 +17,8 @@ fn acquirePool(allocator: Allocator) !*Node.Pool {
         shared_pool = try Node.Pool.init(.{
             .page_allocator = std.heap.page_allocator,
             .allocator = allocator,
-            .pool_size = 1_000_000,
+            // Fits a `Transactions` list at its limit of 2**20 elements.
+            .pool_size = 4_000_000,
         });
         shared_pool_idle_nodes = shared_pool.?.nodes_in_use;
     }
@@ -173,6 +174,27 @@ pub fn parseYamlToJson(allocator: Allocator, y: yaml.Yaml.Value, writer: anytype
             try writer.endObject();
         },
     }
+}
+
+/// Runs an `ssz_static` case, which is valid unless its `meta.yaml` declares `valid: false`.
+pub fn staticTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir) !void {
+    if (try declaresInvalid(gpa, path)) return invalidTestCase(ST, gpa, path);
+    return validTestCase(ST, gpa, path, "roots.yaml");
+}
+
+fn declaresInvalid(gpa: Allocator, path: std.Io.Dir) !bool {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const meta_bytes = path.readFileAlloc(std.testing.io, "meta.yaml", allocator, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    var meta_yaml = yaml.Yaml{ .source = meta_bytes };
+    try meta_yaml.load(allocator);
+    const meta = try meta_yaml.parse(allocator, struct { valid: bool });
+    return !meta.valid;
 }
 
 pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_file_name: []const u8) !void {
