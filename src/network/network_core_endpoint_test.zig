@@ -83,7 +83,7 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     const learned = node.advertisementEndpoints().?;
     try std.testing.expect(learned.ip4 != null);
     try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, learned.ip4.?);
-    try std.testing.expectEqual(node.discovery.?.transport.localAddress().port(), learned.udp.?);
+    try std.testing.expectEqual(node.discovery.?.transport.sockets.localAddress().port(), learned.udp.?);
     try std.testing.expectEqual(node.transport.localAddress().port(), learned.quic.?);
     try std.testing.expectEqual(initial + 1, node.localRecord().?.sequence);
     const identify = node.protocols.identify.local;
