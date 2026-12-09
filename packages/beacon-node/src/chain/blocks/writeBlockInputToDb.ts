@@ -90,7 +90,8 @@ export async function persistBlockInput(this: BeaconChain, blockInput: IBlockInp
   await writeBlockInputToDb
     .call(this, blockInput)
     .catch((e) => {
-      this.logger.debug(
+      this.hotDbWritePoisoned = true;
+      this.logger.error(
         "Error persisting block input in hot db",
         {
           slot: blockInput.slot,

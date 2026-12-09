@@ -42,6 +42,7 @@ import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker} from "./ColumnReconstructionTracker.js";
 import {ChainEventEmitter} from "./emitter.js";
 import {ForkchoiceCaller} from "./forkChoice/index.js";
+import {PersistForkChoiceReason} from "./forkChoice/persistForkChoice.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {LightClientServer} from "./lightClient/index.js";
@@ -183,6 +184,16 @@ export interface IBeaconChain {
   loadFromDisk(): Promise<void>;
   /** Persist in-memory data to the DB. Call at least once before stopping the process */
   persistToDisk(): Promise<void>;
+  /**
+   * Wait for hot DB writes of blocks and payload envelopes pushed so far. Bounded because a column write can wait
+   * for data availability. Returns false on timeout.
+   */
+  drainUnfinalizedWrites(): Promise<boolean>;
+  /**
+   * Write a fork choice snapshot for the next restart. Returns the finalized checkpoint of the written snapshot, or
+   * null when skipped. Errors are logged and not thrown.
+   */
+  persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy?: boolean): Promise<CheckpointWithHex | null>;
 
   validatorSeenAtEpoch(index: ValidatorIndex, epoch: Epoch): boolean;
 

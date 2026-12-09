@@ -34,6 +34,7 @@ export async function persistPayloadEnvelopeInput(
   payloadInput: PayloadEnvelopeInput
 ): Promise<void> {
   await writePayloadEnvelopeInputToDb.call(this, payloadInput).catch((e) => {
+    this.hotDbWritePoisoned = true;
     this.logger.error(
       "Error persisting payload envelope in hot db",
       {

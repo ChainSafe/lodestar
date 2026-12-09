@@ -28,6 +28,7 @@ import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {ChainEvent, ChainEventEmitter} from "../emitter.js";
+import {RestoredForkChoice, advanceRestoredForkChoice} from "./loadPersistedForkChoice.js";
 
 export type ForkChoiceOpts = RawForkChoiceOpts & {
   /** Use the native (Zig) fork choice store instead of the proto-array */
@@ -102,6 +103,41 @@ export function initializeForkChoice(
         metrics,
         logger
       );
+}
+
+/**
+ * Initialize fork choice from a validated persisted snapshot, advanced to the slot the head state was rebuilt for.
+ * Checkpoint events of that advance are emitted before most listeners are attached, the chain emits the finalized
+ * checkpoint again once started. Throws if the rebuilt head differs from the replayed head.
+ */
+export function initializeForkChoiceFromSnapshot(
+  config: ChainForkConfig,
+  emitter: ChainEventEmitter,
+  restored: RestoredForkChoice,
+  opts: ForkChoiceOpts,
+  justifiedBalancesGetter: JustifiedBalancesGetter,
+  stateGetter: ForkChoiceStateGetter,
+  metrics: Metrics | null,
+  logger?: Logger
+): ForkChoice {
+  const store = ForkChoiceStore.fromSnapshot(restored.snapshot, justifiedBalancesGetter, stateGetter, {
+    onJustified: (cp) => emitter.emit(ChainEvent.forkChoiceJustified, cp),
+    onFinalized: (cp) => emitter.emit(ChainEvent.forkChoiceFinalized, cp),
+    onFastConfirmation: ({block, slot, currentSlot}) =>
+      emitter.emit(routes.events.EventType.fastConfirmation, {block, slot, currentSlot}),
+    onPtcQuorum: (data) => emitter.emit(ChainEvent.forkChoicePtcQuorum, data),
+  });
+  const forkChoice = ForkChoice.fromSnapshot(config, store, restored.snapshot, metrics, opts, logger);
+  advanceRestoredForkChoice(forkChoice, restored.slot);
+  // Same inputs as the restore that rebuilt the head state, so the same head
+  const head = forkChoice.getHead();
+  if (head.blockRoot !== restored.head.blockRoot || head.stateRoot !== restored.head.stateRoot) {
+    throw Error(
+      `Restored fork choice head ${head.blockRoot} state ${head.stateRoot} differs from the replayed head ` +
+        `${restored.head.blockRoot} state ${restored.head.stateRoot}`
+    );
+  }
+  return forkChoice;
 }
 
 /**

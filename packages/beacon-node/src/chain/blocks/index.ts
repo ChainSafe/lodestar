@@ -177,7 +177,10 @@ export async function processBlocks(
           // we validated DA before reaching this
           throw new Error(`Payload envelope for slot ${slot} not complete after DA verification`);
         }
-        await importExecutionPayload.call(this, payloadInput, payloadDA, {validSignature: false});
+        await importExecutionPayload.call(this, payloadInput, payloadDA, {
+          validSignature: false,
+          fromRangeSync: opts.fromRangeSync,
+        });
       }
 
       await nextEventLoop();
@@ -278,7 +281,10 @@ async function importPayloadEnvelopesOfKnownBlocks(
       slot: payloadInputs[i].slot,
       blockRoot: payloadInputs[i].blockRootHex,
     });
-    await importExecutionPayload.call(this, payloadInputs[i], dataAvailabilityStatuses[i], {validSignature: false});
+    await importExecutionPayload.call(this, payloadInputs[i], dataAvailabilityStatuses[i], {
+      validSignature: false,
+      fromRangeSync: opts.fromRangeSync,
+    });
   }
   this.recomputeForkChoiceHead(ForkchoiceCaller.importBlock);
 

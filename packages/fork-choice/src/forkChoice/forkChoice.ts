@@ -52,6 +52,7 @@ import {
   isGloasBlock,
 } from "../protoArray/interface.js";
 import {ProtoArray} from "../protoArray/protoArray.js";
+import {ForkChoiceSnapshot} from "../snapshot/types.js";
 import {ForkChoiceError, ForkChoiceErrorCode, InvalidAttestationCode, InvalidBlockCode} from "./errors.js";
 import {
   type FastConfirmationContext,
@@ -197,14 +198,72 @@ export class ForkChoice implements IForkChoice {
       metrics?.fastConfirmation.paused.set(0);
     }
 
+    // Collect functions cannot be removed, a weak reference lets a discarded instance be garbage collected
+    const ref = new WeakRef(this);
     metrics?.forkChoice.votes.addCollect(() => {
-      metrics.forkChoice.votes.set(this.voteNextSlots.length);
-      metrics.forkChoice.queuedAttestations.set(this.queuedAttestationsPreviousSlot);
-      metrics.forkChoice.validatedAttestationDatas.set(this.validatedAttestationDatas.size);
-      metrics.forkChoice.balancesLength.set(this.balances.length);
-      metrics.forkChoice.nodes.set(this.protoArray.nodes.length);
-      metrics.forkChoice.indices.set(this.protoArray.indices.size);
+      const forkChoice = ref.deref();
+      if (forkChoice === undefined) return;
+      metrics.forkChoice.votes.set(forkChoice.voteNextSlots.length);
+      metrics.forkChoice.queuedAttestations.set(forkChoice.queuedAttestationsPreviousSlot);
+      metrics.forkChoice.validatedAttestationDatas.set(forkChoice.validatedAttestationDatas.size);
+      metrics.forkChoice.balancesLength.set(forkChoice.balances.length);
+      metrics.forkChoice.nodes.set(forkChoice.protoArray.nodes.length);
+      metrics.forkChoice.indices.set(forkChoice.protoArray.indices.size);
     });
+  }
+
+  /**
+   * Rebuild fork choice from `captureSnapshot()` output. Weights start from zero with the snapshot votes as new
+   * votes, so the head update here recomputes them in full. Callers then advance it with `updateTime()`.
+   */
+  static fromSnapshot(
+    config: ChainForkConfig,
+    fcStore: IForkChoiceStore,
+    snapshot: ForkChoiceSnapshot,
+    metrics: ForkChoiceMetrics | null,
+    opts?: ForkChoiceOpts,
+    logger?: Logger
+  ): ForkChoice {
+    const protoArray = ProtoArray.fromSnapshot(snapshot, {
+      justifiedEpoch: snapshot.justified.checkpoint.epoch,
+      justifiedRoot: snapshot.justified.checkpoint.rootHex,
+      finalizedEpoch: snapshot.finalized.epoch,
+      finalizedRoot: snapshot.finalized.rootHex,
+    });
+    const validatorCount = snapshot.voteNextIndices.length;
+    const forkChoice = new ForkChoice(config, fcStore, protoArray, validatorCount, metrics, opts, logger);
+    for (let i = 0; i < validatorCount; i++) {
+      forkChoice.voteNextIndices[i] = snapshot.voteNextIndices[i];
+      forkChoice.voteNextSlots[i] = snapshot.voteNextSlots[i];
+    }
+    forkChoice.updateHead();
+    return forkChoice;
+  }
+
+  /**
+   * Copy the inputs needed by `fromSnapshot()`. Synchronous, so node indices, votes and checkpoints all belong to
+   * the same instant even while blocks are imported and the tree is pruned.
+   */
+  captureSnapshot(): ForkChoiceSnapshot {
+    const {justified, unrealizedJustified} = this.fcStore;
+    const justifiedBalances = justified.balances.slice();
+    return {
+      currentSlot: this.fcStore.currentSlot,
+      justified: {checkpoint: justified.checkpoint, balances: justifiedBalances},
+      unrealizedJustified: {
+        checkpoint: unrealizedJustified.checkpoint,
+        balances:
+          unrealizedJustified.balances === justified.balances
+            ? justifiedBalances
+            : unrealizedJustified.balances.slice(),
+      },
+      finalized: this.fcStore.finalizedCheckpoint,
+      unrealizedFinalized: this.fcStore.unrealizedFinalizedCheckpoint,
+      equivocatingIndices: Array.from(this.fcStore.equivocatingIndices),
+      ...this.protoArray.toSnapshot(),
+      voteNextIndices: Uint32Array.from(this.voteNextIndices),
+      voteNextSlots: Uint32Array.from(this.voteNextSlots),
+    };
   }
 
   /**

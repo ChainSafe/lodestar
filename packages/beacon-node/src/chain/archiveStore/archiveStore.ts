@@ -10,12 +10,13 @@ import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {isOptimisticBlock} from "../../util/forkChoice.js";
 import {JobItemQueue, isQueueErrorAborted} from "../../util/queue/index.js";
 import {ChainEvent} from "../emitter.js";
+import {PersistForkChoiceReason} from "../forkChoice/persistForkChoice.js";
 import {IBeaconChain} from "../interface.js";
 import {PROCESS_FINALIZED_CHECKPOINT_QUEUE_LENGTH} from "./constants.js";
 import {HistoricalStateRegen} from "./historicalState/historicalStateRegen.js";
 import {ArchiveMode, ArchiveStoreOpts, StateArchiveStrategy} from "./interface.js";
 import {FrequencyStateArchiveStrategy} from "./strategies/frequencyStateArchiveStrategy.js";
-import {archiveBlocks} from "./utils/archiveBlocks.js";
+import {UnknownHotEntries, archiveBlocks, deleteOrphanedBlocks, sweepUnknownHotBlocks} from "./utils/archiveBlocks.js";
 import {MAX_PRUNE_BLOCK_SLOTS_PER_RUN, pruneHistory} from "./utils/pruneHistory.js";
 
 type ArchiveStoreModules = {
@@ -37,6 +38,9 @@ export enum ArchiveStoreTask {
   OnFinalizedCheckpoint = "on_finalized_checkpoint",
   MaybeArchiveState = "maybe_archive_state",
   ForkchoicePrune = "forkchoice_prune",
+  PersistForkChoice = "persist_fork_choice",
+  DeleteOrphanedBlocks = "delete_orphaned_blocks",
+  SweepUnknownHotBlocks = "sweep_unknown_hot_blocks",
 }
 
 /**
@@ -59,6 +63,11 @@ export class ArchiveStore {
   private readonly signal: AbortSignal;
 
   private historicalStateRegen?: HistoricalStateRegen;
+  private readonly unknownHotEntries: UnknownHotEntries = {
+    blocks: new Map(),
+    payloadEnvelopes: new Map(),
+    keptPayloadEnvelopes: new Set(),
+  };
 
   constructor(modules: ArchiveStoreModules, opts: ArchiveStoreInitOpts, signal: AbortSignal) {
     this.chain = modules.chain;
@@ -86,22 +95,12 @@ export class ArchiveStore {
     } else {
       throw new Error(`State archive strategy "${opts.archiveMode}" currently not supported.`);
     }
-
-    if (!opts.disableArchiveOnCheckpoint) {
-      this.chain.emitter.on(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
-      this.chain.emitter.on(ChainEvent.checkpoint, this.onCheckpoint);
-
-      this.signal.addEventListener(
-        "abort",
-        () => {
-          this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
-          this.chain.emitter.off(ChainEvent.checkpoint, this.onCheckpoint);
-        },
-        {once: true}
-      );
-    }
   }
 
+  /**
+   * Prepares the archive and starts processing checkpoints. Finality reached before is not processed, the caller
+   * announces it again.
+   */
   async init(): Promise<void> {
     if (this.opts.pruneHistory) {
       this.logger.info("Pruning historical data");
@@ -137,6 +136,20 @@ export class ArchiveStore {
         logger: this.logger,
         signal: this.signal,
       });
+    }
+
+    if (!this.opts.disableArchiveOnCheckpoint) {
+      this.chain.emitter.on(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
+      this.chain.emitter.on(ChainEvent.checkpoint, this.onCheckpoint);
+
+      this.signal.addEventListener(
+        "abort",
+        () => {
+          this.chain.emitter.off(ChainEvent.forkChoiceFinalized, this.onFinalizedCheckpoint);
+          this.chain.emitter.off(ChainEvent.checkpoint, this.onCheckpoint);
+        },
+        {once: true}
+      );
     }
   }
 
@@ -179,10 +192,10 @@ export class ArchiveStore {
   }
 
   /**
-   * Archive latest finalized state
+   * Archive the latest finalized state, or the state of `finalized` when given
    * */
-  async persistToDisk(): Promise<void> {
-    return this.statesArchiverStrategy.archiveState(this.chain.forkChoice.getFinalizedCheckpoint());
+  async persistToDisk(finalized?: CheckpointWithHex): Promise<void> {
+    return this.statesArchiverStrategy.archiveState(finalized ?? this.chain.forkChoice.getFinalizedCheckpoint());
   }
 
   //-------------------------------------------------------------------------
@@ -231,11 +244,14 @@ export class ArchiveStore {
       const finalizedEpoch = finalized.epoch;
       this.logger.verbose("Start processing finalized checkpoint", {epoch: finalizedEpoch, rootHex: finalized.rootHex});
 
+      // A canonical block still in the write queue would miss its migration to the archive and then be swept
+      const writesDrained = await this.chain.drainUnfinalizedWrites();
+
       // we want to track late imported canonical blocks, but it's not nice to do it at syncig time
       const isNodeSynced = this.chain.clock.currentSlot - this.chain.forkChoice.getHead().slot <= SLOTS_PER_EPOCH;
 
       let timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
-      await archiveBlocks(
+      const orphans = await archiveBlocks(
         this.chain.config,
         this.db,
         this.chain.forkChoice,
@@ -246,8 +262,6 @@ export class ArchiveStore {
         this.metrics,
         isNodeSynced,
         this.archiveDataEpochs,
-        this.chain.opts.persistOrphanedBlocks,
-        this.chain.opts.persistOrphanedBlocksDir,
         this.chain.opts.dedupePayloads
       );
       timer?.({source: ArchiveStoreTask.ArchiveBlocks});
@@ -282,6 +296,40 @@ export class ArchiveStore {
       timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
       const prunedBlocks = this.chain.forkChoice.prune(finalized.rootHex);
       timer?.({source: ArchiveStoreTask.ForkchoicePrune});
+
+      // Before deleting orphans, so the persisted fork choice never references a deleted block
+      timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
+      await this.chain.persistForkChoice(PersistForkChoiceReason.finalized);
+      timer?.({source: ArchiveStoreTask.PersistForkChoice});
+
+      timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
+      await deleteOrphanedBlocks(
+        this.chain.config,
+        this.db,
+        this.logger,
+        orphans,
+        finalized,
+        this.chain.clock.currentEpoch,
+        this.chain.opts.persistOrphanedBlocks,
+        this.chain.opts.persistOrphanedBlocksDir
+      );
+      timer?.({source: ArchiveStoreTask.DeleteOrphanedBlocks});
+
+      if (writesDrained) {
+        timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
+        await sweepUnknownHotBlocks(
+          this.chain.config,
+          this.db,
+          this.chain.forkChoice,
+          this.logger,
+          this.chain.forkChoice.getFinalizedBlock(),
+          this.chain.clock.currentEpoch,
+          this.unknownHotEntries,
+          this.chain.opts.persistOrphanedBlocks,
+          this.chain.opts.persistOrphanedBlocksDir
+        );
+        timer?.({source: ArchiveStoreTask.SweepUnknownHotBlocks});
+      }
 
       this.logger.verbose("Finish processing finalized checkpoint", {
         epoch: finalizedEpoch,

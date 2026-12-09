@@ -6,8 +6,6 @@ import {
   InvalidBlockCode,
   NotReorgedReason,
   ProtoBlock,
-  getFinalizedExecutionBlockHash,
-  getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {
   ForkPostAltair,
@@ -37,8 +35,8 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {isErrorAborted, toRootHex} from "@lodestar/utils";
-import {GENESIS_SLOT, ZERO_HASH_HEX} from "../../constants/index.js";
+import {toRootHex} from "@lodestar/utils";
+import {GENESIS_SLOT} from "../../constants/index.js";
 import {ExecutionPayloadStatus} from "../../execution/engine/interface.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {isOptimisticBlock} from "../../util/forkChoice.js";
@@ -436,42 +434,11 @@ export async function importBlock(
     }
   }
 
-  if (
-    !this.opts.disableImportExecutionFcU &&
-    (newHead.blockRoot !== oldHead.blockRoot || currFinalizedEpoch !== prevFinalizedEpoch) &&
-    !shouldOverrideFcu
-  ) {
-    /**
-     * On post BELLATRIX_EPOCH but pre TTD, blocks include empty execution payload with a zero block hash.
-     * The consensus clients must not send notifyForkchoiceUpdate before TTD since the execution client will error.
-     * So we must check that:
-     * - `headBlockHash !== null` -> Pre BELLATRIX_EPOCH
-     * - `headBlockHash !== ZERO_HASH` -> Pre TTD
-     */
-    const fcuHead = this.forkChoice.getHead();
-    const headBlockHash = fcuHead.executionPayloadBlockHash ?? ZERO_HASH_HEX;
-    /**
-     * After BELLATRIX_EPOCH and TTD it's okay to send a zero hash block hash for the finalized block. This will happen if
-     * the current finalized block does not contain any execution payload at all (pre MERGE_EPOCH) or if it contains a
-     * zero block hash (pre TTD)
-     */
-    const safeBlockHash = getSafeExecutionBlockHash(this.forkChoice, this.logger);
-    const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
-    if (headBlockHash !== ZERO_HASH_HEX) {
-      this.executionEngine
-        .notifyForkchoiceUpdate(
-          this.config.getForkName(fcuHead.slot),
-          fcuHead.blockRoot,
-          headBlockHash,
-          safeBlockHash,
-          finalizedBlockHash
-        )
-        .catch((e) => {
-          if (!isErrorAborted(e) && !isQueueErrorAborted(e)) {
-            this.logger.error("Error pushing notifyForkchoiceUpdate()", {headBlockHash, finalizedBlockHash}, e);
-          }
-        });
-    }
+  if ((newHead.blockRoot !== oldHead.blockRoot || currFinalizedEpoch !== prevFinalizedEpoch) && !shouldOverrideFcu) {
+    this.notifyHeadToExecutionEngine(this.forkChoice.getHead(), {
+      fromRangeSync: opts.fromRangeSync,
+      finalizedAdvanced: currFinalizedEpoch !== prevFinalizedEpoch,
+    });
   }
 
   if (!postState.isStateValidatorsNodesPopulated()) {

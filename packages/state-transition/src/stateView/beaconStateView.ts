@@ -835,7 +835,7 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
   loadOtherState(
     stateBytes: Uint8Array,
     seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
+    opts?: {preloadValidatorsAndBalances?: boolean; skipSyncPubkeys?: boolean}
   ): IBeaconStateView {
     const {state} = loadState(this.config, this.cachedState, stateBytes, seedValidatorsBytes);
 
@@ -843,11 +843,11 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
       state,
       {
         config: this.config,
-        // as of Feb 2026, it's not necessary to sync pubkey cache as it's shared across states in Lodestar
+        // The pubkey cache is shared across states, only a state with validators unknown to it needs a sync
         pubkeyCache: this.cachedState.epochCtx.pubkeyCache,
       },
       {
-        skipSyncPubkeys: true,
+        skipSyncPubkeys: opts?.skipSyncPubkeys ?? true,
       }
     );
 

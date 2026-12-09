@@ -171,11 +171,13 @@ export interface IBeaconStateView {
 
   // Serialization
   /** Set `preloadValidatorsAndBalances` only when the whole state will be consumed
-   *  immediately (e.g. CP reload before block replay). No-op on the native backend. */
+   *  immediately (e.g. CP reload before block replay). No-op on the native backend.
+   *  Pass `skipSyncPubkeys: false` when the state may hold validators the shared pubkey cache does not have yet, the
+   *  native backend always syncs them. */
   loadOtherState(
     stateBytes: Uint8Array,
     seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
+    opts?: {preloadValidatorsAndBalances?: boolean; skipSyncPubkeys?: boolean}
   ): IBeaconStateView;
   toValue(): BeaconState;
   serialize(): Uint8Array;

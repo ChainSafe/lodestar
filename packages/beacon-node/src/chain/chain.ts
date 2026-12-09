@@ -7,6 +7,8 @@ import {
   AncestorStatus,
   CheckpointWithHex,
   EpochDifference,
+  ExecutionStatus,
+  ForkChoice,
   ForkChoiceError,
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
@@ -14,6 +16,8 @@ import {
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
+  getFinalizedExecutionBlockHash,
+  getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
@@ -23,6 +27,7 @@ import {
   type ForkPostGloas,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
+  ZERO_HASH_HEX,
   isForkPostFulu,
   isForkPostGloas,
 } from "@lodestar/params";
@@ -62,13 +67,23 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {Logger, fromHex, gweiToWei, isErrorAborted, pruneSetToMax, sleep, toRootHex} from "@lodestar/utils";
+import {
+  Logger,
+  fromHex,
+  gweiToWei,
+  isErrorAborted,
+  pruneSetToMax,
+  sleep,
+  toRootHex,
+  withTimeout,
+} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {GENESIS_EPOCH, HALF_SLOT_BPS, ZERO_HASH} from "../constants/index.js";
 import {IBeaconDb} from "../db/index.js";
 import {decodeArchivedEnvelope} from "../db/repositories/index.js";
 import {BuilderApiClient, BuilderApiClientOpts} from "../execution/builder/apiClient.js";
 import {BuilderStatus} from "../execution/builder/http.js";
+import {isTooDeepReorgError} from "../execution/engine/jsonRpcHttpClient.js";
 import {IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
@@ -79,6 +94,7 @@ import {callInNextEventLoop} from "../util/eventLoop.js";
 import {ReconstructMissPolicy, isRebuildMiss, reconstructExecutionPayloadEnvelopes} from "../util/execution.js";
 import {ensureDir, writeIfNotExist} from "../util/file.js";
 import {isOptimisticBlock} from "../util/forkChoice.js";
+import {isQueueErrorAborted} from "../util/queue/index.js";
 import {JobItemQueue} from "../util/queue/itemQueue.js";
 import {SerializedCache} from "../util/serializedCache.js";
 import {getSlotFromSignedBeaconBlockSerialized} from "../util/sszBytes.js";
@@ -90,13 +106,21 @@ import {BlockProcessor, ImportBlockOpts} from "./blocks/index.js";
 import {PayloadEnvelopeInputSource} from "./blocks/payloadEnvelopeInput/index.js";
 import {PayloadEnvelopeProcessor} from "./blocks/payloadEnvelopeProcessor.js";
 import {ImportPayloadOpts, ProcessBlocksResult} from "./blocks/types.js";
+import {BLOB_AVAILABILITY_TIMEOUT} from "./blocks/verifyBlocksDataAvailability.js";
 import {persistBlockInput} from "./blocks/writeBlockInputToDb.js";
 import {persistPayloadEnvelopeInput} from "./blocks/writePayloadEnvelopeInputToDb.js";
 import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from "./bls/index.js";
 import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
-import {ForkchoiceCaller, initializeForkChoice} from "./forkChoice/index.js";
+import {ForkchoiceCaller, initializeForkChoice, initializeForkChoiceFromSnapshot} from "./forkChoice/index.js";
+import {
+  ForkChoiceRestoreResult,
+  RestoredForkChoice,
+  advanceRestoredForkChoice,
+} from "./forkChoice/loadPersistedForkChoice.js";
+import {ForkChoicePersister, PersistForkChoiceReason} from "./forkChoice/persistForkChoice.js";
+import {ForkChoiceSnapshotStore} from "./forkChoice/snapshotStore.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {CommonBlockBody, FindHeadFnName, IBeaconChain, ProposerPreparationData, StateGetOpts} from "./interface.js";
@@ -165,6 +189,16 @@ const DEFAULT_MAX_CACHED_PRODUCED_RESULTS = 4;
 const DEFAULT_MAX_PENDING_UNFINALIZED_BLOCK_WRITES = 16;
 
 /**
+ * Upper bound for flushing pending hot DB writes. Above BLOB_AVAILABILITY_TIMEOUT so a column write that is still
+ * waiting for data can finish.
+ */
+const DRAIN_UNFINALIZED_WRITES_TIMEOUT_MS = BLOB_AVAILABILITY_TIMEOUT + 3_000;
+
+/** Epochs without finality before fork choice is also persisted periodically, and how often */
+const NON_FINALITY_PERSIST_MIN_EPOCHS = 2;
+const NON_FINALITY_PERSIST_EVERY_EPOCHS = 4;
+
+/**
  * The maximum number of pending unfinalized payload envelope writes to the database before backpressure is applied.
  * Payload envelope write queue entries hold references to payload inputs (including columns),
  * keeping them in memory. Keep moderate to avoid OOM during sync.
@@ -198,6 +232,12 @@ export class BeaconChain implements IBeaconChain {
   readonly archiveStore: ArchiveStore;
   readonly unfinalizedBlockWrites: JobItemQueue<[IBlockInput], void>;
   readonly unfinalizedPayloadEnvelopeWrites: JobItemQueue<[PayloadEnvelopeInput], void>;
+  hotDbWritePoisoned = false;
+  /** Head epoch of the last forkchoiceUpdated sent while catching up through range sync */
+  private lastCatchUpFcuEpoch: Epoch | null = null;
+  private readonly forkChoicePersister: ForkChoicePersister;
+  private readonly isForkChoiceRestored: boolean;
+  private readonly finalizedEpochBeforeInit: Epoch;
 
   // Ops pool
   readonly attestationPool: AttestationPool;
@@ -317,6 +357,7 @@ export class BeaconChain implements IBeaconChain {
       executionEngine,
       executionBuilder,
       builderApiClientOpts,
+      restoredForkChoice,
     }: {
       privateKey: PrivateKey;
       config: BeaconConfig;
@@ -338,6 +379,8 @@ export class BeaconChain implements IBeaconChain {
       executionEngine: IExecutionEngine;
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
+      /** Fork choice persisted by the previous run, validated against the DB and the anchor state */
+      restoredForkChoice?: RestoredForkChoice | null;
     }
   ) {
     this.opts = opts;
@@ -453,18 +496,68 @@ export class BeaconChain implements IBeaconChain {
       return null;
     };
 
-    const forkChoice = initializeForkChoice(
-      config,
-      emitter,
-      clock.currentSlot,
-      anchorState,
-      isAnchorStateFinalized,
-      opts,
-      this.justifiedBalancesGetter.bind(this),
-      forkChoiceStateGetter,
+    let restored = restoredForkChoice ?? null;
+    let snapshotForkChoice: IForkChoice | null = null;
+    if (restored) {
+      try {
+        snapshotForkChoice = initializeForkChoiceFromSnapshot(
+          config,
+          emitter,
+          restored,
+          opts,
+          this.justifiedBalancesGetter.bind(this),
+          forkChoiceStateGetter,
+          metrics,
+          logger
+        );
+        metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.restored});
+      } catch (e) {
+        metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.chainInitFailed});
+        logger.warn(
+          "Ignoring persisted fork choice, starting from the anchor state",
+          {finalizedEpoch: restored.snapshot.finalized.epoch, headRoot: restored.head.blockRoot},
+          e as Error
+        );
+        restored = null;
+      }
+    }
+
+    if (restored) {
+      const {baseState, headState} = restored;
+      if (baseState) {
+        blockStateCache.add(baseState);
+        checkpointStateCache.add(baseState.computeAnchorCheckpoint().checkpoint, baseState);
+      }
+      blockStateCache.add(headState);
+      blockStateCache.setHeadState(headState);
+      this.shufflingCache.processState(headState);
+      this.checkpointBalancesCache.processState(restored.head.blockRoot, headState);
+    }
+
+    const forkChoice =
+      snapshotForkChoice ??
+      initializeForkChoice(
+        config,
+        emitter,
+        clock.currentSlot,
+        anchorState,
+        isAnchorStateFinalized,
+        opts,
+        this.justifiedBalancesGetter.bind(this),
+        forkChoiceStateGetter,
+        metrics,
+        logger
+      );
+    this.isForkChoiceRestored = restored !== null;
+    this.finalizedEpochBeforeInit = restored?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
+    this.forkChoicePersister = new ForkChoicePersister({
+      store: new ForkChoiceSnapshotStore(dataDir),
+      checkpointStateCache,
+      genesisValidatorsRoot: anchorState.genesisValidatorsRoot,
+      bufferPool: this.bufferPool,
+      logger,
       metrics,
-      logger
-    );
+    });
 
     const regen = new QueuedStateRegenerator({
       config,
@@ -522,17 +615,24 @@ export class BeaconChain implements IBeaconChain {
       logger,
     });
 
-    const anchorBlockSlot = anchorState.latestBlockHeader.slot;
-    const anchorBlockFork = config.getForkName(anchorBlockSlot);
-    // A pre-Gloas anchor in a state upgraded to Gloas carried its own payload, no envelope follows it
-    if (isStatePostGloas(anchorState) && anchorBlockSlot > 0 && isForkPostGloas(anchorBlockFork)) {
-      const anchorBid = anchorState.latestExecutionPayloadBid;
+    // The payload envelope of the start block may still arrive, by gossip only once its input exists
+    const startState = restored?.headState ?? anchorState;
+    const startBlockRoot = restored?.head.blockRoot ?? toRootHex(checkpoint.root);
+    const startBlockSlot = startState.latestBlockHeader.slot;
+    const startBlockFork = config.getForkName(startBlockSlot);
+    // A pre-Gloas block in a state upgraded to Gloas carried its own payload, no envelope follows it
+    if (
+      isStatePostGloas(startState) &&
+      startBlockSlot > 0 &&
+      isForkPostGloas(startBlockFork) &&
+      !forkChoice.hasPayloadHexUnsafe(startBlockRoot)
+    ) {
       this.seenPayloadEnvelopeInputCache.addFromBid({
-        blockRootHex: toRootHex(checkpoint.root),
-        slot: anchorBlockSlot,
-        forkName: anchorBlockFork,
-        proposerIndex: anchorState.latestBlockHeader.proposerIndex,
-        bid: anchorBid,
+        blockRootHex: startBlockRoot,
+        slot: startBlockSlot,
+        forkName: startBlockFork,
+        proposerIndex: startState.latestBlockHeader.proposerIndex,
+        bid: startState.latestExecutionPayloadBid,
         sampledColumns: this.custodyConfig.sampledColumns,
         custodyColumns: this.custodyConfig.custodyColumns,
         seenTimestampSec: Date.now() / 1000,
@@ -591,25 +691,46 @@ export class BeaconChain implements IBeaconChain {
       metrics?.unfinalizedPayloadEnvelopeWritesQueue
     );
 
-    // always run PrepareNextSlotScheduler except for fork_choice spec tests
-    if (!opts?.disablePrepareNextSlot) {
-      new PrepareNextSlotScheduler(this, this.config, metrics, this.logger, signal);
-    }
-
     if (metrics) {
       metrics.clockSlot.addCollect(() => this.onScrapeMetrics(metrics));
     }
 
-    // Event handlers. emitter is created internally and dropped on close(). Not need to .removeListener()
+    // always run PrepareNextSlotScheduler except for fork_choice spec tests
+    if (!opts?.disablePrepareNextSlot) {
+      new PrepareNextSlotScheduler(this, this.config, metrics, this.logger, signal);
+    }
     clock.addListener(ClockEvent.slot, this.onClockSlot.bind(this));
     clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
+
+    // Event handlers. emitter is created internally and dropped on close(). Not need to .removeListener()
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
     emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
   }
 
   async init(): Promise<void> {
+    if (this.isForkChoiceRestored && this.clock.currentSlot > this.forkChoice.getTime()) {
+      // Restoring may have taken slots. Catch up before any await, so no block of those slots fails as a future block.
+      advanceRestoredForkChoice(this.forkChoice, this.clock.currentSlot);
+    }
+    await this.regen.init();
+    // The restore only built the states of its base and head, and the head may have moved since. Regenerate it before
+    // the archive store listens, archiving prunes the fork choice below the new finalized block, which cuts the replay
+    // off from its base state.
+    const head = this.forkChoice.getHead();
+    if (this.regen.getClosestHeadState(head) === null) {
+      this.regen.updateHeadState(head, await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice));
+    }
     await this.archiveStore.init();
+    const finalized = this.forkChoice.getFinalizedCheckpoint();
+    if (finalized.epoch > this.finalizedEpochBeforeInit) {
+      // Reached before the archive store listened
+      this.emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
+    }
+    if (this.isForkChoiceRestored) {
+      // Point the EL at the restored head right away instead of waiting for the next imported block
+      this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
+    }
     await this.loadFromDisk();
   }
 
@@ -617,9 +738,7 @@ export class BeaconChain implements IBeaconChain {
     await this.archiveStore.close();
     await this.bls.close();
 
-    // Since we don't persist unfinalized fork-choice,
-    // we can abort any ongoing unfinalized block writes.
-    // TODO: persist fork choice to disk and allow unfinalized block writes to complete.
+    // Writes still pending here were not drained by persistToDisk() in time
     this.unfinalizedBlockWrites.dropAllJobs();
     this.unfinalizedPayloadEnvelopeWrites.dropAllJobs();
 
@@ -669,16 +788,106 @@ export class BeaconChain implements IBeaconChain {
 
   /** Populate in-memory caches with persisted data. Call at least once on startup */
   async loadFromDisk(): Promise<void> {
-    await this.regen.init();
     await this.opPool.fromPersisted(this.db, this.getHeadState(), this.bls, this.clock.currentSlot);
     await this.proposerPreferencesPool.fromPersisted(this.db, this.clock.currentSlot);
   }
 
   /** Persist in-memory data to the DB. Call at least once before stopping the process */
   async persistToDisk(): Promise<void> {
-    await this.archiveStore.persistToDisk();
+    if (!(await this.drainUnfinalizedWrites())) this.hotDbWritePoisoned = true;
+    // The clock still ticks and can move finality, so archive the finalized state the snapshot refers to.
+    // The next start anchors on it, sparing a replay from an older archived state.
+    const finalized = await this.persistForkChoice(PersistForkChoiceReason.shutdown);
+    await this.archiveStore.persistToDisk(finalized ?? undefined).catch((e) => {
+      this.logger.warn("Error archiving the finalized state on shutdown", {epoch: finalized?.epoch}, e as Error);
+    });
     await this.opPool.toPersisted(this.db);
     await this.proposerPreferencesPool.toPersisted(this.db);
+  }
+
+  /**
+   * Send forkchoiceUpdated for the head. Catching up through range sync, an EL that already validated the head does
+   * not need each intermediate head and may be further ahead, e.g. after a restart without a persisted fork choice.
+   * Rewinding it on every block is wasted work or refused, so at most one is sent per head epoch until the head is
+   * within an epoch of the clock, unless finality moved.
+   */
+  notifyHeadToExecutionEngine(
+    head: ProtoBlock,
+    {fromRangeSync = false, finalizedAdvanced = false}: {fromRangeSync?: boolean; finalizedAdvanced?: boolean} = {}
+  ): void {
+    // Pre BELLATRIX_EPOCH blocks have no payload and pre TTD payloads a zero hash, the EL errors on both
+    const headBlockHash = head.executionPayloadBlockHash;
+    if (this.opts.disableImportExecutionFcU || headBlockHash === null || headBlockHash === ZERO_HASH_HEX) return;
+
+    const headEpoch = computeEpochAtSlot(head.slot);
+    const isCatchingUp =
+      fromRangeSync &&
+      this.clock.currentSlot - head.slot > SLOTS_PER_EPOCH &&
+      head.executionStatus === ExecutionStatus.Valid;
+    if (isCatchingUp && !finalizedAdvanced && this.lastCatchUpFcuEpoch === headEpoch) return;
+    this.lastCatchUpFcuEpoch = isCatchingUp ? headEpoch : null;
+
+    const finalizedBlockHash = getFinalizedExecutionBlockHash(this.forkChoice);
+    this.executionEngine
+      .notifyForkchoiceUpdate(
+        this.config.getForkName(head.slot),
+        head.blockRoot,
+        headBlockHash,
+        getSafeExecutionBlockHash(this.forkChoice, this.logger),
+        finalizedBlockHash
+      )
+      .catch((e) => {
+        if (isTooDeepReorgError(e)) {
+          // A policy refusal by the EL, the head is still valid
+          this.logger.warn("Execution engine refused a deep reorg", {headBlockHash, finalizedBlockHash}, e);
+        } else if (!isErrorAborted(e) && !isQueueErrorAborted(e)) {
+          this.logger.error("Error pushing notifyForkchoiceUpdate()", {headBlockHash, finalizedBlockHash}, e);
+        }
+      });
+  }
+
+  async persistForkChoice(reason: PersistForkChoiceReason, skipIfBusy = false): Promise<CheckpointWithHex | null> {
+    // The native fork choice has no snapshot support yet
+    if (!(this.forkChoice instanceof ForkChoice)) return null;
+    if (this.hotDbWritePoisoned) {
+      this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
+      this.logger.warn("Not persisting fork choice after a failed hot DB write", {reason});
+      return null;
+    }
+    try {
+      const finalized = await this.forkChoicePersister.persist(
+        this.forkChoice,
+        reason,
+        async () => (await this.drainUnfinalizedWrites()) && !this.hotDbWritePoisoned,
+        skipIfBusy
+      );
+      if (finalized === null) this.logger.debug("Skipped persisting fork choice", {reason, skipIfBusy});
+      return finalized;
+    } catch (e) {
+      this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
+      this.logger.error("Error persisting fork choice", {reason}, e as Error);
+      return null;
+    }
+  }
+
+  async drainUnfinalizedWrites(): Promise<boolean> {
+    try {
+      await withTimeout(
+        () => Promise.all([this.unfinalizedBlockWrites.drain(), this.unfinalizedPayloadEnvelopeWrites.drain()]),
+        DRAIN_UNFINALIZED_WRITES_TIMEOUT_MS
+      );
+      return true;
+    } catch (e) {
+      this.logger.warn(
+        "Timed out draining unfinalized hot DB writes",
+        {
+          pendingBlocks: this.unfinalizedBlockWrites.jobLen,
+          pendingPayloadEnvelopes: this.unfinalizedPayloadEnvelopeWrites.jobLen,
+        },
+        e as Error
+      );
+      return false;
+    }
   }
 
   getHeadState(): IBeaconStateView {
@@ -2018,6 +2227,15 @@ export class BeaconChain implements IBeaconChain {
     this.seenAggregatedAttestations.prune(epoch);
     this.seenBlockAttesters.prune(epoch);
     this.beaconProposerCache.prune(epoch);
+
+    // Range sync sends one fcU per head epoch while catching up, the blocks after it in that epoch reach the EL here
+    if (this.lastCatchUpFcuEpoch !== null) this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
+
+    // Finalization persists fork choice on its own, without it the crash window would grow with non-finality
+    const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
+    if (epoch - finalizedEpoch > NON_FINALITY_PERSIST_MIN_EPOCHS && epoch % NON_FINALITY_PERSIST_EVERY_EPOCHS === 0) {
+      void this.persistForkChoice(PersistForkChoiceReason.nonFinality, true);
+    }
   }
 
   protected onNewHead(head: ProtoBlock): void {

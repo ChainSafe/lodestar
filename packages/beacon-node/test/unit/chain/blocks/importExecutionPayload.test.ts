@@ -201,6 +201,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
       },
       emitHeadEvents: BeaconChain.prototype.emitHeadEvents,
       recomputeForkChoiceHead: BeaconChain.prototype.recomputeForkChoiceHead,
+      notifyHeadToExecutionEngine: BeaconChain.prototype.notifyHeadToExecutionEngine,
       onHeadChanged,
     } as unknown as BeaconChain;
     const payloadInput = {

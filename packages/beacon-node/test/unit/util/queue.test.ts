@@ -211,6 +211,52 @@ describe("Job queue", () => {
       controller.abort();
     });
   });
+
+  describe("drain", () => {
+    it("should wait for queued and running jobs but not for jobs pushed afterwards", async () => {
+      const controller = new AbortController();
+      const done: number[] = [];
+      const jobQueue = new JobItemQueue<[number, number], void>(
+        async (n, ms) => {
+          await sleep(ms);
+          done.push(n);
+        },
+        {maxLength: 10, signal: controller.signal}
+      );
+
+      const before = [jobQueue.push(1, 10), jobQueue.push(2, 10)];
+      const drained = jobQueue.drain();
+      const after = jobQueue.push(3, 200);
+
+      await drained;
+      expect(done).toEqual([1, 2]);
+
+      await Promise.all([...before, after]);
+      controller.abort();
+    });
+
+    it("should settle for jobs that fail or are dropped", async () => {
+      const controller = new AbortController();
+      const jobQueue = new JobItemQueue<[boolean], void>(
+        async (fail) => {
+          await sleep(10);
+          if (fail) throw Error("job failed");
+        },
+        {maxLength: 10, signal: controller.signal}
+      );
+
+      const failing = jobQueue.push(true);
+      // let the failing job start so only the second one is still queued when dropping
+      await sleep(1);
+      const dropped = jobQueue.push(false);
+      jobQueue.dropAllJobs();
+
+      await jobQueue.drain();
+      await expectRejectedWithLodestarError(dropped, new QueueError({code: QueueErrorCode.QUEUE_ABORTED}));
+      await expect(failing).rejects.toThrow("job failed");
+      controller.abort();
+    });
+  });
 });
 
 async function wrapFn(fn: () => Promise<unknown>): Promise<unknown> {
