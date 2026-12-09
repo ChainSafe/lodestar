@@ -27,7 +27,7 @@ const Nodes = struct {
         errdefer for (self.transports[0..started]) |*transport| transport.engine.deinit(std.testing.allocator);
         for (&self.transports, &self.records, advertised, [2]u8{ 0x11, 0x22 }) |*transport, *record, last, seed| {
             const key = try test_support.keyPair(seed);
-            record.* = try enr.Record.initTrusted(&key, 1, loopback(last, transport.localAddress().port()));
+            record.* = try enr.Record.initTrusted(&key, 1, loopback(last, transport.sockets.localAddress().port()));
             try transport.init(std.testing.allocator, transport.sockets, key, record.*, .{
                 .session_capacity = 4,
                 .challenge_capacity = 4,
@@ -127,7 +127,7 @@ test "requests leave the source to the kernel and replies pin it" {
     _ = try nodes.transports[0].startCall(recorded, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x44, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
     // Request, WHOAREYOU, handshake answering it, PONG.
-    try std.testing.expectEqualDeep(loopback(1, nodes.transports[0].localAddress().port()), try nodes.step(recorded, 1, &result));
+    try std.testing.expectEqualDeep(loopback(1, nodes.transports[0].sockets.localAddress().port()), try nodes.step(recorded, 1, &result));
     _ = try nodes.step(recorded, 0, &result);
     _ = try nodes.step(recorded, 1, &result);
     _ = try nodes.step(recorded, 0, &result);
@@ -141,7 +141,7 @@ test "a response arriving on another local address completes its call" {
     try nodes.init(.{ .unspecified(0), .loopback(0) }, .{ 1, 1 });
     defer nodes.deinit();
     const caller = &nodes.transports[0];
-    const other = loopback(3, caller.localAddress().port());
+    const other = loopback(3, caller.sockets.localAddress().port());
     const peer = endpoint(&nodes.records[1]);
     var output: [1_280]u8 = undefined;
     const now_ms = try Transport.monotonicMilliseconds(io);

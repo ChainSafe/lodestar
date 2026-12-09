@@ -103,7 +103,7 @@ test "transport releases a malformed datagram before the next step" {
 
     try pair.transport_b.sockets.sendTo(
         std.testing.io,
-        pair.transport_a.localAddress(),
+        pair.transport_a.sockets.localAddress(),
         null,
         &.{0xff},
         constants.packet_size_max,
@@ -222,7 +222,7 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     try std.testing.expectEqual(@as(usize, 1), result.calls_expired);
     try std.testing.expectEqual(started.handle, expired[0].handle);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
-    try pair.transport_b.sockets.sendTo(std.testing.io, pair.transport_a.localAddress(), null, &.{0xff}, 1280);
+    try pair.transport_b.sockets.sendTo(std.testing.io, pair.transport_a.sockets.localAddress(), null, &.{0xff}, 1280);
     const late = try pair.transport_a.advance(faults.io(), try Transport.monotonicMilliseconds(faults.io()), &expired, pair.transport_a.receive(faults.io(), &eligible));
     try std.testing.expect(late.datagram == .timeout and late.failure == null);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
