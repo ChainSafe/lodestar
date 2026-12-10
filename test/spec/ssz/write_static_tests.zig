@@ -139,6 +139,7 @@ fn unsupportedPartialColumnType(fork: []const u8, type_name: []const u8) bool {
     if (!std.mem.eql(u8, fork, "fulu") and !std.mem.eql(u8, fork, "gloas") and !std.mem.eql(u8, fork, "heze")) return false;
     if (std.mem.eql(u8, fork, "fulu") and std.mem.eql(u8, type_name, "PartialDataColumnHeader")) return true;
     const unsupported = [_][]const u8{
+        "CellsBitList",
         "PartialDataColumnGroupID",
         "PartialDataColumnPartsMetadata",
         "PartialDataColumnSidecar",
@@ -175,7 +176,7 @@ fn writeStaticTest(
         \\        else => return err,
         \\    }};
         \\    defer test_dir.close(std.testing.io);
-        \\    try test_case.validTestCase(types.{s}.{s}, allocator, test_dir, "roots.yaml");
+        \\    try test_case.staticTestCase(types.{s}.{s}, allocator, test_dir);
         \\}}
         \\
         \\

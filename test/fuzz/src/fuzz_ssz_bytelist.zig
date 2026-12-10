@@ -10,15 +10,16 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ssz = @import("ssz");
+pub const panic = @import("panic.zig").panic;
 
 const selector_count: u32 = 3;
 const fuzz_buffer_size: u32 = 64 * 1024 * 1024;
 
-var fuzz_buf: [fuzz_buffer_size]u8 = undefined;
+// Allocated at init: Zig's C backend writes out every byte of a static buffer.
+var fuzz_buf: []u8 = &.{};
 
 pub export fn zig_fuzz_init() callconv(.c) void {
-    // No initialization needed.
-    // FixedBufferAllocator is reset per iteration.
+    fuzz_buf = std.heap.page_allocator.alloc(u8, fuzz_buffer_size) catch @panic("OOM");
 }
 
 pub export fn zig_fuzz_test(
@@ -29,7 +30,7 @@ pub export fn zig_fuzz_test(
     if (len < 2) return;
 
     var fixed_buffer_allocator =
-        std.heap.FixedBufferAllocator.init(&fuzz_buf);
+        std.heap.FixedBufferAllocator.init(fuzz_buf);
     const allocator = fixed_buffer_allocator.allocator();
 
     const selector = buf[0];
