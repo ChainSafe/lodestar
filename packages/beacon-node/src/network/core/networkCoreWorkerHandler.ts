@@ -37,6 +37,7 @@ const workerDir = process.env.NODE_ENV === "test" ? "../../../lib/network/core/"
 export type WorkerNetworkCoreOpts = NetworkOptions & {
   metricsEnabled: boolean;
   peerStoreDir?: string;
+  metadataFile?: string;
   activeValidatorCount: number;
   genesisTime: number;
   initialStatus: Status;
@@ -111,6 +112,7 @@ export class WorkerNetworkCore implements INetworkCore {
     const {
       genesisTime,
       peerStoreDir,
+      metadataFile,
       activeValidatorCount,
       localMultiaddrs,
       metricsEnabled,
@@ -126,6 +128,7 @@ export class WorkerNetworkCore implements INetworkCore {
       localMultiaddrs,
       metricsEnabled,
       peerStoreDir,
+      metadataFile,
       genesisTime,
       initialStatus,
       initialCustodyGroupCount,
