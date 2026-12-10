@@ -127,7 +127,6 @@ pub fn startNext(
     out: []u8,
     request_id: message.RequestId,
     now_ms: u64,
-    entropy: *const Engine.StartEntropy,
 ) Error!?Engine.OutboundCall {
     if (self.isFinished() or self.waiting_count == parallelism) return null;
     std.debug.assert(self.query_limit > 0 and self.query_limit <= candidate_capacity);
@@ -157,7 +156,6 @@ pub fn startNext(
         &candidate.record,
         &request,
         now_ms,
-        entropy,
         out,
     );
     candidate.attempted_families |= familyBit(candidate.peer.address);

@@ -97,8 +97,8 @@ pub const ManualIo = struct {
     }
 };
 
-pub fn keyPair(seed: u8) !crypto.KeyPair {
-    return crypto.keyPairFromSecret(&(@as([32]u8, @splat(seed))));
+pub fn keyPair(value: u8) !crypto.KeyPair {
+    return crypto.keyPairFromSecret(&(@as([32]u8, @splat(value))));
 }
 
 pub fn address4(a: u8, b: u8, c: u8, d: u8, port: u16) types.Address {
@@ -152,44 +152,8 @@ pub fn pendingCount(table: *const RoutingTable) usize {
     return count_value;
 }
 
-pub fn sealEntropy(seed: u8) Channel.SealEntropy {
-    return .{
-        .masking_iv = @as([16]u8, @splat(seed)),
-        .nonce = @as([12]u8, @splat(seed +% 1)),
-        .nonce_tail = @as([8]u8, @splat(seed +% 2)),
-        .sessionless_key = @as([16]u8, @splat(seed +% 3)),
-    };
-}
-
-pub fn challengeEntropy(seed: u8) Channel.ChallengeEntropy {
-    return .{
-        .masking_iv = @as([16]u8, @splat(seed)),
-        .id_nonce = @as([16]u8, @splat(seed +% 1)),
-    };
-}
-
-pub fn handshakeEntropy(seed: u8) Channel.HandshakeEntropy {
-    return .{
-        .masking_iv = @as([16]u8, @splat(seed)),
-        .nonce_tail = @as([8]u8, @splat(seed +% 1)),
-        .ephemeral_secret = @as([32]u8, @splat(seed +% 2)),
-    };
-}
-
-pub fn receiveEngine(
-    engine: *Engine,
-    raw: []const u8,
-    from: types.Address,
-    now_ms: u64,
-    seed: u8,
-    scratch: *Engine.Scratch,
-    out: []u8,
-) Engine.Error!Engine.Outcome {
-    return switch (try engine.receive(raw, from, now_ms, scratch, out)) {
-        .done => |outcome| outcome,
-        .needs_challenge => |pending| engine.finishChallenge(pending, &challengeEntropy(seed), now_ms, out),
-        .needs_handshake => |pending| engine.finishHandshake(pending, &handshakeEntropy(seed +% 2), now_ms, out),
-    };
+pub fn seed(value: u8) [std.Random.DefaultCsprng.secret_seed_length]u8 {
+    return @splat(value);
 }
 
 pub fn engineConfig() Engine.Config {

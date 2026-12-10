@@ -30,7 +30,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
             const other_key = try test_support.keyPair(3);
             const other = try enr.Record.initTrusted(&other_key, 1, address4(203, 3, 1, 1, 9000));
             _ = try pair.transport_a.engine.routing.addKnown(&endpoint(&other), &other);
-            const call = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now, &test_support.sealEntropy(1))).?;
+            const call = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now)).?;
             occupied = call.call.handle;
         }
         _ = try pair.transport_a.engine.routing.upsertContact(&endpoint(&pair.record_b), &pair.record_b);
@@ -49,13 +49,13 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         try std.testing.expect(pong.event.response.matched.response == .pong);
         var fetch_ms = pong.now_ms;
         if (occupied) |handle| {
-            try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{3}), pong.now_ms, &test_support.sealEntropy(3))) == null);
+            try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{3}), pong.now_ms)) == null);
             try std.testing.expect(controller.onFailure(&pair.transport_a.engine, handle, pong.now_ms, .local));
             fetch_ms += controller.config.retry_interval_ms;
-            const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{5}), fetch_ms, &test_support.sealEntropy(5))).?;
+            const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{5}), fetch_ms)).?;
             try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, fetch_ms, .local));
         }
-        const fetch = try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{4}), fetch_ms, &test_support.sealEntropy(4));
+        const fetch = try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{4}), fetch_ms);
         try std.testing.expect(fetch != null);
         var decode: message.DecodeScratch = .{};
         const request = try message.Message.decode(pair.transport_a.engine.calls.requestBytes(fetch.?.call.handle).?, &decode);
@@ -80,7 +80,7 @@ test "transport rejects missing expiry storage before advancing" {
     try std.testing.expectError(error.MissingExpiryStorage, instance.advance(undefined, 0, &.{}, null));
 }
 
-test "transport refuses exhausted packet admission before receive entropy" {
+test "transport refuses exhausted packet admission" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, false);
@@ -91,16 +91,15 @@ test "transport refuses exhausted packet admission before receive entropy" {
         try std.testing.expect(pair.transport_a.engine.admission.allow(.packet, &source, 0));
     }
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &(@as([63]u8, @splat(0))) };
-    var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
+    var host = fault_io{ .base = setup_io.io() };
     var expired: [4]CallTable.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(result.failure == null);
     try std.testing.expectEqual(types.RejectReason.admission_limited, result.datagram.rejected);
-    try std.testing.expectEqual(@as(usize, 0), host.entropy_calls);
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 }
 
-test "transport authenticates ordinary traffic before admission without receive entropy" {
+test "transport authenticates ordinary traffic before admission" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, true);
@@ -109,7 +108,7 @@ test "transport authenticates ordinary traffic before admission without receive 
     const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
     var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var raw: [1_280]u8 = undefined;
-    const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), &test_support.sealEntropy(0x20), 0);
+    const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), pair.transport_b.engine.csprng.random(), 0);
     var expired: [4]CallTable.Expired = undefined;
     for (0..limits.packet_global_quota.burst) |i| {
         setup_io.datagram = .{
@@ -123,8 +122,7 @@ test "transport authenticates ordinary traffic before admission without receive 
     }
     const credit = pair.transport_a.engine.admission.global;
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..sealed.packet_length] };
-    // Receiving an authenticated TALKREQ does not need response or handshake entropy.
-    var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
+    var host = fault_io{ .base = setup_io.io() };
     const received = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(received.failure == null);
     try std.testing.expect(received.datagram == .accepted);
@@ -133,7 +131,6 @@ test "transport authenticates ordinary traffic before admission without receive 
     try std.testing.expectEqual(pair.record_b.node_id, received.event.request.peer.node_id);
     try std.testing.expectEqualDeep(pair.transport_a.sockets.localAddress(), received.local.?);
     try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), host.entropy_calls);
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 
     raw[sealed.packet_length - 1] ^= 1;
@@ -141,11 +138,10 @@ test "transport authenticates ordinary traffic before admission without receive 
     const wrong_tag = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(wrong_tag.failure == null);
     try std.testing.expectEqual(types.RejectReason.admission_limited, wrong_tag.datagram.rejected);
-    try std.testing.expectEqual(@as(usize, 0), host.entropy_calls);
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 }
 
-test "transport settles authenticated responses despite spoofed response exhaustion and entropy failure" {
+test "transport settles authenticated responses despite spoofed response exhaustion" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, true);
@@ -153,14 +149,14 @@ test "transport settles authenticated responses despite spoofed response exhaust
     const limits = @import("Admission.zig");
     const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
     var raw: [1_280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &ping, 1, &test_support.sealEntropy(0x20), &raw);
+    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &ping, 1, &raw);
     const pong: message.Message = .{ .pong = .{
         .request_id = ping.ping.request_id,
         .enr_sequence = pair.record_b.sequence,
         .recipient_ip = .{ .ip4 = pair.transport_a.sockets.localAddress().ip4.octets },
         .recipient_port = pair.transport_a.sockets.localAddress().ip4.port,
     } };
-    const length = try pair.transport_b.engine.sendResponse(&raw, endpoint(&pair.record_a), &pong, 2, &test_support.sealEntropy(0x40));
+    const length = try pair.transport_b.engine.sendResponse(&raw, endpoint(&pair.record_a), &pong, 2);
     raw[length - 1] ^= 1;
     setup_io.now_ms = 2;
     var expired: [4]CallTable.Expired = undefined;
@@ -172,7 +168,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
         try std.testing.expect(spoof.event == .none);
     }
     const credit = pair.transport_a.engine.admission.global;
-    var host = fault_io{ .base = setup_io.io(), .entropy = .{} };
+    var host = fault_io{ .base = setup_io.io() };
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
     const denied = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(denied.failure == null);
@@ -191,7 +187,6 @@ test "transport settles authenticated responses despite spoofed response exhaust
     try std.testing.expect(replay.failure == null);
     try std.testing.expectEqual(types.RejectReason.unsolicited_response, replay.datagram.rejected);
     try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), host.entropy_calls);
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 }
 
@@ -205,18 +200,18 @@ test "maintenance bounds local replacement probe retries without blocking transp
     try controller.init(0, .{}, .ip4);
     defer controller.cancel(&pair.transport_a.engine);
     var out: [1_280]u8 = undefined;
-    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0, &test_support.sealEntropy(10))).?;
+    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0)).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, started.call.handle, 0, .local));
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
     try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
-    for (0..32) |_| try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 999, &test_support.sealEntropy(11))) == null);
+    for (0..32) |_| try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 999)) == null);
     setup_io.now_ms = 999;
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff}, .truncated = true };
     var expired: [4]CallTable.Expired = undefined;
     const received = try driver.step(&pair.transport_a, setup_io.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(types.RejectReason.oversized_datagram, received.datagram.rejected);
     try std.testing.expect(received.failure == null);
-    const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000, &test_support.sealEntropy(11))).?;
+    const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000)).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 1_000, .local));
     try std.testing.expect(controller.pending == null);
     try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
@@ -235,9 +230,9 @@ test "maintenance keeps the incumbent when one replacement probe failed locally 
     try controller.init(0, .{}, .ip4);
     defer controller.cancel(&pair.transport_a.engine);
     var out: [1_280]u8 = undefined;
-    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0, &test_support.sealEntropy(10))).?;
+    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0)).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, started.call.handle, 0, .local));
-    const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000, &test_support.sealEntropy(11))).?;
+    const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000)).?;
     try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 2_000, .expired));
     try std.testing.expect(controller.pending == null);
     try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
@@ -260,7 +255,6 @@ test "transport reports truncation alongside already produced expiries" {
         &pair.record_b,
         &request,
         0,
-        &test_support.sealEntropy(0x33),
         &output,
     );
     var host: test_support.ManualIo = .{
@@ -292,7 +286,6 @@ test "transport preserves expiry delivery when the host cannot receive" {
         &pair.record_b,
         &request,
         0,
-        &test_support.sealEntropy(0x33),
         &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
@@ -383,7 +376,7 @@ test "transport advance expires at supplied time without reading the host clock"
     const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{1}),
         .enr_sequence = 1,
-    } }, 0, &test_support.sealEntropy(4), &output);
+    } }, 0, &output);
     var faults: fault_io = .{ .base = host.io(), .clock = .{} };
     var expired: [1]CallTable.Expired = undefined;
     const before = try pair.transport_a.advance(faults.io(), 99, &expired, null);
@@ -429,7 +422,7 @@ test "a local send failure after an endpoint move is retried on the retry interv
     try std.testing.expectEqual(endpoint(&moved), maintenance.pending.?.entry.peer);
 }
 
-test "transport skips receive entropy on malformed packets, challenge resends, unsolicited WHOAREYOU, and inbound handshakes" {
+test "transport preserves challenge resends, admission, and handshake delivery" {
     const Engine = @import("Engine.zig");
     const packet = @import("wire/packet.zig");
     var setup_io: test_support.ManualIo = .{};
@@ -448,31 +441,26 @@ test "transport skips receive entropy on malformed packets, challenge resends, u
         &pair.record_b,
         &talk,
         1,
-        &test_support.sealEntropy(0x10),
         &a_to_b,
     );
 
-    // First cold packet on B requires exactly one challenge-entropy call.
     setup_io.now_ms = 2;
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..started.packet_length] };
     var counting = fault_io{ .base = setup_io.io() };
     const first_challenge = try driver.step(&pair.transport_b, counting.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(first_challenge.failure == null);
     try std.testing.expect(first_challenge.datagram == .accepted);
-    try std.testing.expectEqual(@as(usize, 1), counting.entropy_calls);
     var whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
     @memcpy(&whoareyou, pair.transport_b.output[0..constants.whoareyou_packet_size]);
 
-    // Malformed datagrams, live WHOAREYOU resends, challenge-limited cold packets, and unsolicited
-    // WHOAREYOU need no receive entropy.
-    var no_entropy = fault_io{ .base = setup_io.io(), .entropy = .{} };
+    var host = fault_io{ .base = setup_io.io() };
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = &.{} };
-    const malformed = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+    const malformed = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(malformed.failure == null);
     try std.testing.expectEqual(types.RejectReason.malformed_packet, malformed.datagram.rejected);
 
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..started.packet_length] };
-    const resent = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+    const resent = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(resent.failure == null);
     try std.testing.expect(resent.datagram == .accepted);
     try std.testing.expectEqualSlices(u8, &whoareyou, pair.transport_b.output[0..constants.whoareyou_packet_size]);
@@ -483,7 +471,7 @@ test "transport skips receive entropy on malformed packets, challenge resends, u
         try std.testing.expect(pair.transport_b.engine.admission.allowChallenge(.open, &other_source, 2));
     }
     setup_io.datagram = .{ .from = other_source, .bytes = a_to_b[0..started.packet_length] };
-    const throttled = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+    const throttled = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(throttled.failure == null);
     try std.testing.expectEqual(types.RejectReason.admission_limited, throttled.datagram.rejected);
 
@@ -496,39 +484,81 @@ test "transport skips receive entropy on malformed packets, challenge resends, u
         .enr_sequence = 0,
     }, null);
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = &unsolicited_whoareyou };
-    const unexpected = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+    const unexpected = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(unexpected.failure == null);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unexpected.datagram.rejected);
-    try std.testing.expectEqual(@as(usize, 0), no_entropy.entropy_calls);
-
-    // Entropy failure during WHOAREYOU recovery leaves A's call unattempted so a retry completes it.
-    setup_io.now_ms = 3;
-    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &whoareyou };
-    const failed = try driver.step(&pair.transport_a, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(error.EntropyUnavailable, failed.failure.?.cause);
-    try std.testing.expectEqual(Transport.FailureStage.process, failed.failure.?.stage);
-    try std.testing.expectEqual(@as(usize, 1), no_entropy.entropy_calls);
-    try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.calls.count());
 
     var scratch: Engine.Scratch = .{};
-    const handshake = try test_support.receiveEngine(
-        &pair.transport_a.engine,
+    const handshake = try pair.transport_a.engine.receive(
         &whoareyou,
         pair.transport_b.sockets.localAddress(),
         3,
-        0x40,
         &scratch,
         &a_to_b,
     );
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
 
-    // Inbound Step 4 handshake on B authenticates with zero receive entropy calls.
     setup_io.now_ms = 4;
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..handshake.accepted.packet_length] };
-    const authenticated = try driver.step(&pair.transport_b, no_entropy.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+    const authenticated = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(authenticated.failure == null);
     try std.testing.expect(authenticated.datagram == .accepted);
     try std.testing.expect(authenticated.event == .request);
     try std.testing.expectEqualStrings("hello", authenticated.event.request.message.talk_request.request);
-    try std.testing.expectEqual(@as(usize, 1), no_entropy.entropy_calls);
+}
+
+test "transport seeds once and leaves sockets with the caller if seeding fails" {
+    const enr = @import("identity/enr.zig");
+    var setup_io: test_support.ManualIo = .{};
+    const key = try test_support.keyPair(1);
+    var sockets = try SocketPair.bind(setup_io.io(), .single(.{ .ip4 = .loopback(0) }));
+    var owned = true;
+    defer if (owned) sockets.close(setup_io.io());
+    const record = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
+    var transport: Transport = undefined;
+    var failure = fault_io{ .base = setup_io.io(), .entropy = .{} };
+    try std.testing.expectError(error.EntropyUnavailable, transport.init(std.testing.allocator, failure.io(), sockets, key, record, .{}));
+    try std.testing.expectEqual(@as(usize, 1), failure.entropy_calls);
+    try std.testing.expect(setup_io.sockets[0]);
+    var success = fault_io{ .base = setup_io.io() };
+    try transport.init(std.testing.allocator, success.io(), sockets, key, record, .{});
+    owned = false;
+    defer transport.deinit(std.testing.allocator, setup_io.io());
+    try std.testing.expectEqual(@as(usize, 1), success.entropy_calls);
+    const remote_key = try test_support.keyPair(2);
+    const remote = try enr.Record.initTrusted(&remote_key, 1, address4(203, 2, 1, 1, 9000));
+    const call = try transport.startCall(success.io(), endpoint(&remote), &remote, &.{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = record.sequence } }, 0);
+    try std.testing.expectEqual(@as(usize, 1), success.entropy_calls);
+    try std.testing.expect(transport.engine.failCall(call, error.HandshakeUnsent) == .failed);
+}
+
+test "transport handshake send failure releases its call" {
+    const Engine = @import("Engine.zig");
+    for ([_]std.Io.net.Socket.SendError{ error.SystemResources, error.AddressFamilyUnsupported }) |send_failure| {
+        var setup_io: test_support.ManualIo = .{};
+        var pair: Pair = undefined;
+        try pair.init(setup_io.io(), 1_000, false);
+        defer pair.deinit();
+        const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
+        var cold: [1_280]u8 = undefined;
+        var challenge: [1_280]u8 = undefined;
+        const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &request, 0, &cold);
+        var scratch: Engine.Scratch = .{};
+        const received = try pair.transport_b.engine.receive(cold[0..started.packet_length], pair.record_a.endpoint().?, 1, &scratch, &challenge);
+        setup_io.now_ms = 2;
+        setup_io.datagram = .{ .from = pair.record_b.endpoint().?, .bytes = challenge[0..received.accepted.packet_length] };
+        var faults = fault_io{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
+        var expired: [4]CallTable.Expired = undefined;
+        const result = try driver.step(&pair.transport_a, faults.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
+        try std.testing.expect(result.datagram == .accepted);
+        try std.testing.expect(result.event == .failed);
+        try std.testing.expectEqual(started.handle, result.event.failed.handle);
+        try std.testing.expectEqual(error.HandshakeUnsent, result.event.failed.reason);
+        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
+        if (send_failure == error.SystemResources) {
+            try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
+            try std.testing.expectEqual(Transport.FailureStage.process, result.failure.?.stage);
+        } else try std.testing.expect(result.failure == null);
+    }
 }

@@ -41,24 +41,6 @@ pub const Config = struct {
 
 const sessionless_message: [28]u8 = @splat(0);
 
-pub const SealEntropy = struct {
-    masking_iv: [constants.masking_iv_size]u8,
-    nonce: [constants.nonce_size]u8,
-    nonce_tail: [8]u8,
-    sessionless_key: [16]u8,
-};
-
-pub const ChallengeEntropy = struct {
-    masking_iv: [constants.masking_iv_size]u8,
-    id_nonce: [constants.id_nonce_size]u8,
-};
-
-pub const HandshakeEntropy = struct {
-    masking_iv: [constants.masking_iv_size]u8,
-    nonce_tail: [8]u8,
-    ephemeral_secret: [32]u8,
-};
-
 pub const Sealed = struct {
     packet_length: u16,
     /// The nonce the packet carries. The call table uses it to match a WHOAREYOU to the call.
@@ -85,7 +67,7 @@ pub const HandshakeArgs = struct {
     plaintext: []const u8,
     challenge_data: *const [constants.whoareyou_packet_size]u8,
     enr_sequence: u64,
-    entropy: *const HandshakeEntropy,
+    random: std.Random,
     now_ms: u64,
 };
 
@@ -149,25 +131,27 @@ pub fn requestCapacity(self: *const Channel, peer: types.Endpoint) Error!usize {
 }
 
 /// Encrypts with the session for `peer`. Without a session it sends random content instead of
-/// `plaintext`, zeros under the discarded `entropy.sessionless_key`, so the recipient must challenge.
+/// `plaintext`, zeros under a discarded random key, so the recipient must challenge.
 pub fn seal(
     self: *Channel,
     out: []u8,
     peer: types.Endpoint,
     plaintext: []const u8,
-    entropy: *const SealEntropy,
+    random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    var outbound = self.sessions.outbound(peer, &entropy.nonce_tail, now_ms);
-    defer if (outbound) |*active| {
-        std.crypto.secureZero(u8, std.mem.asBytes(active));
-    };
-    const write_key = if (outbound) |*active| &active.write_key else &entropy.sessionless_key;
-    const nonce = if (outbound) |*active| &active.nonce else &entropy.nonce;
-    const message = if (outbound != null) plaintext else &sessionless_message;
-    return self.encodeOrdinary(out, peer, &entropy.masking_iv, nonce, write_key, message);
+    if (self.sessions.hasSession(peer))
+        return self.sealEstablished(out, peer, plaintext, random, now_ms);
+    var nonce: [constants.nonce_size]u8 = undefined;
+    random.bytes(&nonce);
+    var write_key: [16]u8 = undefined;
+    defer std.crypto.secureZero(u8, &write_key);
+    random.bytes(&write_key);
+    var masking_iv: [constants.masking_iv_size]u8 = undefined;
+    random.bytes(&masking_iv);
+    return self.encodeOrdinary(out, peer, &masking_iv, &nonce, &write_key, &sessionless_message);
 }
 
 /// Encrypts like `seal` but fails without a session, because responses never go out
@@ -177,18 +161,22 @@ pub fn sealEstablished(
     out: []u8,
     peer: types.Endpoint,
     plaintext: []const u8,
-    entropy: *const SealEntropy,
+    random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    var outbound = self.sessions.outbound(peer, &entropy.nonce_tail, now_ms) orelse
+    var nonce_tail: [8]u8 = undefined;
+    random.bytes(&nonce_tail);
+    var outbound = self.sessions.outbound(peer, &nonce_tail, now_ms) orelse
         return error.MissingSession;
     defer std.crypto.secureZero(u8, std.mem.asBytes(&outbound));
+    var masking_iv: [constants.masking_iv_size]u8 = undefined;
+    random.bytes(&masking_iv);
     return self.encodeOrdinary(
         out,
         peer,
-        &entropy.masking_iv,
+        &masking_iv,
         &outbound.nonce,
         &outbound.write_key,
         plaintext,
@@ -262,7 +250,7 @@ pub fn resendChallenge(
 
 /// Sends a WHOAREYOU for the packet that carried `request_nonce`. `known` sets the ENR sequence
 /// to ask for and the key to verify the handshake against. While a challenge for `peer` is live,
-/// it is resent unchanged, ignoring `request_nonce`, `known`, and `entropy`, since the sender may
+/// it is resent unchanged, ignoring `request_nonce`, `known`, and `random`, since the sender may
 /// already be answering it and a resend creates no state.
 pub fn challenge(
     self: *Channel,
@@ -270,17 +258,21 @@ pub fn challenge(
     peer: types.Endpoint,
     request_nonce: *const [constants.nonce_size]u8,
     known: ?KnownIdentity,
-    entropy: *const ChallengeEntropy,
+    random: std.Random,
     now_ms: u64,
 ) Error!u16 {
     if (try self.resendChallenge(out, peer, now_ms)) |len| return len;
     if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
+    var masking_iv: [constants.masking_iv_size]u8 = undefined;
+    random.bytes(&masking_iv);
+    var id_nonce: [constants.id_nonce_size]u8 = undefined;
+    random.bytes(&id_nonce);
     var challenge_data: [constants.whoareyou_packet_size]u8 = undefined;
     const encoded = try packet.encodeWhoareyou(out, .{
-        .masking_iv = &entropy.masking_iv,
+        .masking_iv = &masking_iv,
         .recipient_id = &peer.node_id,
         .request_nonce = request_nonce,
-        .id_nonce = &entropy.id_nonce,
+        .id_nonce = &id_nonce,
         .enr_sequence = if (known) |identity| identity.sequence else 0,
     }, &challenge_data);
     const inserted = self.sessions.putChallenge(peer, &challenge_data, known, now_ms);
@@ -297,7 +289,10 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
         &.{};
     if (args.plaintext.len > try packet.handshakePlaintextCapacity(local_enr.len))
         return error.RequestTooLargeForHandshake;
-    var ephemeral_key = try crypto.keyPairFromSecret(&args.entropy.ephemeral_secret);
+    var ephemeral_secret: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &ephemeral_secret);
+    args.random.bytes(&ephemeral_secret);
+    var ephemeral_key = try crypto.keyPairFromSecret(&ephemeral_secret);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&ephemeral_key));
     const ephemeral_public_key = crypto.compressedPublicKey(&ephemeral_key);
     var keys = try handshake.deriveKeys(
@@ -321,10 +316,14 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
         .ephemeral_key = &ephemeral_public_key,
         .enr = local_enr,
     });
-    const nonce = SessionStore.makeNonce(SessionStore.first_nonce_counter, &args.entropy.nonce_tail);
+    var nonce_tail: [8]u8 = undefined;
+    args.random.bytes(&nonce_tail);
+    const nonce = SessionStore.makeNonce(SessionStore.first_nonce_counter, &nonce_tail);
+    var masking_iv: [constants.masking_iv_size]u8 = undefined;
+    args.random.bytes(&masking_iv);
     const encoded = try packet.encodeHandshake(out, .{
         .packet = .{
-            .masking_iv = &args.entropy.masking_iv,
+            .masking_iv = &masking_iv,
             .recipient_id = &args.peer.node_id,
             .nonce = &nonce,
             .write_key = &keys.initiator,

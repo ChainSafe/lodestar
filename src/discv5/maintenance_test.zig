@@ -10,8 +10,6 @@ const test_support = @import("test_support.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const crypto = @import("identity/crypto.zig");
 
-const sealEntropy = test_support.sealEntropy;
-
 const Swarm = struct {
     nodes: [size]Node,
     initialized: usize,
@@ -44,7 +42,7 @@ const Swarm = struct {
         errdefer self.deinit();
         for (&self.nodes, 1..) |*node, seed| {
             node.record = try record(@intCast(seed), 1);
-            try node.core.init(std.testing.allocator, try test_support.keyPair(@intCast(seed)), node.record, .{});
+            try node.core.init(std.testing.allocator, try test_support.keyPair(@intCast(seed)), node.record, .{}, &test_support.seed(@intCast(seed)));
             self.initialized += 1;
             try node.maintenance.init(0, .{}, .ip4);
             node.lookup = null;
@@ -84,7 +82,7 @@ const Swarm = struct {
             if (!owned) _ = node.maintenance.onFailure(&node.core, call.handle, self.now_ms, .expired);
         }
         if (node.maintenance.nextDeadlineMs(&node.core)) |deadline| if (self.now_ms >= deadline) {
-            const call = try node.maintenance.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms, &self.entropy(Engine.StartEntropy));
+            const call = try node.maintenance.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms);
             if (call) |started| self.sent(index, started);
         };
         if (node.lookup == null and self.now_ms >= node.lookup_due_ms) {
@@ -97,7 +95,7 @@ const Swarm = struct {
         }
         if (node.lookup) |*lookup| {
             for (0..Lookup.parallelism) |_| {
-                const call = try lookup.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms, &self.entropy(Engine.StartEntropy)) orelse break;
+                const call = try lookup.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms) orelse break;
                 self.sent(index, call);
             }
             if (lookup.isFinished()) node.lookup = null;
@@ -111,11 +109,7 @@ const Swarm = struct {
             const node = &self.nodes[datagram.to];
             const from = self.nodes[datagram.from].record.endpoint().?;
             var out: [1_280]u8 = undefined;
-            const outcome = switch (try node.core.receive(datagram.bytes[0..datagram.length], from, self.now_ms, &node.scratch, &out)) {
-                .done => |done| done,
-                .needs_challenge => |pending| try node.core.finishChallenge(pending, &self.entropy(Engine.ChallengeEntropy), self.now_ms, &out),
-                .needs_handshake => |pending| try node.core.finishHandshake(pending, &self.entropy(Engine.HandshakeEntropy), self.now_ms, &out),
-            };
+            const outcome = try node.core.receive(datagram.bytes[0..datagram.length], from, self.now_ms, &node.scratch, &out);
             const accepted = switch (outcome) {
                 .accepted => |accepted| accepted,
                 .rejected => continue,
@@ -126,7 +120,7 @@ const Swarm = struct {
                 .request => |*request| {
                     try node.core.prepareStandardResponse(request, &node.response);
                     for (0..16) |_| {
-                        const length = try node.core.encodeNextStandardResponse(&out, &node.response, self.now_ms, &self.entropy(Engine.StartEntropy)) orelse break;
+                        const length = try node.core.encodeNextStandardResponse(&out, &node.response, self.now_ms) orelse break;
                         self.reply(datagram, out[0..length]);
                     }
                 },
@@ -161,12 +155,6 @@ const Swarm = struct {
         var bytes: [8]u8 = undefined;
         self.prng.random().bytes(&bytes);
         return message.RequestId.init(&bytes) catch unreachable;
-    }
-
-    fn entropy(self: *Swarm, comptime T: type) T {
-        var value: T = undefined;
-        self.prng.random().bytes(std.mem.asBytes(&value));
-        return value;
     }
 };
 
@@ -281,14 +269,12 @@ test "maintenance probes a quiet partial table on its explicit timer and does no
         &out,
         try message.RequestId.init(&.{1}),
         9,
-        &sealEntropy(1),
     )) == null);
     const first = (try controller.startNext(
         &core,
         &out,
         try message.RequestId.init(&.{1}),
         10,
-        &sealEntropy(1),
     )).?;
     try std.testing.expectEqual(peer, first.peer);
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
@@ -309,7 +295,7 @@ test "maintenance probes a quiet partial table on its explicit timer and does no
     var lookup: Lookup = undefined;
     try lookup.init(candidates, core.localRecord().node_id, peer.node_id, closest, .dual);
     defer lookup.cancel(&core);
-    const next = (try lookup.startNext(&core, &out, try .init(&.{4}), 1001, &sealEntropy(4))).?;
+    const next = (try lookup.startNext(&core, &out, try .init(&.{4}), 1001)).?;
     try std.testing.expectEqual(peer, next.peer);
 }
 
@@ -328,7 +314,6 @@ test "maintenance preserves unrelated failures and local send failure retains pe
         &out,
         try message.RequestId.init(&.{1}),
         10,
-        &sealEntropy(1),
     )).?;
     var unrelated = first.call.handle;
     unrelated.generation += 1;
@@ -359,7 +344,7 @@ fn initEngine() !Engine {
     const key = try test_support.keyPair(1);
     const local_record = try record(1, 1);
     var core: Engine = undefined;
-    try core.init(std.testing.allocator, key, local_record, test_support.engineConfig());
+    try core.init(std.testing.allocator, key, local_record, test_support.engineConfig(), &test_support.seed(1));
     return core;
 }
 
@@ -455,16 +440,16 @@ fn expectEnrFetch(core: *Engine, handle: CallTable.Handle) !void {
 
 fn receivePingHint(core: *Engine, remote_record: *const enr.Record, sequence: u64, now_ms: u64, seed: u8) !void {
     var remote: Engine = undefined;
-    try remote.init(std.testing.allocator, try test_support.keyPair(2), remote_record.*, test_support.engineConfig());
+    try remote.init(std.testing.allocator, try test_support.keyPair(2), remote_record.*, test_support.engineConfig(), &test_support.seed(1));
     defer remote.deinit(std.testing.allocator);
     const peer = test_support.endpoint(core.localRecord());
     test_support.installSession(&remote, peer, 0x55);
     var packet: [1280]u8 = undefined;
     const request: message.Message = .{ .ping = .{ .request_id = try .init(&.{seed}), .enr_sequence = sequence } };
-    const call = try remote.startCall(peer, core.localRecord(), &request, now_ms, &sealEntropy(seed), &packet);
+    const call = try remote.startCall(peer, core.localRecord(), &request, now_ms, &packet);
     var out: [1280]u8 = undefined;
     var scratch: Engine.Scratch = .{};
-    const result = try test_support.receiveEngine(core, packet[0..call.packet_length], remote_record.endpoint().?, now_ms, seed, &scratch, &out);
+    const result = try core.receive(packet[0..call.packet_length], remote_record.endpoint().?, now_ms, &scratch, &out);
     try std.testing.expect(result == .accepted);
     try std.testing.expect(result.accepted.event == .request);
 }
@@ -482,7 +467,7 @@ test "maintenance retrieves a newer self ENR from authenticated PONG through FIN
     defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
     const ping_id = try message.RequestId.init(&.{1});
-    _ = (try controller.startNext(&core, &out, ping_id, 10, &sealEntropy(1))).?;
+    _ = (try controller.startNext(&core, &out, ping_id, 10)).?;
     const pong = message.Message{ .pong = .{
         .request_id = ping_id,
         .enr_sequence = 2,
@@ -491,7 +476,7 @@ test "maintenance retrieves a newer self ENR from authenticated PONG through FIN
     } };
     try respond(&core, &controller, &newer_record, &pong, 11, 20);
     const nodes_id = try message.RequestId.init(&.{2});
-    const fetch = (try controller.startNext(&core, &out, nodes_id, 11, &sealEntropy(2))).?;
+    const fetch = (try controller.startNext(&core, &out, nodes_id, 11)).?;
     var decode_scratch: message.DecodeScratch = .{};
     const request = try message.Message.decode(
         core.calls.requestBytes(fetch.call.handle).?,
@@ -520,6 +505,7 @@ fn observeResponse(
         remote_key,
         remote_record.*,
         test_support.engineConfig(),
+        &test_support.seed(entropy_seed),
     );
     defer remote.deinit(std.testing.allocator);
     const local_peer = test_support.endpoint(core.localRecord());
@@ -530,16 +516,13 @@ fn observeResponse(
         local_peer,
         response,
         now_ms,
-        &sealEntropy(entropy_seed),
     );
     var out: [1_280]u8 = undefined;
     var scratch: Engine.Scratch = .{};
-    const outcome = try test_support.receiveEngine(
-        core,
+    const outcome = try core.receive(
         packet[0..length],
         remote_record.endpoint().?,
         now_ms,
-        entropy_seed,
         &scratch,
         &out,
     );
@@ -569,7 +552,7 @@ test "maintenance ENR refresh rejects an advertised endpoint that did not authen
     defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
     const ping_id = try message.RequestId.init(&.{1});
-    _ = (try controller.startNext(&core, &out, ping_id, 10, &sealEntropy(1))).?;
+    _ = (try controller.startNext(&core, &out, ping_id, 10)).?;
     const pong = message.Message{ .pong = .{
         .request_id = ping_id,
         .enr_sequence = 2,
@@ -578,7 +561,7 @@ test "maintenance ENR refresh rejects an advertised endpoint that did not authen
     } };
     try respond(&core, &controller, &old_record, &pong, 11, 20);
     const nodes_id = try message.RequestId.init(&.{2});
-    _ = (try controller.startNext(&core, &out, nodes_id, 11, &sealEntropy(2))).?;
+    _ = (try controller.startNext(&core, &out, nodes_id, 11)).?;
     const raw = [_][]const u8{moved_record.slice()};
     const nodes = message.Message{ .nodes = .{ .request_id = nodes_id, .total = 1, .enrs = &raw } };
     try respond(&core, &controller, &old_record, &nodes, 12, 21);
@@ -635,7 +618,6 @@ test "maintenance preserves unrelated events and does not monopolize a busy peer
         &target.record,
         &request,
         1,
-        &sealEntropy(99),
         &out,
     );
     try std.testing.expect((try start(&controller, &core, &out, 1, 10)) == null);
@@ -662,7 +644,7 @@ test "maintenance backs off on shared call capacity without dropping a live oper
     var core: Engine = undefined;
     var config = test_support.engineConfig();
     config.call_capacity = 1;
-    try core.init(std.testing.allocator, key, try record(1, 1), config);
+    try core.init(std.testing.allocator, key, try record(1, 1), config, &test_support.seed(1));
     defer core.deinit(std.testing.allocator);
     for (2..4) |seed| {
         const remote = try record(@intCast(seed), 1);
@@ -674,7 +656,7 @@ test "maintenance backs off on shared call capacity without dropping a live oper
     const remote = try record(4, 1);
     const request = message.Message{ .ping = .{ .request_id = try message.RequestId.init(&.{99}), .enr_sequence = 1 } };
     var out: [1280]u8 = undefined;
-    const occupied = try core.startCall(test_support.endpoint(&remote), &remote, &request, 0, &sealEntropy(99), &out);
+    const occupied = try core.startCall(test_support.endpoint(&remote), &remote, &request, 0, &out);
     try std.testing.expect((try start(&controller, &core, &out, 1, 10)) == null);
     try std.testing.expectEqual(@as(?u64, 15), controller.nextDeadlineMs(&core));
     try std.testing.expect(core.calls.endpoint(occupied.handle) != null);
@@ -697,7 +679,6 @@ fn start(
         out,
         try message.RequestId.init(&.{id}),
         now_ms,
-        &sealEntropy(id),
     );
 }
 
@@ -736,7 +717,7 @@ test "maintenance observes unrelated authenticated PONG without consuming the ca
         .request_id = request_id,
         .enr_sequence = 1,
     } };
-    _ = try core.startCall(peer, &original, &request, 0, &sealEntropy(1), &out);
+    _ = try core.startCall(peer, &original, &request, 0, &out);
     const pong = message.Message{ .pong = .{
         .request_id = request_id,
         .enr_sequence = 2,
@@ -786,7 +767,7 @@ test "maintenance PONG hints preserve occupied and cancelled controller state" {
             .request_id = request_id,
             .enr_sequence = 1,
         } };
-        _ = try core.startCall(peer, &remote, &request, 10 + id, &sealEntropy(id), &out);
+        _ = try core.startCall(peer, &remote, &request, 10 + id, &out);
         const pong = message.Message{ .pong = .{
             .request_id = request_id,
             .enr_sequence = 2,
@@ -830,7 +811,7 @@ test "maintenance ignores unrelated PONG hints from an unconfirmed endpoint" {
         .request_id = request_id,
         .enr_sequence = 1,
     } };
-    _ = try core.startCall(moved_peer, &moved, &request, 0, &sealEntropy(1), &out);
+    _ = try core.startCall(moved_peer, &moved, &request, 0, &out);
     const pong = message.Message{ .pong = .{
         .request_id = request_id,
         .enr_sequence = 2,
@@ -860,7 +841,6 @@ test "maintenance abandons an unstarted probe that becomes busy after capacity b
             &remote,
             &request,
             0,
-            &sealEntropy(seed),
             &out,
         );
         handle.* = call.handle;
@@ -885,7 +865,6 @@ test "maintenance abandons an unstarted probe that becomes busy after capacity b
         &first.record,
         &request,
         11,
-        &sealEntropy(99),
         &out,
     );
     defer _ = core.calls.cancel(caller.handle);
@@ -912,7 +891,7 @@ test "maintenance defers an unstarted ENR hint when a caller reuses the peer" {
         .request_id = request_id,
         .enr_sequence = 1,
     } };
-    _ = try core.startCall(peer, &remote, &request, 0, &sealEntropy(1), &out);
+    _ = try core.startCall(peer, &remote, &request, 0, &out);
     const pong = message.Message{ .pong = .{
         .request_id = request_id,
         .enr_sequence = 2,
@@ -922,7 +901,7 @@ test "maintenance defers an unstarted ENR hint when a caller reuses the peer" {
     try std.testing.expect(!try observeResponse(&core, &controller, &remote, &pong, 1, 20));
     try std.testing.expect(controller.pending.?.kind == .enr);
     request.ping.request_id = try message.RequestId.init(&.{99});
-    const caller = try core.startCall(peer, &remote, &request, 1, &sealEntropy(99), &out);
+    const caller = try core.startCall(peer, &remote, &request, 1, &out);
     defer _ = core.calls.cancel(caller.handle);
     try std.testing.expect((try start(&controller, &core, &out, 2, 1)) == null);
     try std.testing.expect(controller.pending == null);
@@ -962,21 +941,21 @@ test "observation incoming-only table cannot establish a quorum even after ping-
     try std.testing.expectEqual(@as(usize, 0), votes.count(0, 20_000));
 }
 
-test "observation entropy starts select different routing slots rather than a fixed low slot" {
+test "observation random starts select different routing slots rather than a fixed low slot" {
     const Votes = @import("AddressVotes.zig");
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const remotes = [_]enr.Record{ try record(2, 1), try record(3, 1) };
+    var first_id = core.localRecord().node_id;
+    first_id[0] ^= 0x80;
+    var second_id = core.localRecord().node_id;
+    second_id[16] ^= 0x80;
+    const remotes = [_]enr.Record{
+        test_support.fakeRecord(first_id, test_support.address4(203, 2, 1, 1, 9000), 1),
+        test_support.fakeRecord(second_id, test_support.address4(203, 3, 1, 1, 9000), 1),
+    };
     for (&remotes) |*remote| _ = try core.confirmPeer(&test_support.endpoint(remote), remote, 0);
-    for (&remotes, 0..) |*remote, i| {
-        const slot = outer: for (core.routing.counts, 0..) |count, bucket| {
-            for (0..count) |position| {
-                const slot = bucket * RoutingTable.bucket_size + position;
-                if (std.mem.eql(u8, &core.routing.entries[slot].peer.node_id, &remote.node_id)) break :outer slot;
-            }
-        } else unreachable;
-        var entropy = sealEntropy(@intCast(i + 1));
-        std.mem.writeInt(u64, entropy.masking_iv[0..8], @intCast(slot), .little);
+    var selected_peers: [2]bool = @splat(false);
+    for (0..64) |_| {
         var votes: Votes = .{};
         votes.init(.{ .{ .enabled = true }, .{} });
         var controller: Maintenance = undefined;
@@ -984,10 +963,14 @@ test "observation entropy starts select different routing slots rather than a fi
         controller.observations = &votes;
         defer controller.cancel(&core);
         var out: [1280]u8 = undefined;
-        const selected = try controller.startNext(&core, &out, try .init(&.{1}), 1000, &entropy);
+        const selected = try controller.startNext(&core, &out, try .init(&.{1}), 1000);
         try std.testing.expect(selected != null);
-        try std.testing.expectEqual(remote.node_id, selected.?.peer.node_id);
+        for (&remotes, 0..) |*remote, i| {
+            if (std.mem.eql(u8, &remote.node_id, &selected.?.peer.node_id)) selected_peers[i] = true;
+        }
+        try std.testing.expect(controller.onFailure(&core, selected.?.call.handle, 1000, .local));
     }
+    try std.testing.expect(selected_peers[0] and selected_peers[1]);
 }
 
 test "observation probes bypass fresh liveness, alternate families, and never punish a healthy endpoint" {
@@ -1187,7 +1170,7 @@ test "a peer that moves during a probe and answers at its new endpoint stays ver
     try std.testing.expect(controller.onFailure(&core, first.call.handle, 110, .expired));
     try std.testing.expectEqual(@as(?u64, 110 + testConfig().retry_interval_ms), controller.next_start_ms);
     const ping_id = try message.RequestId.init(&.{2});
-    const retry = (try controller.startNext(&core, &out, ping_id, 115, &sealEntropy(2))).?;
+    const retry = (try controller.startNext(&core, &out, ping_id, 115)).?;
     try std.testing.expectEqual(moved_peer, retry.peer);
     const pong = message.Message{ .pong = .{
         .request_id = ping_id,
@@ -1327,7 +1310,7 @@ test "a dual-stack peer whose verified endpoint died is verified at its other en
     try std.testing.expectEqual(alive, core.routing.get(&remote.node_id).?.peer);
     try std.testing.expect((try start(&controller, &core, &out, 8, lost.probe_after_ms - 100)) == null);
     const ping_id = try message.RequestId.init(&.{9});
-    const probe = (try controller.startNext(&core, &out, ping_id, lost.probe_after_ms, &sealEntropy(9))).?;
+    const probe = (try controller.startNext(&core, &out, ping_id, lost.probe_after_ms)).?;
     try std.testing.expectEqual(alive, probe.peer);
     const pong = message.Message{ .pong = .{
         .request_id = ping_id,
@@ -1353,7 +1336,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
         try controller.init(0, .{}, .ip4);
         defer controller.cancel(&pair.transport_a.engine);
         var out: [1_280]u8 = undefined;
-        const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0, &test_support.sealEntropy(10))).?;
+        const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0)).?;
         if (authenticated_later) _ = try pair.transport_a.engine.confirmPeer(&started.peer, &pair.record_b, std.math.maxInt(u64));
         var expired: [4]CallTable.Expired = undefined;
         const result = pair.transport_a.engine.expire(1, &expired);
@@ -1362,7 +1345,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
         if (!authenticated_later) {
             try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
             const retry_ms = controller.next_start_ms.?;
-            const retried = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms, &test_support.sealEntropy(11))).?;
+            const retried = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms)).?;
             try std.testing.expect(started.peer.eql(&retried.peer));
             const retried_expiry = pair.transport_a.engine.expire(retry_ms + 1, &expired);
             try std.testing.expectEqual(@as(usize, 1), retried_expiry);
@@ -1441,23 +1424,23 @@ test "a PONG to a probe in flight does not bring back an entry its newer record 
         defer controller.cancel(&core);
         var out: [1_280]u8 = undefined;
         const ping_id = try message.RequestId.init(&.{1});
-        const probe = (try controller.startNext(&core, &out, ping_id, 10, &sealEntropy(1))).?;
+        const probe = (try controller.startNext(&core, &out, ping_id, 10)).?;
         try std.testing.expectEqual(old_peer, probe.peer);
 
         const new_address = test_support.address4(198, 51, 100, 9, 9_500);
         const moved = try enr.Record.initTrusted(&key, 2, new_address);
         var remote: Engine = undefined;
-        try remote.init(std.testing.allocator, key, moved, test_support.engineConfig());
+        try remote.init(std.testing.allocator, key, moved, test_support.engineConfig(), &test_support.seed(1));
         defer remote.deinit(std.testing.allocator);
         var to_core: [1_280]u8 = undefined;
         var to_remote: [1_280]u8 = undefined;
         var scratch: Engine.Scratch = .{};
         var remote_scratch: Engine.Scratch = .{};
         const request: message.Message = .{ .ping = .{ .request_id = try .init(&.{7}), .enr_sequence = 2 } };
-        const cold = try remote.startCall(local_peer, core.localRecord(), &request, 11, &sealEntropy(0x10), &to_core);
-        const challenge = try test_support.receiveEngine(&core, to_core[0..cold.packet_length], new_address, 11, 0x30, &scratch, &to_remote);
-        const handshake = try test_support.receiveEngine(&remote, to_remote[0..challenge.accepted.packet_length], local_peer.address, 12, 0x40, &remote_scratch, &to_core);
-        const inbound = try test_support.receiveEngine(&core, to_core[0..handshake.accepted.packet_length], new_address, 13, 0x50, &scratch, &to_remote);
+        const cold = try remote.startCall(local_peer, core.localRecord(), &request, 11, &to_core);
+        const challenge = try core.receive(to_core[0..cold.packet_length], new_address, 11, &scratch, &to_remote);
+        const handshake = try remote.receive(to_remote[0..challenge.accepted.packet_length], local_peer.address, 12, &remote_scratch, &to_core);
+        const inbound = try core.receive(to_core[0..handshake.accepted.packet_length], new_address, 13, &scratch, &to_remote);
         try std.testing.expect(inbound.accepted.event == .request);
         try std.testing.expect(!core.routing.contains(&old.node_id));
 
@@ -1492,7 +1475,7 @@ test "NODES to an ENR fetch in flight does not bring back an entry its newer rec
     defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
     const ping_id = try message.RequestId.init(&.{1});
-    const probe = (try controller.startNext(&core, &out, ping_id, 10, &sealEntropy(1))).?;
+    const probe = (try controller.startNext(&core, &out, ping_id, 10)).?;
     try std.testing.expectEqual(peer, probe.peer);
     const pong = message.Message{ .pong = .{
         .request_id = ping_id,
@@ -1502,7 +1485,7 @@ test "NODES to an ENR fetch in flight does not bring back an entry its newer rec
     } };
     try respond(&core, &controller, &old, &pong, 11, 20);
     const nodes_id = try message.RequestId.init(&.{2});
-    const fetch = (try controller.startNext(&core, &out, nodes_id, 11, &sealEntropy(2))).?;
+    const fetch = (try controller.startNext(&core, &out, nodes_id, 11)).?;
     try std.testing.expectEqual(peer, fetch.peer);
 
     const full = test_support.address4(198, 51, 100, 9, 9_500);
