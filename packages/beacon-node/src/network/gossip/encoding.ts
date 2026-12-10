@@ -120,6 +120,11 @@ export class DataTransformSnappy implements DataTransform {
     if (uncompressedDataLength > maxSize) {
       throw Error(`ssz_snappy decoded data length ${uncompressedDataLength} > ${maxSize}`);
     }
+    // A 3-byte snappy copy element emits at most 64 bytes, the densest encoding possible
+    const maxDecompressedLength = Math.ceil((data.length * 64) / 3);
+    if (uncompressedDataLength > maxDecompressedLength) {
+      throw Error(`ssz_snappy decoded data length ${uncompressedDataLength} > ${maxDecompressedLength}`);
+    }
 
     // Only after sanity length checks, we can decompress the data
     // Using Buffer.alloc() instead of Buffer.allocUnsafe() to mitigate high GC pressure observed in some environments

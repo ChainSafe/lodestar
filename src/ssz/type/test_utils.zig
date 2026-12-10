@@ -10,8 +10,8 @@ pub fn expectEqualRoots(comptime T: type, expected: T.Type, actual: T.Type) !voi
     var expected_buf: [32]u8 = undefined;
     var actual_buf: [32]u8 = undefined;
 
-    try T.hashTreeRoot(&expected, &expected_buf);
-    try T.hashTreeRoot(&actual, &actual_buf);
+    try T.value.hashTreeRoot(&expected, &expected_buf);
+    try T.value.hashTreeRoot(&actual, &actual_buf);
 
     try std.testing.expectEqualSlices(u8, &expected_buf, &actual_buf);
 }
@@ -21,8 +21,8 @@ pub fn expectEqualSerialized(comptime T: type, expected: T.Type, actual: T.Type)
     var expected_buf: [T.fixed_size]u8 = undefined;
     var actual_buf: [T.fixed_size]u8 = undefined;
 
-    _ = T.serializeIntoBytes(&expected, &expected_buf);
-    _ = T.serializeIntoBytes(&actual, &actual_buf);
+    _ = T.value.toBytes(&expected, &expected_buf);
+    _ = T.value.toBytes(&actual, &actual_buf);
     try std.testing.expectEqualSlices(u8, &expected_buf, &actual_buf);
 }
 
@@ -30,13 +30,13 @@ pub fn expectEqualSerialized(comptime T: type, expected: T.Type, actual: T.Type)
 ///
 /// Same as `expectEqualSerialized`, except with allocation.
 pub fn expectEqualSerializedAlloc(comptime T: type, allocator: std.mem.Allocator, expected: T.Type, actual: T.Type) !void {
-    const expected_buf = try allocator.alloc(u8, T.serializedSize(&expected));
+    const expected_buf = try allocator.alloc(u8, T.value.serializedSize(&expected));
     defer allocator.free(expected_buf);
-    const actual_buf = try allocator.alloc(u8, T.serializedSize(&actual));
+    const actual_buf = try allocator.alloc(u8, T.value.serializedSize(&actual));
     defer allocator.free(actual_buf);
 
-    _ = T.serializeIntoBytes(&expected, expected_buf);
-    _ = T.serializeIntoBytes(&actual, actual_buf);
+    _ = T.value.toBytes(&expected, expected_buf);
+    _ = T.value.toBytes(&actual, actual_buf);
     try std.testing.expectEqualSlices(u8, expected_buf, actual_buf);
 }
 
@@ -58,16 +58,16 @@ pub fn typeTest(comptime ST: type) type {
             if (comptime isFixedType(ST)) {
                 // deserialize
                 var value: ST.Type = undefined;
-                try ST.deserializeFromBytes(serialized, &value);
+                try ST.bytes.toValue(serialized, &value);
 
                 // serialize
                 var out = @as([ST.fixed_size]u8, @splat(0));
-                _ = ST.serializeIntoBytes(&value, &out);
+                _ = ST.value.toBytes(&value, &out);
                 try std.testing.expectEqualSlices(u8, serialized, &out);
 
                 // hash tree root
                 var root = @as([32]u8, @splat(0));
-                try ST.hashTreeRoot(&value, root[0..]);
+                try ST.value.hashTreeRoot(&value, root[0..]);
                 var root_hex = @as([66]u8, @splat(0));
                 _ = try bytesToHex(&root_hex, &root);
                 try std.testing.expectEqualSlices(u8, tc.rootHex, &root_hex);
@@ -98,42 +98,42 @@ pub fn typeTest(comptime ST: type) type {
                 try std.testing.expectEqualSlices(u8, &root, tree_from_val.getRoot(&pool));
 
                 var tree_out = @as([ST.fixed_size]u8, @splat(0));
-                _ = try ST.tree.serializeIntoBytes(tree_from_val, &pool, &tree_out);
+                _ = try ST.tree.toBytes(tree_from_val, &pool, &tree_out);
                 try std.testing.expectEqualSlices(u8, serialized, &tree_out);
 
-                const tree_from_bytes = try ST.tree.deserializeFromBytes(&pool, serialized);
+                const tree_from_bytes = try ST.tree.fromBytes(&pool, serialized);
                 defer pool.unref(tree_from_bytes);
                 try std.testing.expectEqualSlices(u8, &root, tree_from_bytes.getRoot(&pool));
 
                 var value_from_tree: ST.Type = undefined;
                 try ST.tree.toValue(tree_from_bytes, &pool, &value_from_tree);
                 var from_tree_root = @as([32]u8, @splat(0));
-                try ST.hashTreeRoot(&value_from_tree, &from_tree_root);
+                try ST.value.hashTreeRoot(&value_from_tree, &from_tree_root);
                 try std.testing.expectEqualSlices(u8, &root, &from_tree_root);
             } else {
                 // deserialize
-                var value = ST.default_value;
-                defer ST.deinit(allocator, &value);
+                var value = ST.init;
+                defer ST.value.deinit(allocator, &value);
 
-                try ST.deserializeFromBytes(allocator, serialized, &value);
+                try ST.bytes.toValue(allocator, serialized, &value);
 
                 // serialize
-                const out = try allocator.alloc(u8, ST.serializedSize(&value));
+                const out = try allocator.alloc(u8, ST.value.serializedSize(&value));
                 defer allocator.free(out);
 
-                _ = ST.serializeIntoBytes(&value, out);
+                _ = ST.value.toBytes(&value, out);
                 try std.testing.expectEqualSlices(u8, serialized, out);
 
                 // hash tree root
                 var root = @as([32]u8, @splat(0));
-                try ST.hashTreeRoot(&value, root[0..]);
+                try ST.value.hashTreeRoot(&value, root[0..]);
                 var root_hex = @as([66]u8, @splat(0));
                 _ = try bytesToHex(&root_hex, &root);
                 try std.testing.expectEqualSlices(u8, tc.rootHex, &root_hex);
 
                 // deserialize from json
-                var json_value = ST.default_value;
-                defer ST.deinit(allocator, &json_value);
+                var json_value = ST.init;
+                defer ST.value.deinit(allocator, &json_value);
 
                 var scanner = std.json.Scanner.initCompleteInput(allocator, tc.json);
                 defer scanner.deinit();
@@ -164,18 +164,18 @@ pub fn typeTest(comptime ST: type) type {
                 try std.testing.expectEqual(serialized.len, tree_size);
                 const tree_out = try allocator.alloc(u8, tree_size);
                 defer allocator.free(tree_out);
-                _ = try ST.tree.serializeIntoBytes(tree_from_val, &pool, tree_out);
+                _ = try ST.tree.toBytes(tree_from_val, &pool, tree_out);
                 try std.testing.expectEqualSlices(u8, serialized, tree_out);
 
-                const tree_from_bytes = try ST.tree.deserializeFromBytes(&pool, serialized);
+                const tree_from_bytes = try ST.tree.fromBytes(&pool, serialized);
                 defer pool.unref(tree_from_bytes);
                 try std.testing.expectEqualSlices(u8, &root, tree_from_bytes.getRoot(&pool));
 
                 var value_from_tree = ST.default_value;
-                defer ST.deinit(allocator, &value_from_tree);
+                defer ST.value.deinit(allocator, &value_from_tree);
                 try ST.tree.toValue(allocator, tree_from_bytes, &pool, &value_from_tree);
                 var from_tree_root = @as([32]u8, @splat(0));
-                try ST.hashTreeRoot(&value_from_tree, &from_tree_root);
+                try ST.value.hashTreeRoot(&value_from_tree, &from_tree_root);
                 try std.testing.expectEqualSlices(u8, &root, &from_tree_root);
             }
         }

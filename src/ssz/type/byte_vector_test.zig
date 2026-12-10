@@ -15,11 +15,11 @@ fn testByteVectorRoundtrip(
     const BV = ByteVectorType(length);
 
     var serialized: [length]u8 = undefined;
-    try std.testing.expectEqual(length, BV.serializeIntoBytes(&value, &serialized));
+    try std.testing.expectEqual(length, BV.value.toBytes(&value, &serialized));
     try std.testing.expectEqualSlices(u8, &value, &serialized);
 
     var root: [32]u8 = undefined;
-    try BV.hashTreeRoot(&value, &root);
+    try BV.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, &expected_root, &root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
@@ -29,10 +29,10 @@ fn testByteVectorRoundtrip(
     try std.testing.expectEqualSlices(u8, &expected_root, from_val.getRoot(&pool));
 
     var tree_serialized: [length]u8 = undefined;
-    _ = try BV.tree.serializeIntoBytes(from_val, &pool, &tree_serialized);
+    _ = try BV.tree.toBytes(from_val, &pool, &tree_serialized);
     try std.testing.expectEqualSlices(u8, &serialized, &tree_serialized);
 
-    const from_bytes = try BV.tree.deserializeFromBytes(&pool, &serialized);
+    const from_bytes = try BV.tree.fromBytes(&pool, &serialized);
     try std.testing.expectEqualSlices(u8, &expected_root, from_bytes.getRoot(&pool));
 
     var value_from_tree: BV.Type = undefined;
@@ -44,7 +44,7 @@ test "ByteVectorType - clone and default_root" {
     const Bytes = ByteVectorType(44);
     var b = @as([44]u8, @splat(1));
     var cloned: [44]u8 = undefined;
-    try Bytes.clone(&b, &cloned);
+    try Bytes.value.clone(&b, &cloned);
     try std.testing.expect(&b != &cloned);
     try std.testing.expectEqualSlices(u8, &b, &cloned);
     try expectEqualRoots(Bytes, b, cloned);
@@ -56,7 +56,7 @@ test "ByteVectorType - clone and default_root" {
     inline for ([_]usize{ 4, 32, 96 }) |len| {
         const BV = ByteVectorType(len);
         var expected_root: [32]u8 = undefined;
-        try BV.hashTreeRoot(&BV.default_value, &expected_root);
+        try BV.value.hashTreeRoot(&BV.default_value, &expected_root);
         try std.testing.expectEqualSlices(u8, &expected_root, &BV.default_root);
         const node = try BV.tree.default(&pool);
         try std.testing.expectEqualSlices(u8, &BV.default_root, node.getRoot(&pool));
@@ -82,7 +82,7 @@ test "ByteVectorType - value and tree roundtrip across lengths" {
     }
 }
 
-test "memory_safety: ByteVector tree.deserializeFromBytes should reclaim partial leaves on pool exhaustion" {
+test "memory_safety: ByteVector tree.fromBytes should reclaim partial leaves on pool exhaustion" {
     const VectorType = ByteVectorType(64);
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1 });
     defer pool.deinit();
@@ -92,7 +92,7 @@ test "memory_safety: ByteVector tree.deserializeFromBytes should reclaim partial
 
     try std.testing.expectError(
         error.PoolExhausted,
-        VectorType.tree.deserializeFromBytes(&pool, &bytes),
+        VectorType.tree.fromBytes(&pool, &bytes),
     );
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }

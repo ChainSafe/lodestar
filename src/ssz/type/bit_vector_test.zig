@@ -22,20 +22,20 @@ test "BitVectorType - sanity, clone, equals, and default_root" {
     try std.testing.expectEqual(true, try b.get(length - 1));
 
     var b_buf: [Bits.fixed_size]u8 = undefined;
-    _ = Bits.serializeIntoBytes(&b, &b_buf);
+    _ = Bits.value.toBytes(&b, &b_buf);
     var b_decoded = Bits.default_value;
-    try Bits.deserializeFromBytes(&b_buf, &b_decoded);
-    try std.testing.expect(Bits.equals(&b, &b_decoded));
+    try Bits.bytes.toValue(&b_buf, &b_decoded);
+    try std.testing.expect(Bits.value.equals(&b, &b_decoded));
 
     var cloned: Bits.Type = undefined;
-    try Bits.clone(&b, &cloned);
+    try Bits.value.clone(&b, &cloned);
     try std.testing.expect(&b != &cloned);
     try std.testing.expectEqualSlices(u8, &b.data, &cloned.data);
     try expectEqualRoots(Bits, b, cloned);
     try expectEqualSerialized(Bits, b, cloned);
 
     try cloned.set(1, true);
-    try std.testing.expect(!Bits.equals(&b, &cloned));
+    try std.testing.expect(!Bits.value.equals(&b, &cloned));
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
     defer pool.deinit();
@@ -43,7 +43,7 @@ test "BitVectorType - sanity, clone, equals, and default_root" {
     inline for ([_]usize{ 128, 513 }) |bits| {
         const BV = BitVectorType(bits);
         var expected_root: [32]u8 = undefined;
-        try BV.hashTreeRoot(&BV.default_value, &expected_root);
+        try BV.value.hashTreeRoot(&BV.default_value, &expected_root);
         try std.testing.expectEqualSlices(u8, &BV.default_root, &expected_root);
         const node = try BV.tree.default(&pool);
         defer pool.unref(node);
@@ -94,7 +94,7 @@ test "BitVectorType - value, JSON, and tree roundtrip" {
     for (&cases_512) |*tc| try test_utils.typeTest(BitVectorType(512)).run(allocator, tc);
 }
 
-test "memory_safety: BitVector tree.deserializeFromBytes should reclaim partial leaves on pool exhaustion" {
+test "memory_safety: BitVector tree.fromBytes should reclaim partial leaves on pool exhaustion" {
     const VectorType = BitVectorType(512);
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1 });
     defer pool.deinit();
@@ -104,7 +104,7 @@ test "memory_safety: BitVector tree.deserializeFromBytes should reclaim partial 
 
     try std.testing.expectError(
         error.PoolExhausted,
-        VectorType.tree.deserializeFromBytes(&pool, &bytes),
+        VectorType.tree.fromBytes(&pool, &bytes),
     );
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }

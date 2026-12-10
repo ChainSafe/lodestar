@@ -23,7 +23,7 @@ test "BoolType - sanity and default_root" {
     try Bool.serializeIntoJson(&write_stream, &b);
 
     var cloned: Bool.Type = undefined;
-    try Bool.clone(&b, &cloned);
+    try Bool.value.clone(&b, &cloned);
 
     try expectEqualRoots(Bool, b, cloned);
     const output = try aw.toOwnedSlice();
@@ -32,7 +32,7 @@ test "BoolType - sanity and default_root" {
     try expectEqualSerialized(Bool, b, cloned);
 
     var expected_root: [32]u8 = undefined;
-    try Bool.hashTreeRoot(&Bool.default_value, &expected_root);
+    try Bool.value.hashTreeRoot(&Bool.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &Bool.default_root);
 }
 
@@ -54,17 +54,17 @@ test "BoolType - value and tree roundtrip" {
 
     for (test_cases) |tc| {
         var serialized: [1]u8 = undefined;
-        try std.testing.expectEqual(@as(usize, 1), Bool.serializeIntoBytes(&tc.value, &serialized));
+        try std.testing.expectEqual(@as(usize, 1), Bool.value.toBytes(&tc.value, &serialized));
         try std.testing.expectEqualSlices(u8, &tc.serialized, &serialized);
 
         var hash_root: [32]u8 = undefined;
-        try Bool.hashTreeRoot(&tc.value, &hash_root);
+        try Bool.value.hashTreeRoot(&tc.value, &hash_root);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
 
         const from_val = try Bool.tree.fromValue(&pool, &tc.value);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, from_val.getRoot(&pool));
 
-        const from_bytes = try Bool.tree.deserializeFromBytes(&pool, &tc.serialized);
+        const from_bytes = try Bool.tree.fromBytes(&pool, &tc.serialized);
         try std.testing.expectEqualSlices(u8, &tc.expected_root, from_bytes.getRoot(&pool));
 
         var value_from_tree: Bool.Type = undefined;
@@ -72,10 +72,10 @@ test "BoolType - value and tree roundtrip" {
         try std.testing.expectEqual(tc.value, value_from_tree);
 
         var tree_serialized: [1]u8 = undefined;
-        _ = try Bool.tree.serializeIntoBytes(from_bytes, &pool, &tree_serialized);
+        _ = try Bool.tree.toBytes(from_bytes, &pool, &tree_serialized);
         try std.testing.expectEqualSlices(u8, &tc.serialized, &tree_serialized);
     }
 
-    try std.testing.expectError(error.invalidBoolean, Bool.tree.deserializeFromBytes(&pool, &[_]u8{0x02}));
-    try std.testing.expectError(error.InvalidSize, Bool.tree.deserializeFromBytes(&pool, &[_]u8{}));
+    try std.testing.expectError(error.invalidBoolean, Bool.tree.fromBytes(&pool, &[_]u8{0x02}));
+    try std.testing.expectError(error.InvalidSize, Bool.tree.fromBytes(&pool, &[_]u8{}));
 }

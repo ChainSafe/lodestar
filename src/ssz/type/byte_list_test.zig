@@ -18,7 +18,7 @@ test "ByteListType - clone, default_root, and tree.zeros" {
 
     var cloned = Bits.default_value;
     defer cloned.deinit(allocator);
-    try Bits.clone(allocator, &b, &cloned);
+    try Bits.value.clone(allocator, &b, &cloned);
     try std.testing.expect(&b != &cloned);
     try std.testing.expectEqualSlices(u8, b.items, cloned.items);
     try expectEqualRoots(Bits, b, cloned);
@@ -26,7 +26,7 @@ test "ByteListType - clone, default_root, and tree.zeros" {
 
     const ByteList256 = ByteListType(256);
     var expected_root: [32]u8 = undefined;
-    try ByteList256.hashTreeRoot(&ByteList256.default_value, &expected_root);
+    try ByteList256.value.hashTreeRoot(&ByteList256.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &ByteList256.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -41,12 +41,12 @@ test "ByteListType - clone, default_root, and tree.zeros" {
         defer pool.unref(tree_node);
 
         var value = ByteList256.default_value;
-        defer ByteList256.deinit(allocator, &value);
+        defer ByteList256.value.deinit(allocator, &value);
         try value.resize(allocator, len);
         @memset(value.items, 0);
 
         var zero_root: [32]u8 = undefined;
-        try ByteList256.hashTreeRoot(&value, &zero_root);
+        try ByteList256.value.hashTreeRoot(&value, &zero_root);
         try std.testing.expectEqualSlices(u8, &zero_root, tree_node.getRoot(&pool));
     }
 }
@@ -117,7 +117,7 @@ test "memory_safety: ByteListType tree reads allocate only fresh output" {
     defer pool.deinit();
     for ([_]usize{ 0, 1, 7, 8, 31, 32, 33, 255, 256, 257, List.limit }) |len| {
         var value = List.default_value;
-        defer List.deinit(allocator, &value);
+        defer List.value.deinit(allocator, &value);
         try value.resize(allocator, len);
         for (value.items, 0..) |*byte, i| byte.* = @truncate(i);
         const node = try List.tree.fromValue(&pool, &value);
@@ -131,14 +131,14 @@ test "memory_safety: ByteListType tree reads allocate only fresh output" {
                 .resize_fail_index = 0,
             });
             var out = List.default_value;
-            defer List.deinit(failing.allocator(), &out);
+            defer List.value.deinit(failing.allocator(), &out);
             try List.tree.toValue(failing.allocator(), input, &pool, &out);
             if (input_index == 0) {
-                try std.testing.expect(List.equals(&value, &out));
+                try std.testing.expect(List.value.equals(&value, &out));
                 try std.testing.expectEqualSlices(u8, &before, node.getRoot(&pool));
             } else {
                 var root: [32]u8 = undefined;
-                try List.hashTreeRoot(&out, &root);
+                try List.value.hashTreeRoot(&out, &root);
                 try std.testing.expectEqualSlices(u8, zero.getRoot(&pool), &root);
             }
             try std.testing.expect(!failing.has_induced_failure);

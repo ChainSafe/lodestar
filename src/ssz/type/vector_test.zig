@@ -31,7 +31,7 @@ test "FixedVectorType - canonical boolean tree deserialization" {
         var data: [byte_count]u8 = undefined;
         for (&data, 0..) |*byte, i| byte.* = @intCast(i % 2);
 
-        const node = try Vector.tree.deserializeFromBytes(&pool, &data);
+        const node = try Vector.tree.fromBytes(&pool, &data);
         defer pool.unref(node);
         const root = node.getRoot(&pool).*;
 
@@ -40,7 +40,7 @@ test "FixedVectorType - canonical boolean tree deserialization" {
         for (value, 0..) |item, i| try std.testing.expectEqual(i % 2 == 1, item);
 
         var serialized: [byte_count]u8 = undefined;
-        const written = try Vector.tree.serializeIntoBytes(node, &pool, &serialized);
+        const written = try Vector.tree.toBytes(node, &pool, &serialized);
         try std.testing.expectEqual(byte_count, written);
         try std.testing.expectEqualSlices(u8, &data, &serialized);
 
@@ -53,7 +53,7 @@ test "FixedVectorType - canonical boolean tree deserialization" {
                 data[index] = invalid;
                 try std.testing.expectError(
                     error.invalidBoolean,
-                    Vector.tree.deserializeFromBytes(&pool, &data),
+                    Vector.tree.fromBytes(&pool, &data),
                 );
                 try std.testing.expectEqual(nodes_in_use, pool.getNodesInUse());
                 try std.testing.expectEqual(next_free_node, pool.next_free_node);
@@ -73,11 +73,11 @@ test "FixedVectorType - clone, equals, and default_root" {
     vector[0].epoch = 42;
 
     var cloned: CheckpointVector.Type = undefined;
-    try CheckpointVector.clone(&vector, &cloned);
+    try CheckpointVector.value.clone(&vector, &cloned);
     try std.testing.expect(&vector != &cloned);
-    try std.testing.expect(CheckpointVector.equals(&vector, &cloned));
+    try std.testing.expect(CheckpointVector.value.equals(&vector, &cloned));
     cloned[0].epoch = 43;
-    try std.testing.expect(!CheckpointVector.equals(&vector, &cloned));
+    try std.testing.expect(!CheckpointVector.value.equals(&vector, &cloned));
 
     const CheckpointHex = FixedContainerType(struct {
         epoch: UintType(8),
@@ -86,12 +86,12 @@ test "FixedVectorType - clone, equals, and default_root" {
     });
     const CheckpointHexVector = FixedVectorType(CheckpointHex, 4, .{});
     var cloned2: CheckpointHexVector.Type = undefined;
-    try CheckpointVector.clone(&vector, &cloned2);
+    try CheckpointVector.value.clone(&vector, &cloned2);
     try std.testing.expectEqual(@as(u8, 42), cloned2[0].epoch);
 
     const VectorU64 = FixedVectorType(UintType(64), 4, .{});
     var expected_root: [32]u8 = undefined;
-    try VectorU64.hashTreeRoot(&VectorU64.default_value, &expected_root);
+    try VectorU64.value.hashTreeRoot(&VectorU64.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &VectorU64.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
@@ -107,27 +107,27 @@ test "VariableVectorType - clone and default_root" {
     const Foo = VariableContainerType(struct { a: FieldA });
     const FooVector = VariableVectorType(Foo, 4);
     var foo_vector: FooVector.Type = FooVector.default_value;
-    defer FooVector.deinit(allocator, &foo_vector);
+    defer FooVector.value.deinit(allocator, &foo_vector);
     try foo_vector[0].a.append(allocator, 100);
 
     var cloned = FooVector.default_value;
-    defer FooVector.deinit(allocator, &cloned);
-    try FooVector.clone(allocator, &foo_vector, &cloned);
+    defer FooVector.value.deinit(allocator, &cloned);
+    try FooVector.value.clone(allocator, &foo_vector, &cloned);
     try std.testing.expect(&foo_vector != &cloned);
-    try std.testing.expect(FooVector.equals(&foo_vector, &cloned));
+    try std.testing.expect(FooVector.value.equals(&foo_vector, &cloned));
     try std.testing.expectEqualSlices(u8, &.{100}, cloned[0].a.items);
 
     const Bar = VariableContainerType(struct { a: FieldA, b: UintType(8) });
     const BarVector = VariableVectorType(Bar, 4);
     var cloned2 = BarVector.default_value;
-    defer BarVector.deinit(allocator, &cloned2);
-    try FooVector.cloneInto(BarVector, allocator, &foo_vector, &cloned2);
+    defer BarVector.value.deinit(allocator, &cloned2);
+    try FooVector.value.cloneInto(BarVector, allocator, &foo_vector, &cloned2);
     try std.testing.expectEqualSlices(u8, &.{100}, cloned2[0].a.items);
 
     const ListU64 = FixedListType(UintType(64), 8, .{});
     const VectorList = VariableVectorType(ListU64, 2);
     var expected_root: [32]u8 = undefined;
-    try VectorList.hashTreeRoot(&VectorList.default_value, &expected_root);
+    try VectorList.value.hashTreeRoot(&VectorList.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &VectorList.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -222,9 +222,9 @@ test "FixedVectorType opts.chunked_leaf=true: value, tree, and bytes roundtrip" 
 
         const buf = try allocator.alloc(u8, length * @sizeOf(u64));
         defer allocator.free(buf);
-        try std.testing.expectEqual(length * @sizeOf(u64), try VecT.tree.serializeIntoBytes(tree_id, &pool, buf));
+        try std.testing.expectEqual(length * @sizeOf(u64), try VecT.tree.toBytes(tree_id, &pool, buf));
 
-        const round_id = try VecT.tree.deserializeFromBytes(&pool, buf);
+        const round_id = try VecT.tree.fromBytes(&pool, buf);
         defer pool.unref(round_id);
         try std.testing.expectEqualSlices(u8, tree_id.getRoot(&pool), round_id.getRoot(&pool));
     }
@@ -243,13 +243,13 @@ test "fixed vector streaming hashes match trees across packed batch boundaries" 
             const node = try Vector.tree.fromValue(&pool, &value);
             defer pool.unref(node);
             var root: [32]u8 = undefined;
-            try Vector.hashTreeRoot(&value, &root);
+            try Vector.value.hashTreeRoot(&value, &root);
             try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
             var bytes: [Vector.fixed_size]u8 = undefined;
-            _ = Vector.serializeIntoBytes(&value, &bytes);
-            try Vector.serialized.hashTreeRoot(&bytes, &root);
+            _ = Vector.value.toBytes(&value, &bytes);
+            try Vector.bytes.hashTreeRoot(&bytes, &root);
             try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
-            try std.testing.expectError(error.InvalidSize, Vector.serialized.hashTreeRoot(bytes[0 .. bytes.len - 1], &root));
+            try std.testing.expectError(error.InvalidSize, Vector.bytes.hashTreeRoot(bytes[0 .. bytes.len - 1], &root));
         }
     }
 }
@@ -264,11 +264,11 @@ test "fixed composite vector streaming hashes match tree roots" {
     const node = try Vector.tree.fromValue(&pool, &value);
     defer pool.unref(node);
     var root: [32]u8 = undefined;
-    try Vector.hashTreeRoot(&value, &root);
+    try Vector.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
     var bytes: [Vector.fixed_size]u8 = undefined;
-    _ = Vector.serializeIntoBytes(&value, &bytes);
-    try Vector.serialized.hashTreeRoot(&bytes, &root);
+    _ = Vector.value.toBytes(&value, &bytes);
+    try Vector.bytes.hashTreeRoot(&bytes, &root);
     try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
 }
 
@@ -278,7 +278,7 @@ test "variable vector hashes match tree roots across batch boundaries" {
     inline for (.{ 1, 63, 64, 65, 129 }) |len| {
         const Vector = VariableVectorType(Element, len);
         var value = Vector.default_value;
-        defer Vector.deinit(allocator, &value);
+        defer Vector.value.deinit(allocator, &value);
         for (&value, 0..) |*item, i| {
             try item.resize(allocator, i % 34);
             @memset(item.items, @truncate(i));
@@ -287,20 +287,20 @@ test "variable vector hashes match tree roots across batch boundaries" {
         defer pool.deinit();
         const node = try Vector.tree.fromValue(&pool, &value);
         defer pool.unref(node);
-        const bytes = try allocator.alloc(u8, Vector.serializedSize(&value));
+        const bytes = try allocator.alloc(u8, Vector.value.serializedSize(&value));
         defer allocator.free(bytes);
-        _ = Vector.serializeIntoBytes(&value, bytes);
+        _ = Vector.value.toBytes(&value, bytes);
         var root: [32]u8 = undefined;
-        try Vector.hashTreeRoot(&value, &root);
+        try Vector.value.hashTreeRoot(&value, &root);
         try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
-        try Vector.serialized.hashTreeRoot(bytes, &root);
+        try Vector.bytes.hashTreeRoot(bytes, &root);
         try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
         std.mem.writeInt(u32, bytes[0..4], 0, .little);
-        try std.testing.expectError(error.zeroOffset, Vector.serialized.hashTreeRoot(bytes, &root));
+        try std.testing.expectError(error.zeroOffset, Vector.bytes.hashTreeRoot(bytes, &root));
     }
 }
 
-test "memory_safety: VariableVector deserializeFromBytes leaves out deinit-safe on malformed input" {
+test "memory_safety: VariableVector bytes.toValue leaves out deinit-safe on malformed input" {
     const Vector = VariableVectorType(ByteListType(2), 3);
     const cases = .{
         .{ &[_]u8{ 12, 0, 0, 0, 13, 0, 0, 0, 12, 0, 0, 0, 1 }, error.offsetNotIncreasing },
@@ -308,23 +308,23 @@ test "memory_safety: VariableVector deserializeFromBytes leaves out deinit-safe 
     };
     inline for (cases) |case| {
         var out = Vector.default_value;
-        defer Vector.deinit(std.testing.allocator, &out);
+        defer Vector.value.deinit(std.testing.allocator, &out);
         try std.testing.expectError(
             case[1],
-            Vector.deserializeFromBytes(std.testing.allocator, case[0], &out),
+            Vector.bytes.toValue(std.testing.allocator, case[0], &out),
         );
     }
 }
 
-test "memory_safety: VariableVector deserializeFromBytes leaves out deinit-safe on OOM" {
+test "memory_safety: VariableVector bytes.toValue leaves out deinit-safe on OOM" {
     const Vector = VariableVectorType(ByteListType(2), 2);
     const serialized = [_]u8{ 8, 0, 0, 0, 9, 0, 0, 0, 1, 2, 3 };
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn run(allocator: std.mem.Allocator, bytes: []const u8) !void {
             var out = Vector.default_value;
-            defer Vector.deinit(allocator, &out);
-            try Vector.deserializeFromBytes(allocator, bytes, &out);
+            defer Vector.value.deinit(allocator, &out);
+            try Vector.bytes.toValue(allocator, bytes, &out);
             try std.testing.expectEqualSlices(u8, &.{1}, out[0].items);
             try std.testing.expectEqualSlices(u8, &.{ 2, 3 }, out[1].items);
         }

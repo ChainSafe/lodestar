@@ -15,18 +15,18 @@ test "BitListType - sanity, clone, equals, default_root, and tree.zeros" {
     defer b.deinit(allocator);
     b.setAssumeCapacity(2, true);
 
-    const b_buf = try allocator.alloc(u8, Bits.serializedSize(&b));
+    const b_buf = try allocator.alloc(u8, Bits.value.serializedSize(&b));
     defer allocator.free(b_buf);
-    _ = Bits.serializeIntoBytes(&b, b_buf);
+    _ = Bits.value.toBytes(&b, b_buf);
     var b_decoded = Bits.default_value;
-    defer Bits.deinit(allocator, &b_decoded);
-    try Bits.deserializeFromBytes(allocator, b_buf, &b_decoded);
+    defer Bits.value.deinit(allocator, &b_decoded);
+    try Bits.bytes.toValue(allocator, b_buf, &b_decoded);
     try std.testing.expectEqual(false, try b_decoded.get(0));
-    try std.testing.expect(Bits.equals(&b, &b_decoded));
+    try std.testing.expect(Bits.value.equals(&b, &b_decoded));
 
     var cloned = Bits.default_value;
     defer cloned.deinit(allocator);
-    try Bits.clone(allocator, &b, &cloned);
+    try Bits.value.clone(allocator, &b, &cloned);
     try std.testing.expect(&b != &cloned);
     try std.testing.expectEqual(b.bit_len, cloned.bit_len);
     try std.testing.expectEqualSlices(u8, b.data.items, cloned.data.items);
@@ -34,11 +34,11 @@ test "BitListType - sanity, clone, equals, default_root, and tree.zeros" {
     try expectEqualSerializedAlloc(Bits, allocator, b, cloned);
 
     try cloned.resize(allocator, 29);
-    try std.testing.expect(!Bits.equals(&b, &cloned));
+    try std.testing.expect(!Bits.value.equals(&b, &cloned));
 
     const Bits2048 = BitListType(2048);
     var expected_root: [32]u8 = undefined;
-    try Bits2048.hashTreeRoot(&Bits2048.default_value, &expected_root);
+    try Bits2048.value.hashTreeRoot(&Bits2048.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &Bits2048.default_root);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -54,11 +54,11 @@ test "BitListType - sanity, clone, equals, default_root, and tree.zeros" {
         defer pool.unref(tree_node);
 
         var value = Bits257.default_value;
-        defer Bits257.deinit(allocator, &value);
+        defer Bits257.value.deinit(allocator, &value);
         try value.resize(allocator, len);
 
         var zero_root: [32]u8 = undefined;
-        try Bits257.hashTreeRoot(&value, &zero_root);
+        try Bits257.value.hashTreeRoot(&value, &zero_root);
         try std.testing.expectEqualSlices(u8, &zero_root, tree_node.getRoot(&pool));
     }
 }
@@ -87,14 +87,14 @@ test "BitListType serialized forms should enforce padding and limit" {
         var b: Bits.Type = try Bits.Type.fromBoolSlice(allocator, tc.bools);
         defer b.deinit(allocator);
 
-        const serialized = try allocator.alloc(u8, Bits.serializedSize(&b));
+        const serialized = try allocator.alloc(u8, Bits.value.serializedSize(&b));
         defer allocator.free(serialized);
-        _ = Bits.serializeIntoBytes(&b, serialized);
+        _ = Bits.value.toBytes(&b, serialized);
         try std.testing.expectEqualSlices(u8, tc.expected_hex, serialized);
 
         var deserialized: Bits.Type = Bits.default_value;
         defer deserialized.deinit(allocator);
-        try Bits.deserializeFromBytes(allocator, serialized, &deserialized);
+        try Bits.bytes.toValue(allocator, serialized, &deserialized);
 
         var deserialized_bools = try allocator.alloc(bool, deserialized.bit_len);
         defer allocator.free(deserialized_bools);
@@ -103,13 +103,13 @@ test "BitListType serialized forms should enforce padding and limit" {
     }
 
     const over_limit = [_]u8{ 0x00, 0x02 };
-    try std.testing.expectError(error.tooLarge, Bits.serialized.validate(&over_limit));
-    try std.testing.expectError(error.tooLarge, Bits.serialized.length(&over_limit));
+    try std.testing.expectError(error.tooLarge, Bits.bytes.validate(&over_limit));
+    try std.testing.expectError(error.tooLarge, Bits.bytes.length(&over_limit));
 
     var root: [32]u8 = undefined;
     try std.testing.expectError(
         error.tooLarge,
-        Bits.serialized.hashTreeRoot(&over_limit, &root),
+        Bits.bytes.hashTreeRoot(&over_limit, &root),
     );
 }
 
@@ -178,7 +178,7 @@ test "memory_safety: BitList JSON rejection frees scratch once" {
         var scanner = std.json.Scanner.initCompleteInput(std.testing.allocator, case[0]);
         defer scanner.deinit();
         var out = Bits.default_value;
-        defer Bits.deinit(std.testing.allocator, &out);
+        defer Bits.value.deinit(std.testing.allocator, &out);
         try std.testing.expectError(case[1], Bits.deserializeFromJson(std.testing.allocator, &scanner, &out));
     }
 }
@@ -190,7 +190,7 @@ test "memory_safety: BitList JSON allocation failures release scratch" {
             var scanner = std.json.Scanner.initCompleteInput(std.testing.allocator, "\"0xff01\"");
             defer scanner.deinit();
             var out = Bits.default_value;
-            defer Bits.deinit(allocator, &out);
+            defer Bits.value.deinit(allocator, &out);
             try Bits.deserializeFromJson(allocator, &scanner, &out);
             try std.testing.expectEqual(@as(usize, 8), out.bit_len);
             try std.testing.expectEqualSlices(u8, &.{0xff}, out.data.items);
@@ -215,20 +215,20 @@ test "BitList hashing streams chunk and batch boundaries" {
         for (0..len) |i| value.setAssumeCapacity(i, i % 3 == 0);
         const node = try Bits.tree.fromValue(&pool, &value);
         defer pool.unref(node);
-        const bytes = try allocator.alloc(u8, Bits.serializedSize(&value));
+        const bytes = try allocator.alloc(u8, Bits.value.serializedSize(&value));
         defer allocator.free(bytes);
-        _ = Bits.serializeIntoBytes(&value, bytes);
+        _ = Bits.value.toBytes(&value, bytes);
         var root: [32]u8 = undefined;
-        try Bits.hashTreeRoot(&value, &root);
+        try Bits.value.hashTreeRoot(&value, &root);
         try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
-        try Bits.serialized.hashTreeRoot(bytes, &root);
+        try Bits.bytes.hashTreeRoot(bytes, &root);
         try std.testing.expectEqualSlices(u8, node.getRoot(&pool), &root);
     }
     var root: [32]u8 = undefined;
-    try std.testing.expectError(error.InvalidSize, Bits.serialized.hashTreeRoot(&.{}, &root));
-    try std.testing.expectError(error.noPaddingBit, Bits.serialized.hashTreeRoot(&.{0}, &root));
+    try std.testing.expectError(error.InvalidSize, Bits.bytes.hashTreeRoot(&.{}, &root));
+    try std.testing.expectError(error.noPaddingBit, Bits.bytes.hashTreeRoot(&.{0}, &root));
     const Small = BitListType(1);
-    try std.testing.expectError(error.tooLarge, Small.serialized.hashTreeRoot(&.{4}, &root));
+    try std.testing.expectError(error.tooLarge, Small.bytes.hashTreeRoot(&.{4}, &root));
 }
 
 test "memory_safety: BitListType tree reads allocate only fresh output" {
@@ -238,7 +238,7 @@ test "memory_safety: BitListType tree reads allocate only fresh output" {
     defer pool.deinit();
     for ([_]usize{ 0, 1, 7, 8, 31, 32, 33, 255, 256, 257, List.limit }) |len| {
         var value = List.default_value;
-        defer List.deinit(allocator, &value);
+        defer List.value.deinit(allocator, &value);
         try value.resize(allocator, len);
         for (0..len) |i| value.setAssumeCapacity(i, i % 3 == 0);
         const node = try List.tree.fromValue(&pool, &value);
@@ -252,14 +252,14 @@ test "memory_safety: BitListType tree reads allocate only fresh output" {
                 .resize_fail_index = 0,
             });
             var out = List.default_value;
-            defer List.deinit(failing.allocator(), &out);
+            defer List.value.deinit(failing.allocator(), &out);
             try List.tree.toValue(failing.allocator(), input, &pool, &out);
             if (input_index == 0) {
-                try std.testing.expect(List.equals(&value, &out));
+                try std.testing.expect(List.value.equals(&value, &out));
                 try std.testing.expectEqualSlices(u8, &before, node.getRoot(&pool));
             } else {
                 var root: [32]u8 = undefined;
-                try List.hashTreeRoot(&out, &root);
+                try List.value.hashTreeRoot(&out, &root);
                 try std.testing.expectEqualSlices(u8, zero.getRoot(&pool), &root);
             }
             try std.testing.expect(!failing.has_induced_failure);
