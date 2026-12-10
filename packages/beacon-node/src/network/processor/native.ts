@@ -37,7 +37,6 @@ import {GossipReceipt} from "./nativeIngress.js";
 import {NativeAttestationRef, PendingGossipsubMessage} from "./types.js";
 
 const DRAIN_RETRY_MS = 250;
-/** Native attestation workers; signature batches run on the shared BLS pool. */
 const NATIVE_VALIDATION_WORKERS = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)));
 
 export class NativeGossipProcessor {
