@@ -56,7 +56,7 @@ describe("chain / processHeadChange", () => {
   it("emits head events then applies bookkeeping on a block root change", () => {
     const {chain, events, updateHeadState} = setup();
     const headState = {} as IBeaconStateView;
-    chain.processHeadChange(headA, headB, {headState});
+    chain.processHeadChange(headA, headB, headState);
     expect(events).toEqual([`head ${bRoot}`, `head_v2 ${bRoot} empty`, `chain_reorg ${bRoot}`]);
     expect(updateHeadState).toHaveBeenCalledExactlyOnceWith(headB, headState);
   });
@@ -68,11 +68,11 @@ describe("chain / processHeadChange", () => {
     expect(updateHeadState).not.toHaveBeenCalled();
   });
 
-  it("applies bookkeeping on a payload status change after execution invalidation", () => {
+  it("recomputeForkChoiceHead only emits head_v2 on a payload status change after execution invalidation", () => {
     const {chain, events, updateHeadState} = setup([headAFull, headA]);
     chain.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid);
     expect(events).toEqual([`head_v2 ${aRoot} empty`]);
-    expect(updateHeadState).toHaveBeenCalledExactlyOnceWith(headA, undefined);
+    expect(updateHeadState).not.toHaveBeenCalled();
   });
 
   it("still applies bookkeeping when head events fail", () => {
@@ -83,6 +83,21 @@ describe("chain / processHeadChange", () => {
     chain.processHeadChange(headA, headB);
     expect(events).toEqual([`chain_reorg ${bRoot}`]);
     expect(updateHeadState).toHaveBeenCalledOnce();
+  });
+
+  it("logs and does not throw when bookkeeping fails", () => {
+    const {chain, events, updateHeadState} = setup();
+    const error = Error("regen failed");
+    updateHeadState.mockImplementation(() => {
+      throw error;
+    });
+    expect(() => chain.processHeadChange(headA, headB)).not.toThrow();
+    expect(events).toEqual([`head ${bRoot}`, `head_v2 ${bRoot} empty`]);
+    expect(vi.mocked(chain.logger.error)).toHaveBeenCalledExactlyOnceWith(
+      "Error processing head change",
+      {slot: headB.slot, root: bRoot},
+      error
+    );
   });
 
   it("applies bookkeeping without chain_reorg when the new head descends from the old one", () => {
@@ -98,13 +113,6 @@ describe("chain / processHeadChange", () => {
     expect(chain.recomputeForkChoiceHead(ForkchoiceCaller.importBlock, headState)).toBe(headB);
     expect(events).toEqual([`head ${bRoot}`, `head_v2 ${bRoot} empty`, `chain_reorg ${bRoot}`]);
     expect(updateHeadState).toHaveBeenCalledExactlyOnceWith(headB, headState);
-  });
-
-  it("recomputeForkChoiceHead only emits head_v2 on a payload status change outside execution invalidation", () => {
-    const {chain, events, updateHeadState} = setup([headA, headAFull]);
-    chain.recomputeForkChoiceHead(ForkchoiceCaller.prepareNextSlot);
-    expect(events).toEqual([`head_v2 ${aRoot} full`]);
-    expect(updateHeadState).not.toHaveBeenCalled();
   });
 
   it("recomputeForkChoiceHead does not process a head change when fork choice throws", () => {
