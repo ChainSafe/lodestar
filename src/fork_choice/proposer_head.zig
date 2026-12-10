@@ -1,5 +1,5 @@
-//! Spec "Proposer head and reorg helpers": `get_proposer_head` and the predicates it
-//! combines. Fulu drops the `is_shuffling_stable` condition.
+//! Spec "Proposer head and reorg helpers": `get_proposer_head` and the checks it combines.
+//! Fulu drops the `is_shuffling_stable` check.
 
 const std = @import("std");
 const preset = @import("preset").preset;
@@ -15,7 +15,7 @@ const computeEpochAtSlot = store_mod.computeEpochAtSlot;
 
 pub const Error = error{ UnknownBlock, UnknownParent, ProposerBoostNotWornOff };
 
-/// Why `get_proposer_head` keeps the head, in the order a client reports them.
+/// Why `get_proposer_head` keeps the head, in the order `decide` checks them.
 pub const KeepReason = enum {
     head_timely,
     shuffling_not_stable,
@@ -44,10 +44,11 @@ pub fn getProposerHead(store: *Store, head: ForkChoiceNode, slot: Slot) !ForkCho
     };
 }
 
-/// `get_proposer_head` with the first condition that keeps the head, proposing
-/// `time_into_slot_ms` into the current slot. Taking the time instead of ticking keeps
-/// the store's clock and head cache as they are. Where the spec asserts the proposer
-/// boost has worn off, this reports it as a reason like the others.
+/// `get_proposer_head` that also reports the first check that keeps the head.
+/// - Proposes `time_into_slot_ms` into the current slot instead of ticking, so the store's
+///   clock and head cache stay as they are.
+/// - Where the spec asserts that the proposer boost has worn off, this returns it as a keep
+///   reason like the others.
 pub fn decide(store: *Store, head: ForkChoiceNode, slot: Slot, time_into_slot_ms: u64) !Decision {
     try head_mod.ensureComputed(store);
     const slots = store.blocks.items(.slot);

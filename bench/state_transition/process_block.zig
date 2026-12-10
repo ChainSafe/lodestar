@@ -70,7 +70,7 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
 
             const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
             var payload_withdrawals_root: [32]u8 = undefined;
-            types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
+            types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
 
             state_transition.processWithdrawals(
                 fork,
@@ -329,7 +329,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 ) catch unreachable;
                 const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
                 var payload_withdrawals_root: [32]u8 = undefined;
-                types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
+                types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
                 state_transition.processWithdrawals(
                     fork,
                     state,

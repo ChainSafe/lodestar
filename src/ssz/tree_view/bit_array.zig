@@ -122,14 +122,6 @@ pub fn BitArray(comptime chunk_depth: Depth) type {
         pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
             return self.state.getChildNode(gindex);
         }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
-        }
-
-        pub fn clearChildrenNodesCache(self: *Self) void {
-            self.state.clearChildrenNodesCache();
-        }
     };
 }
 

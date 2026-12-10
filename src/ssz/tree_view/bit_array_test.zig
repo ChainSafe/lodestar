@@ -84,8 +84,8 @@ const VectorCase = struct {
 fn expectSameRoot(comptime B: type, value: *B.Type, view: *B.TreeView) !void {
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try B.hashTreeRoot(value, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try B.value.hashTreeRoot(value, &expected_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
 
@@ -105,6 +105,21 @@ fn expectViewMatchesValue(comptime Case: type, pool: *Node.Pool) !void {
         try view.set(u.index, u.bit);
         try Case.setBit(&value, u.index, u.bit);
     }
+
+    const expected_bytes = try allocator.alloc(u8, B.value.serializedSize(&value));
+    defer allocator.free(expected_bytes);
+    _ = B.value.toBytes(&value, expected_bytes);
+    const view_bytes = try allocator.alloc(u8, expected_bytes.len);
+    defer allocator.free(view_bytes);
+    try std.testing.expectEqual(view_bytes.len, try view.serializedSize());
+    try std.testing.expectEqual(view_bytes.len, try view.toBytes(view_bytes));
+    try std.testing.expectEqualSlices(u8, expected_bytes, view_bytes);
+
+    var actual = B.init;
+    defer Case.deinitValue(allocator, &actual);
+    try view.toValue(allocator, &actual);
+    try std.testing.expect(B.value.equals(&value, &actual));
+
     try expectSameRoot(B, &value, view);
 }
 

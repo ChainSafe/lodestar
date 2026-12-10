@@ -24,6 +24,7 @@ export class RealScore implements IPeerScore {
   /** The final score, computed from the above */
   private score: number;
   private lastUpdate: number;
+  private reconnectionCoolDownUntil: number;
   private readonly metrics: NetworkCoreMetrics | null;
 
   constructor(metrics: NetworkCoreMetrics | null = null) {
@@ -32,11 +33,12 @@ export class RealScore implements IPeerScore {
     this.score = DEFAULT_SCORE;
     this.ignoreNegativeGossipScore = false;
     this.lastUpdate = Date.now();
+    this.reconnectionCoolDownUntil = 0;
     this.metrics = metrics;
   }
 
   isCoolingDown(): boolean {
-    return Date.now() < this.lastUpdate;
+    return Date.now() < this.reconnectionCoolDownUntil;
   }
 
   getScore(): number {
@@ -57,12 +59,8 @@ export class RealScore implements IPeerScore {
   }
 
   applyReconnectionCoolDown(reason: GoodByeReasonCode): number {
-    let coolDownMin = NO_COOL_DOWN_APPLIED;
+    let coolDownMin: number;
     switch (reason) {
-      // let scoring system handle score decay by itself
-      case GoodByeReasonCode.BANNED:
-      case GoodByeReasonCode.SCORE_TOO_LOW:
-        return coolDownMin;
       case GoodByeReasonCode.INBOUND_DISCONNECT:
       case GoodByeReasonCode.TOO_MANY_PEERS:
         coolDownMin = 5;
@@ -74,10 +72,14 @@ export class RealScore implements IPeerScore {
       case GoodByeReasonCode.IRRELEVANT_NETWORK:
         coolDownMin = 240;
         break;
+      case GoodByeReasonCode.BANNED:
+      case GoodByeReasonCode.SCORE_TOO_LOW:
+        // Score-based disconnects already depend on score decay.
+        return NO_COOL_DOWN_APPLIED;
     }
-    // set banning period to time in ms in the future from now
-    this.lastUpdate = Date.now() + coolDownMin * 60 * 1000;
-    return coolDownMin;
+    const now = Date.now();
+    this.reconnectionCoolDownUntil = Math.max(this.reconnectionCoolDownUntil, now + coolDownMin * 60_000);
+    return Math.ceil((this.reconnectionCoolDownUntil - now) / 60_000);
   }
 
   /**
@@ -119,6 +121,7 @@ export class RealScore implements IPeerScore {
       ignoreNegativeGossipScore: this.ignoreNegativeGossipScore,
       score: this.score,
       lastUpdate: this.lastUpdate,
+      reconnectionCoolDownUntil: this.reconnectionCoolDownUntil,
     };
   }
 
@@ -202,6 +205,7 @@ export class MaxScore implements IPeerScore {
       ignoreNegativeGossipScore: false,
       score: MAX_SCORE,
       lastUpdate: Date.now(),
+      reconnectionCoolDownUntil: 0,
     };
   }
 }

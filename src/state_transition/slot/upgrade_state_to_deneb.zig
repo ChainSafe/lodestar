@@ -22,13 +22,13 @@ pub fn upgradeStateToDeneb(
     try state.setFork(&new_fork);
 
     var new_latest_execution_payload_header = ct.deneb.ExecutionPayloadHeader.default_value;
-    defer ct.deneb.ExecutionPayloadHeader.deinit(allocator, &new_latest_execution_payload_header);
+    defer ct.deneb.ExecutionPayloadHeader.value.deinit(allocator, &new_latest_execution_payload_header);
 
     var capella_latest_execution_payload_header = ct.capella.ExecutionPayloadHeader.default_value;
     try capella_state.latestExecutionPayloadHeader(allocator, &capella_latest_execution_payload_header);
-    defer ct.capella.ExecutionPayloadHeader.deinit(allocator, &capella_latest_execution_payload_header);
+    defer ct.capella.ExecutionPayloadHeader.value.deinit(allocator, &capella_latest_execution_payload_header);
 
-    try ct.capella.ExecutionPayloadHeader.cloneInto(
+    try ct.capella.ExecutionPayloadHeader.value.cloneInto(
         ct.deneb.ExecutionPayloadHeader,
         allocator,
         &capella_latest_execution_payload_header,
