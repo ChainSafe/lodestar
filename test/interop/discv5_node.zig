@@ -221,7 +221,7 @@ pub fn main(init: std.process.Init) !void {
         try enr.Record.initTrusted(&key, 1, sockets.localAddress());
 
     const node = try init.arena.allocator().create(Node);
-    try node.transport.init(init.gpa, sockets, key, record, .{});
+    try node.transport.init(init.gpa, io, sockets, key, record, .{});
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
     const now_ms = try Transport.monotonicMilliseconds(io);
