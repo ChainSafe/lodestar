@@ -256,7 +256,7 @@ export type BlobCellsAndProofsV1Rpc = {
 };
 
 export const BLOB_BYTES = BYTES_PER_FIELD_ELEMENT * FIELD_ELEMENTS_PER_BLOB;
-const PROOF_BYTES = 48;
+export const PROOF_BYTES = 48;
 
 export type VersionedHashesRpc = DATA[];
 
@@ -704,9 +704,8 @@ export function deserializeBlobCellsAndProofsV1(
 }
 
 /**
- * The same to deserializeBlobAndProofsV2 but decodes the blob into a preallocated buffer of BLOB_BYTES.
- * The returned blob borrows `buffer` and is only valid until the buffer is reused. Proofs are owned
- * copies because they outlive the request as `DataColumnSidecar.kzgProofs`.
+ * Like deserializeBlobAndProofsV2, but the blob is decoded into `buffer` and is only valid until it is reused.
+ * Proofs get their own memory because they outlive the request as `DataColumnSidecar.kzgProofs`.
  */
 export function deserializeBlobAndProofsV2IntoBytes(data: BlobAndProofV2Rpc, buffer: Uint8Array): BlobAndProofV2 {
   if (buffer.length !== BLOB_BYTES) {

@@ -6,6 +6,7 @@ import {toHex} from "@lodestar/utils";
 import {defaultExecutionEngineHttpOpts} from "../../../src/execution/engine/http.js";
 import {
   BLOB_BYTES,
+  PROOF_BYTES,
   parseExecutionPayload,
   serializeExecutionPayload,
   serializeExecutionPayloadBodyV2,
@@ -260,7 +261,7 @@ describe("ExecutionEngine / http", () => {
 
   it("getBlobsV2 rejects preallocated buffers that are not exactly one blob", async () => {
     const versionedHash = Uint8Array.from(Buffer.from("01".repeat(32), "hex"));
-    const blobAndProofsBytes = BLOB_BYTES + 48 * CELLS_PER_EXT_BLOB;
+    const blobAndProofsBytes = BLOB_BYTES + PROOF_BYTES * CELLS_PER_EXT_BLOB;
     for (const length of [BLOB_BYTES - 1, blobAndProofsBytes]) {
       await expect(
         executionEngine.getBlobs(ForkName.fulu, [versionedHash], [new Uint8Array(length)]),

@@ -14,6 +14,7 @@ import {fromHex, strip0xPrefix, toHex} from "@lodestar/utils";
 import {
   BLOB_BYTES,
   BlobAndProofV2Rpc,
+  PROOF_BYTES,
   deserializeBlobAndProofsV2,
   deserializeBlobAndProofsV2IntoBytes,
   deserializeExecutionRequests,
@@ -235,8 +236,6 @@ describe("execution / engine / types", () => {
   });
 
   describe("deserializeBlobAndProofsV2IntoBytes", () => {
-    const PROOF_BYTES = 48;
-
     function blobAndProofsRpc(fill: number): BlobAndProofV2Rpc {
       return {
         blob: toHex(new Uint8Array(BLOB_BYTES).fill(fill)),
@@ -267,9 +266,9 @@ describe("execution / engine / types", () => {
       expect(second.blob[0]).toBe(0xaa);
       expect(first.proofs.length).toBe(CELLS_PER_EXT_BLOB);
       for (let i = 0; i < CELLS_PER_EXT_BLOB; i++) {
-        expect(first.proofs[i].length).toBe(PROOF_BYTES);
-        expect(first.proofs[i].buffer).not.toBe(buffer.buffer);
-        expect(first.proofs[i]).toEqual(firstProofsCopy[i]);
+        expect(first.proofs[i].length, `proof ${i} length`).toBe(PROOF_BYTES);
+        expect(first.proofs[i].buffer, `proof ${i} aliases the pooled buffer`).not.toBe(buffer.buffer);
+        expect(first.proofs[i], `proof ${i} changed after buffer reuse`).toEqual(firstProofsCopy[i]);
       }
     });
 
@@ -308,8 +307,9 @@ describe("execution / engine / types", () => {
     it("should throw if the blob is not BLOB_BYTES long", () => {
       const data = blobAndProofsRpc(0x11);
       for (const blob of [toHex(new Uint8Array(BLOB_BYTES - 1)), toHex(new Uint8Array(BLOB_BYTES + 1))]) {
-        expect(() =>
-          deserializeBlobAndProofsV2IntoBytes({blob, proofs: data.proofs}, new Uint8Array(BLOB_BYTES))
+        expect(
+          () => deserializeBlobAndProofsV2IntoBytes({blob, proofs: data.proofs}, new Uint8Array(BLOB_BYTES)),
+          `blob hex ${blob.length}`
         ).toThrow();
       }
     });
