@@ -1,6 +1,4 @@
-//! A CallTable holds one entry per in-flight request. The entry owns the encoded request, the
-//! deadline, and NODES accumulation. Handles carry a generation, so a stale handle can never
-//! touch a reused slot.
+//! In-flight requests, at most one per Endpoint.
 
 const std = @import("std");
 const message = @import("wire/message.zig");

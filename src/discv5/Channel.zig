@@ -1,6 +1,5 @@
-//! A Channel is the authentication boundary. It turns a datagram into plaintext from a known
-//! peer, or into a handshake step. It owns the local key, sessions, and challenges, and it never
-//! sees calls or routing.
+//! The authentication boundary: seals and opens packets with session keys, and runs each step of
+//! the WHOAREYOU handshake that establishes sessions.
 
 const std = @import("std");
 const crypto = @import("identity/crypto.zig");
@@ -112,8 +111,7 @@ pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
     self.* = undefined;
 }
 
-/// Installs an immutable authenticated Record from an ENR constructor. Identity and freshness
-/// remain channel invariants; hostile encoded bytes must pass Record.init before this call.
+/// Replaces the local record with a newer one for the same key.
 pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
     std.debug.assert(record.length <= record.bytes.len);
     const public_key = crypto.compressedPublicKey(&self.local_key);

@@ -1,5 +1,4 @@
-//! A SessionStore that holds session keys and pending WHOAREYOU challenges, both keyed by node ID
-//! and observed address.
+//! Session keys and the WHOAREYOU challenges this node sent, per Endpoint
 //!
 //! spec: https://github.com/ethereum/network-specs/blob/277ceb399c15df86efb17d51eb58200c26879784/discv5/discv5-theory.md?plain=1#L196-L214
 

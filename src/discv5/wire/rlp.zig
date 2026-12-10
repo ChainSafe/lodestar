@@ -1,5 +1,4 @@
-//! A minimal RLP codec over caller-owned buffers. The writer reserves three bytes for each list
-//! prefix and shifts the payload back once the length is known, so nothing is encoded twice.
+//! A minimal RLP codec over caller-owned buffers.
 
 const std = @import("std");
 
@@ -202,10 +201,7 @@ pub fn listPrefix(out: *[prefix_size_max]u8, payload_length: usize) usize {
     return encodeLengthPrefix(out, 0xc0, 0xf7, payload_length);
 }
 
-/// Validates a single canonical RLP item and all nested list contents iteratively using a stack of
-/// open-list end offsets. Each byte can trigger at most one item read and one list exit, so
-/// `2 * max_len + 1` iterations and a `max_len`-entry stack cover any valid item up to `max_len`
-/// bytes.
+/// Validates `encoded` as one canonical RLP item of at most `max_len` bytes, nested items included.
 pub fn validateItem(comptime max_len: usize, encoded: []const u8) Error!void {
     comptime std.debug.assert(max_len <= std.math.maxInt(u16));
     if (encoded.len == 0 or encoded.len > max_len) return error.InvalidEncoding;
@@ -214,6 +210,8 @@ pub fn validateItem(comptime max_len: usize, encoded: []const u8) Error!void {
     if (!reader.atEnd()) return error.InvalidEncoding;
     if (root.kind == .string) return;
 
+    // Every item takes at least one byte, so `2 * max_len + 1` iterations and a `max_len`-entry
+    // stack cover any valid item up to `max_len` bytes.
     var ends: [max_len]u16 = undefined;
     ends[0] = @intCast(root.payload_end);
     var depth: usize = 1;
