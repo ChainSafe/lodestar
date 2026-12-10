@@ -18,6 +18,8 @@ import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeac
 import {MockedBeaconDb, getMockedBeaconDb} from "../../../mocks/mockedBeaconDb.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
+const toHotKey = (root: Uint8Array): Uint8Array => Buffer.concat([Buffer.from([0xff]), root]);
+
 function toAsyncIterable<T>(items: T[]): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
@@ -41,7 +43,7 @@ describe("block archiver task", () => {
 
     vi.spyOn(dbStub.blockArchive, "batchArchiveAndDeleteHot");
     vi.spyOn(dbStub.block, "batchDelete");
-    vi.spyOn(dbStub.block, "encodeKey").mockImplementation((root) => root);
+    vi.spyOn(dbStub.block, "encodeKey").mockImplementation(toHotKey);
     vi.spyOn(dbStub.dataColumnSidecarArchive, "putManyBinary");
     vi.spyOn(dbStub.dataColumnSidecar, "deleteMany");
     vi.spyOn(dbStub.blobSidecarsArchive, "keys").mockResolvedValue([]);
@@ -90,7 +92,7 @@ describe("block archiver task", () => {
         slot: summary.slot,
         blockRoot: fromHexString(summary.blockRoot),
         parentRoot: fromHexString(summary.parentRoot),
-        hotKey: fromHexString(summary.blockRoot),
+        hotKey: toHotKey(fromHexString(summary.blockRoot)),
       }))
       .map((data) => ({
         ...data,
