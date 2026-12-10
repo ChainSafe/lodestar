@@ -54,14 +54,14 @@ pub const PowBlock = bellatrix.PowBlock;
 pub const Withdrawal = capella.Withdrawal;
 pub const BLSToExecutionChange = capella.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = capella.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = capella.SignedBLSToExecutionChanges;
+pub const BLSToExecutionChanges = capella.BLSToExecutionChanges;
 pub const HistoricalSummary = capella.HistoricalSummary;
 
 pub const BlobIdentifier = deneb.BlobIdentifier;
 pub const ExecutionPayload = deneb.ExecutionPayload;
 pub const ExecutionPayloadHeader = deneb.ExecutionPayloadHeader;
 pub const VersionedHashes = deneb.VersionedHashes;
-pub const BlobKzgCommitments = deneb.BlobKzgCommitments;
+pub const BlobKZGCommitments = deneb.BlobKZGCommitments;
 
 pub const PendingDeposit = ssz.FixedContainerType(struct {
     pubkey: p.BLSPubkey,
@@ -209,8 +209,8 @@ pub const BeaconBlockBody = ssz.VariableContainerType(struct {
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
     execution_payload: ExecutionPayload,
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
-    blob_kzg_commitments: BlobKzgCommitments,
+    bls_to_execution_changes: BLSToExecutionChanges,
+    blob_kzg_commitments: BlobKZGCommitments,
     execution_requests: ExecutionRequests,
 });
 

@@ -21,6 +21,10 @@ const CONSTANT_NAMES_SKIP_LIST = new Set([
   "MAX_REQUEST_INCLUSION_LIST",
   "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS",
   "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST",
+  // Replaced by SSZ type limits, see https://github.com/ethereum/consensus-specs/pull/5642
+  "MAX_ATTESTER_SLASHING_SIZE",
+  "MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE",
+  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE",
 ]);
 
 describe("api / impl / config", () => {
