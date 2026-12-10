@@ -513,7 +513,7 @@ export function getBeaconBlockApi(
       const result: routes.beacon.BlockHeaderResponse[] = [];
       if (parentRoot !== undefined) {
         if (!isRootHex(parentRoot)) {
-          throw new ValidationError(`Invalid hex format for value '${parentRoot}'`, "parentRoot");
+          throw new ValidationError(`Invalid parent root '${parentRoot}'`, "parentRoot");
         }
         parentRoot = parentRoot.toLowerCase();
         let finalizedRoot: RootHex | null = null;
@@ -521,7 +521,9 @@ export function getBeaconBlockApi(
         if (finalizedBlock) {
           const header = toBeaconHeaderResponse(config, finalizedBlock, true);
           finalizedRoot = toRootHex(header.root);
-          result.push(header);
+          if (slot === undefined || finalizedBlock.message.slot === slot) {
+            result.push(header);
+          }
         }
         const nonFinalizedBlocks = chain.forkChoice.getBlockSummariesByParentRoot(parentRoot);
         await Promise.all(
@@ -546,10 +548,7 @@ export function getBeaconBlockApi(
             }
           })
         );
-        return {
-          data: result.filter((item) => slot === undefined || item.header.message.slot === slot),
-          meta: {executionOptimistic, finalized},
-        };
+        return {data: result, meta: {executionOptimistic, finalized}};
       }
 
       const headSlot = chain.forkChoice.getHead().slot;
@@ -557,44 +556,42 @@ export function getBeaconBlockApi(
         slot = headSlot;
       }
 
-      if (slot !== undefined) {
-        // future slot
-        if (slot > headSlot) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
+      // future slot
+      if (slot > headSlot) {
+        return {data: [], meta: {executionOptimistic: false, finalized: false}};
+      }
 
-        let canonicalRoot: RootHex | null = null;
-        const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
-        if (canonicalBlock) {
-          const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
-          canonicalRoot = toRootHex(header.root);
-          result.push(header);
-          if (!canonicalBlock.finalized) {
-            finalized = false;
+      let canonicalRoot: RootHex | null = null;
+      const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
+      if (canonicalBlock) {
+        const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
+        canonicalRoot = toRootHex(header.root);
+        result.push(header);
+        if (!canonicalBlock.finalized) {
+          finalized = false;
+        }
+      }
+
+      // Non-canonical blocks at the slot, also if the canonical chain skipped it
+      await Promise.all(
+        chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
+          if (isOptimisticBlock(summary)) {
+            executionOptimistic = true;
           }
-        }
 
-        // Non-canonical blocks at the slot, also if the canonical chain skipped it
-        await Promise.all(
-          chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
-            if (isOptimisticBlock(summary)) {
-              executionOptimistic = true;
+          if (summary.blockRoot !== canonicalRoot) {
+            const blockResult = await chain.getBlockByRoot(summary.blockRoot);
+            if (blockResult) {
+              result.push(toBeaconHeaderResponse(config, blockResult.block));
+              finalized = false;
             }
+          }
+        })
+      );
 
-            if (summary.blockRoot !== canonicalRoot) {
-              const blockResult = await chain.getBlockByRoot(summary.blockRoot);
-              if (blockResult) {
-                result.push(toBeaconHeaderResponse(config, blockResult.block));
-                finalized = false;
-              }
-            }
-          })
-        );
-
-        // skip slot
-        if (result.length === 0) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
+      // skip slot
+      if (result.length === 0) {
+        return {data: [], meta: {executionOptimistic: false, finalized: false}};
       }
 
       return {
