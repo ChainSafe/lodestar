@@ -266,7 +266,7 @@ export function initializeNativeForkChoice(
     justifiedCheckpoint,
     finalizedCheckpoint,
     // An unfinalized anchor's finalized block is a placeholder with a zero parent root, so its dependent roots are
-    // unknown. Records computed as finality advances past the placeholders are exact, which happens quickly while syncing
+    // unknown
     isFinalizedState ? getAnchorDependentRoots(state, blockHeader.slot, anchorRoot) : null,
     // For an unfinalized anchor this is not the justified state, but no other state is at hand
     state.getEffectiveBalanceIncrementsZeroInactive(),
@@ -440,7 +440,7 @@ export function initializeForkChoiceFromUnfinalizedState(
     justifiedCheckpoint,
     finalizedCheckpoint,
     // An unfinalized anchor's finalized block is a placeholder with a zero parent root, so its dependent roots are
-    // unknown. Records computed as finality advances past the placeholders are exact, which happens quickly while syncing
+    // unknown
     null,
     justifiedBalances,
     justifiedBalancesGetter,
@@ -558,11 +558,7 @@ export function initializeForkChoiceFromUnfinalizedState(
 }
 
 /**
- * Dependent roots of a finalized anchor block, read from the anchor state: the roots at the last slot before the anchor
- * block's epoch (`current`) and before the epoch preceding it (`previous`). Both slots are below the anchor block slot,
- * which is at most `state.slot`. Returns null when the state's block roots no longer hold the older slot, which happens
- * when the anchor block is about `SLOTS_PER_HISTORICAL_ROOT` slots older than the state: the record is an optional
- * cache, so startup must not depend on it.
+ * Return the dependent roots of a finalized anchor block, read from the anchor state
  */
 function getAnchorDependentRoots(
   state: IBeaconStateView,

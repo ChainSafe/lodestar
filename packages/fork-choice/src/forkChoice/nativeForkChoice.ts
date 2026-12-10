@@ -1669,9 +1669,8 @@ export class NativeForkChoice implements IForkChoice {
       return genesisBlock.blockRoot;
     }
 
-    // Not getFinalizedBlock(): syncCheckpoints calls this through computeFinalizedBlockDependentRoots after the store has
-    // finalized past fcStore's finalized block and before fcStore.finalizedCheckpoint moves. In that window
-    // getFinalizedBlock filters the block out as not a finalized descendant
+    // Do not use getFinalizedBlock(): from syncCheckpoints the store has already finalized past
+    // fcStore.finalizedCheckpoint, so getFinalizedBlock no longer returns that block
     const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
     const finalizedSlot = this.getDefaultNode(finalizedRoot)?.slot;
     if (finalizedSlot === undefined) {
@@ -1705,6 +1704,7 @@ export class NativeForkChoice implements IForkChoice {
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
   }
 
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot
   private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
     const block = this.getDefaultNode(rootHex);
     if (block === undefined) return null;

@@ -225,7 +225,7 @@ describe.each([
   });
 
   describe("anchor block not at the first slot of its epoch", () => {
-    // Anchor block at slot 70 (epoch 2), anchor state at slot 96: slot 64 is skipped, finalized checkpoint is epoch 3
+    // The epoch 3 boundary slot is skipped, so the anchor block from epoch 2 is the epoch 3 checkpoint root
     const anchorBlockSlot = 2 * SLOTS_PER_EPOCH + 6;
     const anchorStateSlot = 3 * SLOTS_PER_EPOCH;
     const rootAt31 = new Uint8Array(32).fill(0xaa);
@@ -275,7 +275,7 @@ describe.each([
     it("resolves the previous dependent root of a child in the epoch after the anchor block", () => {
       const {forkChoice, checkpoint} = initializeOffsetAnchor();
       const child = importChildOfAnchor(forkChoice, checkpoint.root, anchorStateSlot + 4, checkpoint, checkpoint);
-      // beforeSlot is 64, the start of the anchor block's epoch, so the answer is the block at slot 63
+      // The dependent block is before the anchor block's epoch, below the finalized block
       expect(forkChoice.getDependentRoot(child, EpochDifference.previous)).toBe(toRootHex(rootAt63));
       expect(forkChoice.getDependentRoot(child, EpochDifference.current)).toBe(toRootHex(checkpoint.root));
     });

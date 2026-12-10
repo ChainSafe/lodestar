@@ -14,10 +14,8 @@ export type CheckpointWithHex = phase0.Checkpoint & {rootHex: RootHex};
 export type JustifiedBalances = EffectiveBalanceIncrements;
 
 /**
- * Dependent roots of the finalized block, the answers of `getDependentRoot` for its descendants that resolve below the
- * finalized block, where the proto-array cannot walk.
- * `current` is the block before the start of the finalized block's epoch, `previous` the block before the start of the
- * epoch before. Both are needed when the finalized block is not at the first slot of its epoch.
+ * Dependent roots of the finalized block, for descendants whose dependent block is below it.
+ * `current` is the block before the finalized block's epoch, `previous` the block before the epoch before.
  */
 export type FinalizedBlockDependentRoots = {
   blockRoot: RootHex;
