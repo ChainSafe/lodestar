@@ -33,13 +33,16 @@ export class PqRegistrationPositions {
   shared = false;
   /** Whether every registration of the state was added to `pqPubkeyRegistrants` */
   seeded = false;
+  /** Length of the registrations these positions describe; a state with another length rebuilds them */
+  registrationsLen: number;
 
   constructor(
     /** Position plus one of each validator's registration, 0 when it has none */
     private positions: Uint32Array,
-    /** Length of the registrations these positions describe; a state with another length rebuilds them */
-    public registrationsLen: number
-  ) {}
+    registrationsLen: number
+  ) {
+    this.registrationsLen = registrationsLen;
+  }
 
   get(validatorIndex: ValidatorIndex): number | null {
     const position = validatorIndex < this.positions.length ? this.positions[validatorIndex] : 0;
