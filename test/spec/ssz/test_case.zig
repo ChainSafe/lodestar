@@ -177,9 +177,56 @@ pub fn parseYamlToJson(allocator: Allocator, y: yaml.Yaml.Value, writer: anytype
 }
 
 /// Runs an `ssz_static` case, which is valid unless its `meta.yaml` declares `valid: false`.
+/// Lists at their limit ship no `value.yaml`, the root and the re-encoding pin the decoded value.
 pub fn staticTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir) !void {
     if (try declaresInvalid(gpa, path)) return invalidTestCase(ST, gpa, path);
+    path.access(std.testing.io, "value.yaml", .{}) catch |err| switch (err) {
+        error.FileNotFound => return rootTestCase(ST, gpa, path),
+        else => return err,
+    };
     return validTestCase(ST, gpa, path, "roots.yaml");
+}
+
+fn rootTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir) !void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const io = std.testing.io;
+
+    const roots_bytes = try path.readFileAlloc(io, "roots.yaml", allocator, .unlimited);
+    var roots_yaml = yaml.Yaml{ .source = roots_bytes };
+    try roots_yaml.load(allocator);
+    const roots = try roots_yaml.parse(allocator, struct { root: []const u8 });
+    const root_expected = try hex.hexToRoot(roots.root[0..66]);
+
+    const serialized_snappy_bytes = try path.readFileAlloc(io, "serialized.ssz_snappy", allocator, .unlimited);
+    const serialized_buf = try allocator.alloc(u8, try snappy.uncompressedLength(serialized_snappy_bytes));
+    const serialized_len = try snappy.uncompress(serialized_snappy_bytes, serialized_buf);
+    const serialized_expected = serialized_buf[0..serialized_len];
+
+    try ST.bytes.validate(serialized_expected);
+    const value = try allocator.create(ST.Type);
+    value.* = if (comptime ST.kind == .compatible_union) undefined else ST.default_value;
+    if (comptime ssz.isFixedType(ST)) {
+        try ST.bytes.toValue(serialized_expected, value);
+    } else {
+        try ST.bytes.toValue(allocator, serialized_expected, value);
+    }
+
+    var root_actual: [32]u8 = undefined;
+    try ST.value.hashTreeRoot(value, &root_actual);
+    try std.testing.expectEqualSlices(u8, &root_expected, &root_actual);
+
+    const serialized_actual = try allocator.alloc(u8, ST.value.serializedSize(value));
+    _ = ST.value.toBytes(value, serialized_actual);
+    try std.testing.expectEqualSlices(u8, serialized_expected, serialized_actual);
+
+    const pool = try acquirePool(gpa);
+    defer releasePool();
+
+    const node = try ST.tree.fromBytes(pool, serialized_expected);
+    defer pool.unref(node);
+    try std.testing.expectEqualSlices(u8, &root_expected, node.getRoot(pool));
 }
 
 fn declaresInvalid(gpa: Allocator, path: std.Io.Dir) !bool {

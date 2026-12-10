@@ -5,7 +5,7 @@ import snappyWasm from "@chainsafe/snappy-wasm";
 import {CompositeTypeAny, Type} from "@chainsafe/ssz";
 import {ACTIVE_PRESET, ForkName} from "@lodestar/params";
 import {ssz, sszTypesFor} from "@lodestar/types";
-import {loadYaml} from "@lodestar/utils";
+import {byteArrayEquals, loadYaml, toRootHex} from "@lodestar/utils";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
 import {replaceUintTypeWithUintBigintType} from "../utils/replaceUintTypeWithUintBigintType.js";
 import {runValidSszTest} from "../utils/runValidSszTest.js";
@@ -82,6 +82,22 @@ const sszStatic =
           const serialized = snappyWasm.decompress(fs.readFileSync(path.join(testCaseDir, "serialized.ssz_snappy")));
           expect(() => sszType.deserialize(serialized)).toThrow();
           expect(() => (sszType as CompositeTypeAny).deserializeToViewDU(serialized)).toThrow();
+          return;
+        }
+
+        // Lists at their limit ship no value.yaml, the root and the re-encoding pin the decoded value
+        if (!fs.existsSync(path.join(testCaseDir, "value.yaml"))) {
+          const serialized = snappyWasm.decompress(fs.readFileSync(path.join(testCaseDir, "serialized.ssz_snappy")));
+          const {root} = loadYaml(fs.readFileSync(path.join(testCaseDir, "roots.yaml"), "utf8")) as {root: string};
+          const value = sszType.deserialize(serialized);
+          expect(toRootHex(sszType.hashTreeRoot(value))).toEqualWithMessage(root, "Wrong root - type.hashTreeRoot()");
+          expect(byteArrayEquals(sszType.serialize(value), serialized)).toEqualWithMessage(
+            true,
+            "Wrong serialized - type.serialize()"
+          );
+          const compositeType = sszType as CompositeTypeAny;
+          const node = compositeType.commitViewDU(compositeType.deserializeToViewDU(serialized));
+          expect(toRootHex(node.root)).toEqualWithMessage(root, "Wrong root - deserializeToViewDU");
           return;
         }
 
