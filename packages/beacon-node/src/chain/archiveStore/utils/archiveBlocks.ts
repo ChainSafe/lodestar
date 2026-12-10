@@ -427,10 +427,10 @@ async function migrateBlobSidecarsFromHotToColdDb(
       )
     ).filter((e): e is KeyValue<Slot, Uint8Array> => e !== null);
 
-    await db.blobSidecarsArchive.batchArchiveAndDeleteHot(
-      canonicalBlobSidecarsEntries,
-      canonicalBlocks.map((block) => db.blobSidecars.encodeKey(block.root))
-    );
+    await Promise.all([
+      db.blobSidecarsArchive.batchPutBinary(canonicalBlobSidecarsEntries),
+      db.blobSidecars.batchDelete(canonicalBlocks.map((block) => block.root)),
+    ]);
     migratedWrappedBlobSidecars += canonicalBlobSidecarsEntries.length;
   }
 
