@@ -20,6 +20,10 @@ const ignoredRemotePresetFields: string[] = [
   "INCLUSION_LIST_COMMITTEE_SIZE",
   "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE",
   "MAX_SIGNED_INCLUSION_LIST_SIZE",
+  // Replaced by SSZ type limits, see https://github.com/ethereum/consensus-specs/pull/5642
+  "MAX_ATTESTER_SLASHING_SIZE",
+  "MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE",
+  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE",
 ];
 
 describe("Ensure config is synced", () => {

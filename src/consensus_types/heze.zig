@@ -45,10 +45,10 @@ pub const Withdrawal = gloas.Withdrawal;
 pub const Withdrawals = gloas.Withdrawals;
 pub const BLSToExecutionChange = gloas.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = gloas.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = gloas.SignedBLSToExecutionChanges;
+pub const BLSToExecutionChanges = gloas.BLSToExecutionChanges;
 pub const HistoricalSummary = gloas.HistoricalSummary;
 pub const BlobIdentifier = gloas.BlobIdentifier;
-pub const BlobKzgCommitments = gloas.BlobKzgCommitments;
+pub const BlobKZGCommitments = gloas.BlobKZGCommitments;
 pub const PendingDeposit = gloas.PendingDeposit;
 pub const PendingPartialWithdrawal = gloas.PendingPartialWithdrawal;
 pub const PendingConsolidation = gloas.PendingConsolidation;
@@ -137,7 +137,7 @@ pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     attestations: Attestations,
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
+    bls_to_execution_changes: BLSToExecutionChanges,
     signed_execution_payload_bid: SignedExecutionPayloadBid,
     payload_attestations: PayloadAttestations,
     parent_execution_requests: ExecutionRequests,

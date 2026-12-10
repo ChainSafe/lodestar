@@ -9,6 +9,7 @@ export class ForkChoice extends bindings.ForkChoice {
     this.#callbacks = [
       provider.justifiedBalances,
       provider.slotCommitteeMembers,
+      provider.stateBalanceIncrements,
       provider.checkpointBalanceSource,
       provider.pulledUpBalanceSource,
     ];
