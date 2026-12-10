@@ -6,7 +6,7 @@ const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const Lookup = @import("Lookup.zig");
 const Maintenance = @import("Maintenance.zig");
-const PendingResponse = @import("PendingResponse.zig");
+const OutboundResponse = @import("OutboundResponse.zig");
 const enr = @import("identity/enr.zig");
 const SocketPair = @import("udp").SocketPair;
 const types = @import("types.zig");
@@ -18,7 +18,7 @@ engine: Engine,
 sockets: SocketPair,
 send_drops: SocketPair.SendDrops = .{},
 scratch: Engine.Scratch = .{},
-response: PendingResponse = .{},
+response: OutboundResponse = .{},
 send_buffer: [constants.packet_size_max]u8 = undefined,
 receive_buffer: [constants.packet_size_max]u8 = undefined,
 
@@ -211,14 +211,14 @@ fn processDatagram(
         },
         .request => |*request| {
             result.datagram = .{ .accepted = .{ .answered = 0 } };
-            try self.sendStandardResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
+            try self.sendResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
         },
         .response => |response| result.datagram = .{ .accepted = .{ .response = response } },
         .failed => |failed| result.datagram = .{ .accepted = .{ .call_failed = failed } },
     }
 }
 
-fn sendStandardResponse(
+fn sendResponse(
     self: *Transport,
     io: std.Io,
     request: *const Engine.AuthenticatedRequest,
@@ -226,9 +226,9 @@ fn sendStandardResponse(
     now_ms: u64,
     sent: *u8,
 ) Error!void {
-    try self.engine.prepareStandardResponse(request, &self.response);
+    try self.engine.prepareResponse(request, &self.response);
     for (0..types.findnode_response_packets_max) |_| {
-        const packet_length = try self.engine.encodeNextStandardResponse(
+        const packet_length = try self.engine.encodeNextResponse(
             &self.send_buffer,
             &self.response,
             now_ms,

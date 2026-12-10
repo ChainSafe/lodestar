@@ -1,7 +1,7 @@
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
-const PendingResponse = @import("PendingResponse.zig");
+const OutboundResponse = @import("OutboundResponse.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const constants = @import("wire/constants.zig");
@@ -57,9 +57,9 @@ const Network = struct {
         out.length = accepted.packet_length;
         switch (accepted.event) {
             .request => |request| {
-                var response: PendingResponse = .{};
-                try self.nodes[recipient].prepareStandardResponse(&request, &response);
-                out.length = (try self.nodes[recipient].encodeNextStandardResponse(&out.bytes, &response, now_ms)).?;
+                var response: OutboundResponse = .{};
+                try self.nodes[recipient].prepareResponse(&request, &response);
+                out.length = (try self.nodes[recipient].encodeNextResponse(&out.bytes, &response, now_ms)).?;
                 try std.testing.expect(response.complete());
             },
             .response => |response| {

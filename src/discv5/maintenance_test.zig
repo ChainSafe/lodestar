@@ -5,7 +5,7 @@ const enr = @import("identity/enr.zig");
 const Lookup = @import("Lookup.zig");
 const Maintenance = @import("Maintenance.zig");
 const message = @import("wire/message.zig");
-const PendingResponse = @import("PendingResponse.zig");
+const OutboundResponse = @import("OutboundResponse.zig");
 const test_support = @import("test_support.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const crypto = @import("identity/crypto.zig");
@@ -30,7 +30,7 @@ const Swarm = struct {
         lookup_due_ms: u64,
         candidates: Lookup.Candidates,
         scratch: Engine.Scratch,
-        response: PendingResponse,
+        response: OutboundResponse,
     };
     const Datagram = struct { from: usize, to: usize, length: u16, bytes: [1_280]u8 };
 
@@ -118,9 +118,9 @@ const Swarm = struct {
             switch (accepted.event) {
                 .none => {},
                 .request => |*request| {
-                    try node.core.prepareStandardResponse(request, &node.response);
+                    try node.core.prepareResponse(request, &node.response);
                     for (0..16) |_| {
-                        const length = try node.core.encodeNextStandardResponse(&out, &node.response, self.now_ms) orelse break;
+                        const length = try node.core.encodeNextResponse(&out, &node.response, self.now_ms) orelse break;
                         self.reply(datagram, out[0..length]);
                     }
                 },
@@ -515,7 +515,7 @@ fn observeResponse(
     const local_peer = test_support.endpoint(core.localRecord());
     test_support.installSession(&remote, local_peer, 0x55);
     var packet: [1_280]u8 = undefined;
-    const length = try remote.sendResponse(
+    const length = try remote.encodeResponse(
         &packet,
         local_peer,
         response,

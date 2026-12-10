@@ -13,7 +13,7 @@ pub const Engine = @import("Engine.zig");
 pub const Lookup = @import("Lookup.zig");
 pub const Maintenance = @import("Maintenance.zig");
 pub const AddressVotes = @import("AddressVotes.zig");
-pub const PendingResponse = @import("PendingResponse.zig");
+pub const OutboundResponse = @import("OutboundResponse.zig");
 pub const RoutingTable = @import("RoutingTable.zig");
 pub const SessionStore = @import("SessionStore.zig");
 pub const identity = @import("identity/root.zig");
@@ -31,7 +31,7 @@ test {
     _ = Lookup;
     _ = Maintenance;
     _ = AddressVotes;
-    _ = PendingResponse;
+    _ = OutboundResponse;
     _ = RoutingTable;
     _ = SessionStore;
     _ = identity;

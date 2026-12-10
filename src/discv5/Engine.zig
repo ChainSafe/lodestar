@@ -7,7 +7,7 @@ const Channel = @import("Channel.zig");
 const crypto = @import("identity/crypto.zig");
 const enr = @import("identity/enr.zig");
 const RoutingTable = @import("RoutingTable.zig");
-const PendingResponse = @import("PendingResponse.zig");
+const OutboundResponse = @import("OutboundResponse.zig");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
@@ -213,7 +213,7 @@ pub fn startCall(
 /// Encode and encrypt an outgoing message.
 ///
 /// Returns the length of the encrypted packet.
-pub fn sendResponse(
+pub fn encodeResponse(
     self: *Engine,
     out: []u8,
     peer: types.Endpoint,
@@ -232,10 +232,10 @@ pub fn sendResponse(
 
 /// Stages the reply to `request`. A TALKREQ gets the empty TALKRESP the spec requires for an
 /// unsupported protocol, since this node supports none.
-pub fn prepareStandardResponse(
+pub fn prepareResponse(
     self: *const Engine,
     request: *const AuthenticatedRequest,
-    response: *PendingResponse,
+    response: *OutboundResponse,
 ) Error!void {
     switch (request.message) {
         .ping => |ping| response.preparePong(
@@ -256,15 +256,15 @@ pub fn prepareStandardResponse(
     }
 }
 
-pub fn encodeNextStandardResponse(
+pub fn encodeNextResponse(
     self: *Engine,
     out: []u8,
-    response: *PendingResponse,
+    response: *OutboundResponse,
     now_ms: u64,
 ) Error!?u16 {
-    var raw_records: PendingResponse.RawRecords = undefined;
+    var raw_records: OutboundResponse.RawRecords = undefined;
     const message_response = response.next(&raw_records) orelse return null;
-    const packet_length = try self.sendResponse(
+    const packet_length = try self.encodeResponse(
         out,
         response.peer,
         &message_response,
@@ -276,7 +276,7 @@ pub fn encodeNextStandardResponse(
 
 /// Decodes and processes one inbound datagram. Established ordinary packets authenticate before
 /// packet/response admission. `out` receives at most one immediate challenge or handshake reply;
-/// standard responses are staged separately.
+/// responses are staged separately.
 pub fn receive(
     self: *Engine,
     raw: []const u8,
@@ -385,7 +385,7 @@ fn receiveAuthenticated(
         &authenticated.nonce,
     );
     self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, event == .response);
-    // Persist hints before Transport consumes standard requests; no host event forwarding
+    // Persist hints before Transport consumes requests; no host event forwarding
     // is needed, and a busy maintenance controller cannot lose the advertisement.
     switch (decoded) {
         .ping => |ping| self.routing.noteEnrSequence(&authenticated.peer, ping.enr_sequence),

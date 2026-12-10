@@ -135,7 +135,7 @@ test "transport authenticates ordinary traffic before admission" {
     try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 }
 
-test "transport reports no packets for a standard request it fails to answer" {
+test "transport reports no packets for a request it fails to answer" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, true);
@@ -168,7 +168,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
         .recipient_ip = .{ .ip4 = pair.transport_a.sockets.localAddress().ip4.octets },
         .recipient_port = pair.transport_a.sockets.localAddress().ip4.port,
     } };
-    const length = try pair.transport_b.engine.sendResponse(&raw, endpoint(&pair.record_a), &pong, 2);
+    const length = try pair.transport_b.engine.encodeResponse(&raw, endpoint(&pair.record_a), &pong, 2);
     raw[length - 1] ^= 1;
     setup_io.now_ms = 2;
     var expired: [4]ActiveCalls.Expired = undefined;

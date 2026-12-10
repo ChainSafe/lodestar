@@ -1,6 +1,6 @@
 const std = @import("std");
 const enr = @import("identity/enr.zig");
-const PendingResponse = @import("PendingResponse.zig");
+const OutboundResponse = @import("OutboundResponse.zig");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
@@ -9,20 +9,20 @@ const test_support = @import("test_support.zig");
 const fakeEndpoint = test_support.fakeEndpoint;
 
 test "an unprepared response is complete and yields nothing" {
-    const response = PendingResponse{};
-    var raw: PendingResponse.RawRecords = undefined;
+    const response = OutboundResponse{};
+    var raw: OutboundResponse.RawRecords = undefined;
     try std.testing.expect(response.complete());
     try std.testing.expect(response.next(&raw) == null);
 }
 
 test "empty NODES response is one packet" {
-    var response: PendingResponse = .{};
+    var response: OutboundResponse = .{};
     response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
         try message.RequestId.init(&.{0x01}),
         0,
     );
-    var raw: PendingResponse.RawRecords = undefined;
+    var raw: OutboundResponse.RawRecords = undefined;
     const next = response.next(&raw).?;
     try std.testing.expectEqual(@as(u64, 1), next.nodes.total);
     try std.testing.expectEqual(@as(usize, 0), next.nodes.enrs.len);
@@ -32,7 +32,7 @@ test "empty NODES response is one packet" {
 }
 
 test "maximum ENRs are fragmented by encoded size" {
-    var response: PendingResponse = .{};
+    var response: OutboundResponse = .{};
     for (&response.records) |*record| record.* = maximumRecord();
     response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
@@ -42,8 +42,8 @@ test "maximum ENRs are fragmented by encoded size" {
 
     var packet_count: usize = 0;
     var record_count: usize = 0;
-    var raw: PendingResponse.RawRecords = undefined;
-    var retry_raw: PendingResponse.RawRecords = undefined;
+    var raw: OutboundResponse.RawRecords = undefined;
+    var retry_raw: OutboundResponse.RawRecords = undefined;
     while (response.next(&raw)) |next| {
         const retry = response.next(&retry_raw).?;
         try std.testing.expectEqual(next.nodes.enrs.len, retry.nodes.enrs.len);
@@ -66,13 +66,13 @@ test "NODES packets are cut where one more record stops fitting" {
     for (request_ids) |id_bytes| {
         const request_id = try message.RequestId.init(id_bytes);
         for (0..sizes.len) |offset| {
-            var response: PendingResponse = .{};
+            var response: OutboundResponse = .{};
             for (&response.records, 0..) |*record, index| {
                 record.* = recordOfSize(sizes[(index * 3 + offset) % sizes.len]);
             }
             response.prepareNodes(fakeEndpoint(0x11, 9_001), request_id, response.records.len);
 
-            var raw: PendingResponse.RawRecords = undefined;
+            var raw: OutboundResponse.RawRecords = undefined;
             var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
             var record_count: usize = 0;
             while (response.next(&raw)) |next| {
@@ -95,14 +95,14 @@ test "NODES packets are cut where one more record stops fitting" {
 }
 
 test "small records share one NODES packet" {
-    var response: PendingResponse = .{};
+    var response: OutboundResponse = .{};
     for (&response.records) |*record| record.* = recordOfSize(12);
     response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
         try message.RequestId.init(&.{0x01}),
         response.records.len,
     );
-    var raw: PendingResponse.RawRecords = undefined;
+    var raw: OutboundResponse.RawRecords = undefined;
     const next = response.next(&raw).?;
     try std.testing.expectEqual(@as(u64, 1), next.nodes.total);
     try std.testing.expectEqual(response.records.len, next.nodes.enrs.len);
@@ -111,7 +111,7 @@ test "small records share one NODES packet" {
 }
 
 test "PONG reports the authenticated source address" {
-    var response: PendingResponse = .{};
+    var response: OutboundResponse = .{};
     const peer = types.Endpoint{
         .node_id = @as([32]u8, @splat(0x11)),
         .address = .{ .ip6 = .{
@@ -124,7 +124,7 @@ test "PONG reports the authenticated source address" {
         try message.RequestId.init(&.{0x01}),
         7,
     );
-    var raw: PendingResponse.RawRecords = undefined;
+    var raw: OutboundResponse.RawRecords = undefined;
     const next = response.next(&raw).?;
     try std.testing.expectEqual(@as(u64, 7), next.pong.enr_sequence);
     try std.testing.expectEqual(@as(u16, 9_001), next.pong.recipient_port);
@@ -134,10 +134,10 @@ test "PONG reports the authenticated source address" {
 }
 
 test "TALKRESP is one empty packet" {
-    var response: PendingResponse = .{};
+    var response: OutboundResponse = .{};
     const request_id = try message.RequestId.init(&.{0x01});
     response.prepareTalkResponse(fakeEndpoint(1, 9_000), request_id);
-    var raw: PendingResponse.RawRecords = undefined;
+    var raw: OutboundResponse.RawRecords = undefined;
     const next = response.next(&raw).?;
     try std.testing.expectEqualSlices(u8, request_id.slice(), next.talk_response.request_id.slice());
     try std.testing.expectEqual(@as(usize, 0), next.talk_response.response.len);
