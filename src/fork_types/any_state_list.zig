@@ -1,7 +1,5 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const CloneOpts = @import("ssz").CloneOpts;
-const Node = @import("persistent_merkle_tree").Node;
 const ForkSeq = @import("config").ForkSeq;
 const ForkTypes = @import("fork_types.zig").ForkTypes;
 
@@ -30,8 +28,7 @@ fn StateListUnion(comptime field: []const u8, comptime iterator: bool) type {
     return @Union(.auto, Tag, names[0..count], payloads[0..count], attributes[0..count]);
 }
 
-/// Borrows a list owned by its parent state. Clones and slices own their views until
-/// transferred into a state or released with deinit(). Transfers require identical schemas.
+/// Borrows a list view owned by its parent `AnyBeaconState`.
 pub fn AnyStateList(comptime field: []const u8) type {
     const Payload = StateListUnion(field, false);
     const FirstView = @typeInfo(Payload).@"union".field_types[0];
@@ -41,12 +38,11 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
         const Self = @This();
         pub const Element = List.TreeView.Element;
-        pub const Value = List.Type;
 
         comptime {
             for (@typeInfo(Payload).@"union".field_types) |VariantType| {
                 const Variant = @typeInfo(VariantType).pointer.child.SszType;
-                if (Variant.Element != List.Element or Variant.Type != Value or Variant.TreeView.Element != Element) {
+                if (Variant.Element != List.Element or Variant.Type != List.Type or Variant.TreeView.Element != Element) {
                     @compileError("state list views must have identical element and value types across forks");
                 }
             }
@@ -54,16 +50,6 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
         pub fn fromView(comptime fork: ForkSeq, view: *ForkTypes(fork).BeaconState.getFieldType(field).TreeView) Self {
             return .{ .inner = @unionInit(Payload, @tagName(fork), view) };
-        }
-
-        pub fn forkSeq(self: Self) ForkSeq {
-            return @fromBackingInt(@backingInt(std.meta.activeTag(self.inner)));
-        }
-
-        pub fn unwrap(self: Self, comptime Schema: type) error{IncompatibleListType}!*Schema.TreeView {
-            return switch (self.inner) {
-                inline else => |view| if (@TypeOf(view) == *Schema.TreeView) view else error.IncompatibleListType,
-            };
         }
 
         pub fn length(self: Self) !usize {
@@ -75,18 +61,6 @@ pub fn AnyStateList(comptime field: []const u8) type {
         pub fn commit(self: Self) !void {
             return switch (self.inner) {
                 inline else => |view| view.commit(),
-            };
-        }
-
-        pub fn clearCache(self: Self) void {
-            switch (self.inner) {
-                inline else => |view| view.clearCache(),
-            }
-        }
-
-        pub fn getRoot(self: Self) Node.Id {
-            return switch (self.inner) {
-                inline else => |view| view.getRoot(),
             };
         }
 
@@ -114,18 +88,6 @@ pub fn AnyStateList(comptime field: []const u8) type {
             };
         }
 
-        pub fn setValue(self: Self, index: usize, value: *const List.Element.Type) !void {
-            return switch (self.inner) {
-                inline else => |view| view.setValue(index, value),
-            };
-        }
-
-        pub fn getFieldRoot(self: Self, index: usize) !*const [32]u8 {
-            return switch (self.inner) {
-                inline else => |view| view.getFieldRoot(index),
-            };
-        }
-
         pub fn getAll(self: Self, allocator: ?Allocator) ![]Element {
             return switch (self.inner) {
                 inline else => |view| view.getAll(allocator),
@@ -138,12 +100,6 @@ pub fn AnyStateList(comptime field: []const u8) type {
             };
         }
 
-        pub fn getAllReadonlyValues(self: Self, allocator: Allocator) ![]List.Element.Type {
-            return switch (self.inner) {
-                inline else => |view| view.getAllReadonlyValues(allocator),
-            };
-        }
-
         pub fn push(self: Self, value: Element) !void {
             return switch (self.inner) {
                 inline else => |view| view.push(value),
@@ -153,48 +109,6 @@ pub fn AnyStateList(comptime field: []const u8) type {
         pub fn pushValue(self: Self, value: *const List.Element.Type) !void {
             return switch (self.inner) {
                 inline else => |view| view.pushValue(value),
-            };
-        }
-
-        pub fn growTo(self: Self, new_length: usize) !void {
-            return switch (self.inner) {
-                inline else => |view| view.growTo(new_length),
-            };
-        }
-
-        pub fn clone(self: Self, opts: CloneOpts) !Self {
-            return switch (self.inner) {
-                inline else => |view, tag| .{ .inner = @unionInit(Payload, @tagName(tag), try view.clone(opts)) },
-            };
-        }
-
-        pub fn sliceTo(self: Self, index: usize) !Self {
-            return switch (self.inner) {
-                inline else => |view, tag| .{ .inner = @unionInit(Payload, @tagName(tag), try view.sliceTo(index)) },
-            };
-        }
-
-        pub fn sliceFrom(self: Self, index: usize) !Self {
-            return switch (self.inner) {
-                inline else => |view, tag| .{ .inner = @unionInit(Payload, @tagName(tag), try view.sliceFrom(index)) },
-            };
-        }
-
-        pub fn deinit(self: Self) void {
-            switch (self.inner) {
-                inline else => |view| view.deinit(),
-            }
-        }
-
-        pub fn toValue(self: Self, allocator: Allocator, out: *Value) !void {
-            return switch (self.inner) {
-                inline else => |view| view.toValue(allocator, out),
-            };
-        }
-
-        pub fn hashTreeRoot(self: Self) !*const [32]u8 {
-            return switch (self.inner) {
-                inline else => |view| view.hashTreeRoot(),
             };
         }
 
@@ -221,21 +135,9 @@ pub fn AnyStateList(comptime field: []const u8) type {
         pub const ReadonlyIterator = struct {
             inner: IteratorPayload,
 
-            pub fn nextValue(self: *ReadonlyIterator) !List.Element.Type {
-                return switch (self.inner) {
-                    inline else => |*iterator| iterator.nextValue(),
-                };
-            }
-
             pub fn nextValuePtr(self: *ReadonlyIterator) !*const List.Element.Type {
                 return switch (self.inner) {
                     inline else => |*iterator| iterator.nextValuePtr(),
-                };
-            }
-
-            pub fn nextRoot(self: *ReadonlyIterator) !*const [32]u8 {
-                return switch (self.inner) {
-                    inline else => |*iterator| iterator.nextRoot(),
                 };
             }
         };

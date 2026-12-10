@@ -136,13 +136,6 @@ const serialize_cases = blk: {
     };
 };
 
-// ArrayBasicTreeView.serializedSize returns a plain usize, the other views an
-// error union.
-fn viewSerializedSize(view: anytype) !usize {
-    const size = view.serializedSize();
-    return if (@typeInfo(@TypeOf(size)) == .error_union) try size else size;
-}
-
 fn expectViewSerializesLikeValue(
     comptime T: type,
     pool: *Node.Pool,
@@ -160,7 +153,7 @@ fn expectViewSerializesLikeValue(
     const view = try T.TreeView.init(allocator, pool, try T.tree.fromValue(pool, value));
     defer view.deinit();
 
-    const view_size = try viewSerializedSize(view);
+    const view_size = try view.serializedSize();
     try std.testing.expectEqual(expected_serialized.len, view_size);
     const view_serialized = try allocator.alloc(u8, view_size);
     defer allocator.free(view_serialized);
