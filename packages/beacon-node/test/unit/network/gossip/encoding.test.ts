@@ -3,7 +3,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {config as chainConfig} from "@lodestar/config/default";
 import {ForkName, GENESIS_EPOCH, ZERO_HASH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
-import {DataTransformSnappy, msgIdToStrFn} from "../../../../src/network/gossip/encoding.js";
+import {DataTransformSnappy, msgIdFn, msgIdToStrFn} from "../../../../src/network/gossip/encoding.js";
 import {GossipType} from "../../../../src/network/gossip/interface.js";
 import {GossipTopicCache, stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 
@@ -26,6 +26,20 @@ describe("network / gossip / encoding / msgIdToStrFn", () => {
     // Short / empty IDs must reject rather than return the previous full ID.
     expect(() => msgIdToStrFn(new Uint8Array(1).fill(0x11))).toThrow("Expect msgId to be 20 bytes, got 1");
     expect(() => msgIdToStrFn(new Uint8Array(0))).toThrow("Expect msgId to be 20 bytes, got 0");
+  });
+});
+
+describe("network / gossip / encoding / msgIdFn", () => {
+  const config = createBeaconConfig(chainConfig, ZERO_HASH);
+  const gossipTopicCache = new GossipTopicCache(config);
+  const data = new Uint8Array(1024).map((_, i) => i % 256);
+
+  it.each([
+    {fork: ForkName.phase0, epoch: GENESIS_EPOCH, msgId: "0x4f8e6460d71244e7b881729e21067a0a8b770cca"},
+    {fork: ForkName.altair, epoch: config.ALTAIR_FORK_EPOCH, msgId: "0xf83196823ff172ed95ab1675d1f53931070814e4"},
+  ])("computes the $fork message id", ({fork, epoch, msgId}) => {
+    const topic = stringifyGossipTopic(config, {type: GossipType.voluntary_exit, boundary: {fork, epoch}});
+    expect(msgIdToStrFn(msgIdFn(gossipTopicCache, {type: "unsigned", topic, data}))).toBe(msgId);
   });
 });
 

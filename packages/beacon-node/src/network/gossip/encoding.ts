@@ -1,8 +1,8 @@
+import {createHash} from "node:crypto";
 import type {Message} from "@libp2p/gossipsub";
 import type {RPC} from "@libp2p/gossipsub/message";
 import type {DataTransform} from "@libp2p/gossipsub/types";
 import xxhashFactory from "xxhash-wasm";
-import {digest} from "@chainsafe/as-sha256";
 import snappyWasm from "@chainsafe/snappy-wasm";
 import {ForkName} from "@lodestar/params";
 import {intToBytes} from "@lodestar/utils";
@@ -91,7 +91,11 @@ export function msgIdFn(gossipTopicCache: GossipTopicCache, msg: Message): Uint8
     vec = [MESSAGE_DOMAIN_VALID_SNAPPY, intToBytes(msg.topic.length, 8), Buffer.from(msg.topic), msg.data];
   }
 
-  return digest(Buffer.concat(vec)).subarray(0, 20);
+  const hash = createHash("sha256");
+  for (const bytes of vec) {
+    hash.update(bytes);
+  }
+  return hash.digest().subarray(0, 20);
 }
 
 export class DataTransformSnappy implements DataTransform {
