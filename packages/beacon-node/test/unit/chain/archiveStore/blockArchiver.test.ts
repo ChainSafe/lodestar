@@ -18,6 +18,8 @@ import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeac
 import {MockedBeaconDb, getMockedBeaconDb} from "../../../mocks/mockedBeaconDb.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
+const toHotKey = (root: Uint8Array): Uint8Array => Buffer.concat([Buffer.from([0xff]), root]);
+
 function toAsyncIterable<T>(items: T[]): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
@@ -39,8 +41,9 @@ describe("block archiver task", () => {
     forkChoiceStub = chain.forkChoice;
     lightclientServer = chain.lightClientServer;
 
-    vi.spyOn(dbStub.blockArchive, "batchPutBinary");
+    vi.spyOn(dbStub.blockArchive, "batchArchiveAndDeleteHot");
     vi.spyOn(dbStub.block, "batchDelete");
+    vi.spyOn(dbStub.block, "encodeKey").mockImplementation(toHotKey);
     vi.spyOn(dbStub.dataColumnSidecarArchive, "putManyBinary");
     vi.spyOn(dbStub.dataColumnSidecar, "deleteMany");
     vi.spyOn(dbStub.blobSidecarsArchive, "keys").mockResolvedValue([]);
@@ -89,6 +92,7 @@ describe("block archiver task", () => {
         slot: summary.slot,
         blockRoot: fromHexString(summary.blockRoot),
         parentRoot: fromHexString(summary.parentRoot),
+        hotKey: toHotKey(fromHexString(summary.blockRoot)),
       }))
       .map((data) => ({
         ...data,
@@ -96,13 +100,9 @@ describe("block archiver task", () => {
         parentRoot: Buffer.from(data.parentRoot),
       }));
 
-    expect(dbStub.blockArchive.batchPutBinary).toHaveBeenNthCalledWith(1, expectedData);
-
-    // delete canonical blocks
-    expect(dbStub.block.batchDelete).toBeCalledWith(
-      [blocks[4], blocks[3], blocks[1], blocks[0]].map((summary) => fromHexString(summary.blockRoot))
-    );
+    expect(dbStub.blockArchive.batchArchiveAndDeleteHot).toHaveBeenNthCalledWith(1, expectedData);
     // delete non canonical blocks
+    expect(dbStub.block.batchDelete).toHaveBeenCalledOnce();
     expect(dbStub.block.batchDelete).toBeCalledWith([blocks[2]].map((summary) => fromHexString(summary.blockRoot)));
     expect(dbStub.dataColumns.deleteMany).not.toHaveBeenCalled();
   });
@@ -151,8 +151,8 @@ describe("block archiver task", () => {
       false
     );
 
-    expect(dbStub.blockArchive.batchPutBinary).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(dbStub.blockArchive.batchPutBinary).mock.calls[0][0].map(({slot}) => slot)).toEqual(
+    expect(dbStub.blockArchive.batchArchiveAndDeleteHot).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(dbStub.blockArchive.batchArchiveAndDeleteHot).mock.calls[0][0].map(({slot}) => slot)).toEqual(
       canonicalBlocks.map(({slot}) => slot)
     );
     expect(dbStub.dataColumnSidecar.valuesStreamBinary).not.toHaveBeenCalled();
@@ -207,9 +207,9 @@ describe("block archiver task", () => {
       false
     );
 
-    expect(dbStub.blockArchive.batchPutBinary).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(dbStub.blockArchive.batchPutBinary).mock.calls[0][0]).toHaveLength(1);
-    expect(vi.mocked(dbStub.blockArchive.batchPutBinary).mock.calls[0][0][0].slot).toBe(newAncestor.slot);
+    expect(dbStub.blockArchive.batchArchiveAndDeleteHot).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(dbStub.blockArchive.batchArchiveAndDeleteHot).mock.calls[0][0]).toHaveLength(1);
+    expect(vi.mocked(dbStub.blockArchive.batchArchiveAndDeleteHot).mock.calls[0][0][0].slot).toBe(newAncestor.slot);
     expect(dbStub.dataColumnSidecar.valuesStreamBinary).not.toHaveBeenCalled();
     expect(dbStub.dataColumnSidecar.deleteMany).not.toHaveBeenCalled();
     expect(dbStub.dataColumnSidecarArchive.putManyBinary).not.toHaveBeenCalled();
@@ -435,7 +435,7 @@ describe("block archiver task", () => {
       false
     );
 
-    expect(dbStub.blockArchive.batchPutBinary).not.toHaveBeenCalled();
+    expect(dbStub.blockArchive.batchArchiveAndDeleteHot).not.toHaveBeenCalled();
   });
 
   it("should retain non-canonical blocks when flat file cleanup fails", async () => {

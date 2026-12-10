@@ -11,9 +11,9 @@ test "Heze block wrappers preserve bid fields and reject legacy accessors" {
     var value = ct.heze.SignedBeaconBlock.default_value;
     value.message.slot = 17;
     value.message.body.signed_execution_payload_bid.message.block_hash = @splat(3);
-    const bytes = try allocator.alloc(u8, ct.heze.SignedBeaconBlock.serializedSize(&value));
+    const bytes = try allocator.alloc(u8, ct.heze.SignedBeaconBlock.value.serializedSize(&value));
     defer allocator.free(bytes);
-    _ = ct.heze.SignedBeaconBlock.serializeIntoBytes(&value, bytes);
+    _ = ct.heze.SignedBeaconBlock.value.toBytes(&value, bytes);
 
     var signed = try AnySignedBeaconBlock.deserialize(allocator, .full, .heze, bytes);
     defer signed.deinit(allocator);
@@ -26,7 +26,7 @@ test "Heze block wrappers preserve bid fields and reject legacy accessors" {
     try std.testing.expectEqual(17, block.slot());
     var expected: [32]u8 = undefined;
     var actual: [32]u8 = undefined;
-    try ct.heze.BeaconBlock.hashTreeRoot(&value.message, &expected);
+    try ct.heze.BeaconBlock.value.hashTreeRoot(&value.message, &expected);
     try block.hashTreeRoot(&actual);
     try std.testing.expectEqualSlices(u8, &expected, &actual);
     const body = block.beaconBlockBody();
@@ -109,7 +109,7 @@ test "memory_safety: AnySignedBeaconBlock deserialize should deinit partial bloc
     const SignedBeaconBlock = ct.phase0.SignedBeaconBlock;
 
     var block = SignedBeaconBlock.default_value;
-    defer SignedBeaconBlock.deinit(allocator, &block);
+    defer SignedBeaconBlock.value.deinit(allocator, &block);
 
     try block.message.body.proposer_slashings.append(
         allocator,
@@ -120,9 +120,9 @@ test "memory_safety: AnySignedBeaconBlock deserialize should deinit partial bloc
         ct.phase0.SignedVoluntaryExit.default_value,
     );
 
-    const bytes = try allocator.alloc(u8, SignedBeaconBlock.serializedSize(&block));
+    const bytes = try allocator.alloc(u8, SignedBeaconBlock.value.serializedSize(&block));
     defer allocator.free(bytes);
-    _ = SignedBeaconBlock.serializeIntoBytes(&block, bytes);
+    _ = SignedBeaconBlock.value.toBytes(&block, bytes);
 
     try std.testing.checkAllAllocationFailures(allocator, struct {
         fn run(failing_allocator: std.mem.Allocator, serialized: []const u8) !void {

@@ -67,6 +67,7 @@ export type BeaconNodeInitModules = {
   dataDir: string;
   dataColumnDir: string;
   peerStoreDir?: string;
+  metadataFile?: string;
   anchorState: IBeaconStateView;
   isAnchorStateFinalized: boolean;
   earliestAvailableSlot: Slot;
@@ -167,6 +168,7 @@ export class BeaconNode {
     dataDir,
     dataColumnDir,
     peerStoreDir,
+    metadataFile,
     anchorState,
     isAnchorStateFinalized,
     earliestAvailableSlot,
@@ -343,6 +345,7 @@ export class BeaconNode {
       db,
       privateKey,
       peerStoreDir,
+      metadataFile,
       getReqRespHandler: getReqRespHandlers({db, chain}),
     });
 

@@ -1,3 +1,10 @@
+//! An SSZ schema exposes its native Zig `Type`. Use `value` with an instance of that
+//! type and `bytes` with its SSZ encoding. Conversions that take or return a
+//! pool node belong to `tree`, so a schema can specialize its node layout while
+//! sharing its value and byte operations. Schemas with a mutable view expose `TreeView`.
+//! Its `fromBytes` and `fromValue` constructors return an owned view. `getRoot` borrows
+//! the committed node. `hashTreeRoot` commits pending writes and borrows the digest from the pool.
+
 const std = @import("std");
 const testing = std.testing;
 
@@ -52,10 +59,6 @@ pub const isProgressiveBitListType = types.isProgressiveBitListType;
 pub const CompatibleUnionType = types.CompatibleUnionType;
 pub const getPathGindex = types.getPathGindex;
 
-const hasher = @import("hasher.zig");
-pub const Hasher = hasher.Hasher;
-pub const HasherData = hasher.HasherData;
-
 const tree_view = @import("tree_view/root.zig");
 pub const ContainerTreeView = tree_view.ContainerTreeView;
 pub const StructContainerTreeView = tree_view.StructContainerTreeView;
@@ -71,7 +74,6 @@ pub const CloneOpts = @import("tree_view/utils/clone_opts.zig").CloneOpts;
 test {
     _ = types;
     _ = tree_view;
-    _ = hasher;
     _ = @import("root_test.zig");
     testing.refAllDecls(@This());
 }
