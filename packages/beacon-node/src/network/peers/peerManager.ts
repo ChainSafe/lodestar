@@ -1012,6 +1012,10 @@ export class PeerManager {
     if (inFlight === undefined) {
       inFlight = this.sendGoodbyeAndDisconnect(peer, goodbye).finally(() => this.goodbyesInFlight.delete(peerIdStr));
       this.goodbyesInFlight.set(peerIdStr, inFlight);
+    } else {
+      inFlight = inFlight.then(() => {
+        this.peerRpcScores.applyReconnectionCoolDown(peerIdStr, goodbye);
+      });
     }
     return inFlight;
   }

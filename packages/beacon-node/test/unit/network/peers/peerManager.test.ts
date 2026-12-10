@@ -208,6 +208,25 @@ describe("network / peers / PeerManager ENRs", () => {
     expect(hangUp).toHaveBeenCalledOnce();
   });
 
+  it("keeps the longer cooldown when a goodbye joins one already in flight", async () => {
+    const {manager, reqResp, peerRpcScores, connect} = setup();
+    const goodbye = defer<void>();
+    reqResp.sendGoodbye.mockReturnValue(goodbye.promise);
+    const peerId = createEnr(1).peerId;
+    connect(peerId);
+    const first = manager.goodbyeAndDisconnect(peerId, GoodByeReasonCode.TOO_MANY_PEERS);
+    const second = manager.goodbyeAndDisconnect(peerId, GoodByeReasonCode.IRRELEVANT_NETWORK);
+    goodbye.resolve();
+    await Promise.all([first, second]);
+    expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+
+    const disconnectedAt = Date.now();
+    vi.setSystemTime(disconnectedAt + 240 * 60_000 - 1);
+    expect(peerRpcScores.isCoolingDown(peerId.toString())).toBe(true);
+    vi.setSystemTime(disconnectedAt + 240 * 60_000);
+    expect(peerRpcScores.isCoolingDown(peerId.toString())).toBe(false);
+  });
+
   it("does not send another goodbye to a banned peer that reconnects within the goodbye rate limit", async () => {
     const {manager, reqResp, peerRpcScores, connect} = setup();
     const peerId = createEnr(1).peerId;
