@@ -169,21 +169,16 @@ pub fn startNext(
 /// Adds discovered records as candidates and, on the terminal fragment, confirms the responder
 /// in routing. A responder whose routing entry was removed while the call was in flight stays
 /// out: its newer record superseded that entry.
-pub fn onEvent(
+pub fn onResponse(
     self: *Lookup,
     core: *Engine,
-    event: *const Engine.Event,
+    response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
-) Engine.Event.Consumption {
-    const response = switch (event.*) {
-        .response => |*response| response,
-        .failed => |failed| return .{ .consumed = self.onFailure(core, failed.handle) },
-        else => return .{},
-    };
+) Engine.Consumption {
     const index = self.waitingIndex(response.matched.handle) orelse return .{};
     std.debug.assert(response.matched.response == .nodes);
     std.debug.assert(response.peer.eql(&self.candidates[index].peer));
-    const result = Engine.Event.Consumption{
+    const result = Engine.Consumption{
         .consumed = true,
         .responder = if (response.matched.terminal) self.candidates[index].record else null,
     };

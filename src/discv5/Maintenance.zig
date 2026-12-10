@@ -142,40 +142,34 @@ pub fn startNext(
     return null;
 }
 
-pub fn onEvent(
+pub fn onResponse(
     self: *Maintenance,
     core: *Engine,
-    event: *const Engine.Event,
+    response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
-) Engine.Event.Consumption {
-    switch (event.*) {
-        .response => |*response| {
-            if (self.pending) |*pending| {
-                if (pending.handle) |handle| {
-                    if (std.meta.eql(handle, response.matched.handle)) {
-                        const result = Engine.Event.Consumption{
-                            .consumed = true,
-                            .responder = if (response.matched.terminal) pending.entry.record else null,
-                        };
-                        self.onProbeResponse(core, response, now_ms);
-                        self.next_start_ms = now_ms;
-                        return result;
-                    }
-                }
+) Engine.Consumption {
+    if (self.pending) |*pending| {
+        if (pending.handle) |handle| {
+            if (std.meta.eql(handle, response.matched.handle)) {
+                const result = Engine.Consumption{
+                    .consumed = true,
+                    .responder = if (response.matched.terminal) pending.entry.record else null,
+                };
+                self.onProbeResponse(core, response, now_ms);
+                self.next_start_ms = now_ms;
+                return result;
             }
-            if (self.pending == null and self.next_start_ms != null and
-                response.matched.response == .pong)
-            {
-                const entry = core.routing.get(&response.peer.node_id) orelse return .{};
-                if (!entry.peer.eql(&response.peer)) return .{};
-                if (entry.enr_sequence_hint > entry.record.sequence and now_ms >= entry.enr_refresh_after_ms) {
-                    self.pending = .{ .entry = entry, .kind = .enr, .ready_ms = now_ms };
-                    self.next_start_ms = now_ms;
-                }
-            }
-        },
-        .failed => |failed| return .{ .consumed = self.onFailure(core, failed.handle, now_ms, .local) },
-        else => {},
+        }
+    }
+    if (self.pending == null and self.next_start_ms != null and
+        response.matched.response == .pong)
+    {
+        const entry = core.routing.get(&response.peer.node_id) orelse return .{};
+        if (!entry.peer.eql(&response.peer)) return .{};
+        if (entry.enr_sequence_hint > entry.record.sequence and now_ms >= entry.enr_refresh_after_ms) {
+            self.pending = .{ .entry = entry, .kind = .enr, .ready_ms = now_ms };
+            self.next_start_ms = now_ms;
+        }
     }
     return .{};
 }

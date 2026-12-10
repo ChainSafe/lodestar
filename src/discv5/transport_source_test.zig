@@ -44,18 +44,18 @@ const Nodes = struct {
         for (&self.transports) |*transport| transport.deinit(std.testing.allocator, io);
     }
 
-    /// Advances `node` over its next datagram and returns that datagram's source.
-    fn step(self: *Nodes, through: std.Io, node: usize, result: *Transport.AdvanceResult) !types.Address {
+    /// Advances `node` over its next datagram and returns that datagram.
+    fn step(self: *Nodes, through: std.Io, node: usize, result: *Transport.AdvanceResult) !SocketPair.Datagram {
         const transport = &self.transports[node];
         try waitForDatagram(transport.sockets.primary());
         var ready: [2]bool = @splat(true);
         const input = transport.receive(through, &ready);
-        const from = (try input).?.from;
+        const datagram = (try input).?;
         var expired: [4]CallTable.Expired = undefined;
-        result.* = try transport.advance(through, try Transport.monotonicMilliseconds(io), &expired, input);
+        result.* = try transport.advance(through, Transport.monotonicMilliseconds(io), &expired, input);
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(result.datagram == .accepted);
-        return from;
+        return datagram;
     }
 };
 
@@ -89,29 +89,28 @@ test "a wildcard node answers every packet from the address its request was sent
     defer nodes.deinit();
     const local = endpoint(&nodes.records[1]).address;
     try std.testing.expectEqual(@as(u8, 2), local.ip4.octets[3]);
-    const now_ms = try Transport.monotonicMilliseconds(io);
+    const now_ms = Transport.monotonicMilliseconds(io);
     const handle = try nodes.transports[0].startCall(io, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x42, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
 
     // WHOAREYOU, then PONG after the handshake. The caller matches both on the address it called.
+    try std.testing.expectEqualDeep(local, (try nodes.step(io, 1, &result)).to);
+    try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
+    try std.testing.expect(result.datagram.accepted == .handshake);
     _ = try nodes.step(io, 1, &result);
-    try std.testing.expectEqualDeep(@as(?types.Address, local), result.local);
-    try std.testing.expectEqualDeep(local, try nodes.step(io, 0, &result));
-    try std.testing.expect(result.event == .none);
-    _ = try nodes.step(io, 1, &result);
-    try std.testing.expectEqual(@as(u8, 1), result.standard_responses);
-    try std.testing.expectEqualDeep(local, try nodes.step(io, 0, &result));
-    try std.testing.expectEqual(handle, result.event.response.matched.handle);
+    try std.testing.expectEqual(@as(u8, 1), result.datagram.accepted.answered);
+    try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
+    try std.testing.expectEqual(handle, result.datagram.accepted.response.matched.handle);
 
     const request_id = try message.RequestId.init(&.{0x43});
     const talk: message.Message = .{ .talk_request = .{ .request_id = request_id, .protocol = "test", .request = "request" } };
     _ = try nodes.transports[0].startCall(io, endpoint(&nodes.records[1]), &nodes.records[1], &talk, now_ms);
     _ = try nodes.step(io, 1, &result);
-    try std.testing.expect(result.event.request.message == .talk_request);
+    const incoming = result.datagram.accepted.talk_request;
     const response: message.Message = .{ .talk_response = .{ .request_id = request_id, .response = "response" } };
-    try nodes.transports[1].sendResponse(io, result.event.request.peer, result.local, &response, now_ms);
-    try std.testing.expectEqualDeep(local, try nodes.step(io, 0, &result));
-    try std.testing.expectEqualStrings("response", result.event.response.matched.response.talk_response.response);
+    try nodes.transports[1].sendResponse(io, incoming.peer, incoming.to, &response, now_ms);
+    try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
+    try std.testing.expectEqualStrings("response", result.datagram.accepted.response.matched.response.talk_response.response);
 }
 
 test "requests leave the source to the kernel and replies pin it" {
@@ -123,15 +122,15 @@ test "requests leave the source to the kernel and replies pin it" {
     var vtable = io.vtable.*;
     vtable.operate = Pins.send;
     const recorded: std.Io = .{ .userdata = &pins, .vtable = &vtable };
-    const now_ms = try Transport.monotonicMilliseconds(io);
+    const now_ms = Transport.monotonicMilliseconds(io);
     _ = try nodes.transports[0].startCall(recorded, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x44, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
     // Request, WHOAREYOU, handshake answering it, PONG.
-    try std.testing.expectEqualDeep(loopback(1, nodes.transports[0].sockets.localAddress().port()), try nodes.step(recorded, 1, &result));
+    try std.testing.expectEqualDeep(loopback(1, nodes.transports[0].sockets.localAddress().port()), (try nodes.step(recorded, 1, &result)).from);
     _ = try nodes.step(recorded, 0, &result);
     _ = try nodes.step(recorded, 1, &result);
     _ = try nodes.step(recorded, 0, &result);
-    try std.testing.expect(result.event == .response);
+    try std.testing.expect(result.datagram.accepted == .response);
     try std.testing.expectEqualSlices(bool, &.{ false, true, true, true }, pins.pinned[0..pins.len]);
 }
 
@@ -144,16 +143,16 @@ test "a response arriving on another local address completes its call" {
     const other = loopback(3, caller.sockets.localAddress().port());
     const peer = endpoint(&nodes.records[1]);
     var output: [1_280]u8 = undefined;
-    const now_ms = try Transport.monotonicMilliseconds(io);
+    const now_ms = Transport.monotonicMilliseconds(io);
     const started = try caller.engine.startCall(peer, &nodes.records[1], &try ping(0x45, 1), now_ms, &output);
     try caller.transmit(io, peer.address, other, output[0..started.packet_length]);
     var result: Transport.AdvanceResult = undefined;
-    try std.testing.expectEqualDeep(other, try nodes.step(io, 1, &result));
-    _ = try nodes.step(io, 0, &result);
-    try std.testing.expectEqualDeep(@as(?types.Address, other), result.local);
+    try std.testing.expectEqualDeep(other, (try nodes.step(io, 1, &result)).from);
+    try std.testing.expectEqualDeep(other, (try nodes.step(io, 0, &result)).to);
     _ = try nodes.step(io, 1, &result);
-    try std.testing.expectEqualDeep(peer.address, try nodes.step(io, 0, &result));
-    try std.testing.expectEqualDeep(@as(?types.Address, other), result.local);
-    try std.testing.expectEqual(started.handle, result.event.response.matched.handle);
+    const answer = try nodes.step(io, 0, &result);
+    try std.testing.expectEqualDeep(peer.address, answer.from);
+    try std.testing.expectEqualDeep(other, answer.to);
+    try std.testing.expectEqual(started.handle, result.datagram.accepted.response.matched.handle);
     try std.testing.expectEqual(@as(usize, 0), caller.engine.calls.count());
 }

@@ -9,13 +9,10 @@ pub const Options = struct {
 
 /// Standalone std.Io driver. Waiting receives at most one datagram; protocol advancement uses
 /// the clock read after that wait. Dual-family sockets require Io concurrency support.
-pub fn step(transport: *Transport, io: std.Io, expired: []CallTable.Expired, options: Options) Transport.Error!Transport.AdvanceResult {
-    if (expired.len == 0) return error.MissingExpiryStorage;
+pub fn step(transport: *Transport, io: std.Io, expired_calls_out: []CallTable.Expired, options: Options) Transport.Error!Transport.AdvanceResult {
+    if (expired_calls_out.len == 0) return error.MissingExpiryStorage;
     const before_stamp = std.Io.Clock.Timestamp.now(io, .awake);
-    const before_ms = @divTrunc(before_stamp.raw.nanoseconds, std.time.ns_per_ms);
-    if (before_stamp.raw.nanoseconds < 0 or before_ms > std.math.maxInt(u64))
-        return .{ .failure = .{ .cause = error.ClockOutOfRange, .stage = .clock } };
-    const before: u64 = @intCast(before_ms);
+    const before: u64 = @intCast(@divTrunc(before_stamp.raw.nanoseconds, std.time.ns_per_ms));
     var deadline = before_stamp.addDuration(.{ .clock = .awake, .raw = .fromSeconds(1) });
     if (options.deadline) |limit| {
         std.debug.assert(limit.clock == .awake);
@@ -35,16 +32,7 @@ pub fn step(transport: *Transport, io: std.Io, expired: []CallTable.Expired, opt
         .raw = .fromMilliseconds(@intCast(wait_ms)),
         .clock = .awake,
     } })) |packet| packet else |err| err;
-    var clock_failure: ?error{ClockOutOfRange} = null;
-    const read = Transport.monotonicMilliseconds(io) catch |err| blk: {
-        clock_failure = err;
-        break :blk before;
-    };
-    var result = try transport.advance(io, @max(before, read), expired, input);
-    if (result.failure == null) if (clock_failure) |err| {
-        result.failure = .{ .cause = err, .stage = .clock };
-    };
-    return result;
+    return transport.advance(io, @max(before, Transport.monotonicMilliseconds(io)), expired_calls_out, input);
 }
 
 test {

@@ -25,31 +25,46 @@ receive_buffer: [constants.packet_size_max]u8 = undefined,
 pub const InitError = Engine.InitError || std.Io.RandomSecureError;
 pub const Error = Engine.Error || SocketPair.DatagramError ||
     SocketPair.SendError || error{
-    ClockOutOfRange,
     DestinationUnreachable,
     MissingExpiryStorage,
 };
 
 pub const StartResult = struct { started: bool = false, failure: ?Error = null };
 
-pub const FailureStage = enum { coordinator, clock, receive, process };
+pub const FailureStage = enum { receive, process };
 pub const Failure = struct { stage: FailureStage, cause: Error };
 
+pub const TalkRequest = struct {
+    peer: types.Endpoint,
+    message: message.TalkRequest,
+    /// The local address it arrived on. The response leaves from it.
+    to: types.Address,
+};
+
+pub const Accepted = union(enum) {
+    /// This node challenged the sender or answered its challenge.
+    handshake,
+    /// A PING or FINDNODE, answered with this many packets.
+    answered: u8,
+    /// For the owner to answer with `sendResponse`.
+    talk_request: TalkRequest,
+    response: Engine.AuthenticatedResponse,
+    /// The sender's challenge was valid but could not be answered, which ends the call it was for.
+    call_failed: Engine.Failed,
+};
+
 pub const DatagramResult = union(enum) {
-    timeout,
-    accepted,
+    /// No datagram was judged: none arrived, or a failure came first.
+    none,
     rejected: types.RejectReason,
+    accepted: Accepted,
 };
 
 pub const AdvanceResult = struct {
     now_ms: u64 = 0,
-    event: Engine.Event = .none,
-    datagram: DatagramResult = .timeout,
-    /// The local address the processed datagram was sent to. Replies leave from it.
-    local: ?types.Address = null,
-    calls_expired: usize = 0,
-    standard_responses: u8 = 0,
-    cancelled: bool = false,
+    expired_calls: []const CallTable.Expired = &.{},
+    datagram: DatagramResult = .none,
+    /// A local fault that cut the step short. The other fields hold what happened before it.
     failure: ?Failure = null,
 };
 
@@ -159,13 +174,14 @@ pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
     return self.sockets.receiveReadyDatagram(io, &self.receive_buffer, ready);
 }
 
-/// Expires once at the supplied time, then processes input and sends standard replies. Consume
-/// every result, including failures, before the next advance; events borrow protocol scratch.
-pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls: []CallTable.Expired, input: Input) Error!AdvanceResult {
-    if (expired_calls.len == 0) return error.MissingExpiryStorage;
-    var result: AdvanceResult = .{ .now_ms = now_ms };
-    const expired = self.engine.expire(now_ms, expired_calls);
-    result.calls_expired = expired;
+/// Steps the protocol once: the owner calls this each loop turn with the current time and at most
+/// one received datagram. Expires timed-out requests, processes the datagram and sends its replies.
+pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []CallTable.Expired, input: Input) Error!AdvanceResult {
+    if (expired_calls_out.len == 0) return error.MissingExpiryStorage;
+    var result: AdvanceResult = .{
+        .now_ms = now_ms,
+        .expired_calls = expired_calls_out[0..self.engine.expire(now_ms, expired_calls_out)],
+    };
     const datagram = input catch |err| switch (err) {
         error.Timeout => null,
         error.InvalidSourceAddress, error.InvalidDestinationAddress => blk: {
@@ -177,20 +193,14 @@ pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls: []CallT
             break :blk null;
         },
         else => {
-            recordFailure(&result, err, .receive);
+            result.failure = .{ .stage = .receive, .cause = err };
             return result;
         },
     };
     if (datagram) |packet| self.processDatagram(io, packet, &result) catch |err| {
-        recordFailure(&result, err, .process);
+        result.failure = .{ .stage = .process, .cause = err };
     };
     return result;
-}
-
-fn recordFailure(result: *AdvanceResult, err: Error, stage: FailureStage) void {
-    result.cancelled = result.cancelled or err == error.Canceled;
-    if (result.failure != null) return;
-    result.failure = .{ .cause = err, .stage = stage };
 }
 
 fn processDatagram(
@@ -207,53 +217,60 @@ fn processDatagram(
             return;
         },
     };
-    result.datagram = .accepted;
-    result.local = datagram.to;
-    result.event = accepted.event;
     const packet = self.send_buffer[0..accepted.packet_length];
     if (accepted.call) |handle| {
         std.debug.assert(packet.len > 0 and accepted.event == .none);
         // An unsent handshake fails its call now, so the owner records a local failure rather
         // than a remote timeout later. A local fault still fails the step.
         const sent = self.reply(io, datagram.from, datagram.to, packet) catch |err| {
-            result.event = self.engine.failCall(handle, error.HandshakeUnsent);
+            result.datagram = .{ .accepted = .{ .call_failed = self.engine.failCall(handle, error.HandshakeUnsent) } };
             return err;
         };
-        if (!sent) result.event = self.engine.failCall(handle, error.HandshakeUnsent);
+        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = self.engine.failCall(handle, error.HandshakeUnsent) } };
         return;
     }
-    if (packet.len > 0) _ = try self.reply(io, datagram.from, datagram.to, packet);
-    result.event = try self.handleEvent(io, accepted.event, datagram.to, result);
+    std.debug.assert((packet.len > 0) == (accepted.event == .none));
+    switch (accepted.event) {
+        .none => {
+            result.datagram = .{ .accepted = .handshake };
+            _ = try self.reply(io, datagram.from, datagram.to, packet);
+        },
+        .request => |*request| switch (request.message) {
+            .talk_request => |talk| result.datagram = .{ .accepted = .{ .talk_request = .{
+                .peer = request.peer,
+                .message = talk,
+                .to = datagram.to,
+            } } },
+            .ping, .find_node => {
+                result.datagram = .{ .accepted = .{ .answered = 0 } };
+                try self.sendStandardResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
+            },
+        },
+        .response => |response| result.datagram = .{ .accepted = .{ .response = response } },
+        .failed => |failed| result.datagram = .{ .accepted = .{ .call_failed = failed } },
+    }
 }
 
-fn handleEvent(
+fn sendStandardResponse(
     self: *Transport,
     io: std.Io,
-    event: Engine.Event,
-    local: types.Address,
-    result: *AdvanceResult,
-) Error!Engine.Event {
-    const request = switch (event) {
-        .request => |request| request,
-        else => return event,
-    };
-    switch (request.message) {
-        .talk_request => return event,
-        .ping, .find_node => {},
-    }
-    try self.engine.prepareStandardResponse(&request, &self.response);
+    request: *const Engine.AuthenticatedRequest,
+    to: types.Address,
+    now_ms: u64,
+    sent: *u8,
+) Error!void {
+    try self.engine.prepareStandardResponse(request, &self.response);
     for (0..types.findnode_response_packets_max) |_| {
         const packet_length = try self.engine.encodeNextStandardResponse(
             &self.send_buffer,
             &self.response,
-            result.now_ms,
+            now_ms,
         ) orelse break;
         // The destination refuses the remaining fragments too.
-        if (!try self.reply(io, request.peer.address, local, self.send_buffer[0..packet_length])) return .none;
-        result.standard_responses += 1;
+        if (!try self.reply(io, request.peer.address, to, self.send_buffer[0..packet_length])) return;
+        sent.* += 1;
     }
     std.debug.assert(self.response.complete());
-    return .none;
 }
 
 /// Sends a packet this step produced and returns false when its destination refuses it. The
@@ -266,12 +283,8 @@ fn reply(self: *Transport, io: std.Io, destination: types.Address, from: types.A
     return true;
 }
 
-pub fn monotonicMilliseconds(io: std.Io) error{ClockOutOfRange}!u64 {
-    const nanos = std.Io.Clock.awake.now(io).nanoseconds;
-    if (nanos < 0) return error.ClockOutOfRange;
-    const millis = @divTrunc(nanos, std.time.ns_per_ms);
-    if (millis > std.math.maxInt(u64)) return error.ClockOutOfRange;
-    return @intCast(millis);
+pub fn monotonicMilliseconds(io: std.Io) u64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
 comptime {

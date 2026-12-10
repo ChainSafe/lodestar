@@ -124,10 +124,14 @@ const Swarm = struct {
                         self.reply(datagram, out[0..length]);
                     }
                 },
-                .response, .failed => {
-                    var consumption: Engine.Event.Consumption = .{};
-                    if (node.lookup) |*lookup| consumption = lookup.onEvent(&node.core, &accepted.event, self.now_ms);
-                    if (!consumption.consumed) _ = node.maintenance.onEvent(&node.core, &accepted.event, self.now_ms);
+                .response => |*response| {
+                    var consumption: Engine.Consumption = .{};
+                    if (node.lookup) |*lookup| consumption = lookup.onResponse(&node.core, response, self.now_ms);
+                    if (!consumption.consumed) _ = node.maintenance.onResponse(&node.core, response, self.now_ms);
+                },
+                .failed => |failed| {
+                    const consumed = if (node.lookup) |*lookup| lookup.onFailure(&node.core, failed.handle) else false;
+                    if (!consumed) _ = node.maintenance.onFailure(&node.core, failed.handle, self.now_ms, .local);
                 },
             }
         }
@@ -527,8 +531,9 @@ fn observeResponse(
         &out,
     );
     try std.testing.expect(outcome == .accepted);
-    const consumed = controller.onEvent(core, &outcome.accepted.event, now_ms);
-    if (consumed.consumed and outcome.accepted.event.response.matched.terminal) {
+    const authenticated = &outcome.accepted.event.response;
+    const consumed = controller.onResponse(core, authenticated, now_ms);
+    if (consumed.consumed and authenticated.matched.terminal) {
         try std.testing.expectEqual(remote_record.node_id, consumed.responder.?.node_id);
     } else try std.testing.expect(consumed.responder == null);
     return consumed.consumed;
@@ -623,19 +628,9 @@ test "maintenance preserves unrelated events and does not monopolize a busy peer
     try std.testing.expect((try start(&controller, &core, &out, 1, 10)) == null);
     const started = (try start(&controller, &core, &out, 2, 20)).?;
     try std.testing.expect(!std.mem.eql(u8, &target.peer.node_id, &started.peer.node_id));
-    const unrelated_event = Engine.Event{ .failed = .{
-        .handle = unrelated.handle,
-        .peer = target.peer,
-        .reason = error.SessionRequired,
-    } };
-    try std.testing.expect(!controller.onEvent(&core, &unrelated_event, 21).consumed);
+    try std.testing.expect(!controller.onFailure(&core, unrelated.handle, 21, .local));
     try std.testing.expect(core.calls.cancel(unrelated.handle));
-    const owned_event = Engine.Event{ .failed = .{
-        .handle = started.call.handle,
-        .peer = started.peer,
-        .reason = error.SessionRequired,
-    } };
-    try std.testing.expect(controller.onEvent(&core, &owned_event, 21).consumed);
+    try std.testing.expect(controller.onFailure(&core, started.call.handle, 21, .local));
     try std.testing.expectEqual(@as(usize, 2), core.routing.count());
 }
 

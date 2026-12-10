@@ -422,8 +422,7 @@ fn completeNodes(
         .record = null,
         .node_records = records,
     };
-    const event = Engine.Event{ .response = response };
-    const consumed = operation.onEvent(core, &event, now_ms);
+    const consumed = operation.onResponse(core, &response, now_ms);
     try std.testing.expect(consumed.consumed);
     try std.testing.expectEqual(started.peer.node_id, consumed.responder.?.node_id);
 }
@@ -732,7 +731,7 @@ test "lookup evaluates each eligible filter once per selection and refreshes it 
     try std.testing.expectEqual([4]u8{ 0, 0, 1, 1 }, filter.calls);
 }
 
-test "lookup ignores stale events and releases owned calls on failure" {
+test "lookup ignores stale handles and releases owned calls on failure" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const seed = fakeEntry(1);
@@ -745,24 +744,14 @@ test "lookup ignores stale events and releases owned calls on failure" {
     const started = (try operation.startNext(&core, &out, try .init(&.{1}), 1)).?;
     var stale = started.call.handle;
     stale.generation += 1;
-    const unrelated = operation.onEvent(&core, &.{ .failed = .{
-        .handle = stale,
-        .peer = seed.peer,
-        .reason = error.SessionRequired,
-    } }, 2);
-    try std.testing.expect(!unrelated.consumed);
-    try std.testing.expect(unrelated.responder == null);
+    try std.testing.expect(!operation.onFailure(&core, stale));
     try std.testing.expectEqual(@as(usize, 1), operation.waitingCount());
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
 
-    const event: Engine.Event = .{ .failed = .{ .handle = started.call.handle, .peer = seed.peer, .reason = error.SessionRequired } };
-    const consumed = operation.onEvent(&core, &event, 2);
-    try std.testing.expect(consumed.consumed);
-    try std.testing.expect(consumed.responder == null);
+    try std.testing.expect(operation.onFailure(&core, started.call.handle));
     try std.testing.expectEqual(@as(usize, 0), operation.waitingCount());
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
     try std.testing.expect(core.routing.get(&seed.peer.node_id) == null);
-    try std.testing.expect(!operation.onEvent(&core, &event, 3).consumed);
     try std.testing.expect(!operation.onFailure(&core, started.call.handle));
 }
 

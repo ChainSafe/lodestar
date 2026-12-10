@@ -46,28 +46,30 @@ const Node = struct {
     verified_logged: usize,
 
     fn step(self: *Node, io: std.Io, expired: []CallTable.Expired) !void {
-        const now_ms = try Transport.monotonicMilliseconds(io);
+        const now_ms = Transport.monotonicMilliseconds(io);
         self.logRouting(now_ms);
         const probe = try self.transport.startMaintenance(io, &self.maintenance, now_ms);
         if (probe.failure) |err| log.info("probe_unsent now_ms={d} reason={s}", .{ now_ms, @errorName(err) });
         try self.advanceLookup(io, now_ms);
 
         const result = try discv5.driver.step(&self.transport, io, expired, .{ .deadline = self.deadline() });
-        for (expired[0..result.calls_expired]) |call| self.onExpired(&call, result.now_ms);
+        for (result.expired_calls) |call| self.onExpired(&call, result.now_ms);
         switch (result.datagram) {
-            .timeout => {},
-            .accepted => log.debug("accepted now_ms={d} responses={d} event={s}", .{ result.now_ms, result.standard_responses, @tagName(result.event) }),
+            .none => {},
             .rejected => |reason| log.info("rejected now_ms={d} reason={s}", .{ result.now_ms, @tagName(reason) }),
+            .accepted => |*accepted| {
+                log.debug("accepted now_ms={d} outcome={s}", .{ result.now_ms, @tagName(accepted.*) });
+                switch (accepted.*) {
+                    .handshake, .answered => {},
+                    .talk_request => |*talk| try self.answerTalk(io, talk, result.now_ms),
+                    .response => |*response| self.onResponse(response, result.now_ms),
+                    .call_failed => |*failed| self.onCallFailed(failed, result.now_ms),
+                }
+            },
         }
         if (result.failure) |failure| {
             log.warn("step_failed now_ms={d} stage={s} cause={s}", .{ result.now_ms, @tagName(failure.stage), @errorName(failure.cause) });
-            // A failed step may still hold the request it could not answer, so its event is dropped.
-            return if (failure.stage == .process) {} else failure.cause;
-        }
-        switch (result.event) {
-            .none => {},
-            .request => |*request| try self.answerTalk(io, request, result.local.?, result.now_ms),
-            .response, .failed => self.onCallEvent(&result.event, result.now_ms),
+            if (failure.stage != .process or failure.cause == error.Canceled) return failure.cause;
         }
     }
 
@@ -92,40 +94,42 @@ const Node = struct {
         return .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, ms) * std.time.ns_per_ms) };
     }
 
-    fn answerTalk(self: *Node, io: std.Io, request: *const Engine.AuthenticatedRequest, local: types.Address, now_ms: u64) !void {
-        const talk = switch (request.message) {
-            .talk_request => |talk| talk,
-            // Transport answers these itself and returns them only from a failed step.
-            .ping, .find_node => unreachable,
-        };
-        log.info("talk_request now_ms={d} peer={x} protocol={s}", .{ now_ms, request.peer.node_id[0..8], talk.protocol });
-        const response: message.Message = .{ .talk_response = .{ .request_id = talk.request_id, .response = &.{} } };
-        self.transport.sendResponse(io, request.peer, local, &response, now_ms) catch |err| switch (err) {
-            error.DestinationUnreachable => log.info("talk_response_unsent now_ms={d} peer={x}", .{ now_ms, request.peer.node_id[0..8] }),
+    fn answerTalk(self: *Node, io: std.Io, talk: *const Transport.TalkRequest, now_ms: u64) !void {
+        log.info("talk_request now_ms={d} peer={x} protocol={s}", .{ now_ms, talk.peer.node_id[0..8], talk.message.protocol });
+        const response: message.Message = .{ .talk_response = .{ .request_id = talk.message.request_id, .response = &.{} } };
+        self.transport.sendResponse(io, talk.peer, talk.to, &response, now_ms) catch |err| switch (err) {
+            error.DestinationUnreachable => log.info("talk_response_unsent now_ms={d} peer={x}", .{ now_ms, talk.peer.node_id[0..8] }),
             else => return err,
         };
     }
 
-    fn onCallEvent(self: *Node, event: *const Engine.Event, now_ms: u64) void {
+    fn onResponse(self: *Node, response: *const Engine.AuthenticatedResponse, now_ms: u64) void {
         const engine = &self.transport.engine;
-        var owner: []const u8 = "none";
-        if (self.maintenance.onEvent(engine, event, now_ms).consumed) {
-            owner = "maintenance";
-        } else if (self.lookup_active) {
-            if (self.lookup.onEvent(engine, event, now_ms).consumed) owner = "lookup";
-        }
-        switch (event.*) {
-            .response => |*response| log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
-                now_ms,
-                response.peer.node_id[0..8],
-                @tagName(response.matched.response),
-                response.node_records.len,
-                response.matched.terminal,
-                owner,
-            }),
-            .failed => |failed| log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner }),
-            .none, .request => unreachable,
-        }
+        const owner = if (self.maintenance.onResponse(engine, response, now_ms).consumed)
+            "maintenance"
+        else if (self.lookup_active and self.lookup.onResponse(engine, response, now_ms).consumed)
+            "lookup"
+        else
+            "none";
+        log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
+            now_ms,
+            response.peer.node_id[0..8],
+            @tagName(response.matched.response),
+            response.node_records.len,
+            response.matched.terminal,
+            owner,
+        });
+    }
+
+    fn onCallFailed(self: *Node, failed: *const Engine.Failed, now_ms: u64) void {
+        const engine = &self.transport.engine;
+        const owner = if (self.maintenance.onFailure(engine, failed.handle, now_ms, .local))
+            "maintenance"
+        else if (self.lookup_active and self.lookup.onFailure(engine, failed.handle))
+            "lookup"
+        else
+            "none";
+        log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner });
     }
 
     fn onExpired(self: *Node, call: *const CallTable.Expired, now_ms: u64) void {
@@ -224,7 +228,7 @@ pub fn main(init: std.process.Init) !void {
     try node.transport.init(init.gpa, io, sockets, key, record, .{});
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
-    const now_ms = try Transport.monotonicMilliseconds(io);
+    const now_ms = Transport.monotonicMilliseconds(io);
     try node.maintenance.init(now_ms, .{}, node.transport.sockets.mode());
     node.lookup_active = false;
     node.lookup_due_ms = null;

@@ -22,7 +22,7 @@ test "maintenance retains a routing incumbent that answers through Transport" {
     try pair.init(std.testing.io, 1_000, true);
     defer pair.deinit();
     try pair.fillBucket();
-    const now_ms = try Transport.monotonicMilliseconds(std.testing.io);
+    const now_ms = Transport.monotonicMilliseconds(std.testing.io);
     var controller: Maintenance = undefined;
     try controller.init(now_ms, .{}, .ip4);
     defer controller.cancel(&pair.transport_a.engine);
@@ -32,10 +32,9 @@ test "maintenance retains a routing incumbent that answers through Transport" {
     try pair.transport_a.transmit(std.testing.io, started.peer.address, null, out[0..started.call.packet_length]);
     var expired: [4]CallTable.Expired = undefined;
     const answered = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), answered.standard_responses);
+    try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(completed.event == .response);
-    try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &completed.event, completed.now_ms).consumed);
+    try std.testing.expect(controller.onResponse(&pair.transport_a.engine, &completed.datagram.accepted.response, completed.now_ms).consumed);
     try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
     try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
     try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
@@ -51,16 +50,15 @@ test "transport completes a cold call through challenge and handshake" {
         .request_id = try message.RequestId.init(&.{0x42}),
         .enr_sequence = pair.record_a.sequence,
     } };
-    const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, try Transport.monotonicMilliseconds(std.testing.io));
+    const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
     var expired: [4]CallTable.Expired = undefined;
-    try std.testing.expect((try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).event == .none);
-    try std.testing.expect((try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).event == .none);
+    try std.testing.expect((try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
+    try std.testing.expect((try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
     const request_step = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), request_step.standard_responses);
+    try std.testing.expectEqual(@as(u8, 1), request_step.datagram.accepted.answered);
     const response_step = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(response_step.event == .response);
-    try std.testing.expectEqual(handle, response_step.event.response.matched.handle);
-    try std.testing.expect(response_step.event.response.matched.response == .pong);
+    try std.testing.expectEqual(handle, response_step.datagram.accepted.response.matched.handle);
+    try std.testing.expect(response_step.datagram.accepted.response.matched.response == .pong);
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
 }
 
@@ -75,24 +73,21 @@ test "transport leaves TALK response policy with the application" {
         .protocol = "test",
         .request = "request",
     } };
-    const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, try Transport.monotonicMilliseconds(std.testing.io));
+    const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
     var expired: [4]CallTable.Expired = undefined;
     const received = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(received.event == .request);
-    try std.testing.expect(received.event.request.message == .talk_request);
-    try std.testing.expectEqual(@as(u8, 0), received.standard_responses);
+    try std.testing.expect(received.datagram.accepted == .talk_request);
 
     const response = message.Message{ .talk_response = .{
         .request_id = request_id,
         .response = "response",
     } };
-    try pair.transport_b.sendResponse(std.testing.io, endpoint(&pair.record_a), received.local, &response, try Transport.monotonicMilliseconds(std.testing.io));
+    try pair.transport_b.sendResponse(std.testing.io, endpoint(&pair.record_a), received.datagram.accepted.talk_request.to, &response, Transport.monotonicMilliseconds(std.testing.io));
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(completed.event == .response);
-    try std.testing.expectEqual(handle, completed.event.response.matched.handle);
+    try std.testing.expectEqual(handle, completed.datagram.accepted.response.matched.handle);
     try std.testing.expectEqualStrings(
         "response",
-        completed.event.response.matched.response.talk_response.response,
+        completed.datagram.accepted.response.matched.response.talk_response.response,
     );
 }
 
@@ -117,12 +112,11 @@ test "transport releases a malformed datagram before the next step" {
         .request_id = try message.RequestId.init(&.{0x44}),
         .enr_sequence = pair.record_b.sequence,
     } };
-    const handle = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, try Transport.monotonicMilliseconds(std.testing.io));
+    const handle = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, Transport.monotonicMilliseconds(std.testing.io));
     const answered = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), answered.standard_responses);
+    try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
     const completed = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(completed.event == .response);
-    try std.testing.expectEqual(handle, completed.event.response.matched.handle);
+    try std.testing.expectEqual(handle, completed.datagram.accepted.response.matched.handle);
 }
 
 test "transport drops replies its destination refuses and keeps the step's expiries" {
@@ -142,18 +136,16 @@ test "transport drops replies its destination refuses and keeps the step's expir
             0,
             &output,
         );
-        _ = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, try Transport.monotonicMilliseconds(std.testing.io));
+        _ = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, Transport.monotonicMilliseconds(std.testing.io));
         try waitForDatagram(pair.transport_a.sockets.primary());
         // A challenge answers the cold request and a PONG the established one.
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle } };
         var expired: [4]CallTable.Expired = undefined;
         const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
-        try std.testing.expect(result.datagram == .accepted);
-        try std.testing.expect(result.event == .none);
-        try std.testing.expectEqual(@as(u8, 0), result.standard_responses);
+        try std.testing.expect(if (established) result.datagram.accepted.answered == 0 else result.datagram.accepted == .handshake);
         try std.testing.expectEqual(@as(usize, 1), host.send_calls);
-        try std.testing.expectEqual(@as(usize, 1), result.calls_expired);
+        try std.testing.expectEqual(@as(usize, 1), result.expired_calls.len);
         try std.testing.expectEqual(expiring.handle, expired[0].handle);
     }
 }
@@ -166,7 +158,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         defer pair.deinit();
         try pair.fillBucket();
         const incumbent = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
-        const now_ms = try Transport.monotonicMilliseconds(std.testing.io);
+        const now_ms = Transport.monotonicMilliseconds(std.testing.io);
         var controller: Maintenance = undefined;
         try controller.init(now_ms, .{}, .ip4);
         defer controller.cancel(&pair.transport_a.engine);
@@ -185,10 +177,10 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try std.testing.expectEqual(@as(u64, @intFromBool(send_failure == error.SystemResources)), dropped.datagrams[pressure]);
         try std.testing.expectEqual(send_failure == error.SystemResources, dropped.bytes[pressure] > 0);
         try std.testing.expectEqual(@as(usize, 1), host.send_calls);
-        try std.testing.expect(unsent.event == .failed);
-        try std.testing.expectEqual(started.call.handle, unsent.event.failed.handle);
+        const failed = unsent.datagram.accepted.call_failed;
+        try std.testing.expectEqual(started.call.handle, failed.handle);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-        try std.testing.expect(controller.onEvent(&pair.transport_a.engine, &unsent.event, unsent.now_ms).consumed);
+        try std.testing.expect(controller.onFailure(&pair.transport_a.engine, failed.handle, unsent.now_ms, .local));
         try std.testing.expect(pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
         try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
         try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
@@ -216,20 +208,20 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
     var expired: [4]CallTable.Expired = undefined;
-    const result = try pair.transport_a.advance(faults.io(), try Transport.monotonicMilliseconds(faults.io()), &expired, pair.transport_a.receive(faults.io(), &eligible));
+    const result = try pair.transport_a.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, pair.transport_a.receive(faults.io(), &eligible));
     try std.testing.expect(result.failure == null);
-    try std.testing.expectEqual(@as(usize, 1), result.calls_expired);
+    try std.testing.expectEqual(@as(usize, 1), result.expired_calls.len);
     try std.testing.expectEqual(started.handle, expired[0].handle);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try pair.transport_b.sockets.sendTo(std.testing.io, pair.transport_a.sockets.localAddress(), null, &.{0xff}, 1280);
-    const late = try pair.transport_a.advance(faults.io(), try Transport.monotonicMilliseconds(faults.io()), &expired, pair.transport_a.receive(faults.io(), &eligible));
-    try std.testing.expect(late.datagram == .timeout and late.failure == null);
+    const late = try pair.transport_a.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, pair.transport_a.receive(faults.io(), &eligible));
+    try std.testing.expect(late.datagram == .none and late.failure == null);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try waitForDatagram(pair.transport_a.sockets.primary());
     eligible = .{ true, false };
-    const next = try pair.transport_a.advance(std.testing.io, try Transport.monotonicMilliseconds(std.testing.io), &expired, pair.transport_a.receive(std.testing.io, &eligible));
+    const next = try pair.transport_a.advance(std.testing.io, Transport.monotonicMilliseconds(std.testing.io), &expired, pair.transport_a.receive(std.testing.io, &eligible));
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
-    try std.testing.expectEqual(@as(usize, 0), next.calls_expired);
+    try std.testing.expectEqual(@as(usize, 0), next.expired_calls.len);
 }
 
 test "discovery ready steps retain one family mask through the drain" {
@@ -250,16 +242,16 @@ test "discovery ready steps retain one family mask through the drain" {
     var faults: fault_io = .{ .receive = .{ .socket = transport.sockets.values[1].?.handle } };
     var eligible: [2]bool = .{ true, false };
     var expired: [4]CallTable.Expired = undefined;
-    const first = try transport.advance(faults.io(), try Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
+    const first = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
     try std.testing.expect(first.datagram == .rejected and first.failure == null);
-    const empty = try transport.advance(faults.io(), try Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
-    try std.testing.expect(empty.datagram == .timeout and empty.failure == null);
+    const empty = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
+    try std.testing.expect(empty.datagram == .none and empty.failure == null);
     try std.testing.expectEqual([2]bool{ false, false }, eligible);
     const reads = faults.receive_calls;
-    _ = try transport.advance(faults.io(), try Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
+    _ = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
     try std.testing.expectEqual(reads, faults.receive_calls);
     eligible = .{ false, true };
-    const next = try transport.advance(std.testing.io, try Transport.monotonicMilliseconds(std.testing.io), &expired, transport.receive(std.testing.io, &eligible));
+    const next = try transport.advance(std.testing.io, Transport.monotonicMilliseconds(std.testing.io), &expired, transport.receive(std.testing.io, &eligible));
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
 }
 
@@ -306,15 +298,22 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     var expired: [4]CallTable.Expired = undefined;
     for (0..200) |_| {
         for (0..Lookup.parallelism) |_| {
-            const started = try origin.startLookup(io, &lookup, try Transport.monotonicMilliseconds(io));
+            const started = try origin.startLookup(io, &lookup, Transport.monotonicMilliseconds(io));
             try std.testing.expectEqual(@as(?Transport.Error, null), started.failure);
             if (!started.started) break;
         }
         if (lookup.isFinished()) break;
         const stepped = try driver.step(origin, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
         try std.testing.expect(stepped.failure == null);
-        for (expired[0..stepped.calls_expired]) |call| _ = lookup.onFailure(&origin.engine, call.handle);
-        _ = lookup.onEvent(&origin.engine, &stepped.event, stepped.now_ms);
+        for (stepped.expired_calls) |call| _ = lookup.onFailure(&origin.engine, call.handle);
+        switch (stepped.datagram) {
+            .accepted => |*accepted| switch (accepted.*) {
+                .response => |*response| _ = lookup.onResponse(&origin.engine, response, stepped.now_ms),
+                .call_failed => |failed| _ = lookup.onFailure(&origin.engine, failed.handle),
+                else => {},
+            },
+            else => {},
+        }
         for (transports[1..]) |*transport| {
             const answered = try driver.step(transport, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
             try std.testing.expect(answered.failure == null);

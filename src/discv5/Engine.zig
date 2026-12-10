@@ -68,13 +68,13 @@ pub const Event = union(enum) {
     request: AuthenticatedRequest,
     response: AuthenticatedResponse,
     failed: Failed,
+};
 
-    pub const Consumption = struct {
-        consumed: bool = false,
-        /// Copies the owner's known record before a terminal response releases its state.
-        /// The authenticated endpoint remains in the response event.
-        responder: ?enr.Record = null,
-    };
+pub const Consumption = struct {
+    consumed: bool = false,
+    /// Copies the owner's known record before a terminal response releases its state.
+    /// The authenticated endpoint remains in the response.
+    responder: ?enr.Record = null,
 };
 
 pub const Failed = struct {
@@ -339,22 +339,22 @@ fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
 }
 
 /// Expires calls, challenges, and sessions. Every call expiry is returned to its host owner in
-/// `expired_calls`, and their count is the result.
+/// `expired_calls_out`, and their count is the result.
 pub fn expire(
     self: *Engine,
     now_ms: u64,
-    expired_calls: []CallTable.Expired,
+    expired_calls_out: []CallTable.Expired,
 ) usize {
     _ = self.channel.expire(now_ms);
-    return self.calls.expire(now_ms, expired_calls);
+    return self.calls.expire(now_ms, expired_calls_out);
 }
 
 /// Cancels a live call that cannot proceed and reports the failure to its owner.
-pub fn failCall(self: *Engine, handle: CallTable.Handle, reason: Error) Event {
+pub fn failCall(self: *Engine, handle: CallTable.Handle, reason: Error) Failed {
     const peer = self.calls.endpoint(handle) orelse unreachable;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
-    return .{ .failed = .{ .handle = handle, .peer = peer, .reason = reason } };
+    return .{ .handle = handle, .peer = peer, .reason = reason };
 }
 
 pub fn confirmPeer(
@@ -422,7 +422,7 @@ fn recoverCall(
         .random = self.csprng.random(),
         .now_ms = now_ms,
     }) catch |err| {
-        return .{ .accepted = .{ .event = self.failCall(handle, err) } };
+        return .{ .accepted = .{ .event = .{ .failed = self.failCall(handle, err) } } };
     };
     return .{ .accepted = .{ .packet_length = sealed.packet_length, .call = handle } };
 }
