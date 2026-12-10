@@ -12,14 +12,17 @@ const RefCount = @import("../utils/ref_count.zig").RefCount;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 
+/// The first 36 bytes of a validator's `pq_data`, which no other validator may register
+pub const PqPubkey = [36]u8;
+
 const PqPubkeyContext = struct {
     hash_key: HashKey,
 
-    pub fn hash(self: PqPubkeyContext, pq_pubkey: [32]u8) u64 {
+    pub fn hash(self: PqPubkeyContext, pq_pubkey: PqPubkey) u64 {
         return std.hash.SipHash64(1, 3).toInt(&pq_pubkey, &self.hash_key);
     }
 
-    pub fn eql(_: PqPubkeyContext, a: [32]u8, b: [32]u8) bool {
+    pub fn eql(_: PqPubkeyContext, a: PqPubkey, b: PqPubkey) bool {
         return std.mem.eql(u8, &a, &b);
     }
 };
@@ -34,7 +37,7 @@ pub const PqPubkeyRegistrants = struct {
 
     allocator: Allocator,
     /// Index into `registrants` of the latest registrant of each PQ public key
-    heads: std.HashMapUnmanaged([32]u8, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage) = .empty,
+    heads: std.HashMapUnmanaged(PqPubkey, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage) = .empty,
     /// Linked lists of the registrants of each PQ public key
     registrants: std.ArrayListUnmanaged(Registrant) = .empty,
     context: PqPubkeyContext,
@@ -68,14 +71,14 @@ pub const PqPubkeyRegistrants = struct {
         return self.generation;
     }
 
-    pub fn add(self: *PqPubkeyRegistrants, io: std.Io, pq_pubkey: [32]u8, validator_index: u64) !void {
+    pub fn add(self: *PqPubkeyRegistrants, io: std.Io, pq_pubkey: PqPubkey, validator_index: u64) !void {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         try self.addUnlocked(pq_pubkey, validator_index);
     }
 
     /// Caller must hold `lock` exclusively
-    pub fn addUnlocked(self: *PqPubkeyRegistrants, pq_pubkey: [32]u8, validator_index: u64) !void {
+    pub fn addUnlocked(self: *PqPubkeyRegistrants, pq_pubkey: PqPubkey, validator_index: u64) !void {
         try self.registrants.ensureUnusedCapacity(self.allocator, 1);
         const entry = try self.heads.getOrPutContext(self.allocator, pq_pubkey, self.context);
         var next: u32 = none;
@@ -98,7 +101,7 @@ pub const PqPubkeyRegistrants = struct {
         self: *PqPubkeyRegistrants,
         allocator: Allocator,
         io: std.Io,
-        pq_pubkey: [32]u8,
+        pq_pubkey: PqPubkey,
         out: *std.ArrayListUnmanaged(u64),
     ) !void {
         self.lock.lockSharedUncancelable(io);

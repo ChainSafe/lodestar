@@ -7,6 +7,7 @@ const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const pq_registration_cache = @import("../cache/pq_registration_cache.zig");
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
 const PqRegistrationPositionsRc = pq_registration_cache.PqRegistrationPositionsRc;
+const PqPubkey = pq_registration_cache.PqPubkey;
 
 /// Positions of `state`'s validator PQ registrations, built on first use
 fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
@@ -69,7 +70,7 @@ fn ensureRegistrantsSeeded(comptime fork: ForkSeq, io: std.Io, epoch_cache: *Epo
     var it = registrations.iteratorReadonly(0);
     for (0..len) |_| {
         const reg = try it.nextValue();
-        try registrants.addUnlocked(reg.pq_data[0..32].*, reg.validator_index);
+        try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the seeded generation holds for all of them
     rc.instance.seeded_generation = registrants.generation;
@@ -82,7 +83,7 @@ pub fn isPqPubkeyRegisteredByOther(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     validator_index: ct.primitive.ValidatorIndex.Type,
-    pq_pubkey: [32]u8,
+    pq_pubkey: PqPubkey,
 ) !bool {
     try ensureRegistrantsSeeded(fork, io, epoch_cache, state);
     const allocator = epoch_cache.allocator;
@@ -99,7 +100,7 @@ pub fn isPqPubkeyRegisteredByOther(
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
-        if (std.mem.eql(u8, reg.pq_data[0..32], &pq_pubkey)) return true;
+        if (std.mem.eql(u8, reg.pq_data[0..36], &pq_pubkey)) return true;
     }
     return false;
 }
@@ -111,11 +112,11 @@ pub fn upsertValidatorPqRegistration(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     validator_index: ct.primitive.ValidatorIndex.Type,
-    pq_data: [64]u8,
+    pq_data: [72]u8,
 ) !void {
     try ensureRegistrantsSeeded(fork, io, epoch_cache, state);
     const positions = try mutablePositions(fork, epoch_cache, state);
-    try epoch_cache.pubkey_cache.pq_registrants.add(io, pq_data[0..32].*, validator_index);
+    try epoch_cache.pubkey_cache.pq_registrants.add(io, pq_data[0..36].*, validator_index);
 
     var registrations = try state.inner.get("validator_pq_registrations");
     const reg: ForkTypes(fork).ValidatorPQRegistration.Type = .{

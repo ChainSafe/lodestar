@@ -1,6 +1,6 @@
 import {FAR_FUTURE_EPOCH} from "@lodestar/params";
 import {heze} from "@lodestar/types";
-import {byteArrayEquals, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze} from "../types.js";
 import {hasExecutionWithdrawalCredential, isValidatorKnown} from "../util/electra.js";
 import {isPqPubkeyRegisteredByOther, upsertValidatorPqRegistration} from "../util/heze.js";
@@ -25,8 +25,8 @@ export function processValidatorPqRegistrationRequest(
     return;
   }
 
-  const pqPubkey = request.pqData.subarray(0, 32);
-  const pqPubkeyHex = toRootHex(pqPubkey);
+  const pqPubkey = request.pqData.subarray(0, 36);
+  const pqPubkeyHex = toHex(pqPubkey);
   if (isPqPubkeyRegisteredByOther(state, validatorIndex, pqPubkey, pqPubkeyHex)) {
     return;
   }

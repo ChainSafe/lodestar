@@ -1,5 +1,5 @@
-import {BLSPubkey, RootHex, ValidatorIndex, ssz} from "@lodestar/types";
-import {byteArrayEquals, toRootHex} from "@lodestar/utils";
+import {BLSPubkey, ValidatorIndex, ssz} from "@lodestar/types";
+import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
 import {CachedBeaconStateHeze} from "../types.js";
 
@@ -45,7 +45,7 @@ function seedPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegi
   }
   state.validatorPqRegistrations.commit();
   for (const registration of state.validatorPqRegistrations.getAllReadonlyValues()) {
-    pqPubkeyRegistrants.add(toRootHex(registration.pqData.subarray(0, 32)), registration.validatorIndex);
+    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
   positions.seeded = true;
@@ -58,7 +58,7 @@ export function isPqPubkeyRegisteredByOther(
   state: CachedBeaconStateHeze,
   validatorIndex: ValidatorIndex,
   pqPubkey: Uint8Array,
-  pqPubkeyHex: RootHex
+  pqPubkeyHex: string
 ): boolean {
   const positions = getPqRegistrationPositions(state);
   seedPqPubkeyRegistrants(state, positions);
@@ -74,7 +74,7 @@ export function isPqPubkeyRegisteredByOther(
     if (registration.validatorIndex !== candidate) {
       throw Error(`PQ registration positions out of sync validatorIndex=${candidate} position=${position}`);
     }
-    if (byteArrayEquals(registration.pqData.subarray(0, 32), pqPubkey)) {
+    if (byteArrayEquals(registration.pqData.subarray(0, 36), pqPubkey)) {
       return true;
     }
   }
@@ -88,7 +88,7 @@ export function upsertValidatorPqRegistration(
   state: CachedBeaconStateHeze,
   validatorIndex: ValidatorIndex,
   pqData: Uint8Array,
-  pqPubkeyHex: RootHex
+  pqPubkeyHex: string
 ): void {
   const positions = getMutablePqRegistrationPositions(state);
   seedPqPubkeyRegistrants(state, positions);
