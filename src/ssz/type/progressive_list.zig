@@ -25,9 +25,6 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
         if (_opts.chunked_leaf and !isBasicType(ST)) {
             @compileError("chunked_leaf requires basic elements");
         }
-        if (_opts.limit == 0) {
-            @compileError("limit must be greater than 0");
-        }
     }
 
     return struct {
@@ -465,9 +462,6 @@ pub fn VariableProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) 
         }
         if (_opts.chunked_leaf) {
             @compileError("chunked_leaf requires basic elements");
-        }
-        if (_opts.limit == 0) {
-            @compileError("limit must be greater than 0");
         }
     }
     return struct {
