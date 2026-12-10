@@ -107,3 +107,32 @@ test "rotateEpochParticipation moves flags and resets current participation" {
         try std.testing.expectEqual(@as(u8, 0), try current.get(index));
     }
 }
+
+// An entry costs one stake-sized deposit to add, so its pool footprint bounds how cheaply the
+// pool can be filled. One node per element plus its share of the list spine is the floor.
+test "pending deposits and builders take one pool node per element" {
+    const allocator = std.testing.allocator;
+    const count = 1024;
+
+    inline for (.{ ct.electra.PendingDeposits, ct.gloas.PendingDeposits, ct.gloas.Builders }) |List| {
+        var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = pool_size });
+        defer pool.deinit();
+
+        var list: List.Type = .empty;
+        defer list.deinit(allocator);
+        for (0..count) |i| {
+            var element = List.Element.default_value;
+            std.mem.writeInt(u64, element.pubkey[0..8], i, .little);
+            try list.append(allocator, element);
+        }
+
+        const before = pool.getNodesInUse();
+        const root = try List.tree.fromValue(&pool, &list);
+        defer pool.unref(root);
+        try pool.ref(root);
+
+        const nodes = pool.getNodesInUse() - before;
+        try std.testing.expect(nodes >= count);
+        try std.testing.expect(nodes <= 2 * count + 64);
+    }
+}

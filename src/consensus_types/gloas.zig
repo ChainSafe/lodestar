@@ -222,7 +222,7 @@ pub const LightClientOptimisticUpdate = ssz.FixedContainerType(struct {
 // Alias for builder indices (Uint64 like ValidatorIndex)
 pub const BuilderIndex = p.Uint64;
 
-pub const Builder = ssz.FixedContainerType(struct {
+pub const Builder = ssz.StructContainerType(struct {
     pubkey: p.BLSPubkey,
     version: p.Uint8,
     execution_address: p.ExecutionAddress,

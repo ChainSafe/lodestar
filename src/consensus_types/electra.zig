@@ -63,7 +63,7 @@ pub const ExecutionPayloadHeader = deneb.ExecutionPayloadHeader;
 pub const VersionedHashes = deneb.VersionedHashes;
 pub const BlobKZGCommitments = deneb.BlobKZGCommitments;
 
-pub const PendingDeposit = ssz.FixedContainerType(struct {
+pub const PendingDeposit = ssz.StructContainerType(struct {
     pubkey: p.BLSPubkey,
     withdrawal_credentials: p.Bytes32,
     amount: p.Gwei,
