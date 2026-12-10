@@ -16,7 +16,7 @@ const Datagram = struct {
 
 const Pair = struct {
     nodes: [2]Channel,
-    randoms: [2]std.Random.DefaultCsprng = .{ .init(support.seed(1)), .init(support.seed(2)) },
+    randoms: [2]std.Random.DefaultCsprng,
     records: [2]enr.Record,
     scratch: Channel.Scratch = .{},
     challenges: [2][constants.whoareyou_packet_size]u8,
@@ -24,7 +24,12 @@ const Pair = struct {
     replies: [2]Datagram = .{ .{}, .{} },
 
     fn init(self: *Pair) !void {
-        self.* = .{ .nodes = undefined, .records = undefined, .challenges = undefined };
+        self.* = .{
+            .nodes = undefined,
+            .randoms = .{ .init(support.seed(1)), .init(support.seed(2)) },
+            .records = undefined,
+            .challenges = undefined,
+        };
         for (0..2) |index| {
             const key = try support.keyPair(@intCast(0x11 + index * 0x11));
             self.records[index] = try enr.Record.initTrusted(&key, 1, support.loopback(@intCast(index + 1), @intCast(9_001 + index)));
