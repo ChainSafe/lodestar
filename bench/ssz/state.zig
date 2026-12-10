@@ -1,7 +1,6 @@
 const std = @import("std");
 // TODO make this fork-agnostic
 const BeaconState = @import("consensus_types").fulu.BeaconState;
-const ssz = @import("ssz");
 const zbench = @import("zbench");
 const download_era_options = @import("download_era_options");
 const era = @import("era");
@@ -75,27 +74,6 @@ const ValidateState = struct {
     }
 };
 
-const HashState = struct {
-    state: *BeaconState.Type,
-    pub fn run(self: *HashState, allocator: std.mem.Allocator) void {
-        var scratch = ssz.Hasher(BeaconState).init(allocator) catch unreachable;
-        defer scratch.deinit(allocator);
-
-        var out: [32]u8 = undefined;
-        ssz.Hasher(BeaconState).hash(&scratch, self.state, &out) catch unreachable;
-    }
-};
-
-const HashStateNoAlloc = struct {
-    state: *BeaconState.Type,
-    scratch: *ssz.HasherData,
-    pub fn run(self: *HashStateNoAlloc, allocator: std.mem.Allocator) void {
-        _ = allocator;
-        var out: [32]u8 = undefined;
-        ssz.Hasher(BeaconState).hash(self.scratch, self.state, &out) catch unreachable;
-    }
-};
-
 const HashStateOneshot = struct {
     state: *BeaconState.Type,
     pub fn run(self: *HashStateOneshot, _: std.mem.Allocator) void {
@@ -152,18 +130,6 @@ pub fn main(init: std.process.Init) !void {
 
     const validate_state = ValidateState{ .bytes = state_bytes };
     try bench.addParam("validate state", &validate_state, .{});
-
-    const hash_state = HashState{ .state = state };
-    try bench.addParam("hash state", &hash_state, .{});
-
-    var scratch = ssz.Hasher(BeaconState).init(allocator) catch unreachable;
-    defer scratch.deinit(allocator);
-
-    var root: [32]u8 = undefined;
-    ssz.Hasher(BeaconState).hash(&scratch, state, &root) catch unreachable;
-
-    const hash_state_no_alloc = HashStateNoAlloc{ .state = state, .scratch = &scratch };
-    try bench.addParam("hash state prealloc", &hash_state_no_alloc, .{});
 
     const hash_state_oneshot = HashStateOneshot{ .state = state };
     try bench.addParam("hash state oneshot", &hash_state_oneshot, .{});

@@ -301,12 +301,6 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
     try ST.bytes.hashTreeRoot(serialized_expected, &root_actual_serialized);
     try std.testing.expectEqualSlices(u8, &root_expected, &root_actual_serialized);
 
-    const Hasher = ssz.Hasher(ST);
-    var hash_scratch: ssz.HasherData = if (comptime ssz.isBasicType(ST)) undefined else try Hasher.init(allocator);
-    var root_actual: [32]u8 = undefined;
-    try Hasher.hash(&hash_scratch, value_expected, &root_actual);
-    try std.testing.expectEqualSlices(u8, &root_expected, &root_actual);
-
     const pool = try acquirePool(gpa);
     defer releasePool();
 

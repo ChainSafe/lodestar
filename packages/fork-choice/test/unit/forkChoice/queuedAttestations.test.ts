@@ -2,9 +2,9 @@ import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {config} from "@lodestar/config/default";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {computeEpochAtSlot} from "@lodestar/state-transition";
+import {DataAvailabilityStatus, computeEpochAtSlot} from "@lodestar/state-transition";
 import {IndexedAttestation, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
-import {ForkChoice, PayloadStatus, ProtoArray} from "../../../src/index.js";
+import {ExecutionStatus, ForkChoice, PayloadStatus, ProtoArray} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {
   VALIDATOR_COUNT,
@@ -18,13 +18,18 @@ import {
 
 const genesisRoot = getBlockRoot(genesisSlot);
 
-function toAttestation(slot: Slot, blockRoot: RootHex, attestingIndices: ValidatorIndex[]): IndexedAttestation {
+function toAttestation(
+  slot: Slot,
+  blockRoot: RootHex,
+  attestingIndices: ValidatorIndex[],
+  index = 0
+): IndexedAttestation {
   const epoch = computeEpochAtSlot(slot);
   return {
     attestingIndices,
     data: {
       slot,
-      index: 0,
+      index,
       beaconBlockRoot: fromHexString(blockRoot),
       source: {epoch: genesisEpoch, root: fromHexString(genesisRoot)},
       target: {epoch, root: fromHexString(epoch === genesisEpoch ? genesisRoot : blockRoot)},
@@ -123,6 +128,54 @@ describe("Forkchoice / queued attestations", () => {
 
     forkChoice.updateTime(4);
     expect(forkChoice.updateHead().blockRoot).toBe(root1);
+  });
+
+  it("applies the first of a validator's queued votes across blocks", () => {
+    const {forkChoice, root1, root2} = setup();
+
+    // The vote for root2 queues its block ahead of root1
+    forkChoice.onAttestation(toAttestation(3, root2, [0]), "0xroot2");
+    forkChoice.onAttestation(toAttestation(3, root1, [1, 2]), "0xroot1");
+    forkChoice.onAttestation(toAttestation(3, root2, [1, 2]), "0xroot2");
+
+    forkChoice.updateTime(4);
+    expect(forkChoice.updateHead().blockRoot).toBe(root1);
+  });
+
+  it.each([
+    {first: 0, second: 1, order: "EMPTY then FULL"},
+    {first: 1, second: 0, order: "FULL then EMPTY"},
+  ])("applies the first of a validator's queued payload votes for a Gloas block, $order", ({first, second}) => {
+    const root1 = getBlockRoot(1);
+    const protoArray = ProtoArray.initialize(toProtoBlock(genesisSlot, "0x00", false), genesisSlot);
+    protoArray.onBlock(
+      toProtoBlock(1, genesisRoot, true, {
+        targetRoot: genesisRoot,
+        executionPayloadBlockHash: getPayloadBlockHash(genesisSlot),
+      }),
+      1,
+      null
+    );
+    const store = makeStore();
+    store.currentSlot = 2;
+    const forkChoice = new ForkChoice(gloasConfig, store, protoArray, VALIDATOR_COUNT, null);
+    forkChoice.onExecutionPayload(
+      root1,
+      getPayloadBlockHash(1),
+      1,
+      30_000_000,
+      ExecutionStatus.Valid,
+      DataAvailabilityStatus.Available
+    );
+
+    forkChoice.onAttestation(toAttestation(2, root1, [0], first), `0xindex${first}`);
+    forkChoice.onAttestation(toAttestation(2, root1, [0], second), `0xindex${second}`);
+
+    forkChoice.updateTime(3);
+    forkChoice.updateHead();
+    const statuses = [PayloadStatus.EMPTY, PayloadStatus.FULL];
+    expect(protoArray.getNode(root1, statuses[first])?.weight).toBeGreaterThan(0n);
+    expect(protoArray.getNode(root1, statuses[second])?.weight).toBe(0n);
   });
 
   function setupRetainedGloasFork(currentSlot: Slot): {
