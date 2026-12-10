@@ -32,13 +32,25 @@ describe("network / gossip / encoding / msgIdToStrFn", () => {
 describe("network / gossip / encoding / msgIdFn", () => {
   const config = createBeaconConfig(chainConfig, ZERO_HASH);
   const gossipTopicCache = new GossipTopicCache(config);
-  const data = new Uint8Array(1024).map((_, i) => i % 256);
 
   it.each([
-    {fork: ForkName.phase0, epoch: GENESIS_EPOCH, msgId: "0x4f8e6460d71244e7b881729e21067a0a8b770cca"},
-    {fork: ForkName.altair, epoch: config.ALTAIR_FORK_EPOCH, msgId: "0xf83196823ff172ed95ab1675d1f53931070814e4"},
-  ])("computes the $fork message id", ({fork, epoch, msgId}) => {
+    {fork: ForkName.phase0, epoch: GENESIS_EPOCH, size: 1024, msgId: "0x4f8e6460d71244e7b881729e21067a0a8b770cca"},
+    {
+      fork: ForkName.altair,
+      epoch: config.ALTAIR_FORK_EPOCH,
+      size: 1024,
+      msgId: "0xf83196823ff172ed95ab1675d1f53931070814e4",
+    },
+    {fork: ForkName.phase0, epoch: GENESIS_EPOCH, size: 10000, msgId: "0x00adec08a43ae49304a9df139f00078b873771e7"},
+    {
+      fork: ForkName.altair,
+      epoch: config.ALTAIR_FORK_EPOCH,
+      size: 10000,
+      msgId: "0x526d65afcd04361bd843b81a6766375c435ad323",
+    },
+  ])("computes the $fork message id of a $size byte message", ({fork, epoch, size, msgId}) => {
     const topic = stringifyGossipTopic(config, {type: GossipType.voluntary_exit, boundary: {fork, epoch}});
+    const data = new Uint8Array(size).map((_, i) => i % 256);
     expect(msgIdToStrFn(msgIdFn(gossipTopicCache, {type: "unsigned", topic, data}))).toBe(msgId);
   });
 });
