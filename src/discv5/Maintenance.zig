@@ -98,11 +98,10 @@ pub fn startNext(
     out: []u8,
     request_id: message.RequestId,
     now_ms: u64,
-    entropy: *const Engine.StartEntropy,
 ) Error!?Engine.OutboundCall {
     if (now_ms < (self.nextDeadlineMs(core) orelse return null)) return null;
     self.next_start_ms = now_ms +| self.config.retry_interval_ms;
-    self.selectProbe(core, now_ms, entropy);
+    self.selectProbe(core, now_ms);
     if (self.pending) |*pending| {
         if (pending.handle == null and now_ms >= pending.ready_ms) {
             const request = switch (pending.kind) {
@@ -120,7 +119,6 @@ pub fn startNext(
                 &pending.entry.record,
                 &request,
                 now_ms,
-                entropy,
                 out,
             ) catch |err| switch (err) {
                 error.PeerBusy, error.TableFull => return null,
@@ -276,7 +274,7 @@ pub fn cancel(self: *Maintenance, core: *Engine) void {
     self.next_start_ms = null;
 }
 
-fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const Engine.StartEntropy) void {
+fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64) void {
     if (self.pending) |pending| {
         if (pending.handle != null) return;
         if (!core.calls.isPeerBusy(&pending.entry.peer.node_id) and
@@ -289,7 +287,7 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
         if (observe) {
             for (0..2) |offset| {
                 const family = (self.observation_family + offset) % 2;
-                if (self.selectObservation(core, family, now_ms, entropy)) {
+                if (self.selectObservation(core, family, now_ms)) {
                     self.observation_family = @intCast(1 - family);
                     self.prefer_observation = false;
                     return;
@@ -323,13 +321,12 @@ fn selectProbe(self: *Maintenance, core: *Engine, now_ms: u64, entropy: *const E
     if (now_ms >= self.observation_due_ms) self.observation_due_ms = now_ms +| AddressVotes.probe_interval_ms;
 }
 
-fn selectObservation(self: *Maintenance, core: *Engine, family: usize, now_ms: u64, entropy: *const Engine.StartEntropy) bool {
+fn selectObservation(self: *Maintenance, core: *Engine, family: usize, now_ms: u64) bool {
     const observations = self.observations orelse return false;
     if (now_ms < self.observation_due_ms or !observations.needsSample(family, now_ms)) return false;
     const mode: types.Mode = if (family == 0) .ip4 else .ip6;
-    // Randomize each bounded scan using caller entropy, not an OS RNG. Modulo bias
-    // from 64 bits over 272 slots is negligible; sparse slots are not uniform peers.
-    var cursor: usize = @intCast(std.mem.readInt(u64, entropy.masking_iv[0..8], .little) % RoutingTable.table_capacity);
+    // Modulo bias from 64 bits over 272 slots is negligible; sparse slots are not uniform peers.
+    var cursor: usize = @intCast(core.csprng.random().int(u64) % RoutingTable.table_capacity);
     var iterator = core.routing.iterator(&cursor);
     while (iterator.next()) |stored| {
         if (stored.direction != .outgoing) continue;

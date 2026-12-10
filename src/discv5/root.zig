@@ -1,7 +1,7 @@
 //! DiscV5 node discovery.
 //!
-//! Engine owns protocol state with explicit time and entropy. Transport owns its Engine,
-//! shared UDP sockets and bounded packet I/O. Lookup and Maintenance own discovery policy.
+//! Engine owns protocol state and a seeded CSPRNG, with caller-supplied time. Transport owns its
+//! Engine, shared UDP sockets and bounded packet I/O. Lookup and Maintenance own discovery policy.
 
 pub const CallTable = @import("CallTable.zig");
 pub const Admission = @import("Admission.zig");

@@ -22,8 +22,9 @@ response: PendingResponse = .{},
 output: [constants.packet_size_max]u8 = undefined,
 receive_buffer: [constants.packet_size_max]u8 = undefined,
 
+pub const InitError = Engine.InitError || std.Io.RandomSecureError;
 pub const Error = Engine.Error || SocketPair.DatagramError ||
-    SocketPair.SendError || std.Io.RandomSecureError || error{
+    SocketPair.SendError || error{
     ClockOutOfRange,
     DestinationUnreachable,
     MissingExpiryStorage,
@@ -57,9 +58,12 @@ pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 const Transport = @This();
 
 /// Takes ownership of bound sockets on success. Initialize at the final address.
-pub fn init(self: *Transport, allocator: std.mem.Allocator, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) !void {
+pub fn init(self: *Transport, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) InitError!void {
+    var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
+    defer std.crypto.secureZero(u8, &seed);
+    try std.Io.randomSecure(io, &seed);
     self.* = .{ .engine = undefined, .sockets = sockets };
-    try self.engine.init(allocator, key, record, config);
+    try self.engine.init(allocator, key, record, config, &seed);
 }
 
 pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
@@ -78,14 +82,11 @@ pub fn startCall(
     request: *const message.Message,
     now_ms: u64,
 ) Error!CallTable.Handle {
-    var entropy = try startEntropy(io);
-    defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
     const started = try self.engine.startCall(
         peer,
         record,
         request,
         now_ms,
-        &entropy,
         &self.output,
     );
     self.transmit(io, peer.address, null, self.output[0..started.packet_length]) catch |err| {
@@ -97,9 +98,7 @@ pub fn startCall(
 }
 
 pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (Error || Lookup.Error)!StartResult {
-    var entropy = try startEntropy(io);
-    defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-    const started = try lookup.startNext(&self.engine, &self.output, try requestId(io), now_ms, &entropy) orelse return .{};
+    const started = try lookup.startNext(&self.engine, &self.output, self.engine.randomRequestId(), now_ms) orelse return .{};
     self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
         const released = if (err == error.DestinationUnreachable)
             lookup.onFailure(&self.engine, started.call.handle)
@@ -112,9 +111,7 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (
 }
 
 pub fn startMaintenance(self: *Transport, io: std.Io, maintenance: *Maintenance, now_ms: u64) (Error || Maintenance.Error)!StartResult {
-    var entropy = try startEntropy(io);
-    defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-    const started = try maintenance.startNext(&self.engine, &self.output, try requestId(io), now_ms, &entropy) orelse return .{};
+    const started = try maintenance.startNext(&self.engine, &self.output, self.engine.randomRequestId(), now_ms) orelse return .{};
     self.transmit(io, started.peer.address, null, self.output[0..started.call.packet_length]) catch |err| {
         const failed = maintenance.onFailure(&self.engine, started.call.handle, now_ms, .local);
         std.debug.assert(failed);
@@ -131,14 +128,11 @@ pub fn sendResponse(
     response: *const message.Message,
     now_ms: u64,
 ) Error!void {
-    var entropy = try startEntropy(io);
-    defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
     const packet_length = try self.engine.sendResponse(
         &self.output,
         peer,
         response,
         now_ms,
-        &entropy,
     );
     try self.transmit(io, peer.address, from, self.output[0..packet_length]);
 }
@@ -205,19 +199,7 @@ fn processDatagram(
     datagram: SocketPair.Datagram,
     result: *AdvanceResult,
 ) Error!void {
-    const outcome = switch (try self.engine.receive(datagram.bytes, datagram.from, result.now_ms, &self.scratch, &self.output)) {
-        .done => |outcome| outcome,
-        .needs_challenge => |pending| blk: {
-            var entropy = try randomEntropy(Engine.ChallengeEntropy, io);
-            defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-            break :blk try self.engine.finishChallenge(pending, &entropy, result.now_ms, &self.output);
-        },
-        .needs_handshake => |pending| blk: {
-            var entropy = try randomEntropy(Engine.HandshakeEntropy, io);
-            defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
-            break :blk try self.engine.finishHandshake(pending, &entropy, result.now_ms, &self.output);
-        },
-    };
+    const outcome = try self.engine.receive(datagram.bytes, datagram.from, result.now_ms, &self.scratch, &self.output);
     const accepted = switch (outcome) {
         .accepted => |accepted| accepted,
         .rejected => |reason| {
@@ -261,13 +243,10 @@ fn handleEvent(
     }
     try self.engine.prepareStandardResponse(&request, &self.response);
     for (0..types.findnode_response_packets_max) |_| {
-        var entropy = try startEntropy(io);
-        defer std.crypto.secureZero(u8, std.mem.asBytes(&entropy));
         const packet_length = try self.engine.encodeNextStandardResponse(
             &self.output,
             &self.response,
             result.now_ms,
-            &entropy,
         ) orelse break;
         // The destination refuses the remaining fragments too.
         if (!try self.reply(io, request.peer.address, local, self.output[0..packet_length])) return .none;
@@ -293,22 +272,6 @@ pub fn monotonicMilliseconds(io: std.Io) error{ClockOutOfRange}!u64 {
     const millis = @divTrunc(nanos, std.time.ns_per_ms);
     if (millis > std.math.maxInt(u64)) return error.ClockOutOfRange;
     return @intCast(millis);
-}
-
-fn requestId(io: std.Io) std.Io.RandomSecureError!message.RequestId {
-    var bytes: [8]u8 = undefined;
-    try std.Io.randomSecure(io, &bytes);
-    return message.RequestId.init(&bytes) catch unreachable;
-}
-
-fn startEntropy(io: std.Io) std.Io.RandomSecureError!Engine.StartEntropy {
-    return randomEntropy(Engine.StartEntropy, io);
-}
-
-fn randomEntropy(comptime T: type, io: std.Io) std.Io.RandomSecureError!T {
-    var entropy: T = undefined;
-    try std.Io.randomSecure(io, std.mem.asBytes(&entropy));
-    return entropy;
 }
 
 comptime {

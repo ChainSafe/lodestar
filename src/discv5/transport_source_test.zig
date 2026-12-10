@@ -28,7 +28,7 @@ const Nodes = struct {
         for (&self.transports, &self.records, advertised, [2]u8{ 0x11, 0x22 }) |*transport, *record, last, seed| {
             const key = try test_support.keyPair(seed);
             record.* = try enr.Record.initTrusted(&key, 1, loopback(last, transport.sockets.localAddress().port()));
-            try transport.init(std.testing.allocator, transport.sockets, key, record.*, .{
+            try transport.init(std.testing.allocator, io, transport.sockets, key, record.*, .{
                 .session_capacity = 4,
                 .challenge_capacity = 4,
                 .call_capacity = 4,
@@ -145,7 +145,7 @@ test "a response arriving on another local address completes its call" {
     const peer = endpoint(&nodes.records[1]);
     var output: [1_280]u8 = undefined;
     const now_ms = try Transport.monotonicMilliseconds(io);
-    const started = try caller.engine.startCall(peer, &nodes.records[1], &try ping(0x45, 1), now_ms, &test_support.sealEntropy(0x33), &output);
+    const started = try caller.engine.startCall(peer, &nodes.records[1], &try ping(0x45, 1), now_ms, &output);
     try caller.transmit(io, peer.address, other, output[0..started.packet_length]);
     var result: Transport.AdvanceResult = undefined;
     try std.testing.expectEqualDeep(other, try nodes.step(io, 1, &result));

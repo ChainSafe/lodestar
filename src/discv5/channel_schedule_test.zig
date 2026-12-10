@@ -16,6 +16,7 @@ const Datagram = struct {
 
 const Pair = struct {
     nodes: [2]Channel,
+    randoms: [2]std.Random.DefaultCsprng = .{ .init(support.seed(1)), .init(support.seed(2)) },
     records: [2]enr.Record,
     scratch: Channel.Scratch = .{},
     challenges: [2][constants.whoareyou_packet_size]u8,
@@ -35,12 +36,12 @@ const Pair = struct {
         for (0..2) |sender| {
             const recipient = 1 - sender;
             var cold: Datagram = .{};
-            const sealed = try self.nodes[sender].seal(&cold.bytes, self.peer(recipient), "request", &support.sealEntropy(@intCast(0x10 + sender)), 1);
+            const sealed = try self.nodes[sender].seal(&cold.bytes, self.peer(recipient), "request", self.randoms[sender].random(), 1);
             const decoded_cold = try self.nodes[recipient].decode(cold.bytes[0..sealed.packet_length], &self.scratch);
             try std.testing.expect(decoded_cold.form == .message);
             try std.testing.expect(self.nodes[recipient].openOrdinary(&decoded_cold, self.peer(sender).address, 1, &self.scratch) == null);
             var challenge: Datagram = .{};
-            challenge.length = try self.nodes[recipient].challenge(&challenge.bytes, self.peer(sender), &decoded_cold.static_header.nonce, null, &support.challengeEntropy(@intCast(0x20 + sender)), 1);
+            challenge.length = try self.nodes[recipient].challenge(&challenge.bytes, self.peer(sender), &decoded_cold.static_header.nonce, null, self.randoms[recipient].random(), 1);
             const decoded_who = try self.nodes[sender].decode(challenge.slice(), &self.scratch);
             try std.testing.expect(decoded_who.form == .whoareyou);
             self.challenges[sender] = decoded_who.associated_data[0..constants.whoareyou_packet_size].*;
@@ -65,7 +66,7 @@ const Pair = struct {
                     .plaintext = if (sender == 0) "request A" else "request B",
                     .challenge_data = &self.challenges[sender],
                     .enr_sequence = 0,
-                    .entropy = &support.handshakeEntropy(@intCast(0x30 + sender)),
+                    .random = self.randoms[sender].random(),
                     .now_ms = now_ms,
                 });
                 self.handshakes[sender].length = sealed.packet_length;
@@ -75,7 +76,7 @@ const Pair = struct {
                 const received = self.nodes[recipient].receiveHandshake(&decoded, self.peer(sender).address, now_ms, &self.scratch);
                 try std.testing.expect(received == .authenticated);
                 try std.testing.expectEqualSlices(u8, if (sender == 0) "request A" else "request B", received.authenticated.plaintext);
-                const sealed = try self.nodes[recipient].sealEstablished(&self.replies[sender].bytes, self.peer(sender), if (sender == 0) "response A" else "response B", &support.sealEntropy(@intCast(0x40 + sender)), now_ms);
+                const sealed = try self.nodes[recipient].sealEstablished(&self.replies[sender].bytes, self.peer(sender), if (sender == 0) "response A" else "response B", self.randoms[recipient].random(), now_ms);
                 self.replies[sender].length = sealed.packet_length;
             },
             2 => {
@@ -106,7 +107,7 @@ test "crossed cold handshakes and delayed replies authenticate in every bounded 
                     const recipient = 1 - sender;
                     try std.testing.expectEqual(@as(usize, 0), pair.nodes[sender].sessions.challenge_count);
                     var ordinary: Datagram = .{};
-                    const sealed = try pair.nodes[sender].sealEstablished(&ordinary.bytes, pair.peer(recipient), "still connected", &support.sealEntropy(@intCast(0x50 + sender)), 10);
+                    const sealed = try pair.nodes[sender].sealEstablished(&ordinary.bytes, pair.peer(recipient), "still connected", pair.randoms[sender].random(), 10);
                     const decoded = try pair.nodes[recipient].decode(ordinary.bytes[0..sealed.packet_length], &pair.scratch);
                     const received = pair.nodes[recipient].openOrdinary(&decoded, pair.peer(sender).address, 10, &pair.scratch).?;
                     try std.testing.expectEqualSlices(u8, "still connected", received.plaintext);

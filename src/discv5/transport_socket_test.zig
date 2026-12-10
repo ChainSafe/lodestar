@@ -28,7 +28,7 @@ test "maintenance retains a routing incumbent that answers through Transport" {
     defer controller.cancel(&pair.transport_a.engine);
     try std.testing.expectEqual(@as(?u64, 0), controller.nextDeadlineMs(&pair.transport_a.engine));
     var out: [1_280]u8 = undefined;
-    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms, &test_support.sealEntropy(10))).?;
+    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms)).?;
     try pair.transport_a.transmit(std.testing.io, started.peer.address, null, out[0..started.call.packet_length]);
     var expired: [4]CallTable.Expired = undefined;
     const answered = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -140,7 +140,6 @@ test "transport drops replies its destination refuses and keeps the step's expir
             &pair.record_b,
             &request,
             0,
-            &test_support.sealEntropy(0x33),
             &output,
         );
         _ = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, try Transport.monotonicMilliseconds(std.testing.io));
@@ -172,7 +171,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         try controller.init(now_ms, .{}, .ip4);
         defer controller.cancel(&pair.transport_a.engine);
         var out: [1_280]u8 = undefined;
-        const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms, &test_support.sealEntropy(10))).?;
+        const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms)).?;
         try std.testing.expectEqual(endpoint(&pair.record_b), started.peer);
         try pair.transport_a.transmit(std.testing.io, started.peer.address, null, out[0..started.call.packet_length]);
         var expired: [4]CallTable.Expired = undefined;
@@ -197,7 +196,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         // A local failure retries the probe after its interval, and the failed call never expires.
         const retry_ms = controller.nextDeadlineMs(&pair.transport_a.engine).?;
         try std.testing.expect(retry_ms > unsent.now_ms);
-        const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms, &test_support.sealEntropy(11))).?;
+        const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), retry_ms)).?;
         try std.testing.expectEqual(started.peer, retry.peer);
         const later = pair.transport_a.engine.expire(retry_ms + 2_000, &expired);
         try std.testing.expectEqual(@as(usize, 1), later);
@@ -213,7 +212,7 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{0x55}),
         .enr_sequence = pair.record_a.sequence,
-    } }, 0, &test_support.sealEntropy(0x33), &output);
+    } }, 0, &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
     var expired: [4]CallTable.Expired = undefined;
@@ -240,7 +239,7 @@ test "discovery ready steps retain one family mask through the drain" {
     defer if (owned) sockets.close(std.testing.io);
     const record = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
     var transport: Transport = undefined;
-    try transport.init(std.testing.allocator, sockets, key, record, .{});
+    try transport.init(std.testing.allocator, std.testing.io, sockets, key, record, .{});
     owned = false;
     defer transport.deinit(std.testing.allocator, std.testing.io);
     const addresses = transport.sockets.localAddresses();
@@ -285,7 +284,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         var owned = true;
         defer if (owned) sockets.close(io);
         record.* = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
-        try transport.init(std.testing.allocator, sockets, key, record.*, config);
+        try transport.init(std.testing.allocator, io, sockets, key, record.*, config);
         owned = false;
         initialized += 1;
     }

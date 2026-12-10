@@ -26,9 +26,9 @@ const Network = struct {
             const key = try support.keyPair(@intCast(0x11 + index * 0x11));
             self.records[index] = try enr.Record.initTrusted(&key, 1, support.loopback(@intCast(index + 1), @intCast(9_001 + index)));
         }
-        try self.nodes[0].init(std.testing.allocator, try support.keyPair(0x11), self.records[0], support.engineConfig());
+        try self.nodes[0].init(std.testing.allocator, try support.keyPair(0x11), self.records[0], support.engineConfig(), &support.seed(1));
         errdefer self.nodes[0].deinit(std.testing.allocator);
-        try self.nodes[1].init(std.testing.allocator, try support.keyPair(0x22), self.records[1], support.engineConfig());
+        try self.nodes[1].init(std.testing.allocator, try support.keyPair(0x22), self.records[1], support.engineConfig(), &support.seed(2));
     }
 
     fn deinit(self: *Network) void {
@@ -40,7 +40,7 @@ const Network = struct {
             .request_id = try message.RequestId.init(&.{1}),
             .enr_sequence = 1,
         } };
-        const started = try self.nodes[0].startCall(support.endpoint(&self.records[1]), &self.records[1], &request, 1, &support.sealEntropy(10), &out.bytes);
+        const started = try self.nodes[0].startCall(support.endpoint(&self.records[1]), &self.records[1], &request, 1, &out.bytes);
         self.handle = started.handle;
         out.sender = 0;
         out.length = started.packet_length;
@@ -49,7 +49,7 @@ const Network = struct {
     fn deliver(self: *Network, input: *const Datagram, out: *Datagram, now_ms: u64) !bool {
         const recipient: u1 = 1 - input.sender;
         out.sender = recipient;
-        const outcome = try support.receiveEngine(&self.nodes[recipient], input.bytes[0..input.length], support.endpoint(&self.records[input.sender]).address, now_ms, @intCast(20 + now_ms % 128), &self.scratch[recipient], &out.bytes);
+        const outcome = try self.nodes[recipient].receive(input.bytes[0..input.length], support.endpoint(&self.records[input.sender]).address, now_ms, &self.scratch[recipient], &out.bytes);
         const accepted = switch (outcome) {
             .accepted => |accepted| accepted,
             .rejected => return false,
@@ -59,7 +59,7 @@ const Network = struct {
             .request => |request| {
                 var response: PendingResponse = .{};
                 try self.nodes[recipient].prepareStandardResponse(&request, &response);
-                out.length = (try self.nodes[recipient].encodeNextStandardResponse(&out.bytes, &response, now_ms, &support.sealEntropy(60))).?;
+                out.length = (try self.nodes[recipient].encodeNextStandardResponse(&out.bytes, &response, now_ms)).?;
                 try std.testing.expect(response.complete());
             },
             .response => |response| {

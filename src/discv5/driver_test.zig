@@ -50,7 +50,6 @@ test "driver step polls no later than a pending call deadline" {
         &pair.record_b,
         &request,
         0,
-        &test_support.sealEntropy(0x33),
         &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
