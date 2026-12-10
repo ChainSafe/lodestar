@@ -11,7 +11,6 @@ const BlockType = @import("fork_types").BlockType;
 const BeaconBlockBody = @import("fork_types").BeaconBlockBody;
 const ForkTypes = @import("fork_types").ForkTypes;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
-const preset = @import("preset").preset;
 const processAttestations = @import("process_attestations.zig").processAttestations;
 const processPayloadAttestation = @import("process_payload_attestation.zig").processPayloadAttestation;
 
@@ -40,25 +39,6 @@ pub fn processOperations(
     opts: ProcessBlockOpts,
 ) !void {
     errdefer Diagnostics.fallback(opts.diagnostics, "operation=processOperations fork={s} epoch={d}", .{ @tagName(fork), epoch_cache.epoch });
-    if (comptime fork.gte(.gloas)) {
-        inline for (.{
-            .{ "proposer_slashings", preset.MAX_PROPOSER_SLASHINGS },
-            .{ "attester_slashings", preset.MAX_ATTESTER_SLASHINGS_ELECTRA },
-            .{ "attestations", preset.MAX_ATTESTATIONS_ELECTRA },
-            .{ "voluntary_exits", preset.MAX_VOLUNTARY_EXITS },
-            .{ "bls_to_execution_changes", preset.MAX_BLS_TO_EXECUTION_CHANGES },
-            .{ "payload_attestations", preset.MAX_PAYLOAD_ATTESTATIONS },
-        }) |limit| {
-            const count = @field(body.inner, limit[0]).items.len;
-            if (count > limit[1]) try Diagnostics.fail(
-                opts.diagnostics,
-                error.TooManyBlockOperations,
-                "operation={s} max={d} actual={d}",
-                .{ limit[0], limit[1], count },
-            );
-        }
-    }
-
     if (comptime fork.lt(.heze)) {
         const max_deposits: u64 = if (comptime fork.gte(.fulu)) 0 else try getEth1DepositCount(fork, state, null);
         if (body.inner.deposits.items.len != max_deposits) try Diagnostics.fail(

@@ -1,15 +1,4 @@
-import {
-  ForkPostGloas,
-  ForkSeq,
-  MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
-  MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD,
-  MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
-  MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD,
-  MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
-  MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD,
-  SLOTS_PER_EPOCH,
-  SLOTS_PER_HISTORICAL_ROOT,
-} from "@lodestar/params";
+import {ForkPostGloas, ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconBlock, ExecutionRequests, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
@@ -97,8 +86,6 @@ export function applyParentExecutionPayload(
   const parentEpoch = computeEpochAtSlot(parentSlot);
   const currentEpoch = computeEpochAtSlot(state.slot);
 
-  assertExecutionRequestsLimits(fork, requests);
-
   // Settle the builder payment before the requests so that a builder exit request
   // is rejected while the payment is pending
   if (parentEpoch === currentEpoch) {
@@ -182,42 +169,6 @@ function settleBuilderPayment(state: CachedBeaconStateGloas | CachedBeaconStateH
     state.builderPendingWithdrawals.push(payment.withdrawal);
   }
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
-}
-
-function assertExecutionRequestsLimits(fork: ForkSeq, requests: ExecutionRequests<ForkPostGloas>): void {
-  if (requests.withdrawals.length > MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD) {
-    throw new Error(
-      `Too many withdrawal requests count=${requests.withdrawals.length} limit=${MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD}`
-    );
-  }
-  if (requests.consolidations.length > MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD) {
-    throw new Error(
-      `Too many consolidation requests count=${requests.consolidations.length} limit=${MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD}`
-    );
-  }
-  if (requests.builderDeposits.length > MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD) {
-    throw new Error(
-      `Too many builder deposit requests count=${requests.builderDeposits.length} limit=${MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD}`
-    );
-  }
-  if (requests.builderExits.length > MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD) {
-    throw new Error(
-      `Too many builder exit requests count=${requests.builderExits.length} limit=${MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD}`
-    );
-  }
-  if (fork >= ForkSeq.heze) {
-    const hezeRequests = requests as heze.ExecutionRequests;
-    if (hezeRequests.validatorPqRegistrations.length > MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
-      throw new Error(
-        `Too many validator PQ registration requests count=${hezeRequests.validatorPqRegistrations.length} limit=${MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD}`
-      );
-    }
-    if (hezeRequests.builderPqRegistrations.length > MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
-      throw new Error(
-        `Too many builder PQ registration requests count=${hezeRequests.builderPqRegistrations.length} limit=${MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD}`
-      );
-    }
-  }
 }
 
 function assertEmptyExecutionRequests(fork: ForkSeq, requests: ExecutionRequests<ForkPostGloas>): void {

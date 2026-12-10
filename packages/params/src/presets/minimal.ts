@@ -153,10 +153,4 @@ export const minimalPreset: BeaconPreset = {
   // HEZE
   MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: 1024, // 2**10
   MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: 1024, // 2**10
-
-  // Type-specific SSZ bounds
-  // ---------------------------------------------------------------
-  MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE: 1462,
-  MAX_ATTESTER_SLASHING_SIZE: 131536,
-  MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE: 196932,
 };
