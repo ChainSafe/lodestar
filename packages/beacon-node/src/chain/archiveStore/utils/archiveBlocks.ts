@@ -13,7 +13,7 @@ import {computeEpochAtSlot, computeStartSlotAtEpoch, getBlobDataRetentionStartEp
 import {Epoch, Slot} from "@lodestar/types";
 import {Logger, fromHex, prettyPrintIndices, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../../db/index.js";
-import {BlockArchiveBatchPutBinaryItem, encodeArchivedHeaderEnvelope} from "../../../db/repositories/index.js";
+import {BlockArchiveMigrateItem, encodeArchivedHeaderEnvelope} from "../../../db/repositories/index.js";
 import {Metrics} from "../../../metrics/metrics.js";
 import {ensureDir, writeIfNotExist} from "../../../util/file.js";
 import {toSignedHeaderEnvelope} from "../../../util/headerEnvelope.js";
@@ -327,7 +327,7 @@ async function migrateBlocksFromHotToColdDb(db: IBeaconDb, logger: Logger, block
     // load Buffer instead of SignedBeaconBlock to improve performance
     const canonicalBlockEntries = (
       await Promise.all(
-        canonicalBlocks.map(async (block): Promise<BlockArchiveBatchPutBinaryItem | null> => {
+        canonicalBlocks.map(async (block): Promise<BlockArchiveMigrateItem | null> => {
           const blockBuffer = await db.block.getBinary(block.root);
           if (!blockBuffer) {
             logger.debug("Block in forkchoice but missing in hot db, could be already archived", {
@@ -343,17 +343,15 @@ async function migrateBlocksFromHotToColdDb(db: IBeaconDb, logger: Logger, block
             blockRoot: block.root,
             // TODO: Benchmark if faster to slice Buffer or fromHex()
             parentRoot: getParentRootFromSignedBlock(blockBuffer),
+            hotKey: db.block.encodeKey(block.root),
           };
         })
       )
-    ).filter((entry): entry is BlockArchiveBatchPutBinaryItem => entry !== null);
+    ).filter((entry) => entry !== null);
 
     if (canonicalBlockEntries.length === 0) continue;
 
-    await Promise.all([
-      db.blockArchive.batchPutBinary(canonicalBlockEntries),
-      db.block.batchDelete(canonicalBlockEntries.map((entry) => entry.blockRoot)),
-    ]);
+    await db.blockArchive.batchArchiveAndDeleteHot(canonicalBlockEntries);
     for (const entry of canonicalBlockEntries) migratedSlots.push(entry.slot);
   }
   // Ancestor walk is newest to oldest; sort ascending so `prettyPrintIndices` renders cleanly.
