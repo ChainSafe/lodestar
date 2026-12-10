@@ -166,10 +166,10 @@ pub fn sealEstablished(
 ) Error!Sealed {
     if (out.len < try packet.ordinaryPacketLength(plaintext.len))
         return error.BufferTooSmall;
-    if (!self.sessions.hasSession(peer)) return error.MissingSession;
     var nonce_tail: [8]u8 = undefined;
     random.bytes(&nonce_tail);
-    var outbound = self.sessions.outbound(peer, &nonce_tail, now_ms).?;
+    var outbound = self.sessions.outbound(peer, &nonce_tail, now_ms) orelse
+        return error.MissingSession;
     defer std.crypto.secureZero(u8, std.mem.asBytes(&outbound));
     var masking_iv: [constants.masking_iv_size]u8 = undefined;
     random.bytes(&masking_iv);

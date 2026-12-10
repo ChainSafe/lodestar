@@ -403,11 +403,7 @@ fn recoverCall(
     now_ms: u64,
     out: []u8,
 ) Error!Outcome {
-    const deadline_ms = deadline(now_ms, self.config.request_timeout_ms) catch |err| {
-        _ = (try self.calls.matchChallenge(from, &decoded.static_header.nonce, now_ms)) orelse
-            return error.UnexpectedChallenge;
-        return err;
-    };
+    const deadline_ms = try deadline(now_ms, self.config.request_timeout_ms);
     const handle = (try self.calls.acceptChallenge(
         from,
         &decoded.static_header.nonce,

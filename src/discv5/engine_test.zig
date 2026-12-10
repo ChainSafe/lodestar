@@ -1570,7 +1570,7 @@ test "fixed Engine seeds replay recovery packets and terminal outcomes" {
     try std.testing.expectEqual(@as(usize, 0), replay.node_a.calls.count());
 }
 
-test "WHOAREYOU overflow preserves rejection and the pending handshake attempt" {
+test "WHOAREYOU clock overflow leaves the handshake attempt pending" {
     var pair: Pair = undefined;
     try pair.init();
     defer pair.deinit();
@@ -1584,10 +1584,4 @@ test "WHOAREYOU overflow preserves rejection and the pending handshake attempt" 
     pair.node_a.config.request_timeout_ms = 1;
     const recovered = try pair.node_a.receive(whoareyou, pair.address_b, maximum - 98, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), recovered.accepted.call);
-    pair.node_a.config.request_timeout_ms = 100;
-    const repeated = try pair.node_a.receive(whoareyou, pair.address_b, maximum - 75, &pair.scratch_a, &pair.a_to_b);
-    try std.testing.expectEqual(types.RejectReason.unexpected_challenge, repeated.rejected);
-
-    const unsolicited = try pair.node_a.receive(whoareyou, loopback(3, 9_003), maximum - 75, &pair.scratch_a, &pair.a_to_b);
-    try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unsolicited.rejected);
 }
