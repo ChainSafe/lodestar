@@ -3,7 +3,6 @@ const preset = @import("preset").preset;
 const ForkSeq = @import("config").ForkSeq;
 const Node = @import("persistent_merkle_tree").Node;
 const isBasicType = @import("ssz").isBasicType;
-const CloneOpts = @import("ssz").CloneOpts;
 const ct = @import("consensus_types");
 
 const ForkTypes = @import("./fork_types.zig").ForkTypes;
@@ -14,12 +13,6 @@ pub fn BeaconState(comptime f: ForkSeq) type {
 
         inner: *ForkTypes(f).BeaconState.TreeView,
 
-        pub const fork_seq = f;
-
-        pub fn clone(self: *Self, opts: CloneOpts) !Self {
-            return .{ .inner = try self.inner.clone(opts) };
-        }
-
         pub fn commit(self: *Self) !void {
             try self.inner.commit();
         }
@@ -28,20 +21,12 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             return try self.inner.hashTreeRoot();
         }
 
-        pub fn hashTreeRootParallel(self: *Self, io: std.Io) !*const [32]u8 {
-            return try self.inner.hashTreeRootParallel(io);
-        }
-
         pub fn deinit(self: *Self) void {
             self.inner.deinit();
         }
 
         pub fn genesisTime(self: *Self) !u64 {
             return self.inner.get("genesis_time");
-        }
-
-        pub fn genesisValidatorsRoot(self: *Self) !*const [32]u8 {
-            return try self.inner.getFieldRoot("genesis_validators_root");
         }
 
         pub fn slot(self: *Self) !u64 {
@@ -81,20 +66,12 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             try self.inner.setValue("latest_block_header", header);
         }
 
-        pub fn blockRoots(self: *Self) !*ForkTypes(f).HistoricalBlockRoots.TreeView {
-            return try self.inner.get("block_roots");
-        }
-
         pub fn blockRootsReadonly(self: *Self) !*ForkTypes(f).HistoricalBlockRoots.TreeView {
             return try self.inner.getReadonly("block_roots");
         }
 
         pub fn blockRootsRoot(self: *Self) !*const [32]u8 {
             return try self.inner.getFieldRoot("block_roots");
-        }
-
-        pub fn stateRoots(self: *Self) !*ForkTypes(f).HistoricalStateRoots.TreeView {
-            return try self.inner.get("state_roots");
         }
 
         pub fn stateRootsRoot(self: *Self) !*const [32]u8 {
@@ -120,11 +97,6 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             return try self.inner.get("eth1_data_votes");
         }
 
-        pub fn setEth1DataVotes(self: *Self, eth1_data_votes: *ForkTypes(f).Eth1DataVotes.TreeView) !void {
-            if (comptime f.gte(.heze)) return error.InvalidAtFork;
-            try self.inner.set("eth1_data_votes", eth1_data_votes);
-        }
-
         pub fn appendEth1DataVote(self: *Self, eth1_data: *const ForkTypes(f).Eth1Data.Type) !void {
             var votes = try self.eth1DataVotes();
             try votes.pushValue(eth1_data);
@@ -140,7 +112,7 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             return try self.inner.get("eth1_deposit_index");
         }
 
-        pub fn setEth1DepositIndex(self: *Self, index: u64) !void {
+        fn setEth1DepositIndex(self: *Self, index: u64) !void {
             if (comptime f.gte(.heze)) return error.InvalidAtFork;
             try self.inner.set("eth1_deposit_index", index);
         }
@@ -312,19 +284,9 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             return try self.inner.get("inactivity_scores");
         }
 
-        pub fn currentSyncCommittee(self: *Self) !*ForkTypes(.altair).SyncCommittee.TreeView {
-            if (comptime f == .phase0) return error.InvalidAtFork;
-            return try self.inner.get("current_sync_committee");
-        }
-
         pub fn setCurrentSyncCommittee(self: *Self, sync_committee: *const ForkTypes(.altair).SyncCommittee.Type) !void {
             if (comptime f == .phase0) return error.InvalidAtFork;
             try self.inner.setValue("current_sync_committee", sync_committee);
-        }
-
-        pub fn nextSyncCommittee(self: *Self) !*ForkTypes(.altair).SyncCommittee.TreeView {
-            if (comptime f == .phase0) return error.InvalidAtFork;
-            return try self.inner.get("next_sync_committee");
         }
 
         pub fn setNextSyncCommittee(self: *Self, sync_committee: *const ForkTypes(.altair).SyncCommittee.Type) !void {
@@ -469,11 +431,6 @@ pub fn BeaconState(comptime f: ForkSeq) type {
         pub fn proposerLookahead(self: *Self) !*ForkTypes(.fulu).ProposerLookahead.TreeView {
             if (comptime (f == .phase0 or f == .altair or f == .bellatrix or f == .capella or f == .deneb or f == .electra)) return error.InvalidAtFork;
             return try self.inner.get("proposer_lookahead");
-        }
-
-        pub fn proposerLookaheadSlice(self: *Self, allocator: std.mem.Allocator) !*[ForkTypes(.fulu).ProposerLookahead.length]u64 {
-            var lookahead_view = try self.proposerLookahead();
-            return @ptrCast(try lookahead_view.getAll(allocator));
         }
 
         pub fn proposerLookaheadInto(self: *Self, out: *[ForkTypes(.fulu).ProposerLookahead.length]u64) !void {
