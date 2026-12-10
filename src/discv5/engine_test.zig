@@ -1581,7 +1581,7 @@ test "WHOAREYOU clock overflow leaves the handshake attempt pending" {
     const whoareyou = pair.b_to_a[0..challenge.accepted.packet_length];
 
     try std.testing.expectError(error.ClockOverflow, pair.node_a.receive(whoareyou, pair.address_b, maximum - 99, &pair.scratch_a, &pair.a_to_b));
-    pair.node_a.config.request_timeout_ms = 1;
+    pair.node_a.config.call_timeout_ms = 1;
     const recovered = try pair.node_a.receive(whoareyou, pair.address_b, maximum - 98, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), recovered.accepted.call);
 }

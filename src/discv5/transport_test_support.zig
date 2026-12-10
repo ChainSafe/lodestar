@@ -21,7 +21,7 @@ pub const Pair = struct {
     transport_b: Transport,
     candidate_id: types.NodeId,
 
-    pub fn init(self: *Pair, io: std.Io, request_timeout_ms: u64, install_session: bool) !void {
+    pub fn init(self: *Pair, io: std.Io, call_timeout_ms: u64, install_session: bool) !void {
         self.io = io;
         const loopback = net.IpAddress{ .ip4 = .loopback(0) };
         self.transport_a.sockets = try SocketPair.bind(io, .single(loopback));
@@ -37,7 +37,7 @@ pub const Pair = struct {
             .session_capacity = 4,
             .challenge_capacity = 4,
             .call_capacity = 4,
-            .request_timeout_ms = request_timeout_ms,
+            .call_timeout_ms = call_timeout_ms,
             .challenge_timeout_ms = 1_000,
             .session_idle_timeout_ms = std.math.maxInt(u64),
         };

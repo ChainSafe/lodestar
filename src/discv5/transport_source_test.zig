@@ -32,7 +32,7 @@ const Nodes = struct {
                 .session_capacity = 4,
                 .challenge_capacity = 4,
                 .call_capacity = 4,
-                .request_timeout_ms = 1_000,
+                .call_timeout_ms = 1_000,
                 .challenge_timeout_ms = 1_000,
                 .session_idle_timeout_ms = std.math.maxInt(u64),
             });

@@ -109,7 +109,7 @@ pub const Config = struct {
     /// Ceiling; storage is derived from the challenge admission rate and timeout.
     challenge_capacity: usize = SessionStore.challenge_capacity_max,
     call_capacity: usize = 64,
-    request_timeout_ms: u64 = 1_000,
+    call_timeout_ms: u64 = 1_000,
     challenge_timeout_ms: u64 = 1_000,
     session_idle_timeout_ms: u64 = 86_400_000,
 };
@@ -125,7 +125,7 @@ pub fn init(
     config: Config,
     seed: *const [std.Random.DefaultCsprng.secret_seed_length]u8,
 ) InitError!void {
-    if (config.request_timeout_ms == 0) return error.InvalidTimeout;
+    if (config.call_timeout_ms == 0) return error.InvalidTimeout;
     // The clamp below would hide an oversized ceiling from the session store's own check.
     if (config.challenge_capacity > SessionStore.challenge_capacity_max) return error.InvalidCapacity;
     const challenge_capacity: usize = @intCast(@min(
@@ -185,7 +185,7 @@ pub fn startCall(
 ) Error!StartResult {
     if (!std.mem.eql(u8, &peer.node_id, &remote_record.node_id))
         return error.InvalidRemoteRecord;
-    const deadline_ms = try deadline(now_ms, self.config.request_timeout_ms);
+    const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = self.calls.begin(
         peer,
         &remote_record.public_key,
@@ -403,7 +403,7 @@ fn recoverCall(
     now_ms: u64,
     out: []u8,
 ) Error!Outcome {
-    const deadline_ms = try deadline(now_ms, self.config.request_timeout_ms);
+    const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = (try self.calls.acceptChallenge(
         from,
         &decoded.static_header.nonce,

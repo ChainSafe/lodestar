@@ -161,7 +161,7 @@ pub fn engineConfig() Engine.Config {
         .session_capacity = 4,
         .challenge_capacity = 4,
         .call_capacity = 4,
-        .request_timeout_ms = 100,
+        .call_timeout_ms = 100,
         .challenge_timeout_ms = 100,
         .session_idle_timeout_ms = 1_000,
     };
