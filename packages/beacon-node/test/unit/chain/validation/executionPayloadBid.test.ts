@@ -1,7 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
-import {FAR_FUTURE_EPOCH, ForkName, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
+import {FAR_FUTURE_EPOCH, ForkName, PAYLOAD_BUILDER_VERSION, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ETH_TO_GWEI, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -278,6 +278,23 @@ describe("validateGossipExecutionPayloadBid", () => {
     chain.regen.getBlockSlotState.mockResolvedValue(mockedState);
     await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
       type: {code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH},
+    });
+  });
+
+  it("ignores on insufficient builder balance for the payment of an older parent", async () => {
+    const mockedState = mockState({builder: activeBuilder(ETH_TO_GWEI)});
+    (mockedState as any).latestExecutionPayloadBid = {blockHash: parentBlockHash, builderIndex: 0, value: 1};
+    (mockedState as any).canBuilderCoverBid = (_: number, amount: number) => amount <= signedBid.message.value;
+    chain.regen.getBlockSlotState.mockResolvedValue(mockedState);
+    vi.mocked(chain.getParentExecutionRequests).mockResolvedValue(ssz.gloas.ExecutionRequests.defaultValue());
+
+    // parent is in the previous epoch, its payment is not counted
+    signedBid.message.slot = 2 * SLOTS_PER_EPOCH - 1;
+    expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
+
+    signedBid.message.slot = 2 * SLOTS_PER_EPOCH;
+    await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
+      type: {code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH_WITH_PARENT_PAYMENT},
     });
   });
 });

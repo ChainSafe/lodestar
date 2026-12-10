@@ -118,6 +118,21 @@ export async function validateBuilderApiExecutionPayloadBid(
     );
   }
 
+  // The payment of a full parent older than the previous epoch has to be covered as well
+  const parentBid = state.latestExecutionPayloadBid;
+  if (
+    bid.value > 0 &&
+    byteArrayEquals(bid.parentBlockHash, parentBid.blockHash) &&
+    bid.builderIndex === parentBid.builderIndex &&
+    computeEpochAtSlot(parentBlock.slot) < computeEpochAtSlot(slot) - 1 &&
+    !state.canBuilderCoverBid(bid.builderIndex, bid.value + parentBid.value)
+  ) {
+    throw Error(
+      `Builder cannot cover bid value=${prettyGweiToEth(bid.value)} and ` +
+        `parent payment=${prettyGweiToEth(parentBid.value)} balance=${prettyGweiToEth(builder.balance)}`
+    );
+  }
+
   const randaoMix = state.getRandaoMix(computeEpochAtSlot(state.slot));
   if (!byteArrayEquals(bid.prevRandao, randaoMix)) {
     throw Error(`Invalid bid prevRandao=${toHex(bid.prevRandao)} expected=${toHex(randaoMix)}`);
