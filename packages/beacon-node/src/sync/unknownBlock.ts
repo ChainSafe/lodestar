@@ -1315,7 +1315,7 @@ export class BlockInputSync {
             return;
           case DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED:
             this.logger.debug("Downloaded block exceeds the attester slashing limit", logCtx, res.err);
-            this.removeAllDescendants(block, DroppedItemReason.invalidBlock);
+            this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
             return;
         }
       }

@@ -1522,6 +1522,11 @@ describe("UnknownBlockSync", () => {
         expect(processBlock).not.toHaveBeenCalled();
         expect(reportPeer).not.toHaveBeenCalled();
         expect(pendingBlocks.has(rootHex)).toBe(false);
+
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(pendingBlocks.has(rootHex)).toBe(false);
       } finally {
         svc.close();
       }
