@@ -62,33 +62,23 @@ test "transport completes a cold call through challenge and handshake" {
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
 }
 
-test "transport leaves TALK response policy with the application" {
+test "transport answers TALKREQ with an empty TALKRESP" {
     var pair: Pair = undefined;
     try pair.init(std.testing.io, 1_000, true);
     defer pair.deinit();
 
-    const request_id = try message.RequestId.init(&.{0x43});
     const request = message.Message{ .talk_request = .{
-        .request_id = request_id,
+        .request_id = try .init(&.{0x43}),
         .protocol = "test",
         .request = "request",
     } };
     const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
     var expired: [4]ActiveCalls.Expired = undefined;
-    const received = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(received.datagram.accepted == .talk_request);
-
-    const response = message.Message{ .talk_response = .{
-        .request_id = request_id,
-        .response = "response",
-    } };
-    try pair.transport_b.sendResponse(std.testing.io, endpoint(&pair.record_a), received.datagram.accepted.talk_request.to, &response, Transport.monotonicMilliseconds(std.testing.io));
+    const answered = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
+    try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(handle, completed.datagram.accepted.response.matched.handle);
-    try std.testing.expectEqualStrings(
-        "response",
-        completed.datagram.accepted.response.matched.response.talk_response.response,
-    );
+    try std.testing.expectEqual(@as(usize, 0), completed.datagram.accepted.response.matched.response.talk_response.response.len);
 }
 
 test "transport releases a malformed datagram before the next step" {

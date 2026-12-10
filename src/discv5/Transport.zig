@@ -34,20 +34,11 @@ pub const StartResult = struct { started: bool = false, failure: ?Error = null }
 pub const FailureStage = enum { receive, process };
 pub const Failure = struct { stage: FailureStage, cause: Error };
 
-pub const TalkRequest = struct {
-    peer: types.Endpoint,
-    message: message.TalkRequest,
-    /// The local address it arrived on. The response leaves from it.
-    to: types.Address,
-};
-
 pub const Accepted = union(enum) {
     /// This node challenged the sender or answered its challenge.
     handshake,
-    /// A PING or FINDNODE, answered with this many packets.
+    /// A request, answered with this many packets.
     answered: u8,
-    /// For the owner to answer with `sendResponse`.
-    talk_request: TalkRequest,
     response: Engine.AuthenticatedResponse,
     /// The sender's challenge was valid but could not be answered, which ends the call it was for.
     call_failed: Engine.Failed,
@@ -135,23 +126,6 @@ pub fn startMaintenance(self: *Transport, io: std.Io, maintenance: *Maintenance,
     return .{ .started = true };
 }
 
-pub fn sendResponse(
-    self: *Transport,
-    io: std.Io,
-    peer: types.Endpoint,
-    from: ?types.Address,
-    response: *const message.Message,
-    now_ms: u64,
-) Error!void {
-    const packet_length = try self.engine.sendResponse(
-        &self.send_buffer,
-        peer,
-        response,
-        now_ms,
-    );
-    try self.transmit(io, peer.address, from, self.send_buffer[0..packet_length]);
-}
-
 /// Failures tied to the destination collapse into `DestinationUnreachable`. A reply passes the
 /// local address its request arrived on as `from`; a request passes null.
 pub fn transmit(
@@ -235,16 +209,9 @@ fn processDatagram(
             result.datagram = .{ .accepted = .handshake };
             _ = try self.reply(io, datagram.from, datagram.to, packet);
         },
-        .request => |*request| switch (request.message) {
-            .talk_request => |talk| result.datagram = .{ .accepted = .{ .talk_request = .{
-                .peer = request.peer,
-                .message = talk,
-                .to = datagram.to,
-            } } },
-            .ping, .find_node => {
-                result.datagram = .{ .accepted = .{ .answered = 0 } };
-                try self.sendStandardResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
-            },
+        .request => |*request| {
+            result.datagram = .{ .accepted = .{ .answered = 0 } };
+            try self.sendStandardResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
         },
         .response => |response| result.datagram = .{ .accepted = .{ .response = response } },
         .failed => |failed| result.datagram = .{ .accepted = .{ .call_failed = failed } },

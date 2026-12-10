@@ -133,6 +133,19 @@ test "PONG reports the authenticated source address" {
     try std.testing.expect(response.complete());
 }
 
+test "TALKRESP is one empty packet" {
+    var response: PendingResponse = .{};
+    const request_id = try message.RequestId.init(&.{0x01});
+    response.prepareTalkResponse(fakeEndpoint(1, 9_000), request_id);
+    var raw: PendingResponse.RawRecords = undefined;
+    const next = response.next(&raw).?;
+    try std.testing.expectEqualSlices(u8, request_id.slice(), next.talk_response.request_id.slice());
+    try std.testing.expectEqual(@as(usize, 0), next.talk_response.response.len);
+    response.advance();
+    try std.testing.expect(response.complete());
+    try std.testing.expect(response.next(&raw) == null);
+}
+
 fn maximumRecord() enr.Record {
     return recordOfSize(constants.enr_size_max);
 }

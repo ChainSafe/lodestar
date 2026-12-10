@@ -21,7 +21,6 @@ const Maintenance = discv5.Maintenance;
 const RoutingTable = discv5.RoutingTable;
 const Transport = discv5.Transport;
 const enr = discv5.identity.enr;
-const message = discv5.wire.message;
 const types = discv5.types;
 
 const log = std.log.scoped(.discv5_interop);
@@ -61,7 +60,6 @@ const Node = struct {
                 log.debug("accepted now_ms={d} outcome={s}", .{ result.now_ms, @tagName(accepted.*) });
                 switch (accepted.*) {
                     .handshake, .answered => {},
-                    .talk_request => |*talk| try self.answerTalk(io, talk, result.now_ms),
                     .response => |*response| self.onResponse(response, result.now_ms),
                     .call_failed => |*failed| self.onCallFailed(failed, result.now_ms),
                 }
@@ -92,15 +90,6 @@ const Node = struct {
         };
         const ms = next_ms orelse return null;
         return .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, ms) * std.time.ns_per_ms) };
-    }
-
-    fn answerTalk(self: *Node, io: std.Io, talk: *const Transport.TalkRequest, now_ms: u64) !void {
-        log.info("talk_request now_ms={d} peer={x} protocol={s}", .{ now_ms, talk.peer.node_id[0..8], talk.message.protocol });
-        const response: message.Message = .{ .talk_response = .{ .request_id = talk.message.request_id, .response = &.{} } };
-        self.transport.sendResponse(io, talk.peer, talk.to, &response, now_ms) catch |err| switch (err) {
-            error.DestinationUnreachable => log.info("talk_response_unsent now_ms={d} peer={x}", .{ now_ms, talk.peer.node_id[0..8] }),
-            else => return err,
-        };
     }
 
     fn onResponse(self: *Node, response: *const Engine.AuthenticatedResponse, now_ms: u64) void {

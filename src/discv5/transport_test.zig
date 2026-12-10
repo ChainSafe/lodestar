@@ -123,19 +123,16 @@ test "transport authenticates ordinary traffic before admission" {
     var host = fault_io{ .base = setup_io.io() };
     const received = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(received.failure == null);
-    const talk = received.datagram.accepted.talk_request;
-    try std.testing.expectEqualStrings("hello", talk.message.request);
-    try std.testing.expectEqual(pair.record_b.node_id, talk.peer.node_id);
-    try std.testing.expectEqualDeep(pair.transport_a.sockets.localAddress(), talk.to);
+    try std.testing.expectEqual(@as(u8, 1), received.datagram.accepted.answered);
     try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), host.send_calls);
+    try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 
     raw[sealed.packet_length - 1] ^= 1;
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..sealed.packet_length] };
     const wrong_tag = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(wrong_tag.failure == null);
     try std.testing.expectEqual(types.RejectReason.admission_limited, wrong_tag.datagram.rejected);
-    try std.testing.expectEqual(@as(usize, 0), host.send_calls);
+    try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 }
 
 test "transport reports no packets for a standard request it fails to answer" {
@@ -513,7 +510,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..handshake.accepted.packet_length] };
     const authenticated = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(authenticated.failure == null);
-    try std.testing.expectEqualStrings("hello", authenticated.datagram.accepted.talk_request.message.request);
+    try std.testing.expectEqual(@as(u8, 1), authenticated.datagram.accepted.answered);
 }
 
 test "transport seeds once and leaves sockets with the caller if seeding fails" {

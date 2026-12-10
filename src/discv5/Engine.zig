@@ -230,8 +230,8 @@ pub fn sendResponse(
     return sealed.packet_length;
 }
 
-/// Stages the PONG or NODES reply to a request. `request` must not be a TALKREQ, which is the
-/// host's to answer through `sendResponse`.
+/// Stages the reply to `request`. A TALKREQ gets the empty TALKRESP the spec requires for an
+/// unsupported protocol, since this node supports none.
 pub fn prepareStandardResponse(
     self: *const Engine,
     request: *const AuthenticatedRequest,
@@ -252,7 +252,7 @@ pub fn prepareStandardResponse(
             );
             response.prepareNodes(request.peer, find_node.request_id, records.len);
         },
-        .talk_request => unreachable,
+        .talk_request => |talk| response.prepareTalkResponse(request.peer, talk.request_id),
     }
 }
 

@@ -101,16 +101,6 @@ test "a wildcard node answers every packet from the address its request was sent
     try std.testing.expectEqual(@as(u8, 1), result.datagram.accepted.answered);
     try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
     try std.testing.expectEqual(handle, result.datagram.accepted.response.matched.handle);
-
-    const request_id = try message.RequestId.init(&.{0x43});
-    const talk: message.Message = .{ .talk_request = .{ .request_id = request_id, .protocol = "test", .request = "request" } };
-    _ = try nodes.transports[0].startCall(io, endpoint(&nodes.records[1]), &nodes.records[1], &talk, now_ms);
-    _ = try nodes.step(io, 1, &result);
-    const incoming = result.datagram.accepted.talk_request;
-    const response: message.Message = .{ .talk_response = .{ .request_id = request_id, .response = "response" } };
-    try nodes.transports[1].sendResponse(io, incoming.peer, incoming.to, &response, now_ms);
-    try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
-    try std.testing.expectEqualStrings("response", result.datagram.accepted.response.matched.response.talk_response.response);
 }
 
 test "requests leave the source to the kernel and replies pin it" {
