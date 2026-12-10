@@ -35,7 +35,6 @@ pub fn processParentExecutionPayload(
     const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
 
     const requests = &block.body().inner.parent_execution_requests;
-    try validateExecutionRequests(fork, requests, diag);
     const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
         if (requests.deposits.items.len != 0 or
@@ -55,7 +54,7 @@ pub fn processParentExecutionPayload(
     }
 
     var requests_root: [32]u8 = undefined;
-    try ForkTypes(fork).ExecutionRequests.hashTreeRoot(requests, &requests_root);
+    try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
     const expected_root = try parent_bid.getFieldRoot("execution_requests_root");
     if (!std.mem.eql(u8, &requests_root, expected_root)) {
         try Diagnostics.fail(
@@ -80,7 +79,6 @@ pub fn applyParentExecutionPayload(
     diag: ?*Diagnostics,
 ) !void {
     errdefer Diagnostics.fallback(diag, "operation=apply_parent_execution_payload fork={s}", .{@tagName(fork)});
-    try validateExecutionRequests(fork, requests, diag);
     const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
     const parent_block_hash = (try parent_bid.getFieldRoot("block_hash")).*;
     const parent_bid_value = try parent_bid.get("value");
@@ -159,25 +157,6 @@ fn settleBuilderPayment(comptime fork: ForkSeq, allocator: Allocator, state: *Be
 
     const default_payment = ForkTypes(fork).BuilderPendingPayment.default_value;
     try builder_pending_payments.setValue(payment_index, &default_payment);
-}
-
-pub fn validateExecutionRequests(comptime fork: ForkSeq, requests: *const ForkTypes(fork).ExecutionRequests.Type, diag: ?*Diagnostics) !void {
-    inline for (.{
-        .{ "withdrawals", preset.MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD },
-        .{ "consolidations", preset.MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD },
-        .{ "builder_deposits", preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD },
-        .{ "builder_exits", preset.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD },
-    }) |field| {
-        const count = @field(requests, field[0]).items.len;
-        if (count > field[1]) {
-            try Diagnostics.fail(
-                diag,
-                error.TooManyExecutionRequests,
-                "field={s} limit={d} actual={d}",
-                .{ field[0], field[1], count },
-            );
-        }
-    }
 }
 
 test {

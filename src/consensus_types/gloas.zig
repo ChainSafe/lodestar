@@ -31,9 +31,9 @@ pub const SignedVoluntaryExit = phase0.SignedVoluntaryExit;
 pub const Eth1Block = phase0.Eth1Block;
 pub const HistoricalBlockRoots = phase0.HistoricalBlockRoots;
 pub const HistoricalStateRoots = phase0.HistoricalStateRoots;
-pub const ProposerSlashings = ssz.FixedProgressiveListType(ProposerSlashing, .{});
-pub const Deposits = ssz.FixedProgressiveListType(Deposit, .{});
-pub const VoluntaryExits = ssz.FixedProgressiveListType(SignedVoluntaryExit, .{});
+pub const ProposerSlashings = ssz.FixedProgressiveListType(ProposerSlashing, .{ .limit = preset.MAX_PROPOSER_SLASHINGS });
+pub const Deposits = ssz.FixedProgressiveListType(Deposit, .{ .limit = 0 });
+pub const VoluntaryExits = ssz.FixedProgressiveListType(SignedVoluntaryExit, .{ .limit = preset.MAX_VOLUNTARY_EXITS });
 pub const Slashings = phase0.Slashings;
 pub const Balances = ssz.FixedProgressiveListType(p.Uint64, .{ .chunked_leaf = true });
 pub const EpochParticipation = ssz.FixedProgressiveListType(p.Uint8, .{ .chunked_leaf = true });
@@ -51,14 +51,14 @@ pub const SyncAggregatorSelectionData = altair.SyncAggregatorSelectionData;
 pub const PowBlock = bellatrix.PowBlock;
 
 pub const Withdrawal = capella.Withdrawal;
-pub const Withdrawals = ssz.FixedProgressiveListType(Withdrawal, .{});
+pub const Withdrawals = ssz.FixedProgressiveListType(Withdrawal, .{ .limit = preset.MAX_WITHDRAWALS_PER_PAYLOAD });
 pub const BLSToExecutionChange = capella.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = capella.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = ssz.FixedProgressiveListType(SignedBLSToExecutionChange, .{});
+pub const BLSToExecutionChanges = ssz.FixedProgressiveListType(SignedBLSToExecutionChange, .{ .limit = preset.MAX_BLS_TO_EXECUTION_CHANGES });
 pub const HistoricalSummary = capella.HistoricalSummary;
 
 pub const BlobIdentifier = deneb.BlobIdentifier;
-pub const BlobKzgCommitments = ssz.FixedProgressiveListType(p.KZGCommitment, .{});
+pub const BlobKZGCommitments = ssz.FixedProgressiveListType(p.KZGCommitment, .{ .limit = preset.MAX_BLOB_COMMITMENTS_PER_BLOCK });
 
 pub const PendingDeposit = electra.PendingDeposit;
 pub const PendingPartialWithdrawal = electra.PendingPartialWithdrawal;
@@ -80,10 +80,10 @@ pub const BuilderExitRequest = ssz.FixedContainerType(struct {
     pubkey: p.BLSPubkey,
 });
 pub const DepositRequests = ssz.FixedProgressiveListType(DepositRequest, .{});
-pub const WithdrawalRequests = ssz.FixedProgressiveListType(WithdrawalRequest, .{});
-pub const ConsolidationRequests = ssz.FixedProgressiveListType(ConsolidationRequest, .{});
-pub const BuilderDepositRequests = ssz.FixedProgressiveListType(BuilderDepositRequest, .{});
-pub const BuilderExitRequests = ssz.FixedProgressiveListType(BuilderExitRequest, .{});
+pub const WithdrawalRequests = ssz.FixedProgressiveListType(WithdrawalRequest, .{ .limit = preset.MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD });
+pub const ConsolidationRequests = ssz.FixedProgressiveListType(ConsolidationRequest, .{ .limit = preset.MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD });
+pub const BuilderDepositRequests = ssz.FixedProgressiveListType(BuilderDepositRequest, .{ .limit = preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD });
+pub const BuilderExitRequests = ssz.FixedProgressiveListType(BuilderExitRequest, .{ .limit = preset.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD });
 pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
     deposits: DepositRequests,
     withdrawals: WithdrawalRequests,
@@ -92,15 +92,15 @@ pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
     builder_exits: BuilderExitRequests,
 }, &@as([5]u1, @splat(1)));
 pub const SingleAttestation = electra.SingleAttestation;
-pub const AggregationBits = ssz.ProgressiveBitListType(.{});
-pub const AttestingIndices = ssz.FixedProgressiveListType(p.ValidatorIndex, .{});
+pub const AggregationBits = ssz.ProgressiveBitListType(.{ .limit = preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT });
+pub const AttestingIndices = ssz.FixedProgressiveListType(p.ValidatorIndex, .{ .limit = preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT });
 pub const Attestation = ssz.VariableProgressiveContainerType(struct {
     aggregation_bits: AggregationBits,
     data: AttestationData,
     signature: p.BLSSignature,
     committee_bits: ssz.BitVectorType(preset.MAX_COMMITTEES_PER_SLOT),
 }, &@as([4]u1, @splat(1)));
-pub const Attestations = ssz.VariableProgressiveListType(Attestation, .{});
+pub const Attestations = ssz.VariableProgressiveListType(Attestation, .{ .limit = preset.MAX_ATTESTATIONS_ELECTRA });
 pub const IndexedAttestation = ssz.VariableProgressiveContainerType(struct {
     attesting_indices: AttestingIndices,
     data: AttestationData,
@@ -110,7 +110,7 @@ pub const AttesterSlashing = ssz.VariableContainerType(struct {
     attestation_1: IndexedAttestation,
     attestation_2: IndexedAttestation,
 });
-pub const AttesterSlashings = ssz.VariableProgressiveListType(AttesterSlashing, .{});
+pub const AttesterSlashings = ssz.VariableProgressiveListType(AttesterSlashing, .{ .limit = preset.MAX_ATTESTER_SLASHINGS_ELECTRA });
 pub const AggregateAndProof = ssz.VariableContainerType(struct {
     aggregator_index: p.ValidatorIndex,
     aggregate: Attestation,
@@ -129,7 +129,7 @@ pub const VersionedHashes = electra.VersionedHashes;
 // RLP-encoded block access list (EIP-7928)
 pub const BlockAccessList = ssz.ProgressiveByteListType(.{});
 pub const Transaction = ssz.ProgressiveByteListType(.{});
-pub const Transactions = ssz.VariableProgressiveListType(Transaction, .{});
+pub const Transactions = ssz.VariableProgressiveListType(Transaction, .{ .limit = preset.MAX_TRANSACTIONS_PER_PAYLOAD });
 
 // Gloas ExecutionPayload adds block_access_list (EIP-7928) and slot_number (EIP-7843)
 pub const ExecutionPayload = ssz.VariableProgressiveContainerType(struct {
@@ -292,7 +292,7 @@ pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
     slot: p.Slot,
     value: p.Uint64,
     execution_payment: p.Uint64,
-    blob_kzg_commitments: BlobKzgCommitments,
+    blob_kzg_commitments: BlobKZGCommitments,
     execution_requests_root: p.Root,
 }, &@as([12]u1, @splat(1)));
 
@@ -325,8 +325,8 @@ pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
     // execution_payload: ExecutionPayload, // Removed in GLOAS:EIP7732
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
-    // blob_kzg_commitments: deneb.BlobKzgCommitments, // Removed in GLOAS:EIP7732
+    bls_to_execution_changes: BLSToExecutionChanges,
+    // blob_kzg_commitments: deneb.BlobKZGCommitments, // Removed in GLOAS:EIP7732
     // execution_requests: ExecutionRequests, // Removed in GLOAS:EIP7732
     signed_execution_payload_bid: SignedExecutionPayloadBid, // New in GLOAS:EIP7732
     payload_attestations: PayloadAttestations, // New in GLOAS:EIP7732
@@ -349,7 +349,7 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
 pub const DataColumnSidecar = ssz.VariableContainerType(struct {
     index: ColumnIndex,
     column: DataColumn,
-    // kzg_commitments: deneb.BlobKzgCommitments, // Removed in GLOAS:EIP7732
+    // kzg_commitments: deneb.BlobKZGCommitments, // Removed in GLOAS:EIP7732
     kzg_proofs: KZGProofs,
     // signed_block_header: phase0.SignedBeaconBlockHeader, // Removed in GLOAS:EIP7732
     // kzg_commitments_inclusion_proof: ssz.FixedVectorType(p.Bytes32, preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH, .{}), // Removed in GLOAS:EIP7732
@@ -412,8 +412,8 @@ pub const BlobSidecar = electra.BlobSidecar;
 pub const Builders = ssz.FixedProgressiveListType(Builder, .{});
 pub const BuilderPendingPayments = ssz.FixedVectorType(BuilderPendingPayment, 2 * preset.SLOTS_PER_EPOCH, .{});
 pub const BuilderPendingWithdrawals = ssz.FixedProgressiveListType(BuilderPendingWithdrawal, .{});
-pub const PayloadAttestations = ssz.FixedProgressiveListType(PayloadAttestation, .{});
-pub const DataColumn = ssz.FixedProgressiveListType(Cell, .{});
-pub const KZGProofs = ssz.FixedProgressiveListType(p.KZGProof, .{});
+pub const PayloadAttestations = ssz.FixedProgressiveListType(PayloadAttestation, .{ .limit = preset.MAX_PAYLOAD_ATTESTATIONS });
+pub const DataColumn = ssz.FixedProgressiveListType(Cell, .{ .limit = preset.MAX_BLOB_COMMITMENTS_PER_BLOCK });
+pub const KZGProofs = ssz.FixedProgressiveListType(p.KZGProof, .{ .limit = preset.MAX_BLOB_COMMITMENTS_PER_BLOCK });
 
 pub const PayloadTimelinessCommitteeWindow = PtcWindow;
