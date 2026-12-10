@@ -8,14 +8,14 @@ const PubkeyHashContext = @import("../cache/pubkey_cache.zig").PubkeyHashContext
 const findBuilderIndexByPubkey = @import("../utils/gloas.zig").findBuilderIndexByPubkey;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
 
-const Bytes32HashContext = struct {
+const PqDataHashContext = struct {
     hash_key: [16]u8,
 
-    pub fn hash(self: Bytes32HashContext, key: [32]u8) u32 {
+    pub fn hash(self: PqDataHashContext, key: [36]u8) u32 {
         return @truncate(std.hash.SipHash64(1, 3).toInt(&key, &self.hash_key));
     }
 
-    pub fn eql(_: Bytes32HashContext, lhs: [32]u8, rhs: [32]u8, _: usize) bool {
+    pub fn eql(_: PqDataHashContext, lhs: [36]u8, rhs: [36]u8, _: usize) bool {
         return std.mem.eql(u8, &lhs, &rhs);
     }
 };
@@ -28,9 +28,9 @@ pub fn IndexedBuilderPqRegistrations(comptime fork: ForkSeq) type {
 
         allocator: Allocator,
         state: *BeaconState(fork),
-        pq_context: Bytes32HashContext,
+        pq_context: PqDataHashContext,
         pubkey_context: PubkeyHashContext,
-        pq_data_counts: std.array_hash_map.Custom([32]u8, usize, Bytes32HashContext, true) = .empty,
+        pq_data_counts: std.array_hash_map.Custom([36]u8, usize, PqDataHashContext, true) = .empty,
         index_by_builder: std.array_hash_map.Custom([48]u8, usize, PubkeyHashContext, true) = .empty,
 
         pub fn init(allocator: Allocator, io: std.Io, state: *BeaconState(fork)) !Self {
@@ -72,11 +72,11 @@ pub fn IndexedBuilderPqRegistrations(comptime fork: ForkSeq) type {
             self.index_by_builder.deinit(self.allocator);
         }
 
-        pub fn hasPqData(self: *const Self, pq_data: [32]u8) bool {
+        pub fn hasPqData(self: *const Self, pq_data: [36]u8) bool {
             return self.pq_data_counts.containsContext(pq_data, self.pq_context);
         }
 
-        pub fn upsert(self: *Self, builder_pubkey: [48]u8, pq_data: [32]u8) !void {
+        pub fn upsert(self: *Self, builder_pubkey: [48]u8, pq_data: [36]u8) !void {
             try self.pq_data_counts.ensureUnusedCapacityContext(self.allocator, 1, self.pq_context);
             var registrations = try self.state.inner.get("builder_pq_registrations");
 

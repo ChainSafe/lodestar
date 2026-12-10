@@ -1,6 +1,6 @@
 import {FAR_FUTURE_EPOCH} from "@lodestar/params";
-import {PubkeyHex, RootHex, heze, ssz} from "@lodestar/types";
-import {byteArrayEquals, toPubkeyHex, toRootHex} from "@lodestar/utils";
+import {PubkeyHex, heze, ssz} from "@lodestar/types";
+import {byteArrayEquals, toHex, toPubkeyHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze} from "../types.js";
 import {IndexedBuilderState} from "./indexedBuilderState.js";
 
@@ -9,7 +9,7 @@ import {IndexedBuilderState} from "./indexedBuilderState.js";
  * Only valid while `state.builderPqRegistrations` is mutated exclusively via `upsert()`.
  */
 export class IndexedBuilderPqRegistrations {
-  private readonly pqDataCounts = new Map<RootHex, number>();
+  private readonly pqDataCounts = new Map<string, number>();
   private readonly indexByBuilderPubkey = new Map<PubkeyHex, number>();
 
   constructor(private readonly state: CachedBeaconStateHeze) {
@@ -17,7 +17,7 @@ export class IndexedBuilderPqRegistrations {
     const values = state.builderPqRegistrations.getAllReadonlyValues();
     for (let i = 0; i < values.length; i++) {
       const registration = values[i];
-      this.incrementPqData(toRootHex(registration.pqData));
+      this.incrementPqData(toHex(registration.pqData));
       const builderPubkeyHex = toPubkeyHex(registration.builderPubkey);
       if (!this.indexByBuilderPubkey.has(builderPubkeyHex)) {
         this.indexByBuilderPubkey.set(builderPubkeyHex, i);
@@ -25,15 +25,15 @@ export class IndexedBuilderPqRegistrations {
     }
   }
 
-  hasPqData(pqDataHex: RootHex): boolean {
+  hasPqData(pqDataHex: string): boolean {
     return this.pqDataCounts.has(pqDataHex);
   }
 
-  upsert(builderPubkey: Uint8Array, builderPubkeyHex: PubkeyHex, pqData: Uint8Array, pqDataHex: RootHex): void {
+  upsert(builderPubkey: Uint8Array, builderPubkeyHex: PubkeyHex, pqData: Uint8Array, pqDataHex: string): void {
     const existingIndex = this.indexByBuilderPubkey.get(builderPubkeyHex);
     if (existingIndex !== undefined) {
       const registration = this.state.builderPqRegistrations.get(existingIndex);
-      const oldPqDataHex = toRootHex(registration.pqData);
+      const oldPqDataHex = toHex(registration.pqData);
       registration.pqData = pqData;
       this.decrementPqData(oldPqDataHex);
       this.incrementPqData(pqDataHex);
@@ -51,11 +51,11 @@ export class IndexedBuilderPqRegistrations {
     this.incrementPqData(pqDataHex);
   }
 
-  private incrementPqData(pqDataHex: RootHex): void {
+  private incrementPqData(pqDataHex: string): void {
     this.pqDataCounts.set(pqDataHex, (this.pqDataCounts.get(pqDataHex) ?? 0) + 1);
   }
 
-  private decrementPqData(pqDataHex: RootHex): void {
+  private decrementPqData(pqDataHex: string): void {
     const count = this.pqDataCounts.get(pqDataHex);
     if (count === undefined || count <= 1) {
       this.pqDataCounts.delete(pqDataHex);
@@ -84,7 +84,7 @@ export function processBuilderPqRegistrationRequest(
     return;
   }
 
-  const pqDataHex = toRootHex(request.pqData);
+  const pqDataHex = toHex(request.pqData);
   if (indexedRegistrations.hasPqData(pqDataHex)) {
     return;
   }

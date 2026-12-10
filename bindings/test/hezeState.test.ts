@@ -66,7 +66,7 @@ describe("Heze native state view", () => {
     const {value, state} = createNative();
     try {
       const requests = ssz.heze.ExecutionRequests.defaultValue();
-      const pqData = new Uint8Array(32).fill(0x55);
+      const pqData = new Uint8Array(36).fill(0x55);
       requests.builderPqRegistrations.push({
         builderPubkey: value.builders[0].pubkey,
         pqData,

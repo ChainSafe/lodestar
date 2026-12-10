@@ -2,8 +2,9 @@ const std = @import("std");
 const pq_registration_cache = @import("pq_registration_cache.zig");
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
+const PqPubkey = pq_registration_cache.PqPubkey;
 
-fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: [32]u8) ![]u64 {
+fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: PqPubkey) ![]u64 {
     var out: std.ArrayListUnmanaged(u64) = .empty;
     errdefer out.deinit(std.testing.allocator);
     try registrants.getRegistrants(std.testing.allocator, std.testing.io, pq_pubkey, &out);
@@ -13,8 +14,8 @@ fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: [32]u8) ![]u64 {
 test "PqPubkeyRegistrants keeps every validator that registered a PQ public key once" {
     var registrants = PqPubkeyRegistrants.init(std.testing.allocator, std.testing.io);
     defer registrants.deinit();
-    const key_a: [32]u8 = @splat(0xaa);
-    const key_b: [32]u8 = @splat(0xbb);
+    const key_a: PqPubkey = @splat(0xaa);
+    const key_b: PqPubkey = @splat(0xbb);
 
     try registrants.add(std.testing.io, key_a, 3);
     try registrants.add(std.testing.io, key_a, 7);
@@ -38,7 +39,7 @@ test "PqPubkeyRegistrants keeps every validator that registered a PQ public key 
 test "PqPubkeyRegistrants clear drops registrants and starts a new generation" {
     var registrants = PqPubkeyRegistrants.init(std.testing.allocator, std.testing.io);
     defer registrants.deinit();
-    const key: [32]u8 = @splat(0xaa);
+    const key: PqPubkey = @splat(0xaa);
 
     try registrants.add(std.testing.io, key, 1);
     const generation = registrants.currentGeneration(std.testing.io);

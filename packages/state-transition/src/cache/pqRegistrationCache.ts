@@ -1,4 +1,4 @@
-import {RootHex, ValidatorIndex} from "@lodestar/types";
+import {ValidatorIndex} from "@lodestar/types";
 
 /**
  * Validators that registered each PQ public key in a processed state. It is shared by all states and only
@@ -6,9 +6,9 @@ import {RootHex, ValidatorIndex} from "@lodestar/types";
  * that state's entry.
  */
 export class PqPubkeyRegistrants {
-  private readonly registrants = new Map<RootHex, ValidatorIndex[]>();
+  private readonly registrants = new Map<string, ValidatorIndex[]>();
 
-  add(pqPubkeyHex: RootHex, validatorIndex: ValidatorIndex): void {
+  add(pqPubkeyHex: string, validatorIndex: ValidatorIndex): void {
     const registrants = this.registrants.get(pqPubkeyHex);
     if (registrants === undefined) {
       this.registrants.set(pqPubkeyHex, [validatorIndex]);
@@ -17,7 +17,7 @@ export class PqPubkeyRegistrants {
     }
   }
 
-  get(pqPubkeyHex: RootHex): readonly ValidatorIndex[] {
+  get(pqPubkeyHex: string): readonly ValidatorIndex[] {
     return this.registrants.get(pqPubkeyHex) ?? [];
   }
 }

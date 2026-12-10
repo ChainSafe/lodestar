@@ -10,7 +10,7 @@ describe("Heze EIP-8483 SSZ types", () => {
     const validatorRequest = {
       sourceAddress: new Uint8Array(20).fill(0x11),
       validatorPubkey: new Uint8Array(48).fill(0x22),
-      pqData: new Uint8Array(64).fill(0x33),
+      pqData: new Uint8Array(72).fill(0x33),
     };
     const validatorRequestJson = ssz.heze.ValidatorPQRegistrationRequest.toJson(validatorRequest) as Record<
       string,
@@ -21,7 +21,7 @@ describe("Heze EIP-8483 SSZ types", () => {
 
     const validatorRegistration = {
       validatorIndex: 7,
-      pqData: new Uint8Array(64).fill(0x44),
+      pqData: new Uint8Array(72).fill(0x44),
     };
     const validatorRegistrationJson = ssz.heze.ValidatorPQRegistration.toJson(validatorRegistration) as Record<
       string,
@@ -33,7 +33,7 @@ describe("Heze EIP-8483 SSZ types", () => {
     const builderRequest = {
       sourceAddress: new Uint8Array(20).fill(0x55),
       builderPubkey: new Uint8Array(48).fill(0x66),
-      pqData: new Uint8Array(32).fill(0x77),
+      pqData: new Uint8Array(36).fill(0x77),
     };
     const builderRequestJson = ssz.heze.BuilderPQRegistrationRequest.toJson(builderRequest) as Record<string, unknown>;
     expect(Object.keys(builderRequestJson).sort()).toEqual(["builder_pubkey", "pq_data", "source_address"]);
@@ -41,7 +41,7 @@ describe("Heze EIP-8483 SSZ types", () => {
 
     const builderRegistration = {
       builderPubkey: new Uint8Array(48).fill(0x88),
-      pqData: new Uint8Array(32).fill(0x99),
+      pqData: new Uint8Array(36).fill(0x99),
     };
     const builderRegistrationJson = ssz.heze.BuilderPQRegistration.toJson(builderRegistration) as Record<
       string,
@@ -56,12 +56,12 @@ describe("Heze EIP-8483 SSZ types", () => {
     envelope.executionRequests.validatorPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xaa),
       validatorPubkey: new Uint8Array(48).fill(0xbb),
-      pqData: new Uint8Array(64).fill(0xcc),
+      pqData: new Uint8Array(72).fill(0xcc),
     });
     envelope.executionRequests.builderPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xdd),
       builderPubkey: new Uint8Array(48).fill(0xee),
-      pqData: new Uint8Array(32).fill(0xff),
+      pqData: new Uint8Array(36).fill(0xff),
     });
 
     const json = ssz.heze.ExecutionPayloadEnvelope.toJson(envelope) as Record<string, unknown>;

@@ -146,12 +146,14 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     );
     defer cache.deinit();
 
-    const pq_a: [64]u8 = @splat(0xaa);
-    const pq_b: [64]u8 = @splat(0xbb);
-    var pq_a_same_prefix: [64]u8 = @splat(0xcc);
-    @memcpy(pq_a_same_prefix[0..32], pq_a[0..32]);
-    var pq_a_other_suffix: [64]u8 = @splat(0xee);
-    @memcpy(pq_a_other_suffix[0..32], pq_a[0..32]);
+    const pq_a: [72]u8 = @splat(0xaa);
+    const pq_b: [72]u8 = @splat(0xbb);
+    var pq_a_same_prefix: [72]u8 = @splat(0xcc);
+    @memcpy(pq_a_same_prefix[0..36], pq_a[0..36]);
+    var pq_a_other_suffix: [72]u8 = @splat(0xee);
+    @memcpy(pq_a_other_suffix[0..36], pq_a[0..36]);
+    var pq_a_other_key_tail = pq_a;
+    @memset(pq_a_other_key_tail[32..36], 0xdd);
 
     var requests = ct.heze.ExecutionRequests.default_value;
     defer ct.heze.ExecutionRequests.value.deinit(allocator, &requests);
@@ -161,6 +163,8 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
         .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_b },
         .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a },
         .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_other_suffix },
+        // A public key that differs from validator 1's only in its last 4 bytes is not taken
+        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a_other_key_tail },
     });
     try requests.builder_pq_registrations.appendSlice(allocator, &.{
         .{ .source_address = b0.execution_address, .builder_pubkey = b0.pubkey, .pq_data = @splat(0x31) },
@@ -177,7 +181,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     try val_regs.getValue(undefined, 0, &vr0);
     try val_regs.getValue(undefined, 1, &vr1);
     try std.testing.expectEqual(@as(u64, 0), vr0.validator_index);
-    try std.testing.expectEqualSlices(u8, &pq_b, &vr0.pq_data);
+    try std.testing.expectEqualSlices(u8, &pq_a_other_key_tail, &vr0.pq_data);
     try std.testing.expectEqual(@as(u64, 1), vr1.validator_index);
     try std.testing.expectEqualSlices(u8, &pq_a_other_suffix, &vr1.pq_data);
 

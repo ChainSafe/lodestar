@@ -24,9 +24,9 @@ fn address(validator_index: usize) [20]u8 {
     return @splat(@intCast(0x11 * (validator_index + 1)));
 }
 
-fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [64]u8 {
-    var pq_data: [64]u8 = @splat(suffix_byte);
-    @memset(pq_data[0..32], pq_pubkey_byte);
+fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [72]u8 {
+    var pq_data: [72]u8 = @splat(suffix_byte);
+    @memset(pq_data[0..36], pq_pubkey_byte);
     return pq_data;
 }
 
@@ -99,7 +99,7 @@ const Fixture = struct {
         self.pool.deinit();
     }
 
-    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [64]u8) !void {
+    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [72]u8) !void {
         const request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
             .source_address = address(validator_index),
             .validator_pubkey = self.validator_pubkeys[validator_index],
