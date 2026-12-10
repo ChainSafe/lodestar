@@ -190,7 +190,7 @@ test "Heze exit of a validator without a PQ registration leaves the registration
     try std.testing.expectEqual(positions_before, cached.epoch_cache.pq_registration_positions.?);
 }
 
-test "Heze PQ registration positions follow order-preserving removal and overwrites" {
+test "Heze PQ registration positions follow swap-and-pop removal and overwrites" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
     defer fixture.deinit();
@@ -200,13 +200,21 @@ test "Heze PQ registration positions follow order-preserving removal and overwri
     try fixture.register(cached, 0, pqData(0xa0, 1));
     try fixture.register(cached, 1, pqData(0xa1, 1));
     try fixture.register(cached, 2, pqData(0xa2, 1));
+    try fixture.register(cached, 3, pqData(0xa3, 1));
     try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 0);
-    try fixture.register(cached, 2, pqData(0xa2, 2));
-
+    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 2);
+    try fixture.register(cached, 3, pqData(0xa3, 2));
     try expectRegistrations(cached, &.{
+        .{ .validator_index = 3, .pq_data = pqData(0xa3, 2) },
         .{ .validator_index = 1, .pq_data = pqData(0xa1, 1) },
-        .{ .validator_index = 2, .pq_data = pqData(0xa2, 2) },
     });
+
+    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 3);
+    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 1);
+    try expectRegistrations(cached, &.{});
+
+    try fixture.register(cached, 2, pqData(0xa2, 2));
+    try expectRegistrations(cached, &.{.{ .validator_index = 2, .pq_data = pqData(0xa2, 2) }});
 }
 
 test "Heze PQ public keys are only unavailable while another validator holds them" {

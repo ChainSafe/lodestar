@@ -107,45 +107,39 @@ export function upsertValidatorPqRegistration(
 }
 
 export function removeValidatorPqRegistration(state: CachedBeaconStateHeze, validatorIndex: ValidatorIndex): void {
-  if (getPqRegistrationPositions(state).get(validatorIndex) === null) {
+  const position = getPqRegistrationPositions(state).get(validatorIndex);
+  if (position === null) {
     return;
   }
 
   const positions = getMutablePqRegistrationPositions(state);
   const registrations = state.validatorPqRegistrations;
-  registrations.commit();
-  const values = registrations.getAllReadonlyValues();
-  const remaining = [];
-  for (let position = 0; position < values.length; position++) {
-    const registration = values[position];
-    if (registration.validatorIndex === validatorIndex) {
-      continue;
-    }
-    const indexedPosition = positions.get(registration.validatorIndex);
-    if (indexedPosition === null) {
-      throw Error(`PQ registration positions out of sync validatorIndex=${registration.validatorIndex}`);
-    }
-    if (indexedPosition === position && remaining.length !== position) {
-      positions.set(registration.validatorIndex, remaining.length);
-    }
-    remaining.push(registration);
+  if (registrations.getReadonly(position).validatorIndex !== validatorIndex) {
+    throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
+  }
+  const lastPosition = registrations.length - 1;
+  if (position !== lastPosition) {
+    const last = registrations.getReadonly(lastPosition);
+    registrations.set(position, last);
+    positions.set(last.validatorIndex, position);
   }
   positions.set(validatorIndex, null);
-  positions.registrationsLen = remaining.length;
-  state.validatorPqRegistrations = ssz.heze.ValidatorPQRegistrations.toViewDU(remaining);
+  positions.registrationsLen = lastPosition;
+  state.validatorPqRegistrations = registrations.sliceTo(lastPosition - 1);
 }
 
 export function removeBuilderPqRegistration(state: CachedBeaconStateHeze, builderPubkey: BLSPubkey): void {
   const registrations = state.builderPqRegistrations;
-  const length = registrations.length;
-  if (length === 0) {
+  registrations.commit();
+  const values = registrations.getAllReadonlyValues();
+  const position = values.findIndex((registration) => byteArrayEquals(registration.builderPubkey, builderPubkey));
+  if (position === -1) {
     return;
   }
 
-  registrations.commit();
-  const values = registrations.getAllReadonlyValues();
-  const remaining = values.filter((registration) => !byteArrayEquals(registration.builderPubkey, builderPubkey));
-  if (remaining.length !== length) {
-    state.builderPqRegistrations = ssz.heze.BuilderPQRegistrations.toViewDU(remaining);
+  const lastPosition = values.length - 1;
+  if (position !== lastPosition) {
+    registrations.set(position, registrations.getReadonly(lastPosition));
   }
+  state.builderPqRegistrations = registrations.sliceTo(lastPosition - 1);
 }
