@@ -4,7 +4,6 @@ import {
   ForkName,
   ForkPostAltair,
   ForkPostFulu,
-  ForkPostGloas,
   isForkPostAltair,
   isForkPostFulu,
   isForkPostGloas,
@@ -150,10 +149,8 @@ export const responseSszTypeByMethod: {[K in ReqRespMethod]: ResponseTypeGetter<
   [ReqRespMethod.LightClientFinalityUpdate]: (fork) => sszTypesFor(onlyPostAltairFork(fork)).LightClientFinalityUpdate,
   [ReqRespMethod.DataColumnSidecarsByRange]: (fork) => sszTypesFor(onlyPostFuluFork(fork)).DataColumnSidecar,
   [ReqRespMethod.DataColumnSidecarsByRoot]: (fork) => sszTypesFor(onlyPostFuluFork(fork)).DataColumnSidecar,
-  [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: (fork) =>
-    sszTypesFor(onlyPostGloasFork(fork)).SignedExecutionPayloadEnvelope,
-  [ReqRespMethod.ExecutionPayloadEnvelopesByRange]: (fork) =>
-    sszTypesFor(onlyPostGloasFork(fork)).SignedExecutionPayloadEnvelope,
+  [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: (fork) => signedExecutionPayloadEnvelopeType(fork),
+  [ReqRespMethod.ExecutionPayloadEnvelopesByRange]: (fork) => signedExecutionPayloadEnvelopeType(fork),
   [ReqRespMethod.LightClientOptimisticUpdate]: (fork) =>
     sszTypesFor(onlyPostAltairFork(fork)).LightClientOptimisticUpdate,
 };
@@ -172,11 +169,12 @@ function onlyPostFuluFork(fork: ForkName): ForkPostFulu {
   throw Error(`Not a post-fulu fork ${fork}`);
 }
 
-function onlyPostGloasFork(fork: ForkName): ForkPostGloas {
-  if (isForkPostGloas(fork)) {
-    return fork;
-  }
-  throw Error(`Not a post-gloas fork ${fork}`);
+// A response with pre-gloas context bytes still decodes with the gloas type, so a malformed one is reported as
+// invalid SSZ
+function signedExecutionPayloadEnvelopeType(fork: ForkName): Type<SignedExecutionPayloadEnvelope> {
+  return isForkPostGloas(fork)
+    ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+    : ssz.gloas.SignedExecutionPayloadEnvelope;
 }
 
 export type RequestTypedContainer = {
