@@ -314,6 +314,7 @@ export interface IBeaconChain {
     attHeadBlock: ProtoBlock,
     regenCaller: RegenCaller
   ): Promise<EpochShuffling>;
+  regenShufflingState(attEpoch: Epoch, attHeadBlock: ProtoBlock, regenCaller: RegenCaller): Promise<IBeaconStateView>;
   updateBuilderStatus(clockSlot: Slot): void;
 
   regenCanAcceptWork(): boolean;

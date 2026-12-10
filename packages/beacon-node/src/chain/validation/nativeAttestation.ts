@@ -1,4 +1,4 @@
-import {NativeForkChoice} from "@lodestar/fork-choice";
+import {NativeForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {
   type NativeAttestationCode,
   type NativeAttestationResults,
@@ -12,8 +12,8 @@ import {
   computeEpochAtSlot,
   createIndexedSignatureSetFromComponents,
 } from "@lodestar/state-transition";
-import {Epoch, SingleAttestation, ValidatorIndex, phase0, ssz} from "@lodestar/types";
-import {Logger, toRootHex} from "@lodestar/utils";
+import {Epoch, RootHex, SingleAttestation, ValidatorIndex, phase0, ssz} from "@lodestar/types";
+import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import type {NativeAttestationRef} from "../../network/processor/types.js";
 import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
@@ -22,13 +22,8 @@ import {AttestationError, AttestationErrorCode, GossipAction} from "../errors/in
 import {IBeaconChain} from "../interface.js";
 import {RegenCaller} from "../regen/index.js";
 import {SeenAttesters} from "../seenCache/seenAttesters.js";
-import {
-  BatchResult,
-  GossipAttestation,
-  Step0Result,
-  getShufflingForAttestationVerification,
-  validateGossipAttestationsSameAttData,
-} from "./attestation.js";
+import {ShufflingStateListener} from "../shufflingCache.js";
+import {BatchResult, GossipAttestation, Step0Result, validateGossipAttestationsSameAttData} from "./attestation.js";
 
 /** Size of an electra `SingleAttestation`, the only format the native path reads. */
 const SINGLE_ATTESTATION_SIZE = 240;
@@ -38,6 +33,8 @@ const MAX_MISMATCH_WARNINGS = 20;
  * this many in flight, batches are not compared.
  */
 const MAX_IN_FLIGHT_BATCHES = 64;
+/** Concurrent `supplyShuffling` regens, as many as the shuffling cache allows TypeScript validation. */
+const MAX_SUPPLIES = 2;
 
 type NativeMode = "shadow" | "on";
 type Window = {latestSlot: number; earliestEpoch: number};
@@ -131,6 +128,12 @@ export class NativeAttestationValidator {
   private closed = false;
   private mismatchWarnings = 0;
   private inFlight = 0;
+  /** In-flight `supplyShuffling` regens by `${epoch}:${decisionRoot}`. */
+  private readonly supplies = new Map<string, Promise<void>>();
+  private readonly shufflingListener: ShufflingStateListener = {
+    has: (epoch, decisionRoot) => gossipValidation.hasShuffling(epoch, fromHex(decisionRoot)),
+    onState: (state) => this.cacheShufflings(state),
+  };
 
   constructor(
     private readonly chain: IBeaconChain,
@@ -141,11 +144,11 @@ export class NativeAttestationValidator {
   ) {
     try {
       gossipValidation.attach(forkChoice.nativeStore, chain.opts.maxSkipSlots ?? -1);
+      chain.shufflingCache.setStateListener(this.shufflingListener);
+      this.cacheShufflings(chain.getHeadState());
     } catch (e) {
       logger.warn("Failed to attach native gossip validation, using the JS path", {}, e as Error);
     }
-    chain.shufflingCache.setStateListener(this.cacheShufflings);
-    this.cacheShufflings(chain.getHeadState());
     // Native seen attesters exist from the first move; the clock's epoch event moves them on.
     if (chain.seenAttesters instanceof NativeSeenAttesters) {
       gossipValidation.advanceSeen(Math.max(chain.clock.currentEpoch, 0));
@@ -153,9 +156,8 @@ export class NativeAttestationValidator {
   }
 
   /**
-   * Regenerates the state holding the shuffling of `epoch` for votes for `blockRoot`, as TypeScript
-   * validation does on a shuffling cache miss; the shuffling cache hands that state to native code.
-   * A shuffling the TypeScript cache already holds comes with no state, so it is not supplied.
+   * Regenerates the state holding the shuffling of `epoch` for votes for `blockRoot` unless the
+   * native cache keeps it, and hands that state to both caches.
    */
   async supplyShuffling(epoch: Epoch, blockRoot: Uint8Array): Promise<void> {
     if (this.closed) return;
@@ -173,16 +175,36 @@ export class NativeAttestationValidator {
         computeEpochAtSlot(block.slot),
         block
       );
-      if (this.chain.shufflingCache.has(epoch, dependentRoot)) {
+      if (this.shufflingListener.has(epoch, dependentRoot)) {
         metric?.inc({supply: "cached"});
         return;
       }
-      await getShufflingForAttestationVerification(this.chain, epoch, block, RegenCaller.validateGossipAttestation);
-      metric?.inc({supply: "supplied"});
+      const key = `${epoch}:${dependentRoot}`;
+      let supply = this.supplies.get(key);
+      if (supply === undefined) {
+        if (this.supplies.size >= MAX_SUPPLIES) {
+          metric?.inc({supply: "busy"});
+          return;
+        }
+        supply = this.regenShuffling(epoch, dependentRoot, block).finally(() => this.supplies.delete(key));
+        this.supplies.set(key, supply);
+      }
+      await supply;
+      // Native code refuses epochs it already pruned.
+      metric?.inc({supply: this.shufflingListener.has(epoch, dependentRoot) ? "supplied" : "refused"});
     } catch (e) {
       metric?.inc({supply: "failed"});
       this.logger.debug("No shuffling for native gossip validation", {epoch, root}, e as Error);
     }
+  }
+
+  private async regenShuffling(epoch: Epoch, dependentRoot: RootHex, block: ProtoBlock): Promise<void> {
+    const state = await this.chain.regenShufflingState(epoch, block, RegenCaller.validateGossipAttestation);
+    const decisionRoot = state.getShufflingDecisionRoot(epoch);
+    if (decisionRoot !== dependentRoot) {
+      throw Error(`Shuffling decision root mismatch epoch=${epoch} expected=${dependentRoot} actual=${decisionRoot}`);
+    }
+    this.chain.shufflingCache.processState(state);
   }
 
   close(): void {

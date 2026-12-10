@@ -38,10 +38,7 @@ pub fn items(self: *const ShufflingCache) []const Entry {
 /// pruned. A full cache drops the oldest shuffling of its lowest epoch, or keeps its entries when
 /// `epoch` is below all of them. Returns whether it added `rc`.
 pub fn add(self: *ShufflingCache, epoch: u64, decision_root: [32]u8, rc: *EpochShufflingRc) bool {
-    if (epoch < self.min_epoch) return false;
-    for (self.items()) |entry| {
-        if (entry.epoch == epoch and std.mem.eql(u8, &entry.decision_root, &decision_root)) return false;
-    }
+    if (epoch < self.min_epoch or self.contains(epoch, &decision_root)) return false;
     if (self.len == capacity) {
         var victim: usize = 0;
         for (self.entries[1..self.len], 1..) |entry, i| {
@@ -54,6 +51,13 @@ pub fn add(self: *ShufflingCache, epoch: u64, decision_root: [32]u8, rc: *EpochS
     self.entries[self.len] = .{ .epoch = epoch, .decision_root = decision_root, .rc = rc.ref() };
     self.len += 1;
     return true;
+}
+
+pub fn contains(self: *const ShufflingCache, epoch: u64, decision_root: *const [32]u8) bool {
+    for (self.items()) |entry| {
+        if (entry.epoch == epoch and std.mem.eql(u8, &entry.decision_root, decision_root)) return true;
+    }
+    return false;
 }
 
 /// Drops the shufflings of epochs before `min_epoch` and refuses them from now on.

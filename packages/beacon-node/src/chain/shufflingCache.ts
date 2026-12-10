@@ -53,6 +53,12 @@ export type ShufflingCacheOpts = {
   maxShufflingCacheEpochs?: number;
 };
 
+/** Another shuffling cache fed with the states `processState` gets. */
+export interface ShufflingStateListener {
+  has(epoch: Epoch, decisionRoot: RootHex): boolean;
+  onState(state: IBeaconStateView): void;
+}
+
 /**
  * Cache recent epoch shufflings for lookahead duties, gossip validation, and block production.
  * Pending promises deduplicate computation of missing shufflings.
@@ -64,7 +70,7 @@ export class ShufflingCache {
   );
 
   private readonly maxEpochs: number;
-  private stateListener: ((state: IBeaconStateView) => void) | null = null;
+  private stateListener: ShufflingStateListener | null = null;
 
   constructor(
     readonly metrics: Metrics | null = null,
@@ -172,8 +178,23 @@ export class ShufflingCache {
   }
 
   /** Receives every state `processState` gets, after its shufflings are cached. */
-  setStateListener(listener: ((state: IBeaconStateView) => void) | null): void {
+  setStateListener(listener: ShufflingStateListener | null): void {
     this.stateListener = listener;
+  }
+
+  /** Whether this cache or the state listener lacks one of the shufflings of `state`. */
+  needsState(state: IBeaconStateView): boolean {
+    const currentEpoch = state.epoch;
+    const previousEpoch = currentEpoch === GENESIS_EPOCH ? GENESIS_EPOCH : currentEpoch - 1;
+    const shufflings: [Epoch, RootHex][] = [
+      [previousEpoch, state.previousDecisionRoot],
+      [currentEpoch, state.currentDecisionRoot],
+      [currentEpoch + 1, state.nextDecisionRoot],
+    ];
+    return shufflings.some(
+      ([epoch, decisionRoot]) =>
+        !this.has(epoch, decisionRoot) || (this.stateListener !== null && !this.stateListener.has(epoch, decisionRoot))
+    );
   }
 
   /**
@@ -196,7 +217,7 @@ export class ShufflingCache {
       this.set(state.getNextShuffling(), state.nextDecisionRoot);
     }
 
-    this.stateListener?.(state);
+    this.stateListener?.onState(state);
   }
 
   /**

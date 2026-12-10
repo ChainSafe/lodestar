@@ -44,6 +44,14 @@ pub fn cacheShufflings(state_arg: js.Value) !void {
     try state.cacheShufflings(view);
 }
 
+/// Whether the shuffling of `epoch` decided at `decision_root` is kept for native validation.
+pub fn hasShuffling(epoch_arg: js.Number, decision_root_arg: js.Uint8Array) !js.Boolean {
+    try state.requireOwner();
+    const decision_root = try decision_root_arg.toSlice();
+    if (decision_root.len != 32) return error.InvalidDecisionRoot;
+    return js.Boolean.from(state.hasShuffling(try epoch_arg.toSafeInteger(), decision_root[0..32]));
+}
+
 /// Moves the window of epochs whose seen attesters native validation tracks to `current_epoch`
 /// of the clock. Only the publishing environment may call it.
 pub fn advanceSeen(current_epoch_arg: js.Number) !void {

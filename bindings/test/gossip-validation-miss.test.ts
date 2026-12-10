@@ -123,10 +123,14 @@ describe("native validation lane missing a shuffling", () => {
 
   it("validates a batch again once the host supplied the state holding its shuffling", async () => {
     const dialed = state.processSlots(SLOT - SLOTS_PER_EPOCH, {dontTransferCache: true});
+    const decisionRoot = Buffer.from(dialed.getShufflingDecisionRoot(EPOCH).slice(2), "hex");
+    expect(gossipValidation.hasShuffling(EPOCH, decisionRoot)).toBe(false);
     expect(
       await codesAfter(() =>
         gossipValidation.cacheShufflings(dialed as Parameters<typeof gossipValidation.cacheShufflings>[0])
       )
     ).toEqual([nativeAttestationCode.committeeIndexOutOfRange]);
+    expect(gossipValidation.hasShuffling(EPOCH, decisionRoot)).toBe(true);
+    expect(() => gossipValidation.hasShuffling(EPOCH, new Uint8Array(31))).toThrow("InvalidDecisionRoot");
   });
 });

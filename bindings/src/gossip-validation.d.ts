@@ -52,6 +52,8 @@ export const gossipValidation: {
   detach(): void;
   /** Keeps the shufflings of `state` so votes for blocks on its chain validate natively. Owner only. */
   cacheShufflings(state: BeaconStateView): void;
+  /** Whether the shuffling of `epoch` decided at the 32-byte `decisionRoot` is kept. Owner only. */
+  hasShuffling(epoch: number, decisionRoot: Uint8Array): boolean;
   /**
    * Validates concatenated 240-byte electra SingleAttestations sharing one attestation data on the
    * libuv pool. `subnets[i]` is the subnet message i arrived on; a nonzero `known[i]` marks an

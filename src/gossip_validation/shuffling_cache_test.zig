@@ -25,13 +25,6 @@ fn refs(rc: *EpochShufflingRc) u32 {
     return rc._ref_count.load(.monotonic);
 }
 
-fn contains(cache: *const ShufflingCache, epoch: u64, decision_root: [32]u8) bool {
-    for (cache.items()) |entry| {
-        if (entry.epoch == epoch and std.mem.eql(u8, &entry.decision_root, &decision_root)) return true;
-    }
-    return false;
-}
-
 test "adds a reference per new key and keeps different roots of one epoch" {
     const allocator = std.testing.allocator;
     const rc = try shufflingRc(allocator, 2);
@@ -43,6 +36,8 @@ test "adds a reference per new key and keeps different roots of one epoch" {
     try std.testing.expect(cache.add(2, root(1), rc));
     try std.testing.expect(!cache.add(2, root(1), rc));
     try std.testing.expect(cache.add(2, root(2), rc));
+    try std.testing.expect(cache.contains(2, &root(1)));
+    try std.testing.expect(!cache.contains(3, &root(1)));
     try std.testing.expectEqual(@as(usize, 2), cache.items().len);
     try std.testing.expectEqual(@as(u32, 3), refs(rc));
 }
@@ -63,7 +58,7 @@ test "prune releases the shufflings of older epochs and refuses them later" {
     cache.prune(2);
 
     try std.testing.expectEqual(@as(usize, 1), cache.items().len);
-    try std.testing.expect(contains(&cache, 2, root(2)));
+    try std.testing.expect(cache.contains(2, &root(2)));
     try std.testing.expectEqual(@as(u32, 1), refs(old));
     try std.testing.expectEqual(@as(u32, 2), refs(kept));
 
@@ -90,16 +85,16 @@ test "a full cache drops the oldest shuffling of its lowest epoch" {
 
     try std.testing.expect(!cache.add(1, root(100), rc));
     try std.testing.expect(cache.add(4, root(101), rc));
-    try std.testing.expect(!contains(&cache, 2, root(1)));
-    try std.testing.expect(contains(&cache, 2, root(2)));
-    try std.testing.expect(contains(&cache, 4, root(101)));
+    try std.testing.expect(!cache.contains(2, &root(1)));
+    try std.testing.expect(cache.contains(2, &root(2)));
+    try std.testing.expect(cache.contains(4, &root(101)));
     try std.testing.expect(cache.add(4, root(102), rc));
-    try std.testing.expect(!contains(&cache, 2, root(2)));
+    try std.testing.expect(!cache.contains(2, &root(2)));
     try std.testing.expect(cache.add(4, root(103), rc));
-    try std.testing.expect(!contains(&cache, 3, root(0)));
+    try std.testing.expect(!cache.contains(3, &root(0)));
     try std.testing.expect(cache.add(4, root(104), rc));
-    try std.testing.expect(!contains(&cache, 4, root(3)));
-    try std.testing.expect(contains(&cache, 4, root(4)));
+    try std.testing.expect(!cache.contains(4, &root(3)));
+    try std.testing.expect(cache.contains(4, &root(4)));
     try std.testing.expectEqual(@as(usize, ShufflingCache.capacity), cache.items().len);
     try std.testing.expectEqual(@as(u32, ShufflingCache.capacity + 1), refs(rc));
 }

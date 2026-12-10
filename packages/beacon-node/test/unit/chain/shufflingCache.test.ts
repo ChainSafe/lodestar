@@ -60,6 +60,28 @@ describe("ShufflingCache", () => {
     expect(nextSpy).not.toHaveBeenCalled();
   });
 
+  it("needsState should ask the state listener for shufflings this cache holds", () => {
+    const stateView = new BeaconStateView(state);
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
+    const listened = new Set<string>();
+    const onState = vi.fn();
+    shufflingCache.setStateListener({has: (epoch, root) => listened.has(`${epoch}:${root}`), onState});
+
+    expect(shufflingCache.needsState(stateView)).toBe(true);
+    shufflingCache.setStateListener({has: () => true, onState});
+    expect(shufflingCache.needsState(stateView)).toBe(true);
+    shufflingCache.setStateListener({has: (epoch, root) => listened.has(`${epoch}:${root}`), onState});
+    shufflingCache.processState(stateView);
+    expect(onState).toHaveBeenCalledWith(stateView);
+    expect(shufflingCache.needsState(stateView)).toBe(true);
+    listened.add(`${currentEpoch - 1}:${state.epochCtx.previousDecisionRoot}`);
+    listened.add(`${currentEpoch}:${state.epochCtx.currentDecisionRoot}`);
+    listened.add(`${currentEpoch + 1}:${state.epochCtx.nextDecisionRoot}`);
+    expect(shufflingCache.needsState(stateView)).toBe(false);
+    shufflingCache.setStateListener(null);
+    expect(shufflingCache.needsState(stateView)).toBe(false);
+  });
+
   it("should bound by maxSize(=1)", async () => {
     expect(await shufflingCache.get(currentEpoch, currentDecisionRoot)).toEqual(state.epochCtx.currentShuffling);
     // insert promises at the same epoch does not prune the cache

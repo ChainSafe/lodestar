@@ -13,7 +13,6 @@ import {IBeaconChain} from "../../../../../src/chain/index.js";
 import {RegenCaller} from "../../../../../src/chain/regen/index.js";
 import {
   GossipAttestation,
-  getShufflingForAttestationVerification,
   validateGossipAttestationsSameAttData,
 } from "../../../../../src/chain/validation/attestation.js";
 import {
@@ -29,6 +28,7 @@ vi.mock("@lodestar/native/gossip-validation", async (importOriginal) => {
       attach: vi.fn(),
       detach: vi.fn(),
       cacheShufflings: vi.fn(),
+      hasShuffling: vi.fn(() => false),
       validateAttestations: vi.fn(),
       advanceSeen: vi.fn(),
       markSeen: vi.fn(),
@@ -41,7 +41,6 @@ vi.mock("../../../../../src/chain/validation/attestation.js", async (importOrigi
   return {
     ...original,
     validateGossipAttestationsSameAttData: vi.fn(),
-    getShufflingForAttestationVerification: vi.fn(),
   };
 });
 
@@ -118,6 +117,7 @@ describe("NativeAttestationValidator", () => {
   afterEach(() => {
     validator.close();
     vi.clearAllMocks();
+    vi.mocked(gossipValidation.hasShuffling).mockImplementation(() => false);
   });
 
   it("attaches the native store, keeps the shufflings of native states and detaches when closed", () => {
@@ -129,46 +129,104 @@ describe("NativeAttestationValidator", () => {
     const binding = {};
     const nativeState = Object.assign(Object.create(NativeBeaconStateView.prototype), {binding}) as IBeaconStateView;
 
-    listener({} as IBeaconStateView);
+    listener.onState({} as IBeaconStateView);
     expect(gossipValidation.cacheShufflings).not.toHaveBeenCalled();
-    listener(nativeState);
+    listener.onState(nativeState);
     expect(gossipValidation.cacheShufflings).toHaveBeenCalledWith(binding);
     vi.mocked(gossipValidation.cacheShufflings).mockImplementationOnce(() => {
       throw Error("released");
     });
-    expect(() => listener(nativeState)).not.toThrow();
+    expect(() => listener.onState(nativeState)).not.toThrow();
+    vi.mocked(gossipValidation.hasShuffling).mockReturnValueOnce(true);
+    expect(listener.has(4, toRootHex(new Uint8Array(32).fill(5)))).toBe(true);
+    expect(gossipValidation.hasShuffling).toHaveBeenCalledWith(4, new Uint8Array(32).fill(5));
 
     validator.close();
     expect(setStateListener).toHaveBeenLastCalledWith(null);
     expect(gossipValidation.detach).toHaveBeenCalledOnce();
   });
 
-  it("supplies a missed shuffling through TypeScript regen for blocks fork choice holds", async () => {
-    const getShuffling = vi.mocked(getShufflingForAttestationVerification);
+  it("regenerates each shuffling the native cache lacks once, at most two at a time, and counts the outcome", async () => {
     const known = new Uint8Array(32).fill(1);
     const block = {blockRoot: toRootHex(known), slot: 0};
     const dependentRoot = toRootHex(new Uint8Array(32).fill(3));
-    const cached = new Set<string>();
+    const kept = new Set<string>();
+    let decisionRoot = dependentRoot;
+    let keep = true;
+    const regenState = vi.fn(async () => ({getShufflingDecisionRoot: () => decisionRoot}));
+    const processState = vi.fn(() => {
+      if (keep) kept.add(`1:${dependentRoot}`);
+    });
+    vi.mocked(gossipValidation.hasShuffling).mockImplementation((epoch, root) =>
+      kept.has(`${epoch}:${toRootHex(root)}`)
+    );
+    const inc = vi.fn();
+    validator.close();
     Object.assign(chain, {
       forkChoice: {
         getBlockHexDefaultStatus: (root: string) => (root === block.blockRoot ? block : null),
         getDependentRoot: () => dependentRoot,
       },
-      shufflingCache: {has: (epoch: number, root: string) => cached.has(`${epoch}:${root}`), setStateListener: vi.fn()},
+      regenShufflingState: regenState,
+      shufflingCache: {processState, setStateListener: vi.fn()},
     });
+    const metrics = {nativeGossipValidation: {shufflingMisses: {inc}}};
+    validator = new NativeAttestationValidator(chain, forkChoice, "on", {debug: vi.fn()} as never, metrics as never);
+    const supplied = (label: string) => expect(inc).toHaveBeenLastCalledWith({supply: label});
+
+    // Two batches missing the same shuffling share one regen.
+    await Promise.all([validator.supplyShuffling(1, known), validator.supplyShuffling(1, known)]);
+    expect(regenState).toHaveBeenCalledOnce();
+    expect(regenState).toHaveBeenCalledWith(1, block, RegenCaller.validateGossipAttestation);
+    expect(processState).toHaveBeenCalledOnce();
+    supplied("supplied");
 
     await validator.supplyShuffling(1, known);
-    expect(getShuffling).toHaveBeenCalledWith(chain, 1, block, RegenCaller.validateGossipAttestation);
-    getShuffling.mockRejectedValueOnce(Error("regen"));
+    expect(regenState).toHaveBeenCalledOnce();
+    supplied("cached");
+
+    kept.clear();
+    keep = false;
+    await validator.supplyShuffling(1, known);
+    supplied("refused");
+    decisionRoot = toRootHex(new Uint8Array(32).fill(4));
+    processState.mockClear();
+    await validator.supplyShuffling(1, known);
+    expect(processState).not.toHaveBeenCalled();
+    supplied("failed");
+    regenState.mockRejectedValueOnce(Error("regen"));
     await expect(validator.supplyShuffling(1, known)).resolves.toBeUndefined();
-    getShuffling.mockClear();
+    supplied("failed");
+
+    decisionRoot = dependentRoot;
+    keep = true;
+    let release = () => {};
+    const regenerated = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    regenState.mockClear();
+    regenState.mockImplementation(async () => {
+      await regenerated;
+      return {getShufflingDecisionRoot: () => decisionRoot};
+    });
+    const running = [validator.supplyShuffling(2, known), validator.supplyShuffling(3, known)];
+    await validator.supplyShuffling(4, known);
+    supplied("busy");
+    running.push(validator.supplyShuffling(2, known));
+    expect(regenState).toHaveBeenCalledTimes(2);
+    release();
+    await Promise.all(running);
+    expect(inc.mock.calls.filter(([label]) => label.supply === "busy")).toHaveLength(1);
+
+    regenState.mockClear();
     await validator.supplyShuffling(1, new Uint8Array(32).fill(2));
-    cached.add(`1:${dependentRoot}`);
-    await validator.supplyShuffling(1, known);
+    supplied("unknown_block");
     validator.close();
-    cached.clear();
+    kept.clear();
+    inc.mockClear();
     await validator.supplyShuffling(1, known);
-    expect(getShuffling).not.toHaveBeenCalled();
+    expect(regenState).not.toHaveBeenCalled();
+    expect(inc).not.toHaveBeenCalled();
   });
 
   it("warns and keeps running when attaching fails", () => {
@@ -177,8 +235,11 @@ describe("NativeAttestationValidator", () => {
       throw Error("attach");
     });
     const warn = vi.fn();
+    const setStateListener = vi.mocked(chain.shufflingCache.setStateListener);
+    setStateListener.mockClear();
     validator = new NativeAttestationValidator(chain, forkChoice, "on", {debug: vi.fn(), warn} as never, null);
     expect(warn).toHaveBeenCalledOnce();
+    expect(setStateListener).not.toHaveBeenCalledWith(expect.anything());
     expect(gossipValidation.advanceSeen).toHaveBeenCalledTimes(2);
   });
 

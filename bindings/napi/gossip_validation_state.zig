@@ -174,6 +174,11 @@ pub fn cacheShufflings(view: *BeaconStateView) !void {
     if (added) published_tree = null;
 }
 
+/// Owner only.
+pub fn hasShuffling(epoch: u64, decision_root: *const [32]u8) bool {
+    return shufflings.contains(epoch, decision_root);
+}
+
 /// The attached store, on the owner environment outside a provider call.
 pub fn ownerStore() ?*const Store {
     if (owner.load(.acquire) != js.env().env) return null;

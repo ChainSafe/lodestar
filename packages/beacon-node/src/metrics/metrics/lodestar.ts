@@ -888,7 +888,9 @@ export function createLodestarMetrics(
         help: "Time from submitting a gossip attestation batch to native validation until its results",
         buckets: [0.0005, 0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5],
       }),
-      shufflingMisses: register.counter<{supply: "supplied" | "cached" | "unknown_block" | "failed"}>({
+      shufflingMisses: register.counter<{
+        supply: "supplied" | "cached" | "unknown_block" | "busy" | "refused" | "failed";
+      }>({
         name: "lodestar_native_gossip_validation_shuffling_misses_total",
         help: "Native gossip attestation batches missing a shuffling, by supply outcome",
         labelNames: ["supply"],
