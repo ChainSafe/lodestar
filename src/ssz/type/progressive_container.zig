@@ -1,12 +1,10 @@
 const std = @import("std");
 const TypeKind = @import("type_kind.zig").TypeKind;
 const isFixedType = @import("type_kind.zig").isFixedType;
-const isBasicType = @import("type_kind.zig").isBasicType;
 const progressive = @import("progressive.zig");
 const hashOne = @import("hashing").hashOne;
 const Node = @import("persistent_merkle_tree").Node;
 const Gindex = @import("persistent_merkle_tree").Gindex;
-const Depth = @import("persistent_merkle_tree").Depth;
 
 /// Pack active_fields bitvector into a 32-byte array (limited to 256 bits)
 fn packActiveFields(comptime active_fields: []const u1) [32]u8 {
@@ -596,7 +594,6 @@ pub fn VariableProgressiveContainerType(comptime ST: type, comptime active_field
         pub const max_size: usize = _max_size;
         pub const field_offsets: [fields.len]usize = _offsets;
         pub const fixed_end: usize = _fixed_end;
-        pub const fixed_count: usize = _fixed_count;
         pub const chunk_count: usize = active_fields.len;
 
         pub const default_value: Type = blk: {
@@ -1031,9 +1028,6 @@ pub fn VariableProgressiveContainerType(comptime ST: type, comptime active_field
         }
     };
 }
-
-const BoolType = @import("bool.zig").BoolType;
-const ByteVectorType = @import("byte_vector.zig").ByteVectorType;
 
 test {
     _ = @import("progressive_container_test.zig");

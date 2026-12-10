@@ -568,12 +568,6 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             return self.root.getRoot(self.pool);
         }
 
-        /// `hashTreeRoot`, with lazy chunked leaves hashed in parallel on `io`.
-        pub fn hashTreeRootParallel(self: *Self, io: std.Io) !*const [32]u8 {
-            try self.commit();
-            return try self.root.getRootParallel(self.pool, io);
-        }
-
         pub fn getFieldRoot(self: *Self, comptime field_name: []const u8) !*const [32]u8 {
             const ChildST = ST.getFieldType(field_name);
             const field_index = comptime ST.getFieldIndex(field_name);
