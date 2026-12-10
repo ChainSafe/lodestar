@@ -11,6 +11,7 @@ import {
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
   IForkChoice,
+  NativeForkChoice,
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
@@ -143,6 +144,7 @@ import {CPStateDatastore} from "./stateCache/datastore/types.js";
 import {FIFOBlockStateCache} from "./stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpointsCache.js";
 import {CheckpointStateCache} from "./stateCache/types.js";
+import {NativeAttestationValidator, NativeSeenAttesters} from "./validation/nativeAttestation.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
 
@@ -217,7 +219,8 @@ export class BeaconChain implements IBeaconChain {
   readonly deferredVoluntaryExitPool: DeferredVoluntaryExitPool;
 
   // Gossip seen cache
-  readonly seenAttesters = new SeenAttesters();
+  readonly seenAttesters: SeenAttesters;
+  readonly nativeAttestationValidator: NativeAttestationValidator | null = null;
   readonly seenAggregators = new SeenAggregators();
   readonly seenPayloadAttesters = new SeenPayloadAttesters();
   readonly seenAggregatedAttestations: SeenAggregatedAttestations;
@@ -322,6 +325,10 @@ export class BeaconChain implements IBeaconChain {
     }
   ) {
     this.opts = opts;
+    this.seenAttesters =
+      opts.nativeGossipValidation === "on" && opts.nativeStateTransition
+        ? new NativeSeenAttesters()
+        : new SeenAttesters();
     this.config = config;
     this.db = db;
     this.logger = logger;
@@ -587,6 +594,21 @@ export class BeaconChain implements IBeaconChain {
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
     emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
+
+    const nativeGossipValidation = opts.nativeGossipValidation ?? "off";
+    if (nativeGossipValidation !== "off") {
+      if (opts.nativeStateTransition && this.forkChoice instanceof NativeForkChoice) {
+        this.nativeAttestationValidator = new NativeAttestationValidator(
+          this,
+          this.forkChoice,
+          nativeGossipValidation,
+          logger,
+          metrics
+        );
+      } else {
+        logger.warn("Native gossip validation needs the native state transition and fork choice; using the JS path");
+      }
+    }
   }
 
   async init(): Promise<void> {
@@ -595,6 +617,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async close(): Promise<void> {
+    this.nativeAttestationValidator?.close();
     await this.archiveStore.close();
     await this.bls.close();
 
@@ -1701,8 +1724,8 @@ export class BeaconChain implements IBeaconChain {
 
   /**
    * Regenerate state for attestation verification, this does not happen with default chain option of maxSkipSlots = 32 .
-   * However, need to handle just in case. Lodestar doesn't support multiple regen state requests for attestation verification
-   * at the same time, bounded inside "ShufflingCache.insertPromise()" function.
+   * However, need to handle just in case. Concurrent regen state requests for attestation verification are bounded inside
+   * "ShufflingCache.insertPromise()" function.
    * Leave this function in chain instead of attestatation verification code to make sure we're aware of its performance impact.
    */
   async regenStateForAttestationVerification(
@@ -1714,25 +1737,10 @@ export class BeaconChain implements IBeaconChain {
     // this is to prevent multiple calls to get shuffling for the same epoch and dependent root
     // any subsequent calls of the same epoch and dependent root will wait for this promise to resolve
     this.shufflingCache.insertPromise(attEpoch, shufflingDependentRoot);
-    const blockEpoch = computeEpochAtSlot(attHeadBlock.slot);
 
     let state: IBeaconStateView;
     try {
-      if (blockEpoch < attEpoch - 1) {
-        // thanks to one epoch look ahead, we don't need to dial up to attEpoch
-        const targetSlot = computeStartSlotAtEpoch(attEpoch - 1);
-        this.metrics?.gossipAttestation.useHeadBlockStateDialedToTargetEpoch.inc({caller: regenCaller});
-        state = await this.regen.getBlockSlotState(attHeadBlock, targetSlot, {dontTransferCache: true}, regenCaller);
-      } else if (blockEpoch > attEpoch) {
-        // should not happen, handled inside attestation verification code
-        throw Error(`Block epoch ${blockEpoch} is after attestation epoch ${attEpoch}`);
-      } else {
-        // should use either current or next shuffling of head state
-        // it's not likely to hit this since these shufflings are cached already
-        // so handle just in case
-        this.metrics?.gossipAttestation.useHeadBlockState.inc({caller: regenCaller});
-        state = await this.regen.getState(attHeadBlock.stateRoot, regenCaller);
-      }
+      state = await this.regenShufflingState(attEpoch, attHeadBlock, regenCaller);
     } catch (e) {
       this.shufflingCache.cancelPromise(attEpoch, shufflingDependentRoot, ShufflingPromiseCancelReason.regenError);
       throw e;
@@ -1762,6 +1770,30 @@ export class BeaconChain implements IBeaconChain {
     // resolve the promise to unblock other calls of the same epoch and dependent root
     this.shufflingCache.processState(state);
     return state.getShufflingAtEpoch(attEpoch);
+  }
+
+  /** A state holding the shuffling of `attEpoch` that votes for `attHeadBlock` use. Callers bound concurrent requests. */
+  async regenShufflingState(
+    attEpoch: Epoch,
+    attHeadBlock: ProtoBlock,
+    regenCaller: RegenCaller
+  ): Promise<IBeaconStateView> {
+    const blockEpoch = computeEpochAtSlot(attHeadBlock.slot);
+    if (blockEpoch < attEpoch - 1) {
+      // thanks to one epoch look ahead, we don't need to dial up to attEpoch
+      const targetSlot = computeStartSlotAtEpoch(attEpoch - 1);
+      this.metrics?.gossipAttestation.useHeadBlockStateDialedToTargetEpoch.inc({caller: regenCaller});
+      return this.regen.getBlockSlotState(attHeadBlock, targetSlot, {dontTransferCache: true}, regenCaller);
+    }
+    if (blockEpoch > attEpoch) {
+      // should not happen, handled inside attestation verification code
+      throw Error(`Block epoch ${blockEpoch} is after attestation epoch ${attEpoch}`);
+    }
+    // should use either current or next shuffling of head state
+    // it's not likely to hit this since these shufflings are cached already
+    // so handle just in case
+    this.metrics?.gossipAttestation.useHeadBlockState.inc({caller: regenCaller});
+    return this.regen.getState(attHeadBlock.stateRoot, regenCaller);
   }
 
   /**

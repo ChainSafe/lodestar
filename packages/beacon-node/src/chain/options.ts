@@ -50,11 +50,18 @@ export type IChainOptions = BlockProcessOpts &
     archiveDateEpochs?: number;
     nHistoricalStatesFileDataStore?: boolean;
     nativeStateTransition?: boolean;
+    /**
+     * Validate gossip attestations on native threads. `shadow` runs native validation beside the
+     * TypeScript path and only compares; `on` uses the native verdicts. Needs the native state transition.
+     */
+    nativeGossipValidation?: NativeGossipValidationMode;
     /** Builder circuit breaker fault inspection window in slots */
     faultInspectionWindow?: number;
     /** Canonical EMPTY blocks allowed per `faultInspectionWindow` observed blocks */
     allowedFaults?: number;
   };
+
+export type NativeGossipValidationMode = "off" | "shadow" | "on";
 
 export type BlockProcessOpts = {
   /**
@@ -131,6 +138,7 @@ export const defaultChainOptions: IChainOptions = {
   nHistoricalStatesFileDataStore: true,
   nativeStateTransition: true,
   nativeForkChoice: false,
+  nativeGossipValidation: "off",
   maxBlockStates: DEFAULT_MAX_BLOCK_STATES,
   maxCPStateEpochsInMemory: DEFAULT_MAX_CP_STATE_EPOCHS_IN_MEMORY,
   maxCPStateEpochsOnDisk: DEFAULT_MAX_CP_STATE_ON_DISK,

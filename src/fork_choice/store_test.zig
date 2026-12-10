@@ -2041,3 +2041,19 @@ test "initFromUnfinalizedSummary places the anchor at its block's slot, not its 
     // The state's empty slots after the anchor still have the anchor as their ancestor.
     try testing.expectEqual(pendingOf(&store, 1), store.getAncestor(pendingOf(&store, 1), unfinalized_anchor_slot + 1));
 }
+
+test "tree_version moves with the block tree and payload statuses, not with time" {
+    const allocator = testing.allocator;
+    const config = &@import("config").mainnet.config;
+    var store = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer store.deinit();
+
+    const start = store.tree_version;
+    try store.onTick(store.slotStartMs(8));
+    try testing.expectEqual(start, store.tree_version);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    const imported = store.tree_version;
+    try testing.expect(imported != start);
+    try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x20)));
+    try testing.expect(store.tree_version != imported);
+}

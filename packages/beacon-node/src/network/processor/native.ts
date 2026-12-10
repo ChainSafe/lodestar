@@ -1,13 +1,18 @@
+import {availableParallelism} from "node:os";
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
 import {
   DependencyCheck,
+  DependencySearch,
   GossipDelivery,
   GossipDependencyDecision,
+  NativeShufflingMiss,
+  NativeValidatedBatch,
   gossipDependencyDecision,
   gossipQueues,
 } from "@lodestar/native/gossip-queues";
 import {SlotRootHex} from "@lodestar/types";
+import {toRootHex} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {GossipErrorCode} from "../../chain/errors/gossipValidation.js";
@@ -29,9 +34,10 @@ import {
   ReprocessRejectReason,
 } from "./index.js";
 import {GossipReceipt} from "./nativeIngress.js";
-import {PendingGossipsubMessage} from "./types.js";
+import {NativeAttestationRef, PendingGossipsubMessage} from "./types.js";
 
 const DRAIN_RETRY_MS = 250;
+const NATIVE_VALIDATION_WORKERS = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)));
 
 export class NativeGossipProcessor {
   private readonly topics: GossipTopicCache;
@@ -44,6 +50,7 @@ export class NativeGossipProcessor {
   private immediate?: NodeJS.Immediate;
   private timer?: NodeJS.Timeout;
   private readonly searches: GossipRootSearch;
+  private readonly nativeLane: boolean;
 
   constructor(
     private readonly id: number,
@@ -66,6 +73,9 @@ export class NativeGossipProcessor {
     modules.chain.emitter.on(routes.events.EventType.block, this.onBlock);
     modules.chain.emitter.on(routes.events.EventType.executionPayload, this.onPayload);
     const metrics = modules.metrics;
+    const validator = modules.chain.nativeAttestationValidator;
+    this.nativeLane = validator?.mode === "on";
+    if (this.nativeLane) gossipQueues.configureNativeValidation(id, NATIVE_VALIDATION_WORKERS, this.onNativeComplete);
     metrics?.gossipValidationQueue.length.addCollect(() => {
       if (this.stopped) return;
       const stats = gossipQueues.stats(id);
@@ -138,8 +148,17 @@ export class NativeGossipProcessor {
       : !chain.regenCanAcceptWork()
         ? CannotAcceptWorkReason.regen
         : null;
+    const slot = Math.max(0, chain.clock.currentSlot);
+    const searches = this.nativeLane ? gossipQueues.checkNative(this.id, slot) : null;
+    for (const search of searches ?? []) {
+      try {
+        this.searchDependency(search);
+      } catch (error) {
+        logger.error("Error searching native gossip dependency", {slot: search.slot}, error as Error);
+      }
+    }
     const known = new Map<string, boolean>();
-    const checks = gossipQueues.checks(this.id, Math.max(0, chain.clock.currentSlot));
+    const checks = searches === null ? gossipQueues.checks(this.id, slot) : [];
     const tokens = new BigUint64Array(checks.length);
     const decisions = new Uint8Array(checks.length);
     for (const [i, check] of checks.entries()) {
@@ -155,7 +174,15 @@ export class NativeGossipProcessor {
       }
     }
     if (this.stopped) return;
-    const {jobs, delay, blocked} = gossipQueues.drain(this.id, reason === null, tokens, decisions);
+    const window = chain.nativeAttestationValidator?.window() ?? {latestSlot: 0, earliestEpoch: 0};
+    const {jobs, delay, blocked} = gossipQueues.drain(
+      this.id,
+      reason === null,
+      tokens,
+      decisions,
+      window.latestSlot,
+      window.earliestEpoch
+    );
     if (blocked && reason !== null) this.modules.metrics?.networkProcessor.canNotAcceptWork.inc({reason});
     if (jobs.length)
       this.modules.metrics?.networkProcessor.jobsSubmitted.observe(jobs.reduce((count, job) => count + job.length, 0));
@@ -165,14 +192,66 @@ export class NativeGossipProcessor {
     else if (delay > 0) this.timer = setTimeout(this.wake, delay);
   }
 
-  private async processJob(job: GossipDelivery[]): Promise<void> {
+  /** Runs on the owner thread after native workers finished attestation batches. */
+  private readonly onNativeComplete = (): void => {
+    if (this.stopped) return;
+    let batches: NativeValidatedBatch[];
+    let misses: NativeShufflingMiss[];
+    try {
+      ({batches, misses} = gossipQueues.pollCompleted(this.id));
+    } catch (error) {
+      this.modules.logger.error("Failed to collect native gossip validation", {queueId: this.id}, error as Error);
+      this.wake();
+      return;
+    }
+    for (const batch of batches) {
+      const job = batch.messages.map(
+        (data, i): GossipDelivery => ({
+          token: batch.tokens[i],
+          context: batch.receipts[i],
+          slot: batch.slots[i],
+          group: batch.groups[i],
+          data,
+          queueSeconds: batch.queueSeconds[i],
+        })
+      );
+      void this.processJob(job, batch.results).catch((error) =>
+        this.modules.logger.error("Error executing native gossip job", {}, error)
+      );
+    }
+    for (const miss of misses) void this.supplyShuffling(miss);
+    // Workers freed their slots.
+    this.wake();
+  };
+
+  /** Regenerates the state holding the shuffling a native batch missed, then validates it again. */
+  private async supplyShuffling(miss: NativeShufflingMiss): Promise<void> {
+    try {
+      await this.modules.chain.nativeAttestationValidator?.supplyShuffling(miss.epoch, miss.blockRoot);
+    } catch (error) {
+      this.modules.logger.debug(
+        "Failed to supply a native gossip shuffling",
+        {epoch: miss.epoch, blockRoot: toRootHex(miss.blockRoot)},
+        error as Error
+      );
+    }
+    if (this.stopped) return;
+    try {
+      gossipQueues.resubmitNative(this.id, miss.poolSlot);
+    } catch (error) {
+      this.modules.logger.error("Failed to resubmit native gossip validation", {queueId: this.id}, error as Error);
+    }
+  }
+
+  private async processJob(job: GossipDelivery[], native?: NativeValidatedBatch["results"]): Promise<void> {
     const {events, metrics, core} = this.modules;
     const started = Date.now() / 1000;
     const messages: PendingGossipsubMessage[] = [];
     const tokens: bigint[] = [];
+    const nativeRefs: NativeAttestationRef[] = [];
     let results: TopicValidatorResult[] = [];
     try {
-      for (const item of job) {
+      for (const [index, item] of job.entries()) {
         const message = this.decode(item, started);
         const type = message.topic.type;
         if (this.fatalPeers.has(message.propagationSource)) {
@@ -186,6 +265,7 @@ export class NativeGossipProcessor {
         );
         tokens.push(item.token);
         messages.push(message);
+        if (native) nativeRefs.push({results: native, index});
       }
       if (messages.length === 0) return;
       const first = messages[0];
@@ -195,7 +275,11 @@ export class NativeGossipProcessor {
         metrics?.networkProcessor.gossipValidationReject.inc({topic: first.topic.type});
         results = [TopicValidatorResult.Reject];
       } else {
-        const infos = messages.map((msg) => ({...msg, msgSlot: msg.msgSlot ?? null}));
+        const infos = messages.map((msg, i) => ({
+          ...msg,
+          msgSlot: msg.msgSlot ?? null,
+          nativeAttestation: nativeRefs[i],
+        }));
         results =
           first.topic.type === GossipType.beacon_attestation
             ? await this.validateBatch(infos)
@@ -242,16 +326,34 @@ export class NativeGossipProcessor {
     };
   }
 
+  private maySearch(slotRoot: SlotRootHex, peer: PeerIdStr): boolean {
+    const currentSlot = this.modules.chain.clock.currentSlot;
+    return (
+      slotRoot.slot > currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE &&
+      slotRoot.slot <= currentSlot + 1 &&
+      this.searches.hasRoom(slotRoot, peer)
+    );
+  }
+
+  private searchDependency(search: DependencySearch): void {
+    const slotRoot = {slot: search.slot, root: toRootHex(search.root)};
+    if (!this.maySearch(slotRoot, search.peerId)) return;
+    const source = BlockInputSource.network_processor;
+    if (search.block) this.searchUnknownBlock(slotRoot, source, search.peerId);
+    if (!search.payload) return;
+    if (search.kind === GossipType.data_column_sidecar || search.kind === GossipType.payload_attestation_message) {
+      this.searchUnknownEnvelope(slotRoot, source, undefined, true);
+    } else {
+      this.searchUnknownEnvelope(slotRoot, source, search.peerId);
+    }
+  }
+
   private checkDependency(check: DependencyCheck, blocks: Map<string, boolean>): GossipDependencyDecision {
     const {forkChoice} = this.modules.chain;
     const root = `0x${Buffer.from(check.root).toString("hex")}`;
     const slotRoot = {slot: check.slot, root};
     const source = BlockInputSource.network_processor;
-    const currentSlot = this.modules.chain.clock.currentSlot;
-    const maySearch =
-      slotRoot.slot > currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE &&
-      slotRoot.slot <= currentSlot + 1 &&
-      this.searches.hasRoom(slotRoot, check.peerId);
+    const maySearch = this.maySearch(slotRoot, check.peerId);
     let blockKnown = blocks.get(root);
     if (blockKnown === undefined) {
       blockKnown = forkChoice.hasBlockHexUnsafe(root);

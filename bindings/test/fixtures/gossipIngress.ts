@@ -10,7 +10,7 @@ assert.throws(() => gossipQueues.checks(id, 0), /WrongGossipQueueOwner/);
 assert.throws(() => gossipQueues.close(id), /WrongGossipQueueOwner/);
 const wakes = Array.from({length: 32}, (_, i) => {
   data[0] = i;
-  return gossipQueues.offer(id, "beacon_attestation", 5, 0, peer, String(i), data, 0, 0);
+  return gossipQueues.offer(id, "beacon_attestation", 5, 0, peer, String(i), data, 0, 0, -1);
 });
 data.fill(255);
 parentPort.postMessage({wakes, workerQueue: gossipQueues.create(1024, 1)});

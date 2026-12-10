@@ -430,6 +430,8 @@ jobs:
           zig build test:consensus_types
       - name: Run gossip queue tests
         run: zig build test:gossip_queue
+      - name: Run gossip validation tests
+        run: zig build test:gossip_validation
       - name: Run fork_types tests
         run: |
           zig build test:fork_types

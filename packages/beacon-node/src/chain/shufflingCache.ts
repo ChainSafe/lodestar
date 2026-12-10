@@ -53,6 +53,12 @@ export type ShufflingCacheOpts = {
   maxShufflingCacheEpochs?: number;
 };
 
+/** Another shuffling cache fed with the states `processState` gets. */
+export interface ShufflingStateListener {
+  has(epoch: Epoch, decisionRoot: RootHex): boolean;
+  onState(state: IBeaconStateView): void;
+}
+
 /**
  * Cache recent epoch shufflings for lookahead duties, gossip validation, and block production.
  * Pending promises deduplicate computation of missing shufflings.
@@ -64,6 +70,7 @@ export class ShufflingCache {
   );
 
   private readonly maxEpochs: number;
+  private stateListener: ShufflingStateListener | null = null;
 
   constructor(
     readonly metrics: Metrics | null = null,
@@ -170,6 +177,26 @@ export class ShufflingCache {
     return cacheItem !== undefined && isShufflingCacheItem(cacheItem);
   }
 
+  /** Receives every state `processState` gets, after its shufflings are cached. */
+  setStateListener(listener: ShufflingStateListener | null): void {
+    this.stateListener = listener;
+  }
+
+  /** Whether this cache or the state listener lacks one of the shufflings of `state`. */
+  needsState(state: IBeaconStateView): boolean {
+    const currentEpoch = state.epoch;
+    const previousEpoch = currentEpoch === GENESIS_EPOCH ? GENESIS_EPOCH : currentEpoch - 1;
+    const shufflings: [Epoch, RootHex][] = [
+      [previousEpoch, state.previousDecisionRoot],
+      [currentEpoch, state.currentDecisionRoot],
+      [currentEpoch + 1, state.nextDecisionRoot],
+    ];
+    return shufflings.some(
+      ([epoch, decisionRoot]) =>
+        !this.has(epoch, decisionRoot) || (this.stateListener !== null && !this.stateListener.has(epoch, decisionRoot))
+    );
+  }
+
   /**
    * Process a state to extract and cache all shufflings (previous, current, next).
    * Uses the stored decision roots from epochCtx.
@@ -189,6 +216,8 @@ export class ShufflingCache {
     if (!this.has(currentEpoch + 1, state.nextDecisionRoot)) {
       this.set(state.getNextShuffling(), state.nextDecisionRoot);
     }
+
+    this.stateListener?.onState(state);
   }
 
   /**

@@ -1,6 +1,7 @@
 import {gossipQueues} from "@lodestar/native/gossip-queues";
 import {ForkSeq} from "@lodestar/params";
 import {IClock} from "../../util/clock.js";
+import {GossipType} from "../gossip/interface.js";
 import {PendingGossipsubMessage} from "./types.js";
 
 export type GossipReceipt = Pick<
@@ -22,15 +23,19 @@ export function offerGossip(
     clientVersion: clientVersion.slice(0, 96),
     seenTimestampSec,
   };
+  const seq = ForkSeq[topic.boundary.fork];
+  // Native attestation validation serves SingleAttestations, from electra on.
+  const subnet = topic.type === GossipType.beacon_attestation && seq >= ForkSeq.electra ? topic.subnet : -1;
   return gossipQueues.offer(
     id,
     topic.type,
-    ForkSeq[topic.boundary.fork],
+    seq,
     Number.parseInt(msg.topic.slice(6, 14), 16),
     propagationSource,
     JSON.stringify(receipt),
     msg.data,
     Math.max(0, clock.currentSlot),
-    Math.max(0, clock.currentSlotWithGossipDisparity)
+    Math.max(0, clock.currentSlotWithGossipDisparity),
+    subnet
   );
 }

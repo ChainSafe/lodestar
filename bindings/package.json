@@ -43,6 +43,10 @@
       "types": "./src/gossip-queues.d.ts",
       "import": "./src/gossip-queues.js"
     },
+    "./gossip-validation": {
+      "types": "./src/gossip-validation.d.ts",
+      "import": "./src/gossip-validation.js"
+    },
     "./shuffle": {
       "types": "./src/shuffle.d.ts",
       "import": "./src/shuffle.js"

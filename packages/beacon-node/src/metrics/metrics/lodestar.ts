@@ -877,6 +877,40 @@ export function createLodestarMetrics(
     },
 
     // Gossip attestation
+    nativeGossipValidation: {
+      messages: register.counter<{path: "native" | "undecidable" | "busy"}>({
+        name: "lodestar_native_gossip_validation_messages_total",
+        help: "Gossip attestations native validation decided, could not decide, or skipped while busy in shadow mode",
+        labelNames: ["path"],
+      }),
+      batchTime: register.histogram({
+        name: "lodestar_native_gossip_validation_batch_seconds",
+        help: "Time from submitting a gossip attestation batch to native validation until its results",
+        buckets: [0.0005, 0.001, 0.002, 0.005, 0.01, 0.025, 0.05, 0.1, 0.5],
+      }),
+      shufflingMisses: register.counter<{
+        supply: "supplied" | "cached" | "unknown_block" | "busy" | "refused" | "failed";
+      }>({
+        name: "lodestar_native_gossip_validation_shuffling_misses_total",
+        help: "Native gossip attestation batches missing a shuffling, by supply outcome",
+        labelNames: ["supply"],
+      }),
+      errors: register.counter({
+        name: "lodestar_native_gossip_validation_errors_total",
+        help: "Shadow mode native gossip attestation batches that failed",
+      }),
+      shadowComparisons: register.counter<{result: "match" | "mismatch" | "skipped"}>({
+        name: "lodestar_native_gossip_validation_shadow_comparisons_total",
+        help: "Shadow mode comparisons of native and JS gossip attestation verdicts",
+        labelNames: ["result"],
+      }),
+      shadowMismatches: register.counter<{typescript: string; native: string}>({
+        name: "lodestar_native_gossip_validation_shadow_mismatches_total",
+        help: "Shadow mode verdict differences by JS and native outcome",
+        labelNames: ["typescript", "native"],
+      }),
+    },
+
     gossipAttestation: {
       useHeadBlockState: register.gauge<{caller: RegenCaller}>({
         name: "lodestar_gossip_attestation_use_head_block_state_count",

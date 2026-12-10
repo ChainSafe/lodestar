@@ -106,6 +106,7 @@ import {sszDeserialize} from "../gossip/topic.js";
 import {INetwork} from "../interface.js";
 import {PeerAction} from "../peers/index.js";
 import {AggregatorTracker} from "./aggregatorTracker.js";
+import {NativeAttestationRef} from "./types.js";
 
 /**
  * Gossip handler options as part of network options
@@ -1490,11 +1491,15 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
         attDataBase64: param.gossipData.indexed,
         subnet: param.topic.subnet,
       })) as GossipAttestation[];
-      const {results: validationResults, batchableBls} = await validateGossipAttestationsSameAttData(
-        fork,
-        chain,
-        validationParams
-      );
+      const nativeRefs: NativeAttestationRef[] = [];
+      for (const param of gossipHandlerParams) {
+        if (param.gossipData.nativeAttestation) nativeRefs.push(param.gossipData.nativeAttestation);
+      }
+      const {results: validationResults, batchableBls} = !chain.nativeAttestationValidator
+        ? await validateGossipAttestationsSameAttData(fork, chain, validationParams)
+        : nativeRefs.length === attestationCount && isForkPostElectra(fork)
+          ? chain.nativeAttestationValidator.applyQueued(validationParams, nativeRefs)
+          : await chain.nativeAttestationValidator.validate(fork, validationParams);
       // verdicts computed synchronously and returned immediately
       for (const validationResult of validationResults) {
         results.push(validationResult.err ? (validationResult.err as AttestationError) : null);

@@ -12,7 +12,7 @@ it("shares ingress across environments and releases each claimed receipt once", 
     });
     const [[{wakes, workerQueue}], [code]] = await Promise.all([once(worker, "message"), once(worker, "exit")]);
     expect(code).toBe(0);
-    expect(gossipQueues.offer(workerQueue, "voluntary_exit", 0, 0, "peer", "", new Uint8Array(), 0, 0)).toBe(false);
+    expect(gossipQueues.offer(workerQueue, "voluntary_exit", 0, 0, "peer", "", new Uint8Array(), 0, 0, -1)).toBe(false);
     expect(wakes).toEqual([true, ...Array(31).fill(false)]);
 
     const first = gossipQueues.checks(id, 0);
@@ -21,7 +21,9 @@ it("shares ingress across environments and releases each claimed receipt once", 
       id,
       true,
       BigUint64Array.from(first, (c) => c.token),
-      new Uint8Array(first.length).fill(gossipDependencyDecision.awaitBlock)
+      new Uint8Array(first.length).fill(gossipDependencyDecision.awaitBlock),
+      0,
+      0
     );
     expect(firstDrain.jobs).toHaveLength(0);
     expect(gossipQueues.stats(id).topics.beacon_attestation.block).toMatchObject({current: 32, entered: 32});
@@ -32,7 +34,9 @@ it("shares ingress across environments and releases each claimed receipt once", 
       id,
       false,
       BigUint64Array.from(retry, (c) => c.token),
-      new Uint8Array(retry.length).fill(gossipDependencyDecision.ready)
+      new Uint8Array(retry.length).fill(gossipDependencyDecision.ready),
+      0,
+      0
     );
     expect(retryDrain.jobs).toHaveLength(0);
     expect(retryDrain.blocked).toBe(true);
@@ -43,7 +47,7 @@ it("shares ingress across environments and releases each claimed receipt once", 
       keys: 1,
       queued: 32,
     });
-    const {jobs} = gossipQueues.drain(id, true, new BigUint64Array(), new Uint8Array());
+    const {jobs} = gossipQueues.drain(id, true, new BigUint64Array(), new Uint8Array(), 0, 0);
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toHaveLength(32);
     expect(gossipQueues.stats(id).topics.beacon_attestation).toMatchObject({
@@ -65,18 +69,18 @@ it("shares ingress across environments and releases each claimed receipt once", 
 
 it("closing a node invalidates its ingress id and outstanding claims", () => {
   const id = gossipQueues.create(1024, 1);
-  const offer = () => gossipQueues.offer(id, "voluntary_exit", 0, 0, "peer", "original id", Uint8Array.of(1), 0, 0);
+  const offer = () => gossipQueues.offer(id, "voluntary_exit", 0, 0, "peer", "original id", Uint8Array.of(1), 0, 0, -1);
   try {
     expect(offer()).toBe(true);
     expect(gossipQueues.dump(id, "voluntary_exit")).toEqual([{context: "original id", data: Uint8Array.of(1)}]);
-    const [job] = gossipQueues.drain(id, true, new BigUint64Array(), new Uint8Array()).jobs;
+    const [job] = gossipQueues.drain(id, true, new BigUint64Array(), new Uint8Array(), 0, 0).jobs;
     gossipQueues.close(id);
     const other = gossipQueues.create(1024, 1);
     try {
       expect(other).not.toBe(id);
       expect(offer()).toBe(false);
       expect(gossipQueues.complete(id, job[0].token)).toBe(false);
-      expect(gossipQueues.drain(other, true, new BigUint64Array(), new Uint8Array()).jobs).toEqual([]);
+      expect(gossipQueues.drain(other, true, new BigUint64Array(), new Uint8Array(), 0, 0).jobs).toEqual([]);
     } finally {
       gossipQueues.close(other);
     }
