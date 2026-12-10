@@ -144,16 +144,28 @@ export async function* sendRequest(
     // the picked protocol in `connection.protocol`
     const protocolsMap = new Map<string, MixedProtocol>(protocols.map((protocol, i) => [protocolIDs[i], protocol]));
 
+    let dialedStream: Promise<Stream> | undefined;
     const stream = await withTimeout(
       async (timeoutAndParentSignal) => {
         const protocolIds = Array.from(protocolsMap.keys());
-        const conn = await libp2p.dialProtocol(peerId, protocolIds, {signal: timeoutAndParentSignal});
+        dialedStream = libp2p.dialProtocol(peerId, protocolIds, {signal: timeoutAndParentSignal});
+        const conn = await dialedStream;
         if (!conn) throw Error("dialProtocol timeout");
         return conn;
       },
       DIAL_TIMEOUT,
       signal
     ).catch((e: Error) => {
+      // libp2p does not abort every step of opening a stream on signal, so a dial we stopped waiting for
+      // can still resolve with a negotiated stream that nobody owns. Abort it so it does not stay open.
+      dialedStream?.then(
+        (lateStream) => {
+          logger.debug("Req  aborting stream opened after dial failed", logCtx);
+          lateStream.abort(e);
+        },
+        () => {}
+      );
+
       if (e instanceof TimeoutError) {
         throw new RequestError({code: RequestErrorCode.DIAL_TIMEOUT});
       }
