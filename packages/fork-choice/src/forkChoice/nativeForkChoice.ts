@@ -1704,7 +1704,8 @@ export class NativeForkChoice implements IForkChoice {
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
   }
 
-  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
+  // https://github.com/ChainSafe/lodestar/issues/11110
   private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
     const block = this.getDefaultNode(rootHex);
     if (block === undefined) return null;
