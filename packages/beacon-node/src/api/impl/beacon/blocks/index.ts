@@ -512,7 +512,7 @@ export function getBeaconBlockApi(
       const result: routes.beacon.BlockHeaderResponse[] = [];
       if (parentRoot !== undefined) {
         if (!isRootHex(parentRoot)) {
-          throw new ApiError(400, `Invalid parent root '${parentRoot}'`);
+          throw new ValidationError(`Invalid hex format for value '${parentRoot}'`, "parentRoot");
         }
         parentRoot = parentRoot.toLowerCase();
         let finalizedRoot: RootHex | null = null;
