@@ -53,11 +53,11 @@ pub const PowBlock = bellatrix.PowBlock;
 pub const Withdrawal = capella.Withdrawal;
 pub const BLSToExecutionChange = capella.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = capella.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = capella.SignedBLSToExecutionChanges;
+pub const BLSToExecutionChanges = capella.BLSToExecutionChanges;
 pub const HistoricalSummary = capella.HistoricalSummary;
 
 pub const BlobIdentifier = deneb.BlobIdentifier;
-pub const BlobKzgCommitments = deneb.BlobKzgCommitments;
+pub const BlobKZGCommitments = deneb.BlobKZGCommitments;
 
 // Reuse Electra types
 pub const PendingDeposit = electra.PendingDeposit;

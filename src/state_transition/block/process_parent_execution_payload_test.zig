@@ -1,5 +1,4 @@
 const std = @import("std");
-const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Node = @import("persistent_merkle_tree").Node;
 const ct = @import("consensus_types");
 const c = @import("constants");
@@ -9,7 +8,6 @@ const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
 const applyParentExecutionPayload = @import("process_parent_execution_payload.zig").applyParentExecutionPayload;
-const validateExecutionRequests = @import("process_parent_execution_payload.zig").validateExecutionRequests;
 const BeaconBlock = @import("fork_types").BeaconBlock;
 const processParentExecutionPayload = @import("process_parent_execution_payload.zig").processParentExecutionPayload;
 const initiateValidatorExit = @import("initiate_validator_exit.zig").initiateValidatorExit;
@@ -58,58 +56,6 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     try pending.getValue(undefined, 0, &withdrawal);
     try std.testing.expectEqual(@as(u64, 17), withdrawal.amount);
     try std.testing.expectEqualSlices(u8, &bid.block_hash, try state.inner.getFieldRoot("latest_block_hash"));
-}
-
-test "Gloas request operation limits apply independently of SSZ decoding" {
-    inline for (.{
-        .{ "withdrawals", preset.MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD },
-        .{ "consolidations", preset.MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD },
-        .{ "builder_deposits", preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD },
-        .{ "builder_exits", preset.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD },
-    }) |field_limit| {
-        const field = field_limit[0];
-        const limit = field_limit[1];
-        const Element = ct.gloas.ExecutionRequests.getFieldType(field).Element;
-        var values: [limit + 1]Element.Type = @splat(Element.default_value);
-        var requests = ct.gloas.ExecutionRequests.default_value;
-        @field(requests, field) = .empty;
-        @field(requests, field).items = values[0..limit];
-        @field(requests, field).capacity = limit + 1;
-        try validateExecutionRequests(.gloas, &requests, null);
-        @field(requests, field).items = values[0..];
-        var diag: Diagnostics = .{};
-        try std.testing.expectError(error.TooManyExecutionRequests, validateExecutionRequests(.gloas, &requests, &diag));
-        var buffer: [128]u8 = undefined;
-        try std.testing.expectEqualStrings(
-            std.fmt.comptimePrint("TooManyExecutionRequests field={s} limit={d} actual={d}", .{ field, limit, limit + 1 }),
-            try std.fmt.bufPrint(&buffer, "{f}", .{&diag.detail.?}),
-        );
-    }
-}
-
-test "Heze PQ registration request limits apply independently of SSZ decoding" {
-    inline for (.{
-        .{ "validator_pq_registrations", preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD },
-        .{ "builder_pq_registrations", preset.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD },
-    }) |field_limit| {
-        const field = field_limit[0];
-        const limit = field_limit[1];
-        const Element = ct.heze.ExecutionRequests.getFieldType(field).Element;
-        var values: [limit + 1]Element.Type = @splat(Element.default_value);
-        var requests = ct.heze.ExecutionRequests.default_value;
-        @field(requests, field) = .empty;
-        @field(requests, field).items = values[0..limit];
-        @field(requests, field).capacity = limit + 1;
-        try validateExecutionRequests(.heze, &requests, null);
-        @field(requests, field).items = values[0..];
-        var diag: Diagnostics = .{};
-        try std.testing.expectError(error.TooManyExecutionRequests, validateExecutionRequests(.heze, &requests, &diag));
-        var buffer: [128]u8 = undefined;
-        try std.testing.expectEqualStrings(
-            std.fmt.comptimePrint("TooManyExecutionRequests field={s} limit={d} actual={d}", .{ field, limit, limit + 1 }),
-            try std.fmt.bufPrint(&buffer, "{f}", .{&diag.detail.?}),
-        );
-    }
 }
 
 fn makeWithdrawalCredentials(prefix: u8, address: [20]u8) [32]u8 {

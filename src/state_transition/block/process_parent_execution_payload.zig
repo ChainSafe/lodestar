@@ -40,7 +40,6 @@ pub fn processParentExecutionPayload(
     const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
 
     const requests = &block.body().inner.parent_execution_requests;
-    try validateExecutionRequests(fork, requests, diag);
     const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
         const pq_empty = if (comptime fork.gte(.heze))
@@ -131,7 +130,6 @@ pub fn applyParentExecutionPayload(
     diag: ?*Diagnostics,
 ) !void {
     errdefer Diagnostics.fallback(diag, "operation=apply_parent_execution_payload fork={s}", .{@tagName(fork)});
-    try validateExecutionRequests(fork, requests, diag);
     const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
     const parent_block_hash = (try parent_bid.getFieldRoot("block_hash")).*;
     const parent_bid_value = try parent_bid.get("value");
@@ -235,41 +233,6 @@ fn settleBuilderPayment(comptime fork: ForkSeq, allocator: Allocator, state: *Be
 
     const default_payment = ForkTypes(fork).BuilderPendingPayment.default_value;
     try builder_pending_payments.setValue(payment_index, &default_payment);
-}
-
-pub fn validateExecutionRequests(comptime fork: ForkSeq, requests: *const ForkTypes(fork).ExecutionRequests.Type, diag: ?*Diagnostics) !void {
-    inline for (.{
-        .{ "withdrawals", preset.MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD },
-        .{ "consolidations", preset.MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD },
-        .{ "builder_deposits", preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD },
-        .{ "builder_exits", preset.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD },
-    }) |field| {
-        const count = @field(requests, field[0]).items.len;
-        if (count > field[1]) {
-            try Diagnostics.fail(
-                diag,
-                error.TooManyExecutionRequests,
-                "field={s} limit={d} actual={d}",
-                .{ field[0], field[1], count },
-            );
-        }
-    }
-    if (comptime fork.gte(.heze)) {
-        inline for (.{
-            .{ "validator_pq_registrations", preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD },
-            .{ "builder_pq_registrations", preset.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD },
-        }) |field| {
-            const count = @field(requests, field[0]).items.len;
-            if (count > field[1]) {
-                try Diagnostics.fail(
-                    diag,
-                    error.TooManyExecutionRequests,
-                    "field={s} limit={d} actual={d}",
-                    .{ field[0], field[1], count },
-                );
-            }
-        }
-    }
 }
 
 test {
