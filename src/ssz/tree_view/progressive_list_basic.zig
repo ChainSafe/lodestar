@@ -10,6 +10,7 @@ const isBasicType = @import("../type/type_kind.zig").isBasicType;
 const progressive = @import("../type/progressive.zig");
 const TreeViewState = @import("utils/tree_view_state.zig").TreeViewState;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 
 /// Packed basic elements with deferred writes over progressive subtrees of 1, 4, 16, ... chunks.
@@ -41,6 +42,8 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
         const use_chunked_leaf = ST.opts.chunked_leaf;
         const length_gindex: Gindex = @fromBackingInt(3);
         pub const max_length: usize = ST.limit;
+
+        pub const fromBytes = Constructors(Self).fromBytes;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const len = try ST.tree.length(root, pool);
@@ -88,15 +91,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
 
         pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
             if (value.items.len > max_length) return error.LengthOverLimit;
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return Self.init(allocator, pool, root);
-        }
-
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return Self.init(allocator, pool, root);
+            return Constructors(Self).fromValue(allocator, pool, value);
         }
 
         pub fn getRoot(self: *const Self) Node.Id {
@@ -586,9 +581,9 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             return self._len * ST.Element.fixed_size;
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return ST.tree.serializeIntoBytes(self.state.root, self.state.pool, out);
+            return ST.tree.toBytes(self.state.root, self.state.pool, out);
         }
 
         inline fn getLeaf(self: *Self, position: Position) !Node.Id {

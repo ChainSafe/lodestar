@@ -32,7 +32,7 @@ test "TreeView vector element roundtrip" {
     expected[2] = 88;
 
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
@@ -73,7 +73,7 @@ test "TreeView vector chunked_leaf roundtrip across the chunked_leaf boundary" {
     expected[256] = 1000;
 
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
@@ -178,12 +178,12 @@ test "ArrayBasicTreeView - get and set" {
     try std.testing.expectEqual(@as(u64, 999), try view.get(1));
 
     var serialized: [VecU64Type.fixed_size]u8 = undefined;
-    const written = try view.serializeIntoBytes(&serialized);
+    const written = try view.toBytes(&serialized);
     try std.testing.expectEqual(serialized.len, written);
 
     const expected = [4]u64{ 100, 999, 300, 400 };
     var expected_serialized: [VecU64Type.fixed_size]u8 = undefined;
-    _ = VecU64Type.serializeIntoBytes(&expected, &expected_serialized);
+    _ = VecU64Type.value.toBytes(&expected, &expected_serialized);
     try std.testing.expectEqualSlices(u8, &expected_serialized, &serialized);
 }
 
