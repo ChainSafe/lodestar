@@ -1303,14 +1303,14 @@ test "receive completes recovery inline and resends the same challenge" {
     try std.testing.expect(resent == .accepted);
     try std.testing.expectEqualSlices(u8, &whoareyou, pair.b_to_a[0..resent.accepted.packet_length]);
 
-    var unsolicited_whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
-    _ = try packet.encodeWhoareyou(&unsolicited_whoareyou, .{
+    const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &(@as([constants.masking_iv_size]u8, @splat(0x71))),
-        .recipient_id = &pair.record_b.node_id,
         .request_nonce = &(@as([constants.nonce_size]u8, @splat(0x72))),
         .id_nonce = &(@as([constants.id_nonce_size]u8, @splat(0x73))),
         .enr_sequence = 0,
-    }, null);
+    });
+    var unsolicited_whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
+    _ = try packet.encodeWhoareyou(&unsolicited_whoareyou, &pair.record_b.node_id, &challenge_data);
     const unsolicited = try pair.node_b.receive(&unsolicited_whoareyou, pair.address_a, 3, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, unsolicited.rejected);
 
@@ -1318,14 +1318,14 @@ test "receive completes recovery inline and resends the same challenge" {
     const repeated = try pair.node_a.receive(&whoareyou, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, repeated.rejected);
     const handshake_packet = try packet.decode(pair.a_to_b[0..handshake.accepted.packet_length], &pair.record_b.node_id, &pair.scratch_b.channel.packet_decode);
-    var second_challenge: [constants.whoareyou_packet_size]u8 = undefined;
-    _ = try packet.encodeWhoareyou(&second_challenge, .{
+    const second_challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &(@as([constants.masking_iv_size]u8, @splat(0x81))),
-        .recipient_id = &pair.record_a.node_id,
         .request_nonce = &handshake_packet.static_header.nonce,
         .id_nonce = &(@as([constants.id_nonce_size]u8, @splat(0x83))),
         .enr_sequence = 0,
-    }, null);
+    });
+    var second_challenge: [constants.whoareyou_packet_size]u8 = undefined;
+    _ = try packet.encodeWhoareyou(&second_challenge, &pair.record_a.node_id, &second_challenge_data);
     const attempted = try pair.node_a.receive(&second_challenge, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, attempted.rejected);
     try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);

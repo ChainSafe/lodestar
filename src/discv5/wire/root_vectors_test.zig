@@ -93,14 +93,14 @@ test "official WHOAREYOU packet vector" {
     try std.testing.expectEqual(expected_nonce, decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 0), decoded.form.whoareyou.enr_sequence);
 
-    var encoded_buffer: [constants.whoareyou_packet_size]u8 = undefined;
-    const encoded = try packet.encodeWhoareyou(&encoded_buffer, .{
+    const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
-        .recipient_id = &node_b_id,
         .request_nonce = &decoded.static_header.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,
         .enr_sequence = decoded.form.whoareyou.enr_sequence,
-    }, null);
+    });
+    var encoded_buffer: [constants.whoareyou_packet_size]u8 = undefined;
+    const encoded = try packet.encodeWhoareyou(&encoded_buffer, &node_b_id, &challenge_data);
     try std.testing.expectEqualSlices(u8, &raw, encoded);
 }
 

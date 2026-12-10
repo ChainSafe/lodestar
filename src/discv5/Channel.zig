@@ -242,7 +242,7 @@ pub fn resendChallenge(
     now_ms: u64,
 ) Error!?u16 {
     const pending = self.liveChallenge(peer, now_ms) orelse return null;
-    const resent = try packet.resendWhoareyou(out, &peer.node_id, &pending.data);
+    const resent = try packet.encodeWhoareyou(out, &peer.node_id, &pending.data);
     return @intCast(resent.len);
 }
 
@@ -265,14 +265,13 @@ pub fn challenge(
     random.bytes(&masking_iv);
     var id_nonce: [constants.id_nonce_size]u8 = undefined;
     random.bytes(&id_nonce);
-    var challenge_data: [constants.whoareyou_packet_size]u8 = undefined;
-    const encoded = try packet.encodeWhoareyou(out, .{
+    const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &masking_iv,
-        .recipient_id = &peer.node_id,
         .request_nonce = request_nonce,
         .id_nonce = &id_nonce,
         .enr_sequence = if (known) |identity| identity.sequence else 0,
-    }, &challenge_data);
+    });
+    const encoded = try packet.encodeWhoareyou(out, &peer.node_id, &challenge_data);
     const inserted = self.sessions.putChallenge(peer, &challenge_data, known, now_ms);
     std.debug.assert(inserted);
     return @intCast(encoded.len);

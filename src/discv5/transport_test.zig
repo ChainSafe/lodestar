@@ -475,14 +475,14 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     try std.testing.expect(throttled.failure == null);
     try std.testing.expectEqual(types.RejectReason.admission_limited, throttled.datagram.rejected);
 
-    var unsolicited_whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
-    _ = try packet.encodeWhoareyou(&unsolicited_whoareyou, .{
+    const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &(@as([constants.masking_iv_size]u8, @splat(0x71))),
-        .recipient_id = &pair.record_b.node_id,
         .request_nonce = &(@as([constants.nonce_size]u8, @splat(0x72))),
         .id_nonce = &(@as([constants.id_nonce_size]u8, @splat(0x73))),
         .enr_sequence = 0,
-    }, null);
+    });
+    var unsolicited_whoareyou: [constants.whoareyou_packet_size]u8 = undefined;
+    _ = try packet.encodeWhoareyou(&unsolicited_whoareyou, &pair.record_b.node_id, &challenge_data);
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = &unsolicited_whoareyou };
     const unexpected = try driver.step(&pair.transport_b, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(unexpected.failure == null);
