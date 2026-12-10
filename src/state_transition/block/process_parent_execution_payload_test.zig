@@ -188,7 +188,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var bld_regs = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try bld_regs.length());
 
-    // Exiting validator 0 and builder 0 removes their PQ registrations while preserving order
+    // Exiting validator 0 and builder 0 removes their PQ registrations
     const v0 = try (try state.validators()).get(0);
     try initiateValidatorExit(.heze, &config, cache, state, v0, 0, null);
     var val_regs_after = try state.inner.getReadonly("validator_pq_registrations");

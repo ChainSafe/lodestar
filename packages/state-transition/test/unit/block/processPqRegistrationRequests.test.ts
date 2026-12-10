@@ -163,7 +163,7 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     expect(state.validatorPqRegistrations.getReadonly(1).pqData).toEqual(pqAOtherSuffix);
   });
 
-  it("removes validator PQ registration on initiateValidatorExit preserving order", () => {
+  it("removes validator PQ registration on initiateValidatorExit", () => {
     const state = buildHezeState();
     const v0 = state.validators.getReadonly(0);
     const v1 = state.validators.getReadonly(1);
@@ -210,6 +210,30 @@ describe("Heze EIP-8483 PQ registration requests", () => {
         expect(state.epochCtx.pqRegistrationPositions?.get(expected[position].validatorIndex)).toBe(position);
       }
     }
+
+    it("moves the last registration into the slot of a removed one", () => {
+      const state = buildHezeState();
+      state.validators.get(2).withdrawalCredentials = makeWithdrawalCredentials(
+        ETH1_ADDRESS_WITHDRAWAL_PREFIX,
+        new Uint8Array(20).fill(0x33)
+      );
+      register(state, 0, pqData(0xa0, 1));
+      register(state, 1, pqData(0xa1, 1));
+      register(state, 2, pqData(0xa2, 1));
+
+      removeValidatorPqRegistration(state, 0);
+      expectRegistrations(state, [
+        {validatorIndex: 2, pqData: pqData(0xa2, 1)},
+        {validatorIndex: 1, pqData: pqData(0xa1, 1)},
+      ]);
+
+      removeValidatorPqRegistration(state, 1);
+      removeValidatorPqRegistration(state, 2);
+      expectRegistrations(state, []);
+
+      register(state, 0, pqData(0xa0, 2));
+      expectRegistrations(state, [{validatorIndex: 0, pqData: pqData(0xa0, 2)}]);
+    });
 
     it("copies positions on write between cloned states", () => {
       const parent = buildHezeState();

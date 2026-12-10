@@ -140,31 +140,29 @@ pub fn removeValidatorPqRegistration(
     validator_index: ct.primitive.ValidatorIndex.Type,
 ) !void {
     if (comptime fork.lt(.heze)) return;
-    if ((try positionsRc(fork, epoch_cache, state)).instance.get(validator_index) == null) return;
+    const position = (try positionsRc(fork, epoch_cache, state)).instance.get(validator_index) orelse return;
 
     const positions = try mutablePositions(fork, epoch_cache, state);
     var registrations = try state.inner.get("validator_pq_registrations");
-    try registrations.commit();
-    const len = try registrations.length();
+    var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
+    try registrations.getValue(undefined, position, &reg);
+    if (reg.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
 
-    const allocator = state.inner.allocator;
-    var remaining: ForkTypes(fork).ValidatorPQRegistrations.Type = .empty;
-    defer remaining.deinit(allocator);
-    try remaining.ensureTotalCapacity(allocator, len - 1);
-
-    var it = registrations.iteratorReadonly(0);
-    for (0..len) |position| {
-        const reg = try it.nextValue();
-        if (reg.validator_index == validator_index) continue;
-        const indexed_position = positions.get(reg.validator_index) orelse return error.PqRegistrationPositionsOutOfSync;
-        if (indexed_position == position and remaining.items.len != position) {
-            try positions.set(epoch_cache.allocator, reg.validator_index, remaining.items.len);
-        }
-        remaining.appendAssumeCapacity(reg);
+    const last_position = (try registrations.length()) - 1;
+    if (position != last_position) {
+        try registrations.getValue(undefined, last_position, &reg);
+        try registrations.setValue(position, &reg);
+        try positions.set(epoch_cache.allocator, reg.validator_index, position);
     }
     try positions.set(epoch_cache.allocator, validator_index, null);
-    positions.registrations_len = remaining.items.len;
-    try state.inner.setValue("validator_pq_registrations", &remaining);
+    positions.registrations_len = last_position;
+
+    if (last_position == 0) {
+        const empty: ForkTypes(fork).ValidatorPQRegistrations.Type = .empty;
+        try state.inner.setValue("validator_pq_registrations", &empty);
+    } else {
+        try state.inner.set("validator_pq_registrations", try registrations.sliceTo(last_position - 1));
+    }
 }
 
 pub fn removeBuilderPqRegistration(
@@ -174,35 +172,29 @@ pub fn removeBuilderPqRegistration(
 ) !void {
     if (comptime fork.lt(.heze)) return;
 
-    var registrations = try state.inner.getReadonly("builder_pq_registrations");
+    var registrations = try state.inner.get("builder_pq_registrations");
     try registrations.commit();
     const len = try registrations.length();
-    if (len == 0) return;
-
-    var found = false;
-    var scan = registrations.iteratorReadonly(0);
-    for (0..len) |_| {
-        const reg = try scan.nextValue();
-        if (std.mem.eql(u8, &reg.builder_pubkey, builder_pubkey)) {
-            found = true;
-            break;
-        }
-    }
-    if (!found) return;
-
-    const allocator = state.inner.allocator;
-    var remaining: ForkTypes(fork).BuilderPQRegistrations.Type = .empty;
-    defer remaining.deinit(allocator);
-    try remaining.ensureTotalCapacity(allocator, len - 1);
 
     var it = registrations.iteratorReadonly(0);
-    for (0..len) |_| {
+    const position = for (0..len) |i| {
         const reg = try it.nextValue();
-        if (!std.mem.eql(u8, &reg.builder_pubkey, builder_pubkey)) {
-            remaining.appendAssumeCapacity(reg);
-        }
+        if (std.mem.eql(u8, &reg.builder_pubkey, builder_pubkey)) break i;
+    } else return;
+
+    const last_position = len - 1;
+    if (position != last_position) {
+        var last: ForkTypes(fork).BuilderPQRegistration.Type = undefined;
+        try registrations.getValue(undefined, last_position, &last);
+        try registrations.setValue(position, &last);
     }
-    try state.inner.setValue("builder_pq_registrations", &remaining);
+
+    if (last_position == 0) {
+        const empty: ForkTypes(fork).BuilderPQRegistrations.Type = .empty;
+        try state.inner.setValue("builder_pq_registrations", &empty);
+    } else {
+        try state.inner.set("builder_pq_registrations", try registrations.sliceTo(last_position - 1));
+    }
 }
 
 test {
