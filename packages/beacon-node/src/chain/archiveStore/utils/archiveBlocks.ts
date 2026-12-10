@@ -14,7 +14,7 @@ import {computeEpochAtSlot, computeStartSlotAtEpoch, getBlobDataRetentionStartEp
 import {Epoch, Slot} from "@lodestar/types";
 import {Logger, fromHex, prettyPrintIndices, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../../db/index.js";
-import {BlockArchiveBatchPutBinaryItem, encodeArchivedHeaderEnvelope} from "../../../db/repositories/index.js";
+import {BlockArchiveMigrateItem, encodeArchivedHeaderEnvelope} from "../../../db/repositories/index.js";
 import {Metrics} from "../../../metrics/metrics.js";
 import {ensureDir, writeIfNotExist} from "../../../util/file.js";
 import {toSignedHeaderEnvelope} from "../../../util/headerEnvelope.js";
@@ -345,7 +345,7 @@ async function migrateBlocksFromHotToColdDb(db: IBeaconDb, logger: Logger, block
     // load Buffer instead of SignedBeaconBlock to improve performance
     const canonicalBlockEntries = (
       await Promise.all(
-        canonicalBlocks.map(async (block): Promise<(BlockArchiveBatchPutBinaryItem & {hotKey: Uint8Array}) | null> => {
+        canonicalBlocks.map(async (block): Promise<BlockArchiveMigrateItem | null> => {
           const blockBuffer = await db.block.getBinary(block.root);
           if (!blockBuffer) {
             logger.debug("Block in forkchoice but missing in hot db, could be already archived", {
