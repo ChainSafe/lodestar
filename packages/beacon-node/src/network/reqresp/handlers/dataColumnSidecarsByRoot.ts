@@ -1,7 +1,7 @@
 import {PeerId} from "@libp2p/interface";
 import {ResponseOutgoing} from "@lodestar/reqresp";
 import {computeEpochAtSlot, getBlobDataRetentionStartEpoch} from "@lodestar/state-transition";
-import {ColumnIndex} from "@lodestar/types";
+import {ColumnIndex, Root, RootHex} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../chain/index.js";
 import {IBeaconDb} from "../../../db/index.js";
@@ -26,14 +26,25 @@ export async function* onDataColumnSidecarsByRoot(
     chain.config.FULU_FORK_EPOCH
   );
 
-  for (const dataColumnsByRootIdentifier of requestBody) {
-    const {blockRoot, columns: requestedColumns} = dataColumnsByRootIdentifier;
+  // A request may repeat roots and columns, serve each (blockRoot, column) pair once
+  const columnsByRoot = new Map<RootHex, {blockRoot: Root; columns: Set<ColumnIndex>}>();
+  for (const {blockRoot, columns} of requestBody) {
+    const blockRootHex = toRootHex(blockRoot);
+    const entry = columnsByRoot.get(blockRootHex);
+    if (entry) {
+      for (const column of columns) entry.columns.add(column);
+    } else {
+      columnsByRoot.set(blockRootHex, {blockRoot, columns: new Set(columns)});
+    }
+  }
+
+  for (const [blockRootHex, {blockRoot, columns}] of columnsByRoot) {
+    const requestedColumns = Array.from(columns);
     const availableColumns = validateRequestedDataColumns(chain, requestedColumns);
     if (availableColumns.length === 0) {
       continue;
     }
 
-    const blockRootHex = toRootHex(blockRoot);
     const block = chain.forkChoice.getBlockHexDefaultStatus(blockRootHex);
     // If the block is not in fork choice, it may be finalized. Attempt to find its slot in block archive
     const slot = block ? block.slot : await db.blockArchive.getSlotByRoot(blockRoot);
