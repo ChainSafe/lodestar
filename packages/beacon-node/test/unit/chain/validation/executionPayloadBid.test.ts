@@ -2,7 +2,7 @@ import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {FAR_FUTURE_EPOCH, ForkName, PAYLOAD_BUILDER_VERSION, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {ETH_TO_GWEI, IBeaconStateView} from "@lodestar/state-transition";
+import {ETH_TO_GWEI, IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadBidErrorCode} from "../../../../src/chain/errors/index.js";
@@ -40,7 +40,13 @@ describe("validateGossipExecutionPayloadBid", () => {
     return builder;
   }
 
-  function mockState(overrides: Partial<{builder: ReturnType<typeof ssz.gloas.Builder.defaultValue>}> = {}) {
+  function mockState(
+    overrides: Partial<{
+      builder: ReturnType<typeof ssz.gloas.Builder.defaultValue>;
+      canBuilderCoverBid: IBeaconStateViewGloas["canBuilderCoverBid"];
+      latestExecutionPayloadBid: Partial<IBeaconStateViewGloas["latestExecutionPayloadBid"]>;
+    }> = {}
+  ) {
     const builder = overrides.builder ?? ssz.gloas.Builder.defaultValue();
     return {
       forkName: ForkName.gloas,
@@ -49,9 +55,9 @@ describe("validateGossipExecutionPayloadBid", () => {
       getBuildersLength: () => 1,
       getBuilder: () => builder,
       getRandaoMix: () => randaoMix,
-      canBuilderCoverBid: () => true,
+      canBuilderCoverBid: overrides.canBuilderCoverBid ?? (() => true),
       getBuilderBidLimit: () => Math.floor(builder.balance / ETH_TO_GWEI),
-      latestExecutionPayloadBid: {blockHash: Buffer.alloc(32, 0)},
+      latestExecutionPayloadBid: overrides.latestExecutionPayloadBid ?? {blockHash: Buffer.alloc(32, 0)},
     } as unknown as IBeaconStateView;
   }
 
@@ -273,19 +279,22 @@ describe("validateGossipExecutionPayloadBid", () => {
   });
 
   it("rejects on insufficient builder balance", async () => {
-    const mockedState = mockState({builder: activeBuilder(ETH_TO_GWEI)});
-    (mockedState as any).canBuilderCoverBid = () => false;
-    chain.regen.getBlockSlotState.mockResolvedValue(mockedState);
+    chain.regen.getBlockSlotState.mockResolvedValue(
+      mockState({builder: activeBuilder(ETH_TO_GWEI), canBuilderCoverBid: () => false})
+    );
     await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
       type: {code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH},
     });
   });
 
   it("ignores on insufficient builder balance for the payment of an older parent", async () => {
-    const mockedState = mockState({builder: activeBuilder(ETH_TO_GWEI)});
-    (mockedState as any).latestExecutionPayloadBid = {blockHash: parentBlockHash, builderIndex: 0, value: 1};
-    (mockedState as any).canBuilderCoverBid = (_: number, amount: number) => amount <= signedBid.message.value;
-    chain.regen.getBlockSlotState.mockResolvedValue(mockedState);
+    chain.regen.getBlockSlotState.mockResolvedValue(
+      mockState({
+        builder: activeBuilder(ETH_TO_GWEI),
+        latestExecutionPayloadBid: {blockHash: parentBlockHash, builderIndex: 0, value: 1},
+        canBuilderCoverBid: (_, amount) => amount <= signedBid.message.value,
+      })
+    );
     vi.mocked(chain.getParentExecutionRequests).mockResolvedValue(ssz.gloas.ExecutionRequests.defaultValue());
 
     // parent is in the previous epoch, its payment is not counted
