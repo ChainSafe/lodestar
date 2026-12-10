@@ -546,11 +546,9 @@ test "established seal requires a session" {
     try pair.init();
     defer pair.deinit();
 
-    var scripted = ScriptedRandom{ .bytes = &.{} };
-    const random = scripted.interface();
     try std.testing.expectError(
         error.MissingSession,
-        pair.node_a.sealEstablished(&pair.a_to_b, pair.peerB(), "ping", random, 1),
+        pair.node_a.sealEstablished(&pair.a_to_b, pair.peerB(), "ping", fixedRandom(0x22), 1),
     );
 }
 
