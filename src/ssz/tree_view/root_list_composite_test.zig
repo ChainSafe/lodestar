@@ -99,7 +99,7 @@ test "Composite list views getValueWithRoot includes pending element changes" {
                 const item = try view.getValueWithRoot(index);
                 const expected: ElementType.Type = .{ .epoch = @intCast(index + 1), .root = @splat(@intCast(index)) };
                 var expected_root: [32]u8 = undefined;
-                try ElementType.hashTreeRoot(&expected, &expected_root);
+                try ElementType.value.hashTreeRoot(&expected, &expected_root);
                 try std.testing.expectEqualDeep(expected, item.value);
                 try std.testing.expectEqualSlices(u8, &expected_root, &item.root);
             }
@@ -112,7 +112,7 @@ test "Composite list views getValueWithRoot includes pending element changes" {
             const changed = try view.getValueWithRoot(5);
             try std.testing.expectEqual(@as(u64, 100), changed.value.epoch);
             var changed_root: [32]u8 = undefined;
-            try ElementType.hashTreeRoot(&changed.value, &changed_root);
+            try ElementType.value.hashTreeRoot(&changed.value, &changed_root);
             try std.testing.expectEqualSlices(u8, &changed_root, &changed.root);
             try std.testing.expectEqualDeep(replacement, (try view.getValueWithRoot(0)).value);
             try std.testing.expectEqual(original, view.getRoot());
@@ -301,19 +301,19 @@ test "Composite list views sliceTo matches incremental snapshots" {
             }
 
             var expected_root: [32]u8 = undefined;
-            try ListType.hashTreeRoot(&expected, &expected_root);
+            try ListType.value.hashTreeRoot(&expected, &expected_root);
             var actual_root: [32]u8 = undefined;
             try sliced.hashTreeRootInto(&actual_root);
             try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 
-            const serialized_len = ListType.serializedSize(&expected);
+            const serialized_len = ListType.value.serializedSize(&expected);
             const expected_bytes = try allocator.alloc(u8, serialized_len);
             defer allocator.free(expected_bytes);
             const actual_bytes = try allocator.alloc(u8, serialized_len);
             defer allocator.free(actual_bytes);
 
-            _ = ListType.serializeIntoBytes(&expected, expected_bytes);
-            _ = ListType.serializeIntoBytes(&actual, actual_bytes);
+            _ = ListType.value.toBytes(&expected, expected_bytes);
+            _ = ListType.value.toBytes(&actual, actual_bytes);
             try std.testing.expectEqualSlices(u8, expected_bytes, actual_bytes);
         }
     }
@@ -326,7 +326,7 @@ test "memory_safety: composite list views getAllReadonlyValues should deinit com
 
     inline for (variableListTypes(VarPair, 2)) |ListType| {
         var source: ListType.Type = .empty;
-        defer ListType.deinit(allocator, &source);
+        defer ListType.value.deinit(allocator, &source);
 
         try source.append(allocator, VarPair.default_value);
         try source.append(allocator, VarPair.default_value);
@@ -344,7 +344,7 @@ test "memory_safety: composite list views getAllReadonlyValues should deinit com
             fn run(output_allocator: std.mem.Allocator, input: *ListType.TreeView) !void {
                 const values = try input.getAllReadonlyValues(output_allocator);
                 defer output_allocator.free(values);
-                defer for (values) |*value| VarPair.deinit(output_allocator, value);
+                defer for (values) |*value| VarPair.value.deinit(output_allocator, value);
                 try std.testing.expectEqual(@as(usize, 2), values.len);
             }
         }.run, .{view});
@@ -358,7 +358,7 @@ test "memory_safety: composite list views iterator nextValue should deinit curre
 
     inline for (variableListTypes(VarPair, 1)) |ListType| {
         var source: ListType.Type = .empty;
-        defer ListType.deinit(allocator, &source);
+        defer ListType.value.deinit(allocator, &source);
 
         try source.append(allocator, VarPair.default_value);
         try source.items[0].first.appendSlice(allocator, &.{1});
@@ -373,7 +373,7 @@ test "memory_safety: composite list views iterator nextValue should deinit curre
             fn run(output_allocator: std.mem.Allocator, input: *ListType.TreeView) !void {
                 var iterator = input.iteratorReadonly(0);
                 var value = try iterator.nextValue(output_allocator);
-                defer VarPair.deinit(output_allocator, &value);
+                defer VarPair.value.deinit(output_allocator, &value);
                 try std.testing.expectEqualSlices(u8, &.{1}, value.first.items);
                 try std.testing.expectEqualSlices(u8, &.{2}, value.second.items);
             }

@@ -1,5 +1,3 @@
-const std = @import("std");
-
 pub const ContainerTreeView = @import("container.zig").ContainerTreeView;
 pub const StructContainerTreeView = @import("container.zig").StructContainerTreeView;
 pub const ArrayBasicTreeView = @import("array_basic.zig").ArrayBasicTreeView;

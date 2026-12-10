@@ -10,6 +10,7 @@ const itemsPerChunk = type_root.itemsPerChunk;
 const chunkDepth = type_root.chunkDepth;
 
 const BasicPackedChunks = @import("chunks.zig").BasicPackedChunks;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -39,6 +40,9 @@ pub fn ArrayBasicTreeView(comptime ST: type) type {
         const chunk_depth: Depth = chunkDepth(Depth, base_chunk_depth, ST);
         const items_per_chunk: usize = itemsPerChunk(ST.Element);
         const Chunks = BasicPackedChunks(ST, chunk_depth, items_per_chunk, ST.opts.chunked_leaf);
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -81,12 +85,6 @@ pub fn ArrayBasicTreeView(comptime ST: type) type {
             return self.chunks.state.root.getRoot(self.chunks.state.pool);
         }
 
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, _: Allocator, out: *ST.Type) !void {
             try self.commit();
             try ST.tree.toValue(self.chunks.state.root, self.chunks.state.pool, out);
@@ -117,13 +115,13 @@ pub fn ArrayBasicTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.chunks.state.root, self.chunks.state.pool, out);
+            return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.
-        pub fn serializedSize(_: *Self) usize {
+        pub fn serializedSize(_: *Self) !usize {
             return ST.fixed_size;
         }
     };

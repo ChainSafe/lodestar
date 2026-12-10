@@ -26,7 +26,7 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         try view.growTo(22);
         var value: Checkpoint.Type = undefined;
         try view.getValue(allocator, 2, &value);
-        try std.testing.expect(Checkpoint.equals(&Checkpoint.default_value, &value));
+        try std.testing.expect(Checkpoint.value.equals(&Checkpoint.default_value, &value));
         try std.testing.expectEqual(0, try (try view.getReadonly(20)).get("epoch"));
         try std.testing.expectEqualSlices(u8, &Checkpoint.default_root, try view.getFieldRoot(21));
         try std.testing.expectEqual(original, view.getRoot());
@@ -45,7 +45,7 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         defer defaults.deinit(allocator);
         try defaults.appendNTimes(allocator, Checkpoint.default_value, 22);
         var expected: [32]u8 = undefined;
-        try List.hashTreeRoot(&defaults, &expected);
+        try List.value.hashTreeRoot(&defaults, &expected);
         try std.testing.expectEqualSlices(u8, &expected, try view.hashTreeRoot());
     }
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -86,7 +86,7 @@ test "ProgressiveListCompositeTreeView should commit nested list length updates"
     try outer.commit();
 
     var actual: Outer.Type = .empty;
-    defer Outer.deinit(allocator, &actual);
+    defer Outer.value.deinit(allocator, &actual);
     try outer.toValue(allocator, &actual);
     try std.testing.expectEqual(@as(usize, 1), actual.items.len);
     try std.testing.expectEqual(@as(usize, 2), actual.items[0].items.len);
@@ -95,7 +95,7 @@ test "ProgressiveListCompositeTreeView should commit nested list length updates"
     try std.testing.expectEqual(@as(u32, 22), actual.items[0].items[1].id);
 
     var expected: [32]u8 = undefined;
-    try Outer.hashTreeRoot(&actual, &expected);
+    try Outer.value.hashTreeRoot(&actual, &expected);
     try std.testing.expectEqualSlices(u8, &expected, try outer.hashTreeRoot());
 }
 
@@ -115,7 +115,7 @@ test "memory_safety: ProgressiveListCompositeTreeView sliceFrom should restore b
         defer suffix.deinit(allocator);
         try suffix.appendSlice(allocator, list.items[1..]);
         var expected_root: [32]u8 = undefined;
-        try ListType.hashTreeRoot(&suffix, &expected_root);
+        try ListType.value.hashTreeRoot(&suffix, &expected_root);
 
         const view = try ListType.TreeView.fromValue(allocator, &pool, &list);
         defer view.deinit();

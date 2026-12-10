@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Node = @import("persistent_merkle_tree").Node;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 
 /// Mutable progressive bitlist with a lazy packed-byte cache. Borrowing a view allocates no bit
@@ -16,6 +17,9 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
 
         const Self = @This();
         pub const SszType = ST;
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             _ = try ST.tree.length(root, pool);
@@ -33,7 +37,7 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
         }
 
         pub fn clearCache(self: *Self) void {
-            if (self.value) |*value| ST.deinit(self.allocator, value);
+            if (self.value) |*value| ST.value.deinit(self.allocator, value);
             self.value = null;
             self.dirty = false;
         }
@@ -52,7 +56,7 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
         fn getValue(self: *Self) !*ST.Type {
             if (self.value == null) {
                 var value = ST.default_value;
-                errdefer ST.deinit(self.allocator, &value);
+                errdefer ST.value.deinit(self.allocator, &value);
                 try ST.tree.toValue(self.allocator, self.root, self.pool, &value);
                 self.value = value;
             }
@@ -95,6 +99,10 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
             return self.root.getRoot(self.pool);
         }
 
+        pub fn hashTreeRootInto(self: *Self, out: *[32]u8) !void {
+            out.* = (try self.hashTreeRoot()).*;
+        }
+
         pub fn toBoolArrayInto(self: *Self, out: []bool) !void {
             const value = try self.getValue();
             if (out.len != value.bit_len) return error.InvalidSize;
@@ -108,26 +116,14 @@ pub fn ProgressiveBitListTreeView(comptime ST: type) type {
             return out;
         }
 
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
             try self.commit();
             try ST.tree.toValue(allocator, self.root, self.pool, out);
         }
 
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return init(allocator, pool, root);
-        }
-
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return ST.tree.serializeIntoBytes(self.root, self.pool, out);
+            return ST.tree.toBytes(self.root, self.pool, out);
         }
 
         pub fn serializedSize(self: *Self) !usize {

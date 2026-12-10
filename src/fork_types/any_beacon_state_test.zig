@@ -29,7 +29,7 @@ test "Heze state wrappers reject removed legacy fields" {
 
 fn expectListRoot(comptime List: type, value: *const List.Type, actual: *const [32]u8) !void {
     var expected: [32]u8 = undefined;
-    try List.hashTreeRoot(value, &expected);
+    try List.value.hashTreeRoot(value, &expected);
     try std.testing.expectEqualSlices(u8, &expected, actual);
 }
 

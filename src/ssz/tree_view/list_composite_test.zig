@@ -37,20 +37,20 @@ test "TreeView list of list commits inner length updates" {
     const OuterListType = VariableListType(InnerListType, 8);
 
     var outer_value: OuterListType.Type = .empty;
-    defer OuterListType.deinit(allocator, &outer_value);
+    defer OuterListType.value.deinit(allocator, &outer_value);
     const outer_root = try OuterListType.tree.fromValue(&pool, &outer_value);
     var outer_view = try OuterListType.TreeView.init(allocator, &pool, outer_root);
     defer outer_view.deinit();
 
     var inner_value: InnerListType.Type = .empty;
-    defer InnerListType.deinit(allocator, &inner_value);
+    defer InnerListType.value.deinit(allocator, &inner_value);
     const inner_root = try InnerListType.tree.fromValue(&pool, &inner_value);
     var inner_view = try InnerListType.TreeView.init(allocator, &pool, inner_root);
     var transferred = false;
     defer if (!transferred) inner_view.deinit();
 
     var e1_value: InnerElement.Type = InnerElement.default_value;
-    defer InnerElement.deinit(allocator, &e1_value);
+    defer InnerElement.value.deinit(allocator, &e1_value);
     const e1_root = try InnerElement.tree.fromValue(&pool, &e1_value);
     var e1_view: ?*InnerElement.TreeView = try InnerElement.TreeView.init(allocator, &pool, e1_root);
     defer if (e1_view) |view| view.deinit();
@@ -136,7 +136,7 @@ test "TreeView list of list commits inner length updates" {
     e1_view = null;
 
     var e2_value: InnerElement.Type = InnerElement.default_value;
-    defer InnerElement.deinit(allocator, &e2_value);
+    defer InnerElement.value.deinit(allocator, &e2_value);
     const e2_root = try InnerElement.tree.fromValue(&pool, &e2_value);
     var e2_view: ?*InnerElement.TreeView = try InnerElement.TreeView.init(allocator, &pool, e2_root);
     defer if (e2_view) |view| view.deinit();
@@ -159,7 +159,7 @@ test "TreeView list of list commits inner length updates" {
 
     {
         var e3_value: InnerElement.Type = InnerElement.default_value;
-        defer InnerElement.deinit(allocator, &e3_value);
+        defer InnerElement.value.deinit(allocator, &e3_value);
         const e3_root = try InnerElement.tree.fromValue(&pool, &e3_value);
         var e3_view: ?*InnerElement.TreeView = try InnerElement.TreeView.init(allocator, &pool, e3_root);
         defer if (e3_view) |view| view.deinit();
@@ -178,7 +178,7 @@ test "TreeView list of list commits inner length updates" {
 
     // Roundtrip and verify nested lengths and values.
     var roundtrip: OuterListType.Type = .empty;
-    defer OuterListType.deinit(allocator, &roundtrip);
+    defer OuterListType.value.deinit(allocator, &roundtrip);
     try OuterListType.tree.toValue(allocator, outer_view.getRoot(), &pool, &roundtrip);
 
     try std.testing.expectEqual(@as(usize, 1), roundtrip.items.len);
@@ -227,7 +227,7 @@ test "ListCompositeTreeView - push and serialize" {
     const size = try view.serializedSize();
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = try view.serializeIntoBytes(serialized);
+    const written = try view.toBytes(serialized);
     try std.testing.expectEqual(size, written);
 
     try std.testing.expectEqual(@as(usize, 64), serialized.len);
@@ -304,7 +304,7 @@ test "memory_safety: TreeView composite list set(index, ownedView) - failed set 
                 defer elem_view.deinit();
                 var actual: Checkpoint.Type = undefined;
                 try elem_view.toValue(allocator, &actual);
-                try std.testing.expect(Checkpoint.equals(&newval, &actual));
+                try std.testing.expect(Checkpoint.value.equals(&newval, &actual));
                 return err;
             };
         }
