@@ -403,6 +403,17 @@ export class PeerManager {
       this.metrics?.peerLongConnectionDisconnect.inc({reason});
     }
 
+    // Redialing right away would get us disconnected again
+    switch (Number(goodbye)) {
+      case GoodByeReasonCode.TOO_MANY_PEERS:
+        this.peerRpcScores.applyReconnectionCoolDown(peer.toString(), GoodByeReasonCode.TOO_MANY_PEERS);
+        break;
+      case GoodByeReasonCode.BANNED:
+      case GoodByeReasonCode.SCORE_TOO_LOW:
+        this.peerRpcScores.applyReconnectionCoolDown(peer.toString(), GoodByeReasonCode.BANNED_BY_PEER);
+        break;
+    }
+
     void this.disconnect(peer);
   }
 
