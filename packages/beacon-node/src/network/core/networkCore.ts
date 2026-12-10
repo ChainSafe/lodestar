@@ -64,6 +64,7 @@ export type BaseNetworkInit = {
   config: BeaconConfig;
   privateKey: PrivateKey;
   peerStoreDir: string | undefined;
+  metadataFile: string | undefined;
   logger: LoggerNode;
   metricsRegistry: RegistryMetricCreator | null;
   clock: IClock;
@@ -149,6 +150,7 @@ export class NetworkCore implements INetworkCore {
     config,
     privateKey,
     peerStoreDir,
+    metadataFile,
     logger,
     metricsRegistry,
     events,
@@ -182,7 +184,7 @@ export class NetworkCore implements INetworkCore {
       config,
       custodyConfig: new CustodyConfig({nodeId, config, initialCustodyGroupCount}),
     };
-    const metadata = new MetadataController({}, {networkConfig, logger, onSetValue: onMetadataSetValue});
+    const metadata = new MetadataController({metadataFile}, {networkConfig, logger, onSetValue: onMetadataSetValue});
 
     const reqResp = new ReqRespBeaconNode(
       {
