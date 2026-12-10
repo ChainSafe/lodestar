@@ -19,7 +19,7 @@ export const testData: GenericServerTestCases<Endpoints> = {
 };
 
 // Example values from the spec, to make it easy to assert our types match the spec
-// https://github.com/ethereum/beacon-APIs/blob/v5.0.0-beta.0/apis/eventstream/index.yaml
+// https://github.com/ethereum/beacon-APIs/blob/v5.0.0-beta.1/apis/eventstream/index.yaml
 export const eventTestData: EventData = {
   [EventType.head]: {
     slot: 10,
