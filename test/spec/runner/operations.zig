@@ -300,11 +300,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .validator_pq_registration_request => {
-                    var indexed = try state_transition.IndexedValidatorPqRegistrations(fork).init(allocator, io, state);
-                    defer indexed.deinit();
-                    try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op, &indexed);
-                },
+                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

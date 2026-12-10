@@ -4207,7 +4207,7 @@
     - file: packages/validator/src/services/validatorStore.ts
       search: async signExecutionPayloadEnvelope(
     - file: packages/builder/src/services/builderSigner.ts
-      search: "signExecutionPayloadEnvelope(envelope: gloas.ExecutionPayloadEnvelope)"
+      search: "signExecutionPayloadEnvelope(envelope: ExecutionPayloadEnvelope)"
   spec: |
     <spec fn="get_execution_payload_envelope_signature" fork="gloas" hash="7291faa5">
     def get_execution_payload_envelope_signature(

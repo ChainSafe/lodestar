@@ -73,5 +73,5 @@ pub fn initiateValidatorExit(
         try Diagnostics.fail(diag, error.Overflow, "validator_index={d} exit_epoch={d} min_validator_withdrawability_delay={d}", .{ validator_index, exit_epoch, delay });
     try validator.set("withdrawable_epoch", withdrawable_epoch);
 
-    try removeValidatorPqRegistration(fork, state, validator_index);
+    try removeValidatorPqRegistration(fork, epoch_cache, state, validator_index);
 }

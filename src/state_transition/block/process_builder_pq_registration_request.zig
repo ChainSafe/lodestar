@@ -7,7 +7,18 @@ const c = @import("constants");
 const PubkeyHashContext = @import("../cache/pubkey_cache.zig").PubkeyHashContext;
 const findBuilderIndexByPubkey = @import("../utils/gloas.zig").findBuilderIndexByPubkey;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
-const Bytes32HashContext = @import("process_validator_pq_registration_request.zig").Bytes32HashContext;
+
+const Bytes32HashContext = struct {
+    hash_key: [16]u8,
+
+    pub fn hash(self: Bytes32HashContext, key: [32]u8) u32 {
+        return @truncate(std.hash.SipHash64(1, 3).toInt(&key, &self.hash_key));
+    }
+
+    pub fn eql(_: Bytes32HashContext, lhs: [32]u8, rhs: [32]u8, _: usize) bool {
+        return std.mem.eql(u8, &lhs, &rhs);
+    }
+};
 
 /// Block-scoped index over `state.builder_pq_registrations` for O(1) uniqueness and overwrite lookups.
 /// Valid only while `state.builder_pq_registrations` is mutated exclusively via `upsert`.

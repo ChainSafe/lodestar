@@ -25,7 +25,7 @@ pub fn processConsolidationRequest(
     comptime fork: ForkSeq,
     io: std.Io,
     config: *const BeaconConfig,
-    epoch_cache: *const EpochCache,
+    epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     consolidation: *const ConsolidationRequest,
 ) !void {
@@ -115,7 +115,7 @@ pub fn processConsolidationRequest(
     };
     try pending_consolidations.pushValue(&pending_consolidation);
 
-    try removeValidatorPqRegistration(fork, state, source_index);
+    try removeValidatorPqRegistration(fork, epoch_cache, state, source_index);
 }
 
 fn isValidSwitchToCompoundRequest(

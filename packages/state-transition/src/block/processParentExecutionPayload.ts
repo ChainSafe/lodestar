@@ -23,10 +23,7 @@ import {
 } from "./processBuilderPqRegistrationRequest.js";
 import {processConsolidationRequest} from "./processConsolidationRequest.js";
 import {processDepositRequest} from "./processDepositRequest.js";
-import {
-  IndexedValidatorPqRegistrations,
-  processValidatorPqRegistrationRequest,
-} from "./processValidatorPqRegistrationRequest.js";
+import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
 /**
@@ -152,11 +149,8 @@ export function applyParentExecutionPayload(
 
   if (hezeRequests !== null) {
     const hezeState = state as CachedBeaconStateHeze;
-    if (hezeRequests.validatorPqRegistrations.length > 0) {
-      const indexedValidatorPqRegistrations = new IndexedValidatorPqRegistrations(hezeState);
-      for (const request of hezeRequests.validatorPqRegistrations) {
-        processValidatorPqRegistrationRequest(hezeState, request, indexedValidatorPqRegistrations);
-      }
+    for (const request of hezeRequests.validatorPqRegistrations) {
+      processValidatorPqRegistrationRequest(hezeState, request);
     }
     if (indexedBuilderState !== null && hezeRequests.builderPqRegistrations.length > 0) {
       const indexedBuilderPqRegistrations = new IndexedBuilderPqRegistrations(hezeState);

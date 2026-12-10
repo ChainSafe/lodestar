@@ -166,11 +166,9 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
     state,
     testCase: {validator_pq_registration_request: heze.ValidatorPQRegistrationRequest}
   ) => {
-    const hezeState = state as CachedBeaconStateHeze;
     blockFns.processValidatorPqRegistrationRequest(
-      hezeState,
-      testCase.validator_pq_registration_request,
-      new blockFns.IndexedValidatorPqRegistrations(hezeState)
+      state as CachedBeaconStateHeze,
+      testCase.validator_pq_registration_request
     );
   },
 
