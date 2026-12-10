@@ -554,7 +554,7 @@ fn deadline(now_ms: u64, timeout_ms: u64) Error!u64 {
 }
 
 comptime {
-    std.debug.assert(@sizeOf(Engine) <= 1_152 + @sizeOf(std.Random.DefaultCsprng));
+    std.debug.assert(@sizeOf(Engine) <= 1_672);
 }
 
 test {
