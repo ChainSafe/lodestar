@@ -14,7 +14,7 @@ const std = @import("std");
 const discv5 = @import("discv5");
 const udp = @import("udp");
 
-const CallTable = discv5.CallTable;
+const ActiveCalls = discv5.ActiveCalls;
 const Engine = discv5.Engine;
 const Lookup = discv5.Lookup;
 const Maintenance = discv5.Maintenance;
@@ -45,7 +45,7 @@ const Node = struct {
     peers_logged: usize,
     verified_logged: usize,
 
-    fn step(self: *Node, io: std.Io, expired: []CallTable.Expired) !void {
+    fn step(self: *Node, io: std.Io, expired: []ActiveCalls.Expired) !void {
         const now_ms = Transport.monotonicMilliseconds(io);
         self.logRouting(now_ms);
         const probe = try self.transport.startMaintenance(io, &self.maintenance, now_ms);
@@ -132,7 +132,7 @@ const Node = struct {
         log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner });
     }
 
-    fn onExpired(self: *Node, call: *const CallTable.Expired, now_ms: u64) void {
+    fn onExpired(self: *Node, call: *const ActiveCalls.Expired, now_ms: u64) void {
         const engine = &self.transport.engine;
         const owner = if (self.maintenance.onFailure(engine, call.handle, now_ms, .expired))
             "maintenance"
@@ -249,6 +249,6 @@ pub fn main(init: std.process.Init) !void {
     try std.Io.File.stdout().writeStreamingAll(io, text[0 .. enr_text_prefix.len + encoded.len + 1]);
     log.info("listening now_ms={d} address={f} node_id={x}", .{ now_ms, node.transport.sockets.localAddress().toNetwork(), record.node_id });
 
-    var expired: [expired_calls_max]CallTable.Expired = undefined;
+    var expired: [expired_calls_max]ActiveCalls.Expired = undefined;
     while (true) try node.step(io, &expired);
 }

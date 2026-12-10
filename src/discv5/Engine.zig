@@ -1,8 +1,8 @@
-//! The Engine applies protocol policy over the channel, call table, and routing table. It is
+//! The Engine applies protocol policy over the channel, active calls, and routing table. It is
 //! single-threaded, so callers serialize entry and supply time. Randomness comes from its seeded CSPRNG.
 
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Channel = @import("Channel.zig");
 const crypto = @import("identity/crypto.zig");
 const enr = @import("identity/enr.zig");
@@ -17,12 +17,12 @@ const Admission = @import("Admission.zig");
 
 config: Config,
 channel: Channel,
-calls: CallTable,
+calls: ActiveCalls,
 routing: RoutingTable,
 admission: Admission,
 csprng: std.Random.DefaultCsprng,
 
-pub const Error = CallTable.Error || Channel.Error || RoutingTable.Error || error{
+pub const Error = ActiveCalls.Error || Channel.Error || RoutingTable.Error || error{
     ClockOverflow,
     HandshakeUnsent,
     RecordAdmissionLimited,
@@ -30,10 +30,10 @@ pub const Error = CallTable.Error || Channel.Error || RoutingTable.Error || erro
     UnexpectedChallenge,
 };
 
-pub const InitError = Channel.InitError || CallTable.InitError || RoutingTable.InitError;
+pub const InitError = Channel.InitError || ActiveCalls.InitError || RoutingTable.InitError;
 
 pub const StartResult = struct {
-    handle: CallTable.Handle,
+    handle: ActiveCalls.Handle,
     packet_length: u16,
 };
 
@@ -57,7 +57,7 @@ pub const AuthenticatedRequest = struct {
 
 pub const AuthenticatedResponse = struct {
     peer: types.Endpoint,
-    matched: CallTable.Matched,
+    matched: ActiveCalls.Matched,
     record: ?enr.Record,
     /// The validated records at requested distances, in NODES order. They borrow scratch.
     node_records: []const enr.Record,
@@ -78,7 +78,7 @@ pub const Consumption = struct {
 };
 
 pub const Failed = struct {
-    handle: CallTable.Handle,
+    handle: ActiveCalls.Handle,
     peer: types.Endpoint,
     reason: Error,
 };
@@ -87,7 +87,7 @@ pub const Accepted = struct {
     packet_length: u16 = 0,
     /// The call whose handshake the packet carries. A host that cannot send it fails the call
     /// with `failCall`.
-    call: ?CallTable.Handle = null,
+    call: ?ActiveCalls.Handle = null,
     event: Event = .none,
 };
 
@@ -343,14 +343,14 @@ fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
 pub fn expire(
     self: *Engine,
     now_ms: u64,
-    expired_calls_out: []CallTable.Expired,
+    expired_calls_out: []ActiveCalls.Expired,
 ) usize {
     _ = self.channel.expire(now_ms);
     return self.calls.expire(now_ms, expired_calls_out);
 }
 
 /// Cancels a live call that cannot proceed and reports the failure to its owner.
-pub fn failCall(self: *Engine, handle: CallTable.Handle, reason: Error) Failed {
+pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
     const peer = self.calls.endpoint(handle) orelse unreachable;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);

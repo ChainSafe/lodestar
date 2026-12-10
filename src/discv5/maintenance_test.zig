@@ -1,5 +1,5 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const Lookup = @import("Lookup.zig");
@@ -76,7 +76,7 @@ const Swarm = struct {
 
     fn start(self: *Swarm, index: usize) !void {
         const node = &self.nodes[index];
-        var expired: [64]CallTable.Expired = undefined;
+        var expired: [64]ActiveCalls.Expired = undefined;
         for (expired[0..node.core.expire(self.now_ms, &expired)]) |call| {
             const owned = if (node.lookup) |*lookup| lookup.onFailure(&node.core, call.handle) else false;
             if (!owned) _ = node.maintenance.onFailure(&node.core, call.handle, self.now_ms, .expired);
@@ -282,7 +282,7 @@ test "maintenance probes a quiet partial table on its explicit timer and does no
     )).?;
     try std.testing.expectEqual(peer, first.peer);
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const tick = core.expire(110, &expired);
     try std.testing.expectEqual(@as(usize, 1), tick);
     try std.testing.expect(controller.onFailure(&core, expired[0].handle, 110, .expired));
@@ -435,7 +435,7 @@ test "PING hints require an existing record and the recorded endpoint" {
     try std.testing.expectEqual(@as(u64, 1), core.routing.get(&peer.node_id).?.record.sequence);
 }
 
-fn expectEnrFetch(core: *Engine, handle: CallTable.Handle) !void {
+fn expectEnrFetch(core: *Engine, handle: ActiveCalls.Handle) !void {
     var scratch: message.DecodeScratch = .{};
     const request = try message.Message.decode(core.calls.requestBytes(handle).?, &scratch);
     try std.testing.expect(request == .find_node);
@@ -823,7 +823,7 @@ test "maintenance abandons an unstarted probe that becomes busy after capacity b
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     var out: [1_280]u8 = undefined;
-    var occupied: [4]CallTable.Handle = undefined;
+    var occupied: [4]ActiveCalls.Handle = undefined;
     for (&occupied, 4..) |*handle, seed_number| {
         const seed: u8 = @intCast(seed_number);
         const remote = try record(seed, 1);
@@ -1070,7 +1070,7 @@ fn expectReplacementEndpointMove(retry_first: bool) !void {
     const first = (try start(&controller, core, &out, 1, 0)).?;
     try std.testing.expectEqual(test_support.endpoint(&pair.record_b), first.peer);
     try std.testing.expect(controller.pending.?.origin == .replacement);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     var expiry_ms: u64 = 1;
     if (retry_first) {
         try std.testing.expectEqual(@as(usize, 1), core.expire(expiry_ms, &expired));
@@ -1333,7 +1333,7 @@ test "maintenance replaces an expired incumbent but preserves later authenticate
         var out: [1_280]u8 = undefined;
         const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0)).?;
         if (authenticated_later) _ = try pair.transport_a.engine.confirmPeer(&started.peer, &pair.record_b, std.math.maxInt(u64));
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         const result = pair.transport_a.engine.expire(1, &expired);
         try std.testing.expectEqual(@as(usize, 1), result);
         try std.testing.expect(controller.onFailure(&pair.transport_a.engine, expired[0].handle, 1, .expired));

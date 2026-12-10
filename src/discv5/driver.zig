@@ -1,6 +1,6 @@
 const std = @import("std");
 const Transport = @import("Transport.zig");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 
 pub const Options = struct {
     wait_max: std.Io.Duration = .fromMilliseconds(100),
@@ -9,7 +9,7 @@ pub const Options = struct {
 
 /// Standalone std.Io driver. Waiting receives at most one datagram; protocol advancement uses
 /// the clock read after that wait. Dual-family sockets require Io concurrency support.
-pub fn step(transport: *Transport, io: std.Io, expired_calls_out: []CallTable.Expired, options: Options) Transport.Error!Transport.AdvanceResult {
+pub fn step(transport: *Transport, io: std.Io, expired_calls_out: []ActiveCalls.Expired, options: Options) Transport.Error!Transport.AdvanceResult {
     if (expired_calls_out.len == 0) return error.MissingExpiryStorage;
     const before_stamp = std.Io.Clock.Timestamp.now(io, .awake);
     const before: u64 = @intCast(@divTrunc(before_stamp.raw.nanoseconds, std.time.ns_per_ms));

@@ -4,7 +4,7 @@ const std = @import("std");
 const address_policy = @import("address_policy.zig");
 const types = @import("types.zig");
 const message = @import("wire/message.zig");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 
 pub const capacity = 200;
 pub const quorum = 10;
@@ -20,7 +20,7 @@ const Entry = struct {
     peer: types.Endpoint,
     expires_ms: u64,
     observed: ?types.Address = null,
-    attempt: ?CallTable.Handle = null,
+    attempt: ?ActiveCalls.Handle = null,
 };
 const Table = struct {
     policy: Policy = .{},
@@ -57,19 +57,19 @@ pub fn canProbe(self: *const AddressVotes, peer: *const types.Endpoint, now_ms: 
     return true;
 }
 
-pub fn attempted(self: *AddressVotes, peer: *const types.Endpoint, handle: CallTable.Handle, now_ms: u64) void {
+pub fn attempted(self: *AddressVotes, peer: *const types.Endpoint, handle: ActiveCalls.Handle, now_ms: u64) void {
     std.debug.assert(self.canProbe(peer, now_ms));
     self.replace(peer, .{ .peer = peer.*, .attempt = handle, .expires_ms = now_ms +| lifetime_ms }, now_ms);
 }
 
-pub fn localFailure(self: *AddressVotes, peer: *const types.Endpoint, handle: CallTable.Handle) void {
+pub fn localFailure(self: *AddressVotes, peer: *const types.Endpoint, handle: ActiveCalls.Handle) void {
     for (&self.tables[index(peer.address)].entries) |*slot| if (slot.*) |entry| {
         if (entry.observed == null and std.meta.eql(entry.attempt, handle) and entry.peer.eql(peer)) slot.* = null;
     };
 }
 
 /// Only the owner of authenticated, matched response events may submit observations.
-pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, handle: CallTable.Handle, pong: *const message.Pong, now_ms: u64) ?types.Address {
+pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, handle: ActiveCalls.Handle, pong: *const message.Pong, now_ms: u64) ?types.Address {
     const table = &self.tables[index(peer.address)];
     if (!table.policy.enabled) return null;
     const observation = for (&table.entries) |*slot| {

@@ -1,5 +1,5 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Transport = @import("Transport.zig");
 const enr = @import("identity/enr.zig");
 const Engine = @import("Engine.zig");
@@ -30,7 +30,7 @@ test "maintenance retains a routing incumbent that answers through Transport" {
     var out: [1_280]u8 = undefined;
     const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms)).?;
     try pair.transport_a.transmit(std.testing.io, started.peer.address, null, out[0..started.call.packet_length]);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const answered = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -51,7 +51,7 @@ test "transport completes a cold call through challenge and handshake" {
         .enr_sequence = pair.record_a.sequence,
     } };
     const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     try std.testing.expect((try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
     try std.testing.expect((try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
     const request_step = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -74,7 +74,7 @@ test "transport leaves TALK response policy with the application" {
         .request = "request",
     } };
     const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const received = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(received.datagram.accepted == .talk_request);
 
@@ -103,7 +103,7 @@ test "transport releases a malformed datagram before the next step" {
         &.{0xff},
         constants.packet_size_max,
     );
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const rejected = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(rejected.datagram == .rejected);
     try std.testing.expectEqual(types.RejectReason.malformed_packet, rejected.datagram.rejected);
@@ -140,7 +140,7 @@ test "transport drops replies its destination refuses and keeps the step's expir
         try waitForDatagram(pair.transport_a.sockets.primary());
         // A challenge answers the cold request and a PONG the established one.
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle } };
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(if (established) result.datagram.accepted.answered == 0 else result.datagram.accepted == .handshake);
@@ -166,7 +166,7 @@ test "transport fails a call whose handshake is not sent so maintenance keeps th
         const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms)).?;
         try std.testing.expectEqual(endpoint(&pair.record_b), started.peer);
         try pair.transport_a.transmit(std.testing.io, started.peer.address, null, out[0..started.call.packet_length]);
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         const challenged = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expect(challenged.failure == null and challenged.datagram == .accepted);
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle }, .send_failure = send_failure };
@@ -207,7 +207,7 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     } }, 0, &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try pair.transport_a.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, pair.transport_a.receive(faults.io(), &eligible));
     try std.testing.expect(result.failure == null);
     try std.testing.expectEqual(@as(usize, 1), result.expired_calls.len);
@@ -241,7 +241,7 @@ test "discovery ready steps retain one family mask through the drain" {
     }
     var faults: fault_io = .{ .receive = .{ .socket = transport.sockets.values[1].?.handle } };
     var eligible: [2]bool = .{ true, false };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const first = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
     try std.testing.expect(first.datagram == .rejected and first.failure == null);
     const empty = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), &expired, transport.receive(faults.io(), &eligible));
@@ -295,7 +295,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     var lookup: Lookup = undefined;
     try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.routing.get(&records[1].node_id).?}, .ip4);
     defer lookup.cancel(&origin.engine);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     for (0..200) |_| {
         for (0..Lookup.parallelism) |_| {
             const started = try origin.startLookup(io, &lookup, Transport.monotonicMilliseconds(io));

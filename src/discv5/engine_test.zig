@@ -1,5 +1,5 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const PendingResponse = @import("PendingResponse.zig");
 const crypto = @import("identity/crypto.zig");
@@ -501,7 +501,7 @@ test "paired engines expire an unanswered call over an established session" {
     try std.testing.expectEqual(@as(u16, 0), received.accepted.packet_length);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(received.accepted.event.request.record == null);
-    var expired: [1]CallTable.Expired = undefined;
+    var expired: [1]ActiveCalls.Expired = undefined;
     const tick = pair.node_a.expire(116, &expired);
     try std.testing.expectEqual(@as(usize, 1), tick);
     try std.testing.expectEqual(started.handle, expired[0].handle);
@@ -887,7 +887,7 @@ test "WHOAREYOU recovery with an existing session still requires response admiss
     try std.testing.expectEqualDeep(credit, pair.node_a.admission.global);
     const recovered = try pair.node_a.receive(pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 27, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(recovered == .accepted);
-    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), recovered.accepted.call);
+    try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), recovered.accepted.call);
     try std.testing.expect(recovered.accepted.packet_length > constants.whoareyou_packet_size);
 }
 
@@ -1071,7 +1071,7 @@ test "stale session recovery delivers the failed call handle" {
     try std.testing.expect(result.accepted.event == .failed);
     try std.testing.expectEqual(started.handle, result.accepted.event.failed.handle);
     try std.testing.expectEqual(error.RequestTooLargeForHandshake, result.accepted.event.failed.reason);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired));
     try std.testing.expect(!pair.node_a.calls.cancel(started.handle));
 }
@@ -1202,7 +1202,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     const recovery = try pair.beginRecovery();
     const first = try pair.authenticate(recovery.handshake_length);
     try pair.completePong(recovery.started, &first);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     _ = pair.node_b.expire(1_006, &expired);
     try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
     try std.testing.expect(pair.node_a.channel.sessions.hasSession(pair.peerB()));
@@ -1212,7 +1212,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     const challenge = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 1_007, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), challenge.accepted.packet_length);
     const handshake = try pair.node_a.receive(pair.b_to_a[0..challenge.accepted.packet_length], pair.address_b, 1_008, &pair.scratch_a, &pair.a_to_b);
-    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
+    try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), handshake.accepted.call);
     const received = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 1_009, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
@@ -1328,7 +1328,7 @@ test "receive completes recovery inline and resends the same challenge" {
     _ = try packet.encodeWhoareyou(&second_challenge, &pair.record_a.node_id, &second_challenge_data);
     const attempted = try pair.node_a.receive(&second_challenge, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, attempted.rejected);
-    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
+    try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), handshake.accepted.call);
     try std.testing.expect(handshake.accepted.packet_length > constants.whoareyou_packet_size);
 
     const authenticated = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 5, &pair.scratch_b, &pair.b_to_a);
@@ -1515,7 +1515,7 @@ test "a challenge removed by an expiry tick leaves handshake credit untouched" {
     const recovery = try pair.beginRecovery();
     const handshake_stage = @backingInt(Admission.Stage.handshake);
     const charged = pair.node_b.admission.global[handshake_stage].charged_until_ms;
-    var expired: [1]CallTable.Expired = undefined;
+    var expired: [1]ActiveCalls.Expired = undefined;
     _ = pair.node_b.expire(102, &expired);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
     const late = try pair.node_b.receive(pair.a_to_b[0..recovery.handshake_length], pair.address_a, 102, &pair.scratch_b, &pair.b_to_a);
@@ -1583,5 +1583,5 @@ test "WHOAREYOU clock overflow leaves the handshake attempt pending" {
     try std.testing.expectError(error.ClockOverflow, pair.node_a.receive(whoareyou, pair.address_b, maximum - 99, &pair.scratch_a, &pair.a_to_b));
     pair.node_a.config.request_timeout_ms = 1;
     const recovered = try pair.node_a.receive(whoareyou, pair.address_b, maximum - 98, &pair.scratch_a, &pair.a_to_b);
-    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), recovered.accepted.call);
+    try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), recovered.accepted.call);
 }

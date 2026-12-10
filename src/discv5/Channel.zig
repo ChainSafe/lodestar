@@ -42,7 +42,7 @@ const sessionless_message: [28]u8 = @splat(0);
 
 pub const Sealed = struct {
     packet_length: u16,
-    /// The nonce the packet carries. The call table uses it to match a WHOAREYOU to the call.
+    /// The nonce the packet carries. `ActiveCalls` uses it to match a WHOAREYOU to the call.
     nonce: [constants.nonce_size]u8,
 };
 

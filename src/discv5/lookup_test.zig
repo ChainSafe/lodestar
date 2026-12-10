@@ -37,7 +37,7 @@ test "lookup requests the target distance and adjacent buckets" {
     );
 }
 
-test "lookup uses the call table for bounded parallel queries" {
+test "lookup uses active calls for bounded parallel queries" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     var seeds: [4]RoutingTable.Entry = undefined;

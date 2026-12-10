@@ -1,7 +1,7 @@
 //! Owns bounded liveness and replacement probes. Discovery lookups belong to the application.
 
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
@@ -34,7 +34,7 @@ pub const Config = struct {
 
 const Pending = struct {
     entry: RoutingTable.Entry,
-    handle: ?CallTable.Handle = null,
+    handle: ?ActiveCalls.Handle = null,
     kind: enum { ping, enr } = .ping,
     attempts: u8 = 0,
     ready_ms: u64,
@@ -177,7 +177,7 @@ pub fn onResponse(
 pub fn onFailure(
     self: *Maintenance,
     core: *Engine,
-    handle: CallTable.Handle,
+    handle: ActiveCalls.Handle,
     now_ms: u64,
     reason: Failure,
 ) bool {

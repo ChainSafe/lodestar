@@ -1,6 +1,6 @@
 const std = @import("std");
 const net = std.Io.net;
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Transport = @import("Transport.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
@@ -51,7 +51,7 @@ const Nodes = struct {
         var ready: [2]bool = @splat(true);
         const input = transport.receive(through, &ready);
         const datagram = (try input).?;
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         result.* = try transport.advance(through, Transport.monotonicMilliseconds(io), &expired, input);
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(result.datagram == .accepted);

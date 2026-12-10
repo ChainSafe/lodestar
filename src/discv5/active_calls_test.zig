@@ -1,5 +1,5 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const message = @import("wire/message.zig");
 const constants = @import("wire/constants.zig");
 const types = @import("types.zig");
@@ -8,7 +8,7 @@ const test_support = @import("test_support.zig");
 const fakeEndpoint = test_support.fakeEndpoint;
 
 test "one active call per peer uses stale-safe handles" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -28,8 +28,8 @@ test "one active call per peer uses stale-safe handles" {
     try std.testing.expect(!table.cancel(first));
 }
 
-test "call table owns encoded request bytes and tracks challenge nonce" {
-    var table: CallTable = undefined;
+test "active calls own encoded request bytes and track challenge nonce" {
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -78,20 +78,20 @@ test "call table owns encoded request bytes and tracks challenge nonce" {
     try std.testing.expectEqual(@as(?u64, 20), table.nextDeadlineMs());
 }
 
-test "call table rejects zero and excessive configured capacities" {
-    var table: CallTable = undefined;
+test "active calls reject zero and excessive configured capacities" {
+    var table: ActiveCalls = undefined;
     try std.testing.expectError(
         error.InvalidCapacity,
         table.init(std.testing.allocator, 0),
     );
     try std.testing.expectError(
         error.InvalidCapacity,
-        table.init(std.testing.allocator, CallTable.capacity_max + 1),
+        table.init(std.testing.allocator, ActiveCalls.capacity_max + 1),
     );
 }
 
 test "only sent calls participate in nonce and response matching" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const ping = pingRequest(1);
@@ -119,7 +119,7 @@ test "only sent calls participate in nonce and response matching" {
 }
 
 test "response matching validates request ID and NODES packet count before mutation" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -152,7 +152,7 @@ test "response matching validates request ID and NODES packet count before mutat
 }
 
 test "a NODES total of zero is one response" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -168,7 +168,7 @@ test "a NODES total of zero is one response" {
 }
 
 test "a NODES total above the packet cap is clamped to the cap" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -194,13 +194,13 @@ test "a NODES total above the packet cap is clamped to the cap" {
 }
 
 test "expiry is bounded by caller output and removes exact generations" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const ping = pingRequest(1);
     const first = try begin(&table, fakeEndpoint(1, 9_001), &ping, 10);
     _ = try begin(&table, fakeEndpoint(2, 9_002), &ping, 10);
-    var expired: [1]CallTable.Expired = undefined;
+    var expired: [1]ActiveCalls.Expired = undefined;
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
     try std.testing.expectEqual(first, expired[0].handle);
     try std.testing.expectEqual(@as(usize, 1), table.count());
@@ -211,7 +211,7 @@ test "expiry is bounded by caller output and removes exact generations" {
 }
 
 test "expected endpoints and cached deadlines follow sent call lifetimes" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -236,7 +236,7 @@ test "expected endpoints and cached deadlines follow sent call lifetimes" {
 }
 
 test "FINDNODE caps the records of one exchange" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(0, 9_001);
@@ -267,7 +267,7 @@ test "FINDNODE caps the records of one exchange" {
 }
 
 test "FINDNODE filters unsolicited and duplicate node IDs" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(0, 9_001);
@@ -292,7 +292,7 @@ test "FINDNODE filters unsolicited and duplicate node IDs" {
 }
 
 test "begin refuses a message that is not a request" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const pong = message.Message{ .pong = .{
@@ -308,7 +308,7 @@ test "begin refuses a message that is not a request" {
 }
 
 test "accept refuses a handle whose call ended after matching" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -331,7 +331,7 @@ test "accept refuses a handle whose call ended after matching" {
 }
 
 test "responses at the deadline are not published" {
-    var table: CallTable = undefined;
+    var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 1);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
@@ -352,11 +352,11 @@ test "responses at the deadline are not published" {
 }
 
 fn begin(
-    table: *CallTable,
+    table: *ActiveCalls,
     peer: types.Endpoint,
     request: *const message.Message,
     deadline_ms: u64,
-) !CallTable.Handle {
+) !ActiveCalls.Handle {
     const remote_public_key = @as([33]u8, @splat(0x02));
     return table.begin(
         peer,
@@ -368,12 +368,12 @@ fn begin(
 }
 
 fn accept(
-    table: *CallTable,
+    table: *ActiveCalls,
     peer: types.Endpoint,
     response: *const message.Message,
     now_ms: u64,
     node_ids: []const types.NodeId,
-) !CallTable.MatchResult {
+) !ActiveCalls.MatchResult {
     const handle = try table.match(peer, response, now_ms);
     var nonce = @as([12]u8, @splat(0));
     std.mem.writeInt(u64, nonce[0..8], now_ms, .big);

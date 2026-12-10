@@ -2,9 +2,9 @@ const std = @import("std");
 const Votes = @import("AddressVotes.zig");
 const types = @import("types.zig");
 const message = @import("wire/message.zig");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 
-const handle: CallTable.Handle = .{ .index = 0, .generation = 1 };
+const handle: ActiveCalls.Handle = .{ .index = 0, .generation = 1 };
 
 fn peer(id: u16) types.Endpoint {
     var node: types.NodeId = @splat(0);
@@ -101,7 +101,7 @@ test "LAN address inference still requires distinct source subnets" {
 test "observations require the selected peer endpoint and call generation exactly once" {
     var votes: Votes = .{};
     votes.init(.{ .{ .enabled = true }, .{} });
-    const next: CallTable.Handle = .{ .index = handle.index, .generation = handle.generation + 1 };
+    const next: ActiveCalls.Handle = .{ .index = handle.index, .generation = handle.generation + 1 };
     try std.testing.expect(votes.observe(&peer(1), handle, &pong(443), 0) == null);
     votes.attempted(&peer(1), handle, 0);
     try std.testing.expect(votes.observe(&peer(1), next, &pong(443), 1) == null);

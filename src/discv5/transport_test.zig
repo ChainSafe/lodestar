@@ -1,5 +1,5 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Transport = @import("Transport.zig");
 const Maintenance = @import("Maintenance.zig");
 const Lookup = @import("Lookup.zig");
@@ -25,7 +25,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         try controller.init(now - 10, .{ .probe_interval_ms = 1, .stale_after_ms = 300_000, .retry_interval_ms = 1 }, .ip4);
         defer controller.cancel(&pair.transport_a.engine);
         var out: [1280]u8 = undefined;
-        var occupied: ?CallTable.Handle = null;
+        var occupied: ?ActiveCalls.Handle = null;
         if (busy) {
             const other_key = try test_support.keyPair(3);
             const other = try enr.Record.initTrusted(&other_key, 1, address4(203, 3, 1, 1, 9000));
@@ -39,7 +39,7 @@ test "transport inbound PING refreshes ENR through FINDNODE zero even while main
         try pair.transport_b.engine.channel.updateLocalRecord(&updated);
         const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{2}), .enr_sequence = 2 } };
         const ping_handle = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &ping, now);
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         const answered = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
         try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
         try std.testing.expectEqual(@as(?u64, null), pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
@@ -91,7 +91,7 @@ test "transport refuses exhausted packet admission" {
     }
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &(@as([63]u8, @splat(0))) };
     var host = fault_io{ .base = setup_io.io() };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(result.failure == null);
     try std.testing.expectEqual(types.RejectReason.admission_limited, result.datagram.rejected);
@@ -108,7 +108,7 @@ test "transport authenticates ordinary traffic before admission" {
     var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var raw: [1_280]u8 = undefined;
     const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), pair.transport_b.engine.csprng.random(), 0);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     for (0..limits.packet_global_quota.burst) |i| {
         setup_io.datagram = .{
             .from = address4(192, 0, 2, @intCast(i / limits.packet_source_quota.burst), 9_000),
@@ -149,7 +149,7 @@ test "transport reports no packets for a standard request it fails to answer" {
     const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), pair.transport_b.engine.csprng.random(), 0);
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..sealed.packet_length] };
     var host = fault_io{ .base = setup_io.io(), .send = .{}, .send_failure = error.SystemResources };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.process, result.failure.?.stage);
@@ -174,7 +174,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
     const length = try pair.transport_b.engine.sendResponse(&raw, endpoint(&pair.record_a), &pong, 2);
     raw[length - 1] ^= 1;
     setup_io.now_ms = 2;
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     for (0..limits.packet_source_quota.burst) |_| {
         setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
         const spoof = try driver.step(&pair.transport_a, setup_io.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
@@ -219,7 +219,7 @@ test "maintenance bounds local replacement probe retries without blocking transp
     for (0..32) |_| try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 999)) == null);
     setup_io.now_ms = 999;
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff}, .truncated = true };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const received = try driver.step(&pair.transport_a, setup_io.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(types.RejectReason.oversized_datagram, received.datagram.rejected);
     try std.testing.expect(received.failure == null);
@@ -273,7 +273,7 @@ test "transport reports truncation alongside already produced expiries" {
         .now_ms = 1_000,
         .datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff}, .truncated = true },
     };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
     try std.testing.expect(result.datagram == .rejected);
@@ -301,7 +301,7 @@ test "transport preserves expiry delivery when the host cannot receive" {
         &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(error.ConcurrencyUnavailable, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.receive, result.failure.?.stage);
@@ -324,7 +324,7 @@ test "transport cancels a discovery call dropped by local pressure without recor
     const pressure = @backingInt(SocketPair.SendDrops.Reason.system_resources);
     try std.testing.expectEqual(@as(u64, 1), pair.transport_a.send_drops.datagrams[pressure]);
     try std.testing.expect(pair.transport_a.send_drops.bytes[pressure] > 0);
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(2_000, &expired));
 }
 
@@ -350,7 +350,7 @@ test "transport send failure releases lookup call ownership" {
         try std.testing.expectEqual(send_failure != error.SystemResources, candidates[0].state == .failed);
         try std.testing.expectEqual(send_failure == error.SystemResources, candidates[0].state == .unqueried);
         try std.testing.expect(!pair.transport_a.engine.calls.isPeerBusy(&pair.record_b.node_id));
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(2_000, &expired));
     }
 }
@@ -374,7 +374,7 @@ test "transport send failure releases maintenance call ownership" {
         try std.testing.expect(maintenance.pending == null);
         try std.testing.expect(!pair.transport_a.engine.calls.isPeerBusy(&pair.record_b.node_id));
         try std.testing.expectEqual(@as(?u64, 0), pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(2_000, &expired));
     }
 }
@@ -390,7 +390,7 @@ test "transport advance expires at supplied time without reading the host clock"
         .enr_sequence = 1,
     } }, 0, &output);
     var faults: fault_io = .{ .base = host.io(), .clock = .{} };
-    var expired: [1]CallTable.Expired = undefined;
+    var expired: [1]ActiveCalls.Expired = undefined;
     const before = try pair.transport_a.advance(faults.io(), 99, &expired, null);
     try std.testing.expectEqual(@as(usize, 0), before.expired_calls.len);
     const due = try pair.transport_a.advance(faults.io(), 100, &expired, error.Canceled);
@@ -440,7 +440,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, false);
     defer pair.deinit();
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const talk: message.Message = .{ .talk_request = .{
         .request_id = try .init(&.{1}),
         .protocol = "test",
@@ -507,7 +507,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
         &scratch,
         &a_to_b,
     );
-    try std.testing.expectEqual(@as(?CallTable.Handle, started.handle), handshake.accepted.call);
+    try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), handshake.accepted.call);
 
     setup_io.now_ms = 4;
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..handshake.accepted.packet_length] };
@@ -557,7 +557,7 @@ test "transport handshake send failure releases its call" {
         setup_io.now_ms = 2;
         setup_io.datagram = .{ .from = pair.record_b.endpoint().?, .bytes = challenge[0..received.accepted.packet_length] };
         var faults = fault_io{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
-        var expired: [4]CallTable.Expired = undefined;
+        var expired: [4]ActiveCalls.Expired = undefined;
         const result = try driver.step(&pair.transport_a, faults.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
         const failed = result.datagram.accepted.call_failed;
         try std.testing.expectEqual(started.handle, failed.handle);

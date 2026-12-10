@@ -1,5 +1,5 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const PendingResponse = @import("PendingResponse.zig");
 const enr = @import("identity/enr.zig");
@@ -17,7 +17,7 @@ const Network = struct {
     nodes: [2]Engine,
     records: [2]enr.Record,
     scratch: [2]Engine.Scratch = .{ .{}, .{} },
-    handle: CallTable.Handle = undefined,
+    handle: ActiveCalls.Handle = undefined,
     completions: u8 = 0,
 
     fn init(self: *Network) !void {
@@ -102,7 +102,7 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
                 current = next;
             }
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
-            var expired: [4]CallTable.Expired = undefined;
+            var expired: [4]ActiveCalls.Expired = undefined;
             const terminal = network.nodes[0].expire(200, &expired);
             try std.testing.expectEqual(@as(usize, 1), terminal + network.completions);
             if (terminal == 1) try std.testing.expectEqual(network.handle, expired[0].handle);

@@ -2,7 +2,7 @@
 //! input to advance; the standalone driver owns waiting and clock reads.
 
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const Lookup = @import("Lookup.zig");
 const Maintenance = @import("Maintenance.zig");
@@ -62,7 +62,7 @@ pub const DatagramResult = union(enum) {
 
 pub const AdvanceResult = struct {
     now_ms: u64 = 0,
-    expired_calls: []const CallTable.Expired = &.{},
+    expired_calls: []const ActiveCalls.Expired = &.{},
     datagram: DatagramResult = .none,
     /// A local fault that cut the step short. The other fields hold what happened before it.
     failure: ?Failure = null,
@@ -96,7 +96,7 @@ pub fn startCall(
     record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
-) Error!CallTable.Handle {
+) Error!ActiveCalls.Handle {
     const started = try self.engine.startCall(
         peer,
         record,
@@ -176,7 +176,7 @@ pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
 
 /// Steps the protocol once: the owner calls this each loop turn with the current time and at most
 /// one received datagram. Expires timed-out requests, processes the datagram and sends its replies.
-pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []CallTable.Expired, input: Input) Error!AdvanceResult {
+pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []ActiveCalls.Expired, input: Input) Error!AdvanceResult {
     if (expired_calls_out.len == 0) return error.MissingExpiryStorage;
     var result: AdvanceResult = .{
         .now_ms = now_ms,

@@ -1,6 +1,6 @@
 const std = @import("std");
 const Transport = @import("Transport.zig");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const message = @import("wire/message.zig");
 const types = @import("types.zig");
 const test_support = @import("test_support.zig");
@@ -23,7 +23,7 @@ test "driver step returns call expiries when rejecting a malformed datagram" {
     host.receive_advance_ms = 1;
     host.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff} };
 
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
     try std.testing.expect(result.datagram == .rejected);
@@ -53,7 +53,7 @@ test "driver step polls no later than a pending call deadline" {
         &output,
     );
     var host: test_support.ManualIo = .{ .now_ms = 100, .receive_failure = error.ConcurrencyUnavailable };
-    var expired: [4]CallTable.Expired = undefined;
+    var expired: [4]ActiveCalls.Expired = undefined;
     const result = try driver.step(&pair.transport_a, host.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(error.ConcurrencyUnavailable, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.receive, result.failure.?.stage);

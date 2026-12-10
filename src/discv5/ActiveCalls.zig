@@ -88,10 +88,10 @@ const Entry = struct {
     remote_public_key: [33]u8,
 };
 
-const CallTable = @This();
+const ActiveCalls = @This();
 
 pub fn init(
-    self: *CallTable,
+    self: *ActiveCalls,
     allocator: std.mem.Allocator,
     capacity: usize,
 ) InitError!void {
@@ -102,7 +102,7 @@ pub fn init(
     self.* = .{ .entries = entries };
 }
 
-pub fn deinit(self: *CallTable, allocator: std.mem.Allocator) void {
+pub fn deinit(self: *ActiveCalls, allocator: std.mem.Allocator) void {
     for (self.entries) |*entry| clearEntry(entry);
     allocator.free(self.entries);
     self.* = undefined;
@@ -110,7 +110,7 @@ pub fn deinit(self: *CallTable, allocator: std.mem.Allocator) void {
 
 /// Encodes and stores the request. The call takes part in matching only after `markSent`.
 pub fn begin(
-    self: *CallTable,
+    self: *ActiveCalls,
     peer: types.Endpoint,
     remote_public_key: *const [33]u8,
     request: *const message.Message,
@@ -143,22 +143,22 @@ pub fn begin(
     return .{ .index = @intCast(index), .generation = generation };
 }
 
-pub fn remotePublicKey(self: *const CallTable, handle: Handle) ?[33]u8 {
+pub fn remotePublicKey(self: *const ActiveCalls, handle: Handle) ?[33]u8 {
     const entry = self.get(handle) orelse return null;
     return entry.remote_public_key;
 }
 
-pub fn requestBytes(self: *const CallTable, handle: Handle) ?[]const u8 {
+pub fn requestBytes(self: *const ActiveCalls, handle: Handle) ?[]const u8 {
     const entry = self.get(handle) orelse return null;
     return entry.request[0..entry.request_length];
 }
 
-pub fn endpoint(self: *const CallTable, handle: Handle) ?types.Endpoint {
+pub fn endpoint(self: *const ActiveCalls, handle: Handle) ?types.Endpoint {
     const entry = self.get(handle) orelse return null;
     return entry.peer;
 }
 
-pub fn isPeerBusy(self: *const CallTable, node_id: *const types.NodeId) bool {
+pub fn isPeerBusy(self: *const ActiveCalls, node_id: *const types.NodeId) bool {
     for (self.entries) |entry| {
         const stored = entry orelse continue;
         if (std.mem.eql(u8, &stored.peer.node_id, node_id)) return true;
@@ -166,13 +166,13 @@ pub fn isPeerBusy(self: *const CallTable, node_id: *const types.NodeId) bool {
     return false;
 }
 
-pub fn nextDeadlineMs(self: *const CallTable) ?u64 {
+pub fn nextDeadlineMs(self: *const ActiveCalls) ?u64 {
     return self.next_deadline_ms;
 }
 
 /// Endpoint matching grants only bounded receive admission; responses still need authentication
 /// and request matching. Unsent and expired calls grant no allowance.
-pub fn expectsResponseFrom(self: *const CallTable, address: *const types.Address, now_ms: u64) bool {
+pub fn expectsResponseFrom(self: *const ActiveCalls, address: *const types.Address, now_ms: u64) bool {
     if (self.next_deadline_ms == null) return false;
     for (self.entries) |slot| {
         const entry = slot orelse continue;
@@ -181,7 +181,7 @@ pub fn expectsResponseFrom(self: *const CallTable, address: *const types.Address
     return false;
 }
 
-fn refreshDeadline(self: *CallTable) void {
+fn refreshDeadline(self: *ActiveCalls) void {
     var next: ?u64 = null;
     for (self.entries) |slot| {
         const entry = slot orelse continue;
@@ -192,7 +192,7 @@ fn refreshDeadline(self: *CallTable) void {
 
 /// Records the nonce the packet carried. A WHOAREYOU is matched back to its call by that nonce.
 pub fn markSent(
-    self: *CallTable,
+    self: *ActiveCalls,
     handle: Handle,
     sent_nonce: *const [constants.nonce_size]u8,
     deadline_ms: u64,
@@ -209,7 +209,7 @@ pub fn markSent(
 /// Finds the live call whose packet carried `nonce` without consuming its handshake attempt.
 /// Returns null when no live call matches.
 pub fn matchChallenge(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
     now_ms: u64,
@@ -224,7 +224,7 @@ pub fn matchChallenge(
 /// Claims the live call whose packet carried `nonce` for one handshake attempt and extends its
 /// deadline to `deadline_ms`. Returns null when no live call matches.
 pub fn acceptChallenge(
-    self: *CallTable,
+    self: *ActiveCalls,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
     now_ms: u64,
@@ -241,7 +241,7 @@ pub fn acceptChallenge(
 /// Runs every check that can fail without touching state, so callers can validate NODES
 /// records between `match` and `accept`.
 pub fn match(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     peer: types.Endpoint,
     response: *const message.Message,
     now_ms: u64,
@@ -261,7 +261,7 @@ pub fn match(
 
 /// Selects new identities at requested distances without advancing the call. Authenticate
 /// selected records before accept; unsigned claims may only exclude work.
-pub fn selectNodes(self: *const CallTable, handle: Handle, node_ids: []const types.NodeId) Error!AcceptedNodes {
+pub fn selectNodes(self: *const ActiveCalls, handle: Handle, node_ids: []const types.NodeId) Error!AcceptedNodes {
     const entry = self.get(handle) orelse return error.StaleHandle;
     if (entry.expected != .nodes) return error.UnexpectedResponse;
     if (node_ids.len > types.findnode_result_max) return error.InvalidNodeCount;
@@ -280,7 +280,7 @@ pub fn selectNodes(self: *const CallTable, handle: Handle, node_ids: []const typ
 /// Applies a matched response. A non-terminal NODES fragment keeps the entry open, and
 /// `accepted_nodes` marks the records that were new and at a requested distance.
 pub fn accept(
-    self: *CallTable,
+    self: *ActiveCalls,
     handle: Handle,
     response: *const message.Message,
     node_ids: []const types.NodeId,
@@ -297,7 +297,7 @@ pub fn accept(
 }
 
 pub fn checkResponseNonce(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     handle: Handle,
     nonce: *const [constants.nonce_size]u8,
 ) Error!void {
@@ -309,7 +309,7 @@ pub fn checkResponseNonce(
     }
 }
 
-pub fn cancel(self: *CallTable, handle: Handle) bool {
+pub fn cancel(self: *ActiveCalls, handle: Handle) bool {
     if (self.get(handle) == null) return false;
     clearEntry(&self.entries[handle.index]);
     self.refreshDeadline();
@@ -318,7 +318,7 @@ pub fn cancel(self: *CallTable, handle: Handle) bool {
 
 /// Removes calls past their deadline, at most `out.len` per invocation. The rest wait for the
 /// next tick.
-pub fn expire(self: *CallTable, now_ms: u64, out: []Expired) usize {
+pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
     if (now_ms < (self.next_deadline_ms orelse return 0)) return 0;
     var expired_count: usize = 0;
     for (self.entries, 0..) |*slot, index| {
@@ -339,7 +339,7 @@ pub fn expire(self: *CallTable, now_ms: u64, out: []Expired) usize {
     return expired_count;
 }
 
-pub fn count(self: *const CallTable) usize {
+pub fn count(self: *const ActiveCalls) usize {
     var result: usize = 0;
     for (self.entries) |entry| if (entry != null) {
         result += 1;
@@ -348,7 +348,7 @@ pub fn count(self: *const CallTable) usize {
 }
 
 fn acceptNodes(
-    self: *CallTable,
+    self: *ActiveCalls,
     handle: Handle,
     nodes: message.Nodes,
     node_ids: []const types.NodeId,
@@ -391,7 +391,7 @@ fn acceptNodes(
     return result;
 }
 
-fn complete(self: *CallTable, handle: Handle, response: Response) MatchResult {
+fn complete(self: *ActiveCalls, handle: Handle, response: Response) MatchResult {
     clearEntry(&self.entries[handle.index]);
     self.refreshDeadline();
     return .{ .matched = .{
@@ -401,12 +401,12 @@ fn complete(self: *CallTable, handle: Handle, response: Response) MatchResult {
     } };
 }
 
-fn availableIndex(self: *const CallTable) Error!usize {
+fn availableIndex(self: *const ActiveCalls) Error!usize {
     for (self.entries, 0..) |entry, index| if (entry == null) return index;
     return error.TableFull;
 }
 
-fn get(self: *const CallTable, handle: Handle) ?*const Entry {
+fn get(self: *const ActiveCalls, handle: Handle) ?*const Entry {
     const index: usize = handle.index;
     if (index >= self.entries.len) return null;
     const entry = if (self.entries[index]) |*value| value else return null;
@@ -414,12 +414,12 @@ fn get(self: *const CallTable, handle: Handle) ?*const Entry {
     return entry;
 }
 
-fn getMut(self: *CallTable, handle: Handle) ?*Entry {
+fn getMut(self: *ActiveCalls, handle: Handle) ?*Entry {
     if (self.get(handle) == null) return null;
     return &self.entries[handle.index].?;
 }
 
-fn findPeer(self: *const CallTable, peer: types.Endpoint) ?usize {
+fn findPeer(self: *const ActiveCalls, peer: types.Endpoint) ?usize {
     for (self.entries, 0..) |entry, index| {
         const stored = entry orelse continue;
         if (!stored.sent) continue;
@@ -429,7 +429,7 @@ fn findPeer(self: *const CallTable, peer: types.Endpoint) ?usize {
 }
 
 fn findNonce(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
     excluded: ?Handle,
@@ -494,9 +494,9 @@ fn clearEntry(entry: *?Entry) void {
 
 comptime {
     std.debug.assert(@sizeOf(Entry) <= 2_304);
-    std.debug.assert(@sizeOf(CallTable) <= 48);
+    std.debug.assert(@sizeOf(ActiveCalls) <= 48);
 }
 
 test {
-    _ = @import("call_table_test.zig");
+    _ = @import("active_calls_test.zig");
 }

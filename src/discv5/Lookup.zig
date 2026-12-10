@@ -1,9 +1,9 @@
 //! A Lookup is one iterative FINDNODE walk toward a target. It holds only candidates and call
-//! handles, while deadlines and response accumulation stay in the call table.
+//! handles, while deadlines and response accumulation stay in `ActiveCalls`.
 
 const std = @import("std");
 const address_policy = @import("address_policy.zig");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const RoutingTable = @import("RoutingTable.zig");
@@ -48,7 +48,7 @@ pub const Statistics = struct {
 
 const State = union(enum) {
     unqueried,
-    waiting: CallTable.Handle,
+    waiting: ActiveCalls.Handle,
     succeeded,
     failed,
 };
@@ -201,7 +201,7 @@ pub fn onResponse(
 pub fn onFailure(
     self: *Lookup,
     core: *Engine,
-    handle: CallTable.Handle,
+    handle: ActiveCalls.Handle,
 ) bool {
     const index = self.waitingIndex(handle) orelse return false;
     self.failCandidate(core, index, handle);
@@ -211,7 +211,7 @@ pub fn onFailure(
 /// Requeues a candidate whose request never left this host, once per address family. A second
 /// local failure on that family counts as a failed attempt, so a socket that keeps failing
 /// cannot hold the lookup on one candidate.
-pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: CallTable.Handle) bool {
+pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: ActiveCalls.Handle) bool {
     const index = self.waitingIndex(handle) orelse return false;
     const candidate = &self.candidates[index];
     const family = familyBit(candidate.peer.address);
@@ -227,7 +227,7 @@ pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: CallTable.Handle) bo
     return true;
 }
 
-fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: CallTable.Handle) void {
+fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: ActiveCalls.Handle) void {
     _ = core.calls.cancel(handle);
     const candidate = &self.candidates[index];
     candidate.state = .failed;
@@ -390,7 +390,7 @@ fn findCandidate(
     return null;
 }
 
-fn waitingIndex(self: *const Lookup, handle: CallTable.Handle) ?usize {
+fn waitingIndex(self: *const Lookup, handle: ActiveCalls.Handle) ?usize {
     for (self.activeCandidates(), 0..) |*candidate, index| switch (candidate.state) {
         .waiting => |stored| if (std.meta.eql(stored, handle)) return index,
         else => {},
