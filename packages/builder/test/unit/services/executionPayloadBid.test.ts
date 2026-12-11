@@ -1,4 +1,5 @@
 import {describe, expect, it} from "vitest";
+import {SerializedList} from "@chainsafe/ssz";
 import {ForkName, type ForkPostGloas} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {
@@ -13,7 +14,7 @@ describe("createExecutionPayloadBid", () => {
   const parentBlockRoot = Buffer.alloc(32, 1);
   const feeRecipient = Buffer.alloc(20, 2);
   const builderIndex = 7;
-  const prevRandao = Buffer.alloc(32, 5);
+  const payloadAttributes = {prevRandao: Buffer.alloc(32, 5), timestamp: 0, withdrawals: []};
 
   it("constructs a Gloas bid from a built payload", () => {
     const payload = createBuiltPayload(ForkName.gloas);
@@ -24,7 +25,7 @@ describe("createExecutionPayloadBid", () => {
     const bid = createExecutionPayloadBid({
       slot,
       parentBlockRoot,
-      prevRandao,
+      payloadAttributes,
       builderIndex,
       feeRecipient,
       value: 123,
@@ -53,7 +54,7 @@ describe("createExecutionPayloadBid", () => {
     const input = {
       slot,
       parentBlockRoot,
-      prevRandao,
+      payloadAttributes,
       builderIndex,
       feeRecipient,
       value: 1,
@@ -71,6 +72,62 @@ describe("createExecutionPayloadBid", () => {
     );
   });
 
+  it("rejects a payload with a different timestamp", () => {
+    const payload = createBuiltPayload(ForkName.gloas);
+    payload.executionPayload.timestamp = 12;
+
+    expect(() =>
+      createExecutionPayloadBid({
+        slot,
+        parentBlockRoot,
+        payloadAttributes,
+        builderIndex,
+        feeRecipient,
+        value: 1,
+        payload,
+      })
+    ).toThrowError(
+      expect.objectContaining({
+        type: {code: ExecutionPayloadBidErrorCode.TIMESTAMP_MISMATCH, expectedTimestamp: 0, payloadTimestamp: 12},
+      })
+    );
+  });
+
+  it.each(["missing", "different"] as const)("rejects a payload with %s withdrawals", (kind) => {
+    const withdrawal = ssz.capella.Withdrawal.defaultValue();
+    const payload = createBuiltPayload(ForkName.gloas);
+    if (kind === "different") payload.executionPayload.withdrawals.push({...withdrawal, amount: 1n});
+
+    expect(() =>
+      createExecutionPayloadBid({
+        slot,
+        parentBlockRoot,
+        payloadAttributes: {...payloadAttributes, withdrawals: [withdrawal]},
+        builderIndex,
+        feeRecipient,
+        value: 1,
+        payload,
+      })
+    ).toThrowError(expect.objectContaining({type: {code: ExecutionPayloadBidErrorCode.WITHDRAWALS_MISMATCH}}));
+  });
+
+  it("rejects a payload with an empty transaction", () => {
+    const payload = createBuiltPayload(ForkName.gloas);
+    payload.executionPayload.transactions = SerializedList.fromArray([Buffer.alloc(1, 1), Buffer.alloc(0)]);
+
+    expect(() =>
+      createExecutionPayloadBid({
+        slot,
+        parentBlockRoot,
+        payloadAttributes,
+        builderIndex,
+        feeRecipient,
+        value: 1,
+        payload,
+      })
+    ).toThrowError(expect.objectContaining({type: {code: ExecutionPayloadBidErrorCode.EMPTY_TRANSACTION, index: 1}}));
+  });
+
   it.each([Number("0x20000000000001"), Number("0xffffffffffffffff")])(
     "rejects an inexact payload gas limit %s",
     (gasLimit) => {
@@ -80,7 +137,7 @@ describe("createExecutionPayloadBid", () => {
         createExecutionPayloadBid({
           slot,
           parentBlockRoot,
-          prevRandao,
+          payloadAttributes,
           builderIndex,
           feeRecipient,
           value: 1,
@@ -96,7 +153,7 @@ describe("createExecutionPayloadBid", () => {
     const bid = createExecutionPayloadBid({
       slot,
       parentBlockRoot,
-      prevRandao,
+      payloadAttributes,
       builderIndex,
       feeRecipient,
       value: 1,
@@ -112,7 +169,7 @@ describe("createExecutionPayloadBid", () => {
         createExecutionPayloadBid({
           slot,
           parentBlockRoot,
-          prevRandao,
+          payloadAttributes,
           builderIndex,
           feeRecipient,
           value,
@@ -136,7 +193,7 @@ describe("createExecutionPayloadBid", () => {
       createExecutionPayloadBid({
         slot,
         parentBlockRoot,
-        prevRandao,
+        payloadAttributes,
         builderIndex,
         feeRecipient,
         value: 1,
