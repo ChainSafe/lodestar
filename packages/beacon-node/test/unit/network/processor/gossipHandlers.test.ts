@@ -16,9 +16,11 @@ import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/blockErro
 import {
   BlockGossipError,
   DataColumnSidecarErrorCode,
+  DataColumnSidecarGossipError,
   ExecutionPayloadEnvelopeError,
   ExecutionPayloadEnvelopeErrorCode,
   GossipAction,
+  VoluntaryExitError,
 } from "../../../../src/chain/errors/index.js";
 import {ChainEvent, ChainEventEmitter, IBeaconChain} from "../../../../src/chain/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
@@ -31,7 +33,13 @@ import {validateGossipPayloadAttestationMessage} from "../../../../src/chain/val
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 import {INetworkCore} from "../../../../src/network/core/index.js";
 import {NetworkEventBus} from "../../../../src/network/events.js";
-import {GossipType, SequentialGossipHandler} from "../../../../src/network/gossip/interface.js";
+import {
+  GossipTopic,
+  GossipTopicMap,
+  GossipType,
+  SequentialGossipHandler,
+} from "../../../../src/network/gossip/interface.js";
+import {getGossipSSZType} from "../../../../src/network/gossip/topic.js";
 import {PeerAction} from "../../../../src/network/peers/index.js";
 import {AggregatorTracker} from "../../../../src/network/processor/aggregatorTracker.js";
 import {getGossipHandlers} from "../../../../src/network/processor/gossipHandlers.js";
@@ -894,6 +902,180 @@ describe("payload_attestation_message gossip handler", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(notifyPtcMessages).toHaveBeenCalledOnce();
+  });
+});
+
+// The three large gossip topics opt into reusing the deserialized message's backing buffer instead
+// of copying it, see https://github.com/ChainSafe/lodestar/issues/8870
+describe("gossip deserialize reuseBytes", () => {
+  const denebConfig = createBeaconConfig(
+    {
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: Infinity,
+      FULU_FORK_EPOCH: Infinity,
+      GLOAS_FORK_EPOCH: Infinity,
+    },
+    Buffer.alloc(32, 0)
+  );
+  const gloasConfig = createBeaconConfig(
+    {
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+    },
+    Buffer.alloc(32, 0)
+  );
+  const logger = testLogger();
+  const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
+
+  const deserializeRestores: Array<() => void> = [];
+
+  function spyOnDeserialize(topic: GossipTopic) {
+    const deserialize = vi.spyOn(getGossipSSZType(topic), "deserialize");
+    deserializeRestores.push(() => deserialize.mockRestore());
+    return deserialize;
+  }
+
+  function getHandlers(config: BeaconConfig, chain: IBeaconChain) {
+    return getGossipHandlers(
+      {
+        aggregatorTracker: {} as AggregatorTracker,
+        chain,
+        config,
+        core: {} as INetworkCore,
+        events: new NetworkEventBus(),
+        logger,
+        metrics: null,
+      },
+      {}
+    );
+  }
+
+  afterEach(() => {
+    while (deserializeRestores.length > 0) {
+      deserializeRestores.pop()?.();
+    }
+  });
+
+  it("deserializes beacon_block gossip with reuseBytes", async () => {
+    const topic: GossipTopicMap[GossipType.beacon_block] = {
+      type: GossipType.beacon_block,
+      boundary: {fork: ForkName.deneb, epoch: 0},
+    };
+    const deserialize = spyOnDeserialize(topic);
+    const signedBlock = ssz.deneb.SignedBeaconBlock.defaultValue();
+    signedBlock.message.slot = 1;
+    const serializedData = ssz.deneb.SignedBeaconBlock.serialize(signedBlock);
+    const blockRootHex = toRootHex(ssz.deneb.BeaconBlock.hashTreeRoot(signedBlock.message));
+
+    // Validation exits before the deferred block handling, so no block work outlives this test
+    vi.mocked(validateGossipBlock).mockRejectedValue(
+      new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRootHex})
+    );
+
+    const chain = {
+      clock: new ClockStopped(1),
+      seenBlockInputCache: {
+        markValidatingBlock: vi.fn(),
+        unmarkValidatingBlock: vi.fn(),
+      } as unknown as SeenBlockInput,
+      seenBlockProposers: new SeenBlockProposers(),
+    } as unknown as IBeaconChain;
+
+    const handler = getHandlers(denebConfig, chain)[
+      GossipType.beacon_block
+    ] as SequentialGossipHandler<GossipType.beacon_block>;
+
+    await expect(handler({gossipData: {serializedData}, peerIdStr, seenTimestampSec: 0, topic})).rejects.toThrow(
+      BlockGossipError
+    );
+    expect(deserialize).toHaveBeenCalledExactlyOnceWith(serializedData, {reuseBytes: true});
+  });
+
+  it("deserializes data_column_sidecar gossip with reuseBytes", async () => {
+    const topic: GossipTopicMap[GossipType.data_column_sidecar] = {
+      type: GossipType.data_column_sidecar,
+      subnet: 0,
+      boundary: {fork: ForkName.gloas, epoch: 0},
+    };
+    const deserialize = spyOnDeserialize(topic);
+    const serializedData = ssz.gloas.DataColumnSidecar.serialize(ssz.gloas.DataColumnSidecar.defaultValue());
+
+    // The payload behind this column is already known, the handler exits at the ALREADY_KNOWN check
+    // before any payload validation runs
+    const chain = {
+      clock: new ClockStopped(1),
+      forkChoice: {getBlockHex: vi.fn().mockReturnValue({})},
+    } as unknown as IBeaconChain;
+
+    const handler = getHandlers(gloasConfig, chain)[
+      GossipType.data_column_sidecar
+    ] as SequentialGossipHandler<GossipType.data_column_sidecar>;
+
+    await expect(handler({gossipData: {serializedData}, peerIdStr, seenTimestampSec: 0, topic})).rejects.toThrow(
+      DataColumnSidecarGossipError
+    );
+    expect(deserialize).toHaveBeenCalledExactlyOnceWith(serializedData, {reuseBytes: true});
+  });
+
+  it("deserializes execution_payload gossip with reuseBytes", async () => {
+    const topic: GossipTopicMap[GossipType.execution_payload] = {
+      type: GossipType.execution_payload,
+      boundary: {fork: ForkName.gloas, epoch: 0},
+    };
+    const deserialize = spyOnDeserialize(topic);
+    const serializedData = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(
+      ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()
+    );
+    vi.mocked(validateGossipExecutionPayloadEnvelope).mockResolvedValue(undefined);
+
+    // No block has been seen for this envelope, the handler exits right after deserialization
+    const chain = {
+      clock: new ClockStopped(1),
+      forkChoice: {getBlockHexDefaultStatus: vi.fn().mockReturnValue(null)},
+      seenPayloadEnvelopeInputCache: {get: vi.fn().mockReturnValue(undefined)},
+    } as unknown as IBeaconChain;
+
+    const handler = getHandlers(gloasConfig, chain)[
+      GossipType.execution_payload
+    ] as SequentialGossipHandler<GossipType.execution_payload>;
+
+    await expect(handler({gossipData: {serializedData}, peerIdStr, seenTimestampSec: 0, topic})).rejects.toThrow(
+      ExecutionPayloadEnvelopeError
+    );
+    expect(deserialize).toHaveBeenCalledExactlyOnceWith(serializedData, {reuseBytes: true});
+  });
+
+  it("does not pass reuseBytes for other gossip topics", async () => {
+    const topic: GossipTopicMap[GossipType.voluntary_exit] = {
+      type: GossipType.voluntary_exit,
+      boundary: {fork: ForkName.phase0, epoch: 0},
+    };
+    const deserialize = spyOnDeserialize(topic);
+    const serializedData = ssz.phase0.SignedVoluntaryExit.serialize(ssz.phase0.SignedVoluntaryExit.defaultValue());
+
+    // An exit this node has already seen, the handler rejects immediately after deserialization
+    const chain = {
+      opPool: {hasSeenVoluntaryExit: vi.fn().mockReturnValue(true)},
+    } as unknown as IBeaconChain;
+
+    const handler = getHandlers(denebConfig, chain)[
+      GossipType.voluntary_exit
+    ] as SequentialGossipHandler<GossipType.voluntary_exit>;
+
+    await expect(handler({gossipData: {serializedData}, peerIdStr, seenTimestampSec: 0, topic})).rejects.toThrow(
+      VoluntaryExitError
+    );
+    expect(deserialize).toHaveBeenCalledExactlyOnceWith(serializedData, undefined);
   });
 });
 

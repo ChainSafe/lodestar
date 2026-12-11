@@ -156,11 +156,20 @@ export function getGossipSSZMaxSize(topic: GossipTopic, config: ChainForkConfig,
 
 /**
  * Deserialize a gossip serialized data into an ssz object.
+ *
+ * `reuseBytes` makes the resulting object view into `serializedData` instead of copying it. Only safe when
+ * `serializedData` is a freshly decompressed per-message buffer (see DataTransformSnappy.inboundTransform) that
+ * nothing mutates afterwards. Only enabled for topics whose bytes are retained after validation (chain.serializedCache);
+ * small messages gain little and would pin their whole buffer for their lifetime.
  */
-export function sszDeserialize<T extends GossipTopic>(topic: T, serializedData: Uint8Array): SSZTypeOfGossipTopic<T> {
+export function sszDeserialize<T extends GossipTopic>(
+  topic: T,
+  serializedData: Uint8Array,
+  opts?: {reuseBytes?: boolean}
+): SSZTypeOfGossipTopic<T> {
   const sszType = getGossipSSZType(topic);
   try {
-    return sszType.deserialize(serializedData) as SSZTypeOfGossipTopic<T>;
+    return sszType.deserialize(serializedData, opts) as SSZTypeOfGossipTopic<T>;
   } catch (_e) {
     throw new GossipActionError(GossipAction.REJECT, {code: GossipErrorCode.INVALID_SERIALIZED_BYTES_ERROR_CODE});
   }
