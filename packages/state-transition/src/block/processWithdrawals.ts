@@ -19,6 +19,7 @@ import {
 import {
   decreaseBalance,
   getMaxEffectiveBalance,
+  getSweepThreshold,
   hasEth1WithdrawalCredential,
   hasExecutionWithdrawalCredential,
   isCapellaPayloadHeader,
@@ -383,7 +384,12 @@ function getValidatorsSweepWithdrawals(
       validatorBalanceAfterWithdrawals.set(validatorIndex, 0);
     } else if (isPartiallyWithdrawableValidator(fork, validator, balance)) {
       // capella partial withdrawal
-      const maxEffectiveBalance = isPostElectra ? getMaxEffectiveBalance(withdrawalCredentials) : MAX_EFFECTIVE_BALANCE;
+      const maxEffectiveBalance =
+        fork >= ForkSeq.heze
+          ? getSweepThreshold(withdrawalCredentials)
+          : isPostElectra
+            ? getMaxEffectiveBalance(withdrawalCredentials)
+            : MAX_EFFECTIVE_BALANCE;
       const partialAmount = balance - maxEffectiveBalance;
       sweepWithdrawals.push({
         index: withdrawalIndex,

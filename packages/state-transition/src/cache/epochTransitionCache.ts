@@ -2,12 +2,7 @@ import {EPOCHS_PER_SLASHINGS_VECTOR, FAR_FUTURE_EPOCH, ForkSeq, MIN_ACTIVATION_B
 import {Epoch, ValidatorIndex} from "@lodestar/types";
 import {intDiv} from "@lodestar/utils";
 import {processPendingAttestations} from "../epoch/processPendingAttestations.js";
-import {
-  CachedBeaconStateAllForks,
-  CachedBeaconStateAltair,
-  CachedBeaconStatePhase0,
-  hasCompoundingWithdrawalCredential,
-} from "../index.js";
+import {CachedBeaconStateAllForks, CachedBeaconStateAltair, CachedBeaconStatePhase0} from "../index.js";
 import type {BeaconStateTransitionMetrics} from "../metrics.js";
 import {computeBaseRewardPerIncrement} from "../util/altair.js";
 import {
@@ -22,6 +17,7 @@ import {
   hasMarkers,
 } from "../util/attesterStatus.js";
 import {EpochShuffling} from "../util/epochShuffling.js";
+import {getMaxEffectiveBalance, getSweepThreshold} from "../util/validator.js";
 
 /**
  * EpochTransitionCache is the parent object of:
@@ -126,7 +122,10 @@ export interface EpochTransitionCache {
 
   flags: number[];
 
-  isCompoundingValidatorArr: boolean[];
+  /**
+   * Per validator upper bound of the effective balance, from electra
+   */
+  maxEffectiveBalanceArr: number[];
 
   /**
    * balances array will be populated by processRewardsAndPenalties() and consumed by processEffectiveBalanceUpdates().
@@ -207,7 +206,7 @@ const flags = new Array<number>();
 /** WARNING: reused, never gc'd */
 const nextEpochShufflingActiveValidatorIndices = new Array<number>();
 /** WARNING: reused, never gc'd */
-const isCompoundingValidatorArr = new Array<boolean>();
+const maxEffectiveBalanceArr = new Array<number>();
 
 const previousEpochParticipation = new Array<number>();
 const currentEpochParticipation = new Array<number>();
@@ -258,7 +257,7 @@ export function beforeProcessEpoch(
   // likely will require splitting into phase0 and post-phase0 versions
 
   if (forkSeq >= ForkSeq.electra) {
-    isCompoundingValidatorArr.length = validatorCount;
+    maxEffectiveBalanceArr.length = validatorCount;
   }
 
   // Clone before being mutated in processEffectiveBalanceUpdates
@@ -296,8 +295,10 @@ export function beforeProcessEpoch(
 
     flags[i] = flag;
 
-    if (forkSeq >= ForkSeq.electra) {
-      isCompoundingValidatorArr[i] = hasCompoundingWithdrawalCredential(validator.withdrawalCredentials);
+    if (forkSeq >= ForkSeq.heze) {
+      maxEffectiveBalanceArr[i] = getSweepThreshold(validator.withdrawalCredentials);
+    } else if (forkSeq >= ForkSeq.electra) {
+      maxEffectiveBalanceArr[i] = getMaxEffectiveBalance(validator.withdrawalCredentials);
     }
 
     if (isActiveCurr) {
@@ -511,7 +512,7 @@ export function beforeProcessEpoch(
     proposerIndices,
     inclusionDelays,
     flags,
-    isCompoundingValidatorArr,
+    maxEffectiveBalanceArr,
     // Will be assigned in processRewardsAndPenalties()
     balances: undefined,
   };

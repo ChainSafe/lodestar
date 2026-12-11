@@ -1150,6 +1150,7 @@ export class BeaconChain implements IBeaconChain {
         ...parentRequests,
         validatorPqRegistrations: [],
         builderPqRegistrations: [],
+        sweepThresholds: [],
       };
     }
     return parentRequests;

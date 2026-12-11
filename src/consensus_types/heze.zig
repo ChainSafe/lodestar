@@ -87,6 +87,12 @@ pub const BuilderPQRegistration = ssz.FixedContainerType(struct {
     pq_data: p.Bytes36,
 });
 pub const BuilderPQRegistrations = ssz.FixedProgressiveListType(BuilderPQRegistration, .{});
+pub const SetSweepThresholdRequest = ssz.FixedContainerType(struct {
+    source_address: p.ExecutionAddress,
+    validator_pubkey: p.BLSPubkey,
+    threshold: p.Gwei,
+});
+pub const SweepThresholdRequests = ssz.FixedProgressiveListType(SetSweepThresholdRequest, .{ .limit = preset.MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD });
 pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
     deposits: DepositRequests,
     withdrawals: WithdrawalRequests,
@@ -95,7 +101,8 @@ pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
     builder_exits: BuilderExitRequests,
     validator_pq_registrations: ValidatorPQRegistrationRequests,
     builder_pq_registrations: BuilderPQRegistrationRequests,
-}, &@as([7]u1, @splat(1)));
+    sweep_thresholds: SweepThresholdRequests,
+}, &@as([8]u1, @splat(1)));
 pub const SingleAttestation = gloas.SingleAttestation;
 pub const AggregationBits = gloas.AggregationBits;
 pub const AttestingIndices = gloas.AttestingIndices;

@@ -20,7 +20,11 @@ const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRo
 const bls = @import("bls");
 const verify = @import("../utils/bls.zig").verify;
 const SignatureSetBatch = @import("../signature_sets/verifier.zig").SignatureSetBatch;
-const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
+const validator_utils = @import("../utils/validator.zig");
+const getEffectiveBalanceLimit = validator_utils.getEffectiveBalanceLimit;
+const getSweepThreshold = validator_utils.getSweepThreshold;
+const setSweepThreshold = validator_utils.setSweepThreshold;
+const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const verifyMerkleBranch = @import("../utils/verify_merkle_branch.zig").verifyMerkleBranch;
 
@@ -168,15 +172,21 @@ pub fn addValidatorToRegistry(
 ) !void {
     errdefer Diagnostics.fallback(diag, "operation=add_validator pubkey=0x{x} amount={d}", .{ pubkey, amount });
     var validators = try state.validators();
+    var validator_credentials = withdrawal_credentials.*;
+    if (comptime fork.gte(.heze)) {
+        if (hasCompoundingWithdrawalCredential(&validator_credentials)) {
+            setSweepThreshold(&validator_credentials, getSweepThreshold(&validator_credentials));
+        }
+    }
     // add validator and balance entries
     const effective_balance = @min(
         amount - (amount % preset.EFFECTIVE_BALANCE_INCREMENT),
-        if (comptime fork.lt(.electra)) preset.MAX_EFFECTIVE_BALANCE else getMaxEffectiveBalance(withdrawal_credentials),
+        getEffectiveBalanceLimit(fork, &validator_credentials),
     );
 
     const validator: types.phase0.Validator.Type = .{
         .pubkey = pubkey.*,
-        .withdrawal_credentials = withdrawal_credentials.*,
+        .withdrawal_credentials = validator_credentials,
         .activation_eligibility_epoch = c.FAR_FUTURE_EPOCH,
         .activation_epoch = c.FAR_FUTURE_EPOCH,
         .exit_epoch = c.FAR_FUTURE_EPOCH,
@@ -316,3 +326,7 @@ const DepositVerificationJob = struct {
         self.result.* = pairing.finalVerify(null);
     }
 };
+
+test {
+    _ = @import("process_deposit_test.zig");
+}

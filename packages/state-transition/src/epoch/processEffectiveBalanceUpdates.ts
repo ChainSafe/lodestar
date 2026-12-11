@@ -5,8 +5,6 @@ import {
   HYSTERESIS_QUOTIENT,
   HYSTERESIS_UPWARD_MULTIPLIER,
   MAX_EFFECTIVE_BALANCE,
-  MAX_EFFECTIVE_BALANCE_ELECTRA,
-  MIN_ACTIVATION_BALANCE,
   TIMELY_TARGET_FLAG_INDEX,
 } from "@lodestar/params";
 import {BeaconStateAltair, CachedBeaconStateAllForks, EpochTransitionCache} from "../types.js";
@@ -44,7 +42,7 @@ export function processEffectiveBalanceUpdates(
   // and updated in processPendingDeposits() and processPendingConsolidations()
   // so it's recycled here for performance.
   const balances = cache.balances ?? state.balances.getAll();
-  const isCompoundingValidatorArr = cache.isCompoundingValidatorArr;
+  const maxEffectiveBalanceArr = cache.maxEffectiveBalanceArr;
 
   let numUpdate = 0;
   for (let i = 0, len = balances.length; i < len; i++) {
@@ -54,19 +52,15 @@ export function processEffectiveBalanceUpdates(
     let effectiveBalanceIncrement = effectiveBalanceIncrements[i];
     let effectiveBalance = effectiveBalanceIncrement * EFFECTIVE_BALANCE_INCREMENT;
 
-    let effectiveBalanceLimit: number;
-    if (fork < ForkSeq.electra) {
-      effectiveBalanceLimit = MAX_EFFECTIVE_BALANCE;
-    } else {
-      // from electra, effectiveBalanceLimit is per validator
-      effectiveBalanceLimit = isCompoundingValidatorArr[i] ? MAX_EFFECTIVE_BALANCE_ELECTRA : MIN_ACTIVATION_BALANCE;
-    }
+    // from electra, effectiveBalanceLimit is per validator
+    const effectiveBalanceLimit = fork < ForkSeq.electra ? MAX_EFFECTIVE_BALANCE : maxEffectiveBalanceArr[i];
 
     if (
       // Too big
       effectiveBalance > balance + DOWNWARD_THRESHOLD ||
-      // Too small. Check effectiveBalance < MAX_EFFECTIVE_BALANCE to prevent unnecessary updates
-      (effectiveBalance < effectiveBalanceLimit && effectiveBalance + UPWARD_THRESHOLD < balance)
+      // Too small. Skip when effectiveBalance is at the limit to prevent unnecessary updates, an effective
+      // balance above a lowered sweep threshold must still be updated
+      (effectiveBalance !== effectiveBalanceLimit && effectiveBalance + UPWARD_THRESHOLD < balance)
     ) {
       // Update the state tree
       // Should happen rarely, so it's fine to update the tree

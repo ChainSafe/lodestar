@@ -59,7 +59,7 @@ test "EpochTransitionCache - finalProcessEpoch" {
     try epoch_cache.finalProcessEpoch(std.testing.io, test_state.cached_state.state, null);
 }
 
-test "EpochTransitionCache stores added compounding flags in a fixed tail" {
+test "EpochTransitionCache stores added effective balance limits in a fixed tail" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 200_000 });
     defer pool.deinit();
@@ -70,10 +70,10 @@ test "EpochTransitionCache stores added compounding flags in a fixed tail" {
     const cache = test_state.epoch_transition_cache;
     const initial_validator_count = try test_state.cached_state.state.validatorsCount();
     for (0..preset.MAX_PENDING_DEPOSITS_PER_EPOCH) |i| {
-        cache.appendCompoundingValidatorFlag(i % 2 == 0);
+        cache.appendEffectiveBalanceLimit(if (i % 2 == 0) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MIN_ACTIVATION_BALANCE);
     }
     for (0..preset.MAX_PENDING_DEPOSITS_PER_EPOCH) |i| {
-        try std.testing.expectEqual(i % 2 == 0, cache.isCompoundingValidator(initial_validator_count + i));
+        try std.testing.expectEqual(@as(u64, if (i % 2 == 0) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MIN_ACTIVATION_BALANCE), cache.getEffectiveBalanceLimit(initial_validator_count + i));
     }
 }
 
@@ -102,7 +102,7 @@ test "EpochTransitionCache.beforeProcessEpoch" {
     deinitReusedEpochTransitionCache();
 }
 
-test "memory_safety: fixed compounding flag tail does not allocate for sequential callers" {
+test "memory_safety: fixed effective balance limit tail does not allocate for sequential callers" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 200_000 });
     defer pool.deinit();
@@ -135,12 +135,12 @@ test "memory_safety: fixed compounding flag tail does not allocate for sequentia
     const initial_validator_count = try test_state.cached_state.state.validatorsCount();
     const bytes_before = second_caller.allocated_bytes;
     for (0..preset.MAX_PENDING_DEPOSITS_PER_EPOCH) |i| {
-        cache.appendCompoundingValidatorFlag(i % 2 == 0);
+        cache.appendEffectiveBalanceLimit(if (i % 2 == 0) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MIN_ACTIVATION_BALANCE);
     }
 
     try std.testing.expectEqual(bytes_before, second_caller.allocated_bytes);
     for (0..preset.MAX_PENDING_DEPOSITS_PER_EPOCH) |i| {
-        try std.testing.expectEqual(i % 2 == 0, cache.isCompoundingValidator(initial_validator_count + i));
+        try std.testing.expectEqual(@as(u64, if (i % 2 == 0) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MIN_ACTIVATION_BALANCE), cache.getEffectiveBalanceLimit(initial_validator_count + i));
     }
 }
 

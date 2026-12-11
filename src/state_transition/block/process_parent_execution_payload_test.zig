@@ -255,7 +255,53 @@ test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
     );
     block.inner.body.parent_execution_requests.validator_pq_registrations.clearRetainingCapacity();
 
+    // Rejects sweep threshold requests on a pre-Heze parent
+    try block.inner.body.parent_execution_requests.sweep_thresholds.append(allocator, ct.heze.SetSweepThresholdRequest.default_value);
+    try std.testing.expectError(
+        error.PreHezeParentSweepThresholdsNotEmpty,
+        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null),
+    );
+    block.inner.body.parent_execution_requests.sweep_thresholds.clearRetainingCapacity();
+
     // Succeeds when PQ lists are empty and root matches gloas.ExecutionRequests
     try processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null);
     try std.testing.expectEqualSlices(u8, &bid.block_hash, try state.inner.getFieldRoot("latest_block_hash"));
+}
+
+test "Heze rejects sweep threshold requests on an EMPTY parent" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 350_000 });
+    defer pool.deinit();
+    var any_state = try AnyBeaconState.fromValue(allocator, &pool, .heze, &ct.heze.BeaconState.default_value);
+    defer any_state.deinit();
+    const state = any_state.castToFork(.heze);
+    try state.setSlot(2 * preset.SLOTS_PER_EPOCH);
+    var bid = ct.gloas.ExecutionPayloadBid.default_value;
+    bid.block_hash = @splat(0x77);
+    try state.inner.setValue("latest_execution_payload_bid", &bid);
+
+    const active_config = if (@import("preset").active_preset == .mainnet) config_module.mainnet.chain_config else config_module.minimal.chain_config;
+    var chain_config = active_config;
+    chain_config.HEZE_FORK_EPOCH = 0;
+    var config = config_module.BeaconConfig.init(chain_config, c.ZERO_HASH);
+    var pubkeys = PubkeyCache.init(allocator, std.testing.io);
+    defer pubkeys.deinit();
+    const cache = try EpochCache.createFromState(
+        allocator,
+        std.testing.io,
+        &any_state,
+        .{ .config = &config, .pubkey_cache = &pubkeys },
+        .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true },
+    );
+    defer cache.deinit();
+
+    var block: BeaconBlock(.full, .heze) = .{ .inner = ct.heze.BeaconBlock.default_value };
+    defer ct.heze.BeaconBlock.value.deinit(allocator, &block.inner);
+    block.inner.slot = 2 * preset.SLOTS_PER_EPOCH;
+    block.inner.body.signed_execution_payload_bid.message.parent_block_hash = @splat(0x66);
+    try block.inner.body.parent_execution_requests.sweep_thresholds.append(allocator, ct.heze.SetSweepThresholdRequest.default_value);
+    try std.testing.expectError(
+        error.ParentExecutionRequestsNotEmpty,
+        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null),
+    );
 }
