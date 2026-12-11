@@ -1,7 +1,7 @@
 import path from "node:path";
 import {createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {ACTIVE_PRESET, ForkName, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {ACTIVE_PRESET, ForkName, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
@@ -11,6 +11,7 @@ import {
   CachedBeaconStateElectra,
   CachedBeaconStateGloas,
   CachedBeaconStateHeze,
+  CachedBeaconStatePostGloas,
   CachedBeaconStatePreHeze,
   ExecutionPayloadStatus,
   IndexedBuilderState,
@@ -139,8 +140,8 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
 
   parent_execution_payload: (state, testCase: {block: BeaconBlock}) => {
     blockFns.processParentExecutionPayload(
-      state as CachedBeaconStateGloas | CachedBeaconStateHeze,
-      testCase.block as gloas.BeaconBlock | heze.BeaconBlock
+      state as CachedBeaconStatePostGloas,
+      testCase.block as BeaconBlock<ForkPostGloas>
     );
   },
 
@@ -150,14 +151,14 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
 
   builder_deposit_request: (state, testCase: {builder_deposit_request: gloas.BuilderDepositRequest}) => {
     blockFns.processBuilderDepositRequest(
-      new IndexedBuilderState(state as CachedBeaconStateGloas | CachedBeaconStateHeze),
+      new IndexedBuilderState(state as CachedBeaconStatePostGloas),
       testCase.builder_deposit_request
     );
   },
 
   builder_exit_request: (state, testCase: {builder_exit_request: gloas.BuilderExitRequest}) => {
     blockFns.processBuilderExitRequest(
-      new IndexedBuilderState(state as CachedBeaconStateGloas | CachedBeaconStateHeze),
+      new IndexedBuilderState(state as CachedBeaconStatePostGloas),
       testCase.builder_exit_request
     );
   },
@@ -176,11 +177,9 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
     state,
     testCase: {builder_pq_registration_request: heze.BuilderPQRegistrationRequest}
   ) => {
-    const hezeState = state as CachedBeaconStateHeze;
     blockFns.processBuilderPqRegistrationRequest(
-      new IndexedBuilderState(hezeState),
-      testCase.builder_pq_registration_request,
-      new blockFns.IndexedBuilderPqRegistrations(hezeState)
+      new IndexedBuilderState(state as CachedBeaconStateHeze),
+      testCase.builder_pq_registration_request
     );
   },
 

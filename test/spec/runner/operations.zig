@@ -225,9 +225,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .builder_pq_registration_request => {
                     var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
                     defer indexed_builder.deinit();
-                    var indexed_pq = try state_transition.IndexedBuilderPqRegistrations(fork).init(allocator, io, state);
-                    defer indexed_pq.deinit();
-                    try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op, &indexed_builder, &indexed_pq);
+                    try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op, &indexed_builder);
                 },
                 .consolidation_request => {
                     const config = cached_state.config;

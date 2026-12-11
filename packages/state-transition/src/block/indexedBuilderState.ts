@@ -1,12 +1,12 @@
 import {BuilderIndex, Epoch, PubkeyHex} from "@lodestar/types";
 import {Builder} from "@lodestar/types/gloas";
 import {toPubkeyHex} from "@lodestar/utils";
-import {CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
+import {CachedBeaconStatePostGloas} from "../types.js";
 import {computeEpochAtSlot} from "../util/epoch.js";
 import {createBuilderView} from "../util/gloas.js";
 
 /**
- * Block-scoped pubkey -> index map and ascending reuse candidates for `state.builders`, built in one pass.
+ * Block-scoped pubkey -> index map and ascending reuse candidates for `state.builders`, built in one pass on first use.
  * Only valid while builder pubkeys change exclusively via `addBuilderToRegistry()` and no builder becomes
  * newly reusable (candidates are re-checked lazily, never added). Do not use across blocks/slots.
  */
@@ -15,25 +15,19 @@ export class IndexedBuilderState {
   private readonly indexByPubkey = new Map<PubkeyHex, BuilderIndex>();
   private readonly reusableIndexCandidates: BuilderIndex[] = [];
   private candidateCursor = 0;
+  private indexed = false;
 
-  constructor(readonly state: CachedBeaconStateGloas | CachedBeaconStateHeze) {
-    state.builders.commit();
-    const builders = state.builders.getAllReadonlyValues();
+  constructor(readonly state: CachedBeaconStatePostGloas) {
     this.currentEpoch = computeEpochAtSlot(state.slot);
-    for (const [index, builder] of builders.entries()) {
-      const pubkeyHex = toPubkeyHex(builder.pubkey);
-      this.indexByPubkey.set(pubkeyHex, index);
-      if (canReuseBuilder(builder, this.currentEpoch)) {
-        this.reusableIndexCandidates.push(index);
-      }
-    }
   }
 
   findBuilderIndexByPubkey(pubkey: Uint8Array): BuilderIndex | null {
+    this.buildIndex();
     return this.indexByPubkey.get(toPubkeyHex(pubkey)) ?? null;
   }
 
   addBuilderToRegistry(pubkey: Uint8Array, version: number, executionAddress: Uint8Array, amount: number): void {
+    this.buildIndex();
     const builder = createBuilderView(pubkey, version, executionAddress, amount, this.currentEpoch);
     const reusableIndex = this.findReusableBuilderIndex();
     const index = reusableIndex ?? this.state.builders.length;
@@ -45,6 +39,21 @@ export class IndexedBuilderState {
       this.state.builders.push(builder);
     }
     this.indexByPubkey.set(toPubkeyHex(pubkey), index);
+  }
+
+  private buildIndex(): void {
+    if (this.indexed) {
+      return;
+    }
+    this.indexed = true;
+    this.state.builders.commit();
+    const builders = this.state.builders.getAllReadonlyValues();
+    for (const [index, builder] of builders.entries()) {
+      this.indexByPubkey.set(toPubkeyHex(builder.pubkey), index);
+      if (canReuseBuilder(builder, this.currentEpoch)) {
+        this.reusableIndexCandidates.push(index);
+      }
+    }
   }
 
   private findReusableBuilderIndex(): BuilderIndex | null {

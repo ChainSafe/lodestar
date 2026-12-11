@@ -17,7 +17,12 @@ import {BuilderIndex, Epoch, ValidatorIndex, gloas, ssz} from "@lodestar/types";
 import {AttestationData} from "@lodestar/types/phase0";
 import {byteArrayEquals} from "@lodestar/utils";
 import {ZERO_HASH} from "../constants/index.js";
-import {CachedBeaconStateFulu, CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
+import {
+  CachedBeaconStateFulu,
+  CachedBeaconStateGloas,
+  CachedBeaconStateHeze,
+  CachedBeaconStatePostGloas,
+} from "../types.js";
 import {computeDomain} from "./domain.js";
 import {computeEpochAtSlot} from "./epoch.js";
 import {computeEpochShuffling} from "./epochShuffling.js";
@@ -120,7 +125,7 @@ export function isGasLimitTargetCompatible(parentGasLimit: bigint, gasLimit: big
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.1/specs/gloas/beacon-chain.md#new-get_pending_balance_to_withdraw_for_builder
  */
 export function getPendingBalanceToWithdrawForBuilder(
-  state: CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostGloas,
   builderIndex: BuilderIndex
 ): number {
   let pendingBalance = 0;
@@ -178,10 +183,7 @@ export function getBuilderBidLimit(state: CachedBeaconStateGloas, builderIndex: 
  * Initiate a builder exit by setting their withdrawable epoch.
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.1/specs/gloas/beacon-chain.md#new-initiate_builder_exit
  */
-export function initiateBuilderExit(
-  state: CachedBeaconStateGloas | CachedBeaconStateHeze,
-  builderIndex: BuilderIndex
-): void {
+export function initiateBuilderExit(state: CachedBeaconStatePostGloas, builderIndex: BuilderIndex): void {
   const builder = state.builders.get(builderIndex);
 
   // Return if builder already initiated exit
