@@ -41,6 +41,8 @@ export type IChainOptions = BlockProcessOpts &
     maxSkipSlots?: number;
     /** Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks */
     disableProposerSlashings?: boolean;
+    /** From Gloas, limit the length of each index list in standalone and in-block attester slashings. */
+    limitAttesterSlashingIndices?: boolean;
     /** Ensure blobs returned by the execution engine are valid */
     sanityCheckExecutionEngineBlobs?: boolean;
     /** Max number of produced block roots (blinded or full) cached for broadcast validations */
@@ -122,6 +124,7 @@ export const defaultChainOptions: IChainOptions = {
   // for attestation validation, having this value ensures we don't have to regen states most of the time
   maxSkipSlots: 32,
   disableProposerSlashings: false,
+  limitAttesterSlashingIndices: true,
   // should be less than or equal to MIN_SIGNATURE_SETS_TO_BATCH_VERIFY
   minSameMessageSignatureSetsToBatch: 2,
   // as of Feb 2025, this option turned out to be very useful:

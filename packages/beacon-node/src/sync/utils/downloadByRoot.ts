@@ -9,6 +9,7 @@ import {BlockInputSource, IBlockInput} from "../../chain/blocks/blockInput/types
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "../../chain/emitter.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import {exceedsAttesterSlashingLimit} from "../../chain/opPools/utils.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
@@ -295,6 +296,18 @@ export async function fetchAndValidateBlock({
       blockRoot: blockRootHex,
     });
   }
+  if (
+    chain.opts.limitAttesterSlashingIndices &&
+    isForkPostGloas(config.getForkName(slot)) &&
+    block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+  ) {
+    throw new DownloadByRootError({
+      code: DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED,
+      peer: prettyPrintPeerIdStr(peerIdStr),
+      slot,
+      blockRoot: blockRootHex,
+    });
+  }
   if (proposerIndex >= chain.pubkeyCache.size) {
     throw new DownloadByRootError({
       code: DownloadByRootErrorCode.UNKNOWN_PROPOSER,
@@ -423,6 +436,7 @@ export enum DownloadByRootErrorCode {
   MISSING_BLOCK_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_BLOCK_RESPONSE",
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
+  SLASHING_LIMIT_EXCEEDED = "DOWNLOAD_BY_ROOT_ERROR_SLASHING_LIMIT_EXCEEDED",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
   Z = "DOWNLOAD_BY_ROOT_ERROR_Z",
@@ -490,7 +504,7 @@ export type DownloadByRootErrorType =
       proposerIndex: ValidatorIndex;
     }
   | {
-      code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID;
+      code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID | DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED;
       peer: string;
       slot: Slot;
       blockRoot: string;

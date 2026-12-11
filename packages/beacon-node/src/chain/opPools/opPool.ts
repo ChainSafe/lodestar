@@ -40,6 +40,7 @@ import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
 import {
+  exceedsAttesterSlashingLimit,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
@@ -69,7 +70,10 @@ export class OpPool {
   /** Map of validator index -> SignedBLSToExecutionChange */
   private readonly blsToExecutionChanges = new Map<ValidatorIndex, SignedBLSToExecutionChangeVersioned>();
 
-  constructor(private readonly config: BeaconConfig) {}
+  constructor(
+    private readonly config: BeaconConfig,
+    private readonly limitAttesterSlashingIndices = false
+  ) {}
 
   // Getters for metrics
 
@@ -97,6 +101,13 @@ export class OpPool {
     // Persisted operations have no verification context. Rebuild it before they can enter the pool.
     // The startup anchor may precede a fork whose slashings are already persisted.
     for (const {key, value: attesterSlashing} of attesterSlashings) {
+      if (
+        this.limitAttesterSlashingIndices &&
+        this.config.getForkSeq(currentSlot) >= ForkSeq.gloas &&
+        exceedsAttesterSlashingLimit(attesterSlashing)
+      ) {
+        continue;
+      }
       try {
         assertValidAttesterSlashing(this.config, currentSlot, state.validatorCount, attesterSlashing, false);
       } catch {
@@ -293,6 +304,13 @@ export class OpPool {
     const attesterSlashings: AttesterSlashing[] = [];
     const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
     for (const [key, attesterSlashing] of this.attesterSlashings) {
+      if (
+        this.limitAttesterSlashingIndices &&
+        stateFork >= ForkSeq.gloas &&
+        exceedsAttesterSlashingLimit(attesterSlashing.attesterSlashing)
+      ) {
+        continue;
+      }
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
       if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
         this.attesterSlashings.delete(key);

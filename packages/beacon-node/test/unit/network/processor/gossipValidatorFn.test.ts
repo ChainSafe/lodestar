@@ -108,6 +108,7 @@ describe("unknown parent gossip block", () => {
     emitter.on(ChainEvent.blockUnknownParent, onUnknownParent);
     const chain = {
       config,
+      opts: {},
       clock: new ClockStopped(1),
       forkChoice: {
         getFinalizedCheckpoint: () => ({epoch: 0}),

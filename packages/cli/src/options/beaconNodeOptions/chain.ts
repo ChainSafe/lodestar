@@ -28,6 +28,7 @@ export type ChainArgs = {
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
+  "chain.limitAttesterSlashingIndices"?: boolean;
   emitPayloadAttributes?: boolean;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
@@ -71,6 +72,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
+    limitAttesterSlashingIndices: args["chain.limitAttesterSlashingIndices"],
     emitPayloadAttributes: args.emitPayloadAttributes,
     minSameMessageSignatureSetsToBatch:
       args["chain.minSameMessageSignatureSetsToBatch"] ?? defaultOptions.chain.minSameMessageSignatureSetsToBatch,
@@ -269,6 +271,15 @@ Will double processing times. Use only for debugging purposes.",
     description:
       "Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks",
     defaultDescription: String(defaultOptions.chain.disableProposerSlashings),
+    group: "chain",
+  },
+
+  "chain.limitAttesterSlashingIndices": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "From Gloas, ignore attester slashings with more than 512 indices in either attestation on gossip, refuse them over the API, and skip them in proposals. Reject blocks containing them on gossip and refuse to import them. Nodes using this flag can diverge from other nodes.",
+    defaultDescription: String(defaultOptions.chain.limitAttesterSlashingIndices),
     group: "chain",
   },
 

@@ -14,6 +14,7 @@ import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from 
 import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
+import {exceedsAttesterSlashingLimit} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
 
 export type GossipBlockValidationResult = {
@@ -97,6 +98,14 @@ export async function validateGossipBlock(
       });
     }
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
+  }
+
+  if (
+    chain.opts.limitAttesterSlashingIndices &&
+    isForkPostGloas(fork) &&
+    block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+  ) {
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
   }
 
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
