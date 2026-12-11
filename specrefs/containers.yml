@@ -58,12 +58,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const AggregationBits =
   spec: |
-    <spec container="AggregationBits" fork="gloas" hash="f78b17ab">
+    <spec container="AggregationBits" fork="gloas" hash="f7f8aad3">
     class AggregationBits(ProgressiveBitList):
         """
         The participation bits of all committees participating in an attestation,
         concatenated in committee order.
         """
+
+        LIMIT = MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT
     </spec>
 
 - name: Attestation#phase0
@@ -155,11 +157,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Attestations =
   spec: |
-    <spec container="Attestations" fork="gloas" hash="7687a79a">
+    <spec container="Attestations" fork="gloas" hash="395339c8">
     class Attestations(ProgressiveList[Attestation]):
         """
         The attestations included in a beacon block.
         """
+
+        LIMIT = MAX_ATTESTATIONS_ELECTRA
     </spec>
 
 - name: AttesterSlashing#phase0
@@ -219,11 +223,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const AttesterSlashings =
   spec: |
-    <spec container="AttesterSlashings" fork="gloas" hash="84747a80">
+    <spec container="AttesterSlashings" fork="gloas" hash="11fa9a43">
     class AttesterSlashings(ProgressiveList[AttesterSlashing]):
         """
         The attester slashings included in a beacon block.
         """
+
+        LIMIT = MAX_ATTESTER_SLASHINGS_ELECTRA
     </spec>
 
 - name: AttestingIndices#phase0
@@ -259,11 +265,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const AttestingIndices =
   spec: |
-    <spec container="AttestingIndices" fork="gloas" hash="42569463">
+    <spec container="AttestingIndices" fork="gloas" hash="8b0a9d7e">
     class AttestingIndices(ProgressiveList[ValidatorIndex]):
         """
         The indices of the validators participating in an attestation.
         """
+
+        LIMIT = MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT
     </spec>
 
 - name: Attnets#phase0
@@ -312,12 +320,14 @@
     - file: packages/types/src/capella/sszTypes.ts
       search: export const BLSToExecutionChanges =
   spec: |
-    <spec container="BLSToExecutionChanges" fork="gloas" hash="01736e3a">
+    <spec container="BLSToExecutionChanges" fork="gloas" hash="251950f8">
     class BLSToExecutionChanges(ProgressiveList[SignedBLSToExecutionChange]):
         """
         The signed BLS-to-execution credential changes included in a beacon
         block.
         """
+
+        LIMIT = MAX_BLS_TO_EXECUTION_CHANGES
     </spec>
 
 - name: Balances#phase0
@@ -339,11 +349,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Balances =
   spec: |
-    <spec container="Balances" fork="gloas" hash="ee949cce">
+    <spec container="Balances" fork="gloas" hash="ffb3ec0e">
     class Balances(ProgressiveList[Gwei]):
         """
         The balances of all validators.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: BeaconBlock#phase0
@@ -529,7 +542,7 @@
     - file: packages/types/src/heze/sszTypes.ts
       search: export const BeaconBlockBody =
   spec: |
-    <spec container="BeaconBlockBody" fork="heze" hash="7137bf03">
+    <spec container="BeaconBlockBody" fork="heze" hash="f66374e2">
     class BeaconBlockBody(ProgressiveContainer):
         ACTIVE_FIELDS = active_fields(width=13, gaps=(1, 6))
 
@@ -545,7 +558,6 @@
         voluntary_exits: VoluntaryExits
         sync_aggregate: SyncAggregate
         bls_to_execution_changes: BLSToExecutionChanges
-        # [Modified in Heze:EIP7805]
         signed_execution_payload_bid: SignedExecutionPayloadBid
         payload_attestations: PayloadAttestations
         parent_execution_requests: ExecutionRequests
@@ -959,9 +971,9 @@
     - file: packages/types/src/heze/sszTypes.ts
       search: export const BeaconState =
   spec: |
-    <spec container="BeaconState" fork="heze" hash="8cb5718d">
+    <spec container="BeaconState" fork="heze" hash="4364833a">
     class BeaconState(ProgressiveContainer):
-        ACTIVE_FIELDS = active_fields(width=46, gaps=(8, 9, 10, 28))
+        ACTIVE_FIELDS = active_fields(width=48, gaps=(8, 9, 10, 28))
 
         genesis_time: Uint64
         genesis_validators_root: Root
@@ -1010,10 +1022,13 @@
         execution_payload_availability: ExecutionPayloadAvailability
         builder_pending_payments: BuilderPendingPayments
         builder_pending_withdrawals: BuilderPendingWithdrawals
-        # [Modified in Heze:EIP7805]
         latest_execution_payload_bid: ExecutionPayloadBid
         payload_expected_withdrawals: Withdrawals
         ptc_window: PayloadTimelinessCommitteeWindow
+        # [New in Heze:EIP8483]
+        validator_pq_registrations: ValidatorPQRegistrations
+        # [New in Heze:EIP8483]
+        builder_pq_registrations: BuilderPQRegistrations
     </spec>
 
 - name: Blob#deneb
@@ -1060,11 +1075,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: "export const BlobKZGCommitments ="
   spec: |
-    <spec container="BlobKZGCommitments" fork="gloas" hash="b314c15b">
+    <spec container="BlobKZGCommitments" fork="gloas" hash="1f8c8b0c">
     class BlobKZGCommitments(ProgressiveList[KZGCommitment]):
         """
         The KZG commitments to the blobs of a beacon block.
         """
+
+        LIMIT = MAX_BLOB_COMMITMENTS_PER_BLOCK
     </spec>
 
 - name: BlobSidecar#deneb
@@ -1101,11 +1118,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const BlockAccessList =
   spec: |
-    <spec container="BlockAccessList" fork="gloas" hash="af22400c">
+    <spec container="BlockAccessList" fork="gloas" hash="489f8064">
     class BlockAccessList(ProgressiveList[Byte]):
         """
         The serialized block access list of an execution payload.
         """
+
+        LIMIT = None
     </spec>
 
 - name: BlockRoots#phase0
@@ -1156,11 +1175,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const BuilderDepositRequests =
   spec: |
-    <spec container="BuilderDepositRequests" fork="gloas" hash="7e9ad1a2">
+    <spec container="BuilderDepositRequests" fork="gloas" hash="5117d4d8">
     class BuilderDepositRequests(ProgressiveList[BuilderDepositRequest]):
         """
         The builder deposit requests pertaining to a single execution payload.
         """
+
+        LIMIT = MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD
     </spec>
 
 - name: BuilderExitRequest#gloas
@@ -1179,11 +1200,64 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const BuilderExitRequests =
   spec: |
-    <spec container="BuilderExitRequests" fork="gloas" hash="97dd32ce">
+    <spec container="BuilderExitRequests" fork="gloas" hash="2e39e301">
     class BuilderExitRequests(ProgressiveList[BuilderExitRequest]):
         """
         The builder exit requests pertaining to a single execution payload.
         """
+
+        LIMIT = MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD
+    </spec>
+
+- name: BuilderPQRegistration#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const BuilderPQRegistration =
+  spec: |
+    <spec container="BuilderPQRegistration" fork="heze" hash="5e6dcea5">
+    class BuilderPQRegistration(Container):
+        builder_pubkey: BLSPubkey
+        pq_data: Bytes36
+    </spec>
+
+- name: BuilderPQRegistrationRequest#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const BuilderPQRegistrationRequest =
+  spec: |
+    <spec container="BuilderPQRegistrationRequest" fork="heze" hash="e765e96e">
+    class BuilderPQRegistrationRequest(Container):
+        source_address: ExecutionAddress
+        builder_pubkey: BLSPubkey
+        pq_data: Bytes36
+    </spec>
+
+- name: BuilderPQRegistrationRequests#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const BuilderPQRegistrationRequests =
+  spec: |
+    <spec container="BuilderPQRegistrationRequests" fork="heze" hash="9a9ddf09">
+    class BuilderPQRegistrationRequests(ProgressiveList[BuilderPQRegistrationRequest]):
+        """
+        The builder PQ registration requests pertaining to a single execution payload.
+        """
+
+        LIMIT = MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD
+    </spec>
+
+- name: BuilderPQRegistrations#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const BuilderPQRegistrations =
+  spec: |
+    <spec container="BuilderPQRegistrations" fork="heze" hash="ed013236">
+    class BuilderPQRegistrations(ProgressiveList[BuilderPQRegistration]):
+        """
+        The registered builder PQ material, at most one entry per builder.
+        """
+
+        LIMIT = None
     </spec>
 
 - name: BuilderPendingPayment#gloas
@@ -1229,11 +1303,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const BuilderPendingWithdrawals =
   spec: |
-    <spec container="BuilderPendingWithdrawals" fork="gloas" hash="dbae2178">
+    <spec container="BuilderPendingWithdrawals" fork="gloas" hash="e6c54f0e">
     class BuilderPendingWithdrawals(ProgressiveList[BuilderPendingWithdrawal]):
         """
         The queue of builder withdrawals awaiting processing.
         """
+
+        LIMIT = None
     </spec>
 
 - name: Builders#gloas
@@ -1241,11 +1317,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Builders =
   spec: |
-    <spec container="Builders" fork="gloas" hash="20c737d4">
+    <spec container="Builders" fork="gloas" hash="64adb00c">
     class Builders(ProgressiveList[Builder]):
         """
         The builder registry.
         """
+
+        LIMIT = None
     </spec>
 
 - name: Cell#fulu
@@ -1267,13 +1345,13 @@
     - file: packages/types/src/fulu/sszTypes.ts
       search: "export const KZGProofs ="
   spec: |
-    <spec container="CellKZGProofs" fork="fulu" hash="d1030e89">
+    <spec container="CellKZGProofs" fork="fulu" hash="1058752a">
     class CellKZGProofs(List[KZGProof]):
         """
         The KZG cell proofs for every blob in a block, one proof per cell.
         """
 
-        LIMIT = FIELD_ELEMENTS_PER_EXT_BLOB * MAX_BLOB_COMMITMENTS_PER_BLOCK
+        LIMIT = CELLS_PER_EXT_BLOB * MAX_BLOB_COMMITMENTS_PER_BLOCK
     </spec>
 
 - name: Cells#fulu
@@ -1305,11 +1383,13 @@
 - name: CellsBitList#gloas
   sources: []
   spec: |
-    <spec container="CellsBitList" fork="gloas" hash="3b9205a0">
+    <spec container="CellsBitList" fork="gloas" hash="b959379b">
     class CellsBitList(ProgressiveBitList):
         """
         A bitfield over the cells of a column, one bit per blob.
         """
+
+        LIMIT = MAX_BLOB_COMMITMENTS_PER_BLOCK
     </spec>
 
 - name: Checkpoint#phase0
@@ -1368,11 +1448,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const ConsolidationRequests =
   spec: |
-    <spec container="ConsolidationRequests" fork="gloas" hash="0feeb09e">
+    <spec container="ConsolidationRequests" fork="gloas" hash="c5731ea1">
     class ConsolidationRequests(ProgressiveList[ConsolidationRequest]):
         """
         The consolidation requests pertaining to a single execution payload.
         """
+
+        LIMIT = MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD
     </spec>
 
 - name: ContributionAndProof#altair
@@ -1460,11 +1542,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const DataColumn =
   spec: |
-    <spec container="DataColumn" fork="gloas" hash="2b5f55e6">
+    <spec container="DataColumn" fork="gloas" hash="5b7fb78d">
     class DataColumn(ProgressiveList[Cell]):
         """
         A column of the extended blob data matrix, with at most one cell per blob.
         """
+
+        LIMIT = MAX_BLOB_COMMITMENTS_PER_BLOCK
     </spec>
 
 - name: DataColumnIndices#fulu
@@ -1644,11 +1728,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const DepositRequests =
   spec: |
-    <spec container="DepositRequests" fork="gloas" hash="f4f6095a">
+    <spec container="DepositRequests" fork="gloas" hash="5711e96c">
     class DepositRequests(ProgressiveList[DepositRequest]):
         """
         The deposit requests pertaining to a single execution payload.
         """
+
+        # [Modified in Gloas]
+        LIMIT = None
     </spec>
 
 - name: Deposits#phase0
@@ -1670,11 +1757,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Deposits =
   spec: |
-    <spec container="Deposits" fork="gloas" hash="630997d7">
+    <spec container="Deposits" fork="gloas" hash="1099e9ef">
     class Deposits(ProgressiveList[Deposit]):
         """
         The deposits included in a beacon block.
         """
+
+        # [Modified in Gloas]
+        LIMIT = 0
     </spec>
 
 - name: EpochParticipation#altair
@@ -1696,11 +1786,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const EpochParticipation =
   spec: |
-    <spec container="EpochParticipation" fork="gloas" hash="90bed26d">
+    <spec container="EpochParticipation" fork="gloas" hash="d77c9960">
     class EpochParticipation(ProgressiveList[ParticipationFlags]):
         """
         The participation flags of each validator for an epoch.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: ErrorMessage#phase0
@@ -1932,29 +2025,6 @@
         execution_requests_root: Root
     </spec>
 
-- name: ExecutionPayloadBid#heze
-  sources: []
-  spec: |
-    <spec container="ExecutionPayloadBid" fork="heze" hash="b8244b40">
-    class ExecutionPayloadBid(ProgressiveContainer):
-        ACTIVE_FIELDS = active_fields(width=13)
-
-        parent_block_hash: Hash32
-        parent_block_root: Root
-        block_hash: Hash32
-        prev_randao: Bytes32
-        fee_recipient: ExecutionAddress
-        gas_limit: Uint64
-        builder_index: BuilderIndex
-        slot: Slot
-        value: Gwei
-        execution_payment: Gwei
-        blob_kzg_commitments: BlobKZGCommitments
-        execution_requests_root: Root
-        # [New in Heze:EIP7805]
-        inclusion_list_bits: InclusionListBits
-    </spec>
-
 - name: ExecutionPayloadEnvelope#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -2093,6 +2163,26 @@
         builder_deposits: BuilderDepositRequests
         # [New in Gloas:EIP8282]
         builder_exits: BuilderExitRequests
+    </spec>
+
+- name: ExecutionRequests#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const ExecutionRequests =
+  spec: |
+    <spec container="ExecutionRequests" fork="heze" hash="3f544ee3">
+    class ExecutionRequests(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=7)
+
+        deposits: DepositRequests
+        withdrawals: WithdrawalRequests
+        consolidations: ConsolidationRequests
+        builder_deposits: BuilderDepositRequests
+        builder_exits: BuilderExitRequests
+        # [New in Heze:EIP8483]
+        validator_pq_registrations: ValidatorPQRegistrationRequests
+        # [New in Heze:EIP8483]
+        builder_pq_registrations: BuilderPQRegistrationRequests
     </spec>
 
 - name: ExtraData#bellatrix
@@ -2246,47 +2336,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const InactivityScores =
   spec: |
-    <spec container="InactivityScores" fork="gloas" hash="a58ac260">
+    <spec container="InactivityScores" fork="gloas" hash="6fc16f8e">
     class InactivityScores(ProgressiveList[Uint64]):
         """
         Each validator's inactivity score, tracking missed timely target votes.
         """
-    </spec>
 
-- name: InclusionList#heze
-  sources: []
-  spec: |
-    <spec container="InclusionList" fork="heze" hash="e97e4658">
-    class InclusionList(Container):
-        slot: Slot
-        validator_index: ValidatorIndex
-        dependent_root: Root
-        transactions: Transactions
-    </spec>
-
-- name: InclusionListBits#heze
-  sources: []
-  spec: |
-    <spec container="InclusionListBits" fork="heze" hash="c3296dc8">
-    class InclusionListBits(BitVector):
-        """
-        A bitfield over the inclusion list committee, one bit per member in
-        committee order.
-        """
-
-        LENGTH = INCLUSION_LIST_COMMITTEE_SIZE
-    </spec>
-
-- name: InclusionListCommittee#heze
-  sources: []
-  spec: |
-    <spec container="InclusionListCommittee" fork="heze" hash="8eb55a4c">
-    class InclusionListCommittee(Vector[ValidatorIndex]):
-        """
-        The inclusion list committee of a slot.
-        """
-
-        LENGTH = INCLUSION_LIST_COMMITTEE_SIZE
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: IndexedAttestation#phase0
@@ -2405,11 +2462,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: "export const KZGProofs ="
   spec: |
-    <spec container="KZGProofs" fork="gloas" hash="5e0ae5cd">
+    <spec container="KZGProofs" fork="gloas" hash="77d0203e">
     class KZGProofs(ProgressiveList[KZGProof]):
         """
         The KZG cell proofs of the cells held by a data column.
         """
+
+        LIMIT = MAX_BLOB_COMMITMENTS_PER_BLOCK
     </spec>
 
 - name: LightClientBootstrap#altair
@@ -2818,11 +2877,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const PayloadAttestations =
   spec: |
-    <spec container="PayloadAttestations" fork="gloas" hash="e247813b">
+    <spec container="PayloadAttestations" fork="gloas" hash="e30b17d5">
     class PayloadAttestations(ProgressiveList[PayloadAttestation]):
         """
         The payload attestations included in a beacon block.
         """
+
+        LIMIT = MAX_PAYLOAD_ATTESTATIONS
     </spec>
 
 - name: PayloadTimelinessCommittee#gloas
@@ -2941,11 +3002,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const PendingConsolidations =
   spec: |
-    <spec container="PendingConsolidations" fork="gloas" hash="8a088d95">
+    <spec container="PendingConsolidations" fork="gloas" hash="3e21d77d">
     class PendingConsolidations(ProgressiveList[PendingConsolidation]):
         """
         The queue of consolidations awaiting processing.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: PendingDeposit#electra
@@ -2981,11 +3045,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const PendingDeposits =
   spec: |
-    <spec container="PendingDeposits" fork="gloas" hash="5d204e7e">
+    <spec container="PendingDeposits" fork="gloas" hash="b050c6f0">
     class PendingDeposits(ProgressiveList[PendingDeposit]):
         """
         The queue of deposits awaiting processing.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: PendingPartialWithdrawal#electra
@@ -3019,11 +3086,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const PendingPartialWithdrawals =
   spec: |
-    <spec container="PendingPartialWithdrawals" fork="gloas" hash="fdade6fe">
+    <spec container="PendingPartialWithdrawals" fork="gloas" hash="7fd9c91d">
     class PendingPartialWithdrawals(ProgressiveList[PendingPartialWithdrawal]):
         """
         The queue of partial withdrawals awaiting processing.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: PowBlock#bellatrix
@@ -3125,11 +3195,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const ProposerSlashings =
   spec: |
-    <spec container="ProposerSlashings" fork="gloas" hash="3c87674a">
+    <spec container="ProposerSlashings" fork="gloas" hash="95e4a96d">
     class ProposerSlashings(ProgressiveList[ProposerSlashing]):
         """
         The proposer slashings included in a beacon block.
         """
+
+        LIMIT = MAX_PROPOSER_SLASHINGS
     </spec>
 
 - name: RandaoMixes#phase0
@@ -3259,16 +3331,6 @@
         signature: BLSSignature
     </spec>
 
-- name: SignedExecutionPayloadBid#heze
-  sources: []
-  spec: |
-    <spec container="SignedExecutionPayloadBid" fork="heze" hash="ce64ecf2">
-    class SignedExecutionPayloadBid(Container):
-        # [Modified in Heze:EIP7805]
-        message: ExecutionPayloadBid
-        signature: BLSSignature
-    </spec>
-
 - name: SignedExecutionPayloadEnvelope#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -3296,28 +3358,6 @@
         """
 
         LIMIT = MAX_REQUEST_PAYLOADS
-    </spec>
-
-- name: SignedInclusionList#heze
-  sources: []
-  spec: |
-    <spec container="SignedInclusionList" fork="heze" hash="d1f6abde">
-    class SignedInclusionList(Container):
-        message: InclusionList
-        signature: BLSSignature
-    </spec>
-
-- name: SignedInclusionLists#heze
-  sources: []
-  spec: |
-    <spec container="SignedInclusionLists" fork="heze" hash="7c8a75df">
-    class SignedInclusionLists(List[SignedInclusionList]):
-        """
-        Signed inclusion lists returned in an ``InclusionListsByIndices``
-        response.
-        """
-
-        LIMIT = MAX_REQUEST_INCLUSION_LIST
     </spec>
 
 - name: SignedProposerPreferences#gloas
@@ -3534,12 +3574,15 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Transaction =
   spec: |
-    <spec container="Transaction" fork="gloas" hash="0416b8e6">
+    <spec container="Transaction" fork="gloas" hash="8bf1f84c">
     class Transaction(ProgressiveList[Byte]):
         """
         An opaque execution-layer transaction, either a typed transaction
         envelope or a legacy RLP-encoded transaction.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: Transactions#bellatrix
@@ -3561,11 +3604,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Transactions =
   spec: |
-    <spec container="Transactions" fork="gloas" hash="81b4dd22">
+    <spec container="Transactions" fork="gloas" hash="0512a87b">
     class Transactions(ProgressiveList[Transaction]):
         """
         A list of execution-layer transactions.
         """
+
+        LIMIT = MAX_TRANSACTIONS_PER_PAYLOAD
     </spec>
 
 - name: Validator#phase0
@@ -3583,6 +3628,57 @@
         activation_epoch: Epoch
         exit_epoch: Epoch
         withdrawable_epoch: Epoch
+    </spec>
+
+- name: ValidatorPQRegistration#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const ValidatorPQRegistration =
+  spec: |
+    <spec container="ValidatorPQRegistration" fork="heze" hash="ff611239">
+    class ValidatorPQRegistration(Container):
+        validator_index: ValidatorIndex
+        pq_data: Bytes72
+    </spec>
+
+- name: ValidatorPQRegistrationRequest#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const ValidatorPQRegistrationRequest =
+  spec: |
+    <spec container="ValidatorPQRegistrationRequest" fork="heze" hash="7413dc6a">
+    class ValidatorPQRegistrationRequest(Container):
+        source_address: ExecutionAddress
+        validator_pubkey: BLSPubkey
+        pq_data: Bytes72
+    </spec>
+
+- name: ValidatorPQRegistrationRequests#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const ValidatorPQRegistrationRequests =
+  spec: |
+    <spec container="ValidatorPQRegistrationRequests" fork="heze" hash="d943b291">
+    class ValidatorPQRegistrationRequests(ProgressiveList[ValidatorPQRegistrationRequest]):
+        """
+        The validator PQ registration requests pertaining to a single execution payload.
+        """
+
+        LIMIT = MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD
+    </spec>
+
+- name: ValidatorPQRegistrations#heze
+  sources:
+    - file: packages/types/src/heze/sszTypes.ts
+      search: export const ValidatorPQRegistrations =
+  spec: |
+    <spec container="ValidatorPQRegistrations" fork="heze" hash="8f380afe">
+    class ValidatorPQRegistrations(ProgressiveList[ValidatorPQRegistration]):
+        """
+        The registered validator PQ material, at most one entry per validator.
+        """
+
+        LIMIT = None
     </spec>
 
 - name: Validators#phase0
@@ -3604,11 +3700,14 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Validators =
   spec: |
-    <spec container="Validators" fork="gloas" hash="bc16b340">
+    <spec container="Validators" fork="gloas" hash="e30f4cf3">
     class Validators(ProgressiveList[Validator]):
         """
         The validator registry.
         """
+
+        # [Modified in Gloas:EIP7688]
+        LIMIT = None
     </spec>
 
 - name: VersionedHashes#deneb
@@ -3655,11 +3754,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const VoluntaryExits =
   spec: |
-    <spec container="VoluntaryExits" fork="gloas" hash="471b4604">
+    <spec container="VoluntaryExits" fork="gloas" hash="a53b013c">
     class VoluntaryExits(ProgressiveList[SignedVoluntaryExit]):
         """
         The signed voluntary exits included in a beacon block.
         """
+
+        LIMIT = MAX_VOLUNTARY_EXITS
     </spec>
 
 - name: Withdrawal#capella
@@ -3706,11 +3807,13 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const WithdrawalRequests =
   spec: |
-    <spec container="WithdrawalRequests" fork="gloas" hash="606da280">
+    <spec container="WithdrawalRequests" fork="gloas" hash="25b09424">
     class WithdrawalRequests(ProgressiveList[WithdrawalRequest]):
         """
         The withdrawal requests pertaining to a single execution payload.
         """
+
+        LIMIT = MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD
     </spec>
 
 - name: Withdrawals#capella
@@ -3732,9 +3835,11 @@
     - file: packages/types/src/gloas/sszTypes.ts
       search: export const Withdrawals =
   spec: |
-    <spec container="Withdrawals" fork="gloas" hash="4c0df84b">
+    <spec container="Withdrawals" fork="gloas" hash="cf4c3426">
     class Withdrawals(ProgressiveList[Withdrawal]):
         """
         A list of withdrawals.
         """
+
+        LIMIT = MAX_WITHDRAWALS_PER_PAYLOAD
     </spec>

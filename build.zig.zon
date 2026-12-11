@@ -123,22 +123,22 @@
             },
             .spec_test_version = .{
                 .type = .string,
-                .default = "v1.7.0-beta.5",
+                .default = "v1.7.0-beta.6",
                 .description = "Consensus spec tests version tag.",
             },
             .spec_test_general_sha256 = .{
                 .type = .string,
-                .default = "c4f395f71f606c28093500e32067990e430cc73a2277be6f3bf5090adcce3f67",
+                .default = "3bb36a4b261a117ef69367dce45b5f143125e5491b98317d8ce45ca364026f02",
                 .description = "SHA-256 of the pinned general.tar.gz.",
             },
             .spec_test_minimal_sha256 = .{
                 .type = .string,
-                .default = "d27cebe9faf09dc688abd6fd046434b45a13687e3b2c7bae18fe750ac58f3bc5",
+                .default = "bce53ba3eba3d15594b15bcb35b1cf7ae2b0650c8f9611e7aca2efd0ce5080f9",
                 .description = "SHA-256 of the pinned minimal.tar.gz.",
             },
             .spec_test_mainnet_sha256 = .{
                 .type = .string,
-                .default = "b11803f2fbbf5a01910c06d37e7001f32e8ce9c16d52ee78d2cb60ddfe52d775",
+                .default = "196223aae66b96c35869c71e9f2d50c6c51e78777ad1bfc420ac0d54f3444ba3",
                 .description = "SHA-256 of the pinned mainnet.tar.gz.",
             },
             .spec_test_comptests_sha256 = .{
