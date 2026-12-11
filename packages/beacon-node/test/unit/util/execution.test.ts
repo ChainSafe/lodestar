@@ -2,7 +2,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {SerializedList} from "@chainsafe/ssz";
 import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataColumnSidecar, SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
@@ -118,7 +118,10 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     }
     // all three slots fit in one batch → a single EL round-trip with all three hashes
     expect(getPayloadBodiesByHashV2).toHaveBeenCalledTimes(1);
-    expect(getPayloadBodiesByHashV2).toHaveBeenCalledWith(fulls.map((f) => toRootHex(f.message.payload.blockHash)));
+    expect(getPayloadBodiesByHashV2).toHaveBeenCalledWith(
+      fulls.map((f) => toRootHex(f.message.payload.blockHash)),
+      ForkName.gloas
+    );
   });
 
   it("chunks EL fetches at MAX_BODIES_PER_REQUEST (32), not one per slot", async () => {
@@ -263,7 +266,9 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     getPayloadBodiesByHashV2.mockResolvedValue([
       {...bodyOf(full), transactions: SerializedList.fromArray([Uint8Array.from([0xff])])},
     ]);
-    const [result] = await reconstructExecutionPayloadEnvelopes(executionEngine, null, [toSignedHeaderEnvelope(full)]);
+    const [result] = await reconstructExecutionPayloadEnvelopes(config, executionEngine, null, [
+      toSignedHeaderEnvelope(full),
+    ]);
     if (!isRebuildMiss(result) || result.reason !== "mismatch") throw Error("expected a mismatch miss");
     expect(result.slot).toBe(10);
     expect(result.error.type.code).toBe(EnvelopeReconstructionErrorCode.BODY_ROOT_MISMATCH);
@@ -272,10 +277,36 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
   it("reports an unavailable miss carrying BODY_UNAVAILABLE on the batch getter path when the EL cannot serve the bodies", async () => {
     const full = await seed(10);
     getPayloadBodiesByHashV2.mockResolvedValue([null]);
-    const [result] = await reconstructExecutionPayloadEnvelopes(executionEngine, null, [toSignedHeaderEnvelope(full)]);
+    const [result] = await reconstructExecutionPayloadEnvelopes(config, executionEngine, null, [
+      toSignedHeaderEnvelope(full),
+    ]);
     if (!isRebuildMiss(result) || result.reason !== "unavailable") throw Error("expected an unavailable miss");
     expect(result.slot).toBe(10);
     expect(result.error.type.code).toBe(EnvelopeReconstructionErrorCode.BODY_UNAVAILABLE);
+  });
+
+  it("requests the bodies of each fork separately and keeps the input order", async () => {
+    const hezeConfig = createChainForkConfig({GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 1});
+    const slots = [SLOTS_PER_EPOCH - 1, SLOTS_PER_EPOCH, SLOTS_PER_EPOCH - 2, SLOTS_PER_EPOCH + 1];
+    const fulls = slots.map((slot) => generateSignedExecutionPayloadEnvelope(slot));
+    const hashOf = (full: gloas.SignedExecutionPayloadEnvelope): string => toRootHex(full.message.payload.blockHash);
+    elServes(fulls);
+
+    const rebuilt = await reconstructExecutionPayloadEnvelopes(
+      hezeConfig,
+      executionEngine,
+      null,
+      fulls.map((full) => toSignedHeaderEnvelope(full))
+    );
+
+    expect(getPayloadBodiesByHashV2.mock.calls).toEqual([
+      [[hashOf(fulls[0]), hashOf(fulls[2])], ForkName.gloas],
+      [[hashOf(fulls[1]), hashOf(fulls[3])], ForkName.heze],
+    ]);
+    for (const [i, result] of rebuilt.entries()) {
+      if (isRebuildMiss(result)) throw Error(`unexpected miss at slot ${slots[i]}`);
+      expect(ssz.gloas.SignedExecutionPayloadEnvelope.equals(result, fulls[i])).toBe(true);
+    }
   });
 });
 

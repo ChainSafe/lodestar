@@ -1051,7 +1051,12 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (headerEnvelopes.length > 0) {
-      const rebuilt = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, headerEnvelopes);
+      const rebuilt = await reconstructExecutionPayloadEnvelopes(
+        this.config,
+        this.executionEngine,
+        this.metrics,
+        headerEnvelopes
+      );
       for (let j = 0; j < rebuilt.length; j++) {
         const result = rebuilt[j];
         if (isRebuildMiss(result)) {
@@ -1094,7 +1099,7 @@ export class BeaconChain implements IBeaconChain {
     if (archived.envelopeBytes !== undefined) {
       return sszTypes.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
     }
-    const [result] = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, [
+    const [result] = await reconstructExecutionPayloadEnvelopes(this.config, this.executionEngine, this.metrics, [
       archived.headerEnvelope,
     ]);
     if (isRebuildMiss(result)) throw result.error;
