@@ -784,6 +784,11 @@ async function validateMessageForTopic(
       const syncCommitteeMessage = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SyncCommitteeMessage.deserialize(bytes)
       );
+
+      if (failedBlockRoots.has(toRootHex(syncCommitteeMessage.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
       await validateGossipSyncCommittee(chain, syncCommitteeMessage, Number(message.subnet_id ?? 0));
       break;
     }
@@ -792,6 +797,11 @@ async function validateMessageForTopic(
       const signedContributionAndProof = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SignedContributionAndProof.deserialize(bytes)
       );
+
+      if (failedBlockRoots.has(toRootHex(signedContributionAndProof.message.contribution.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
       await validateSyncCommitteeGossipContributionAndProof(chain, signedContributionAndProof);
       break;
     }
