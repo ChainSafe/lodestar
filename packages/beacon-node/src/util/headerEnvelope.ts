@@ -38,7 +38,7 @@ export function toHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
       withdrawalsRoot: withdrawals.hashTreeRoot(wds),
       blockAccessListRoot: blockAccessList.hashTreeRoot(bal),
     },
-  } as ExecutionPayloadHeaderEnvelope<F>;
+  };
 }
 
 export function toSignedHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
