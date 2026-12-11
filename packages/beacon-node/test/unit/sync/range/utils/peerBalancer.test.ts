@@ -5,8 +5,14 @@ import {ForkName, ZERO_HASH} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {BlockInputColumns, BlockInputNoData} from "../../../../../src/chain/blocks/blockInput/blockInput.js";
+import {
+  BlockInputColumns,
+  BlockInputNoData,
+  BlockInputPreData,
+} from "../../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../../src/chain/blocks/blockInput/types.js";
+import {BlockError, BlockErrorCode} from "../../../../../src/chain/errors/index.js";
+import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 import {Batch, BatchStatus} from "../../../../../src/sync/range/batch.js";
 import {ChainTarget} from "../../../../../src/sync/range/chain.js";
 import {ChainPeersBalancer, PeerSyncInfo} from "../../../../../src/sync/range/utils/peerBalancer.js";
@@ -403,6 +409,64 @@ describe("sync / range / peerBalancer", () => {
       const peerBalancer = new ChainPeersBalancer(peerInfos, [batch0], custodyConfig, RangeSyncType.Head);
 
       expect(peerBalancer.bestPeerToRetryBatch(batch0)?.peerId).toBe(peer2.peerId);
+    });
+  });
+
+  describe("execution-invalid retry selection", () => {
+    it.each([
+      {alternative: true, expected: "peer-2"},
+      {alternative: false, expected: "peer-1"},
+    ])("uses $expected when alternative=$alternative", async ({alternative, expected}) => {
+      const peer1 = await getRandPeerSyncMeta("peer-1");
+      const peer2 = await getRandPeerSyncMeta("peer-2");
+      const config = createChainForkConfig(chainConfig);
+      const batch = new Batch(0, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
+      const block = ssz.capella.SignedBeaconBlock.defaultValue();
+      batch.startDownloading(peer1);
+      batch.downloadingSuccess(
+        peer1.peerId,
+        [
+          BlockInputPreData.createFromBlock({
+            block,
+            blockRootHex: toRootHex(ssz.capella.BeaconBlock.hashTreeRoot(block.message)),
+            forkName: ForkName.capella,
+            source: BlockInputSource.byRange,
+            seenTimestampSec: 0,
+            daOutOfRange: false,
+          }),
+        ],
+        null
+      );
+      batch.startProcessing();
+      batch.processingError(
+        new BlockError(block, {
+          code: BlockErrorCode.EXECUTION_ENGINE_INVALID,
+          execStatus: ExecutionPayloadStatus.INVALID,
+          errorMessage: "invalid execution payload",
+        })
+      );
+      const peers: PeerSyncInfo[] = (alternative ? [peer1, peer2] : [peer1]).map((peer) => ({
+        ...peer,
+        target: {slot: 64, root: ZERO_HASH},
+        earliestAvailableSlot: 0,
+      }));
+      const balancer = new ChainPeersBalancer(peers, [batch], custodyConfig, RangeSyncType.Head);
+      expect(batch.getPeerAttributableAttempts()).toEqual([]);
+      expect(balancer.bestPeerToRetryBatch(batch)?.peerId).toBe(expected === "peer-1" ? peer1.peerId : peer2.peerId);
+    });
+
+    it("never falls back to a peer that failed the download", async () => {
+      const peer = await getRandPeerSyncMeta("failed-peer");
+      const batch = new Batch(0, createChainForkConfig(chainConfig), clock, custodyConfig, false, undefined, 64);
+      batch.startDownloading(peer);
+      batch.downloadingError(peer.peerId);
+      const balancer = new ChainPeersBalancer(
+        [{...peer, target: {slot: 64, root: ZERO_HASH}}],
+        [batch],
+        custodyConfig,
+        RangeSyncType.Head
+      );
+      expect(balancer.bestPeerToRetryBatch(batch)).toBeUndefined();
     });
   });
 
