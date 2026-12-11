@@ -4,26 +4,6 @@ import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
 import {CachedBeaconStateHeze} from "../types.js";
 
-// Registrations serialize to fixed 80-byte entries, `validator_index` (8 bytes) then `pq_data` (72 bytes). Reading
-// the serialized list avoids building a value object for every entry
-const REGISTRATION_SIZE = 80;
-const PQ_DATA_OFFSET = 8;
-const PQ_PUBKEY_SIZE = 36;
-
-function serializedRegistrations(state: CachedBeaconStateHeze): {bytes: Uint8Array; view: DataView; count: number} {
-  const bytes = state.validatorPqRegistrations.serialize();
-  return {
-    bytes,
-    view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-    count: bytes.length / REGISTRATION_SIZE,
-  };
-}
-
-function validatorIndexAt(view: DataView, position: number): ValidatorIndex {
-  const offset = position * REGISTRATION_SIZE;
-  return view.getUint32(offset, true) + view.getUint32(offset + 4, true) * 2 ** 32;
-}
-
 /**
  * Positions of the state's validator PQ registrations, built on first use
  */
@@ -36,12 +16,12 @@ function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistratio
     return existing;
   }
 
-  const {view, count} = serializedRegistrations(state);
-  const positions = new PqRegistrationPositions(new Uint32Array(state.validators.length), count);
-  for (let i = 0; i < count; i++) {
-    const validatorIndex = validatorIndexAt(view, i);
-    if (positions.get(validatorIndex) === null) {
-      positions.set(validatorIndex, i);
+  registrations.commit();
+  const values = registrations.getAllReadonlyValues();
+  const positions = new PqRegistrationPositions(new Uint32Array(state.validators.length), values.length);
+  for (let i = 0; i < values.length; i++) {
+    if (positions.get(values[i].validatorIndex) === null) {
+      positions.set(values[i].validatorIndex, i);
     }
   }
   state.epochCtx.pqRegistrationPositions = positions;
@@ -68,10 +48,9 @@ function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegis
   if (positions.registrantsGeneration === pqPubkeyRegistrants.generation) {
     return;
   }
-  const {bytes, view, count} = serializedRegistrations(state);
-  for (let i = 0; i < count; i++) {
-    const offset = i * REGISTRATION_SIZE + PQ_DATA_OFFSET;
-    pqPubkeyRegistrants.add(toHex(bytes.subarray(offset, offset + PQ_PUBKEY_SIZE)), validatorIndexAt(view, i));
+  state.validatorPqRegistrations.commit();
+  for (const registration of state.validatorPqRegistrations.getAllReadonlyValues()) {
+    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
   positions.registrantsGeneration = pqPubkeyRegistrants.generation;
