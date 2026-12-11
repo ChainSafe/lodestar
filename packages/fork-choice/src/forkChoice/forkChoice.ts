@@ -92,7 +92,7 @@ export type UpdateAndGetHeadOpt =
 // the initial vote epoch for all validators
 const INIT_VOTE_SLOT: Slot = 0;
 const MAX_CHANGED_VOTES_DIVISOR = 16;
-const CHANGED_VOTES_HEADROOM_WORDS = 1024;
+const NEW_VALIDATOR_CAPACITY = 32_768;
 
 /**
  * Provides an implementation of "Ethereum Consensus -- Beacon Chain Fork Choice":
@@ -643,8 +643,8 @@ export class ForkChoice implements IForkChoice {
     );
     timer?.();
 
-    // Room for the validators activated until the next full pass
-    const changedVotesLength = Math.ceil(this.voteNextIndices.length / 32) + CHANGED_VOTES_HEADROOM_WORDS;
+    // Validators that can activate before a full pass has to grow the bitset
+    const changedVotesLength = Math.ceil((this.voteNextIndices.length + NEW_VALIDATOR_CAPACITY) / 32);
     if (this.changedVotes === null || this.changedVotes.length < changedVotesLength) {
       this.changedVotes = new Uint32Array(changedVotesLength);
     } else {
