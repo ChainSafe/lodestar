@@ -107,3 +107,40 @@ test "rotateEpochParticipation moves flags and resets current participation" {
         try std.testing.expectEqual(@as(u8, 0), try current.get(index));
     }
 }
+
+test "upgrade state - sanity" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = pool_size });
+    defer pool.deinit();
+
+    var phase0_state: BeaconState(.phase0) = .{
+        .inner = try ct.phase0.BeaconState.TreeView.fromValue(allocator, &pool, &ct.phase0.BeaconState.default_value),
+    };
+    defer phase0_state.deinit();
+
+    var altair_state = try phase0_state.upgradeUnsafe();
+    defer altair_state.deinit();
+
+    var bellatrix_state = try altair_state.upgradeUnsafe();
+    defer bellatrix_state.deinit();
+
+    var capella_state = try bellatrix_state.upgradeUnsafe();
+    defer capella_state.deinit();
+
+    var deneb_state = try capella_state.upgradeUnsafe();
+    defer deneb_state.deinit();
+
+    var electra_state = try deneb_state.upgradeUnsafe();
+    defer electra_state.deinit();
+
+    var fulu_state = try electra_state.upgradeUnsafe();
+    defer fulu_state.deinit();
+
+    var gloas_state = try fulu_state.upgradeUnsafe();
+    defer gloas_state.deinit();
+
+    var heze_state = try gloas_state.upgradeUnsafe();
+    defer heze_state.deinit();
+
+    try std.testing.expectError(error.InvalidAtFork, heze_state.upgradeUnsafe());
+}

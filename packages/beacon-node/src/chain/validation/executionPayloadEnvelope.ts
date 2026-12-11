@@ -35,8 +35,9 @@ export async function validateGossipExecutionPayloadEnvelope(
 
 /**
  * Applies the transaction count check to the serialized envelope so that an oversized envelope is dropped
- * before it is deserialized. Defers to validateGossipExecutionPayloadEnvelope if the data is malformed
- * or the block is not known.
+ * before it is deserialized. Ignores the envelope if the payload input of its block is no longer cached,
+ * as validateGossipExecutionPayloadEnvelope would after deserializing it. Defers to
+ * validateGossipExecutionPayloadEnvelope if the data is malformed or the block is not known.
  */
 export function validateGossipExecutionPayloadEnvelopeSerialized(
   chain: IBeaconChain,
@@ -50,9 +51,16 @@ export function validateGossipExecutionPayloadEnvelopeSerialized(
   }
 
   const block = chain.forkChoice.getBlockHexDefaultStatus(blockRootHex);
-  const payloadInput = chain.seenPayloadEnvelopeInputCache.get(blockRootHex);
-  if (!block || !payloadInput) {
+  if (!block) {
     return;
+  }
+
+  const payloadInput = chain.seenPayloadEnvelopeInputCache.get(blockRootHex);
+  if (!payloadInput) {
+    throw new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+      code: ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING,
+      blockRoot: blockRootHex,
+    });
   }
 
   const maxTransactionCount = getMaxTransactionCount(chain, block, payloadInput);
