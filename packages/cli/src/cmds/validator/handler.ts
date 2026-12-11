@@ -202,6 +202,7 @@ export async function validatorHandler(
       payloadLocal: args.payloadLocal,
       adversarialEquivocateBlockProposal: args["adversarial.equivocate.blockProposal"],
       adversarialEquivocateBuilderBlockPeersBps: args["adversarial.equivocate.builderBlockPeersBps"],
+      adversarialEquivocateBlockCount: args["adversarial.equivocate.blockCount"],
       adversarialWithholdExecutionPayload: args["adversarial.withhold.executionPayload"],
       adversarialDelayExecutionPayload: args["adversarial.delay.executionPayload"],
       adversarialDelayExecutionPayloadBps: args["adversarial.delay.executionPayloadBps"],

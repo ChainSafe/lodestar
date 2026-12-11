@@ -358,13 +358,13 @@ export class Network implements INetwork {
   }
 
   // ADVERSARIAL (devnet test only): split peers into disjoint sets and gossip the majority (canonical) block to
-  // the larger set and the minority block to the smaller `minorityBps` fraction, without importing either.
-  // Used to split the network's view for a proposer equivocation.
+  // the larger set and the minority blocks to even shares of the smaller `minorityBps` fraction, without importing
+  // any of them. Used to split the network's view for a proposer equivocation.
   async publishBeaconBlockPartition(
     majorityBlock: SignedBeaconBlock,
-    minorityBlock: SignedBeaconBlock,
+    minorityBlocks: SignedBeaconBlock[],
     minorityBps: number
-  ): Promise<{majorityPeers: number; minorityPeers: number}> {
+  ): Promise<{majorityPeers: number; minorityPeers: number[]}> {
     const epoch = computeEpochAtSlot(majorityBlock.message.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
     const topic = {type: GossipType.beacon_block, boundary} as const;
@@ -376,14 +376,14 @@ export class Network implements INetwork {
     const result = await this.core.publishGossipPartition(
       topicStr,
       serialize(majorityBlock),
-      serialize(minorityBlock),
+      minorityBlocks.map(serialize),
       minorityBps
     );
 
     this.logger.verbose("Publish partition", {
       topic: topicStr,
       majorityPeers: result.majorityPeers,
-      minorityPeers: result.minorityPeers,
+      minorityPeers: result.minorityPeers.join(","),
       minorityBps,
       currentSlot: this.clock.currentSlot,
     });

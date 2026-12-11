@@ -88,6 +88,7 @@ export type ValidatorOptions = {
   payloadLocal?: boolean;
   adversarialEquivocateBlockProposal?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
+  adversarialEquivocateBlockCount?: number;
   adversarialWithholdExecutionPayload?: boolean;
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
@@ -289,6 +290,7 @@ export class Validator {
         payloadLocal: opts.payloadLocal ?? api.httpClient.urlsInits.length <= 1,
         adversarialEquivocateBlockProposal: opts.adversarialEquivocateBlockProposal ?? false,
         adversarialEquivocateBuilderBlockPeersBps: opts.adversarialEquivocateBuilderBlockPeersBps,
+        adversarialEquivocateBlockCount: opts.adversarialEquivocateBlockCount,
         adversarialWithholdExecutionPayload: opts.adversarialWithholdExecutionPayload ?? false,
         adversarialDelayExecutionPayload: opts.adversarialDelayExecutionPayload ?? false,
         adversarialDelayExecutionPayloadBps: opts.adversarialDelayExecutionPayloadBps,

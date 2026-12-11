@@ -8,7 +8,7 @@ import {connect, getPeerIdOf, onPeerConnect} from "../../utils/network.js";
 import {getNetworkForTest} from "../../utils/networkWithMockDb.js";
 
 describe("adversarial gossip partition", () => {
-  vi.setConfig({testTimeout: 30_000});
+  vi.setConfig({testTimeout: 60_000});
 
   const afterEachCallbacks: (() => Promise<void> | void)[] = [];
   afterEach(async () => {
@@ -23,6 +23,8 @@ describe("adversarial gossip partition", () => {
   async function createNetwork(name: string): Promise<{net: Network; blocks: Uint8Array[]}> {
     const blocks: Uint8Array[] = [];
     const [net, close] = await getNetworkForTest(name, config, {
+      // The publishing node must keep all three peers, the default target is one
+      opts: {targetPeers: 3},
       gossipHandlersPartial: {
         [GossipType.beacon_block]: async ({gossipData}: GossipHandlerParamGeneric<GossipType.beacon_block>) => {
           blocks.push(gossipData.serializedData);
@@ -33,42 +35,53 @@ describe("adversarial gossip partition", () => {
     return {net, blocks};
   }
 
-  it("sends the majority and minority blocks to disjoint peers", async () => {
+  it("sends the majority and each minority block to disjoint peers", async () => {
     const a = await createNetwork("partition-A");
-    const b = await createNetwork("partition-B");
-    const c = await createNetwork("partition-C");
+    const others = [
+      await createNetwork("partition-B"),
+      await createNetwork("partition-C"),
+      await createNetwork("partition-D"),
+    ];
 
-    await Promise.all([onPeerConnect(b.net), connect(a.net, b.net)]);
-    await Promise.all([onPeerConnect(c.net), connect(a.net, c.net)]);
-    expect(a.net.getConnectedPeerCount()).toBe(2);
+    for (const {net} of others) {
+      await Promise.all([onPeerConnect(net), connect(a.net, net)]);
+    }
 
-    for (const {net} of [a, b, c]) {
+    for (const {net} of [a, ...others]) {
       await net.subscribeGossipCoreTopics();
     }
-    for (let i = 0; i < 40; i++) {
+    let meshPeerCount = 0;
+    for (let i = 0; i < 40 && meshPeerCount < others.length; i++) {
       await sleep(250);
-      if (Object.values(await a.net.dumpMeshPeers()).some((peers) => peers.length === 2)) break;
+      meshPeerCount = Math.max(...Object.values(await a.net.dumpMeshPeers()).map((peers) => peers.length));
     }
+    expect(meshPeerCount).toBe(others.length);
 
     const majorityBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
-    const minorityBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
-    minorityBlock.message.proposerIndex = 1;
+    const minorityBlocks = [1, 2].map((proposerIndex) => {
+      const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+      block.message.proposerIndex = proposerIndex;
+      return block;
+    });
 
-    const result = await a.net.publishBeaconBlockPartition(majorityBlock, minorityBlock, 5000);
-    expect(result).toEqual({majorityPeers: 1, minorityPeers: 1});
+    // Two of the three peers form the minority, one for each minority block
+    const result = await a.net.publishBeaconBlockPartition(majorityBlock, minorityBlocks, 7000);
+    expect(result).toEqual({majorityPeers: 1, minorityPeers: [1, 1]});
     await sleep(1000);
 
-    // The minority set is the first `minorityBps` fraction of the sorted peer ids
-    const peerB = await getPeerIdOf(b.net);
-    const peerC = await getPeerIdOf(c.net);
-    const [minority, majority] = peerB < peerC ? [b, c] : [c, b];
+    // The minority is the first `minorityBps` fraction of the sorted peer ids, dealt to the minority blocks in order
+    const peerIds = await Promise.all(others.map(({net}) => getPeerIdOf(net)));
+    const byPeerId = others
+      .map(({blocks}, i) => ({blocks, peerId: peerIds[i]}))
+      .sort((x, y) => (x.peerId < y.peerId ? -1 : 1));
+    const expectedBlocks = [...minorityBlocks, majorityBlock];
 
-    expect(minority.blocks.map((block) => Buffer.from(block))).toEqual([
-      Buffer.from(ssz.phase0.SignedBeaconBlock.serialize(minorityBlock)),
-    ]);
-    expect(majority.blocks.map((block) => Buffer.from(block))).toEqual([
-      Buffer.from(ssz.phase0.SignedBeaconBlock.serialize(majorityBlock)),
-    ]);
+    for (const [i, {blocks, peerId}] of byPeerId.entries()) {
+      expect(
+        blocks.map((block) => Buffer.from(block)),
+        `wrong blocks for peer ${peerId}`
+      ).toEqual([Buffer.from(ssz.phase0.SignedBeaconBlock.serialize(expectedBlocks[i]))]);
+    }
     expect(a.blocks).toHaveLength(0);
   });
 });

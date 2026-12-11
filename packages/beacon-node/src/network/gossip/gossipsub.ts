@@ -262,10 +262,11 @@ export class Eth2Gossipsub {
   }
 
   /**
-   * ADVERSARIAL (devnet test only): partition the peers this topic would flood to into two disjoint sets and
-   * send `majorityData` to the larger set and `minorityData` to the smaller `minorityBps` fraction, back to back
-   * (negligible gap, effectively simultaneous). Used to split the network's view for a proposer equivocation:
-   * each set observes its own block one hop before the other block's two-hop relay arrives, and REPEAT_PROPOSAL
+   * ADVERSARIAL (devnet test only): partition the peers this topic would flood to into disjoint sets and send
+   * `majorityData` to the larger set and the `minorityData` entries to even shares of the smaller `minorityBps`
+   * fraction, back to back (negligible gap, effectively simultaneous). An entry is not published if fewer
+   * minority peers than entries are available. Used to split the network's view for a proposer equivocation:
+   * each set observes its own block one hop before the other blocks' two-hop relay arrives, and REPEAT_PROPOSAL
    * then keeps them apart. gossipsub has no public API to target a peer subset, so we temporarily hook the
    * internal `selectPeersToPublish` seam that `publish` reads (scoped to this topic) and restore it after; all
    * correct framing, dedup and mcache bookkeeping still run via the normal `publish` path.
@@ -273,16 +274,22 @@ export class Eth2Gossipsub {
   async publishPartition(
     topic: TopicStr,
     majorityData: Uint8Array,
-    minorityData: Uint8Array,
+    minorityData: Uint8Array[],
     minorityBps: number
-  ): Promise<{majorityPeers: number; minorityPeers: number}> {
+  ): Promise<{majorityPeers: number; minorityPeers: number[]}> {
     // biome-ignore lint/suspicious/noExplicitAny: reaching into a gossipsub-internal method by design
     const gossipsub = this.gossipsub as any;
     const selectPeersToPublish = gossipsub.selectPeersToPublish;
-    // Compute the full flood set once and sort it so the split is deterministic and the two sets are disjoint.
+    // Compute the full flood set once and sort it so the split is deterministic and the sets are disjoint.
     const allPeers = Array.from(selectPeersToPublish.call(gossipsub, topic).tosend as Set<string>).sort();
-    const split = Math.min(allPeers.length, Math.max(0, Math.floor((allPeers.length * minorityBps) / BASIS_POINTS)));
-    const minoritySet = new Set(allPeers.slice(0, split));
+    const split =
+      minorityData.length === 0
+        ? 0
+        : Math.min(allPeers.length, Math.max(0, Math.floor((allPeers.length * minorityBps) / BASIS_POINTS)));
+    const minoritySets = minorityData.map(() => new Set<string>());
+    for (let i = 0; i < split; i++) {
+      minoritySets[i % minoritySets.length].add(allPeers[i]);
+    }
     const majoritySet = new Set(allPeers.slice(split));
 
     const publishTo = async (data: Uint8Array, peers: Set<string>): Promise<number> => {
@@ -307,9 +314,12 @@ export class Eth2Gossipsub {
       }
     };
 
-    // Publish the majority (canonical) block first so it never trails the minority block.
+    // Publish the majority (canonical) block first so it never trails the minority blocks.
     const majorityPeers = await publishTo(majorityData, majoritySet);
-    const minorityPeers = await publishTo(minorityData, minoritySet);
+    const minorityPeers: number[] = [];
+    for (const [i, data] of minorityData.entries()) {
+      minorityPeers.push(await publishTo(data, minoritySets[i]));
+    }
     return {majorityPeers, minorityPeers};
   }
 

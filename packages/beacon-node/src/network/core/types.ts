@@ -74,9 +74,9 @@ export interface INetworkCore extends INetworkCorePublic {
   publishGossipPartition(
     topic: string,
     majorityData: Uint8Array,
-    minorityData: Uint8Array,
+    minorityData: Uint8Array[],
     minorityBps: number
-  ): Promise<{majorityPeers: number; minorityPeers: number}>;
+  ): Promise<{majorityPeers: number; minorityPeers: number[]}>;
 
   close(): Promise<void>;
   scrapeMetrics(): Promise<string>;
@@ -130,9 +130,9 @@ export type NetworkWorkerApi = INetworkCorePublic & {
   publishGossipPartition(
     topic: string,
     majorityData: Uint8Array,
-    minorityData: Uint8Array,
+    minorityData: Uint8Array[],
     minorityBps: number
-  ): Promise<{majorityPeers: number; minorityPeers: number}>;
+  ): Promise<{majorityPeers: number; minorityPeers: number[]}>;
 
   close(): Promise<void>;
   scrapeMetrics(): Promise<string>;

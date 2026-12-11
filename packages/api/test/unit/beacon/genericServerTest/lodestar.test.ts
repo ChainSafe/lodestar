@@ -146,10 +146,17 @@ describe("beacon / lodestar", () => {
       const selfBuiltBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
       const builderBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
       builderBlock.message.body.signedExecutionPayloadBid.message.builderIndex = 42;
+      const extraBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+      extraBlock.message.body.graffiti = Buffer.alloc(32, 1);
       const httpClient = new HttpClient({baseUrl});
       const client = getClient(gloasConfig, httpClient);
 
-      const res = await client.publishBlockEquivocation({selfBuiltBlock, builderBlock, builderPeersBps: 4000});
+      const res = await client.publishBlockEquivocation({
+        selfBuiltBlock,
+        builderBlock,
+        extraBlocks: [extraBlock],
+        builderPeersBps: 4000,
+      });
 
       expect(res.ok).toBe(true);
       expect(mockApi.publishBlockEquivocation).toHaveBeenCalledOnce();
@@ -159,6 +166,8 @@ describe("beacon / lodestar", () => {
         true
       );
       expect(ssz.gloas.SignedBeaconBlock.equals(args.builderBlock as typeof builderBlock, builderBlock)).toBe(true);
+      expect(args.extraBlocks).toHaveLength(1);
+      expect(ssz.gloas.SignedBeaconBlock.equals(args.extraBlocks?.[0] as typeof extraBlock, extraBlock)).toBe(true);
     });
   });
 });

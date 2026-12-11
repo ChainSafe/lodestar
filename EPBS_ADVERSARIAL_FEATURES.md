@@ -55,6 +55,9 @@ proposer selects an external builder bid, split the network into two disjoint pe
 sets, gossiping a valid self-built block to the majority and the builder block to
 the minority so the view splits and resolves to the self-built block, sized by
 `--adversarial.equivocate.builderBlockPeersBps` (default 4000 = 40%); default false).
+`--adversarial.equivocate.blockCount` (default 2) raises the number of conflicting
+blocks: every block beyond the first two is another self-built sibling with its own
+share of the minority peers.
 Sixth: `--adversarial.withhold.executionPayload` (Tier 1 #1, publish a self-built
 beacon block but never its execution payload envelope; default false). Seventh:
 `--adversarial.delay.executionPayload` (Tier 1 #2, publish a self-built beacon
@@ -309,6 +312,19 @@ split heals to it over later slots. Publishing both blocks simultaneously to
 disjoint sets is essential: publishing either block first lets it relay network-
 wide and win outright (an earlier flood-then-seed version failed for exactly this
 reason, see git history).
+
+More than two blocks: `blockCount` (default 2) is the total number of conflicting
+blocks. Each block beyond the self-built and the builder block is one more
+self-built sibling on the same parent that differs only in graffiti (`#3 <graffiti>`,
+`#4 <graffiti>`, ...), signed without slashing protection. The minority peers
+(`builderBlockPeersBps` of all peers, rounded down) are dealt round-robin to the
+builder block and the extra siblings, so every non-canonical block gets its own
+disjoint peer set and the self-built block keeps the rest. A block that gets no
+peer is not published, so the node needs at least `blockCount - 1` minority peers
+to get all of them out: with 5 blocks and the default 40% that is 10 peers, with
+few peers raise `builderBlockPeersBps`. Only the canonical self-built block reveals
+its payload. The siblings are produced one after the other before anything is
+published, so each one delays the proposal by one block production.
 
 - Effect: tests block dedup, proposer slashing, split-view fork choice (a real
   competing fork that must lose), and how the bid-to-envelope binding copes with a

@@ -260,9 +260,9 @@ export class WorkerNetworkCore implements INetworkCore {
   publishGossipPartition(
     topic: string,
     majorityData: Uint8Array,
-    minorityData: Uint8Array,
+    minorityData: Uint8Array[],
     minorityBps: number
-  ): Promise<{majorityPeers: number; minorityPeers: number}> {
+  ): Promise<{majorityPeers: number; minorityPeers: number[]}> {
     return this.getApi().publishGossipPartition(topic, majorityData, minorityData, minorityBps);
   }
 

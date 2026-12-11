@@ -425,6 +425,109 @@ describe("BlockDutiesService", () => {
     expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
   });
 
+  it("Should add self-built siblings with a distinct graffiti up to the equivocation block count", async () => {
+    const slot = 1;
+    const config = createChainForkConfig({
+      ...mainnetConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+    });
+    const clock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      null
+    );
+    const blockService = new BlockProposingService(config, loggerVc, api, clock, validatorStore, dutiesService, null, {
+      broadcastValidation: routes.beacon.BroadcastValidation.gossip,
+      blindedLocal: false,
+      payloadLocal: true,
+      adversarialEquivocateBlockProposal: true,
+      adversarialEquivocateBlockCount: 4,
+    });
+
+    const builderBlock = ssz.gloas.BeaconBlock.defaultValue();
+    builderBlock.slot = slot;
+    builderBlock.body.signedExecutionPayloadBid.message.builderIndex = 42;
+    const {signature} = ssz.gloas.SignedBeaconBlock.defaultValue();
+
+    validatorStore.signRandao.mockResolvedValue(builderBlock.body.randaoReveal);
+    validatorStore.signBlock.mockImplementation(
+      async (_pubkey, signableBlock) => ({message: signableBlock, signature}) as SignedBeaconBlock
+    );
+    validatorStore.signBlockForEquivocation.mockImplementation(
+      async (_pubkey, conflictingBlock) => ({message: conflictingBlock, signature}) as SignedBeaconBlock
+    );
+    validatorStore.getBuilderSelectionParams.mockReturnValue({
+      selection: routes.validator.BuilderSelection.MaxProfit,
+      boostFactor: BigInt(100),
+    });
+    validatorStore.getBuilderMinBid.mockReturnValue(0n);
+    validatorStore.getResolvedBuilderEntries.mockReturnValue([]);
+    validatorStore.getGraffiti.mockReturnValue("deathstar");
+    validatorStore.getFeeRecipient.mockReturnValue("0x00");
+    validatorStore.strictFeeRecipientCheck.mockReturnValue(false);
+
+    const envelope = ssz.gloas.ExecutionPayloadEnvelope.defaultValue();
+    validatorStore.signExecutionPayloadEnvelope.mockResolvedValue({message: envelope, signature});
+    api.validator.getExecutionPayloadEnvelope.mockResolvedValue(
+      mockApiResponse({data: envelope, meta: {version: ForkName.gloas}})
+    );
+    api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(mockApiResponse({}));
+    api.lodestar.publishBlockEquivocation.mockResolvedValue(mockApiResponse({}));
+
+    // The first request selects the builder bid, every later one is a self-build that carries the requested graffiti
+    api.validator.produceBlockV4.mockReset();
+    api.validator.produceBlockV4.mockImplementation(async ({graffiti}) => {
+      const block = ssz.gloas.BeaconBlock.clone(builderBlock);
+      if (api.validator.produceBlockV4.mock.calls.length > 1) {
+        block.body.signedExecutionPayloadBid.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
+        block.body.graffiti = Buffer.concat([Buffer.from(graffiti ?? ""), Buffer.alloc(32)], 32);
+      }
+      return mockApiResponse({
+        data: block,
+        meta: {
+          version: ForkName.gloas,
+          executionPayloadValue: BigInt(1),
+          consensusBlockValue: BigInt(0),
+          executionPayloadIncluded: false,
+        },
+      });
+    });
+
+    await blockService["createAndPublishBlockGloas"](pubkeys[0], slot);
+
+    expect(api.validator.produceBlockV4.mock.calls.map(([args]) => args.graffiti)).toEqual([
+      "deathstar",
+      "deathstar",
+      "#3 deathstar",
+      "#4 deathstar",
+    ]);
+
+    // Only the canonical self-built block goes through slashing protection
+    expect(validatorStore.signBlock).toHaveBeenCalledOnce();
+    expect(validatorStore.signBlockForEquivocation).toHaveBeenCalledTimes(3);
+
+    expect(api.lodestar.publishBlockEquivocation).toHaveBeenCalledOnce();
+    const [{selfBuiltBlock, builderBlock: publishedBuilderBlock, extraBlocks}] =
+      api.lodestar.publishBlockEquivocation.mock.calls[0];
+    expect(ssz.gloas.BeaconBlock.equals(publishedBuilderBlock.message as typeof builderBlock, builderBlock)).toBe(true);
+    const blockRoots = [selfBuiltBlock, publishedBuilderBlock, ...(extraBlocks ?? [])].map((signedBlock) =>
+      toHexString(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(signedBlock.message))
+    );
+    expect(new Set(blockRoots).size).toBe(4);
+    expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+  });
+
   it("Should publish a self-built beacon block without revealing its execution payload", async () => {
     const slot = 1;
     const {blockService} = setupGloasSelfBuild({adversarialWithholdExecutionPayload: true});

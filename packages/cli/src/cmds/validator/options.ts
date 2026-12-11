@@ -59,6 +59,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     payloadLocal?: boolean;
     "adversarial.equivocate.blockProposal"?: boolean;
     "adversarial.equivocate.builderBlockPeersBps"?: number;
+    "adversarial.equivocate.blockCount"?: number;
     "adversarial.withhold.executionPayload"?: boolean;
     "adversarial.delay.executionPayload"?: boolean;
     "adversarial.delay.executionPayloadBps"?: number;
@@ -352,6 +353,15 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description:
       "ADVERSARIAL (devnet test only): fraction of peers (basis points) to seed with the builder block during a proposer equivocation; keep it below 5000 (half) so the self-built block still wins fork choice while the seeded minority forms a split-view fork",
     default: 4000,
+    group: "adversarial",
+  },
+
+  "adversarial.equivocate.blockCount": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): total number of conflicting blocks to publish during a proposer equivocation; blocks beyond the self-built and the builder block are self-built siblings with a distinct graffiti, which share the builderBlockPeersBps fraction of peers evenly with the builder block",
+    default: 2,
     group: "adversarial",
   },
 

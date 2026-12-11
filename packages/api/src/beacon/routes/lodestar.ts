@@ -436,12 +436,18 @@ export type Endpoints = {
   /**
    * ADVERSARIAL (devnet test only): perform a proposer equivocation split. Imports the self-built (canonical)
    * block locally, then gossips it to the majority of peers and the builder block to the disjoint
-   * `builderPeersBps` minority, so the network's view splits and resolves to the self-built block. The request
-   * body carries [selfBuiltBlock, builderBlock].
+   * `builderPeersBps` minority, so the network's view splits and resolves to the self-built block. Any
+   * `extraBlocks` share that minority evenly with the builder block. The request body carries
+   * [selfBuiltBlock, builderBlock, ...extraBlocks].
    */
   publishBlockEquivocation: Endpoint<
     "POST",
-    {selfBuiltBlock: SignedBeaconBlock; builderBlock: SignedBeaconBlock; builderPeersBps: number},
+    {
+      selfBuiltBlock: SignedBeaconBlock;
+      builderBlock: SignedBeaconBlock;
+      extraBlocks?: SignedBeaconBlock[];
+      builderPeersBps: number;
+    },
     {body: unknown; headers: {[MetaHeader.Version]: string}; query: {builder_peers_bps: number}},
     EmptyResponseData,
     EmptyMeta
@@ -728,31 +734,43 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/lodestar/publish_block_equivocation",
       method: "POST",
       req: {
-        writeReqJson: ({selfBuiltBlock, builderBlock, builderPeersBps}) => {
+        writeReqJson: ({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps}) => {
           const fork = config.getForkName(selfBuiltBlock.message.slot);
           return {
-            body: ArrayOf(sszTypesFor(fork).SignedBeaconBlock).toJson([selfBuiltBlock, builderBlock]),
+            body: ArrayOf(sszTypesFor(fork).SignedBeaconBlock).toJson([
+              selfBuiltBlock,
+              builderBlock,
+              ...(extraBlocks ?? []),
+            ]),
             headers: {[MetaHeader.Version]: fork},
             query: {builder_peers_bps: builderPeersBps},
           };
         },
         parseReqJson: ({body, headers, query}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
-          const [selfBuiltBlock, builderBlock] = ArrayOf(sszTypesFor(fork).SignedBeaconBlock).fromJson(body);
-          return {selfBuiltBlock, builderBlock, builderPeersBps: query.builder_peers_bps};
+          const [selfBuiltBlock, builderBlock, ...extraBlocks] = ArrayOf(sszTypesFor(fork).SignedBeaconBlock).fromJson(
+            body
+          );
+          return {selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps: query.builder_peers_bps};
         },
-        writeReqSsz: ({selfBuiltBlock, builderBlock, builderPeersBps}) => {
+        writeReqSsz: ({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps}) => {
           const fork = config.getForkName(selfBuiltBlock.message.slot);
           return {
-            body: ArrayOf(sszTypesFor(fork).SignedBeaconBlock).serialize([selfBuiltBlock, builderBlock]),
+            body: ArrayOf(sszTypesFor(fork).SignedBeaconBlock).serialize([
+              selfBuiltBlock,
+              builderBlock,
+              ...(extraBlocks ?? []),
+            ]),
             headers: {[MetaHeader.Version]: fork},
             query: {builder_peers_bps: builderPeersBps},
           };
         },
         parseReqSsz: ({body, headers, query}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
-          const [selfBuiltBlock, builderBlock] = ArrayOf(sszTypesFor(fork).SignedBeaconBlock).deserialize(body);
-          return {selfBuiltBlock, builderBlock, builderPeersBps: query.builder_peers_bps};
+          const [selfBuiltBlock, builderBlock, ...extraBlocks] = ArrayOf(
+            sszTypesFor(fork).SignedBeaconBlock
+          ).deserialize(body);
+          return {selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps: query.builder_peers_bps};
         },
         schema: {
           body: Schema.ObjectArray,

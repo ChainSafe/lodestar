@@ -351,8 +351,8 @@ export function getLodestarApi({
     },
 
     // ADVERSARIAL (devnet test only): proposer equivocation split. Import the self-built (canonical) block
-    // locally, gossip it to the majority of peers and the builder block to the disjoint minority.
-    async publishBlockEquivocation({selfBuiltBlock, builderBlock, builderPeersBps}) {
+    // locally, gossip it to the majority of peers and the builder block and extra blocks to the disjoint minority.
+    async publishBlockEquivocation({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps}) {
       const seenTimestampSec = Date.now() / 1000;
       const slot = selfBuiltBlock.message.slot;
       const fork = config.getForkName(slot);
@@ -378,8 +378,13 @@ export function getLodestarApi({
         });
       }
 
-      // Split the network: self-built (canonical) to the majority, builder block to the disjoint minority.
-      await network.publishBeaconBlockPartition(selfBuiltBlock, builderBlock, builderPeersBps);
+      // Split the network: self-built (canonical) to the majority, every other block to its own share of the
+      // disjoint minority.
+      await network.publishBeaconBlockPartition(
+        selfBuiltBlock,
+        [builderBlock, ...(extraBlocks ?? [])],
+        builderPeersBps
+      );
 
       // Import the self-built block locally so this node follows it and can reveal its payload envelope.
       await chain.processBlock(blockForImport, {}).catch((e) => {
