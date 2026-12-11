@@ -10,7 +10,7 @@ import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js
 import {PayloadError, PayloadErrorCode, PayloadErrorType} from "../../../../src/chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
-import {DataColumnSidecarErrorCode} from "../../../../src/chain/errors/index.js";
+import {BlockError, BlockErrorCode, DataColumnSidecarErrorCode} from "../../../../src/chain/errors/index.js";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 import {Batch, BatchStatus} from "../../../../src/sync/range/batch.js";
@@ -49,6 +49,80 @@ vi.mock("../../../../src/sync/utils/downloadByRange.js", async (importActual) =>
 describe("sync / range / per-block processing", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each([
+    {name: "known peer", peer: "peer-a", replaced: false, removedSlots: [1, 2, 3]},
+    {name: "replaced rejected input", peer: "peer-a", replaced: true, removedSlots: [1, 3]},
+    {name: "unknown peer", peer: undefined, replaced: false, removedSlots: [2]},
+  ])("evicts cached batch inputs after signature verification fails: $name", async ({peer, replaced, removedSlots}) => {
+    const chain = getMockedBeaconChain({config: gloasForkConfig});
+    const state = {
+      forkName: ForkName.gloas,
+      latestBlockHeader: ssz.phase0.BeaconBlockHeader.defaultValue(),
+      latestExecutionPayloadBid: ssz.gloas.ExecutionPayloadBid.defaultValue(),
+    } as IBeaconStateViewGloas;
+    chain.getHeadState.mockReturnValue(state);
+    const rangeSync = new RangeSync({
+      chain,
+      network: getMockedNetwork(),
+      config: chain.config,
+      logger: chain.logger,
+      metrics: null,
+    });
+    const status = ssz.fulu.Status.defaultValue();
+    rangeSync.addPeer(validPeerIdStr, status, {...status, finalizedEpoch: 1});
+    const {processChainSegment} = vi.mocked(SyncChain).mock.calls[0][3];
+
+    function createInput(slot: number, peerIdStr?: string): BlockInputNoData {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slot;
+      return BlockInputNoData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.gloas,
+        daOutOfRange: false,
+        source: BlockInputSource.byRange,
+        seenTimestampSec: 0,
+        peerIdStr,
+      });
+    }
+
+    const rejected = createInput(2, peer);
+    const verified = createInput(4, peer);
+    const imported = createInput(5, peer);
+    const replacedSibling = createInput(6, peer);
+    const blocks = [
+      createInput(1, peer),
+      rejected,
+      createInput(3, peer),
+      verified,
+      imported,
+      replacedSibling,
+      createInput(7, "peer-b"),
+    ];
+    const cached = new Map(blocks.map((input) => [input.blockRootHex, input]));
+    cached.set(replacedSibling.blockRootHex, createInput(replacedSibling.slot, peer));
+    if (replaced) cached.set(rejected.blockRootHex, createInput(rejected.slot, peer));
+    chain.seenBlockInputCache.get.mockImplementation((root) => cached.get(root));
+    chain.seenBlockInputCache.isVerifiedProposerSignature.mockImplementation((slot, root, signature) =>
+      [verified, rejected].some(
+        (b) => b.slot === slot && b.blockRootHex === root && b.getBlock().signature === signature
+      )
+    );
+    chain.forkChoice.hasBlockHex.mockImplementation((root) => root === imported.blockRootHex);
+    const error = new BlockError(rejected.getBlock(), {code: BlockErrorCode.INVALID_SIGNATURE, state});
+    chain.processChainSegment = vi.fn().mockRejectedValue(error);
+
+    await expect(processChainSegment(blocks, new Map(), RangeSyncType.Head)).rejects.toBe(error);
+    const removed = blocks.filter((b) => removedSlots.includes(b.slot));
+    expect(chain.seenBlockInputCache.remove.mock.calls).toEqual(removed.map((b) => [b.blockRootHex]));
+    for (const b of removed) {
+      expect(chain.logger.debug).toHaveBeenCalledWith(
+        "Evicted cached block after range signature verification failed",
+        expect.objectContaining({slot: b.slot, root: b.blockRootHex, peer: peer ?? "unknown", code: error.type.code})
+      );
+    }
   });
 
   it.each([

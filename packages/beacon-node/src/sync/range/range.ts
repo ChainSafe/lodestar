@@ -253,7 +253,36 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
         }
       }
     } catch (e) {
-      if (
+      if (e instanceof BlockError && e.type.code === BlockErrorCode.INVALID_SIGNATURE) {
+        const rejected = blocks.find((block) => block.slot === e.signedBlock.message.slot);
+        if (rejected) {
+          const peer = rejected.getBlockSource().peerIdStr;
+          const cache = this.chain.seenBlockInputCache;
+          for (const input of blocks) {
+            if (cache.get(input.blockRootHex) !== input) continue;
+            const {peerIdStr, source} = input.getBlockSource();
+            // The rejected block can have a verified proposer signature but fail on a signature in its body.
+            if (
+              input !== rejected &&
+              (peer === undefined ||
+                peerIdStr !== peer ||
+                this.chain.forkChoice.hasBlockHex(input.blockRootHex) ||
+                cache.isVerifiedProposerSignature(input.slot, input.blockRootHex, input.getBlock().signature))
+            ) {
+              continue;
+            }
+            cache.remove(input.blockRootHex);
+            this.logger.debug("Evicted cached block after range signature verification failed", {
+              slot: input.slot,
+              root: input.blockRootHex,
+              peer: peerIdStr ?? "unknown",
+              source,
+              rejectedSlot: rejected.slot,
+              code: e.type.code,
+            });
+          }
+        }
+      } else if (
         e instanceof PayloadError &&
         (e.type.code === PayloadErrorCode.INVALID_SIGNATURE ||
           e.type.code === PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR ||
