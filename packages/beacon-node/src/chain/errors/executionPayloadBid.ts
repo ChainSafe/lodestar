@@ -10,6 +10,7 @@ export enum ExecutionPayloadBidErrorCode {
   BID_LIMIT_REACHED = "EXECUTION_PAYLOAD_BID_ERROR_BID_LIMIT_REACHED",
   BID_TOO_LOW = "EXECUTION_PAYLOAD_BID_ERROR_BID_TOO_LOW",
   BID_TOO_HIGH = "EXECUTION_PAYLOAD_BID_ERROR_BID_TOO_HIGH",
+  BID_TOO_HIGH_WITH_PARENT_PAYMENT = "EXECUTION_PAYLOAD_BID_ERROR_BID_TOO_HIGH_WITH_PARENT_PAYMENT",
   BUILDER_MAY_EXIT = "EXECUTION_PAYLOAD_BID_ERROR_BUILDER_MAY_EXIT",
   TOO_MANY_KZG_COMMITMENTS = "EXECUTION_PAYLOAD_BID_ERROR_TOO_MANY_KZG_COMMITMENTS",
   UNKNOWN_BLOCK_ROOT = "EXECUTION_PAYLOAD_BID_ERROR_UNKNOWN_BLOCK_ROOT",
@@ -54,6 +55,12 @@ export type ExecutionPayloadBidErrorType =
     }
   | {code: ExecutionPayloadBidErrorCode.BID_TOO_LOW; bidValue: number; currentHighestBid: number}
   | {code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH; bidValue: number; builderBalance: number}
+  | {
+      code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH_WITH_PARENT_PAYMENT;
+      bidValue: number;
+      parentBidValue: number;
+      builderBalance: number;
+    }
   | {
       code: ExecutionPayloadBidErrorCode.BUILDER_MAY_EXIT;
       builderIndex: BuilderIndex;

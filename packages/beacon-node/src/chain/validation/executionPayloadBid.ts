@@ -350,6 +350,22 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // [IGNORE] The builder can also cover the payment of a full parent older than the previous epoch
+  const parentBid = state.latestExecutionPayloadBid;
+  if (
+    byteArrayEquals(bid.parentBlockHash, parentBid.blockHash) &&
+    bid.builderIndex === parentBid.builderIndex &&
+    computeEpochAtSlot(parentBlock.slot) < bidEpoch - 1 &&
+    !state.canBuilderCoverBid(bid.builderIndex, bid.value + parentBid.value)
+  ) {
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH_WITH_PARENT_PAYMENT,
+      bidValue: bid.value,
+      parentBidValue: parentBid.value,
+      builderBalance: builder.balance,
+    });
+  }
+
   // [REJECT] `bid.prev_randao` is the correct RANDAO mix -- i.e. validate that
   // `bid.prev_randao == get_randao_mix(parent_state, get_current_epoch(parent_state))`.
   const randaoMix = state.getRandaoMix(computeEpochAtSlot(state.slot));
