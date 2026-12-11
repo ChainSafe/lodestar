@@ -16,7 +16,7 @@ import {
 import {IJsonRpcHttpClient, JsonRpcHttpClientEventEmitter, ReqOpts} from "./jsonRpcHttpClient.js";
 import {GetPayloadResult, IEngineTransport} from "./transport.js";
 import {
-  BLOB_AND_PROOF_V2_RPC_BYTES,
+  BLOB_BYTES,
   EngineApiRpcParamTypes,
   EngineApiRpcReturnTypes,
   ExecutionPayloadBodyV2,
@@ -209,8 +209,8 @@ export class JsonRpcEngineTransport implements IEngineTransport {
       }
 
       for (const [i, buffer] of buffers.entries()) {
-        if (buffer.length !== BLOB_AND_PROOF_V2_RPC_BYTES) {
-          throw Error(`Invalid buffer[${i}] length=${buffer.length} expected=${BLOB_AND_PROOF_V2_RPC_BYTES}`);
+        if (buffer.length !== BLOB_BYTES) {
+          throw Error(`Invalid buffer[${i}] length=${buffer.length} expected=${BLOB_BYTES}`);
         }
       }
     }

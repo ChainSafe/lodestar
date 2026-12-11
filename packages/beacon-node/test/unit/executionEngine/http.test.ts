@@ -5,7 +5,8 @@ import {BYTES_PER_FIELD_ELEMENT, CELLS_PER_EXT_BLOB, FIELD_ELEMENTS_PER_BLOB, Fo
 import {toHex} from "@lodestar/utils";
 import {defaultExecutionEngineHttpOpts} from "../../../src/execution/engine/http.js";
 import {
-  BLOB_AND_PROOF_V2_RPC_BYTES,
+  BLOB_BYTES,
+  PROOF_BYTES,
   parseExecutionPayload,
   serializeExecutionPayload,
   serializeExecutionPayloadBodyV2,
@@ -241,7 +242,7 @@ describe("ExecutionEngine / http", () => {
     const versionedHash = `0x${"01".repeat(32)}`;
     returnValue = {jsonrpc: "2.0", id: 67, result: [{blob: toHex(blob), proofs}]};
     // GetBlobsTracker preallocates one buffer per max blobs of the epoch, not per requested hash
-    const buffers = [new Uint8Array(BLOB_AND_PROOF_V2_RPC_BYTES), new Uint8Array(BLOB_AND_PROOF_V2_RPC_BYTES)];
+    const buffers = [new Uint8Array(BLOB_BYTES), new Uint8Array(BLOB_BYTES)];
 
     const res = await executionEngine.getBlobs(
       ForkName.fulu,
@@ -254,6 +255,19 @@ describe("ExecutionEngine / http", () => {
     expect(res?.[0].blob.buffer).toBe(buffers[0].buffer);
     expect(res?.[0].blob[0]).toBe(0x11);
     expect(res?.[0].proofs.length).toBe(CELLS_PER_EXT_BLOB);
+    // proofs are stored in cached sidecars, they must not alias the pooled buffer reused by the next getBlobsV2
+    expect(res?.[0].proofs[0].buffer).not.toBe(buffers[0].buffer);
+  });
+
+  it("getBlobsV2 rejects preallocated buffers that are not exactly one blob", async () => {
+    const versionedHash = Uint8Array.from(Buffer.from("01".repeat(32), "hex"));
+    const blobAndProofsBytes = BLOB_BYTES + PROOF_BYTES * CELLS_PER_EXT_BLOB;
+    for (const length of [BLOB_BYTES - 1, blobAndProofsBytes]) {
+      await expect(
+        executionEngine.getBlobs(ForkName.fulu, [versionedHash], [new Uint8Array(length)]),
+        `buffer length ${length}`
+      ).rejects.toThrow("Invalid buffer[0]");
+    }
   });
 
   it("error - unknown payload", async () => {

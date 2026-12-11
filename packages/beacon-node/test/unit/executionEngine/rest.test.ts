@@ -30,7 +30,7 @@ import {
   engineSszTypes,
   executionForkName,
 } from "../../../src/execution/engine/sszTypes.js";
-import {BLOB_AND_PROOF_V2_RPC_BYTES, serializeExecutionRequestsToBytes} from "../../../src/execution/engine/types.js";
+import {BLOB_BYTES, serializeExecutionRequestsToBytes} from "../../../src/execution/engine/types.js";
 import {numToQuantity} from "../../../src/execution/engine/utils.js";
 import {IExecutionEngine, initializeExecutionEngine} from "../../../src/execution/index.js";
 
@@ -557,7 +557,7 @@ describe("ExecutionEngine / rest", () => {
       const engine = createEngine();
       const proofs = Array.from({length: 128}, () => proof);
       sszResponse.body = BlobsV2Response.serialize({entries: [{available: true, contents: {blob, proofs}}]});
-      const buffers = [new Uint8Array(BLOB_AND_PROOF_V2_RPC_BYTES)];
+      const buffers = [new Uint8Array(BLOB_BYTES)];
 
       const res = await engine.getBlobs(ForkName.fulu, [hash], buffers);
 
