@@ -124,7 +124,7 @@ export const defaultChainOptions: IChainOptions = {
   // for attestation validation, having this value ensures we don't have to regen states most of the time
   maxSkipSlots: 32,
   disableProposerSlashings: false,
-  limitAttesterSlashingIndices: false,
+  limitAttesterSlashingIndices: true,
   // should be less than or equal to MIN_SIGNATURE_SETS_TO_BATCH_VERIFY
   minSameMessageSignatureSetsToBatch: 2,
   // as of Feb 2025, this option turned out to be very useful:
