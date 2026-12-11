@@ -14,7 +14,6 @@ const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 /// Positions of `state`'s validator PQ registrations, built on first use
 fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     var registrations = try state.inner.get("validator_pq_registrations");
-    try registrations.commit();
     const len = try registrations.length();
     if (epoch_cache.pq_registration_positions) |rc| {
         // A clone drops uncommitted changes of its parent, so its positions may describe another list
@@ -23,6 +22,7 @@ fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconS
         epoch_cache.pq_registration_positions = null;
     }
 
+    try registrations.commit();
     const allocator = epoch_cache.allocator;
     var positions: PqRegistrationPositions = .{ .registrations_len = len };
     errdefer positions.deinit(allocator);
