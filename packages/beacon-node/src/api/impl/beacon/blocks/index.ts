@@ -37,7 +37,7 @@ import {
   isSignedExecutionPayloadEnvelopeContents,
   sszTypesFor,
 } from "@lodestar/types";
-import {fromHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
+import {fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource, isBlockInputColumns} from "../../../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ImportBlockOpts} from "../../../../chain/blocks/types.js";
@@ -80,6 +80,7 @@ import {isOptimisticBlock} from "../../../../util/forkChoice.js";
 import {kzg} from "../../../../util/kzg.js";
 import {promiseAllMaybeAsync} from "../../../../util/promises.js";
 import {ApiOptions} from "../../../options.js";
+import {ValidationError} from "../../errors.js";
 import {ApiModules} from "../../types.js";
 import {assertUniqueItems} from "../../utils.js";
 import {getBlockResponse, toBeaconHeaderResponse} from "./utils.js";
@@ -510,13 +511,19 @@ export function getBeaconBlockApi(
       let finalized = true;
 
       const result: routes.beacon.BlockHeaderResponse[] = [];
-      if (parentRoot) {
+      if (parentRoot !== undefined) {
+        if (!isRootHex(parentRoot)) {
+          throw new ValidationError(`Invalid parent root '${parentRoot}'`, "parentRoot");
+        }
+        parentRoot = parentRoot.toLowerCase();
         let finalizedRoot: RootHex | null = null;
         const finalizedBlock = await db.blockArchive.getByParentRoot(fromHex(parentRoot));
         if (finalizedBlock) {
           const header = toBeaconHeaderResponse(config, finalizedBlock, true);
           finalizedRoot = toRootHex(header.root);
-          result.push(header);
+          if (slot === undefined || finalizedBlock.message.slot === slot) {
+            result.push(header);
+          }
         }
         const nonFinalizedBlocks = chain.forkChoice.getBlockSummariesByParentRoot(parentRoot);
         await Promise.all(
@@ -526,7 +533,7 @@ export function getBeaconBlockApi(
               return;
             }
             const blockResult = await chain.getBlockByRoot(summary.blockRoot);
-            if (blockResult) {
+            if (blockResult && (slot === undefined || blockResult.block.message.slot === slot)) {
               // There is no canonical block at the slot of a child that was reorged out by a later sibling
               const canonical = chain.forkChoice.getCanonicalBlockAtSlot(blockResult.block.message.slot);
               result.push(
@@ -541,55 +548,50 @@ export function getBeaconBlockApi(
             }
           })
         );
-        return {
-          data: result.filter((item) => slot === undefined || item.header.message.slot === slot),
-          meta: {executionOptimistic, finalized},
-        };
+        return {data: result, meta: {executionOptimistic, finalized}};
       }
 
       const headSlot = chain.forkChoice.getHead().slot;
-      if (!parentRoot && slot === undefined) {
+      if (slot === undefined) {
         slot = headSlot;
       }
 
-      if (slot !== undefined) {
-        // future slot
-        if (slot > headSlot) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
+      // future slot
+      if (slot > headSlot) {
+        return {data: [], meta: {executionOptimistic: false, finalized: false}};
+      }
 
-        let canonicalRoot: RootHex | null = null;
-        const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
-        if (canonicalBlock) {
-          const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
-          canonicalRoot = toRootHex(header.root);
-          result.push(header);
-          if (!canonicalBlock.finalized) {
-            finalized = false;
+      let canonicalRoot: RootHex | null = null;
+      const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
+      if (canonicalBlock) {
+        const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
+        canonicalRoot = toRootHex(header.root);
+        result.push(header);
+        if (!canonicalBlock.finalized) {
+          finalized = false;
+        }
+      }
+
+      // Non-canonical blocks at the slot, also if the canonical chain skipped it
+      await Promise.all(
+        chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
+          if (isOptimisticBlock(summary)) {
+            executionOptimistic = true;
           }
-        }
 
-        // Non-canonical blocks at the slot, also if the canonical chain skipped it
-        await Promise.all(
-          chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
-            if (isOptimisticBlock(summary)) {
-              executionOptimistic = true;
+          if (summary.blockRoot !== canonicalRoot) {
+            const blockResult = await chain.getBlockByRoot(summary.blockRoot);
+            if (blockResult) {
+              result.push(toBeaconHeaderResponse(config, blockResult.block));
+              finalized = false;
             }
+          }
+        })
+      );
 
-            if (summary.blockRoot !== canonicalRoot) {
-              const blockResult = await chain.getBlockByRoot(summary.blockRoot);
-              if (blockResult) {
-                result.push(toBeaconHeaderResponse(config, blockResult.block));
-                finalized = false;
-              }
-            }
-          })
-        );
-
-        // skip slot
-        if (result.length === 0) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
+      // skip slot
+      if (result.length === 0) {
+        return {data: [], meta: {executionOptimistic: false, finalized: false}};
       }
 
       return {

@@ -3,9 +3,9 @@ import {ChainForkConfig} from "@lodestar/config";
 import {IForkChoice} from "@lodestar/fork-choice";
 import {blockToHeader} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot} from "@lodestar/types";
+import {isRootHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/interface.js";
 import {GENESIS_SLOT} from "../../../../constants/index.js";
-import {rootHexRegex} from "../../../../execution/engine/utils.js";
 import {ApiError, ValidationError} from "../../errors.js";
 
 export function toBeaconHeaderResponse(
@@ -42,7 +42,7 @@ export function resolveBlockId(forkChoice: IForkChoice, blockId: routes.beacon.B
   }
 
   if (blockId.startsWith("0x")) {
-    if (!rootHexRegex.test(blockId)) {
+    if (!isRootHex(blockId)) {
       throw new ValidationError(`Invalid block id '${blockId}'`, "blockId");
     }
     return blockId;

@@ -113,5 +113,6 @@ export {
   bytesToBigInt,
   bytesToInt,
   intToBytes,
+  isRootHex,
   xor,
 } from "./browser.js";

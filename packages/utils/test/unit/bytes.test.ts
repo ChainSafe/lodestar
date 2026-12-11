@@ -5,6 +5,7 @@ import {
   fromHex,
   fromHexInto,
   intToBytes,
+  isRootHex,
   toHex,
   toPubkeyHex,
   toRootHex,
@@ -92,6 +93,28 @@ describe("toRootHex", () => {
       expect(toRootHex(input)).toBe(output);
     });
   }
+});
+
+describe("isRootHex", () => {
+  it.each([
+    ["lowercase", `0x${"00".repeat(32)}`],
+    ["uppercase", `0x${"AB".repeat(32)}`],
+    ["mixed case", `0x${"0123456789abcdef".repeat(2)}${"0123456789ABCDEF".repeat(2)}`],
+  ])("should accept valid root hex (%s)", (_label, input) => {
+    expect(isRootHex(input)).toBe(true);
+  });
+
+  it.each([
+    ["empty", ""],
+    ["prefix only", "0x"],
+    ["too short", `0x${"ab".repeat(31)}`],
+    ["too long", `0x${"ab".repeat(33)}`],
+    ["missing 0x prefix", "ab".repeat(32)],
+    ["uppercase 0X prefix", `0X${"ab".repeat(32)}`],
+    ["non-hex characters", `0x${"zz".repeat(32)}`],
+  ])("should reject invalid root hex (%s)", (_label, input) => {
+    expect(isRootHex(input)).toBe(false);
+  });
 });
 
 describe("toPubkeyHex", () => {
