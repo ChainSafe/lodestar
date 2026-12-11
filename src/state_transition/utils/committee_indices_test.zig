@@ -1,6 +1,7 @@
 //! Vector provenance:
-//!  - validation-order and error-path cases: written for this port; the
-//!    reference crashes on those inputs, so it has no equivalent
+//!  - validation-order and error-path cases: written for this port;
+//!    https://github.com/ChainSafe/swap-or-not-shuffle crashes on those
+//!    inputs, so it has no equivalent
 
 const std = @import("std");
 const committee_indices = @import("committee_indices.zig");
