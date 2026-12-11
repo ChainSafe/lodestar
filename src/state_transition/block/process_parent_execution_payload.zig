@@ -15,9 +15,7 @@ const processBuilderDepositRequest = @import("./process_builder_deposit_request.
 const processBuilderExitRequest = @import("./process_builder_exit_request.zig").processBuilderExitRequestWithIndex;
 const validator_pq = @import("./process_validator_pq_registration_request.zig");
 const processValidatorPqRegistrationRequest = validator_pq.processValidatorPqRegistrationRequest;
-const builder_pq = @import("./process_builder_pq_registration_request.zig");
-const IndexedBuilderPqRegistrations = builder_pq.IndexedBuilderPqRegistrations;
-const processBuilderPqRegistrationRequest = builder_pq.processBuilderPqRegistrationRequest;
+const processBuilderPqRegistrationRequest = @import("./process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
 const processSetSweepThresholdRequest = @import("./process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
@@ -208,13 +206,9 @@ pub fn applyParentExecutionPayload(
             errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
             try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, request);
         }
-        if (requests.builder_pq_registrations.items.len > 0) {
-            var indexed_builder_pq = try IndexedBuilderPqRegistrations(fork).init(allocator, io, state);
-            defer indexed_builder_pq.deinit();
-            for (requests.builder_pq_registrations.items, 0..) |*request, i| {
-                errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
-                try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed_builder.?, &indexed_builder_pq);
-            }
+        for (requests.builder_pq_registrations.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
+            try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed_builder.?);
         }
         for (requests.sweep_thresholds.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=sweep_thresholds index={d} parent_slot={d}", .{ i, parent_slot });
