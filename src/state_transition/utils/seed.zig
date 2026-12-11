@@ -16,10 +16,11 @@ const EffectiveBalanceIncrements = @import("../cache/effective_balance_increment
 const computeStartSlotAtEpoch = @import("./epoch.zig").computeStartSlotAtEpoch;
 const computeEpochAtSlot = @import("./epoch.zig").computeEpochAtSlot;
 const EpochShuffling = @import("./epoch_shuffling.zig").EpochShuffling;
-const CommitteeIndicesError = @import("swap_or_not_shuffle").CommitteeIndicesError;
-const computeProposerIndex = @import("swap_or_not_shuffle").computeProposerIndex;
-const computePtcIndicesInto = @import("swap_or_not_shuffle").computePtcIndicesInto;
-const computeSyncCommitteeIndicesInto = @import("swap_or_not_shuffle").computeSyncCommitteeIndicesInto;
+const committee_indices = @import("./committee_indices.zig");
+const CommitteeIndicesError = committee_indices.CommitteeIndicesError;
+const computeProposerIndex = committee_indices.computeProposerIndex;
+const computePtcIndicesInto = committee_indices.computePtcIndicesInto;
+const computeSyncCommitteeIndicesInto = committee_indices.computeSyncCommitteeIndicesInto;
 
 fn ProposerSlots(comptime fork_seq: ForkSeq) type {
     return struct {

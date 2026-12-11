@@ -1,4 +1,4 @@
-//! SHA-256 for the shuffle.
+//! SHA-256 for the shuffle and the committee sampling built on it.
 //!
 //! std compiles either its hardware or its portable SHA-256, chosen from the target CPU. Release
 //! binaries target a baseline CPU, which on most targets lacks the instructions, so std there is

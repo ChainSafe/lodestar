@@ -12,6 +12,7 @@ test "state_transition utils" {
     _ = @import("utils/block_root.zig");
     _ = @import("utils/bls.zig");
     _ = @import("utils/capella.zig");
+    _ = @import("utils/committee_indices.zig");
     _ = @import("utils/deposit.zig");
     _ = @import("utils/domain.zig");
     _ = @import("utils/electra.zig");
