@@ -1,5 +1,5 @@
 import {type ApiClient, routes} from "@lodestar/api";
-import {type BuilderIndex, type RootHex, type gloas, ssz} from "@lodestar/types";
+import {type BuilderIndex, type RootHex, type SignedExecutionPayloadEnvelope} from "@lodestar/types";
 import {LodestarError, defer, toRootHex} from "@lodestar/utils";
 import type {BidIdentity, BidLedger} from "./bidLedger.js";
 import type {BuilderSigner} from "./builderSigner.js";
@@ -30,7 +30,7 @@ export type EnvelopePublisherErrorType =
 export class EnvelopePublisherError extends LodestarError<EnvelopePublisherErrorType> {}
 
 export type EnvelopePublicationResult =
-  | {status: "published"; signedEnvelope: gloas.SignedExecutionPayloadEnvelope}
+  | {status: "published"; signedEnvelope: SignedExecutionPayloadEnvelope}
   | {status: "duplicate"};
 
 type ActivePublication = {
@@ -80,7 +80,8 @@ export class EnvelopePublisher {
       );
     }
 
-    const envelopeRoot = toRootHex(ssz.gloas.ExecutionPayloadEnvelope.hashTreeRoot(envelope));
+    const envelopeType = signer.config.getPostGloasForkTypes(identity.slot).ExecutionPayloadEnvelope;
+    const envelopeRoot = toRootHex(envelopeType.hashTreeRoot(envelope));
     ledger.recordReveal(identity.slot, identity.blockRoot, identity.blockHash, envelopeRoot);
     if (ledger.hasPublishedReveal(identity.blockRoot)) {
       return {status: "duplicate"};

@@ -2,10 +2,12 @@ import {routes} from "@lodestar/api";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   CONSOLIDATION_REQUEST_TYPE,
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   ForkPostFulu,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -66,7 +68,9 @@ export type ExecutionRequestType =
   | typeof WITHDRAWAL_REQUEST_TYPE
   | typeof CONSOLIDATION_REQUEST_TYPE
   | typeof BUILDER_DEPOSIT_REQUEST_TYPE
-  | typeof BUILDER_EXIT_REQUEST_TYPE;
+  | typeof BUILDER_EXIT_REQUEST_TYPE
+  | typeof VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE;
 
 export function isExecutionRequestType(type: number): type is ExecutionRequestType {
   return (
@@ -74,7 +78,9 @@ export function isExecutionRequestType(type: number): type is ExecutionRequestTy
     type === WITHDRAWAL_REQUEST_TYPE ||
     type === CONSOLIDATION_REQUEST_TYPE ||
     type === BUILDER_DEPOSIT_REQUEST_TYPE ||
-    type === BUILDER_EXIT_REQUEST_TYPE
+    type === BUILDER_EXIT_REQUEST_TYPE ||
+    type === VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE ||
+    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE
   );
 }
 
@@ -213,8 +219,8 @@ export interface IExecutionEngine {
     shouldOverrideBuilder?: boolean;
   }>;
 
-  /** Amsterdam: includes the block access list; REST returns null for bodies outside the Amsterdam era. */
-  getPayloadBodiesByHashV2(blockHash: DATA[]): Promise<(ExecutionPayloadBodyV2 | null)[]>;
+  /** Includes the block access list; REST returns null for bodies outside the era of `fork` */
+  getPayloadBodiesByHashV2(blockHash: DATA[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]>;
 
   getBlobs(
     fork: ForkPostFulu,

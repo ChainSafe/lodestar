@@ -2,13 +2,15 @@ import {describe, expect, it} from "vitest";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   CONSOLIDATION_REQUEST_TYPE,
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   MAX_DEPOSIT_REQUESTS_PER_PAYLOAD,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
-import {ExecutionRequests, gloas, ssz} from "@lodestar/types";
+import {ExecutionRequests, gloas, heze, ssz} from "@lodestar/types";
 import {fromHex, strip0xPrefix} from "@lodestar/utils";
 import {deserializeExecutionRequests, serializeExecutionRequests} from "../../../../src/execution/engine/types.js";
 
@@ -105,6 +107,32 @@ describe("execution / engine / types", () => {
       const serialized = serializeExecutionRequests(ForkName.electra, executionRequests);
 
       expect(serialized.length).toBe(0);
+    });
+
+    it("should serialize PQ registration requests post-heze and skip them pre-heze", () => {
+      const executionRequests: heze.ExecutionRequests = {
+        deposits: [],
+        withdrawals: [],
+        consolidations: [],
+        builderDeposits: [],
+        builderExits: [],
+        validatorPqRegistrations: [ssz.heze.ValidatorPQRegistrationRequest.defaultValue()],
+        builderPqRegistrations: [ssz.heze.BuilderPQRegistrationRequest.defaultValue()],
+      };
+
+      const serialized = serializeExecutionRequests(ForkName.heze, executionRequests).map(strip0xPrefix);
+
+      expect(serialized.length).toBe(2);
+      expect(Number(serialized[0].substring(0, 2))).toBe(VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE);
+      expect(Number(serialized[1].substring(0, 2))).toBe(BUILDER_PQ_REGISTRATION_REQUEST_TYPE);
+      expect(ssz.heze.ValidatorPQRegistrationRequests.deserialize(fromHex(serialized[0].slice(2)))).toEqual(
+        executionRequests.validatorPqRegistrations
+      );
+      expect(ssz.heze.BuilderPQRegistrationRequests.deserialize(fromHex(serialized[1].slice(2)))).toEqual(
+        executionRequests.builderPqRegistrations
+      );
+
+      expect(serializeExecutionRequests(ForkName.gloas, executionRequests).length).toBe(0);
     });
   });
 
@@ -223,6 +251,55 @@ describe("execution / engine / types", () => {
       expect(deserialized.deposits).toEqual(electraRequests.deposits);
       expect(deserialized.builderDeposits).toEqual([]);
       expect(deserialized.builderExits).toEqual([]);
+    });
+
+    it("should reject PQ registration requests pre-heze and deserialize them post-heze", () => {
+      const hezeRequests: heze.ExecutionRequests = {
+        deposits: [],
+        withdrawals: [],
+        consolidations: [],
+        builderDeposits: [],
+        builderExits: [],
+        validatorPqRegistrations: [
+          {
+            sourceAddress: new Uint8Array(20).fill(0x11),
+            validatorPubkey: new Uint8Array(48).fill(0x22),
+            pqData: new Uint8Array(72).fill(0x33),
+          },
+        ],
+        builderPqRegistrations: [
+          {
+            sourceAddress: new Uint8Array(20).fill(0x44),
+            builderPubkey: new Uint8Array(48).fill(0x55),
+            pqData: new Uint8Array(36).fill(0x66),
+          },
+        ],
+      };
+      const serialized = serializeExecutionRequests(ForkName.heze, hezeRequests);
+
+      const deserialized = deserializeExecutionRequests(ForkName.heze, serialized) as heze.ExecutionRequests;
+      expect(deserialized.validatorPqRegistrations).toEqual(hezeRequests.validatorPqRegistrations);
+      expect(deserialized.builderPqRegistrations).toEqual(hezeRequests.builderPqRegistrations);
+      expect(serializeExecutionRequests(ForkName.heze, deserialized)).toEqual(serialized);
+
+      expect(() => deserializeExecutionRequests(ForkName.gloas, serialized)).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
+    });
+
+    it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {
+      const electraRequests: ExecutionRequests = {
+        deposits: [ssz.electra.DepositRequest.defaultValue()],
+        withdrawals: [],
+        consolidations: [],
+      };
+      const serialized = serializeExecutionRequests(ForkName.electra, electraRequests);
+
+      const deserialized = deserializeExecutionRequests(ForkName.heze, serialized) as heze.ExecutionRequests;
+      expect(deserialized.deposits).toEqual(electraRequests.deposits);
+      expect(deserialized.builderDeposits).toEqual([]);
+      expect(deserialized.builderExits).toEqual([]);
+      expect(deserialized.validatorPqRegistrations).toEqual([]);
+      expect(deserialized.builderPqRegistrations).toEqual([]);
     });
   });
 });

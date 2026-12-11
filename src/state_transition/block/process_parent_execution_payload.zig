@@ -13,6 +13,9 @@ const processWithdrawalRequest = @import("./process_withdrawal_request.zig").pro
 const processConsolidationRequest = @import("./process_consolidation_request.zig").processConsolidationRequest;
 const processBuilderDepositRequest = @import("./process_builder_deposit_request.zig").processBuilderDepositRequestWithIndex;
 const processBuilderExitRequest = @import("./process_builder_exit_request.zig").processBuilderExitRequestWithIndex;
+const validator_pq = @import("./process_validator_pq_registration_request.zig");
+const processValidatorPqRegistrationRequest = validator_pq.processValidatorPqRegistrationRequest;
+const processBuilderPqRegistrationRequest = @import("./process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
 
@@ -37,24 +40,70 @@ pub fn processParentExecutionPayload(
     const requests = &block.body().inner.parent_execution_requests;
     const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
+        const pq_empty = if (comptime fork.gte(.heze))
+            requests.validator_pq_registrations.items.len == 0 and requests.builder_pq_registrations.items.len == 0
+        else
+            true;
         if (requests.deposits.items.len != 0 or
             requests.withdrawals.items.len != 0 or
             requests.consolidations.items.len != 0 or
             requests.builder_deposits.items.len != 0 or
-            requests.builder_exits.items.len != 0)
+            requests.builder_exits.items.len != 0 or
+            !pq_empty)
         {
-            try Diagnostics.fail(
-                diag,
-                error.ParentExecutionRequestsNotEmpty,
-                "deposits={d} withdrawals={d} consolidations={d} builder_deposits={d} builder_exits={d}",
-                .{ requests.deposits.items.len, requests.withdrawals.items.len, requests.consolidations.items.len, requests.builder_deposits.items.len, requests.builder_exits.items.len },
-            );
+            if (comptime fork.gte(.heze)) {
+                try Diagnostics.fail(
+                    diag,
+                    error.ParentExecutionRequestsNotEmpty,
+                    "deposits={d} withdrawals={d} consolidations={d} builder_deposits={d} builder_exits={d} validator_pq_registrations={d} builder_pq_registrations={d}",
+                    .{
+                        requests.deposits.items.len,
+                        requests.withdrawals.items.len,
+                        requests.consolidations.items.len,
+                        requests.builder_deposits.items.len,
+                        requests.builder_exits.items.len,
+                        requests.validator_pq_registrations.items.len,
+                        requests.builder_pq_registrations.items.len,
+                    },
+                );
+            } else {
+                try Diagnostics.fail(
+                    diag,
+                    error.ParentExecutionRequestsNotEmpty,
+                    "deposits={d} withdrawals={d} consolidations={d} builder_deposits={d} builder_exits={d}",
+                    .{ requests.deposits.items.len, requests.withdrawals.items.len, requests.consolidations.items.len, requests.builder_deposits.items.len, requests.builder_exits.items.len },
+                );
+            }
         }
         return;
     }
 
     var requests_root: [32]u8 = undefined;
-    try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
+    if (comptime fork.gte(.heze)) {
+        const parent_bid_slot = try parent_bid.get("slot");
+        if (computeEpochAtSlot(parent_bid_slot) < config.chain.HEZE_FORK_EPOCH) {
+            if (requests.validator_pq_registrations.items.len != 0 or requests.builder_pq_registrations.items.len != 0) {
+                try Diagnostics.fail(
+                    diag,
+                    error.PreHezeParentPqRegistrationsNotEmpty,
+                    "parent_bid_slot={d} validator_pq_registrations={d} builder_pq_registrations={d}",
+                    .{ parent_bid_slot, requests.validator_pq_registrations.items.len, requests.builder_pq_registrations.items.len },
+                );
+            }
+            const gloas_requests: ForkTypes(.gloas).ExecutionRequests.Type = .{
+                .deposits = requests.deposits,
+                .withdrawals = requests.withdrawals,
+                .consolidations = requests.consolidations,
+                .builder_deposits = requests.builder_deposits,
+                .builder_exits = requests.builder_exits,
+            };
+            try ForkTypes(.gloas).ExecutionRequests.value.hashTreeRoot(&gloas_requests, &requests_root);
+        } else {
+            try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
+        }
+    } else {
+        try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
+    }
     const expected_root = try parent_bid.getFieldRoot("execution_requests_root");
     if (!std.mem.eql(u8, &requests_root, expected_root)) {
         try Diagnostics.fail(
@@ -117,16 +166,37 @@ pub fn applyParentExecutionPayload(
         try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
     }
 
-    if (requests.builder_deposits.items.len > 0 or requests.builder_exits.items.len > 0) {
-        var indexed = try IndexedBuilderState(fork).init(allocator, io, state);
-        defer indexed.deinit();
+    const has_builder_pq_registrations = if (comptime fork.gte(.heze))
+        requests.builder_pq_registrations.items.len > 0
+    else
+        false;
+    var indexed_builder: ?IndexedBuilderState(fork) = if (requests.builder_deposits.items.len > 0 or
+        requests.builder_exits.items.len > 0 or
+        has_builder_pq_registrations)
+        try IndexedBuilderState(fork).init(allocator, io, state)
+    else
+        null;
+    defer if (indexed_builder) |*indexed| indexed.deinit();
+
+    if (indexed_builder) |*indexed| {
         for (requests.builder_deposits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderDepositRequest(fork, allocator, config, state, request, &indexed);
+            try processBuilderDepositRequest(fork, allocator, config, state, request, indexed);
         }
         for (requests.builder_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderExitRequest(fork, allocator, config, state, request, &indexed);
+            try processBuilderExitRequest(fork, allocator, config, state, request, indexed);
+        }
+    }
+
+    if (comptime fork.gte(.heze)) {
+        for (requests.validator_pq_registrations.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
+            try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, request);
+        }
+        for (requests.builder_pq_registrations.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
+            try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed_builder.?);
         }
     }
 

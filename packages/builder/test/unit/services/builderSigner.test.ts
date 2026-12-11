@@ -81,11 +81,11 @@ describe("BuilderSigner", () => {
   });
 
   describe("negative tests - different fork", () => {
-    const chainConfigOtherFork = getConfig(ForkName.gloas, 100);
+    const chainConfigOtherFork = getConfig(ForkName.heze);
     const beaconConfigOtherFork = createBeaconConfig(chainConfigOtherFork, genesisValidatorsRoot);
 
     it("does not verify envelope under a different fork", () => {
-      const envelope = ssz.gloas.ExecutionPayloadEnvelope.defaultValue();
+      const envelope = ssz.heze.ExecutionPayloadEnvelope.defaultValue();
 
       const signedEnvelope = builderSigner.signExecutionPayloadEnvelope(envelope);
 

@@ -92,6 +92,7 @@ describe("NativeBeaconStateView", () => {
     requests.builderExits.push(ssz.gloas.BuilderExitRequest.defaultValue());
     const postBinding = {forkName: "gloas", release: vi.fn()} as unknown as IBeaconStateViewNative;
     const binding = {
+      forkName: "gloas",
       withParentPayloadApplied: vi.fn(() => postBinding),
       release: vi.fn(),
     } as unknown as IBeaconStateViewNative;
@@ -102,6 +103,24 @@ describe("NativeBeaconStateView", () => {
     post.release();
     expect(postBinding.release).toHaveBeenCalledOnce();
     expect(binding.release).not.toHaveBeenCalled();
+  });
+
+  it("serializes Heze parent execution requests including PQ registration requests", () => {
+    const requests = ssz.heze.ExecutionRequests.defaultValue();
+    requests.validatorPqRegistrations.push(ssz.heze.ValidatorPQRegistrationRequest.defaultValue());
+    requests.builderPqRegistrations.push(ssz.heze.BuilderPQRegistrationRequest.defaultValue());
+    const postBinding = {forkName: "heze", release: vi.fn()} as unknown as IBeaconStateViewNative;
+    const binding = {
+      forkName: "heze",
+      withParentPayloadApplied: vi.fn(() => postBinding),
+      release: vi.fn(),
+    } as unknown as IBeaconStateViewNative;
+    const view = new NativeBeaconStateView(config, binding);
+    const post = view.withParentPayloadApplied(requests);
+    const [bytes] = vi.mocked(binding.withParentPayloadApplied).mock.calls[0];
+    expect(ssz.heze.ExecutionRequests.deserialize(bytes)).toEqual(requests);
+    post.release();
+    expect(postBinding.release).toHaveBeenCalledOnce();
   });
 
   it("caches forwarded properties so the binding is hit once", () => {

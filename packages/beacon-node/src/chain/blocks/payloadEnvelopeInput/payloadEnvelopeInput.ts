@@ -1,5 +1,13 @@
-import {ForkName, NUMBER_OF_COLUMNS} from "@lodestar/params";
-import {ColumnIndex, RootHex, Slot, ValidatorIndex, deneb, gloas} from "@lodestar/types";
+import {ForkName, ForkPostGloas, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {
+  ColumnIndex,
+  RootHex,
+  SignedExecutionPayloadEnvelope,
+  Slot,
+  ValidatorIndex,
+  deneb,
+  gloas,
+} from "@lodestar/types";
 import {toRootHex, withTimeout} from "@lodestar/utils";
 import {VersionedHashes} from "../../../execution/index.js";
 import {kzgCommitmentToVersionedHash} from "../../../util/blobs.js";
@@ -28,14 +36,14 @@ export type PayloadEnvelopeInputState =
       hasPayload: true;
       hasAllData: false;
       hasComputedAllData: false;
-      payloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+      payloadEnvelope: SignedExecutionPayloadEnvelope;
       payloadEnvelopeSource: SourceMeta;
     }
   | {
       hasPayload: true;
       hasAllData: true;
       hasComputedAllData: boolean;
-      payloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+      payloadEnvelope: SignedExecutionPayloadEnvelope;
       payloadEnvelopeSource: SourceMeta;
       timeCompleteSec: number;
     };
@@ -67,7 +75,7 @@ function createPromise<T>(): PromiseParts<T> {
 export class PayloadEnvelopeInput {
   readonly blockRootHex: RootHex;
   readonly slot: Slot;
-  readonly forkName: ForkName;
+  readonly forkName: ForkPostGloas;
   readonly proposerIndex: ValidatorIndex;
   readonly bid: gloas.ExecutionPayloadBid;
   readonly versionedHashes: VersionedHashes;
@@ -81,7 +89,7 @@ export class PayloadEnvelopeInput {
 
   private timeCreatedSec: number;
 
-  private readonly payloadEnvelopeDataPromise: PromiseParts<gloas.SignedExecutionPayloadEnvelope>;
+  private readonly payloadEnvelopeDataPromise: PromiseParts<SignedExecutionPayloadEnvelope>;
   private readonly allDataPromise: PromiseParts<gloas.DataColumnSidecar[]>;
   private readonly columnsDataPromise: PromiseParts<gloas.DataColumnSidecar[]>;
 
@@ -101,6 +109,9 @@ export class PayloadEnvelopeInput {
   }) {
     this.blockRootHex = props.blockRootHex;
     this.slot = props.slot;
+    if (!isForkPostGloas(props.forkName)) {
+      throw Error(`Invalid slot=${props.slot} fork=${props.forkName} for a payload envelope input`);
+    }
     this.forkName = props.forkName;
     this.proposerIndex = props.proposerIndex;
     this.bid = props.bid;
@@ -296,7 +307,7 @@ export class PayloadEnvelopeInput {
     return this.state.hasPayload;
   }
 
-  getPayloadEnvelope(): gloas.SignedExecutionPayloadEnvelope {
+  getPayloadEnvelope(): SignedExecutionPayloadEnvelope {
     if (!this.state.hasPayload) throw new Error("Payload envelope not set");
     return this.state.payloadEnvelope;
   }
@@ -402,7 +413,7 @@ export class PayloadEnvelopeInput {
     return this.state.hasPayload && this.state.hasAllData;
   }
 
-  async waitForData(): Promise<gloas.SignedExecutionPayloadEnvelope> {
+  async waitForData(): Promise<SignedExecutionPayloadEnvelope> {
     return this.payloadEnvelopeDataPromise.promise;
   }
 

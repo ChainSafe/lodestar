@@ -43,6 +43,7 @@ import {
   Bytes32,
   ExecutionPayload,
   ExecutionPayloadHeader,
+  ExecutionRequests,
   Root,
   RootHex,
   SSEPayloadAttributes,
@@ -56,7 +57,7 @@ import {
   electra,
   fulu,
   gloas,
-  ssz,
+  sszTypesFor,
 } from "@lodestar/types";
 import {
   GWEI_TO_WEI,
@@ -116,7 +117,7 @@ export type BlockAttributes = {
   // parentStateWithPayload is the same as parentState for pre-gloas or if building on EMPTY
   parentStateWithPayload: IBeaconStateView;
   // Parent's execution requests, undefined pre-gloas.
-  parentExecutionRequests?: gloas.ExecutionRequests;
+  parentExecutionRequests?: ExecutionRequests<ForkPostGloas>;
   feeRecipient?: string;
   /** Verify that a locally produced execution payload uses `feeRecipient`. */
   strictFeeRecipientCheck?: boolean;
@@ -137,7 +138,7 @@ export type ProduceFullGloas = {
   type: BlockType.Full;
   fork: ForkPostGloas;
   executionPayload: ExecutionPayload<ForkPostGloas>;
-  executionRequests: gloas.ExecutionRequests;
+  executionRequests: ExecutionRequests<ForkPostGloas>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
   cells: fulu.Cell[][];
   parentBlockRoot: Root;
@@ -242,7 +243,7 @@ export async function produceBlockBody<T extends BlockType>(
     executionPayloadValue = (BigInt(builderBid.message.value) + builderBid.message.executionPayment) * GWEI_TO_WEI;
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as gloas.BeaconBlockBody;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
     gloasBody.signedExecutionPayloadBid = builderBid;
     gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
       parentBlock.blockRoot,
@@ -369,7 +370,9 @@ export async function produceBlockBody<T extends BlockType>(
       value: 0,
       executionPayment: 0n,
       blobKzgCommitments: blobsBundle.commitments,
-      executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(executionRequests as gloas.ExecutionRequests),
+      executionRequestsRoot: sszTypesFor(fork).ExecutionRequests.hashTreeRoot(
+        executionRequests as ExecutionRequests<ForkPostGloas>
+      ),
     };
     const signedBid: gloas.SignedExecutionPayloadBid = {
       message: bid,
@@ -377,7 +380,7 @@ export async function produceBlockBody<T extends BlockType>(
     };
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as gloas.BeaconBlockBody;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
     gloasBody.signedExecutionPayloadBid = signedBid;
     gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
       parentBlock.blockRoot,
@@ -390,7 +393,7 @@ export async function produceBlockBody<T extends BlockType>(
     // Store execution payload data required to construct execution payload envelope later
     const gloasResult = produceResult as ProduceFullGloas;
     gloasResult.executionPayload = executionPayload as ExecutionPayload<ForkPostGloas>;
-    gloasResult.executionRequests = executionRequests as gloas.ExecutionRequests;
+    gloasResult.executionRequests = executionRequests as ExecutionRequests<ForkPostGloas>;
     gloasResult.blobsBundle = blobsBundle;
     gloasResult.cells = cells;
     gloasResult.parentBlockRoot = fromHex(parentBlock.blockRoot);

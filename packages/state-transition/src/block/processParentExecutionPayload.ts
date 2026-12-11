@@ -1,13 +1,15 @@
 import {ForkPostGloas, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
-import {BeaconBlock, gloas, ssz} from "@lodestar/types";
+import {BeaconBlock, ExecutionRequests, isHezeExecutionRequests, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
-import {CachedBeaconStateGloas} from "../types.js";
+import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
 import {computeEpochAtSlot} from "../util/epoch.js";
 import {IndexedBuilderState} from "./indexedBuilderState.js";
 import {processBuilderDepositRequest} from "./processBuilderDepositRequest.js";
 import {processBuilderExitRequest} from "./processBuilderExitRequest.js";
+import {processBuilderPqRegistrationRequest} from "./processBuilderPqRegistrationRequest.js";
 import {processConsolidationRequest} from "./processConsolidationRequest.js";
 import {processDepositRequest} from "./processDepositRequest.js";
+import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
 /**
@@ -15,7 +17,10 @@ import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/beacon-chain.md#new-process_parent_execution_payload
  */
-export function processParentExecutionPayload(state: CachedBeaconStateGloas, block: BeaconBlock<ForkPostGloas>): void {
+export function processParentExecutionPayload(
+  state: CachedBeaconStatePostGloas,
+  block: BeaconBlock<ForkPostGloas>
+): void {
   const bid = block.body.signedExecutionPayloadBid.message;
   const parentBid = state.latestExecutionPayloadBid;
   const requests = block.body.parentExecutionRequests;
@@ -27,8 +32,26 @@ export function processParentExecutionPayload(state: CachedBeaconStateGloas, blo
     return;
   }
 
+  let requestsRoot: Uint8Array;
+  if (!isHezeExecutionRequests(requests)) {
+    requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(requests);
+  } else if (computeEpochAtSlot(parentBid.slot) < state.config.HEZE_FORK_EPOCH) {
+    // Parent was FULL before the fork -- its bid commits to the Gloas type
+    if (requests.validatorPqRegistrations.length !== 0 || requests.builderPqRegistrations.length !== 0) {
+      throw new Error("Pre-Heze parent execution requests cannot include PQ registration requests");
+    }
+    requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot({
+      deposits: requests.deposits,
+      withdrawals: requests.withdrawals,
+      consolidations: requests.consolidations,
+      builderDeposits: requests.builderDeposits,
+      builderExits: requests.builderExits,
+    });
+  } else {
+    requestsRoot = ssz.heze.ExecutionRequests.hashTreeRoot(requests);
+  }
+
   // Parent was FULL -- verify the bid commitment and apply the payload
-  const requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(requests);
   if (!byteArrayEquals(requestsRoot, parentBid.executionRequestsRoot)) {
     throw new Error(
       `Parent execution requests root mismatch actual=${toRootHex(requestsRoot)} expected=${toRootHex(parentBid.executionRequestsRoot)}`
@@ -47,7 +70,10 @@ export function processParentExecutionPayload(state: CachedBeaconStateGloas, blo
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/beacon-chain.md#new-apply_parent_execution_payload
  */
-export function applyParentExecutionPayload(state: CachedBeaconStateGloas, requests: gloas.ExecutionRequests): void {
+export function applyParentExecutionPayload(
+  state: CachedBeaconStatePostGloas,
+  requests: ExecutionRequests<ForkPostGloas>
+): void {
   const fork = state.config.getForkSeq(state.slot);
   const parentBid = state.latestExecutionPayloadBid;
   const parentSlot = state.latestBlockHeader.slot;
@@ -86,13 +112,21 @@ export function applyParentExecutionPayload(state: CachedBeaconStateGloas, reque
     processConsolidationRequest(state, consolidation);
   }
 
-  if (requests.builderDeposits.length > 0 || requests.builderExits.length > 0) {
-    const indexedState = new IndexedBuilderState(state);
-    for (const builderDeposit of requests.builderDeposits) {
-      processBuilderDepositRequest(indexedState, builderDeposit);
+  const indexedBuilderState = new IndexedBuilderState(state);
+  for (const builderDeposit of requests.builderDeposits) {
+    processBuilderDepositRequest(indexedBuilderState, builderDeposit);
+  }
+  for (const builderExit of requests.builderExits) {
+    processBuilderExitRequest(indexedBuilderState, builderExit);
+  }
+
+  if (isHezeExecutionRequests(requests)) {
+    const hezeState = state as CachedBeaconStateHeze;
+    for (const request of requests.validatorPqRegistrations) {
+      processValidatorPqRegistrationRequest(hezeState, request);
     }
-    for (const builderExit of requests.builderExits) {
-      processBuilderExitRequest(indexedState, builderExit);
+    for (const request of requests.builderPqRegistrations) {
+      processBuilderPqRegistrationRequest(indexedBuilderState, request);
     }
   }
 
@@ -107,7 +141,7 @@ export function applyParentExecutionPayload(state: CachedBeaconStateGloas, reque
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/beacon-chain.md#new-settle_builder_payment
  */
-function settleBuilderPayment(state: CachedBeaconStateGloas, paymentIndex: number): void {
+function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: number): void {
   if (paymentIndex >= state.builderPendingPayments.length) {
     throw new Error(
       `Invalid builder payment index paymentIndex=${paymentIndex} limit=${state.builderPendingPayments.length}`
@@ -120,13 +154,15 @@ function settleBuilderPayment(state: CachedBeaconStateGloas, paymentIndex: numbe
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
 }
 
-function assertEmptyExecutionRequests(requests: gloas.ExecutionRequests): void {
+function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas>): void {
   if (
     requests.deposits.length !== 0 ||
     requests.withdrawals.length !== 0 ||
     requests.consolidations.length !== 0 ||
     requests.builderDeposits.length !== 0 ||
-    requests.builderExits.length !== 0
+    requests.builderExits.length !== 0 ||
+    (isHezeExecutionRequests(requests) &&
+      (requests.validatorPqRegistrations.length !== 0 || requests.builderPqRegistrations.length !== 0))
   ) {
     throw new Error("Parent execution requests must be empty when parent block is EMPTY");
   }

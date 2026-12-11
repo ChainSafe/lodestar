@@ -1,7 +1,7 @@
 import path from "node:path";
 import {createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {ACTIVE_PRESET, ForkName, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {ACTIVE_PRESET, ForkName, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
@@ -10,13 +10,27 @@ import {
   CachedBeaconStateCapella,
   CachedBeaconStateElectra,
   CachedBeaconStateGloas,
+  CachedBeaconStateHeze,
+  CachedBeaconStatePostGloas,
   CachedBeaconStatePreHeze,
   ExecutionPayloadStatus,
   IndexedBuilderState,
   getBlockRootAtSlot,
 } from "@lodestar/state-transition";
 import * as blockFns from "@lodestar/state-transition/block";
-import {AttesterSlashing, altair, bellatrix, capella, electra, gloas, phase0, ssz, sszTypesFor} from "@lodestar/types";
+import {
+  AttesterSlashing,
+  BeaconBlock,
+  altair,
+  bellatrix,
+  capella,
+  electra,
+  gloas,
+  heze,
+  phase0,
+  ssz,
+  sszTypesFor,
+} from "@lodestar/types";
 import {createCachedBeaconStateTest} from "../../utils/cachedBeaconState.js";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
 import {expectEqualBeaconState, inputTypeSszTreeViewDU} from "../utils/expectEqualBeaconState.js";
@@ -124,8 +138,11 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
     blockFns.processExecutionPayloadBid(state as CachedBeaconStateGloas, testCase.execution_payload_bid);
   },
 
-  parent_execution_payload: (state, testCase: {block: gloas.BeaconBlock}) => {
-    blockFns.processParentExecutionPayload(state as CachedBeaconStateGloas, testCase.block);
+  parent_execution_payload: (state, testCase: {block: BeaconBlock}) => {
+    blockFns.processParentExecutionPayload(
+      state as CachedBeaconStatePostGloas,
+      testCase.block as BeaconBlock<ForkPostGloas>
+    );
   },
 
   payload_attestation: (state, testCase: {payload_attestation: gloas.PayloadAttestation}) => {
@@ -134,15 +151,35 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
 
   builder_deposit_request: (state, testCase: {builder_deposit_request: gloas.BuilderDepositRequest}) => {
     blockFns.processBuilderDepositRequest(
-      new IndexedBuilderState(state as CachedBeaconStateGloas),
+      new IndexedBuilderState(state as CachedBeaconStatePostGloas),
       testCase.builder_deposit_request
     );
   },
 
   builder_exit_request: (state, testCase: {builder_exit_request: gloas.BuilderExitRequest}) => {
     blockFns.processBuilderExitRequest(
-      new IndexedBuilderState(state as CachedBeaconStateGloas),
+      new IndexedBuilderState(state as CachedBeaconStatePostGloas),
       testCase.builder_exit_request
+    );
+  },
+
+  validator_pq_registration_request: (
+    state,
+    testCase: {validator_pq_registration_request: heze.ValidatorPQRegistrationRequest}
+  ) => {
+    blockFns.processValidatorPqRegistrationRequest(
+      state as CachedBeaconStateHeze,
+      testCase.validator_pq_registration_request
+    );
+  },
+
+  builder_pq_registration_request: (
+    state,
+    testCase: {builder_pq_registration_request: heze.BuilderPQRegistrationRequest}
+  ) => {
+    blockFns.processBuilderPqRegistrationRequest(
+      new IndexedBuilderState(state as CachedBeaconStateHeze),
+      testCase.builder_pq_registration_request
     );
   },
 };
@@ -214,11 +251,11 @@ const operations: TestRunnerFn<OperationsTestCase, BeaconStateAllForks> = (fork,
           : ssz.gloas.SignedExecutionPayloadBid,
         builder_deposit_request: ssz.gloas.BuilderDepositRequest,
         builder_exit_request: ssz.gloas.BuilderExitRequest,
+        // Heze
+        validator_pq_registration_request: ssz.heze.ValidatorPQRegistrationRequest,
+        builder_pq_registration_request: ssz.heze.BuilderPQRegistrationRequest,
       },
       shouldError: (testCase) => testCase.post === undefined,
-      // Only an ssz list limit violation is an expected input error, anything else is a decode bug
-      shouldErrorOnInput: (error: Error, inputNames: Set<string>) =>
-        !inputNames.has("post") && /over limit/.test(error.message),
       getExpected: (testCase) => testCase.post,
       expectFunc: (_testCase, expected, actual) => {
         expectEqualBeaconState(fork, expected, actual);

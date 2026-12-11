@@ -14,6 +14,7 @@ const hasCompoundingWithdrawalCredential = electra_utils.hasCompoundingWithdrawa
 const hasExecutionWithdrawalCredential = electra_utils.hasExecutionWithdrawalCredential;
 const switchToCompoundingValidator = electra_utils.switchToCompoundingValidator;
 const computeConsolidationEpochAndUpdateChurn = @import("../utils/epoch.zig").computeConsolidationEpochAndUpdateChurn;
+const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
 const getPendingBalanceToWithdraw = validator_utils.getPendingBalanceToWithdraw;
@@ -24,7 +25,7 @@ pub fn processConsolidationRequest(
     comptime fork: ForkSeq,
     io: std.Io,
     config: *const BeaconConfig,
-    epoch_cache: *const EpochCache,
+    epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     consolidation: *const ConsolidationRequest,
 ) !void {
@@ -113,6 +114,8 @@ pub fn processConsolidationRequest(
         .target_index = target_index,
     };
     try pending_consolidations.pushValue(&pending_consolidation);
+
+    try removeValidatorPqRegistration(fork, epoch_cache, state, source_index);
 }
 
 fn isValidSwitchToCompoundRequest(

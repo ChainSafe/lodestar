@@ -80,6 +80,8 @@ export type {
   BeaconStateHeze,
   // Non-cached states
   BeaconStatePhase0,
+  BeaconStatePostElectra,
+  BeaconStatePostGloas,
   BeaconStatePreHeze,
   CachedBeaconStateAllForks,
   CachedBeaconStateAltair,
@@ -92,6 +94,8 @@ export type {
   CachedBeaconStateGloas,
   CachedBeaconStateHeze,
   CachedBeaconStatePhase0,
+  CachedBeaconStatePostElectra,
+  CachedBeaconStatePostGloas,
   CachedBeaconStatePreHeze,
 } from "./types.js";
 export * from "./util/index.js";

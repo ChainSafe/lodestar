@@ -28,8 +28,10 @@ export * from "./initiateValidatorExit.js";
 export * from "./isValidIndexedAttestation.js";
 export * from "./processBuilderDepositRequest.js";
 export * from "./processBuilderExitRequest.js";
+export * from "./processBuilderPqRegistrationRequest.js";
 export * from "./processDepositRequest.js";
 export * from "./processOperations.js";
+export * from "./processValidatorPqRegistrationRequest.js";
 // Spec tests
 export {
   processBlockHeader,

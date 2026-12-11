@@ -1,6 +1,7 @@
+import {Type} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {BUCKET_LENGTH, BinaryRepository, Db, DbBatch, encodeKey as encodeDbKey} from "@lodestar/db";
-import {Slot, gloas, ssz} from "@lodestar/types";
+import {SignedExecutionPayloadHeaderEnvelope, Slot, ssz} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
@@ -13,17 +14,24 @@ const HEADER_ENVELOPE_PREFIX = 0x00;
 
 /** An archive entry as the serving paths need it: full stays bytes, header is deserialized for reconstruction */
 export type ArchivedEnvelope =
-  | {headerEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope; envelopeBytes?: undefined}
+  | {headerEnvelope: SignedExecutionPayloadHeaderEnvelope; envelopeBytes?: undefined}
   | {headerEnvelope?: undefined; envelopeBytes: Uint8Array};
 
-export function decodeArchivedEnvelope(bytes: Uint8Array): ArchivedEnvelope {
-  return bytes[0] === HEADER_ENVELOPE_PREFIX
-    ? {headerEnvelope: ssz.gloas.SignedExecutionPayloadHeaderEnvelope.deserialize(bytes.subarray(1))}
-    : {envelopeBytes: bytes};
+export function decodeArchivedEnvelope(
+  bytes: Uint8Array,
+  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope> = ssz.gloas.SignedExecutionPayloadHeaderEnvelope
+): ArchivedEnvelope {
+  if (bytes[0] !== HEADER_ENVELOPE_PREFIX) {
+    return {envelopeBytes: bytes};
+  }
+  return {headerEnvelope: headerEnvelopeType.deserialize(bytes.subarray(1))};
 }
 
-export function encodeArchivedHeaderEnvelope(headerEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope): Uint8Array {
-  const value = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(headerEnvelope);
+export function encodeArchivedHeaderEnvelope(
+  headerEnvelope: SignedExecutionPayloadHeaderEnvelope,
+  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope> = ssz.gloas.SignedExecutionPayloadHeaderEnvelope
+): Uint8Array {
+  const value = headerEnvelopeType.serialize(headerEnvelope);
   const out = new Uint8Array(1 + value.length);
   out[0] = HEADER_ENVELOPE_PREFIX;
   out.set(value, 1);

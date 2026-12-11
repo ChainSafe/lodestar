@@ -15,6 +15,8 @@ import {
   BeaconStateGloas,
   BeaconStateHeze,
   BeaconStatePhase0,
+  BeaconStatePostElectra,
+  BeaconStatePostGloas,
   BeaconStatePreHeze,
 } from "./types.js";
 
@@ -143,6 +145,8 @@ export type CachedBeaconStateHeze = CachedBeaconState<BeaconStateHeze>;
 
 export type CachedBeaconStateAllForks = CachedBeaconState<BeaconStateAllForks>;
 export type CachedBeaconStateExecutions = CachedBeaconState<BeaconStateExecutions>;
+export type CachedBeaconStatePostElectra = CachedBeaconState<BeaconStatePostElectra>;
+export type CachedBeaconStatePostGloas = CachedBeaconState<BeaconStatePostGloas>;
 export type CachedBeaconStatePreHeze = CachedBeaconState<BeaconStatePreHeze>;
 /**
  * Create CachedBeaconState computing a new EpochCache instance

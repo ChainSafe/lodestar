@@ -1829,24 +1829,28 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
         );
     }
     const allocator = cached_state.allocator;
-    var requests = ct.gloas.ExecutionRequests.default_value;
-    defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
-    try ct.gloas.ExecutionRequests.bytes.toValue(allocator, try execution_requests_bytes.toSlice(), &requests);
-    const post_state = try cached_state.clone(allocator, .{ .transfer_cache = false });
-    errdefer {
-        post_state.deinit();
-        allocator.destroy(post_state);
-    }
-    switch (post_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err),
+    const raw_bytes = try execution_requests_bytes.toSlice();
+    switch (cached_state.state.forkSeq()) {
+        inline .gloas, .heze => |f| {
+            const ExecutionRequests = fork_types.ForkTypes(f).ExecutionRequests;
+            var requests = ExecutionRequests.default_value;
+            defer ExecutionRequests.value.deinit(allocator, &requests);
+            try ExecutionRequests.bytes.toValue(allocator, raw_bytes, &requests);
+            const post_state = try cached_state.clone(allocator, .{ .transfer_cache = false });
+            errdefer {
+                post_state.deinit();
+                allocator.destroy(post_state);
+            }
+            st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
+            try post_state.state.commit();
+            return .{
+                .cached_state = post_state,
+                .pool_rc = self.pool_rc.?.ref(),
+                .config_rc = self.config_rc.?.ref(),
+            };
+        },
         else => unreachable,
     }
-    try post_state.state.commit();
-    return .{
-        .cached_state = post_state,
-        .pool_rc = self.pool_rc.?.ref(),
-        .config_rc = self.config_rc.?.ref(),
-    };
 }
 
 // --- API-only methods (used by beacon-node rewards endpoints) ---

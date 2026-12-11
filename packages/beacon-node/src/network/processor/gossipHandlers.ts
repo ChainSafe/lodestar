@@ -1216,11 +1216,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           logger.debug("Gossip envelope has error", {slot, root: toRootHex(beaconBlockRoot), code: e.type.code});
 
           if (e.action === GossipAction.REJECT) {
-            chain.persistInvalidSszValue(
-              ssz.gloas.SignedExecutionPayloadEnvelope,
-              signedEnvelope,
-              `gossip_reject_slot_${slot}`
-            );
+            const envelopeType = chain.config.getPostGloasForkTypes(slot).SignedExecutionPayloadEnvelope;
+            chain.persistInvalidSszValue(envelopeType, signedEnvelope, `gossip_reject_slot_${slot}`);
           }
         }
 
