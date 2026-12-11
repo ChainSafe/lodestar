@@ -40,7 +40,6 @@ import {SyncCommitteeWitness} from "../lightClient/types.js";
 import {StateTransitionModules, StateTransitionOpts} from "../stateTransition.js";
 import {EpochShuffling} from "../util/epochShuffling.js";
 import {PreVerifyBuilderDepositsResult} from "../util/preVerifyBuilderDeposits.js";
-import {getStateSlotFromBytes} from "../util/sszBytes.js";
 import {computeNewStateRootStateTransitionOpts, getComputeNewStateRootResult} from "./computeNewStateRoot.js";
 import {
   BlockSTFInput,
@@ -51,12 +50,6 @@ import {
   IBeaconStateViewNative,
   isStatePostGloas,
 } from "./interface.js";
-
-export function assertNativeForkSupported(config: BeaconConfig, slot: Slot): void {
-  if (config.getForkSeq(slot) > ForkSeq.gloas) {
-    throw Error(`Native state transition does not support ${config.getForkName(slot)}`);
-  }
-}
 
 /**
  * Wraps a native binding (the auto-generated JS interface produced by a `.node`
@@ -71,6 +64,9 @@ export function assertNativeForkSupported(config: BeaconConfig, slot: Slot): voi
  * (`proposerRewards`, `clonedCount`, `clonedCountWithTransferCache`) stay
  * pass-through. Methods with arguments are pass-through too — caching them
  * would need a per-arg map and isn't worth it without a hot-path signal.
+ * One-time methods that are not state fields (`toValue`, `serialize`,
+ * `serializeValidators`, `getAllValidators`, `getAllBalances`) are pass-through:
+ * each call returns a new copy, so caching would keep it alive as long as the view.
  */
 export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   // phase0
@@ -156,8 +152,6 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   private cachedCurrentShuffling: EpochShuffling | null = null;
   private cachedNextShuffling: EpochShuffling | null = null;
   private cachedEffectiveBalanceIncrementsZeroInactive: EffectiveBalanceIncrements | null = null;
-  private cachedAllValidators: phase0.Validator[] | null = null;
-  private cachedAllBalances: number[] | null = null;
   private cachedLatestWeakSubjectivityCheckpointEpoch: Epoch | null = null;
   private cachedFinalizedRootProof: Uint8Array[] | null = null;
   private cachedUnrealizedCheckpoints: {
@@ -166,10 +160,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   } | null = null;
   private cachedAnchorCheckpoint: {checkpoint: phase0.Checkpoint; blockHeader: phase0.BeaconBlockHeader} | null = null;
   private cachedIsStateValidatorsNodesPopulated: boolean | null = null;
-  private cachedValue: BeaconState | null = null;
-  private cachedSerialized: Uint8Array | null = null;
   private cachedSerializedSize: number | null = null;
-  private cachedSerializedValidators: Uint8Array | null = null;
   private cachedSerializedValidatorsSize: number | null = null;
   private cachedHashTreeRoot: Uint8Array | null = null;
   private cachedSyncCommitteesWitness: SyncCommitteeWitness | null = null;
@@ -489,17 +480,11 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   getAllValidators(): phase0.Validator[] {
-    if (this.cachedAllValidators === null) {
-      this.cachedAllValidators = this.binding.getAllValidators();
-    }
-    return this.cachedAllValidators;
+    return this.binding.getAllValidators();
   }
 
   getAllBalances(): number[] {
-    if (this.cachedAllBalances === null) {
-      this.cachedAllBalances = this.binding.getAllBalances();
-    }
-    return this.cachedAllBalances;
+    return this.binding.getAllBalances();
   }
 
   // API
@@ -614,27 +599,16 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   // Serialization
 
-  loadOtherState(
-    stateBytes: Uint8Array,
-    seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
-  ): IBeaconStateView {
-    assertNativeForkSupported(this.config, getStateSlotFromBytes(stateBytes));
-    return new NativeBeaconStateView(this.config, this.binding.loadOtherState(stateBytes, seedValidatorsBytes, opts));
+  loadOtherState(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): IBeaconStateView {
+    return new NativeBeaconStateView(this.config, this.binding.loadOtherState(stateBytes, seedValidatorsBytes));
   }
 
   toValue(): BeaconState {
-    if (this.cachedValue === null) {
-      this.cachedValue = this.binding.toValue();
-    }
-    return this.cachedValue;
+    return this.binding.toValue();
   }
 
   serialize(): Uint8Array {
-    if (this.cachedSerialized === null) {
-      this.cachedSerialized = this.binding.serialize();
-    }
-    return this.cachedSerialized;
+    return this.binding.serialize();
   }
 
   serializedSize(): number {
@@ -649,10 +623,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   serializeValidators(): Uint8Array {
-    if (this.cachedSerializedValidators === null) {
-      this.cachedSerializedValidators = this.binding.serializeValidators();
-    }
-    return this.cachedSerializedValidators;
+    return this.binding.serializeValidators();
   }
 
   serializedValidatorsSize(): number {
@@ -685,7 +656,6 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     options: StateTransitionOpts,
     _modules: StateTransitionModules
   ): IBeaconStateView {
-    assertNativeForkSupported(this.config, block.message.slot);
     const isBlinded = isBlindedBeaconBlock(block.message);
     const signedBlockBytes =
       ssz ??
@@ -698,7 +668,6 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   processSlots(slot: Slot, opts?: {dontTransferCache?: boolean}, _modules?: StateTransitionModules): IBeaconStateView {
-    assertNativeForkSupported(this.config, slot);
     return new NativeBeaconStateView(this.config, this.binding.processSlots(slot, opts));
   }
 
@@ -908,25 +877,12 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return this.cachedProposerLookahead;
   }
 
-  preVerifyBuilderDepositsPreGloas(
-    _maxBuilderDeposits: number,
-    _maxDurationMs: number
-  ): PreVerifyBuilderDepositsResult {
-    // The native fork upgrade verifies directly; it does not maintain a warm-up cache.
-    return {
-      validBuilderSignaturesCount: 0,
-      invalidBuilderSignaturesCount: 0,
-      validValidatorSignaturesCount: 0,
-      invalidValidatorSignaturesCount: 0,
-      scannedPendingDeposits: 0,
-      totalCachedDeposits: 0,
-      totalBuilderPubkeys: 0,
-      pendingDepositsCount: this.pendingDepositsCount,
-    };
+  preVerifyBuilderDepositsPreGloas(maxBuilderDeposits: number, maxDurationMs: number): PreVerifyBuilderDepositsResult {
+    return this.binding.preVerifyBuilderDepositsPreGloas(maxBuilderDeposits, maxDurationMs);
   }
 
   clearPreGloasBuilderDepositCache(): void {
-    // The native implementation has no pre-Gloas deposit cache to clear.
+    this.binding.clearPreGloasBuilderDepositCache();
   }
 
   // ─── gloas ───────────────────────────────────────────────────────────────
@@ -979,6 +935,10 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   canBuilderCoverBid(builderIndex: BuilderIndex, bidAmount: number): boolean {
     return this.binding.canBuilderCoverBid(builderIndex, bidAmount);
+  }
+
+  getBuilderBidLimit(builderIndex: BuilderIndex): number {
+    return this.binding.getBuilderBidLimit(builderIndex);
   }
 
   getEpochPTCs(epoch: Epoch): Uint32Array[] {

@@ -15,18 +15,12 @@ import {type Multiaddr, multiaddr} from "@multiformats/multiaddr";
 import {ENR} from "@chainsafe/enr";
 import {routes} from "@lodestar/api";
 import {BeaconConfig, ChainConfig, ForkBoundary} from "@lodestar/config";
-import {
-  ATTESTATION_SUBNET_COUNT,
-  BASIS_POINTS,
-  MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
-  SLOTS_PER_EPOCH,
-  SYNC_COMMITTEE_SUBNET_COUNT,
-} from "@lodestar/params";
+import {ATTESTATION_SUBNET_COUNT, BASIS_POINTS, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
 import {getSlotDurations} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
 import {RegistryMetricCreator} from "../../metrics/index.js";
-import {callInNextEventLoop} from "../../util/eventLoop.js";
+import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
 import {NetworkEvent, NetworkEventBus, NetworkEventData} from "../events.js";
 import {Libp2p} from "../interface.js";
 import {NetworkConfig} from "../networkConfig.js";
@@ -48,6 +42,12 @@ import {GossipTopicCache, getAllowedTopics, getCoreTopicsAtFork, stringifyGossip
 const GOSSIPSUB_HEARTBEAT_INTERVAL = 0.7 * 1000;
 
 const MAX_OUTBOUND_BUFFER_SIZE = 2 ** 24; // 16MB
+
+/**
+ * Min size of a received message, as compressed on the wire, to send IDONTWANT for it to mesh peers.
+ * Low enough to cover data column sidecars, high enough to skip attestations, aggregates and sync committee messages
+ */
+const IDONTWANT_MIN_DATA_SIZE = 1024;
 
 /**
  * Snappy worst-case compressed length for a payload of `n` bytes
@@ -109,6 +109,7 @@ type GossipSubInternal = GossipSub & {
   score: {score: (peerIdStr: string) => number};
   direct: Set<string>;
   topics: Map<string, Set<string>>;
+  streamsOutbound: ReadonlyMap<string, unknown>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   publish: (topic: TopicStr, data: Uint8Array, opts?: PublishOpts) => Promise<PublishResult>;
@@ -201,10 +202,7 @@ export class Eth2Gossipsub {
       // if this is false, only publish to mesh peers. If there is not enough GOSSIP_D mesh peers,
       // publish to some more topic peers to make sure we always publish to at least GOSSIP_D peers
       floodPublish: !opts?.disableFloodPublish,
-      // Only send IDONTWANT messages if the message size is larger than this
-      // This should be large enough to not send IDONTWANT for "small" messages
-      // See https://github.com/ChainSafe/lodestar/pull/7077#issuecomment-2383679472
-      idontwantMinDataSize: MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
+      idontwantMinDataSize: IDONTWANT_MIN_DATA_SIZE,
     })(modules.libp2p.services.components) as GossipSubInternal;
 
     if (metrics) {
@@ -247,6 +245,16 @@ export class Eth2Gossipsub {
 
   getMeshPeers(topic: TopicStr): string[] {
     return this.gossipsub.getMeshPeers(topic);
+  }
+
+  getSubscribersWithOutboundStream(topic: GossipTopic): Set<string> {
+    const topicStr = stringifyGossipTopic(this.config, topic);
+    const peers = new Set<string>();
+    for (const peer of this.gossipsub.getSubscribers(topicStr)) {
+      const id = peer.toString();
+      if (this.gossipsub.streamsOutbound.has(id)) peers.add(id);
+    }
+    return peers;
   }
 
   publish(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<PublishResult> {
@@ -456,10 +464,7 @@ export class Eth2Gossipsub {
     const clientAgent = this.peersData.getPeerKind(peerIdStr) ?? "Unknown";
     const clientVersion = this.peersData.getAgentVersion(peerIdStr);
 
-    // Use setTimeout to yield to the macro queue
-    // Without this we'll have huge event loop lag
-    // See https://github.com/ChainSafe/lodestar/issues/5604
-    callInNextEventLoop(() => {
+    const emitPendingMessage = (): void => {
       this.events.emit(NetworkEvent.pendingGossipsubMessage, {
         topic,
         msg,
@@ -471,7 +476,17 @@ export class Eth2Gossipsub {
         seenTimestampSec,
         startProcessUnixSec: null,
       });
-    });
+    };
+
+    // Use setTimeout to yield to the macro queue
+    // Without this we'll have huge event loop lag
+    // See https://github.com/ChainSafe/lodestar/issues/5604
+    // A block arrives once per slot and cannot cause that lag, so it skips the 1ms timer delay
+    if (topic.type === GossipType.beacon_block) {
+      callAfterIO(emitPendingMessage);
+    } else {
+      callInNextEventLoop(emitPendingMessage);
+    }
   }
 
   private onValidationResult(data: NetworkEventData[NetworkEvent.gossipMessageValidationResult]): void {
@@ -539,6 +554,10 @@ export class Eth2Gossipsub {
    */
   getDirectPeers(): string[] {
     return Array.from(this.gossipsub.direct);
+  }
+
+  isDirectPeer(peerIdStr: string): boolean {
+    return this.gossipsub.direct.has(peerIdStr);
   }
 }
 

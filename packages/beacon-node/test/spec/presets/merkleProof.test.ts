@@ -1,4 +1,3 @@
-import path from "node:path";
 import {expect} from "vitest";
 import {Tree} from "@chainsafe/persistent-merkle-tree";
 import {
@@ -44,7 +43,7 @@ const merkleProof: TestRunnerFn<MerkleTestCase, {leaf: string; branch: string[];
         : BeaconBlockBody.getPathInfo(["blobKzgCommitments", 0]).gindex;
 
       const leaf = isForkPostFulu(fork)
-        ? ssz.deneb.BlobKzgCommitments.hashTreeRoot(
+        ? ssz.deneb.BlobKZGCommitments.hashTreeRoot(
             (body as BeaconBlockBody<ForkPostFulu & ForkPreGloas>).blobKzgCommitments
           )
         : ssz.deneb.KZGCommitment.hashTreeRoot(
@@ -63,7 +62,8 @@ const merkleProof: TestRunnerFn<MerkleTestCase, {leaf: string; branch: string[];
         proof: InputType.YAML,
       },
       getSszTypes: () => ({
-        object: sszTypesFor(fork).BeaconBlockBody,
+        // Some vectors have uint64 values above 2^53-1, testFunction decodes `object_raw` with the right type
+        object: replaceUintTypeWithUintBigintType(sszTypesFor(fork).BeaconBlockBody),
       }),
       timeout: 10000,
       getExpected: (testCase) => testCase.proof,
@@ -90,6 +90,6 @@ interface IProof {
   branch: string[];
 }
 
-specTestIterator(path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET), {
+specTestIterator(ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET), {
   merkle_proof: {type: RunnerType.default, fn: merkleProof},
 });

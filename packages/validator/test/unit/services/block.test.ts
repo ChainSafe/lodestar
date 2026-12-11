@@ -1,12 +1,12 @@
 import {Mocked, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {SecretKey} from "@chainsafe/lodestar-z/blst";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
-import {createChainForkConfig} from "@lodestar/config";
+import {ChainForkConfig, createChainForkConfig} from "@lodestar/config";
 import {config as mainnetConfig} from "@lodestar/config/default";
+import {SecretKey} from "@lodestar/native/blst";
 import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
 import {ProducedBlockSource, SignedBeaconBlock, ssz} from "@lodestar/types";
-import {sleep} from "@lodestar/utils";
+import {fromHex, sleep} from "@lodestar/utils";
 import {BlockProposingService} from "../../../src/services/block.js";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
@@ -46,6 +46,7 @@ describe("BlockDutiesService", () => {
     vi.spyOn(validatorStore, "getGraffiti");
     vi.spyOn(validatorStore, "getFeeRecipient");
     vi.spyOn(validatorStore, "strictFeeRecipientCheck");
+    vi.spyOn(validatorStore, "shouldCheckFeeRecipient");
 
     validatorStore.votingPubkeys.mockReturnValue(pubkeys.map(toHexString));
   });
@@ -497,6 +498,7 @@ describe("BlockDutiesService", () => {
     const signedBlock = ssz[fork].SignedBeaconBlock.defaultValue();
     signedBlock.message.body.signedExecutionPayloadBid.message.builderIndex = 1;
     const feeRecipient = "0xcccccccccccccccccccccccccccccccccccccccc";
+    signedBlock.message.body.signedExecutionPayloadBid.message.feeRecipient = fromHex(feeRecipient);
     validatorStore.signRandao.mockResolvedValue(signedBlock.message.body.randaoReveal);
     validatorStore.signBlock.mockResolvedValue(signedBlock);
     validatorStore.getBuilderSelectionParams.mockReturnValue({
@@ -508,6 +510,7 @@ describe("BlockDutiesService", () => {
     validatorStore.getGraffiti.mockReturnValue("aaaa");
     validatorStore.getFeeRecipient.mockReturnValue(feeRecipient);
     validatorStore.strictFeeRecipientCheck.mockReturnValue(true);
+    validatorStore.shouldCheckFeeRecipient.mockReturnValue(true);
 
     api.validator.produceBlockV4.mockResolvedValue(
       mockApiResponse({
@@ -626,4 +629,151 @@ describe("BlockDutiesService", () => {
       expect(api.beacon.publishBlockV2).toHaveBeenCalledTimes(published ? 1 : 0);
     }
   );
+
+  describe("fee recipient check", () => {
+    const feeRecipient = `0x${"CC".repeat(20)}`;
+    const otherFeeRecipient = `0x${"dd".repeat(20)}`;
+    const bellatrixConfig = createChainForkConfig({...mainnetConfig, ALTAIR_FORK_EPOCH: 0, BELLATRIX_FORK_EPOCH: 0});
+    const gloasConfig = createChainForkConfig({...mainnetConfig, GLOAS_FORK_EPOCH: 0});
+    const meta = {executionPayloadValue: 1n, consensusBlockValue: 1n};
+
+    beforeEach(() => {
+      validatorStore.signRandao.mockResolvedValue(ssz.phase0.BeaconBlockBody.defaultValue().randaoReveal);
+      validatorStore.getBuilderSelectionParams.mockReturnValue({
+        selection: routes.validator.BuilderSelection.MaxProfit,
+        boostFactor: 100n,
+      });
+      validatorStore.getBuilderMinBid.mockReturnValue(0n);
+      validatorStore.getResolvedBuilderEntries.mockReturnValue([]);
+      validatorStore.getFeeRecipient.mockReturnValue(feeRecipient);
+      validatorStore.strictFeeRecipientCheck.mockReturnValue(false);
+      validatorStore.shouldCheckFeeRecipient.mockReturnValue(true);
+      api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
+      api.beacon.publishBlindedBlockV2.mockResolvedValue(mockApiResponse({}));
+      api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(mockApiResponse({}));
+    });
+
+    async function propose(forkConfig: ChainForkConfig, blindedLocal = false, payloadLocal = false): Promise<void> {
+      const clock = new ClockMock();
+      const duties = new BlockDutiesService(forkConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+      const service = new BlockProposingService(forkConfig, loggerVc, api, clock, validatorStore, duties, null, {
+        broadcastValidation: routes.beacon.BroadcastValidation.consensus,
+        blindedLocal,
+        payloadLocal,
+      });
+      service["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]);
+      await sleep(20, controller.signal);
+    }
+
+    it.each([
+      {source: ProducedBlockSource.engine, blinded: false, recipient: otherFeeRecipient, signed: false},
+      {source: ProducedBlockSource.engine, blinded: true, recipient: otherFeeRecipient, signed: false},
+      {source: ProducedBlockSource.builder, blinded: true, recipient: otherFeeRecipient, signed: true},
+      {source: ProducedBlockSource.engine, blinded: false, recipient: feeRecipient, signed: true},
+      {source: ProducedBlockSource.engine, blinded: true, recipient: feeRecipient, signed: true},
+    ])("pre-gloas source=$source blinded=$blinded signed=$signed", async ({source, blinded, recipient, signed}) => {
+      const block = ssz.bellatrix.BeaconBlock.defaultValue();
+      block.body.executionPayload.feeRecipient = fromHex(recipient);
+      const blindedBlock = ssz.bellatrix.BlindedBeaconBlock.defaultValue();
+      blindedBlock.body.executionPayloadHeader.feeRecipient = fromHex(recipient);
+      validatorStore.signBlock.mockResolvedValue(ssz.bellatrix.SignedBeaconBlock.defaultValue());
+      api.validator.produceBlockV3.mockResolvedValue(
+        mockApiResponse({
+          data: blinded ? blindedBlock : {block},
+          meta: {
+            ...meta,
+            version: ForkName.bellatrix,
+            executionPayloadBlinded: blinded,
+            executionPayloadSource: source,
+          },
+        })
+      );
+
+      await propose(bellatrixConfig, blinded);
+
+      expect(validatorStore.signBlock).toHaveBeenCalledTimes(signed ? 1 : 0);
+    });
+
+    it.each([
+      {strict: false, check: false, signed: true},
+      {strict: false, check: true, signed: false},
+      {strict: true, check: true, signed: false},
+    ])("pre-gloas mismatch strict=$strict check=$check signed=$signed", async ({strict, check, signed}) => {
+      validatorStore.strictFeeRecipientCheck.mockReturnValue(strict);
+      validatorStore.shouldCheckFeeRecipient.mockReturnValue(check);
+      const block = ssz.bellatrix.BeaconBlock.defaultValue();
+      block.body.executionPayload.feeRecipient = fromHex(otherFeeRecipient);
+      validatorStore.signBlock.mockResolvedValue(ssz.bellatrix.SignedBeaconBlock.defaultValue());
+      api.validator.produceBlockV3.mockResolvedValue(
+        mockApiResponse({
+          data: {block},
+          meta: {
+            ...meta,
+            version: ForkName.bellatrix,
+            executionPayloadBlinded: false,
+            executionPayloadSource: ProducedBlockSource.engine,
+          },
+        })
+      );
+
+      await propose(bellatrixConfig);
+
+      expect(api.validator.produceBlockV3.mock.calls[0][0].strictFeeRecipientCheck).toBe(strict);
+      expect(validatorStore.signBlock).toHaveBeenCalledTimes(signed ? 1 : 0);
+    });
+
+    it.each([
+      {check: true, signed: false},
+      {check: false, signed: true},
+    ])("gloas builder bid paying another recipient check=$check signed=$signed", async ({check, signed}) => {
+      validatorStore.shouldCheckFeeRecipient.mockReturnValue(check);
+      const block = ssz.gloas.BeaconBlock.defaultValue();
+      block.body.signedExecutionPayloadBid.message.builderIndex = 1;
+      block.body.signedExecutionPayloadBid.message.feeRecipient = fromHex(otherFeeRecipient);
+      validatorStore.signBlock.mockResolvedValue(ssz.gloas.SignedBeaconBlock.defaultValue());
+      api.validator.produceBlockV4.mockResolvedValue(
+        mockApiResponse({data: block, meta: {...meta, version: ForkName.gloas, executionPayloadIncluded: false}})
+      );
+
+      await propose(gloasConfig);
+
+      expect(validatorStore.signBlock).toHaveBeenCalledTimes(signed ? 1 : 0);
+    });
+
+    it.each([
+      {payloadLocal: false, check: true, recipient: otherFeeRecipient, envelopeSigned: false},
+      {payloadLocal: true, check: true, recipient: otherFeeRecipient, envelopeSigned: false},
+      {payloadLocal: false, check: true, recipient: feeRecipient, envelopeSigned: true},
+      {payloadLocal: true, check: true, recipient: feeRecipient, envelopeSigned: true},
+      {payloadLocal: false, check: false, recipient: otherFeeRecipient, envelopeSigned: true},
+      {payloadLocal: true, check: false, recipient: otherFeeRecipient, envelopeSigned: true},
+    ])(
+      "gloas self-build payloadLocal=$payloadLocal check=$check envelopeSigned=$envelopeSigned",
+      async ({payloadLocal, check, recipient, envelopeSigned}) => {
+        validatorStore.shouldCheckFeeRecipient.mockReturnValue(check);
+        const block = ssz.gloas.BeaconBlock.defaultValue();
+        block.body.signedExecutionPayloadBid.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
+        const executionPayloadEnvelope = ssz.gloas.ExecutionPayloadEnvelope.defaultValue();
+        executionPayloadEnvelope.payload.feeRecipient = fromHex(recipient);
+        validatorStore.signBlock.mockResolvedValue(ssz.gloas.SignedBeaconBlock.defaultValue());
+        validatorStore.signExecutionPayloadEnvelope.mockResolvedValue(
+          ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue()
+        );
+        api.validator.produceBlockV4.mockResolvedValue(
+          mockApiResponse({
+            data: payloadLocal ? block : {block, executionPayloadEnvelope, kzgProofs: [], blobs: []},
+            meta: {...meta, version: ForkName.gloas, executionPayloadIncluded: !payloadLocal},
+          })
+        );
+        api.validator.getExecutionPayloadEnvelope.mockResolvedValue(
+          mockApiResponse({data: executionPayloadEnvelope, meta: {version: ForkName.gloas}})
+        );
+
+        await propose(gloasConfig, false, payloadLocal);
+
+        expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
+        expect(validatorStore.signExecutionPayloadEnvelope).toHaveBeenCalledTimes(envelopeSigned ? 1 : 0);
+      }
+    );
+  });
 });

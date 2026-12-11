@@ -176,7 +176,6 @@ describe("sync / range / batch", async () => {
       it("should make default pre-deneb requests if no existing blocks are passed", () => {
         batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
         expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toBeUndefined();
         expect(batch.requests.columnsRequest).toBeUndefined();
       });
 
@@ -187,33 +186,10 @@ describe("sync / range / batch", async () => {
       let batch: Batch;
       const startEpoch = config.DENEB_FORK_EPOCH + 1;
 
-      it("should make default ForkDABlobs requests if no existing blocks are passed", () => {
+      it("should make blocks-only requests for deneb-era epochs (blob download removed)", () => {
         batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
 
         expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toEqual({startSlot: batch.startSlot, count: batch.count});
-        expect(batch.requests.columnsRequest).toBeUndefined();
-      });
-
-      it("should make default ForkDABlobs requests if current epoch is the last in request range", () => {
-        vi.spyOn(clock, "currentEpoch", "get").mockReturnValue(
-          startEpoch + config.MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS
-        );
-        batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
-
-        expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toEqual({startSlot: batch.startSlot, count: batch.count});
-        expect(batch.requests.columnsRequest).toBeUndefined();
-      });
-
-      it("should not make ForkDABlobs requests if current epoch is ahead of request range", () => {
-        vi.spyOn(clock, "currentEpoch", "get").mockReturnValue(
-          startEpoch + config.MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS + 1
-        );
-        batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
-
-        expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toBeUndefined();
         expect(batch.requests.columnsRequest).toBeUndefined();
       });
     });
@@ -228,7 +204,6 @@ describe("sync / range / batch", async () => {
 
       it("should make ForkDAColumns requests if no existing blocks are passed", () => {
         expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toBeUndefined();
         expect(batch.requests.columnsRequest).toEqual({
           startSlot: batch.startSlot,
           count: batch.count,
@@ -243,7 +218,6 @@ describe("sync / range / batch", async () => {
         batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
 
         expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toBeUndefined();
         expect(batch.requests.columnsRequest).toEqual({
           startSlot: batch.startSlot,
           count: batch.count,
@@ -258,7 +232,6 @@ describe("sync / range / batch", async () => {
         batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
 
         expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-        expect(batch.requests.blobsRequest).toBeUndefined();
         expect(batch.requests.columnsRequest).toBeUndefined();
       });
     });
@@ -267,7 +240,6 @@ describe("sync / range / batch", async () => {
       const startEpoch = config.CAPELLA_FORK_EPOCH - 1;
       const batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
       expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-      expect(batch.requests.blobsRequest).toBeUndefined();
       expect(batch.requests.columnsRequest).toBeUndefined();
     });
 
@@ -283,7 +255,6 @@ describe("sync / range / batch", async () => {
       const startEpoch = config.FULU_FORK_EPOCH + 1;
       const batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
       expect(batch.requests.blocksRequest).toEqual({startSlot: batch.startSlot, count: batch.count, step: 1});
-      expect(batch.requests.blobsRequest).toBeUndefined();
       expect(batch.requests.columnsRequest).toEqual({
         startSlot: batch.startSlot,
         count: batch.count,
@@ -435,6 +406,53 @@ describe("sync / range / batch", async () => {
           expect(batch.state.status, name).toBe(
             expected ? BatchStatus.AwaitingDownload : BatchStatus.AwaitingProcessing
           );
+        }
+      });
+
+      it("requests the dangling parent columns only if the parent is within the DA window", () => {
+        const parentBid = ssz.gloas.ExecutionPayloadBid.defaultValue();
+        parentBid.blockHash = Buffer.alloc(32, 0x22);
+        const parentRoot = Buffer.alloc(32, 0x33);
+        const parentPayload: ParentPayload = {
+          blockRoot: parentRoot,
+          blockRootHex: toRootHex(parentRoot),
+          slot: getBatchSlotRange(startEpoch).startSlot - 1,
+          proposerIndex: 0,
+          forkName: ForkName.gloas,
+          bid: parentBid,
+        };
+        const testCases = [
+          {name: "parent within DA window", currentEpoch: clock.currentEpoch, expected: custodyConfig.sampledColumns},
+          {
+            // batch start epoch is the oldest in-window epoch, the parent's epoch is just outside
+            name: "parent outside DA window while batch is inside",
+            currentEpoch: startEpoch + config.MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS,
+            expected: undefined,
+          },
+        ];
+
+        for (const {name, currentEpoch, expected} of testCases) {
+          vi.spyOn(clock, "currentEpoch", "get").mockReturnValue(currentEpoch);
+          const batch = new Batch(
+            startEpoch,
+            config,
+            clock,
+            custodyConfig,
+            true,
+            parentPayload,
+            Number.MAX_SAFE_INTEGER
+          );
+          batch.startDownloading(peerSyncMeta);
+          const {blockInput, payloadInput} = buildGloasBlockWithEnvelope({
+            slot: batch.startSlot + 1,
+            parentRoot,
+            parentBlockHash: parentBid.blockHash,
+          });
+
+          batch.downloadingSuccess(peer, [blockInput], new Map([[blockInput.slot, payloadInput]]));
+
+          expect(batch.requests.parentPayloadRequest?.envelopeBlockRoot, name).toEqual(parentRoot);
+          expect(batch.requests.parentPayloadRequest?.columns, name).toEqual(expected);
         }
       });
 
@@ -629,6 +647,38 @@ describe("sync / range / batch", async () => {
         expect(batch.requests.columnsRequest).toBeDefined();
         expect(batch.requests.columnsRequest?.startSlot).toBe(batch.startSlot);
         expect(batch.requests.columnsRequest?.columns.slice().sort((a, b) => a - b)).toEqual(sampledColumns);
+      });
+
+      it("drops the downloaded blocks and restarts the batch after an invalid cached block", () => {
+        const batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
+        const initialRequests = batch.requests;
+
+        const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+        block.message.slot = batch.startSlot;
+        block.message.body.blobKzgCommitments = [Buffer.alloc(48, 0x11)];
+        const blockInput = BlockInputColumns.createFromBlock({
+          block: block as SignedBeaconBlock<typeof ForkName.fulu>,
+          blockRootHex: toRootHex(ssz.fulu.BeaconBlock.hashTreeRoot(block.message)),
+          forkName: ForkName.fulu,
+          daOutOfRange: false,
+          seenTimestampSec,
+          source: BlockInputSource.byRange,
+          peerIdStr: peer,
+          sampledColumns: custodyConfig.sampledColumns,
+          custodyColumns: custodyConfig.custodyColumns,
+        });
+        batch.startDownloading(peerSyncMeta);
+        batch.downloadingSuccess(peer, [blockInput], null);
+        expect(batch.state.status).toBe(BatchStatus.AwaitingDownload);
+
+        batch.startDownloading(peerSyncMeta);
+        batch.downloadingInvalidBlock("attacker");
+
+        expect(batch.state.status).toBe(BatchStatus.AwaitingDownload);
+        expect(batch.getBlocks()).toEqual([]);
+        expect(batch.requests).toEqual(initialRequests);
+        expect(batch.getFailedPeers()).toEqual(["attacker"]);
+        expect(batch.hasPeerSucceededCurrentRequest(peerSyncMeta)).toBe(false);
       });
     });
   });

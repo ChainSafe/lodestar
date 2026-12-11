@@ -70,6 +70,9 @@ describe("REST engine compatibility", () => {
       if (method === "engine_getClientVersionV1") {
         return {jsonrpc: "2.0", id: 1, result: [{code: "XX", name: "Test EL", version: "1", commit: "0x12345678"}]};
       }
+      if (method === "engine_exchangeCapabilities") {
+        return {jsonrpc: "2.0", id: 1, result: []};
+      }
       requests.push(method);
       if (jsonRpcError) return {jsonrpc: "2.0", id: 1, error: jsonRpcError};
       if (method.startsWith("engine_getBlobs")) {
@@ -217,18 +220,18 @@ describe("REST engine compatibility", () => {
     const engine = createEngine();
     await engine.notifyForkchoiceUpdate(ForkName.capella, hash, hash, hash);
     await engine.notifyForkchoiceUpdate(ForkName.capella, hash, hash, hash);
-    await engine.getBlobs(ForkName.deneb, []);
-    await engine.getBlobs(ForkName.deneb, []);
+    await engine.getBlobs(ForkName.fulu, []);
+    await engine.getBlobs(ForkName.fulu, []);
     expect(requests).toEqual([
       "capabilities",
       "engine_forkchoiceUpdatedV2",
       "engine_forkchoiceUpdatedV2",
-      "engine_getBlobsV1",
-      "engine_getBlobsV1",
+      "engine_getBlobsV2",
+      "engine_getBlobsV2",
     ]);
     expect(logger.debug.mock.calls.filter(([message]) => message.startsWith("Using JSON-RPC for"))).toEqual([
       ["Using JSON-RPC for a fork not advertised by the REST engine API", {fork: "capella", executionFork: "shanghai"}],
-      ["Using JSON-RPC for a blob revision not advertised by the REST engine API", {blobsRevision: "v1"}],
+      ["Using JSON-RPC for a blob revision not advertised by the REST engine API", {blobsRevision: "v2"}],
     ]);
     expectCompatibilityLogsAtDebugOnly();
   });

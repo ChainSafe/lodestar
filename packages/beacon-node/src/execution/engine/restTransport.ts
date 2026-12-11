@@ -1,34 +1,37 @@
-import {Type} from "@chainsafe/ssz";
+import {BitArray, Type} from "@chainsafe/ssz";
 import {CELLS_PER_EXT_BLOB, ForkName, ForkSeq, isForkPostBellatrix} from "@lodestar/params";
 import {
+  ColumnIndex,
   ExecutionPayload,
   ExecutionRequests,
   Root,
   RootHex,
-  bellatrix,
   capella,
   deneb,
   electra,
   gloas,
 } from "@lodestar/types";
-import {BlobAndProof} from "@lodestar/types/deneb";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {EndTimer, LodestarError, fromHex, strip0xPrefix, toHex, toRootHex} from "@lodestar/utils";
 import {isValidBlobVersionedHashes} from "./blobVersionedHashes.js";
 import {
+  BlobCellsAndProofs,
   ClientCode,
   ClientVersion,
   ExecutionPayloadStatus,
+  ForkchoiceUpdatedResult,
   PayloadAttributes,
   PayloadId,
+  PayloadStatusResult,
   VersionedHashes,
 } from "./interface.js";
 import {JsonRpcHttpClientEventEmitter, ReqOpts} from "./jsonRpcHttpClient.js";
 import {EngineRestHttpClient, EngineRestResponseError} from "./restHttpClient.js";
 import {
   BlobsRequest,
-  BlobsV1Response,
   BlobsV2Response,
+  BlobsV4Request,
+  BlobsV4Response,
   BodiesByHashRequest,
   BodiesResponseBellatrix,
   BodiesResponseCapella,
@@ -57,7 +60,7 @@ import {
   PayloadStatusSsz,
   executionForkName,
 } from "./sszTypes.js";
-import {ForkchoiceUpdatedResult, GetPayloadResult, IEngineTransport, PayloadStatusResult} from "./transport.js";
+import {GetPayloadResult, IEngineTransport} from "./transport.js";
 import {EngineTransportMetrics} from "./transportMetrics.js";
 import {
   ExecutionPayloadBodyV2,
@@ -65,6 +68,7 @@ import {
   deserializeExecutionRequestsFromBytes,
   serializeExecutionRequestsToBytes,
 } from "./types.js";
+import {columnsToBitArray} from "./utils.js";
 
 export type EngineCapabilities = {
   supportedForks: Set<string>;
@@ -88,8 +92,8 @@ const notifyNewPayloadOpts: ReqOpts = {routeId: "notifyNewPayload"};
 const forkchoiceUpdatedOpts: ReqOpts = {routeId: "forkchoiceUpdated"};
 const getPayloadOpts: ReqOpts = {routeId: "getPayload"};
 const getPayloadBodiesByHashOpts: ReqOpts = {routeId: "getPayloadBodiesByHash"};
-const getBlobsV1Opts: ReqOpts = {routeId: "getBlobsV1"};
 const getBlobsV2Opts: ReqOpts = {routeId: "getBlobsV2"};
+const getBlobsV4Opts: ReqOpts = {routeId: "getBlobsV4"};
 const getClientVersionOpts: ReqOpts = {routeId: "getClientVersion"};
 const getCapabilitiesOpts: ReqOpts = {routeId: "getCapabilities", retries: 0};
 
@@ -242,7 +246,9 @@ export class RestEngineTransport implements IEngineTransport {
     headBlockHash: RootHex,
     safeBlockHash: RootHex,
     finalizedBlockHash: RootHex,
-    payloadAttributes?: PayloadAttributes
+    payloadAttributes?: PayloadAttributes,
+    custodyColumns?: BitArray,
+    signal?: AbortSignal
   ): Promise<ForkchoiceUpdatedResult> {
     const forkchoiceState = {
       headBlockHash: fromHex(headBlockHash),
@@ -255,7 +261,7 @@ export class RestEngineTransport implements IEngineTransport {
       body = ForkchoiceUpdateGloas.serialize({
         forkchoiceState,
         payloadAttributes: payloadAttributes ? [toPayloadAttributesGloas(fork, payloadAttributes)] : [],
-        custodyColumns: [],
+        custodyColumns: custodyColumns !== undefined ? [custodyColumns] : [],
       });
     } else if (ForkSeq[fork] >= ForkSeq.deneb) {
       body = ForkchoiceUpdateDeneb.serialize({
@@ -280,7 +286,7 @@ export class RestEngineTransport implements IEngineTransport {
 
     const res = await this.client.request(
       {method: "POST", path: "/forkchoice", executionFork: toExecutionForkName(fork), body, responseType: "ssz"},
-      fcUReqOpts
+      {...fcUReqOpts, signal}
     );
     const {payloadStatus, payloadId} = deserializeResponse(
       ForkchoiceUpdateResponse,
@@ -294,14 +300,14 @@ export class RestEngineTransport implements IEngineTransport {
     };
   }
 
-  async getPayload(fork: ForkName, payloadId: PayloadId): Promise<GetPayloadResult> {
+  async getPayload(fork: ForkName, payloadId: PayloadId, signal?: AbortSignal): Promise<GetPayloadResult> {
     if (!PAYLOAD_ID_REGEX.test(payloadId)) {
       throw Error(`Invalid payloadId=${payloadId}, expected 0x prefixed 8 bytes hex`);
     }
 
     const res = await this.client.request(
       {method: "GET", path: `/payloads/${payloadId}`, executionFork: toExecutionForkName(fork), responseType: "ssz"},
-      getPayloadOpts
+      {...getPayloadOpts, signal}
     );
 
     if (ForkSeq[fork] >= ForkSeq.gloas) {
@@ -386,24 +392,6 @@ export class RestEngineTransport implements IEngineTransport {
     return bodies;
   }
 
-  async getBlobsV1(versionedHashes: VersionedHashes): Promise<(BlobAndProof | null)[]> {
-    assertReqSizeLimit(versionedHashes.length, this.limits.blobsMaxVersionedHashes);
-    const res = await this.client.request(
-      {method: "POST", path: "/blobs/v1", body: BlobsRequest.serialize({versionedHashes}), responseType: "ssz"},
-      getBlobsV1Opts
-    );
-    // 204 means the EL cannot serve blobs at all, e.g. while syncing
-    if (res.status === 204) {
-      return versionedHashes.map(() => null);
-    }
-
-    const {entries} = deserializeResponse(BlobsV1Response, res.body, "getBlobsV1", this.metrics);
-    if (entries.length !== versionedHashes.length) {
-      throw Error(`Invalid blobs/v1 response length=${entries.length} versionedHashes=${versionedHashes.length}`);
-    }
-    return entries.map((entry) => (entry.available ? entry.contents : null));
-  }
-
   /**
    * Blobs and proofs are views into the response body rather than copies, the response is all-or-nothing
    * so every byte of it is needed. The pooled buffers of the JSON-RPC transport are not used.
@@ -436,6 +424,55 @@ export class RestEngineTransport implements IEngineTransport {
     });
   }
 
+  /** Cells are views into the response body, only the requested ones are kept */
+  async getBlobsV4(
+    versionedHashes: VersionedHashes,
+    columns: ColumnIndex[]
+  ): Promise<(BlobCellsAndProofs | null)[] | null> {
+    assertReqSizeLimit(versionedHashes.length, this.limits.blobsMaxVersionedHashes);
+
+    const res = await this.client.request(
+      {
+        method: "POST",
+        path: "/blobs/v4",
+        body: BlobsV4Request.serialize({versionedHashes, indicesBitarray: columnsToBitArray(columns)}),
+        responseType: "ssz",
+      },
+      getBlobsV4Opts
+    );
+    if (res.status === 204) {
+      return null;
+    }
+
+    const {entries} = deserializeResponse(BlobsV4Response, res.body, "getBlobsV4", this.metrics, {reuseBytes: true});
+    if (entries.length !== versionedHashes.length) {
+      throw Error(`Invalid blobs/v4 response length=${entries.length} versionedHashes=${versionedHashes.length}`);
+    }
+
+    return entries.map(({available, contents}) => {
+      if (!available) {
+        return null;
+      }
+      if (contents.blobCells.length !== CELLS_PER_EXT_BLOB || contents.proofs.length !== CELLS_PER_EXT_BLOB) {
+        throw Error(
+          `Invalid blobs/v4 entry cells=${contents.blobCells.length} proofs=${contents.proofs.length}, expected ${CELLS_PER_EXT_BLOB}`
+        );
+      }
+      const cells = columns.map((column) => contents.blobCells[column][0] ?? null);
+      const proofs = columns.map((column) => contents.proofs[column][0] ?? null);
+      for (let i = 0; i < columns.length; i++) {
+        if ((cells[i] === null) !== (proofs[i] === null)) {
+          throw Error(`Invalid blobs/v4 entry, cell ${columns[i]} without its proof`);
+        }
+      }
+      return {cells, proofs};
+    });
+  }
+
+  exchangeCapabilities(): Promise<string[]> {
+    throw Error("engine_exchangeCapabilities is not available over the REST engine API");
+  }
+
   async getClientVersion(_clientVersion: ClientVersion): Promise<ClientVersion[]> {
     const {body} = await this.client.request(
       {method: "GET", path: "/identity", responseType: "json"},
@@ -463,10 +500,6 @@ export class RestEngineTransport implements IEngineTransport {
         commit: strip0xPrefix(cv.commit),
       };
     });
-  }
-
-  getInclusionList(): Promise<bellatrix.Transactions> {
-    throw Error("engine_getInclusionListV1 is not available over the REST engine API");
   }
 }
 

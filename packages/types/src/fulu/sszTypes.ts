@@ -8,8 +8,8 @@ import {
 } from "@chainsafe/ssz";
 import {
   BYTES_PER_FIELD_ELEMENT,
+  CELLS_PER_EXT_BLOB,
   FIELD_ELEMENTS_PER_CELL,
-  FIELD_ELEMENTS_PER_EXT_BLOB,
   KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH,
   MAX_BLOB_COMMITMENTS_PER_BLOCK,
   MIN_SEED_LOOKAHEAD,
@@ -47,17 +47,14 @@ export const DataColumn = new ListCompositeType(Cell, MAX_BLOB_COMMITMENTS_PER_B
 export const DataColumns = new ListCompositeType(DataColumn, NUMBER_OF_COLUMNS);
 export const ExtendedMatrix = new ListCompositeType(Cell, MAX_BLOB_COMMITMENTS_PER_BLOCK * NUMBER_OF_COLUMNS);
 export const KzgCommitmentsInclusionProof = new VectorCompositeType(Bytes32, KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH);
-export const KZGProofs = new ListCompositeType(
-  denebSsz.KZGProof,
-  FIELD_ELEMENTS_PER_EXT_BLOB * MAX_BLOB_COMMITMENTS_PER_BLOCK
-);
+export const KZGProofs = new ListCompositeType(denebSsz.KZGProof, CELLS_PER_EXT_BLOB * MAX_BLOB_COMMITMENTS_PER_BLOCK);
 export const ProposerLookahead = new VectorBasicType(ValidatorIndex, (MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH);
 
 export const DataColumnSidecar = new ContainerType(
   {
     index: ColumnIndex,
     column: DataColumn,
-    kzgCommitments: denebSsz.BlobKzgCommitments,
+    kzgCommitments: denebSsz.BlobKZGCommitments,
     kzgProofs: denebSsz.KZGProofs,
     signedBlockHeader: phase0Ssz.SignedBeaconBlockHeader,
     kzgCommitmentsInclusionProof: KzgCommitmentsInclusionProof,
@@ -112,7 +109,7 @@ export const SignedBeaconBlock = electraSsz.SignedBeaconBlock;
 // Containers
 export const BlobsBundle = new ContainerType(
   {
-    commitments: denebSsz.BlobKzgCommitments,
+    commitments: denebSsz.BlobKZGCommitments,
     proofs: KZGProofs,
     blobs: denebSsz.Blobs,
   },

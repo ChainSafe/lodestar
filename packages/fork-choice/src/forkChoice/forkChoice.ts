@@ -34,12 +34,13 @@ import {
 import {Logger, MapDef, fromHex, toRootHex, withObservedDuration} from "@lodestar/utils";
 import {ForkChoiceMetrics} from "../metrics.js";
 import {computeDeltas} from "../protoArray/computeDeltas.js";
-import {ProtoArrayError, ProtoArrayErrorCode} from "../protoArray/errors.js";
 import {
   BlockExecutionStatus,
   ExecutionStatus,
   HEX_ZERO_HASH,
   LVHExecResponse,
+  LVHNotAppliedReason,
+  LVHVerdictResult,
   NULL_VOTE_INDEX,
   PayloadExecutionStatus,
   PayloadStatus,
@@ -72,7 +73,6 @@ import {CheckpointWithHex, IForkChoiceStore, JustifiedBalances, toCheckpointWith
 export type ForkChoiceOpts = {
   proposerBoost?: boolean;
   proposerBoostReorg?: boolean;
-  computeUnrealized?: boolean;
   fastConfirmation?: boolean;
   /** ADVERSARIAL (devnet test only): always build on the EMPTY parent variant, orphaning the parent payload regardless of PTC votes */
   adversarialReorgBuildOnEmpty?: boolean;
@@ -114,7 +114,6 @@ const INIT_VOTE_SLOT: Slot = 0;
  * - Time is not updated automatically, updateTime MUST be called every slot
  */
 export class ForkChoice implements IForkChoice {
-  irrecoverableError?: Error;
   /**
    * Votes currently tracked in the protoArray. Instead of tracking a VoteTracker of currentIndex, nextIndex and epoch,
    * we decompose the struct and track them in separate arrays for performance reason.
@@ -140,6 +139,7 @@ export class ForkChoice implements IForkChoice {
   private readonly queuedAttestations: MapDef<Slot, MapDef<RootHex, Map<ValidatorIndex, PayloadStatus>>> = new MapDef(
     () => new MapDef(() => new Map())
   );
+  private readonly queuedValidators = new MapDef<Slot, Set<ValidatorIndex>>(() => new Set());
 
   /**
    * It's inconsistent to count number of queued attestations at different intervals of slot.
@@ -154,6 +154,8 @@ export class ForkChoice implements IForkChoice {
 
   /** Cached head */
   private head: ProtoBlock;
+  /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
+  private updateHeadSlot = 0;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -424,24 +426,6 @@ export class ForkChoice implements IForkChoice {
    */
   shouldExtendPayload(blockRoot: RootHex): boolean {
     return this.protoArray.shouldExtendPayload(blockRoot, this.proposerBoostRoot);
-  }
-
-  /** Inclusion list verdict for the payload of `blockRoot`, as reported by the execution engine */
-  recordPayloadInclusionListSatisfaction(blockRoot: RootHex, satisfied: boolean): boolean {
-    const changed = this.protoArray.recordPayloadInclusionListSatisfaction(blockRoot, satisfied);
-    if (changed && !satisfied) {
-      this.metrics?.forkChoice.unsatisfiedInclusionListBlocks.inc();
-      this.logger?.verbose("Payload does not satisfy the inclusion list constraints, not extending it", {blockRoot});
-    }
-    return changed;
-  }
-
-  isPayloadInclusionListSatisfied(blockRoot: RootHex): boolean {
-    return this.protoArray.isPayloadInclusionListSatisfied(blockRoot);
-  }
-
-  getPayloadInclusionListSatisfaction(blockRoot: RootHex): boolean | null {
-    return this.protoArray.getPayloadInclusionListSatisfaction(blockRoot);
   }
 
   /** Spec: should_build_on_full(store, head, slot) */
@@ -718,9 +702,8 @@ export class ForkChoice implements IForkChoice {
     }
 
     // findHead returns the ProtoNode representing the head
-    const head = this.protoArray.findHead(this.fcStore.justified.checkpoint.rootHex, currentSlot);
-
-    this.head = head;
+    this.head = this.protoArray.findHead(this.fcStore.justified.checkpoint.rootHex, currentSlot);
+    this.updateHeadSlot = currentSlot;
     return this.head;
   }
 
@@ -778,6 +761,9 @@ export class ForkChoice implements IForkChoice {
    *
    * `justifiedBalances` balances of justified state which is updated synchronously.
    * This ensures that the forkchoice is never out of sync.
+   *
+   * A block whose parent payload chain was invalidated is rejected. `executionStatus` is ignored for a gloas
+   * block: it has no payload of its own and inherits the status of the parent variant it builds on.
    */
   onBlock(
     block: BeaconBlock,
@@ -800,6 +786,19 @@ export class ForkChoice implements IForkChoice {
         code: ForkChoiceErrorCode.INVALID_BLOCK,
         err: {
           code: InvalidBlockCode.UNKNOWN_PARENT,
+          root: parentRootHex,
+          hash: parentHashHex,
+        },
+      });
+    }
+
+    // An execution engine verdict can invalidate the parent while this block is being verified. Inserting the
+    // block would put a viable node below an invalidated one, or poison the tree if this block is VALID
+    if (parentBlock.executionStatus === ExecutionStatus.Invalid) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_BLOCK,
+        err: {
+          code: InvalidBlockCode.PARENT_EXECUTION_INVALID,
           root: parentRootHex,
           hash: parentHashHex,
         },
@@ -890,33 +889,28 @@ export class ForkChoice implements IForkChoice {
     // performing optimally.
     let unrealizedJustifiedCheckpoint: CheckpointWithHex;
     let unrealizedFinalizedCheckpoint: CheckpointWithHex;
-    if (this.opts?.computeUnrealized) {
-      if (
-        block.body.proposerSlashings.length === 0 &&
-        block.body.attesterSlashings.length === 0 &&
-        parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
-        parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
-      ) {
-        // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
-        unrealizedJustifiedCheckpoint = {
-          epoch: parentBlock.unrealizedJustifiedEpoch,
-          root: fromHex(parentBlock.unrealizedJustifiedRoot),
-          rootHex: parentBlock.unrealizedJustifiedRoot,
-        };
-        unrealizedFinalizedCheckpoint = {
-          epoch: parentBlock.unrealizedFinalizedEpoch,
-          root: fromHex(parentBlock.unrealizedFinalizedRoot),
-          rootHex: parentBlock.unrealizedFinalizedRoot,
-        };
-      } else {
-        // compute new, happens 2/3 first blocks of epoch as monitored in mainnet
-        const unrealized = state.computeUnrealizedCheckpoints();
-        unrealizedJustifiedCheckpoint = toCheckpointWithHex(unrealized.justifiedCheckpoint);
-        unrealizedFinalizedCheckpoint = toCheckpointWithHex(unrealized.finalizedCheckpoint);
-      }
+    if (
+      block.body.proposerSlashings.length === 0 &&
+      block.body.attesterSlashings.length === 0 &&
+      parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
+      parentBlock.unrealizedFinalizedEpoch + 1 === blockEpoch
+    ) {
+      // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
+      unrealizedJustifiedCheckpoint = {
+        epoch: parentBlock.unrealizedJustifiedEpoch,
+        root: fromHex(parentBlock.unrealizedJustifiedRoot),
+        rootHex: parentBlock.unrealizedJustifiedRoot,
+      };
+      unrealizedFinalizedCheckpoint = {
+        epoch: parentBlock.unrealizedFinalizedEpoch,
+        root: fromHex(parentBlock.unrealizedFinalizedRoot),
+        rootHex: parentBlock.unrealizedFinalizedRoot,
+      };
     } else {
-      unrealizedJustifiedCheckpoint = justifiedCheckpoint;
-      unrealizedFinalizedCheckpoint = finalizedCheckpoint;
+      // compute new, happens 2/3 first blocks of epoch as monitored in mainnet
+      const unrealized = state.computeUnrealizedCheckpoints();
+      unrealizedJustifiedCheckpoint = toCheckpointWithHex(unrealized.justifiedCheckpoint);
+      unrealizedFinalizedCheckpoint = toCheckpointWithHex(unrealized.finalizedCheckpoint);
     }
 
     const targetSlot = computeStartSlotAtEpoch(blockEpoch);
@@ -967,7 +961,9 @@ export class ForkChoice implements IForkChoice {
               executionPayloadBlockHash: parentBlockHashFromBid,
               executionPayloadNumber: parentMeta.number,
               executionPayloadGasLimit: parentMeta.gasLimit,
-              executionStatus: this.getPostMergeExecStatus(executionStatus),
+              // The parent's default (PENDING) variant does not reflect a SYNCING parent payload, inheriting
+              // from the variant matching the bid's parent block hash keeps that payload from being marked VALID
+              executionStatus: this.getPostMergeExecStatus(parentBlock.executionStatus),
               dataAvailabilityStatus,
             };
           })()
@@ -1028,14 +1024,8 @@ export class ForkChoice implements IForkChoice {
    *
    * https://github.com/ethereum/consensus-specs/blob/v1.1.10/specs/phase0/fork-choice.md#on_attestation
    *
-   * It only approximates the specification since it does not perform
-   * `is_valid_indexed_attestation` since that should already have been called upstream and it's
-   * too expensive to call again.
-   *
-   * ## Notes:
-   *
-   * The supplied `attestation` **must** pass the `in_valid_indexed_attestation` function as it
-   * will not be run here.
+   * Does not run `is_valid_indexed_attestation`. The caller must ensure all of its
+   * validity requirements except index ordering: `attestingIndices` may be unsorted.
    */
   onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void {
     // Ignore any attestations to the zero hash.
@@ -1070,7 +1060,8 @@ export class ForkChoice implements IForkChoice {
     //
     // https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-get_supported_node
     let payloadStatus: PayloadStatus;
-    const block = this.getBlockHexDefaultStatus(blockRootHex);
+    // Unfiltered lookup to match validateAttestationData and processAttestationQueue for retained non-finalized-descendant blocks
+    const block = this.protoArray.getNodeDefaultStatus(blockRootHex);
 
     if (block && isGloasBlock(block)) {
       // Post-Gloas block: determine FULL/EMPTY/PENDING based on slot and committee index
@@ -1098,9 +1089,10 @@ export class ForkChoice implements IForkChoice {
     }
 
     if (slot < this.fcStore.currentSlot) {
+      const nextRoot = block ? blockRootHex : null;
       for (const validatorIndex of attestation.attestingIndices) {
         if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
-          this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+          this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
         }
       }
     } else {
@@ -1112,8 +1104,11 @@ export class ForkChoice implements IForkChoice {
       // ```
       const byRoot = this.queuedAttestations.getOrDefault(slot);
       const validatorVotes = byRoot.getOrDefault(blockRootHex);
+      const queuedValidators = this.queuedValidators.getOrDefault(slot);
       for (const validatorIndex of attestation.attestingIndices) {
-        if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
+        // Within a slot the first vote wins, as update_latest_messages applied in arrival order does
+        if (!this.fcStore.equivocatingIndices.has(validatorIndex) && !queuedValidators.has(validatorIndex)) {
+          queuedValidators.add(validatorIndex);
           validatorVotes.set(validatorIndex, payloadStatus);
         }
       }
@@ -1121,9 +1116,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Small different from the spec:
-   * We already call is_slashable_attestation_data() and is_valid_indexed_attestation
-   * in state transition so no need to do it again
+   * Spec `on_attester_slashing` without its checks. `is_slashable_attestation_data` and
+   * `is_valid_indexed_attestation` already run in the state transition for slashings in blocks
+   * and in gossip / API validation for all others.
    */
   onAttesterSlashing(attesterSlashing: AttesterSlashing): void {
     // TODO: we already call in in state-transition, find a way not to recompute it again
@@ -1163,7 +1158,7 @@ export class ForkChoice implements IForkChoice {
 
   /**
    * Notify fork choice that an execution payload has arrived (Gloas fork)
-   * Creates the FULL variant of a Gloas block when the payload becomes available
+   * Creates the FULL variant of a Gloas block when the payload becomes available and refreshes the cached head
    * Spec: gloas/fork-choice.md#new-on_execution_payload
    */
   onExecutionPayload(
@@ -1174,9 +1169,23 @@ export class ForkChoice implements IForkChoice {
     executionStatus: PayloadExecutionStatus,
     dataAvailabilityStatus: DataAvailabilityStatus
   ): void {
+    // Same guard as onBlock: the PENDING variant carries the status of the payload chain this block builds on
+    const pendingBlock = this.getBlockHexDefaultStatus(blockRoot);
+    if (pendingBlock?.executionStatus === ExecutionStatus.Invalid) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_BLOCK,
+        err: {
+          code: InvalidBlockCode.PARENT_EXECUTION_INVALID,
+          root: pendingBlock.parentRoot,
+          hash: pendingBlock.executionPayloadBlockHash,
+        },
+      });
+    }
+
+    const currentSlot = this.fcStore.currentSlot;
     this.protoArray.onExecutionPayload(
       blockRoot,
-      this.fcStore.currentSlot,
+      currentSlot,
       executionPayloadBlockHash,
       executionPayloadNumber,
       executionPayloadGasLimit,
@@ -1184,6 +1193,11 @@ export class ForkChoice implements IForkChoice {
       executionStatus,
       dataAvailabilityStatus
     );
+    if (currentSlot === this.updateHeadSlot) {
+      this.head = this.protoArray.findHead(this.fcStore.justified.checkpoint.rootHex, currentSlot);
+    } else {
+      this.updateHead();
+    }
   }
 
   /**
@@ -1200,6 +1214,18 @@ export class ForkChoice implements IForkChoice {
       const previousSlot = this.fcStore.currentSlot;
       // Note: we are relying upon `onTick` to update `fcStore.time` to ensure we don't get stuck in a loop.
       const didUpdateCheckpoints = this.onTick(previousSlot + 1);
+      if (didUpdateCheckpoints) {
+        // The pull-up realizes the unrealized justified checkpoint regardless of its execution status. Throw before
+        // fast confirmation, which swallows head computation errors
+        const justified = this.fcStore.justified.checkpoint;
+        if (this.getBlockHexDefaultStatus(justified.rootHex)?.executionStatus === ExecutionStatus.Invalid) {
+          throw new ForkChoiceError({
+            code: ForkChoiceErrorCode.INVALID_JUSTIFIED_EXECUTION_STATUS,
+            epoch: justified.epoch,
+            root: justified.rootHex,
+          });
+        }
+      }
       this.queuedAttestationsPreviousSlot = 0;
       // Process any attestations that might now be eligible before running FCR for this slot.
       this.processAttestationQueue();
@@ -1386,7 +1412,8 @@ export class ForkChoice implements IForkChoice {
    * Returns true if the `descendantRoot` has an ancestor with `ancestorRoot`.
    *
    * Always returns `false` if either input roots are unknown.
-   * Still returns `true` if `ancestorRoot===descendantRoot` (and the roots are known)
+   * Still returns `true` if `ancestorRoot===descendantRoot` and the ancestor payload status is `PENDING` or equal
+   * to the descendant payload status (and both nodes are known)
    */
   isDescendant(
     ancestorRoot: RootHex,
@@ -1620,13 +1647,11 @@ export class ForkChoice implements IForkChoice {
    * justified's status as well as validate the terminal conditions if terminal block
    * becomes valid
    */
-  validateLatestHash(execResponse: LVHExecResponse): void {
+  validateLatestHash(execResponse: LVHExecResponse): LVHVerdictResult {
     try {
-      this.protoArray.validateLatestHash(execResponse, this.fcStore.currentSlot);
+      return this.protoArray.validateLatestHash(execResponse, this.fcStore.currentSlot);
     } catch (e) {
-      if (e instanceof ProtoArrayError && e.type.code === ProtoArrayErrorCode.INVALID_LVH_EXECUTION_RESPONSE) {
-        this.irrecoverableError = e;
-      }
+      return {applied: false, reason: LVHNotAppliedReason.Error, error: e as Error};
     }
   }
 
@@ -1722,7 +1747,7 @@ export class ForkChoice implements IForkChoice {
    * Return true if the block is "weak" ie. its weight is below REORG_HEAD_WEIGHT_THRESHOLD of the
    * total attester weight per slot.
    *
-   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/phase0/fork-choice.md#is_head_weak
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md#is_head_weak
    * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-is_head_weak
    */
   private isHeadWeak(blockRoot: RootHex): boolean {
@@ -1740,10 +1765,6 @@ export class ForkChoice implements IForkChoice {
       slotsPerEpoch: SLOTS_PER_EPOCH,
       committeePercent: this.config.REORG_HEAD_WEIGHT_THRESHOLD,
     });
-
-    if (!isForkPostGloas(this.config.getForkName(node.slot))) {
-      return node.weight < reorgThreshold;
-    }
 
     let headWeight = node.attestationScore;
 
@@ -1785,7 +1806,7 @@ export class ForkChoice implements IForkChoice {
    * Return true if the parent block is "strong" ie. its weight exceeds REORG_PARENT_WEIGHT_THRESHOLD
    * of the total attester weight per slot.
    *
-   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.12/specs/phase0/fork-choice.md#is_parent_strong
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md#is_parent_strong
    * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.12/specs/gloas/fork-choice.md#modified-is_parent_strong
    */
   private isParentStrong(parentRoot: RootHex): boolean {
@@ -1800,9 +1821,7 @@ export class ForkChoice implements IForkChoice {
       committeePercent: this.config.REORG_PARENT_WEIGHT_THRESHOLD,
     });
 
-    // pre-gloas uses get_weight() (boost-inclusive), gloas uses get_attestation_score() (boost-excluded)
-    const parentWeight = isForkPostGloas(this.config.getForkName(node.slot)) ? node.attestationScore : node.weight;
-    return parentWeight > parentThreshold;
+    return node.attestationScore > parentThreshold;
   }
 
   /**
@@ -1826,10 +1845,7 @@ export class ForkChoice implements IForkChoice {
    * Child class can overwrite this for testing purpose.
    */
   protected isBlockPtcTimely(block: BeaconBlock, blockDelayMs: number): boolean {
-    const ptcThresholdMs = this.config.getSlotComponentDurationMs(
-      this.config.getForkName(block.slot),
-      this.config.PAYLOAD_ATTESTATION_DUE_BPS
-    );
+    const ptcThresholdMs = this.config.getPayloadAttestationDueMs(this.config.getForkName(block.slot));
     return this.fcStore.currentSlot === block.slot && blockDelayMs < ptcThresholdMs;
   }
 
@@ -1896,7 +1912,7 @@ export class ForkChoice implements IForkChoice {
    *
    * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.14/specs/phase0/fork-choice.md#is_proposer_equivocation
    */
-  private isProposerEquivocation(block: ProtoBlock): boolean {
+  isProposerEquivocation(block: ProtoBlock): boolean {
     // Any known sibling counts, timely or not. Timeliness only matters for withholding the boost from
     // the next proposer, the reorg itself is safe to attempt whenever the equivocation is visible.
     return this.protoArray.hasEquivocatingBlock(block.proposerIndex, block.slot, block.blockRoot, false);
@@ -2211,25 +2227,25 @@ export class ForkChoice implements IForkChoice {
 
   /**
    * Add a validator's latest message to the tracked votes.
-   * Always sync voteCurrentIndices and voteNextIndices so that it'll not throw in computeDeltas()
+   * Keep voteCurrentIndices and voteNextIndices the same length, as required by computeDeltas().
    *
-   * Modified for Gloas to accept slot and payloadPresent.
-   * Spec: gloas/fork-choice.md#modified-update_latest_messages
-   *
-   * For backward compatibility with Fulu (pre-Gloas):
-   * - Accepts both epoch-derived and slot parameters
-   * - payloadPresent defaults to true for Fulu (payloads embedded in blocks)
+   * Callers pass the attestation slot on every fork. Before Gloas, votes are compared by epoch
+   * and the caller passes FULL (Fulu embeds the payload in the block). From Gloas, votes are
+   * compared by slot and the caller passes the payload status supported by the attestation.
+   * https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/gloas/fork-choice.md#modified-update_latest_messages
    */
   private addLatestMessage(
     validatorIndex: ValidatorIndex,
     nextSlot: Slot,
-    nextRoot: RootHex,
+    nextRoot: RootHex | null,
     nextPayloadStatus: PayloadStatus
   ): void {
-    // should not happen, attestation is validated before this step
-    // Get the node index for the voted block
-    const nextIndex = this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
+    // A null root means the queued vote's block was pruned after validation. If the vote is newer,
+    // NULL_VOTE_INDEX lets computeDeltas remove the previous vote's weight without crediting a new block.
+    const nextIndex =
+      nextRoot === null ? NULL_VOTE_INDEX : this.protoArray.getNodeIndexByRootAndStatus(nextRoot, nextPayloadStatus);
     if (nextIndex === undefined) {
+      // A supplied root must resolve to the node for the attestation's payload status.
       throw new Error(`Could not find proto index for nextRoot ${nextRoot} with payloadStatus ${nextPayloadStatus}`);
     }
 
@@ -2263,19 +2279,18 @@ export class ForkChoice implements IForkChoice {
     for (const [slot, byRoot] of this.queuedAttestations.entries()) {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
+        this.queuedValidators.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
-          const blockRootHex = blockRoot;
+          const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
             // equivocatingIndices was checked in onAttestation
-            this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+            this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
           }
 
-          if (slot === currentSlot - 1) {
+          if (nextRoot !== null && slot === currentSlot - 1) {
             this.queuedAttestationsPreviousSlot += validatorVotes.size;
           }
         }
-      } else {
-        break;
       }
     }
   }

@@ -1,4 +1,4 @@
-import {rimraf} from "rimraf";
+import fs from "node:fs";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
@@ -11,7 +11,7 @@ import {ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BeaconDb} from "../../../../../src/db/beacon.js";
 import {Bucket} from "../../../../../src/db/buckets.js";
-import {BlockArchiveRepository} from "../../../../../src/db/repositories/index.js";
+import {BlockArchiveRepository, BlockRepository} from "../../../../../src/db/repositories/index.js";
 
 describe("block archive repository", () => {
   const testDir = "./.tmp_block_archive_unit_test";
@@ -24,7 +24,7 @@ describe("block archive repository", () => {
   });
   afterEach(async () => {
     await db.close();
-    rimraf.sync(testDir);
+    fs.rmSync(testDir, {recursive: true, force: true});
   });
 
   it("should retrieve blocks in order", async () => {
@@ -135,6 +135,33 @@ describe("block archive repository", () => {
       expect(await db.get(encodeKey(Bucket.index_mainChain, 10))).toEqual(Buffer.from(root));
     }
   );
+
+  it("should store block and all indexes and delete the hot block with batchArchiveAndDeleteHot", async () => {
+    const hotBlocks = new BlockRepository(config, db);
+    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
+    block.message.slot = 10;
+    block.message.parentRoot.fill(1);
+    const root = ssz.phase0.BeaconBlock.hashTreeRoot(block.message);
+    const bytes = ssz.phase0.SignedBeaconBlock.serialize(block);
+    await hotBlocks.put(root, block);
+
+    await blockArchive.batchArchiveAndDeleteHot([
+      {
+        key: 10,
+        value: bytes,
+        slot: 10,
+        blockRoot: root,
+        parentRoot: block.message.parentRoot,
+        hotKey: hotBlocks.encodeKey(root),
+      },
+    ]);
+
+    expect(await hotBlocks.get(root)).toBeNull();
+    expect(await blockArchive.getBinary(10)).toEqual(Buffer.from(bytes));
+    expect(await blockArchive.getSlotByRoot(root)).toBe(10);
+    expect(await blockArchive.getSlotByParentRoot(block.message.parentRoot)).toBe(10);
+    expect(await db.get(encodeKey(Bucket.index_mainChain, 10))).toEqual(Buffer.from(root));
+  });
 
   it.each(["delete", "batchDelete", "remove", "batchRemove", "batch", "batchBinary"] as const)(
     "should remove the slot index with %s",

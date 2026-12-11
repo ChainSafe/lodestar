@@ -90,6 +90,9 @@ export async function resolveProjectConfig(token: string, org: string, number: n
   };
 }
 
+const REVIEW_FIELDS = "state submittedAt author { __typename login }";
+const MAX_REVIEW_PAGES = 10;
+
 // Selection set must stay in sync with PrNode in snapshot.ts.
 // Fixed windows are guarded by pageInfo. Refuse to compute from truncated data
 // instead of silently producing a potentially incorrect lane.
@@ -104,8 +107,8 @@ query ($owner: String!, $repo: String!, $number: Int!) {
         nodes { requestedReviewer { __typename ... on User { login } } }
       }
       reviews(last: 100) {
-        pageInfo { hasPreviousPage }
-        nodes { state submittedAt author { __typename login } }
+        pageInfo { hasPreviousPage startCursor }
+        nodes { ${REVIEW_FIELDS} }
       }
       timelineItems(
         last: 100
@@ -140,6 +143,18 @@ query ($owner: String!, $repo: String!, $number: Int!) {
   }
 }`;
 
+const OLDER_REVIEWS_QUERY = `
+query ($owner: String!, $repo: String!, $number: Int!, $before: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(last: 100, before: $before) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes { ${REVIEW_FIELDS} }
+      }
+    }
+  }
+}`;
+
 export async function fetchPr(token: string, owner: string, repo: string, number: number): Promise<PrNode | null> {
   type Res = {repository: {pullRequest: PrNode | null} | null};
   const data = await gql<Res>(token, PR_QUERY, {owner, repo, number});
@@ -147,6 +162,15 @@ export async function fetchPr(token: string, owner: string, repo: string, number
   if (!pr) return null;
 
   const resource = `${owner}/${repo}#${number}`;
+  type OlderReviewsRes = {repository: {pullRequest: {reviews: PrNode["reviews"]} | null} | null};
+  for (let page = 1; pr.reviews.pageInfo.hasPreviousPage && page < MAX_REVIEW_PAGES; page++) {
+    const before = pr.reviews.pageInfo.startCursor;
+    const older = (await gql<OlderReviewsRes>(token, OLDER_REVIEWS_QUERY, {owner, repo, number, before})).repository
+      ?.pullRequest?.reviews;
+    if (!older) throw new Error(`${resource}: PR not found while paginating reviews`);
+    pr.reviews = {pageInfo: older.pageInfo, nodes: [...older.nodes, ...pr.reviews.nodes]};
+  }
+
   assertConnectionComplete(resource, "reviewRequests", pr.reviewRequests.pageInfo);
   assertConnectionComplete(resource, "reviews", pr.reviews.pageInfo);
   assertConnectionComplete(resource, "timelineItems", pr.timelineItems.pageInfo);

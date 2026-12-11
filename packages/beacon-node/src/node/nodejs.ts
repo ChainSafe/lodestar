@@ -1,18 +1,18 @@
 import {setMaxListeners} from "node:events";
 import {PrivateKey} from "@libp2p/interface";
 import {Registry} from "prom-client";
+import {hasher} from "@chainsafe/persistent-merkle-tree";
+import {BeaconApiMethods} from "@lodestar/api/beacon/server";
+import {BeaconConfig} from "@lodestar/config";
+import type {LoggerNode} from "@lodestar/logger/node";
 import {
   init as initNativeMetrics,
   registerLocalValidator as registerNativeLocalValidator,
   scrapeMetrics as scrapeNativeMetrics,
   unregisterLocalValidator as unregisterNativeLocalValidator,
-} from "@chainsafe/lodestar-z/metrics";
-import {type PubkeyCache} from "@chainsafe/lodestar-z/pubkeys";
-import {hasher} from "@chainsafe/persistent-merkle-tree";
-import {BeaconApiMethods} from "@lodestar/api/beacon/server";
-import {BeaconConfig} from "@lodestar/config";
-import type {LoggerNode} from "@lodestar/logger/node";
-import {ZERO_HASH_HEX} from "@lodestar/params";
+} from "@lodestar/native/metrics";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {ZERO_HASH_HEX, isForkPostFulu} from "@lodestar/params";
 import {
   IBeaconStateView,
   computeStartSlotAtEpoch,
@@ -20,7 +20,7 @@ import {
   isStatePostGloas,
 } from "@lodestar/state-transition";
 import {Slot} from "@lodestar/types";
-import {sleep, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, defer, sleep, toRootHex} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconRestApiServer, getApi} from "../api/index.js";
 import {getDataColumnSidecarsMinEpoch} from "../chain/archiveStore/utils/archiveBlocks.js";
@@ -31,6 +31,7 @@ import {initializeExecutionBuilder, initializeExecutionEngine} from "../executio
 import {HttpMetricsServer, Metrics, createMetrics, getHttpMetricsServer} from "../metrics/index.js";
 import {MonitoringService} from "../monitoring/index.js";
 import {Network, getReqRespHandlers} from "../network/index.js";
+import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BeaconSync, IBeaconSync} from "../sync/index.js";
 import {Clock} from "../util/clock.js";
 import {startDeferredVoluntaryExitPublisher} from "./deferredVoluntaryExitPublisher.js";
@@ -66,6 +67,7 @@ export type BeaconNodeInitModules = {
   dataDir: string;
   dataColumnDir: string;
   peerStoreDir?: string;
+  metadataFile?: string;
   anchorState: IBeaconStateView;
   isAnchorStateFinalized: boolean;
   earliestAvailableSlot: Slot;
@@ -117,6 +119,7 @@ export class BeaconNode {
 
   status: BeaconNodeStatus;
   private controller?: AbortController;
+  private closePromise: Promise<void> | undefined;
 
   constructor({
     opts,
@@ -165,6 +168,7 @@ export class BeaconNode {
     dataDir,
     dataColumnDir,
     peerStoreDir,
+    metadataFile,
     anchorState,
     isAnchorStateFinalized,
     earliestAvailableSlot,
@@ -271,7 +275,30 @@ export class BeaconNode {
       };
     }
 
-    const chain = new BeaconChain(opts.chain, {
+    const nodeId = computeNodeIdFromPrivateKey(privateKey);
+    const storedCustodyUpdate = await db.custodyUpdate.get();
+    // Stored data columns only match the custody groups of the node id they were stored for
+    const isSameNodeId = storedCustodyUpdate !== null && byteArrayEquals(storedCustodyUpdate.nodeId, nodeId);
+    const storedCustodyGroupCount = isSameNodeId ? storedCustodyUpdate.custodyGroupCount : config.CUSTODY_REQUIREMENT;
+    // The ENR is only persisted on graceful shutdown, so it may lag behind the stored count
+    const initialCustodyGroupCount = Math.max(
+      opts.chain.initialCustodyGroupCount ?? config.CUSTODY_REQUIREMENT,
+      storedCustodyGroupCount
+    );
+    const isCustodyIncreased = initialCustodyGroupCount > storedCustodyGroupCount;
+    let custodyUpdateSlot = isSameNodeId ? storedCustodyUpdate.slot : 0;
+    // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart,
+    // or a new node id whose custody columns were never stored
+    if (isCustodyIncreased || (storedCustodyUpdate !== null && !isSameNodeId)) {
+      const nextSlot = clock.currentSlot + 1;
+      custodyUpdateSlot = isForkPostFulu(config.getForkName(nextSlot)) ? nextSlot : 0;
+    }
+    if (isCustodyIncreased || !isSameNodeId) {
+      await db.custodyUpdate.set({nodeId, custodyGroupCount: initialCustodyGroupCount, slot: custodyUpdateSlot});
+    }
+
+    const chainOpts = {...opts.chain, initialCustodyGroupCount};
+    const chain = new BeaconChain(chainOpts, {
       privateKey,
       config,
       clock,
@@ -287,6 +314,7 @@ export class BeaconNode {
       anchorState,
       isAnchorStateFinalized,
       earliestAvailableSlot,
+      custodyUpdateSlot,
       executionEngine: initializeExecutionEngine(executionEngineOpts, {
         metrics,
         signal,
@@ -297,6 +325,7 @@ export class BeaconNode {
         : undefined,
       builderApiClientOpts: {
         timeout: opts.executionBuilder.timeout,
+        bidDeadline: opts.executionBuilder.bidDeadline,
         // Sent with all builder api requests, unless the node runs in private mode
         userAgent: opts.executionBuilder.userAgent,
       },
@@ -316,6 +345,7 @@ export class BeaconNode {
       db,
       privateKey,
       peerStoreDir,
+      metadataFile,
       getReqRespHandler: getReqRespHandlers({db, chain}),
     });
 
@@ -392,23 +422,40 @@ export class BeaconNode {
   /**
    * Stop beacon node and its sub-components.
    */
-  async close(): Promise<void> {
-    if (this.status === BeaconNodeStatus.started) {
-      this.status = BeaconNodeStatus.closing;
-      this.sync.close();
-      if (this.restApi) await this.restApi.close();
-      await this.network.close();
-      if (this.metricsServer) await this.metricsServer.close();
-      if (this.monitoring) await this.monitoring.close();
-      await this.chain.persistToDisk();
-      await this.chain.close();
+  close(): Promise<void> {
+    if (this.closePromise !== undefined) return this.closePromise;
+    const completion = defer<void>();
+    this.closePromise = completion.promise;
+    this.status = BeaconNodeStatus.closing;
+    void this.closeInternal().then(completion.resolve, completion.reject);
+    return this.closePromise;
+  }
+
+  private async closeInternal(): Promise<void> {
+    const errors: unknown[] = [];
+    for (const cleanup of [
+      () => this.sync.close(),
+      () => this.restApi?.close(),
+      () => this.network.close(),
+      () => this.metricsServer?.close(),
+      () => this.monitoring?.close(),
+      () => this.chain.persistToDisk(),
+      () => this.chain.close(),
       // Abort signal last: close() calls above clear intervals/timeouts so no new
       // operations get scheduled. If we aborted first, a still-pending interval could
       // fire and schedule a new operation after abort, leaving it stuck and delaying shutdown.
-      if (this.controller) this.controller.abort();
-      await sleep(DELAY_BEFORE_CLOSING_DB_MS);
-      await this.db.close();
-      this.status = BeaconNodeStatus.closed;
+      () => this.controller?.abort(),
+      () => sleep(DELAY_BEFORE_CLOSING_DB_MS),
+      () => this.db.close(),
+    ]) {
+      try {
+        await cleanup();
+      } catch (error) {
+        errors.push(error);
+      }
     }
+    this.status = BeaconNodeStatus.closed;
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "Beacon node cleanup failed");
   }
 }

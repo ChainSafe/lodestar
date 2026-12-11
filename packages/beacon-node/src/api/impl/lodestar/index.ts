@@ -274,7 +274,7 @@ export function getLodestarApi({
 
       return {
         data: {
-          earliestCustodiedSlot: chain.earliestAvailableSlot,
+          earliestCustodiedSlot: chain.earliestCustodiedSlot,
           custodyGroupCount: targetCustodyGroupCount,
           custodyColumns,
         },

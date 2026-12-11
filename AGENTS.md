@@ -13,6 +13,48 @@
 - **Incremental commits** after review starts — do not force push unless maintainer requests it
 - **Communication style:** DO NOT use `—`. Keep communication succinct and human-friendly. NO AI SLOP VERBOSITY.
 
+## Zig and native bindings
+
+Zig sources live in `src/`, the TypeScript monorepo in `packages/`, and the Node.js
+addon in `bindings/`. Run Zig commands from the repository root.
+`@lodestar/native` uses the root lockfile and shared Lerna version. Run its package commands with `pnpm --filter @lodestar/native`.
+
+- Use Zig 0.17.1.
+- Bound loops and allocations, avoid recursion, assert invariants, and fail fast.
+- Pair allocations with cleanup immediately and cover partial initialization errors.
+- Validate JavaScript-controlled lengths, indexes, encodings, and ownership at NAPI boundaries.
+- Keep JavaScript wrappers and declarations synchronized with native exports.
+- A module has at most one `test` block. Move additional tests to a sibling
+  `<module>_test.zig`, imported from the owning module. Keep private-internal tests inline;
+  never make declarations public solely to move tests. Run `zig build test:tidy`.
+- Do not edit generated spec tests. Regenerate with the corresponding `zig build run:write_*` step.
+- Run `zig fmt --check .`, `zig build test:tidy`, binding lint, and relevant module,
+  binding, or spec tests before pushing Zig or binding changes.
+- Use `pnpm --filter @lodestar/native prepare-mainnet` to rebuild the addon before binding tests.
+  `prepare-minimal` and `prepare-gnosis` rebuild the other presets, and `LODESTAR_PRESET`
+  selects which addon is loaded. Do not run builds for different presets concurrently.
+- Verify trust assumptions against the actual or planned call path.
+  If code and documentation conflict, report both the behavior and the documentation gap.
+- Document enduring preconditions beside their owning API.
+
+## Test data
+
+Spec tests and era files are several GB and are downloaded only by the Zig build:
+`zig build run:download_spec_tests`, `run:download_comptests` and `run:download_era_files`.
+Nightly spec tests come from `scripts/download_nightly_spec_tests.sh`. The TypeScript and Zig
+tests read the same copy.
+
+- Do not download them again per worktree. Set `LODESTAR_TEST_DATA_DIR` to a directory outside
+  the checkout, shared by every checkout (for example `~/.cache/lodestar-test-data`). Spec tests
+  go to `<dir>/spec_tests`, era files to `<dir>/era`. Unset, they go to `test/spec/spec_tests`
+  and `fixtures/era` inside the checkout.
+- Before downloading in a new worktree, check whether the variable is set or another checkout
+  already has the data, and reuse it.
+- Set the variable for every command that touches the data: downloads, `zig build run:write_*`,
+  `zig build test:*`, `pnpm test:spec` and the binding tests.
+- Directories are keyed by fixture version and downloads take a lock, so checkouts pinned to
+  different versions and concurrent downloads can share one directory.
+
 ## Project overview
 
 Lodestar is a TypeScript implementation of the Ethereum consensus client
@@ -45,6 +87,7 @@ and serves as:
   utils/            # Shared utilities
   validator/        # Validator client
 
+/bindings/         # Zig NAPI bindings, wrappers, and binding tests
 /configs/          # Network configuration files
 /docs/             # Documentation source
 /scripts/          # Build and release scripts
@@ -57,6 +100,7 @@ All commands use `pnpm` as the package manager.
 
 ```bash
 # Install dependencies
+npm install -g corepack # Node.js 26 no longer bundles it
 corepack enable
 pnpm install
 
@@ -87,8 +131,9 @@ pnpm vitest run --project unit test/unit/path/to/test.test.ts
 # Run tests matching a pattern
 pnpm vitest run --project unit -t "pattern"
 
-# Run spec tests (requires downloading first)
-pnpm download-spec-tests
+# Run spec tests (requires downloading first, see "Test data"). Fixture tags are pinned
+# under spec_test_options in build.zig.zon
+zig build run:download_spec_tests
 pnpm test:spec
 
 # Run a single spec test file (located in packages/beacon-node) from the repository root — use spec-mainnet
@@ -101,15 +146,17 @@ pnpm vitest run --project spec-minimal test/spec/presets/transition.test.ts \
 
 # Download nightly artifacts from ethereum/consensus-specs CI instead of a
 # stable release. Useful when testing against unreleased spec changes.
-# Requires GITHUB_TOKEN in the env or a repo-root .env file.
-pnpm download-spec-tests latest                                # latest scheduled master run
-pnpm download-spec-tests 2026-04-14                            # latest successful run on that date
-pnpm download-spec-tests latest <owner>/consensus-specs        # fork
-pnpm download-spec-tests latest <owner>/consensus-specs <ref>  # fork + branch
+# Requires the `gh` CLI (logged in, or with GH_TOKEN set) and the pinned download
+# above for the other fixtures. The spec tests keep using the nightly run until
+# `zig build run:download_spec_tests` restores the pinned release.
+scripts/download_nightly_spec_tests.sh                                        # latest scheduled master run
+scripts/download_nightly_spec_tests.sh 2026-04-14                             # latest successful run on that date
+scripts/download_nightly_spec_tests.sh latest <owner>/consensus-specs         # fork
+scripts/download_nightly_spec_tests.sh latest <owner>/consensus-specs <ref>   # fork + branch
 
 # Fork-choice compliance tests (model-generated vectors, standalone flow;
 # runs nightly in CI, not per-PR). Same version pin as the spec tests.
-pnpm download-comptests
+zig build run:download_comptests
 pnpm test:comptest
 SPEC_FILTER_FORK=deneb pnpm test:comptest   # single fork (from packages/beacon-node)
 

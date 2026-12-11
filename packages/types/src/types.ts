@@ -358,7 +358,7 @@ type TypesByFork = {
     ExecutionPayloadHeader: deneb.ExecutionPayloadHeader;
     BuilderBid: electra.BuilderBid;
     SignedBuilderBid: electra.SignedBuilderBid;
-    SSEPayloadAttributes: heze.SSEPayloadAttributes;
+    SSEPayloadAttributes: gloas.SSEPayloadAttributes;
     BlockContents: heze.BlockContents;
     SignedBlockContents: heze.SignedBlockContents;
     ExecutionPayloadAndBlobsBundle: fulu.ExecutionPayloadAndBlobsBundle;
@@ -373,7 +373,7 @@ type TypesByFork = {
     AggregateAndProof: gloas.AggregateAndProof;
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
-    ExecutionPayloadBid: heze.ExecutionPayloadBid;
+    ExecutionPayloadBid: gloas.ExecutionPayloadBid;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };

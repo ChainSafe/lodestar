@@ -25,8 +25,9 @@ export interface NetworkOptions
   mdns?: boolean;
   connectToDiscv5Bootnodes?: boolean;
   version?: string;
+  /** Include the version in libp2p Identify. Private mode takes precedence. */
+  advertiseVersion?: boolean;
   private?: boolean;
-  useWorker?: boolean;
   maxYoungGenerationSizeMb?: number;
   disableLightClientServer?: boolean;
   /**
@@ -65,13 +66,14 @@ export const defaultNetworkOptions: NetworkOptions = {
   /** disabled by default */
   discv5: null,
   rateLimitMultiplier: 1,
-  useWorker: true,
   // set after testing before 1.19.0, see https://github.com/ChainSafe/lodestar/issues/6596
   disableFloodPublish: true,
   // default set via research in https://github.com/ChainSafe/lodestar/issues/2115
   maxYoungGenerationSizeMb: 152,
   // subscribe 2 slots before aggregator dutied slot to get stable mesh peers as monitored on goerli
   slotsToSubscribeBeforeAggregatorDuty: 2,
+  // up to the max number of attestations per block
+  slotsToSubscribeBeforeProposalDuty: 8,
   // This will enable the light client server by default
   disableLightClientServer: false,
   quic: true,

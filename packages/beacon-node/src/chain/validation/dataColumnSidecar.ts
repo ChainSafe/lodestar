@@ -152,12 +152,15 @@ export async function validateGossipFuluDataColumnSidecar(
 
   // 5) [REJECT] The proposer signature of sidecar.signed_block_header, is valid with respect to the block_header.proposer_index pubkey.
   const signature = dataColumnSidecar.signedBlockHeader.signature;
-  if (!chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
+  if (chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
+    metrics?.peerDas.dataColumnSidecarProposerSignatureChecks.inc({result: "cache_hit"});
+  } else {
     const signatureSet = getBlockHeaderProposerSignatureSetByHeaderSlot(
       chain.config,
       dataColumnSidecar.signedBlockHeader
     );
 
+    metrics?.peerDas.dataColumnSidecarProposerSignatureChecks.inc({result: "verification"});
     if (
       !(await chain.bls.verifySignatureSets([signatureSet], {
         // verify on main thread so that we only need to verify block proposer signature once per block
@@ -172,6 +175,9 @@ export async function validateGossipFuluDataColumnSidecar(
       });
     }
 
+    if (metrics && !chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
+      metrics.peerDas.dataColumnSidecarProposerSignatureBlocks.inc();
+    }
     chain.seenBlockInputCache.markVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature);
   }
 
@@ -219,7 +225,7 @@ export async function validateGossipFuluDataColumnSidecar(
 
   // 12) [IGNORE] The sidecar is the first sidecar for the tuple (block_header.slot, block_header.proposer_index,
   //              sidecar.index) with valid header signature, sidecar inclusion proof, and kzg proof
-  //              -- Handled in seenGossipBlockInput
+  //              -- Handled in gossip handler with seenDataColumnSidecars
 }
 
 // SPEC FUNCTION
@@ -418,7 +424,7 @@ export async function verifyDataColumnSidecarKzgProofs(
  */
 export function verifyDataColumnSidecarInclusionProof(dataColumnSidecar: fulu.DataColumnSidecar): boolean {
   return verifyMerkleBranch(
-    ssz.deneb.BlobKzgCommitments.hashTreeRoot(dataColumnSidecar.kzgCommitments),
+    ssz.deneb.BlobKZGCommitments.hashTreeRoot(dataColumnSidecar.kzgCommitments),
     dataColumnSidecar.kzgCommitmentsInclusionProof,
     KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH,
     KZG_COMMITMENTS_SUBTREE_INDEX,

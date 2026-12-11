@@ -64,6 +64,8 @@ export type PeerScoreStat = {
   ignoreNegativeGossipScore: boolean;
   score: number;
   lastUpdate: number;
+  /** Unix timestamp in milliseconds, or zero if a reconnection cooldown has never been set. */
+  reconnectionCoolDownUntil: number;
 };
 
 export type GossipPeerScoreStat = {

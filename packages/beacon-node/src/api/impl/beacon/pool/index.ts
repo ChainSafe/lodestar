@@ -123,6 +123,32 @@ export function getBeaconPoolApi({
               logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
             }
 
+            // Collected only for vote slots that an upcoming block of a connected validator can include
+            if (isForkPostElectra(fork) && chain.proposerTracker.shouldCollect(slot)) {
+              try {
+                const insertOutcome = chain.singleAttestationPool.add(
+                  attestation as SingleAttestation<ForkPostElectra>,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize
+                );
+                metrics?.opPool.singleAttestationPool.apiInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                logger.debug(
+                  "Error adding single attestation to pool",
+                  {
+                    slot,
+                    committeeIndex,
+                    validatorCommitteeIndex,
+                    validatorIndex: (attestation as SingleAttestation<ForkPostElectra>).attesterIndex,
+                    subnet,
+                    attDataRoot: attDataRootHex,
+                  },
+                  e as Error
+                );
+              }
+            }
+
             if (isForkPostElectra(fork)) {
               chain.emitter.emit(
                 routes.events.EventType.singleAttestation,
@@ -174,12 +200,23 @@ export function getBeaconPoolApi({
       const verifiedDomains = await validateApiAttesterSlashing(chain, attesterSlashing);
       const fork = chain.config.getForkName(Number(attesterSlashing.attestation1.data.slot));
       chain.opPool.insertAttesterSlashing(fork, attesterSlashing, verifiedDomains);
+      try {
+        chain.forkChoice.onAttesterSlashing(attesterSlashing);
+      } catch (e) {
+        logger.warn(
+          "Error processing AttesterSlashing from api",
+          {slot: attesterSlashing.attestation1.data.slot},
+          e as Error
+        );
+      }
+      chain.emitter.emit(routes.events.EventType.attesterSlashing, attesterSlashing);
       await network.publishAttesterSlashing(attesterSlashing);
     },
 
     async submitPoolProposerSlashings({proposerSlashing}) {
       const verifiedDomain = await validateApiProposerSlashing(chain, proposerSlashing);
       chain.opPool.insertProposerSlashing(proposerSlashing, verifiedDomain);
+      chain.emitter.emit(routes.events.EventType.proposerSlashing, proposerSlashing);
       await network.publishProposerSlashing(proposerSlashing);
     },
 
@@ -263,13 +300,15 @@ export function getBeaconPoolApi({
             );
             metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
 
-            chain.forkChoice.notifyPtcMessages(
-              toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
-              payloadAttestationMessage.data.slot,
-              validatorCommitteeIndices,
-              payloadAttestationMessage.data.payloadPresent,
-              payloadAttestationMessage.data.blobDataAvailable
-            );
+            if (slot === chain.clock.currentSlot) {
+              chain.forkChoice.notifyPtcMessages(
+                toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+                payloadAttestationMessage.data.slot,
+                validatorCommitteeIndices,
+                payloadAttestationMessage.data.payloadPresent,
+                payloadAttestationMessage.data.blobDataAvailable
+              );
+            }
 
             chain.emitter.emit(routes.events.EventType.payloadAttestationMessage, {
               version: chain.config.getForkName(slot),
@@ -349,7 +388,7 @@ export function getBeaconPoolApi({
 
             // Verify signature only, all other data is very likely to be correct, since the `signature` object is created by this node.
             // Worst case if `signature` is not valid, gossip peers will drop it and slightly downscore us.
-            await validateApiSyncCommittee(chain, state, signature);
+            await validateApiSyncCommittee(chain, signature);
 
             // The same validator can appear multiple times in the sync committee. It can appear multiple times per
             // subnet even. First compute on which subnet the signature must be broadcasted to.

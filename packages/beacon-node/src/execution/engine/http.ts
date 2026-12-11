@@ -1,30 +1,27 @@
+import {BitArray} from "@chainsafe/ssz";
 import {Logger} from "@lodestar/logger";
-import {
-  ForkName,
-  ForkPostFulu,
-  ForkPreFulu,
-  ForkSeq,
-  SLOTS_PER_EPOCH,
-  isForkPostBellatrix,
-  isForkPostFulu,
-} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix} from "@lodestar/types";
-import {BlobAndProof} from "@lodestar/types/deneb";
+import {ForkName, ForkPostFulu, ForkSeq, SLOTS_PER_EPOCH, isForkPostBellatrix} from "@lodestar/params";
+import {BlobsBundle, ColumnIndex, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
-import {isErrorAborted} from "@lodestar/utils";
+import {ErrorAborted, isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import {EPOCHS_PER_BATCH} from "../../sync/constants.js";
 import {getLodestarClientVersion} from "../../util/metadata.js";
 import {isQueueErrorAborted} from "../../util/queue/errors.js";
 import {JobItemQueue} from "../../util/queue/index.js";
 import {
+  BlobCellsAndProofs,
   ClientVersion,
   ExecutePayloadResponse,
+  ExecutionEngineError,
+  ExecutionEngineErrorCode,
   ExecutionEngineState,
   ExecutionPayloadStatus,
+  ForkchoiceUpdatedResult,
   IExecutionEngine,
   PayloadAttributes,
   PayloadId,
+  PayloadStatusResult,
   VersionedHashes,
 } from "./interface.js";
 import {ErrorJsonRpcResponse, HttpRpcError, JsonRpcHttpClientEvent} from "./jsonRpcHttpClient.js";
@@ -32,9 +29,9 @@ import {PayloadIdCache} from "./payloadIdCache.js";
 import {EngineRestError, EngineRestResponseError, isRetryableEngineRestError} from "./restHttpClient.js";
 import {EngineCapabilities, RestEngineTransport} from "./restTransport.js";
 import {executionForkName} from "./sszTypes.js";
-import {IEngineTransport, PayloadStatusResult} from "./transport.js";
-import {ExecutionPayloadBodyV2, serializePayloadAttributes} from "./types.js";
-import {getExecutionEngineState} from "./utils.js";
+import {IEngineTransport} from "./transport.js";
+import {EngineApiRpcParamTypes, ExecutionPayloadBodyV2, serializePayloadAttributes} from "./types.js";
+import {columnsToBitArray, getExecutionEngineState} from "./utils.js";
 
 export type ExecutionEngineModules = {
   signal: AbortSignal;
@@ -100,6 +97,8 @@ export type ExecutionEngineTransports = {
   rest?: RestEngineTransport;
 };
 
+type BlobsRevision = "v2" | "v4";
+
 type RestSupport =
   | {state: "pending"; error?: Error}
   | {state: "unsupported"}
@@ -113,6 +112,29 @@ const QUEUE_MAX_LENGTH = EPOCHS_PER_BATCH * SLOTS_PER_EPOCH * 2;
 
 /** Minimum delay between capabilities probes while the execution client is unreachable */
 const REST_PROBE_RETRY_MS = 12_000;
+
+/** Every JSON-RPC method Lodestar calls, advertised through `engine_exchangeCapabilities` */
+const ENGINE_API_METHODS: Exclude<keyof EngineApiRpcParamTypes, "engine_exchangeCapabilities">[] = [
+  "engine_newPayloadV1",
+  "engine_newPayloadV2",
+  "engine_newPayloadV3",
+  "engine_newPayloadV4",
+  "engine_newPayloadV5",
+  "engine_forkchoiceUpdatedV1",
+  "engine_forkchoiceUpdatedV2",
+  "engine_forkchoiceUpdatedV3",
+  "engine_forkchoiceUpdatedV4",
+  "engine_getPayloadV1",
+  "engine_getPayloadV2",
+  "engine_getPayloadV3",
+  "engine_getPayloadV4",
+  "engine_getPayloadV5",
+  "engine_getPayloadV6",
+  "engine_getPayloadBodiesByHashV2",
+  "engine_getClientVersionV1",
+  "engine_getBlobsV2",
+  "engine_getBlobsV4",
+];
 
 /**
  * Drives the execution client over the engine API, either the legacy `engine_*` JSON-RPC methods
@@ -136,6 +158,10 @@ export class ExecutionEngineHttp implements IExecutionEngine {
   /** Cached EL client version from the latest getClientVersion call */
   clientVersion?: ClientVersion | null;
 
+  /** JSON-RPC methods of the latest `engine_exchangeCapabilities` answer */
+  private jsonRpcMethods?: Set<string> | null;
+  private custodyColumns?: BitArray;
+
   readonly payloadIdCache = new PayloadIdCache();
   /**
    * A queue to serialize the fcUs and newPayloads calls:
@@ -154,7 +180,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
   private restSupport: RestSupport = {state: "pending"};
   private restProbe: Promise<RestSupport> | null = null;
   private lastRestProbeMs = Number.NEGATIVE_INFINITY;
-  private readonly loggedRestFallbacks = new Set<ForkName | "v1" | "v2">();
+  private readonly loggedRestFallbacks = new Set<ForkName | BlobsRevision>();
 
   constructor(
     {jsonRpc, rest}: ExecutionEngineTransports,
@@ -190,6 +216,10 @@ export class ExecutionEngineHttp implements IExecutionEngine {
             this.logger.debug("Unable to get execution client version", {}, e);
           });
         }
+        if (this.jsonRpcMethods === undefined) {
+          this.jsonRpcMethods = null;
+          this.exchangeCapabilities();
+        }
         this.updateEngineState(
           getExecutionEngineState({targetState: ExecutionEngineState.ONLINE, oldState: this.state})
         );
@@ -224,13 +254,9 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     executionPayload: ExecutionPayload,
     versionedHashes?: VersionedHashes,
     parentBlockRoot?: Root,
-    executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    executionRequests?: ExecutionRequests
   ): Promise<ExecutePayloadResponse> {
     // Validate before queueing, argument errors must not be reported as an unavailable execution client
-    if (ForkSeq[fork] >= ForkSeq.heze && inclusionListTransactions === undefined) {
-      throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
-    }
     if (ForkSeq[fork] >= ForkSeq.deneb) {
       if (versionedHashes === undefined) {
         throw Error(`versionedHashes required in notifyNewPayload for fork=${fork}`);
@@ -247,14 +273,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     try {
       result = await this.enqueue(() =>
         this.withTransport(fork, undefined, (transport) =>
-          transport.newPayload(
-            fork,
-            executionPayload,
-            versionedHashes,
-            parentBlockRoot,
-            executionRequests,
-            inclusionListTransactions
-          )
+          transport.newPayload(fork, executionPayload, versionedHashes, parentBlockRoot, executionRequests)
         )
       );
     } catch (e) {
@@ -275,12 +294,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
 
     switch (status) {
       case ExecutionPayloadStatus.VALID:
-        return {
-          status,
-          latestValidHash: latestValidHash ?? "0x0",
-          validationError: null,
-          inclusionListSatisfied: result.inclusionListSatisfied ?? null,
-        };
+        return {status, latestValidHash: latestValidHash ?? "0x0", validationError: null};
 
       case ExecutionPayloadStatus.INVALID:
         // As per latest specs if latestValidHash can be null and it would mean only
@@ -341,16 +355,31 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     headBlockHash: RootHex,
     safeBlockHash: RootHex,
     finalizedBlockHash: RootHex,
-    payloadAttributes?: PayloadAttributes
-  ): Promise<PayloadId | null> {
+    payloadAttributes?: PayloadAttributes,
+    signal?: AbortSignal
+  ): Promise<ForkchoiceUpdatedResult> {
+    const result = await this.enqueue(() => {
+      // Aborted while waiting in the queue, do not select a transport and sign a request that is not sent
+      if (signal?.aborted) {
+        throw new ErrorAborted("notifyForkchoiceUpdate");
+      }
+      return this.withTransport(fork, undefined, (transport) =>
+        transport.forkchoiceUpdated(
+          fork,
+          headBlockHash,
+          safeBlockHash,
+          finalizedBlockHash,
+          payloadAttributes,
+          // Decided after the transport probe, the first update after a reconnect also carries it
+          this.supportsGetBlobsV4() ? this.custodyColumns : undefined,
+          signal
+        )
+      );
+    });
     const {
-      payloadStatus: {status, validationError},
+      payloadStatus: {status},
       payloadId,
-    } = await this.enqueue(() =>
-      this.withTransport(fork, undefined, (transport) =>
-        transport.forkchoiceUpdated(fork, headBlockHash, safeBlockHash, finalizedBlockHash, payloadAttributes)
-      )
-    );
+    } = result;
 
     this.updateEngineState(getExecutionEngineState({payloadStatus: status, oldState: this.state}));
     this.metrics?.engineNotifyForkchoiceUpdateResult.inc({result: status});
@@ -364,31 +393,20 @@ export class ExecutionEngineHttp implements IExecutionEngine {
           }
 
           const payloadAttributesRpc = serializePayloadAttributes(payloadAttributes);
-          this.payloadIdCache.add(
-            {
-              headBlockHash,
-              ...payloadAttributesRpc,
-              inclusionListTransactions: payloadAttributes.inclusionListTransactions,
-            },
-            payloadId
-          );
+          this.payloadIdCache.add({headBlockHash, ...payloadAttributesRpc}, payloadId);
           void this.prunePayloadIdCache();
         }
-        return payloadId;
+        return result;
 
       case ExecutionPayloadStatus.SYNCING:
         // Throw error on syncing if requested to produce a block, else silently ignore
         if (payloadAttributes) {
-          throw Error("Execution Layer Syncing");
+          throw new ExecutionEngineError({code: ExecutionEngineErrorCode.SYNCING}, "Execution Layer Syncing");
         }
-        return null;
+        return result;
 
       case ExecutionPayloadStatus.INVALID:
-        throw Error(
-          `Invalid ${payloadAttributes ? "prepare payload" : "forkchoice request"}, validationError=${
-            validationError ?? ""
-          }`
-        );
+        return result;
 
       default:
         throw Error(`Unknown status ${status}`);
@@ -404,7 +422,8 @@ export class ExecutionEngineHttp implements IExecutionEngine {
    */
   async getPayload(
     fork: ForkName,
-    payloadId: PayloadId
+    payloadId: PayloadId,
+    signal?: AbortSignal
   ): Promise<{
     executionPayload: ExecutionPayload;
     executionPayloadValue: Wei;
@@ -412,7 +431,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     executionRequests?: ExecutionRequests;
     shouldOverrideBuilder?: boolean;
   }> {
-    return this.withTransport(fork, undefined, (transport) => transport.getPayload(fork, payloadId));
+    return this.withTransport(fork, undefined, (transport) => transport.getPayload(fork, payloadId, signal));
   }
 
   async prunePayloadIdCache(): Promise<void> {
@@ -426,36 +445,34 @@ export class ExecutionEngineHttp implements IExecutionEngine {
   }
 
   async getBlobs(
-    fork: ForkPostFulu,
+    _fork: ForkPostFulu,
     versionedHashes: VersionedHashes,
     buffers?: Uint8Array[]
-  ): Promise<BlobAndProofV2[] | null>;
-  async getBlobs(
-    fork: ForkPreFulu,
-    versionedHashes: VersionedHashes,
-    buffers?: Uint8Array[]
-  ): Promise<(BlobAndProof | null)[]>;
-  async getBlobs(
-    fork: ForkName,
-    versionedHashes: VersionedHashes,
-    buffers?: Uint8Array[]
-  ): Promise<BlobAndProofV2[] | (BlobAndProof | null)[] | null> {
-    if (isForkPostFulu(fork)) {
-      return this.withTransport(undefined, "v2", (transport) => transport.getBlobsV2(versionedHashes, buffers));
-    }
-    return this.withTransport(undefined, "v1", (transport) => transport.getBlobsV1(versionedHashes));
+  ): Promise<BlobAndProofV2[] | null> {
+    return this.withTransport(undefined, "v2", (transport) => transport.getBlobsV2(versionedHashes, buffers));
   }
 
-  /**
-   * `engine_getInclusionListV1`, JSON-RPC only as the REST engine API defines no inclusion list route.
-   * Queued so it runs after the forkchoiceUpdated of a payload imported just before, which prunes that
-   * payload's transactions from the mempool the list is built from.
-   */
-  async getInclusionList(): Promise<bellatrix.Transactions> {
-    return this.enqueue(() => {
-      this.metrics?.engineApiRequests.inc({transport: "json-rpc"});
-      return this.jsonRpc.getInclusionList();
-    });
+  supportsGetBlobsV4(): boolean {
+    // Mirrors getTransport: REST when it serves blobs/v4, JSON-RPC otherwise unless REST is forced
+    const restV4 = this.restSupport.state === "supported" && this.restSupport.capabilities.blobsRevisions.has("v4");
+    if (this.engineApi === "ssz") {
+      return restV4;
+    }
+    if (this.engineApi === "auto" && restV4) {
+      return true;
+    }
+    return this.jsonRpcMethods?.has("engine_getBlobsV4") === true;
+  }
+
+  async getBlobsV4(
+    versionedHashes: VersionedHashes,
+    columns: ColumnIndex[]
+  ): Promise<(BlobCellsAndProofs | null)[] | null> {
+    return this.withTransport(undefined, "v4", (transport) => transport.getBlobsV4(versionedHashes, columns));
+  }
+
+  setCustodyColumns(columns: ColumnIndex[]): void {
+    this.custodyColumns = columnsToBitArray(columns);
   }
 
   private enqueue<T>(job: () => Promise<T>): Promise<T> {
@@ -469,7 +486,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
    */
   private async withTransport<T>(
     fork: ForkName | undefined,
-    blobsRevision: "v1" | "v2" | undefined,
+    blobsRevision: BlobsRevision | undefined,
     fn: (transport: IEngineTransport) => Promise<T>
   ): Promise<T> {
     const transport = await this.getTransport(fork, blobsRevision);
@@ -510,7 +527,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
    * Pick the transport for a call. Fork-scoped calls only go over REST if the execution client
    * advertises that fork, blob requests only if it serves the needed `/blobs/vN` revision.
    */
-  private async getTransport(fork?: ForkName, blobsRevision?: "v1" | "v2"): Promise<IEngineTransport> {
+  private async getTransport(fork?: ForkName, blobsRevision?: BlobsRevision): Promise<IEngineTransport> {
     if (this.rest === null || this.engineApi === "json-rpc") {
       return this.jsonRpc;
     }
@@ -610,6 +627,25 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     return this.restProbe;
   }
 
+  /** Also tells the execution client that Lodestar consumes cells through `engine_getBlobsV4` */
+  private exchangeCapabilities(): void {
+    if (this.engineApi === "ssz") {
+      return;
+    }
+    this.jsonRpc
+      .exchangeCapabilities(ENGINE_API_METHODS)
+      .then((methods) => {
+        this.jsonRpcMethods = new Set(methods);
+        this.logger.debug("Exchanged engine API capabilities", {
+          getBlobsV4: this.jsonRpcMethods.has("engine_getBlobsV4"),
+        });
+      })
+      .catch((e) => {
+        this.jsonRpcMethods = null;
+        this.logger.debug("Unable to exchange engine API capabilities", {}, e);
+      });
+  }
+
   private async getClientVersion(clientVersion: ClientVersion): Promise<ClientVersion[]> {
     const clientVersions = await this.withTransport(undefined, undefined, (transport) =>
       transport.getClientVersion(clientVersion)
@@ -641,6 +677,7 @@ export class ExecutionEngineHttp implements IExecutionEngine {
           this.logger.debug("Unable to get execution client version", {}, e);
           this.clientVersion = null;
         });
+        this.exchangeCapabilities();
         break;
       case ExecutionEngineState.OFFLINE:
         // Reprobe before choosing a transport for the next call after a disconnect.

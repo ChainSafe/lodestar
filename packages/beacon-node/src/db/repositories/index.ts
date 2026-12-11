@@ -2,7 +2,7 @@ export {AttesterSlashingRepository} from "./attesterSlashing.js";
 export {BlobSidecarsRepository} from "./blobSidecars.js";
 export {BlobSidecarsArchiveRepository} from "./blobSidecarsArchive.js";
 export {BlockRepository} from "./block.js";
-export type {BlockArchiveBatchPutBinaryItem, BlockFilterOptions} from "./blockArchive.js";
+export type {BlockArchiveBatchPutBinaryItem, BlockArchiveMigrateItem, BlockFilterOptions} from "./blockArchive.js";
 export {BlockArchiveRepository} from "./blockArchive.js";
 export {BLSToExecutionChangeRepository} from "./blsToExecutionChange.js";
 export {DataColumnSidecarRepository} from "./dataColumnSidecar.js";

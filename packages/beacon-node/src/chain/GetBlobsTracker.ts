@@ -4,14 +4,11 @@ import {Logger, pruneSetToMax} from "@lodestar/utils";
 import {BLOB_AND_PROOF_V2_RPC_BYTES} from "../execution/engine/types.js";
 import {IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/metrics.js";
-import {
-  DataColumnEngineResult,
-  getBlobSidecarsFromExecution,
-  getDataColumnSidecarsFromExecution,
-} from "../util/execution.js";
-import {IBlockInput, isBlockInputBlobs} from "./blocks/blockInput/index.js";
+import {DataColumnEngineResult, getDataColumnSidecarsFromExecution} from "../util/execution.js";
+import {IBlockInput, isBlockInputColumns} from "./blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "./blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "./emitter.js";
+import {SeenDataColumnSidecars} from "./seenCache/seenDataColumnSidecars.js";
 
 /** A `null` answer only changes if the EL receives the transactions later, so retries are few and spaced out */
 export const MAX_GET_BLOBS_ATTEMPTS = 3;
@@ -20,19 +17,21 @@ const MAX_TRACKED_BLOCK_ROOTS = 64;
 
 export type GetBlobsTrackerInit = {
   logger: Logger;
-  executionEngine: IExecutionEngine;
+  executionEngine: Pick<IExecutionEngine, "getBlobs" | "getBlobsV4" | "supportsGetBlobsV4">;
   emitter: ChainEventEmitter;
+  seenDataColumnSidecars: SeenDataColumnSidecars;
   metrics: Metrics | null;
   config: ChainForkConfig;
 };
 
 /**
- * Tracks getBlobsV2 calls to the execution engine to avoid duplicate and multiple in-flight calls
+ * Tracks getBlobs calls to the execution engine to avoid duplicate and multiple in-flight calls
  */
 export class GetBlobsTracker {
   logger: Logger;
-  executionEngine: IExecutionEngine;
+  executionEngine: Pick<IExecutionEngine, "getBlobs" | "getBlobsV4" | "supportsGetBlobsV4">;
   emitter: ChainEventEmitter;
+  seenDataColumnSidecars: SeenDataColumnSidecars;
   metrics: Metrics | null;
   config: ChainForkConfig;
   activeReconstructions = new Set<string>();
@@ -46,11 +45,16 @@ export class GetBlobsTracker {
     this.logger = init.logger;
     this.executionEngine = init.executionEngine;
     this.emitter = init.emitter;
+    this.seenDataColumnSidecars = init.seenDataColumnSidecars;
     this.metrics = init.metrics;
     this.config = init.config;
   }
 
   triggerGetBlobs(input: IBlockInput | PayloadEnvelopeInput): void {
+    if (!(input instanceof PayloadEnvelopeInput) && !isBlockInputColumns(input)) {
+      return;
+    }
+
     if (this.activeReconstructions.has(input.blockRootHex)) {
       this.pendingTriggers.add(input.blockRootHex);
       return;
@@ -74,37 +78,6 @@ export class GetBlobsTracker {
       }
     }
 
-    // The request is sent right away, before block processing issues newPayload: ELs that drop a
-    // transaction's blobs once the payload is validated can only answer a request that gets there first
-    if (!(input instanceof PayloadEnvelopeInput) && isBlockInputBlobs(input)) {
-      // there is not preallocation for blob sidecars like there is for columns sidecars so no need to
-      // store the index for the preallocated buffers
-      this.activeReconstructions.add(input.blockRootHex);
-      const logCtx = {slot: input.slot, root: input.blockRootHex};
-      this.logger.verbose("Trigger getBlobsV1 for block", logCtx);
-      let requestFailed = false;
-      getBlobSidecarsFromExecution(this.config, this.executionEngine, this.metrics, this.emitter, input)
-        .then(() => {
-          // EL errors and misses are handled inside the helper, blobs still missing means the attempt failed
-          if (!input.hasAllData()) {
-            requestFailed = true;
-            this.recordFailedAttempt(input.blockRootHex);
-          }
-        })
-        .catch((error) => {
-          this.logger.debug("Error during getBlobsV1 for block", logCtx, error as Error);
-          requestFailed = true;
-          this.recordFailedAttempt(input.blockRootHex);
-        })
-        .finally(() => {
-          this.logger.verbose("Completed getBlobsV1 for block", logCtx);
-          this.activeReconstructions.delete(input.blockRootHex);
-          this.retryPendingTrigger(input, requestFailed);
-        });
-
-      return;
-    }
-
     let freeIndex = this.blobsAndProofsBuffers.findIndex(({inUse}) => !inUse);
     if (freeIndex === -1) {
       freeIndex = this.blobsAndProofsBuffers.length;
@@ -124,18 +97,21 @@ export class GetBlobsTracker {
     this.activeReconstructions.add(input.blockRootHex);
     this.blobsAndProofsBuffers[freeIndex].inUse = true;
     const logCtx = {slot: input.slot, root: input.blockRootHex};
-    this.logger.verbose("Trigger getBlobsV2 for block", logCtx);
+    this.logger.verbose("Trigger getBlobs for block", logCtx);
     let requestFailed = false;
+    // The request is sent right away, before block processing issues newPayload: ELs that drop a
+    // transaction's blobs once the payload is validated can only answer a request that gets there first
     getDataColumnSidecarsFromExecution(
       this.config,
       this.executionEngine,
       this.emitter,
+      this.seenDataColumnSidecars,
       input,
       this.metrics,
       this.blobsAndProofsBuffers[freeIndex].buffers
     )
       .then((result) => {
-        this.logger.debug("getBlobsV2 result for block", {...logCtx, result});
+        this.logger.debug("getBlobs result for block", {...logCtx, result});
         this.metrics?.dataColumns.dataColumnEngineResult.inc({result});
         if (result === DataColumnEngineResult.NullResponse) {
           requestFailed = true;
@@ -143,13 +119,13 @@ export class GetBlobsTracker {
         }
       })
       .catch((error) => {
-        this.logger.debug("Error during getBlobsV2 for block", logCtx, error as Error);
+        this.logger.debug("Error during getBlobs for block", logCtx, error as Error);
         this.metrics?.dataColumns.dataColumnEngineResult.inc({result: DataColumnEngineResult.Failed});
         requestFailed = true;
         this.recordFailedAttempt(input.blockRootHex);
       })
       .finally(() => {
-        this.logger.verbose("Completed getBlobsV2 for block", logCtx);
+        this.logger.verbose("Completed getBlobs for block", logCtx);
         this.activeReconstructions.delete(input.blockRootHex);
         this.blobsAndProofsBuffers[freeIndex].inUse = false;
         this.retryPendingTrigger(input, requestFailed);

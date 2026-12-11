@@ -28,6 +28,7 @@ export {
   NotReorgedReason,
   type PtcQuorumEvent,
 } from "./forkChoice/interface.js";
+export {NativeForkChoice, type NativeForkChoiceAnchor} from "./forkChoice/nativeForkChoice.js";
 export * from "./forkChoice/safeBlocks.js";
 export {
   type CheckpointWithHex,
@@ -41,10 +42,18 @@ export type {
   BlockExtraMeta,
   LVHInvalidResponse,
   LVHValidResponse,
+  LVHVerdictResult,
   PayloadExecutionStatus,
   ProtoBlock,
   ProtoNode,
   PtcQuorum,
 } from "./protoArray/interface.js";
-export {ExecutionStatus, PayloadStatus, getPtcVerdict, isGloasBlock} from "./protoArray/interface.js";
+export {
+  ExecutionStatus,
+  LVHInvalidJudged,
+  LVHNotAppliedReason,
+  PayloadStatus,
+  getPtcVerdict,
+  isGloasBlock,
+} from "./protoArray/interface.js";
 export {ProtoArray} from "./protoArray/protoArray.js";

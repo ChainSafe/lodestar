@@ -18,7 +18,7 @@ function prNode(overrides: PrNodeOverrides): PrNode {
       nodes: overrides.reviewRequests?.nodes ?? [],
     },
     reviews: {
-      pageInfo: overrides.reviews?.pageInfo ?? {hasPreviousPage: false},
+      pageInfo: overrides.reviews?.pageInfo ?? {hasPreviousPage: false, startCursor: null},
       nodes: overrides.reviews?.nodes ?? [],
     },
     timelineItems: {

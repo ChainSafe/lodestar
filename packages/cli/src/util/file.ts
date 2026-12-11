@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import {copyFile, readFile as fsReadFile} from "node:fs/promises";
 import path from "node:path";
 import {Readable} from "node:stream";
 import stream from "node:stream/promises";
@@ -79,8 +80,18 @@ export function writeFile(filepath: string, obj: unknown, options: fs.WriteFileO
  * while no other user can access the file
  */
 export function writeFile600Perm(filepath: string, obj: unknown, options?: fs.WriteFileOptions): void {
-  writeFile(filepath, obj, options);
-  fs.chmodSync(filepath, "0600");
+  const fileFormat = path.extname(filepath).substr(1);
+  const contents = typeof obj === "string" ? obj : stringify(obj, fileFormat as FileFormat);
+  mkdir(path.dirname(filepath));
+  const flag = typeof options === "object" ? options?.flag : undefined;
+  const fd = fs.openSync(filepath, flag ?? "w", 0o600);
+  try {
+    // Restrict existing files before writing, using the same descriptor for both operations.
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, contents, options);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
@@ -120,7 +131,7 @@ export async function downloadOrCopyFile(pathDest: string, urlOrPathSrc: string)
     await downloadFile(pathDest, urlOrPathSrc);
   } else {
     mkdir(path.dirname(pathDest));
-    await fs.promises.copyFile(urlOrPathSrc, pathDest);
+    await copyFile(urlOrPathSrc, pathDest);
   }
 }
 
@@ -159,7 +170,7 @@ export async function downloadOrLoadFile(pathOrUrl: string): Promise<Uint8Array>
     const arrayBuffer = await res.arrayBuffer();
     return new Uint8Array(arrayBuffer);
   }
-  return fs.promises.readFile(pathOrUrl);
+  return fsReadFile(pathOrUrl);
 }
 
 /**

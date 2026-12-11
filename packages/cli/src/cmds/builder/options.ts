@@ -2,6 +2,7 @@ import {defaultExecutionEngineHttpOpts} from "@lodestar/beacon-node";
 import {defaultOptions} from "@lodestar/builder";
 import {CliCommandOptions} from "@lodestar/utils";
 import {LogArgs, logOptions} from "../../options/logOptions.js";
+import {builderRestApiServerOptsDefault} from "./apiServer.js";
 
 export const builderMetricsDefaultOptions = {
   enabled: false,
@@ -17,7 +18,7 @@ export type IBuilderCliArgs = LogArgs & {
   executionFeeRecipient: string;
   requestTimeout: number;
 
-  "execution.urls": string[];
+  "execution.url": string;
   "execution.timeout"?: number;
   "execution.retries": number;
   "execution.retryDelay": number;
@@ -25,12 +26,20 @@ export type IBuilderCliArgs = LogArgs & {
 
   "bidding.shareBps": number;
   "bidding.fixedCostGwei": number;
+  "bidding.subsidyGwei": number;
+  "bidding.subsidyUntilSlot"?: number;
   "bidding.minValueGwei": number;
   "bidding.maxValueGwei"?: number;
   "bidding.deadlineBps": number;
   "bidding.getPayloadTimeout": number;
   "bidding.minOperatingBalanceGwei": number;
   "reveal.cutoffBps"?: number;
+
+  builderApi?: boolean;
+  "builderApi.port"?: number;
+  "builderApi.address"?: string;
+  "builderApi.publicUrl"?: string;
+  "builderApi.authData"?: string;
 
   metrics?: boolean;
   "metrics.port"?: number;
@@ -78,15 +87,12 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
 
   // Execution
 
-  "execution.urls": {
+  // Payload ids are local to the execution client that issued them, fallback urls can't be used
+  "execution.url": {
     description:
       "Url to the execution client engine API that builds the payloads. The execution client must be kept in sync by a beacon node",
-    default: defaultExecutionEngineHttpOpts.urls.join(","),
-    type: "array",
-    string: true,
-    coerce: (urls: string[]): string[] =>
-      // Parse ["url1,url2"] to ["url1", "url2"]
-      urls.flatMap((item) => item.split(",")),
+    default: defaultExecutionEngineHttpOpts.urls[0],
+    type: "string",
     group: "execution",
   },
 
@@ -107,7 +113,7 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
   "execution.retryDelay": {
     description: "Delay time in milliseconds between retries when retrying calls to the execution engine API",
     type: "number",
-    default: defaultExecutionEngineHttpOpts.retryDelay,
+    default: defaultOptions.execution.retryDelay,
     group: "execution",
   },
 
@@ -134,6 +140,20 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
     group: "bidding",
   },
 
+  "bidding.subsidyGwei": {
+    description: "Fixed amount in gwei added on top of the proposer share of every bid, paid from the builder balance",
+    type: "number",
+    default: defaultOptions.bidding.subsidyGwei,
+    group: "bidding",
+  },
+
+  "bidding.subsidyUntilSlot": {
+    description:
+      "Only add the subsidy to bids for proposal slots up to and including this slot, e.g. the first slot of a fork, the subsidy applies to every bid if unset",
+    type: "number",
+    group: "bidding",
+  },
+
   "bidding.minValueGwei": {
     description: "Never bid below this value in gwei",
     type: "number",
@@ -149,7 +169,7 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
 
   "bidding.deadlineBps": {
     description:
-      "Point within the slot before the proposal slot at which the payload is retrieved and the bid is published, in basis points",
+      "Point within the slot before the proposal slot at which the payload is retrieved and the bid is published, in basis points, not below PAYLOAD_ATTESTATION_DUE_BPS",
     type: "number",
     default: defaultOptions.bidding.deadlineBps,
     group: "bidding",
@@ -174,6 +194,43 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
       "Do not reveal the payload if the block committing to our bid arrives after this point within its slot, in basis points. Defaults to PAYLOAD_ATTESTATION_DUE_BPS of the network",
     type: "number",
     group: "reveal",
+  },
+
+  // Builder API
+
+  builderApi: {
+    type: "boolean",
+    description: "Enable builder API server, proposers can request the published bids from it directly",
+    default: false,
+    group: "builderApi",
+  },
+
+  "builderApi.port": {
+    type: "number",
+    description: "Set port for builder API",
+    defaultDescription: String(builderRestApiServerOptsDefault.port),
+    group: "builderApi",
+  },
+
+  "builderApi.address": {
+    type: "string",
+    description: "Set host for builder API",
+    defaultDescription: builderRestApiServerOptsDefault.address,
+    group: "builderApi",
+  },
+
+  "builderApi.publicUrl": {
+    type: "string",
+    description:
+      "URL proposers reach the builder API at. Proposers must sign their requests with its hostname as auth data unless `--builderApi.authData` is set",
+    group: "builderApi",
+  },
+
+  "builderApi.authData": {
+    type: "string",
+    description:
+      "Auth data agreed with proposers out of band as a hex string, proposers must sign their requests with it. Takes precedence over the hostname of `--builderApi.publicUrl`",
+    group: "builderApi",
   },
 
   // Metrics
