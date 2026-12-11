@@ -1,6 +1,6 @@
 import {ApiError} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, ForkName, isForkPostGloas} from "@lodestar/params";
+import {BUILDER_INDEX_SELF_BUILD, isForkPostGloas} from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {BuilderIndex} from "@lodestar/types";
 import {Logger, TimeoutError, isFetchError, prettyGweiToEth, retry, toRootHex} from "@lodestar/utils";
@@ -97,12 +97,15 @@ export class Revealer {
     }
 
     const fork = config.getForkName(slot);
+    if (!isForkPostGloas(fork)) {
+      throw Error(`Not a post-gloas fork slot=${slot} fork=${fork}`);
+    }
     const contents = createExecutionPayloadEnvelopeContents({
       blockRoot,
       builderIndex: this.modules.builderIndex,
       selectedBid: observed.signedBid.message,
       storedPayload,
-      fork: isForkPostGloas(fork) ? fork : ForkName.gloas,
+      fork,
     });
 
     try {
