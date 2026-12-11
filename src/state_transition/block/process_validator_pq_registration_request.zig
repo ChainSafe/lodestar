@@ -19,7 +19,7 @@ pub fn processValidatorPqRegistrationRequest(
     if (validator_index >= try state.validatorsCount()) return;
 
     var validators = try state.validators();
-    var validator = try validators.get(@intCast(validator_index));
+    var validator = try validators.getReadonly(@intCast(validator_index));
     if (try validator.get("exit_epoch") != c.FAR_FUTURE_EPOCH) return;
 
     const withdrawal_credentials = try validator.getFieldRoot("withdrawal_credentials");

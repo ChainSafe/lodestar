@@ -3,7 +3,7 @@ import {gloas, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {G2_POINT_AT_INFINITY} from "../constants/constants.js";
 import {getExecutionPayloadBidSigningRoot} from "../signatureSets/executionPayloadBid.js";
-import {CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
+import {CachedBeaconStateGloas, CachedBeaconStatePostGloas} from "../types.js";
 import {canBuilderCoverBid, isActiveBuilder} from "../util/gloas.js";
 import {
   createSingleSignatureSetFromComponents,
@@ -14,7 +14,7 @@ import {
 } from "../util/index.js";
 
 export function processExecutionPayloadBid(
-  state: CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostGloas,
   signedBid: gloas.SignedExecutionPayloadBid,
   verifySignature = true
 ): void {
@@ -113,7 +113,7 @@ export function processExecutionPayloadBid(
 }
 
 function verifyExecutionPayloadBidSignature(
-  state: CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostGloas,
   pubkey: Uint8Array,
   signedBid: gloas.SignedExecutionPayloadBid
 ): boolean {

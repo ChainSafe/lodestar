@@ -254,7 +254,7 @@ export interface IBeaconChain {
   getParentExecutionRequests(
     parentBlockSlot: Slot,
     parentBlockRootHex: RootHex,
-    childSlot?: Slot
+    childSlot: Slot
   ): Promise<ExecutionRequests<ForkPostGloas>>;
 
   produceCommonBlockBody(blockAttributes: BlockAttributes): Promise<CommonBlockBody>;
@@ -287,7 +287,8 @@ export interface IBeaconChain {
 
   getStatus(): Status;
 
-  recomputeForkChoiceHead(caller: ForkchoiceCaller): ProtoBlock;
+  /** Recompute the canonical head and process its change, `headState` is a candidate state for the new head */
+  recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock;
 
   /** When proposerBoostReorg is enabled, predict (as of the current slot) the head block a proposer would build on next slot */
   predictProposerHead(): ProtoBlock;

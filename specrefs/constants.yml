@@ -134,7 +134,7 @@
 - name: DATA_AVAILABILITY_THRESHOLD_DENOMINATOR#gloas
   sources:
     - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: const DATA_AVAILABILITY_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / 2);
+      search: const DATA_AVAILABILITY_THRESHOLD_DENOMINATOR =
   spec: |
     <spec constant_var="DATA_AVAILABILITY_THRESHOLD_DENOMINATOR" fork="gloas" hash="c31bd80f">
     DATA_AVAILABILITY_THRESHOLD_DENOMINATOR: Uint64 = 2
@@ -501,7 +501,7 @@
 - name: PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR#gloas
   sources:
     - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: const PAYLOAD_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / 2);
+      search: const PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR =
   spec: |
     <spec constant_var="PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR" fork="gloas" hash="07dc3ce5">
     PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR: Uint64 = 2

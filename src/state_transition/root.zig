@@ -158,7 +158,6 @@ pub const processBuilderDepositRequest = @import("block/process_builder_deposit_
 pub const processBuilderExitRequest = @import("block/process_builder_exit_request.zig").processBuilderExitRequest;
 pub const processValidatorPqRegistrationRequest = @import("block/process_validator_pq_registration_request.zig").processValidatorPqRegistrationRequest;
 pub const processBuilderPqRegistrationRequest = @import("block/process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
-pub const IndexedBuilderPqRegistrations = @import("block/process_builder_pq_registration_request.zig").IndexedBuilderPqRegistrations;
 pub const IndexedBuilderState = @import("block/indexed_builder_state.zig").IndexedBuilderState;
 pub const processPayloadAttestation = @import("block/process_payload_attestation.zig").processPayloadAttestation;
 pub const processBuilderPendingPayments = @import("epoch/process_builder_pending_payments.zig").processBuilderPendingPayments;

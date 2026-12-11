@@ -42,7 +42,7 @@ pub const PqPubkeyRegistrants = struct {
     /// Linked lists of the registrants of each PQ public key
     registrants: std.ArrayListUnmanaged(Registrant) = .empty,
     context: PqPubkeyContext,
-    /// Bumped by `clear`; positions seeded into an older generation are seeded again
+    /// Bumped by `clear`; a state whose registrations were added in an older generation adds them again
     generation: u64 = 0,
     lock: std.Io.RwLock = .init,
 
@@ -114,8 +114,8 @@ pub const PqPubkeyRegistrants = struct {
 pub const PqRegistrationPositions = struct {
     /// Position plus one of each validator's registration in `validator_pq_registrations`, 0 when it has none
     positions: std.ArrayListUnmanaged(u32) = .empty,
-    /// Generation of `PqPubkeyRegistrants` that holds every registration of this state, if seeded
-    seeded_generation: ?u64 = null,
+    /// Generation of `PqPubkeyRegistrants` that holds every registration of this state, null until they are added
+    registrants_generation: ?u64 = null,
     /// Length of the registrations these positions describe; a state with another length rebuilds them
     registrations_len: usize = 0,
 
@@ -126,7 +126,7 @@ pub const PqRegistrationPositions = struct {
     pub fn clone(self: *const PqRegistrationPositions, allocator: Allocator) !PqRegistrationPositions {
         return .{
             .positions = try self.positions.clone(allocator),
-            .seeded_generation = self.seeded_generation,
+            .registrants_generation = self.registrants_generation,
             .registrations_len = self.registrations_len,
         };
     }

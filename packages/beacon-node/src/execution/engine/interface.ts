@@ -219,8 +219,8 @@ export interface IExecutionEngine {
     shouldOverrideBuilder?: boolean;
   }>;
 
-  /** Amsterdam: includes the block access list; REST returns null for bodies outside the Amsterdam era. */
-  getPayloadBodiesByHashV2(blockHash: DATA[]): Promise<(ExecutionPayloadBodyV2 | null)[]>;
+  /** Includes the block access list; REST returns null for bodies outside the era of `fork` */
+  getPayloadBodiesByHashV2(blockHash: DATA[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]>;
 
   getBlobs(
     fork: ForkPostFulu,

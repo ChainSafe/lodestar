@@ -497,7 +497,7 @@ export class BeaconChain implements IBeaconChain {
     this.forkChoice = forkChoice;
     this.executionEngine = new ForkChoiceExecutionEngine(executionEngine, {
       forkChoice,
-      recomputeHeadAfterELInvalidResponse: () => this.recomputeHeadAfterELInvalidResponse(),
+      recomputeHeadAfterELInvalidResponse: () => this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid),
       logger,
       metrics,
     });
@@ -1019,15 +1019,13 @@ export class BeaconChain implements IBeaconChain {
 
     for (let i = 0; i < requests.length; i++) {
       const {blockSlot, blockRootHex} = requests[i];
-      const fork = this.config.getForkName(blockSlot);
-      const envelopeType = isForkPostGloas(fork)
-        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
-        : ssz.gloas.SignedExecutionPayloadEnvelope;
 
       const payloadInput = this.seenPayloadEnvelopeInputCache.get(blockRootHex);
       if (payloadInput?.hasPayloadEnvelope()) {
         const envelope = payloadInput.getPayloadEnvelope();
-        out[i] = this.serializedCache.get(envelope) ?? envelopeType.serialize(envelope);
+        out[i] =
+          this.serializedCache.get(envelope) ??
+          this.config.getPostGloasForkTypes(blockSlot).SignedExecutionPayloadEnvelope.serialize(envelope);
         continue;
       }
 
@@ -1040,7 +1038,10 @@ export class BeaconChain implements IBeaconChain {
       const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
       if (archivedBytes === null) continue;
 
-      const archived = decodeArchivedEnvelope(archivedBytes, fork);
+      const archived = decodeArchivedEnvelope(
+        archivedBytes,
+        this.config.getPostGloasForkTypes(blockSlot).SignedExecutionPayloadHeaderEnvelope
+      );
       if (archived.envelopeBytes !== undefined) {
         out[i] = archived.envelopeBytes;
         continue;
@@ -1050,7 +1051,12 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (headerEnvelopes.length > 0) {
-      const rebuilt = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, headerEnvelopes);
+      const rebuilt = await reconstructExecutionPayloadEnvelopes(
+        this.config,
+        this.executionEngine,
+        this.metrics,
+        headerEnvelopes
+      );
       for (let j = 0; j < rebuilt.length; j++) {
         const result = rebuilt[j];
         if (isRebuildMiss(result)) {
@@ -1064,10 +1070,9 @@ export class BeaconChain implements IBeaconChain {
           );
           continue;
         }
-        const fork = this.config.getForkName(result.message.payload.slotNumber);
-        const envelopeType = isForkPostGloas(fork)
-          ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
-          : ssz.gloas.SignedExecutionPayloadEnvelope;
+        const envelopeType = this.config.getPostGloasForkTypes(
+          result.message.payload.slotNumber
+        ).SignedExecutionPayloadEnvelope;
         out[headerEnvelopeIdxs[j]] = envelopeType.serialize(result);
       }
     }
@@ -1089,15 +1094,12 @@ export class BeaconChain implements IBeaconChain {
 
     const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
     if (archivedBytes === null) return null;
-    const fork = this.config.getForkName(blockSlot);
-    const archived = decodeArchivedEnvelope(archivedBytes, fork);
+    const sszTypes = this.config.getPostGloasForkTypes(blockSlot);
+    const archived = decodeArchivedEnvelope(archivedBytes, sszTypes.SignedExecutionPayloadHeaderEnvelope);
     if (archived.envelopeBytes !== undefined) {
-      const envelopeType = isForkPostGloas(fork)
-        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
-        : ssz.gloas.SignedExecutionPayloadEnvelope;
-      return envelopeType.deserialize(archived.envelopeBytes);
+      return sszTypes.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
     }
-    const [result] = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, [
+    const [result] = await reconstructExecutionPayloadEnvelopes(this.config, this.executionEngine, this.metrics, [
       archived.headerEnvelope,
     ]);
     if (isRebuildMiss(result)) throw result.error;
@@ -1107,17 +1109,14 @@ export class BeaconChain implements IBeaconChain {
   async getParentExecutionRequests(
     parentBlockSlot: Slot,
     parentBlockRootHex: RootHex,
-    childSlot: Slot = parentBlockSlot
+    childSlot: Slot
   ): Promise<ExecutionRequests<ForkPostGloas>> {
     const parentFork = this.config.getForkName(parentBlockSlot);
     const childFork = this.config.getForkName(childSlot);
-    const childRequestsType = isForkPostGloas(childFork)
-      ? sszTypesFor(childFork).ExecutionRequests
-      : ssz.gloas.ExecutionRequests;
 
     // at the fork boundary, parent is pre-gloas
     if (!isForkPostGloas(parentFork)) {
-      return childRequestsType.defaultValue();
+      return this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue();
     }
 
     let parentRequests: ExecutionRequests<ForkPostGloas>;
@@ -1136,11 +1135,11 @@ export class BeaconChain implements IBeaconChain {
             `Parent execution payload envelope not found slot=${parentBlockSlot}, root=${parentBlockRootHex}`
           );
         }
-        const archived = decodeArchivedEnvelope(archivedBytes, parentFork);
+        const parentTypes = sszTypesFor(parentFork);
+        const archived = decodeArchivedEnvelope(archivedBytes, parentTypes.SignedExecutionPayloadHeaderEnvelope);
         parentRequests =
           archived.envelopeBytes !== undefined
-            ? sszTypesFor(parentFork).SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message
-                .executionRequests
+            ? parentTypes.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
             : archived.headerEnvelope.message.executionRequests;
       }
     }
@@ -1469,14 +1468,14 @@ export class BeaconChain implements IBeaconChain {
     };
   }
 
-  recomputeForkChoiceHead(caller: ForkchoiceCaller): ProtoBlock {
+  recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock {
     this.metrics?.forkChoice.requests.inc();
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller});
 
     try {
       const prevHead = this.forkChoice.getHead();
       const head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
-      this.emitHeadEvents(prevHead, head);
+      this.processHeadChange(prevHead, head, headState);
       return head;
     } catch (e) {
       this.metrics?.forkChoice.errors.inc({entrypoint: UpdateHeadOpt.GetCanonicalHead});
@@ -1487,9 +1486,28 @@ export class BeaconChain implements IBeaconChain {
   }
 
   /**
+   * The single owner of chain side effects for a canonical head change observed around a fork choice operation.
+   */
+  processHeadChange(prevHead: ProtoBlock, newHead: ProtoBlock, headState?: IBeaconStateView): void {
+    const headRootChanged = newHead.blockRoot !== prevHead.blockRoot;
+    if (!headRootChanged && newHead.payloadStatus === prevHead.payloadStatus) {
+      return;
+    }
+
+    try {
+      this.emitHeadEvents(newHead, headRootChanged);
+      if (headRootChanged) {
+        this.onHeadChanged(prevHead, newHead, headState);
+      }
+    } catch (e) {
+      this.logger.error("Error processing head change", {slot: newHead.slot, root: newHead.blockRoot}, e as Error);
+    }
+  }
+
+  /**
    * Apply chain side effects of a fork choice head change: head state, head metrics, and reorg detection
    */
-  onHeadChanged(oldHead: ProtoBlock, newHead: ProtoBlock, maybeHeadState?: IBeaconStateView): void {
+  private onHeadChanged(oldHead: ProtoBlock, newHead: ProtoBlock, maybeHeadState?: IBeaconStateView): void {
     // Set head state as strong reference
     this.regen.updateHeadState(newHead, maybeHeadState);
 
@@ -1528,28 +1546,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  private recomputeHeadAfterELInvalidResponse(): void {
-    // validateLatestHash only re-scores proto-array, the cached head is still the old one
-    const oldHead = this.forkChoice.getHead();
-    const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid);
-    if (newHead.blockRoot === oldHead.blockRoot && newHead.payloadStatus === oldHead.payloadStatus) {
-      return;
-    }
-    this.onHeadChanged(oldHead, newHead);
-  }
-
-  /**
-   * Emit `head` and `head_v2` when the fork choice head differs between two observations. Every caller that
-   * can move the head, `updateAndGetHead()`, `updateTime()` and `onExecutionPayload()`, must capture the head before
-   * and pass both.
-   */
-  emitHeadEvents(prevHead: ProtoBlock, head: ProtoBlock): void {
-    const headRootChanged = head.blockRoot !== prevHead.blockRoot;
-
-    if (!headRootChanged && prevHead.payloadStatus === head.payloadStatus) {
-      return;
-    }
-
+  private emitHeadEvents(head: ProtoBlock, headRootChanged: boolean): void {
     try {
       const previousDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.previous);
       const currentDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.current);
@@ -1612,8 +1609,8 @@ export class BeaconChain implements IBeaconChain {
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller: FindHeadFnName.getProposerHead});
     const msFromSlot = this.clock.msFromSlot(slot);
 
+    const prevHead = this.forkChoice.getHead();
     try {
-      // Do not emit head event here, when proposing we rely on the one emitted when importing our own block
       const {head, isHeadTimely, notReorgedReason} = this.forkChoice.updateAndGetHead({
         mode: UpdateHeadOpt.GetProposerHead,
         msFromSlot,
@@ -1629,6 +1626,9 @@ export class BeaconChain implements IBeaconChain {
       throw e;
     } finally {
       timer?.();
+      // the head could be changed but error is thrown after that
+      // so we should call processHeadChange in this finally block
+      this.processHeadChange(prevHead, this.forkChoice.getHead());
     }
   }
 
@@ -1659,10 +1659,7 @@ export class BeaconChain implements IBeaconChain {
 
   persistExecutionPayloadEnvelope(envelope: ExecutionPayloadEnvelope): void {
     const blockRoot = toRootHex(envelope.beaconBlockRoot);
-    const fork = this.config.getForkName(envelope.payload.slotNumber);
-    const envelopeType = isForkPostGloas(fork)
-      ? sszTypesFor(fork).ExecutionPayloadEnvelope
-      : ssz.gloas.ExecutionPayloadEnvelope;
+    const envelopeType = this.config.getPostGloasForkTypes(envelope.payload.slotNumber).ExecutionPayloadEnvelope;
     void this.persistSszObject(
       "ExecutionPayloadEnvelope",
       envelopeType.serialize(envelope),
@@ -1972,7 +1969,7 @@ export class BeaconChain implements IBeaconChain {
       }
       throw e;
     }
-    this.emitHeadEvents(prevHead, this.forkChoice.getHead());
+    this.processHeadChange(prevHead, this.forkChoice.getHead());
     this.metrics?.clockSlot.set(slot);
 
     this.attestationPool.prune(slot);
