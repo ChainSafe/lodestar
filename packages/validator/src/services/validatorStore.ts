@@ -19,7 +19,6 @@ import {
   DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
   ForkSeq,
   MAX_BUILDER_AUTH_DATA_SIZE,
-  isForkPostGloas,
 } from "@lodestar/params";
 import {
   ZERO_HASH,
@@ -51,7 +50,6 @@ import {
   gloas,
   phase0,
   ssz,
-  sszTypesFor,
 } from "@lodestar/types";
 import {fromHex, isValidAsciiHttpUrl, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -732,10 +730,7 @@ export class ValidatorStore {
     }
 
     const signingSlot = envelope.payload.slotNumber;
-    const fork = this.config.getForkName(signingSlot);
-    const envelopeType = isForkPostGloas(fork)
-      ? sszTypesFor(fork).ExecutionPayloadEnvelope
-      : ssz.gloas.ExecutionPayloadEnvelope;
+    const envelopeType = this.config.getPostGloasForkTypes(signingSlot).ExecutionPayloadEnvelope;
     const domain = this.config.getDomain(signingSlot, DOMAIN_BEACON_BUILDER);
     const signingRoot = computeSigningRoot(envelopeType, envelope, domain);
 

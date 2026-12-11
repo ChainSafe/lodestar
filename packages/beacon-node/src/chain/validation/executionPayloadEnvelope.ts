@@ -1,12 +1,11 @@
 import {PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
-import {isForkPostGloas} from "@lodestar/params";
 import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {SignedExecutionPayloadEnvelope, ssz, sszTypesFor} from "@lodestar/types";
+import {SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {
@@ -198,10 +197,7 @@ async function validateExecutionPayloadEnvelope(
   }
 
   // [REJECT] `hash_tree_root(envelope.execution_requests) == bid.execution_requests_root`
-  const envelopeFork = chain.config.getForkName(payload.slotNumber);
-  const requestsType = isForkPostGloas(envelopeFork)
-    ? sszTypesFor(envelopeFork).ExecutionRequests
-    : ssz.gloas.ExecutionRequests;
+  const requestsType = chain.config.getPostGloasForkTypes(payload.slotNumber).ExecutionRequests;
   const requestsRoot = requestsType.hashTreeRoot(envelope.executionRequests);
   if (!byteArrayEquals(requestsRoot, bid.executionRequestsRoot)) {
     throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {

@@ -1,7 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {Db, Repository} from "@lodestar/db";
-import {isForkPostGloas} from "@lodestar/params";
-import {Root, SignedExecutionPayloadEnvelope, ssz, sszTypesFor} from "@lodestar/types";
+import {Root, SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
 import {getSlotFromExecutionPayloadEnvelopeSerialized} from "../../util/sszBytes.js";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
@@ -27,11 +26,8 @@ export class ExecutionPayloadEnvelopeRepository extends Repository<BlockRoot, Si
   }
 
   encodeValue(value: SignedExecutionPayloadEnvelope): Buffer {
-    const fork = this.config.getForkName(value.message.payload.slotNumber);
-    const sszType = isForkPostGloas(fork)
-      ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
-      : ssz.gloas.SignedExecutionPayloadEnvelope;
-    return sszType.serialize(value) as Buffer;
+    const sszTypes = this.config.getPostGloasForkTypes(value.message.payload.slotNumber);
+    return sszTypes.SignedExecutionPayloadEnvelope.serialize(value) as Buffer;
   }
 
   decodeValue(data: Buffer): SignedExecutionPayloadEnvelope {
@@ -39,10 +35,6 @@ export class ExecutionPayloadEnvelopeRepository extends Repository<BlockRoot, Si
     if (slot === null) {
       throw new Error(`Invalid serialized SignedExecutionPayloadEnvelope length=${data.length}`);
     }
-    const fork = this.config.getForkName(slot);
-    const sszType = isForkPostGloas(fork)
-      ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
-      : ssz.gloas.SignedExecutionPayloadEnvelope;
-    return sszType.deserialize(data);
+    return this.config.getPostGloasForkTypes(slot).SignedExecutionPayloadEnvelope.deserialize(data);
   }
 }

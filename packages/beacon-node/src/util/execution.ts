@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkPostFulu, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {ForkPostFulu, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {
   ColumnIndex,
   DataColumnSidecar,
@@ -10,8 +10,6 @@ import {
   Slot,
   fulu,
   isGloasDataColumnSidecar,
-  ssz,
-  sszTypesFor,
 } from "@lodestar/types";
 import {Logger, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
@@ -278,7 +276,10 @@ export async function* reconstructExecutionPayloadEnvelopesByRange(
 
   for await (const {key, value: bytes} of archive.binaryEntriesStream({gte: startSlot, lt: endSlot})) {
     const slot = archive.decodeKey(key);
-    batch.push({slot, ...decodeArchivedEnvelope(bytes, config.getForkName(slot))});
+    batch.push({
+      slot,
+      ...decodeArchivedEnvelope(bytes, config.getPostGloasForkTypes(slot).SignedExecutionPayloadHeaderEnvelope),
+    });
     if (batch.length === MAX_BODIES_PER_REQUEST) {
       yield* reconstructBatch(config, executionEngine, logger, metrics, batch);
       batch = [];
@@ -325,10 +326,7 @@ async function* reconstructBatch(
         `archived envelope range unservable from slot=${entry.slot}`
       );
     }
-    const fork = config.getForkName(entry.slot);
-    const envelopeType = isForkPostGloas(fork)
-      ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
-      : ssz.gloas.SignedExecutionPayloadEnvelope;
+    const envelopeType = config.getPostGloasForkTypes(entry.slot).SignedExecutionPayloadEnvelope;
     yield {slot: entry.slot, envelopeBytes: envelopeType.serialize(result)};
   }
 }

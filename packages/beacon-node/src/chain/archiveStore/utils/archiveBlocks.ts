@@ -392,7 +392,10 @@ export async function migrateExecutionPayloadEnvelopesFromHotToColdDb(
           const envelope = await db.executionPayloadEnvelope.get(root);
           return envelope === null
             ? null
-            : encodeArchivedHeaderEnvelope(toSignedHeaderEnvelope(envelope), config.getForkName(block.slot));
+            : encodeArchivedHeaderEnvelope(
+                toSignedHeaderEnvelope(envelope),
+                config.getPostGloasForkTypes(block.slot).SignedExecutionPayloadHeaderEnvelope
+              );
         }
         return db.executionPayloadEnvelope.getBinary(root);
       })

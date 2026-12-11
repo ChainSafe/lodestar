@@ -254,7 +254,7 @@ export interface IBeaconChain {
   getParentExecutionRequests(
     parentBlockSlot: Slot,
     parentBlockRootHex: RootHex,
-    childSlot?: Slot
+    childSlot: Slot
   ): Promise<ExecutionRequests<ForkPostGloas>>;
 
   produceCommonBlockBody(blockAttributes: BlockAttributes): Promise<CommonBlockBody>;
