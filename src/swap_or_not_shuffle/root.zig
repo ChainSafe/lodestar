@@ -352,6 +352,12 @@ pub const ByteCount = enum(u8) {
     two = 2,
 };
 
+pub const CommitteeIndicesError = ShufflingError || error{
+    EmptyActiveIndices,
+    InvalidEffectiveBalanceIncrement,
+    EffectiveBalanceIncrementsOutOfBounds,
+};
+
 /// Fills caller-owned `out` with indices weighted by effective balance.
 /// `out` must not alias the inputs. An error may leave it partially written.
 pub fn getCommitteeIndices(
@@ -363,7 +369,7 @@ pub fn getCommitteeIndices(
     effective_balance_increment: i64,
     rounds: u32,
     out: []u32,
-) !void {
+) CommitteeIndicesError!void {
     // reference divergence: error instead of risking invoking unchecked arithmetic
     if (active_indices.len == 0) {
         return error.EmptyActiveIndices;
@@ -434,7 +440,7 @@ pub fn computeProposerIndex(
     max_effective_balance: i64,
     effective_balance_increment: i64,
     rounds: u32,
-) !u32 {
+) CommitteeIndicesError!u32 {
     var indices: [1]u32 = undefined;
     try getCommitteeIndices(
         seed,
@@ -456,7 +462,7 @@ pub fn computeProposerIndexElectra(
     max_effective_balance_electra: i64,
     effective_balance_increment: i64,
     rounds: u32,
-) !u32 {
+) CommitteeIndicesError!u32 {
     return computeProposerIndex(
         seed,
         active_indices,

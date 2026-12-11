@@ -21,7 +21,6 @@ pub const EpochCacheImmutableData = @import("./cache/epoch_cache.zig").EpochCach
 pub const EpochCache = @import("./cache/epoch_cache.zig").EpochCache;
 pub const SyncCommitteeCache = @import("./cache/sync_committee_cache.zig").SyncCommitteeCache;
 
-pub const committee_indices = @import("./utils/committee_indices.zig");
 pub const PubkeyCache = @import("./cache/pubkey_cache.zig").PubkeyCache;
 pub const CommitteePubkeys = @import("./cache/committee_pubkeys.zig").CommitteePubkeys;
 pub const CommitteeParticipants = @import("./cache/committee_pubkeys.zig").Participants;

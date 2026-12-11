@@ -14,12 +14,10 @@ const MIN_SEED_LOOKAHEAD = preset.MIN_SEED_LOOKAHEAD;
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const EffectiveBalanceIncrements = @import("../cache/effective_balance_increments.zig").EffectiveBalanceIncrements;
 const computeStartSlotAtEpoch = @import("./epoch.zig").computeStartSlotAtEpoch;
-const ComputeIndexUtils = @import("./committee_indices.zig");
-const computeProposerIndex = ComputeIndexUtils.computeProposerIndex;
-const computeSyncCommitteeIndices = ComputeIndexUtils.computeSyncCommitteeIndices;
 const computeEpochAtSlot = @import("./epoch.zig").computeEpochAtSlot;
-const ByteCount = @import("./committee_indices.zig").ByteCount;
 const EpochShuffling = @import("./epoch_shuffling.zig").EpochShuffling;
+const CommitteeIndicesError = @import("swap_or_not_shuffle").CommitteeIndicesError;
+const computeProposerIndex = @import("swap_or_not_shuffle").computeProposerIndex;
 const computePtcIndicesInto = @import("swap_or_not_shuffle").computePtcIndicesInto;
 const computeSyncCommitteeIndicesInto = @import("swap_or_not_shuffle").computeSyncCommitteeIndicesInto;
 
@@ -30,7 +28,7 @@ fn ProposerSlots(comptime fork_seq: ForkSeq) type {
         active_indices: []const u32,
         effective_balance_increments: []const u16,
         out: []ValidatorIndex,
-        errors: []?ComputeIndexUtils.ComputeCommitteeIndicesError,
+        errors: []?CommitteeIndicesError,
 
         // Runs on several threads at once and writes only slot `i` of `out` and `errors`.
         fn computeSlot(self: *const @This(), i: usize) void {
@@ -42,14 +40,12 @@ fn ProposerSlots(comptime fork_seq: ForkSeq) type {
             var seed: [32]u8 = undefined;
             Sha256.hash(buffer[0..], &seed, .{});
 
-            const rand_byte_count: ByteCount = if (comptime fork_seq.gte(.electra)) ByteCount.Two else ByteCount.One;
-            const max_effective_balance: u64 = if (comptime fork_seq.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE;
             self.out[i] = computeProposerIndex(
                 &seed,
                 self.active_indices,
                 self.effective_balance_increments,
-                rand_byte_count,
-                max_effective_balance,
+                if (comptime fork_seq.gte(.electra)) .two else .one,
+                if (comptime fork_seq.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE,
                 preset.EFFECTIVE_BALANCE_INCREMENT,
                 preset.SHUFFLE_ROUND_COUNT,
             ) catch |err| {
@@ -72,7 +68,7 @@ pub fn computeProposers(
     diag: ?*Diagnostics,
 ) !void {
     std.debug.assert(out.len == preset.SLOTS_PER_EPOCH);
-    var errors: [preset.SLOTS_PER_EPOCH]?ComputeIndexUtils.ComputeCommitteeIndicesError = @splat(null);
+    var errors: [preset.SLOTS_PER_EPOCH]?CommitteeIndicesError = @splat(null);
     const slots: ProposerSlots(fork_seq) = .{
         .epoch_seed = epoch_seed,
         .start_slot = computeStartSlotAtEpoch(epoch),
@@ -105,33 +101,20 @@ pub fn getNextSyncCommitteeIndices(comptime fork: ForkSeq, allocator: Allocator,
     );
     var seed: [32]u8 = undefined;
     try getSeed(fork, state, epoch, c.DOMAIN_SYNC_COMMITTEE, &seed);
-    if (comptime fork.gte(.electra)) {
-        var indices: [preset.SYNC_COMMITTEE_SIZE]u32 = undefined;
-        try computeSyncCommitteeIndicesInto(
-            allocator,
-            io,
-            &seed,
-            active_indices,
-            effective_balance_increments.items,
-            .two,
-            preset.MAX_EFFECTIVE_BALANCE_ELECTRA,
-            preset.EFFECTIVE_BALANCE_INCREMENT,
-            preset.SHUFFLE_ROUND_COUNT,
-            &indices,
-        );
-        for (indices, out) |index, *dest| dest.* = index;
-    } else {
-        try computeSyncCommitteeIndices(
-            &seed,
-            active_indices,
-            effective_balance_increments.items,
-            ByteCount.One,
-            preset.MAX_EFFECTIVE_BALANCE,
-            preset.EFFECTIVE_BALANCE_INCREMENT,
-            preset.SHUFFLE_ROUND_COUNT,
-            out,
-        );
-    }
+    var indices: [preset.SYNC_COMMITTEE_SIZE]u32 = undefined;
+    try computeSyncCommitteeIndicesInto(
+        allocator,
+        io,
+        &seed,
+        active_indices,
+        effective_balance_increments.items,
+        if (comptime fork.gte(.electra)) .two else .one,
+        if (comptime fork.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE,
+        preset.EFFECTIVE_BALANCE_INCREMENT,
+        preset.SHUFFLE_ROUND_COUNT,
+        &indices,
+    );
+    for (indices, out) |index, *dest| dest.* = index;
 }
 
 pub fn getRandaoMix(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch) !*const [32]u8 {
@@ -187,12 +170,12 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
 test "proposer selection reports the first failed slot after joining workers" {
     var diag: Diagnostics = .{};
     var out: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;
-    try std.testing.expectError(error.InvalidIndexCount, computeProposers(.phase0, std.testing.io, @splat(0), 2, &.{}, .empty, &out, &diag));
+    try std.testing.expectError(error.EmptyActiveIndices, computeProposers(.phase0, std.testing.io, @splat(0), 2, &.{}, .empty, &out, &diag));
 
     var expected_buf: [128]u8 = undefined;
-    const expected = try std.fmt.bufPrint(&expected_buf, "InvalidIndexCount operation=select_proposer slot={d} active_validators=0 rounds={d}", .{ 2 * preset.SLOTS_PER_EPOCH, preset.SHUFFLE_ROUND_COUNT });
+    const expected = try std.fmt.bufPrint(&expected_buf, "EmptyActiveIndices operation=select_proposer slot={d} active_validators=0 rounds={d}", .{ 2 * preset.SLOTS_PER_EPOCH, preset.SHUFFLE_ROUND_COUNT });
     var actual_buf: [128]u8 = undefined;
     var actual = std.Io.Writer.fixed(&actual_buf);
-    try diag.write(error.InvalidIndexCount, &actual);
+    try diag.write(error.EmptyActiveIndices, &actual);
     try std.testing.expectEqualStrings(expected, actual.buffered());
 }
