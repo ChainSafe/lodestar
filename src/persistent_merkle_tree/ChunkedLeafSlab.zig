@@ -96,7 +96,7 @@ pub fn init(allocator: Allocator, max_chunked_leaves: u32) Allocator.Error!Chunk
 
     const segments = try allocator.alloc([*]ChunkedLeaf, max_segments);
     errdefer allocator.free(segments);
-    const free_indexes = try FreeSlotBitmap.init(allocator, capacity, capacity);
+    const free_indexes = try FreeSlotBitmap.init(capacity, capacity);
     return .{
         .segments = segments,
         .segment_count = 0,
@@ -110,7 +110,7 @@ pub fn deinit(self: *ChunkedLeafSlab, allocator: Allocator) void {
         const bytes: [*]u8 = @ptrCast(segment);
         allocator.rawFree(bytes[0..segment_bytes], .of(ChunkedLeaf), @returnAddress());
     }
-    self.free_indexes.deinit(allocator);
+    self.free_indexes.deinit();
     allocator.free(self.segments);
     self.* = undefined;
 }
@@ -150,9 +150,8 @@ pub fn bytesInUse(self: *const ChunkedLeafSlab) usize {
 }
 
 pub fn reservedBytes(self: *const ChunkedLeafSlab) usize {
-    return @as(usize, self.segment_count) * segment_bytes +
-        self.segments.len * @sizeOf([*]ChunkedLeaf) +
-        self.free_indexes.words.len * @sizeOf(u64);
+    return @as(usize, self.segment_count) * (segment_bytes + @sizeOf([*]ChunkedLeaf)) +
+        FreeSlotBitmap.bytesForSlots(@as(usize, self.segment_count) * chunked_leaves_per_segment);
 }
 
 fn addSegment(self: *ChunkedLeafSlab, allocator: Allocator) Allocator.Error!void {

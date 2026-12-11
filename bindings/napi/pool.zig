@@ -2,6 +2,7 @@ const std = @import("std");
 const napi = @import("zapi:zapi").napi;
 const js = @import("zapi:zapi").js;
 const Node = @import("persistent_merkle_tree").Node;
+const max_depth = @import("persistent_merkle_tree").max_depth;
 const RefCount = @import("state_transition").RefCount;
 const TrackedAllocator = @import("tracked_allocator.zig");
 
@@ -10,8 +11,9 @@ const TrackedAllocator = @import("tracked_allocator.zig");
 const allocator = std.heap.page_allocator;
 
 const pool_size_environment_variable = "LODESTAR_Z_NODE_POOL_CAPACITY";
-// Arbitrary limit to avoid excessive memory usage.
-const default_pool_size: u32 = 10_000_000;
+// Every slot a node id can address. The pool commits slots as they are used, so this
+// reserves address space and the memory available bounds the pool.
+const default_pool_size: u32 = Node.Pool.max_capacity - max_depth;
 
 const PoolRc = RefCount(Owner);
 
