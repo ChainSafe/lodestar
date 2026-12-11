@@ -175,8 +175,8 @@ describe("headerEnvelope", () => {
     expect(ssz.heze.SignedExecutionPayloadEnvelope.serialize(hezeEnvelope)[0]).toBe(0x64);
     expect(ssz.heze.SignedExecutionPayloadHeaderEnvelope.serialize(headerEnvelope)[0]).toBe(0x64);
 
-    const encoded = encodeArchivedHeaderEnvelope(headerEnvelope, ForkName.heze);
-    const decoded = decodeArchivedEnvelope(encoded, ForkName.heze).headerEnvelope;
+    const encoded = encodeArchivedHeaderEnvelope(headerEnvelope, ssz.heze.SignedExecutionPayloadHeaderEnvelope);
+    const decoded = decodeArchivedEnvelope(encoded, ssz.heze.SignedExecutionPayloadHeaderEnvelope).headerEnvelope;
     if (decoded === undefined) throw Error("expected a header entry");
     expect(
       ssz.heze.SignedExecutionPayloadHeaderEnvelope.equals(

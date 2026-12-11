@@ -4,7 +4,7 @@ import {SerializedList} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {PayloadStatus} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RespStatus, ResponseError} from "@lodestar/reqresp";
 import {gloas, heze, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -314,7 +314,10 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
 
         await hezeDb.executionPayloadEnvelopeArchive.putBinary(
           10,
-          encodeArchivedHeaderEnvelope(toSignedHeaderEnvelope(hezeEnvelope), ForkName.heze)
+          encodeArchivedHeaderEnvelope(
+            toSignedHeaderEnvelope(hezeEnvelope),
+            ssz.heze.SignedExecutionPayloadHeaderEnvelope
+          )
         );
         elServes([hezeEnvelope]);
         const hezeChain = {

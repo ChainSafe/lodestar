@@ -66,11 +66,11 @@ test "PqRegistrationPositions grows on set and keeps copies independent" {
     try std.testing.expectEqual(@as(?usize, 1), positions.get(2));
     try std.testing.expectEqual(@as(?usize, null), positions.get(3));
 
-    positions.seeded_generation = 4;
+    positions.registrants_generation = 4;
     var copy = try positions.clone(allocator);
     defer copy.deinit(allocator);
     try copy.set(allocator, 5, null);
     try std.testing.expectEqual(@as(?usize, null), copy.get(5));
     try std.testing.expectEqual(@as(?usize, 0), positions.get(5));
-    try std.testing.expectEqual(@as(?u64, 4), copy.seeded_generation);
+    try std.testing.expectEqual(@as(?u64, 4), copy.registrants_generation);
 }

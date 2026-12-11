@@ -1,12 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, DOMAIN_BEACON_BUILDER, isForkPostGloas} from "@lodestar/params";
-import {
-  ExecutionPayloadEnvelope,
-  SignedExecutionPayloadEnvelope,
-  ValidatorIndex,
-  ssz,
-  sszTypesFor,
-} from "@lodestar/types";
+import {BUILDER_INDEX_SELF_BUILD, DOMAIN_BEACON_BUILDER} from "@lodestar/params";
+import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, ValidatorIndex} from "@lodestar/types";
 import {IBeaconStateView, isStatePostGloas} from "../stateView/interface.js";
 import {computeSigningRoot} from "../util/index.js";
 import {
@@ -20,13 +14,9 @@ export function getExecutionPayloadEnvelopeSigningRoot(
   envelope: ExecutionPayloadEnvelope
 ): Uint8Array {
   const slot = envelope.payload.slotNumber;
-  const fork = config.getForkName(slot);
-  const envelopeType = isForkPostGloas(fork)
-    ? sszTypesFor(fork).ExecutionPayloadEnvelope
-    : ssz.gloas.ExecutionPayloadEnvelope;
   const domain = config.getDomain(slot, DOMAIN_BEACON_BUILDER);
 
-  return computeSigningRoot(envelopeType, envelope, domain);
+  return computeSigningRoot(config.getPostGloasForkTypes(slot).ExecutionPayloadEnvelope, envelope, domain);
 }
 
 export function getExecutionPayloadEnvelopeSignatureSet(

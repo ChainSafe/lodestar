@@ -4,23 +4,44 @@ import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
 import {CachedBeaconStateHeze} from "../types.js";
 
+// Registrations serialize to fixed 80-byte entries, `validator_index` (8 bytes) then `pq_data` (72 bytes). Reading
+// the serialized list avoids building a value object for every entry
+const REGISTRATION_SIZE = 80;
+const PQ_DATA_OFFSET = 8;
+const PQ_PUBKEY_SIZE = 36;
+
+function serializedRegistrations(state: CachedBeaconStateHeze): {bytes: Uint8Array; view: DataView; count: number} {
+  const bytes = state.validatorPqRegistrations.serialize();
+  return {
+    bytes,
+    view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    count: bytes.length / REGISTRATION_SIZE,
+  };
+}
+
+function validatorIndexAt(view: DataView, position: number): ValidatorIndex {
+  const offset = position * REGISTRATION_SIZE;
+  return view.getUint32(offset, true) + view.getUint32(offset + 4, true) * 2 ** 32;
+}
+
 /**
  * Positions of the state's validator PQ registrations, built on first use
  */
 function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistrationPositions {
   const registrations = state.validatorPqRegistrations;
   const existing = state.epochCtx.pqRegistrationPositions;
-  // A clone drops uncommitted changes of its parent, so its positions may describe another list
+  // A clone drops uncommitted changes of its parent. Only a change of length is detected here, so a state must be
+  // committed before it is cloned
   if (existing !== null && existing.registrationsLen === registrations.length) {
     return existing;
   }
 
-  registrations.commit();
-  const values = registrations.getAllReadonlyValues();
-  const positions = new PqRegistrationPositions(new Uint32Array(state.validators.length), values.length);
-  for (let i = 0; i < values.length; i++) {
-    if (positions.get(values[i].validatorIndex) === null) {
-      positions.set(values[i].validatorIndex, i);
+  const {view, count} = serializedRegistrations(state);
+  const positions = new PqRegistrationPositions(new Uint32Array(state.validators.length), count);
+  for (let i = 0; i < count; i++) {
+    const validatorIndex = validatorIndexAt(view, i);
+    if (positions.get(validatorIndex) === null) {
+      positions.set(validatorIndex, i);
     }
   }
   state.epochCtx.pqRegistrationPositions = positions;
@@ -40,16 +61,20 @@ function getMutablePqRegistrationPositions(state: CachedBeaconStateHeze): PqRegi
   return copy;
 }
 
-function seedPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegistrationPositions): void {
-  if (positions.seededGeneration === pqPubkeyRegistrants.generation) {
+/**
+ * Add every registration of the state to the shared `pqPubkeyRegistrants`, once per generation
+ */
+function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegistrationPositions): void {
+  if (positions.registrantsGeneration === pqPubkeyRegistrants.generation) {
     return;
   }
-  state.validatorPqRegistrations.commit();
-  for (const registration of state.validatorPqRegistrations.getAllReadonlyValues()) {
-    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
+  const {bytes, view, count} = serializedRegistrations(state);
+  for (let i = 0; i < count; i++) {
+    const offset = i * REGISTRATION_SIZE + PQ_DATA_OFFSET;
+    pqPubkeyRegistrants.add(toHex(bytes.subarray(offset, offset + PQ_PUBKEY_SIZE)), validatorIndexAt(view, i));
   }
   // Shared copies hold the same registrations, so this holds for all of them
-  positions.seededGeneration = pqPubkeyRegistrants.generation;
+  positions.registrantsGeneration = pqPubkeyRegistrants.generation;
 }
 
 /**
@@ -62,7 +87,7 @@ export function isPqPubkeyRegisteredByOther(
   pqPubkeyHex: string
 ): boolean {
   const positions = getPqRegistrationPositions(state);
-  seedPqPubkeyRegistrants(state, positions);
+  addPqPubkeyRegistrants(state, positions);
   for (const candidate of pqPubkeyRegistrants.get(pqPubkeyHex)) {
     if (candidate === validatorIndex) {
       continue;
@@ -92,19 +117,23 @@ export function upsertValidatorPqRegistration(
   pqPubkeyHex: string
 ): void {
   const positions = getMutablePqRegistrationPositions(state);
-  seedPqPubkeyRegistrants(state, positions);
-  // Overwritten keys stay until a clear. Seeding again costs one pass over the registrations,
+  addPqPubkeyRegistrants(state, positions);
+  // Overwritten keys stay until a clear. Adding the registrations again costs one pass over them,
   // which the additions since the last clear outnumber
   if (pqPubkeyRegistrants.count > 2 * positions.registrationsLen + MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
     pqPubkeyRegistrants.clear();
-    seedPqPubkeyRegistrants(state, positions);
+    addPqPubkeyRegistrants(state, positions);
   }
   pqPubkeyRegistrants.add(pqPubkeyHex, validatorIndex);
 
   const registrations = state.validatorPqRegistrations;
   const position = positions.get(validatorIndex);
   if (position !== null) {
-    registrations.get(position).pqData = pqData;
+    const registration = registrations.get(position);
+    if (registration.validatorIndex !== validatorIndex) {
+      throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
+    }
+    registration.pqData = pqData;
     return;
   }
   const newPosition = registrations.length;

@@ -1,6 +1,5 @@
 import {type ApiClient, routes} from "@lodestar/api";
-import {isForkPostGloas} from "@lodestar/params";
-import {type BuilderIndex, type RootHex, type SignedExecutionPayloadEnvelope, ssz, sszTypesFor} from "@lodestar/types";
+import {type BuilderIndex, type RootHex, type SignedExecutionPayloadEnvelope} from "@lodestar/types";
 import {LodestarError, defer, toRootHex} from "@lodestar/utils";
 import type {BidIdentity, BidLedger} from "./bidLedger.js";
 import type {BuilderSigner} from "./builderSigner.js";
@@ -81,10 +80,7 @@ export class EnvelopePublisher {
       );
     }
 
-    const fork = signer.config.getForkName(identity.slot);
-    const envelopeType = isForkPostGloas(fork)
-      ? sszTypesFor(fork).ExecutionPayloadEnvelope
-      : ssz.gloas.ExecutionPayloadEnvelope;
+    const envelopeType = signer.config.getPostGloasForkTypes(identity.slot).ExecutionPayloadEnvelope;
     const envelopeRoot = toRootHex(envelopeType.hashTreeRoot(envelope));
     ledger.recordReveal(identity.slot, identity.blockRoot, identity.blockHash, envelopeRoot);
     if (ledger.hasPublishedReveal(identity.blockRoot)) {

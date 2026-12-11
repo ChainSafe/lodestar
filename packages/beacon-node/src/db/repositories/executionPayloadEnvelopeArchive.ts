@@ -1,7 +1,7 @@
+import {Type} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {BUCKET_LENGTH, BinaryRepository, Db, DbBatch, encodeKey as encodeDbKey} from "@lodestar/db";
-import {ForkName, isForkPostGloas} from "@lodestar/params";
-import {SignedExecutionPayloadHeaderEnvelope, Slot, ssz, sszTypesFor} from "@lodestar/types";
+import {SignedExecutionPayloadHeaderEnvelope, Slot, ssz} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
@@ -17,24 +17,21 @@ export type ArchivedEnvelope =
   | {headerEnvelope: SignedExecutionPayloadHeaderEnvelope; envelopeBytes?: undefined}
   | {headerEnvelope?: undefined; envelopeBytes: Uint8Array};
 
-export function decodeArchivedEnvelope(bytes: Uint8Array, fork: ForkName = ForkName.gloas): ArchivedEnvelope {
+export function decodeArchivedEnvelope(
+  bytes: Uint8Array,
+  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope> = ssz.gloas.SignedExecutionPayloadHeaderEnvelope
+): ArchivedEnvelope {
   if (bytes[0] !== HEADER_ENVELOPE_PREFIX) {
     return {envelopeBytes: bytes};
   }
-  const sszType = isForkPostGloas(fork)
-    ? sszTypesFor(fork).SignedExecutionPayloadHeaderEnvelope
-    : ssz.gloas.SignedExecutionPayloadHeaderEnvelope;
-  return {headerEnvelope: sszType.deserialize(bytes.subarray(1))};
+  return {headerEnvelope: headerEnvelopeType.deserialize(bytes.subarray(1))};
 }
 
 export function encodeArchivedHeaderEnvelope(
   headerEnvelope: SignedExecutionPayloadHeaderEnvelope,
-  fork: ForkName = ForkName.gloas
+  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope> = ssz.gloas.SignedExecutionPayloadHeaderEnvelope
 ): Uint8Array {
-  const sszType = isForkPostGloas(fork)
-    ? sszTypesFor(fork).SignedExecutionPayloadHeaderEnvelope
-    : ssz.gloas.SignedExecutionPayloadHeaderEnvelope;
-  const value = sszType.serialize(headerEnvelope);
+  const value = headerEnvelopeType.serialize(headerEnvelope);
   const out = new Uint8Array(1 + value.length);
   out[0] = HEADER_ENVELOPE_PREFIX;
   out.set(value, 1);
