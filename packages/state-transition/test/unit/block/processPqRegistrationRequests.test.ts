@@ -204,7 +204,8 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       expected: {validatorIndex: number; pqData: Uint8Array}[]
     ): void {
       state.validatorPqRegistrations.commit();
-      expect(state.validatorPqRegistrations.getAllReadonlyValues()).toEqual(expected);
+      const registrations = state.validatorPqRegistrations.getAllReadonlyValues();
+      expect(registrations.map(({validatorIndex, pqData}) => ({validatorIndex, pqData}))).toEqual(expected);
       for (let position = 0; position < expected.length; position++) {
         expect(state.epochCtx.pqRegistrationPositions?.get(expected[position].validatorIndex)).toBe(position);
       }

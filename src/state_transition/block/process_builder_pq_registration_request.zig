@@ -37,6 +37,7 @@ pub fn processBuilderPqRegistrationRequest(
     const reg: ForkTypes(fork).BuilderPQRegistration.Type = .{
         .builder_pubkey = request.builder_pubkey,
         .pq_data = request.pq_data,
+        .slot = try state.slot(),
     };
     if (own_position) |position| {
         try registrations.setValue(position, &reg);

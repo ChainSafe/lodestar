@@ -145,6 +145,7 @@ pub fn upsertValidatorPqRegistration(
     const reg: ForkTypes(fork).ValidatorPQRegistration.Type = .{
         .validator_index = validator_index,
         .pq_data = pq_data,
+        .slot = try state.slot(),
     };
     if (positions.get(validator_index)) |position| {
         var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;

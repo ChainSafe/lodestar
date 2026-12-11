@@ -110,7 +110,7 @@ const Fixture = struct {
     }
 };
 
-const Registration = ct.heze.ValidatorPQRegistration.Type;
+const Registration = struct { validator_index: u64, pq_data: [72]u8 };
 
 fn expectRegistrations(cached: *CachedBeaconState, expected: []const Registration) !void {
     var registrations = try cached.state.castToFork(.heze).inner.get("validator_pq_registrations");
