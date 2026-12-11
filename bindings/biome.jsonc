@@ -13,5 +13,38 @@
   "vcs": {
     "defaultBranch": "unstable",
     "root": ".."
-  }
+  },
+  "linter": {
+    "rules": {
+      "style": {
+        "noDefaultExport": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/index.d.ts", "vitest.config.ts"],
+      "linter": {
+        "rules": {
+          "style": { "noDefaultExport": "off" }
+        }
+      }
+    },
+    {
+      "includes": ["test/**/*.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "error" }
+        }
+      }
+    },
+    {
+      "includes": ["test/blst.test.ts", "test/shuffle.test.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "off" }
+        }
+      }
+    }
+  ]
 }

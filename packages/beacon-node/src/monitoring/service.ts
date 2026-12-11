@@ -3,7 +3,7 @@ import {ErrorAborted, Histogram, Logger, TimeoutError, fetch} from "@lodestar/ut
 import {RegistryMetricCreator} from "../metrics/index.js";
 import {createClientStats} from "./clientStats.js";
 import {MonitoringOptions, defaultMonitoringOptions} from "./options.js";
-import system from "./system.js";
+import {system} from "./system.js";
 import {ClientStats} from "./types.js";
 
 type MonitoringData = Record<string, string | number | boolean>;

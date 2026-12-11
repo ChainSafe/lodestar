@@ -1,6 +1,6 @@
 import {Counter as PromCounter, Gauge as PromGauge, Histogram as PromHistogram} from "prom-client";
 import {describe, expectTypeOf, it} from "vitest";
-import {Counter, Gauge, Histogram, MetricsRegister} from "../../src/metrics.js";
+import {Counter, Gauge, Histogram, MetricsRegister, ValidMetricName} from "../../src/metrics.js";
 
 describe("Metric types", () => {
   type Labels = {label: string};
@@ -28,6 +28,15 @@ describe("Metric types", () => {
 
     it("should not require to set labelNames if metric has no labels", () => {
       expectTypeOf(register.gauge).parameter(0).toHaveProperty("labelNames").toEqualTypeOf<undefined>();
+    });
+
+    it("should reject non-seconds time unit suffixes at compile time", () => {
+      expectTypeOf<
+        ValidMetricName<"lodestar_block_process_seconds">
+      >().toEqualTypeOf<"lodestar_block_process_seconds">();
+      expectTypeOf<ValidMetricName<"lodestar_block_process_ms">>().toEqualTypeOf<never>();
+      expectTypeOf<ValidMetricName<"lodestar_block_process_sec">>().toEqualTypeOf<never>();
+      expectTypeOf<ValidMetricName<"lodestar_block_process_minutes">>().toEqualTypeOf<never>();
     });
   });
 

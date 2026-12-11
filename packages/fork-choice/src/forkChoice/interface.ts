@@ -102,6 +102,11 @@ export interface IForkChoice {
    * https://github.com/ethereum/consensus-specs/blob/v1.1.10/specs/phase0/fork-choice.md#get_head
    */
   getHeadRoot(): RootHex;
+  /**
+   * Returns the cached head `ProtoBlock`. May be stale after mutating proto-array
+   * node state (e.g., execution status) outside normal block import; refresh via
+   * `updateAndGetHead()` or `chain.recomputeForkChoiceHead()` before reading.
+   */
   getHead(): ProtoBlock;
   getConfirmedRoot(): RootHex;
   getConfirmedBlock(): ProtoBlock | null;

@@ -106,6 +106,7 @@
       "style": {
         // Will be enabled in a separate PR
         "useArrayLiterals": "off",
+        "noDefaultExport": "error",
         // There are a lot of places we mutate params, should be fixed in an independent PR.
         "noParameterAssign": "off",
         "noRestrictedGlobals": {
@@ -257,11 +258,96 @@
       }
     },
     {
-      "includes": ["**/packages/**/test/**"],
+      "includes": ["**/packages/**/test/**", "**/bindings/test/**"],
       "linter": {
         "rules": {
           "correctness": { "noPrivateImports": "off" },
-          "style": { "noRestrictedImports": "off" }
+          "style": { "noRestrictedImports": "off" },
+          "suspicious": { "noExplicitAny": "error" }
+        }
+      }
+    },
+    {
+      "includes": ["vitest.config.ts", "bindings/src/index.d.ts"],
+      "linter": {
+        "rules": {
+          "style": { "noDefaultExport": "off" }
+        }
+      }
+    },
+    // Frozen legacy test allowlist for `noExplicitAny`. Do not add new entries;
+    // new and clean test files must avoid `any` or use justified `biome-ignore`.
+    {
+      "includes": [
+        "bindings/test/blst.test.ts",
+        "bindings/test/shuffle.test.ts",
+        "packages/api/test/unit/client/httpClient.test.ts",
+        "packages/api/test/utils/utils.ts",
+        "packages/beacon-node/test/e2e/execution/engine/jsonRpcHttpClient.test.ts",
+        "packages/beacon-node/test/e2e/network/onWorker/workerEchoHandler.ts",
+        "packages/beacon-node/test/memory/testRunnerMemory.ts",
+        "packages/beacon-node/test/mocks/beaconSyncMock.ts",
+        "packages/beacon-node/test/mocks/mockedBeaconChain.ts",
+        "packages/beacon-node/test/mocks/mockedBeaconDb.ts",
+        "packages/beacon-node/test/mocks/mockedNetwork.ts",
+        "packages/beacon-node/test/mocks/regenMocks.ts",
+        "packages/beacon-node/test/mocks/shufflingMock.ts",
+        "packages/beacon-node/test/spec/bls/bls.ts",
+        "packages/beacon-node/test/spec/general/bls.ts",
+        "packages/beacon-node/test/spec/general/kzg.ts",
+        "packages/beacon-node/test/spec/presets/fast_confirmation.test.ts",
+        "packages/beacon-node/test/spec/presets/fork.test.ts",
+        "packages/beacon-node/test/spec/presets/genesis.test.ts",
+        "packages/beacon-node/test/spec/presets/light_client/index.test.ts",
+        "packages/beacon-node/test/spec/presets/light_client/single_merkle_proof.ts",
+        "packages/beacon-node/test/spec/presets/merkleProof.test.ts",
+        "packages/beacon-node/test/spec/presets/networking.test.ts",
+        "packages/beacon-node/test/spec/presets/operations.test.ts",
+        "packages/beacon-node/test/spec/presets/rewards.test.ts",
+        "packages/beacon-node/test/spec/presets/sanity.test.ts",
+        "packages/beacon-node/test/spec/presets/shuffling.test.ts",
+        "packages/beacon-node/test/spec/presets/ssz_static.test.ts",
+        "packages/beacon-node/test/spec/utils/forkChoiceTestRunner.ts",
+        "packages/beacon-node/test/spec/utils/replaceUintTypeWithUintBigintType.ts",
+        "packages/beacon-node/test/spec/utils/specTestIterator.ts",
+        "packages/beacon-node/test/spec/utils/types.ts",
+        "packages/beacon-node/test/unit-minimal/chain/stateCache/persistentCheckpointsCache.test.ts",
+        "packages/beacon-node/test/unit/api/impl/events/events.test.ts",
+        "packages/beacon-node/test/unit/chain/opPools/syncCommittee.test.ts",
+        "packages/beacon-node/test/unit/chain/validation/block.test.ts",
+        "packages/beacon-node/test/unit/chain/validation/executionPayloadBid.test.ts",
+        "packages/beacon-node/test/unit/db/api/repository.test.ts",
+        "packages/beacon-node/test/unit/network/peers/datastore.test.ts",
+        "packages/beacon-node/test/unit/network/publishExecutionPayloadBid.test.ts",
+        "packages/beacon-node/test/unit/network/subnets/attnetsService.test.ts",
+        "packages/beacon-node/test/unit/util/address.test.ts",
+        "packages/beacon-node/test/unit/util/binarySearch.test.ts",
+        "packages/beacon-node/test/unit/util/dependentRoot.test.ts",
+        "packages/beacon-node/test/utils/blocksAndData.ts",
+        "packages/beacon-node/test/utils/errors.ts",
+        "packages/beacon-node/test/utils/events/resolver.ts",
+        "packages/beacon-node/test/utils/node/validator.ts",
+        "packages/cli/test/utils/crucible/interfaces.ts",
+        "packages/cli/test/utils/crucible/runner/index.ts",
+        "packages/db/test/e2e/abstractPrefixedRepository.test.ts",
+        "packages/db/test/e2e/abstractRepository.test.ts",
+        "packages/fork-choice/test/unit/protoArray/gloas.test.ts",
+        "packages/logger/test/e2e/logger/workerLoggerHandler.ts",
+        "packages/logger/test/unit/utils/json.test.ts",
+        "packages/reqresp/test/unit/encoders/responseDecode.test.ts",
+        "packages/reqresp/test/unit/request/index.test.ts",
+        "packages/reqresp/test/unit/response/index.test.ts",
+        "packages/reqresp/test/utils/errors.ts",
+        "packages/spec-test-util/test/e2e/single/index.test.ts",
+        "packages/state-transition/test/perf/dataStructures/arrayish.memory.ts",
+        "packages/state-transition/test/unit/util/validator.test.ts",
+        "packages/utils/test/unit/err.test.ts",
+        "packages/utils/test/unit/retry.test.ts",
+        "packages/validator/test/utils/spec.ts"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "off" }
         }
       }
     },
