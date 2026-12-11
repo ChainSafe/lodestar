@@ -151,7 +151,7 @@ export class ForkChoice implements IForkChoice {
   /** Cached head */
   private head: ProtoBlock;
   /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
-  private updateHeadSlot = 0;
+  private updateHeadSlot: Slot | null = null;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -964,6 +964,7 @@ export class ForkChoice implements IForkChoice {
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
+    this.updateHeadSlot = null;
 
     if (isProposerBoostBlock) {
       this.proposerBoostRoot = blockRootHex;
@@ -1987,6 +1988,10 @@ export class ForkChoice implements IForkChoice {
       this.fcStore.finalizedCheckpoint = finalizedCheckpoint;
       this.justifiedProposerBoostScore = null;
       updated = true;
+    }
+
+    if (updated) {
+      this.updateHeadSlot = null;
     }
 
     return updated;
