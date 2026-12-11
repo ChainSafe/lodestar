@@ -217,7 +217,8 @@ deliberately build on the EMPTY variant of N, orphaning N's would-be full block.
 
 - Injection point: force the `shouldBuildOnFull` / `bidParentBlockHash` branch in
   `packages/beacon-node/src/api/impl/validator/index.ts` (`produceBlockV4`) to
-  select the empty parent.
+  select the empty parent. Implemented in `shouldBuildOnFull` of both fork choice
+  implementations (`forkChoice.ts` and `nativeForkChoice.ts`).
 - Effect: exercises the new payload-status reorg resistance and its interaction
   with proposer boost. The ePBS analog of an ex-ante reorg. Composes with #1.
 
@@ -268,7 +269,7 @@ previous slot, deliberately use that head's parent as the proposer head even whe
 the current head is strong.
 
 - Injection point: adversarial override at the start of `getProposerHead` in
-  `packages/fork-choice/src/forkChoice/forkChoice.ts`.
+  `packages/fork-choice/src/forkChoice/forkChoice.ts` and `nativeForkChoice.ts`.
 - Effect: the final-slot block is built beside the current head instead of on
   top of it, forcing a single-slot reorg immediately before the epoch boundary.
 - Modes: use this independently from #4c. The delayed-proposal mode lets another

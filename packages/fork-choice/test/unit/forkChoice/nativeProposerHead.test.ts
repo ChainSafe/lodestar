@@ -5,7 +5,7 @@ import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transiti
 import {Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
+import {ExecutionStatus, ForkChoiceOpts, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
@@ -34,7 +34,7 @@ describe("NativeForkChoice getProposerHead", () => {
     } as unknown as IBeaconStateView;
   }
 
-  function createForkChoice(currentSlot: Slot): NativeForkChoice {
+  function createForkChoice(currentSlot: Slot, opts: ForkChoiceOpts = {}): NativeForkChoice {
     const store = makeStore();
     store.currentSlot = currentSlot;
     return new NativeForkChoice(
@@ -56,7 +56,7 @@ describe("NativeForkChoice getProposerHead", () => {
         bidParentBlockHash: anchorParentPayload,
       },
       null,
-      {proposerBoostReorg: true}
+      {proposerBoostReorg: true, ...opts}
     );
   }
 
@@ -157,5 +157,38 @@ describe("NativeForkChoice getProposerHead", () => {
       slot: genesisSlot + 2,
     });
     expect(head.blockRoot).toBe(toRootHex(votedRoot));
+  });
+  it("applies the adversarial last-slot parent and build-on-empty overrides", () => {
+    const proposalSlot = SLOTS_PER_EPOCH - 1;
+    const forkChoice = createForkChoice(proposalSlot - 2, {
+      adversarialReorgBuildOnParentInLastSlot: true,
+      adversarialReorgBuildOnEmpty: true,
+    });
+    const state = stateWithUnrealizedJustified(genesisCheckpoint);
+    const parentBlock = gloasBlock(proposalSlot - 2, genesisRoot);
+    const parent = forkChoice.onBlock(
+      parentBlock,
+      state,
+      0,
+      0,
+      proposalSlot - 2,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    forkChoice.updateTime(proposalSlot - 1);
+    const head = forkChoice.onBlock(
+      gloasBlock(proposalSlot - 1, ssz.gloas.BeaconBlock.hashTreeRoot(parentBlock)),
+      state,
+      0,
+      0,
+      proposalSlot - 1,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+
+    const {proposerHead, notReorgedReason} = forkChoice.getProposerHead(head, 0, proposalSlot);
+    expect(proposerHead.blockRoot).toBe(parent.blockRoot);
+    expect(notReorgedReason).toBeUndefined();
+    expect(forkChoice.shouldBuildOnFull(head, proposalSlot)).toBe(false);
   });
 });
