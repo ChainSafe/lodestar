@@ -72,6 +72,7 @@ export interface AggregateDisseminationCallbacks {
   push(objectId: Uint8Array): void;
   /** Send every peer the metadata `getMetadata` has for it, if it differs from what the peer was last sent */
   advertise(objectId: Uint8Array): void;
+  /** Drop what waggle keeps for the object: the engine does not track it, or stopped tracking it */
   forget(objectId: Uint8Array): void;
   /** The peer sent data that cannot come from an honest node */
   penalize(peer: string, reason: string): void;
@@ -356,9 +357,11 @@ export class AggregateDissemination {
       try {
         id = ssz.pq.AggregateId.deserialize(evt.objectId);
       } catch (_e) {
+        this.callbacks.forget(evt.objectId);
         return {verdict: "reject", gainedPieces: false};
       }
       if (!this.isTrackableSlot(id.slot) || this.holdsOtherHeaderFor(id)) {
+        this.callbacks.forget(evt.objectId);
         return {verdict: "ignore", gainedPieces: false};
       }
       aggregate = this.getOrCreateTracked(key, id);
@@ -467,7 +470,11 @@ export class AggregateDissemination {
   /** A peer told us what it holds of a tracked aggregate, and what it asks us for */
   onPeerMetadata = (evt: {from: PeerId; objectId: Uint8Array; metadata: Uint8Array}): "track" | "ignore" | "reject" => {
     const aggregate = this.tracked.get(keyOfBytes(evt.objectId));
-    if (aggregate == null || aggregate.invalid) {
+    if (aggregate == null) {
+      this.callbacks.forget(evt.objectId);
+      return "ignore";
+    }
+    if (aggregate.invalid) {
       return "ignore";
     }
 

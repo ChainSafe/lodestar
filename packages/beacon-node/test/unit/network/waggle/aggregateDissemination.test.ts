@@ -457,6 +457,31 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.incomplete[0].progress?.pieceOffsetsUs.filter((v) => v !== WAGGLE_PIECE_MISSING)).toHaveLength(1);
   });
 
+  it("waggle is told to forget an aggregate that pieces or metadata arrive for after tracking ended", () => {
+    const origin = node();
+    const receiver = node();
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const first = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    const late = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: first.pieces});
+    receiver.validateHeaders();
+    expect(receiver.engine.onPeerMetadata({from: originPeer, objectId, metadata: encodeMetadata([0])})).toBe("track");
+    expect(receiver.callbacks.forget).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.callbacks.forget).toHaveBeenCalledTimes(1);
+
+    expect(receiver.engine.onPieces({from: originPeer, objectId, pieces: late.pieces}).verdict).toBe("ignore");
+    expect(receiver.callbacks.forget).toHaveBeenCalledTimes(2);
+    expect(receiver.engine.onPeerMetadata({from: originPeer, objectId, metadata: encodeMetadata([0, 1])})).toBe(
+      "ignore"
+    );
+    expect(receiver.callbacks.forget).toHaveBeenCalledTimes(3);
+    expect(receiver.callbacks.forget).toHaveBeenLastCalledWith(objectId);
+  });
+
   it("cancels an open receive when the same aggregate is published locally", () => {
     const origin = node(true);
     const receiver = node(true);
