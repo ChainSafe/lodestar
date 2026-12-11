@@ -3,6 +3,7 @@ import {ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createGloasState, gloasConfig} from "./gloasFixture.js";
 
 // Lodestar fe4e7408b4's EIP-8015 layouts, not yet present in the pinned JS release.
@@ -36,8 +37,8 @@ function createNative() {
   };
   const bytes = HEZE_STATE.serialize(value);
   pubkeyCache.ensureCapacity(value.validators.length);
-  const config = new bindings.BeaconConfig({...gloasConfig, HEZE_FORK_EPOCH: 0}, value.genesisValidatorsRoot);
-  return {bytes, state: bindings.BeaconStateView.createFromBytes(bytes, config), value};
+  configureNativeChain({...gloasConfig, HEZE_FORK_EPOCH: 0}, value.genesisValidatorsRoot);
+  return {bytes, state: bindings.BeaconStateView.createFromBytes(bytes), value};
 }
 
 describe("Heze native state view", () => {

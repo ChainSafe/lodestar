@@ -5,7 +5,8 @@ import {RootHex, Slot, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice non-ancestors", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -24,26 +25,7 @@ describe("NativeForkChoice non-ancestors", () => {
   } as unknown as IBeaconStateView;
 
   function newForkChoice(): NativeForkChoice {
-    return new NativeForkChoice(
-      gloasConfig,
-      makeStore(),
-      {
-        block: toProtoBlock(genesisSlot, toRootHex(new Uint8Array(32)), true, {
-          parentBlockHash: toRootHex(anchorParentPayload),
-          executionPayloadBlockHash: toRootHex(anchorParentPayload),
-          executionStatus: ExecutionStatus.Syncing,
-          payloadStatus: PayloadStatus.PENDING,
-        }),
-        stateSlot: genesisSlot,
-        genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
-        justifiedCheckpoint: genesisCheckpoint,
-        finalizedCheckpoint: genesisCheckpoint,
-        payloadBlockHash: anchorPayload,
-        bidParentBlockHash: anchorParentPayload,
-      },
-      null
-    );
+    return createGloasNativeForkChoice({anchorPayload, anchorParentPayload});
   }
 
   // Every block carries the anchor's bid parent hash, so it hangs from its parent's EMPTY variant

@@ -1,63 +1,84 @@
-//! Configurations share one application-wide validator-index to pubkey mapping.
+//! The process's native beacon chain. Every native reader (pubkeys, state views, fork choice,
+//! BLS verifier, committee pubkeys) gets the pubkey cache, committee pubkeys and config from it.
+//! It is created at addon load and configured once from JS.
 
 const std = @import("std");
 const napi = @import("zapi:zapi").napi;
 const js = @import("zapi:zapi").js;
 const active_preset = @import("preset").active_preset;
 const c = @import("config");
-const NativeBeaconConfig = c.BeaconConfig;
-const ChainConfig = @import("config").ChainConfig;
+const ChainConfig = c.ChainConfig;
 const Preset = @import("preset").Preset;
+const BeaconChain = @import("beacon_node").chain.BeaconChain;
 
-pub const js_meta = js.class(.{});
+/// Pubkey cache storage; `pkix.load` must use the same allocator (`chain.allocator`).
+const cache_allocator = std.heap.page_allocator;
 
-config_rc: *OwnedConfigRc,
-const BeaconConfig = @This();
+const State = struct {
+    chain: ?*BeaconChain = null,
+    control_env: napi.c.napi_env = null,
 
-/// Copies configuration inputs into storage retained by every state created with it.
-pub fn init(chain_config: js.Value, genesis_validators_root: js.Uint8Array) !BeaconConfig {
-    return .{ .config_rc = try create(std.heap.c_allocator, chain_config, genesis_validators_root) };
-}
+    pub fn init(self: *State, env: napi.Env) !void {
+        if (self.chain != null) return;
+        self.chain = try BeaconChain.create(cache_allocator, js.io(), .{});
+        self.control_env = env.env;
+    }
 
-pub fn deinit(self: *BeaconConfig) void {
-    self.config_rc.unref();
-}
+    /// Last-environment cleanup runs after JS calls stop. Remaining view
+    /// finalizers do not dereference their borrowed pointers.
+    pub fn deinit(self: *State) void {
+        if (self.chain) |chain| chain.destroy();
+        self.* = .{};
+    }
 
-const max_blob_schedule_entries = 16;
+    pub fn get(self: *const State) !*BeaconChain {
+        return self.chain orelse error.BeaconChainNotInitialized;
+    }
 
-const OwnedConfig = struct {
-    config: NativeBeaconConfig = undefined,
-    config_name: [64]u8 = undefined,
-    blob_schedule: [max_blob_schedule_entries]ChainConfig.BlobScheduleEntry = undefined,
-
-    pub fn deinit(_: *OwnedConfig) void {}
+    pub fn requireControlEnvironment(self: *const State, env: napi.Env) !void {
+        if (self.control_env == null or self.control_env != env.env) {
+            return error.BeaconChainControlEnvironmentOnly;
+        }
+    }
 };
 
-pub const OwnedConfigRc = @import("state_transition").RefCount(OwnedConfig);
+pub var state: State = .{};
 
-fn defaultChainConfig() ChainConfig {
-    return switch (active_preset) {
-        .mainnet => c.mainnet.config.chain,
-        .minimal => c.minimal.config.chain,
-        .gnosis => c.chiado.config.chain,
-    };
-}
+/// Holds the parsed ChainConfig's slices until `BeaconChain.configure` copies them.
+const ChainConfigScratch = struct {
+    // N-API reserves one byte for the NUL terminator.
+    config_name: [BeaconChain.max_config_name_len + 1]u8 = undefined,
+    blob_schedule: [BeaconChain.max_blob_schedule_entries]ChainConfig.BlobScheduleEntry = undefined,
+};
 
-fn create(allocator: std.mem.Allocator, object: js.Value, genesis_root: js.Uint8Array) !*OwnedConfigRc {
-    const root_slice = try genesis_root.toSlice();
+/// Identical repeat calls are no-ops; a different config throws `BeaconChainConfigMismatch`.
+///
+/// JS: beaconChain.configure(chainConfig, genesisValidatorsRoot)
+pub fn configure(chain_config: js.Value, genesis_validators_root: js.Uint8Array) !void {
+    try state.requireControlEnvironment(js.env());
+    const chain = try state.get();
+
+    const root_slice = try genesis_validators_root.toSlice();
     if (root_slice.len != 32) return error.InvalidGenesisValidatorsRootLength;
     // Configuration getters may detach the input buffer.
     const root = root_slice[0..32].*;
 
-    const owned = try OwnedConfigRc.create(allocator, .{});
-    errdefer owned.unref();
+    var scratch: ChainConfigScratch = .{};
+    const parsed = try parseChainConfig(&scratch, chain_config);
+    try chain.configure(parsed, root);
+}
 
+/// Tests only: clears the config so the next `configure` can set a different one.
+///
+/// JS: beaconChain.resetConfig()
+pub fn resetConfig() !void {
+    try state.requireControlEnvironment(js.env());
+    (try state.get()).resetConfig();
+}
+
+fn parseChainConfig(scratch: *ChainConfigScratch, object: js.Value) !ChainConfig {
     const object_value = try object.toValue().coerceToObject();
-    var chain_config = try chainConfigFromObject(
-        &owned.instance,
-        js.env(),
-        object_value,
-    );
+    var chain_config = try chainConfigFromObject(scratch, js.env(), object_value);
     if (chain_config.PRESET_BASE != active_preset) return error.PresetMismatch;
     if (try (try object_value.getNamedProperty("SLOT_DURATION_MS")).typeof() == .undefined) {
         chain_config.SLOT_DURATION_MS = std.math.mul(u64, chain_config.SECONDS_PER_SLOT, 1000) catch {
@@ -66,8 +87,15 @@ fn create(allocator: std.mem.Allocator, object: js.Value, genesis_root: js.Uint8
     }
     if (chain_config.SLOT_DURATION_MS == 0 or chain_config.SLOT_DURATION_MS % 1000 != 0) return error.InvalidSlotDuration;
     chain_config.SECONDS_PER_SLOT = @divExact(chain_config.SLOT_DURATION_MS, 1000);
-    owned.instance.config = NativeBeaconConfig.init(chain_config, root);
-    return owned;
+    return chain_config;
+}
+
+fn defaultChainConfig() ChainConfig {
+    return switch (active_preset) {
+        .mainnet => c.mainnet.config.chain,
+        .minimal => c.minimal.config.chain,
+        .gnosis => c.chiado.config.chain,
+    };
 }
 
 fn chainConfigU64(value: napi.Value) !u64 {
@@ -80,7 +108,7 @@ fn chainConfigU64(value: napi.Value) !u64 {
     };
 }
 
-fn chainConfigFromObject(owned: *OwnedConfig, env: napi.Env, obj: napi.Value) !ChainConfig {
+fn chainConfigFromObject(scratch: *ChainConfigScratch, env: napi.Env, obj: napi.Value) !ChainConfig {
     var chain_config = defaultChainConfig();
 
     inline for (@typeInfo(ChainConfig).@"struct".field_names, @typeInfo(ChainConfig).@"struct".field_types) |name, Field| {
@@ -142,7 +170,10 @@ fn chainConfigFromObject(owned: *OwnedConfig, env: napi.Env, obj: napi.Value) !C
                     @field(chain_config, name) = root;
                 },
                 []const u8 => {
-                    const config_name = try field_value.getValueStringUtf8(&owned.config_name);
+                    var name_len: usize = undefined;
+                    try napi.status.check(napi.c.napi_get_value_string_utf8(env.env, field_value.value, null, 0, &name_len));
+                    if (name_len > BeaconChain.max_config_name_len) return error.ConfigNameTooLong;
+                    const config_name = try field_value.getValueStringUtf8(&scratch.config_name);
                     if (comptime std.mem.eql(u8, name, "CONFIG_NAME")) {
                         @field(chain_config, name) = config_name;
                     } else {
@@ -151,7 +182,7 @@ fn chainConfigFromObject(owned: *OwnedConfig, env: napi.Env, obj: napi.Value) !C
                 },
                 []const ChainConfig.BlobScheduleEntry => {
                     const array_length: usize = @intCast(try field_value.getArrayLength());
-                    if (array_length > max_blob_schedule_entries) {
+                    if (array_length > BeaconChain.max_blob_schedule_entries) {
                         return error.BlobScheduleTooLong;
                     }
 
@@ -164,9 +195,9 @@ fn chainConfigFromObject(owned: *OwnedConfig, env: napi.Env, obj: napi.Value) !C
                             .EPOCH = try chainConfigU64(epoch_value),
                             .MAX_BLOBS_PER_BLOCK = try chainConfigU64(max_blobs_value),
                         };
-                        owned.blob_schedule[i] = blob_schedule_entry;
+                        scratch.blob_schedule[i] = blob_schedule_entry;
                     }
-                    @field(chain_config, name) = owned.blob_schedule[0..array_length];
+                    @field(chain_config, name) = scratch.blob_schedule[0..array_length];
                 },
                 else => return error.UnsupportedChainConfigFieldType,
             }

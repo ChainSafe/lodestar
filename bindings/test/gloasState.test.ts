@@ -4,13 +4,14 @@ import {ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createGloasState, gloasConfig} from "./gloasFixture.js";
 import {createStfState, stfConfig} from "./stfFixture.js";
 
 function createNative(value = createGloasState(), chainConfig = gloasConfig) {
   pubkeyCache.ensureCapacity(value.validators.length);
-  const config = new bindings.BeaconConfig(chainConfig, value.genesisValidatorsRoot);
-  return bindings.BeaconStateView.createFromBytes(ssz.gloas.BeaconState.serialize(value), config);
+  configureNativeChain(chainConfig, value.genesisValidatorsRoot);
+  return bindings.BeaconStateView.createFromBytes(ssz.gloas.BeaconState.serialize(value));
 }
 
 describe("Gloas native state view", () => {
@@ -121,8 +122,8 @@ describe("Gloas native state view", () => {
     const value = createStfState();
     value.nextSyncCommittee.pubkeys.fill(value.validators[1].pubkey);
     pubkeyCache.ensureCapacity(value.validators.length);
-    const config = new bindings.BeaconConfig(stfConfig, value.genesisValidatorsRoot);
-    const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+    configureNativeChain(stfConfig, value.genesisValidatorsRoot);
+    const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
     try {
       const witness = state.getSyncCommitteesWitness();
       expect(witness.witness).toHaveLength(5);
@@ -191,8 +192,8 @@ describe("Gloas native state view", () => {
         true
       );
       pubkeyCache.ensureCapacity(value.validators.length);
-      const config = new bindings.BeaconConfig(gloasConfig, value.genesisValidatorsRoot);
-      const state = bindings.BeaconStateView.createFromBytes(bytes, config);
+      configureNativeChain(gloasConfig, value.genesisValidatorsRoot);
+      const state = bindings.BeaconStateView.createFromBytes(bytes);
       try {
         expect(state.getBuilder(0).balance).toBe(Number(balance));
       } finally {

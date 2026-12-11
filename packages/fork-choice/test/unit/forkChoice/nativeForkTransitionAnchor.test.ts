@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
@@ -26,6 +27,7 @@ describe("NativeForkChoice anchored on a Fulu block with a Gloas state", () => {
   const anchorPayload = new Uint8Array(32).fill(0x44);
 
   it("imports the first Gloas block extending the anchor's payload", () => {
+    configureNativeChain(config);
     const forkChoice = new NativeForkChoice(
       config,
       makeStore(),
@@ -41,7 +43,6 @@ describe("NativeForkChoice anchored on a Fulu block with a Gloas state", () => {
         }),
         stateSlot: gloasSlot,
         genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
         justifiedCheckpoint: anchorCheckpoint,
         finalizedCheckpoint: anchorCheckpoint,
         payloadBlockHash: anchorPayload,

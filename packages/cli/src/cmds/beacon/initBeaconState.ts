@@ -1,5 +1,6 @@
 import {IBeaconDb} from "@lodestar/beacon-node";
 import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
+import {beaconChain} from "@lodestar/native/beacon-chain";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {MAX_PENDING_DEPOSITS_PER_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
@@ -156,6 +157,7 @@ async function executeStateInitialization(
     (90 * 24 * 60 * 60 * 1000) /
     (Math.min(...getSlotDurations(config).map(([, slotDurationMs]) => slotDurationMs)) * SLOTS_PER_EPOCH);
   const pubkeyCacheCapacity = validatorCount + MAX_PENDING_DEPOSITS_PER_EPOCH * Math.ceil(headroomEpochs);
+  beaconChain.configure(config, config.genesisValidatorsRoot);
   loadPubkeysFile(pubkeyCache, pubkeysFile, pubkeyCacheCapacity, config, stateBytes, validatorCount, logger);
   // unilaterally expand capacity after best-effort pubkey file loading
   pubkeyCache.ensureCapacity(pubkeyCacheCapacity);

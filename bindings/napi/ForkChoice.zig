@@ -26,8 +26,7 @@ const AttestationData = fork_choice.store.AttestationData;
 const BlockSummary = fork_choice.store.BlockSummary;
 const ExecutionStatus = fork_choice.ExecutionStatus;
 const FastConfirmation = fork_choice.FastConfirmation;
-const BeaconConfig = @import("./BeaconConfig.zig");
-const OwnedConfigRc = BeaconConfig.OwnedConfigRc;
+const beacon_chain = @import("./beacon_chain.zig");
 const js_types = @import("./js_types.zig");
 const sszValueToNapiValue = @import("./to_napi_value.zig").sszValueToNapiValue;
 
@@ -52,7 +51,6 @@ const max_attesting_indices = preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_C
 /// Heap-allocated so the store's provider can point at it for the life of the instance.
 const Inner = struct {
     store: Store,
-    config_rc: *OwnedConfigRc,
     justified_balances: napi.Ref,
     slot_committee_members: napi.Ref,
     state_balance_increments: ?napi.Ref,
@@ -73,7 +71,7 @@ const ForkChoice = @This();
 
 /// See the `ForkChoice` constructor in `fork-choice.d.ts`. The anchor keeps its block's fork, so a
 /// pre-Gloas anchor carries its own payload even when its state is past the Gloas fork.
-pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Value, provider: js.Value, unfinalized_ancestors: ?js.Array) !ForkChoice {
+pub fn init(genesis_time: js.Number, anchor: js.Value, provider: js.Value, unfinalized_ancestors: ?js.Array) !ForkChoice {
     const env = js.env();
     const provider_value = provider.toValue();
     const justified_balances = try functionRef(env, provider_value, "justifiedBalances");
@@ -88,9 +86,7 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     const pulled_up_balance_source = if (fast_confirmation) try functionRef(env, provider_value, "pulledUpBalanceSource") else null;
     errdefer if (pulled_up_balance_source) |ref| ref.delete() catch {};
 
-    const config_rc = config.config_rc.ref();
-    errdefer config_rc.unref();
-    const beacon_config = &config_rc.instance.config;
+    const beacon_config = try (try beacon_chain.state.get()).getConfig();
     const summary = try blockSummary(beacon_config, anchor.toValue());
     const state_slot_value = try anchor.toValue().getNamedProperty("stateSlot");
     const state_slot = if (try isPresent(state_slot_value)) try toU64(state_slot_value) else summary.slot;
@@ -103,7 +99,6 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     errdefer allocator.destroy(inner);
     inner.* = .{
         .store = undefined,
-        .config_rc = config_rc,
         .justified_balances = justified_balances,
         .slot_committee_members = slot_committee_members,
         .state_balance_increments = state_balance_increments,
@@ -130,7 +125,6 @@ pub fn deinit(self: *ForkChoice) void {
     if (inner.state_balance_increments) |ref| ref.delete() catch {};
     if (inner.checkpoint_balance_source) |ref| ref.delete() catch {};
     if (inner.pulled_up_balance_source) |ref| ref.delete() catch {};
-    inner.config_rc.unref();
     allocator.destroy(inner);
 }
 

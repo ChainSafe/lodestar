@@ -2,6 +2,7 @@ import {ssz} from "@lodestar/types";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createStfState, stfConfig} from "./stfFixture.js";
 
 type BeaconStateView = InstanceType<typeof bindings.BeaconStateView>;
@@ -21,8 +22,8 @@ beforeAll(() => {
   value.nextSyncCommittee.pubkeys.fill(value.validators[2].pubkey);
   for (const position of nextPositions) value.nextSyncCommittee.pubkeys[position] = value.validators[3].pubkey;
   pubkeyCache.ensureCapacity(value.validators.length);
-  const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
-  state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+  configureNativeChain(stfConfig);
+  state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
 });
 
 afterAll(() => state?.release());
@@ -60,8 +61,8 @@ describe("sync committee cache bindings", () => {
     const {validators, balances} = createStfState();
     value.validators = validators;
     value.balances = balances;
-    const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
-    const phase0State = bindings.BeaconStateView.createFromBytes(ssz.phase0.BeaconState.serialize(value), config);
+    configureNativeChain(stfConfig);
+    const phase0State = bindings.BeaconStateView.createFromBytes(ssz.phase0.BeaconState.serialize(value));
     try {
       expect(() => phase0State.currentSyncCommitteeValidatorIndices).toThrowError(
         expect.objectContaining({code: "NO_SYNC_COMMITTEE"})

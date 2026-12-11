@@ -5,9 +5,10 @@ import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transiti
 import {Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
+import {ExecutionStatus, NativeForkChoice, UpdateHeadOpt} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice getProposerHead", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -37,27 +38,7 @@ describe("NativeForkChoice getProposerHead", () => {
   function createForkChoice(currentSlot: Slot): NativeForkChoice {
     const store = makeStore();
     store.currentSlot = currentSlot;
-    return new NativeForkChoice(
-      gloasConfig,
-      store,
-      {
-        block: toProtoBlock(genesisSlot, toRootHex(new Uint8Array(32)), true, {
-          parentBlockHash: toRootHex(anchorParentPayload),
-          executionPayloadBlockHash: toRootHex(anchorParentPayload),
-          executionStatus: ExecutionStatus.Syncing,
-          payloadStatus: PayloadStatus.PENDING,
-        }),
-        stateSlot: genesisSlot,
-        genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
-        justifiedCheckpoint: genesisCheckpoint,
-        finalizedCheckpoint: genesisCheckpoint,
-        payloadBlockHash: anchorPayload,
-        bidParentBlockHash: anchorParentPayload,
-      },
-      null,
-      {proposerBoostReorg: true}
-    );
+    return createGloasNativeForkChoice({store, anchorPayload, anchorParentPayload, opts: {proposerBoostReorg: true}});
   }
 
   it("brings fork choice to the proposal slot before reading the store", () => {

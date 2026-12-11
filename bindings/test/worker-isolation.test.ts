@@ -65,15 +65,19 @@ describe("worker isolation", () => {
     const result = await runWorker<{
       pubkey: Uint8Array;
       save: string | null;
+      configure: string | null;
       load: string | null;
       reset: string | null;
+      resetConfig: string | null;
     }>("pubkeys");
 
     expect(result).toEqual({
-      load: "PubkeyCacheControlEnvironmentOnly",
+      configure: "BeaconChainControlEnvironmentOnly",
+      load: "BeaconChainControlEnvironmentOnly",
       pubkey: expected,
-      reset: "PubkeyCacheControlEnvironmentOnly",
-      save: "PubkeyCacheControlEnvironmentOnly",
+      reset: "BeaconChainControlEnvironmentOnly",
+      resetConfig: "BeaconChainControlEnvironmentOnly",
+      save: "BeaconChainControlEnvironmentOnly",
     });
     expect(pubkeyCache.size).toBe(1);
     expect(pubkeyCache.getOrThrow(0).toBytes()).toEqual(expected);

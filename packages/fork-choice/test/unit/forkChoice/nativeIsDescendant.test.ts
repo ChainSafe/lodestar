@@ -3,16 +3,10 @@ import {fromHexString} from "@chainsafe/ssz";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
+import {ExecutionStatus, PayloadStatus} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {
-  VALIDATOR_COUNT,
-  genesisEpoch,
-  genesisSlot,
-  gloasConfig,
-  makeStore,
-  toProtoBlock,
-} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisEpoch, genesisSlot, makeStore} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice isDescendant", () => {
   const jSlot = genesisSlot;
@@ -26,26 +20,7 @@ describe("NativeForkChoice isDescendant", () => {
   it("compares payload status variants of the same root", () => {
     const store = makeStore();
     store.currentSlot = bSlot;
-    const forkChoice = new NativeForkChoice(
-      gloasConfig,
-      store,
-      {
-        block: toProtoBlock(jSlot, toRootHex(new Uint8Array(32)), true, {
-          parentBlockHash: toRootHex(anchorParentPayload),
-          executionPayloadBlockHash: toRootHex(anchorParentPayload),
-          executionStatus: ExecutionStatus.Syncing,
-          payloadStatus: PayloadStatus.PENDING,
-        }),
-        stateSlot: jSlot,
-        genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
-        justifiedCheckpoint: jCheckpoint,
-        finalizedCheckpoint: jCheckpoint,
-        payloadBlockHash: anchorPayload,
-        bidParentBlockHash: anchorParentPayload,
-      },
-      null
-    );
+    const forkChoice = createGloasNativeForkChoice({store, anchorSlot: jSlot, anchorPayload, anchorParentPayload});
     const block = ssz.gloas.BeaconBlock.defaultValue();
     block.slot = bSlot;
     block.parentRoot = jRoot;

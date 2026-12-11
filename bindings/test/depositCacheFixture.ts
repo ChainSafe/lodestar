@@ -3,6 +3,7 @@ import {type electra, ssz} from "@lodestar/types";
 import {SecretKey} from "../src/blst.js";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createStfState, stfConfig} from "./stfFixture.js";
 
 export const chainConfig = {...stfConfig, GLOAS_FORK_EPOCH: stfConfig.FULU_FORK_EPOCH + 1};
@@ -42,7 +43,7 @@ export function createNative(deposits: electra.PendingDeposit[]) {
   }
   value.pendingDeposits = deposits;
   pubkeyCache.ensureCapacity(value.validators.length);
-  const config = new bindings.BeaconConfig(chainConfig, value.genesisValidatorsRoot);
+  configureNativeChain(chainConfig, value.genesisValidatorsRoot);
   const bytes = ssz.fulu.BeaconState.serialize(value);
-  return {bytes, state: bindings.BeaconStateView.createFromBytes(bytes, config), value};
+  return {bytes, state: bindings.BeaconStateView.createFromBytes(bytes), value};
 }

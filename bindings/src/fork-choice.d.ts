@@ -1,5 +1,3 @@
-import type {BeaconConfig} from "./index.js";
-
 /** Spec `PayloadStatus`; a node id is `blockIndex * NODES_PER_BLOCK + payloadStatus`. */
 export declare enum PayloadStatus {
   Empty = 0,
@@ -152,8 +150,8 @@ export declare class ForkChoice {
    * - They should also include the checkpoint blocks of the anchor's epoch and the previous epoch;
    *   otherwise the head cannot be computed once the chain justifies a block the store lacks.
    */
+  /** Uses the config set by `beaconChain.configure()`. */
   constructor(
-    config: BeaconConfig,
     genesisTime: number,
     anchor: AnchorSummary,
     provider: StateProvider,

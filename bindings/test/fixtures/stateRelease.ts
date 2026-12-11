@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import {ssz} from "@lodestar/types";
-import bindings, {type BeaconConfig, type BeaconStateView} from "../../src/index.js";
+import bindings, {type BeaconStateView} from "../../src/index.js";
 import {pubkeyCache} from "../../src/pubkeys.js";
+import {configureNativeChain} from "../../src/test-utils.js";
 import {createStfState, stfConfig} from "../stfFixture.js";
 
 const value = createStfState();
 const bytes = ssz.fulu.BeaconState.serialize(value);
 pubkeyCache.ensureCapacity(value.validators.length);
+configureNativeChain(stfConfig);
 
 const releaseCallbacks = {
   "Map construction and set callbacks": (state: BeaconStateView): void => {
@@ -165,11 +167,10 @@ export type ReleaseScenario = "retained wrappers" | "retained descendants" | key
 switch (process.argv[2]) {
   case "retained wrappers": {
     assert.equal(typeof global.gc, "undefined");
-    const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
     const retained = [];
     const expectedRoot = ssz.fulu.BeaconState.hashTreeRoot(value);
     for (let i = 0; i < 100; i++) {
-      const state = bindings.BeaconStateView.createFromBytes(bytes, config);
+      const state = bindings.BeaconStateView.createFromBytes(bytes);
       const clone = state.processSlots(state.slot);
       state.release();
       assert.throws(() => state.slot, {code: "InvalidState"}, `released state ${i}`);
@@ -184,11 +185,9 @@ switch (process.argv[2]) {
     break;
   }
   case "retained descendants": {
-    let config: BeaconConfig | undefined = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
-    let state: BeaconStateView | undefined = bindings.BeaconStateView.createFromBytes(bytes, config);
+    let state: BeaconStateView | undefined = bindings.BeaconStateView.createFromBytes(bytes);
     const descendant = state.processSlots(state.slot);
     const expectedRoot = descendant.hashTreeRoot();
-    config = undefined;
     state.release();
     state = undefined;
     assert(global.gc);
@@ -205,10 +204,7 @@ switch (process.argv[2]) {
   default: {
     const scenario = process.argv[2];
     assert(scenario && Object.hasOwn(releaseCallbacks, scenario), `Unknown release scenario: ${scenario}`);
-    const state = bindings.BeaconStateView.createFromBytes(
-      bytes,
-      new bindings.BeaconConfig(stfConfig, new Uint8Array(32))
-    );
+    const state = bindings.BeaconStateView.createFromBytes(bytes);
     releaseCallbacks[scenario as keyof typeof releaseCallbacks](state);
     assert.throws(() => state.slot, {code: "InvalidState"});
     state.release();
