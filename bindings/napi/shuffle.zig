@@ -6,11 +6,12 @@ const std = @import("std");
 const builtin = @import("builtin");
 const js = @import("zapi:zapi").js;
 const sons = @import("swap_or_not_shuffle");
+const committee_indices = @import("state_transition").committee_indices;
 
 var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 const allocator = if (builtin.optimize == .debug) gpa.allocator() else std.heap.c_allocator;
 
-fn byteCountFromJs(rand_byte_count: js.Number) !sons.ByteCount {
+fn byteCountFromJs(rand_byte_count: js.Number) !committee_indices.ByteCount {
     return switch (rand_byte_count.assertI32()) {
         1 => .one,
         2 => .two,
@@ -55,7 +56,7 @@ pub fn computeProposerIndex(
     effective_balance_increment: js.Number,
     rounds: js.Number,
 ) !js.Number {
-    const result = try sons.computeProposerIndex(
+    const result = try committee_indices.computeProposerIndex(
         try seed.toSlice(),
         try active_indices.toSlice(),
         try effective_balance_increments.toSlice(),
@@ -78,7 +79,7 @@ pub fn computeSyncCommitteeIndices(
     rounds: js.Number,
 ) !js.Uint32Array {
     const out_array = try js.Uint32Array.alloc(sync_committee_size.assertU32());
-    try sons.computeSyncCommitteeIndicesInto(
+    try committee_indices.computeSyncCommitteeIndicesInto(
         allocator,
         js.io(),
         try seed.toSlice(),
@@ -102,7 +103,7 @@ pub fn computePtcIndices(
     effective_balance_increment: js.Number,
 ) !js.Uint32Array {
     const out_array = try js.Uint32Array.alloc(try ptc_size.toU32Exact());
-    try sons.computePtcIndicesInto(
+    try committee_indices.computePtcIndicesInto(
         try seed.toSlice(),
         try indices.toSlice(),
         try effective_balance_increments.toSlice(),
@@ -127,7 +128,7 @@ pub fn computePtcIndicesForEpoch(
     const slots = try slots_per_epoch.toU32Exact();
     const size = try ptc_size.toU32Exact();
     const out_array = try js.Uint32Array.alloc(@as(usize, slots) * size);
-    try sons.computePtcIndicesForEpochInto(
+    try committee_indices.computePtcIndicesForEpochInto(
         try epoch_seed.toSlice(),
         try start_slot.toU32Exact(),
         slots,
@@ -152,7 +153,7 @@ pub fn computePtcIndicesInto(
     max_effective_balance_electra: js.Number,
     effective_balance_increment: js.Number,
 ) !void {
-    try sons.computePtcIndicesInto(
+    try committee_indices.computePtcIndicesInto(
         try seed.toSlice(),
         try indices.toSlice(),
         try effective_balance_increments.toSlice(),
@@ -176,7 +177,7 @@ pub fn computePtcIndicesForEpochInto(
     max_effective_balance_electra: js.Number,
     effective_balance_increment: js.Number,
 ) !void {
-    try sons.computePtcIndicesForEpochInto(
+    try committee_indices.computePtcIndicesForEpochInto(
         try epoch_seed.toSlice(),
         try start_slot.toU32Exact(),
         try slots_per_epoch.toU32Exact(),
