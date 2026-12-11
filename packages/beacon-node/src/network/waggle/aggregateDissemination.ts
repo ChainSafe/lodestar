@@ -33,6 +33,8 @@ export const REQUEST_TIMEOUT_PER_BYTE_US = 16;
 export const TICK_INTERVAL_MS = 50;
 /** A peer is pushed at most this many times its even share of the chunks of an aggregate */
 export const MAX_PUSH_SHARE = 2;
+/** How many peers an aggregate is announced to in one round, rounds being `ANNOUNCE_INTERVAL_MS` apart */
+export const ANNOUNCE_PEERS = 6;
 
 /** How long a requested chunk is waited for before it is requested again, sized for the largest chunk */
 export function requestRefreshMs(): number {
@@ -78,6 +80,8 @@ export interface AggregateDisseminationCallbacks {
   forget(objectId: Uint8Array): void;
   /** How many peers are subscribed to the topic */
   peerCount(): number;
+  /** The peers subscribed to the topic */
+  peers(): string[];
   /** The peer sent data that cannot come from an honest node */
   penalize(peer: string, reason: string): void;
 }
@@ -111,6 +115,16 @@ type TrackedAggregate = {
   /** The `have` peers are told, which follows `chunks` once every `ANNOUNCE_INTERVAL_MS` */
   announcedHave: boolean[];
   announcedCount: number;
+  /** Counts the changes of `announcedHave` */
+  announceVersion: number;
+  /** The `announceVersion` each peer was told */
+  told: Map<string, number>;
+  /** Peers that are told `announcedHave` in the current round */
+  announceDue: Set<string>;
+  /** Where the next round goes on in the list of peers, from a random start */
+  announceCursor: number;
+  /** Whether some peer may not have been told `announcedHave` yet */
+  announcing: boolean;
   peers: Map<string, PeerAggregateState>;
   pendingPieces: Array<{piece: pq.AggregatePiece; from: string}>;
   firstChunkValidAtMs: number | null;
@@ -142,8 +156,8 @@ type ChunkOutcome = "gained" | "duplicate" | "invalid";
  *   pushes all of its chunks, every other node only those it gets within `PUSH_PHASE_MS` of the
  *   first one. No peer is pushed more than `MAX_PUSH_SHARE` times its even share of the chunks,
  *   so that they spread over the peers.
- * - Announce: every peer not known to hold every chunk is told our `have`, at most once per
- *   `ANNOUNCE_INTERVAL_MS`.
+ * - Announce: every peer not known to hold every chunk is told our `have`, `ANNOUNCE_PEERS` peers
+ *   per round in turn, rounds being `ANNOUNCE_INTERVAL_MS` apart. A request to a peer tells it too.
  * - Request: each peer is asked for one chunk at a time among those it announced, the chunk the
  *   fewest peers announced first, and never a chunk another peer is being asked for.
  * - Serve: a chunk a peer asked for is sent unless the peer got it from us before.
@@ -204,7 +218,7 @@ export class AggregateDissemination {
     }
     aggregate.completed = true;
     this.reportIncomplete(aggregate, "cancelled", "cancelled", null);
-    this.announceNow(aggregate);
+    this.announceNow(aggregate, this.callbacks.peers());
 
     this.callbacks.push(aggregate.objectId);
   }
@@ -275,14 +289,21 @@ export class AggregateDissemination {
       return undefined;
     }
 
-    const peerState = peer != null ? aggregate.peers.get(peer.toString()) : undefined;
+    const peerId = peer?.toString();
+    const peerState = peerId != null ? aggregate.peers.get(peerId) : undefined;
     const requested = peerState?.requested;
     const requestIndex = requested != null && aggregate.chunks[requested.index] === null ? requested.index : null;
     if (
       requestIndex === null &&
-      (aggregate.announcedCount === 0 || (peerState != null && confirmedEveryChunk(peerState)))
+      (aggregate.announcedCount === 0 ||
+        peerId == null ||
+        !aggregate.announceDue.has(peerId) ||
+        (peerState != null && confirmedEveryChunk(peerState)))
     ) {
       return undefined;
+    }
+    if (peerId != null) {
+      aggregate.told.set(peerId, aggregate.announceVersion);
     }
 
     const have = BitArray.fromBoolArray(aggregate.announcedHave);
@@ -555,7 +576,7 @@ export class AggregateDissemination {
           from,
           telemetry
         );
-        this.announceNow(aggregate);
+        this.announceNow(aggregate, this.callbacks.peers());
         this.callbacks.advertise(aggregate.objectId);
       }
     }
@@ -568,6 +589,7 @@ export class AggregateDissemination {
 
   private onTick(): void {
     const nowMs = Date.now();
+    let peers: string[] | null = null;
     for (const [key, aggregate] of this.tracked) {
       if (nowMs >= aggregate.expiresAtMs) {
         if (!aggregate.completed && !aggregate.invalid) {
@@ -588,10 +610,19 @@ export class AggregateDissemination {
       }
 
       let advertise = false;
-      if (aggregate.announcedCount !== aggregate.chunkCount && nowMs >= aggregate.announceAtMs) {
-        this.announceNow(aggregate);
-        aggregate.announceAtMs = nowMs + ANNOUNCE_INTERVAL_MS;
-        advertise = true;
+      if (nowMs >= aggregate.announceAtMs) {
+        if (aggregate.announcedCount !== aggregate.chunkCount) {
+          peers ??= this.callbacks.peers();
+          this.announceNow(aggregate, peers);
+          aggregate.announceAtMs = nowMs + ANNOUNCE_INTERVAL_MS;
+          advertise = true;
+        } else if (aggregate.announcing) {
+          peers ??= this.callbacks.peers();
+          advertise = this.startAnnounceRound(aggregate, peers);
+          aggregate.announceAtMs = nowMs + ANNOUNCE_INTERVAL_MS;
+        } else {
+          aggregate.announceDue.clear();
+        }
       }
       if (this.scheduleRequests(aggregate, nowMs)) {
         advertise = true;
@@ -607,9 +638,36 @@ export class AggregateDissemination {
   }
 
   /** From now on peers are told every chunk held */
-  private announceNow(aggregate: TrackedAggregate): void {
+  private announceNow(aggregate: TrackedAggregate, peers: string[]): void {
     aggregate.announcedHave = aggregate.chunks.map((chunk) => chunk !== null);
     aggregate.announcedCount = aggregate.chunkCount;
+    aggregate.announceVersion++;
+    this.startAnnounceRound(aggregate, peers);
+  }
+
+  /**
+   * Picks the next `ANNOUNCE_PEERS` peers that were not told `announcedHave` yet, going on from
+   * where the last round stopped. Peers known to hold every chunk are skipped and do not count.
+   * Returns whether there is a peer to tell.
+   */
+  private startAnnounceRound(aggregate: TrackedAggregate, peers: string[]): boolean {
+    aggregate.announceDue.clear();
+    let scanned = 0;
+    while (scanned < peers.length && aggregate.announceDue.size < ANNOUNCE_PEERS) {
+      const peer = peers[(aggregate.announceCursor + scanned) % peers.length];
+      scanned++;
+      if (aggregate.told.get(peer) === aggregate.announceVersion) {
+        continue;
+      }
+      const peerState = aggregate.peers.get(peer);
+      if (peerState != null && confirmedEveryChunk(peerState)) {
+        continue;
+      }
+      aggregate.announceDue.add(peer);
+    }
+    aggregate.announceCursor = (aggregate.announceCursor + scanned) % Math.max(1, peers.length);
+    aggregate.announcing = aggregate.announceDue.size === ANNOUNCE_PEERS;
+    return aggregate.announceDue.size > 0;
   }
 
   /**
@@ -716,6 +774,11 @@ export class AggregateDissemination {
         pushCount: new Array<number>(TOTAL_PROOF_CHUNKS).fill(0),
         announcedHave: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
         announcedCount: 0,
+        announceVersion: 0,
+        told: new Map(),
+        announceDue: new Set(),
+        announceCursor: Math.floor(Math.random() * 0x10000),
+        announcing: false,
         peers: new Map(),
         pendingPieces: [],
         firstChunkValidAtMs: null,

@@ -164,6 +164,7 @@ export class Eth2Waggle {
         this.waggle.forget(topic, objectId);
       },
       peerCount: () => this.waggle.getSubscribers(topic).length,
+      peers: () => this.waggle.getSubscribers(topic).map((peerId) => peerId.toString()),
       penalize: (peer, reason) => {
         this.logger.debug("Penalizing waggle peer", {peer, reason});
         this.reportPeer(peer, PeerAction.MidToleranceError, reason);
