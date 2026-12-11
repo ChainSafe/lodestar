@@ -41,7 +41,7 @@ import {
   CachedBeaconStateExecutions,
   CachedBeaconStateFulu,
   CachedBeaconStateGloas,
-  CachedBeaconStateHeze,
+  CachedBeaconStatePostGloas,
   CachedBeaconStatePreHeze,
   createCachedBeaconState,
   isStateValidatorsNodesPopulated,
@@ -923,7 +923,7 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     if (this.config.getForkSeq(this.cachedState.slot) < ForkSeq.gloas) {
       throw new Error("withParentPayloadApplied is not available before Gloas");
     }
-    const stateCopy = this.cachedState.clone(true) as CachedBeaconStateGloas | CachedBeaconStateHeze;
+    const stateCopy = this.cachedState.clone(true) as CachedBeaconStatePostGloas;
 
     applyParentExecutionPayload(stateCopy, executionRequests);
     // Getters such as executionPayloadAvailability read committed nodes

@@ -1,7 +1,7 @@
 import {ForkPostGloas, ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconBlock, ExecutionRequests, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
-import {CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
+import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
 import {computeEpochAtSlot} from "../util/epoch.js";
 import {IndexedBuilderState} from "./indexedBuilderState.js";
 import {processBuilderDepositRequest} from "./processBuilderDepositRequest.js";
@@ -18,7 +18,7 @@ import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/beacon-chain.md#new-process_parent_execution_payload
  */
 export function processParentExecutionPayload(
-  state: CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostGloas,
   block: BeaconBlock<ForkPostGloas>
 ): void {
   const fork = state.config.getForkSeq(state.slot);
@@ -74,7 +74,7 @@ export function processParentExecutionPayload(
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/beacon-chain.md#new-apply_parent_execution_payload
  */
 export function applyParentExecutionPayload(
-  state: CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostGloas,
   requests: ExecutionRequests<ForkPostGloas>
 ): void {
   const fork = state.config.getForkSeq(state.slot);
@@ -154,7 +154,7 @@ export function applyParentExecutionPayload(
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/beacon-chain.md#new-settle_builder_payment
  */
-function settleBuilderPayment(state: CachedBeaconStateGloas | CachedBeaconStateHeze, paymentIndex: number): void {
+function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: number): void {
   if (paymentIndex >= state.builderPendingPayments.length) {
     throw new Error(
       `Invalid builder payment index paymentIndex=${paymentIndex} limit=${state.builderPendingPayments.length}`
