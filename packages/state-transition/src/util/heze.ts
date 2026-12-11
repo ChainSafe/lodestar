@@ -113,10 +113,11 @@ export function upsertValidatorPqRegistration(
       throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
     }
     registration.pqData = pqData;
+    registration.slot = state.slot;
     return;
   }
   const newPosition = registrations.length;
-  registrations.push(ssz.heze.ValidatorPQRegistration.toViewDU({validatorIndex, pqData}));
+  registrations.push(ssz.heze.ValidatorPQRegistration.toViewDU({validatorIndex, pqData, slot: state.slot}));
   positions.set(validatorIndex, newPosition);
   positions.registrationsLen = newPosition + 1;
 }

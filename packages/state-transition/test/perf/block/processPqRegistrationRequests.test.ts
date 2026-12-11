@@ -84,13 +84,18 @@ function getStateBytes(registrationCount: number): Uint8Array {
   state.nextSyncCommittee.pubkeys.fill(state.validators[0].pubkey);
 
   for (let i = 0; i < registrationCount; i++) {
-    state.validatorPqRegistrations.push({validatorIndex: validatorCount + i, pqData: pqData(validatorCount + i)});
+    state.validatorPqRegistrations.push({
+      validatorIndex: validatorCount + i,
+      pqData: pqData(validatorCount + i),
+      slot: 0,
+    });
   }
   for (let i = 0; i < exitCount; i++) {
     const position = Math.floor(((i + 0.5) * registrationCount) / exitCount);
     state.validatorPqRegistrations[position] = {
       validatorIndex: registeredExiter(i),
       pqData: pqData(registeredExiter(i)),
+      slot: 0,
     };
   }
   pubkeyCache.ensureCapacity(validatorCount);
