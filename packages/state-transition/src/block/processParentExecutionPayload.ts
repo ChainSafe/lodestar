@@ -1,5 +1,5 @@
-import {ForkPostGloas, ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
-import {BeaconBlock, ExecutionRequests, heze, ssz} from "@lodestar/types";
+import {ForkPostGloas, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {BeaconBlock, ExecutionRequests, isHezeExecutionRequests, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
 import {computeEpochAtSlot} from "../util/epoch.js";
@@ -21,7 +21,6 @@ export function processParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
   block: BeaconBlock<ForkPostGloas>
 ): void {
-  const fork = state.config.getForkSeq(state.slot);
   const bid = block.body.signedExecutionPayloadBid.message;
   const parentBid = state.latestExecutionPayloadBid;
   const requests = block.body.parentExecutionRequests;
@@ -29,29 +28,27 @@ export function processParentExecutionPayload(
   const isParentBlockFull = byteArrayEquals(bid.parentBlockHash, parentBid.blockHash);
   if (!isParentBlockFull) {
     // Parent was EMPTY -- no execution requests expected
-    assertEmptyExecutionRequests(fork, requests);
+    assertEmptyExecutionRequests(requests);
     return;
   }
 
   let requestsRoot: Uint8Array;
-  if (fork >= ForkSeq.heze && computeEpochAtSlot(parentBid.slot) < state.config.HEZE_FORK_EPOCH) {
+  if (!isHezeExecutionRequests(requests)) {
+    requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(requests);
+  } else if (computeEpochAtSlot(parentBid.slot) < state.config.HEZE_FORK_EPOCH) {
     // Parent was FULL before the fork -- its bid commits to the Gloas type
-    const hezeRequests = requests as heze.ExecutionRequests;
-    if (hezeRequests.validatorPqRegistrations.length !== 0 || hezeRequests.builderPqRegistrations.length !== 0) {
+    if (requests.validatorPqRegistrations.length !== 0 || requests.builderPqRegistrations.length !== 0) {
       throw new Error("Pre-Heze parent execution requests cannot include PQ registration requests");
     }
     requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot({
-      deposits: hezeRequests.deposits,
-      withdrawals: hezeRequests.withdrawals,
-      consolidations: hezeRequests.consolidations,
-      builderDeposits: hezeRequests.builderDeposits,
-      builderExits: hezeRequests.builderExits,
+      deposits: requests.deposits,
+      withdrawals: requests.withdrawals,
+      consolidations: requests.consolidations,
+      builderDeposits: requests.builderDeposits,
+      builderExits: requests.builderExits,
     });
   } else {
-    requestsRoot =
-      fork >= ForkSeq.heze
-        ? ssz.heze.ExecutionRequests.hashTreeRoot(requests as heze.ExecutionRequests)
-        : ssz.gloas.ExecutionRequests.hashTreeRoot(requests);
+    requestsRoot = ssz.heze.ExecutionRequests.hashTreeRoot(requests);
   }
 
   // Parent was FULL -- verify the bid commitment and apply the payload
@@ -115,31 +112,21 @@ export function applyParentExecutionPayload(
     processConsolidationRequest(state, consolidation);
   }
 
-  const hezeRequests = fork >= ForkSeq.heze ? (requests as heze.ExecutionRequests) : null;
-  const hasBuilderPqRegistrations = hezeRequests !== null && hezeRequests.builderPqRegistrations.length > 0;
-  const indexedBuilderState =
-    requests.builderDeposits.length > 0 || requests.builderExits.length > 0 || hasBuilderPqRegistrations
-      ? new IndexedBuilderState(state)
-      : null;
-
-  if (indexedBuilderState !== null) {
-    for (const builderDeposit of requests.builderDeposits) {
-      processBuilderDepositRequest(indexedBuilderState, builderDeposit);
-    }
-    for (const builderExit of requests.builderExits) {
-      processBuilderExitRequest(indexedBuilderState, builderExit);
-    }
+  const indexedBuilderState = new IndexedBuilderState(state);
+  for (const builderDeposit of requests.builderDeposits) {
+    processBuilderDepositRequest(indexedBuilderState, builderDeposit);
+  }
+  for (const builderExit of requests.builderExits) {
+    processBuilderExitRequest(indexedBuilderState, builderExit);
   }
 
-  if (hezeRequests !== null) {
+  if (isHezeExecutionRequests(requests)) {
     const hezeState = state as CachedBeaconStateHeze;
-    for (const request of hezeRequests.validatorPqRegistrations) {
+    for (const request of requests.validatorPqRegistrations) {
       processValidatorPqRegistrationRequest(hezeState, request);
     }
-    if (indexedBuilderState !== null) {
-      for (const request of hezeRequests.builderPqRegistrations) {
-        processBuilderPqRegistrationRequest(indexedBuilderState, request);
-      }
+    for (const request of requests.builderPqRegistrations) {
+      processBuilderPqRegistrationRequest(indexedBuilderState, request);
     }
   }
 
@@ -167,16 +154,15 @@ function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: n
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
 }
 
-function assertEmptyExecutionRequests(fork: ForkSeq, requests: ExecutionRequests<ForkPostGloas>): void {
-  const hezeRequests = fork >= ForkSeq.heze ? (requests as heze.ExecutionRequests) : null;
+function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas>): void {
   if (
     requests.deposits.length !== 0 ||
     requests.withdrawals.length !== 0 ||
     requests.consolidations.length !== 0 ||
     requests.builderDeposits.length !== 0 ||
     requests.builderExits.length !== 0 ||
-    (hezeRequests !== null &&
-      (hezeRequests.validatorPqRegistrations.length !== 0 || hezeRequests.builderPqRegistrations.length !== 0))
+    (isHezeExecutionRequests(requests) &&
+      (requests.validatorPqRegistrations.length !== 0 || requests.builderPqRegistrations.length !== 0))
   ) {
     throw new Error("Parent execution requests must be empty when parent block is EMPTY");
   }
