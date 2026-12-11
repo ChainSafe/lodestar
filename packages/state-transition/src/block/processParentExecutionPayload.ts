@@ -112,14 +112,12 @@ export function applyParentExecutionPayload(
     processConsolidationRequest(state, consolidation);
   }
 
-  if (requests.builderDeposits.length > 0 || requests.builderExits.length > 0) {
-    const indexedState = new IndexedBuilderState(state);
-    for (const builderDeposit of requests.builderDeposits) {
-      processBuilderDepositRequest(indexedState, builderDeposit);
-    }
-    for (const builderExit of requests.builderExits) {
-      processBuilderExitRequest(indexedState, builderExit);
-    }
+  const indexedBuilderState = new IndexedBuilderState(state);
+  for (const builderDeposit of requests.builderDeposits) {
+    processBuilderDepositRequest(indexedBuilderState, builderDeposit);
+  }
+  for (const builderExit of requests.builderExits) {
+    processBuilderExitRequest(indexedBuilderState, builderExit);
   }
 
   if (isHezeExecutionRequests(requests)) {
@@ -127,11 +125,8 @@ export function applyParentExecutionPayload(
     for (const request of requests.validatorPqRegistrations) {
       processValidatorPqRegistrationRequest(hezeState, request);
     }
-    if (requests.builderPqRegistrations.length > 0) {
-      const indexedState = new IndexedBuilderState(state);
-      for (const request of requests.builderPqRegistrations) {
-        processBuilderPqRegistrationRequest(indexedState, request);
-      }
+    for (const request of requests.builderPqRegistrations) {
+      processBuilderPqRegistrationRequest(indexedBuilderState, request);
     }
   }
 

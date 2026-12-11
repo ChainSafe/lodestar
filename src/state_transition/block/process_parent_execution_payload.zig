@@ -166,16 +166,26 @@ pub fn applyParentExecutionPayload(
         try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
     }
 
-    if (requests.builder_deposits.items.len > 0 or requests.builder_exits.items.len > 0) {
-        var indexed = try IndexedBuilderState(fork).init(allocator, io, state);
-        defer indexed.deinit();
+    const has_builder_pq_registrations = if (comptime fork.gte(.heze))
+        requests.builder_pq_registrations.items.len > 0
+    else
+        false;
+    var indexed_builder: ?IndexedBuilderState(fork) = if (requests.builder_deposits.items.len > 0 or
+        requests.builder_exits.items.len > 0 or
+        has_builder_pq_registrations)
+        try IndexedBuilderState(fork).init(allocator, io, state)
+    else
+        null;
+    defer if (indexed_builder) |*indexed| indexed.deinit();
+
+    if (indexed_builder) |*indexed| {
         for (requests.builder_deposits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderDepositRequest(fork, allocator, config, state, request, &indexed);
+            try processBuilderDepositRequest(fork, allocator, config, state, request, indexed);
         }
         for (requests.builder_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderExitRequest(fork, allocator, config, state, request, &indexed);
+            try processBuilderExitRequest(fork, allocator, config, state, request, indexed);
         }
     }
 
@@ -184,13 +194,9 @@ pub fn applyParentExecutionPayload(
             errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
             try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, request);
         }
-        if (requests.builder_pq_registrations.items.len > 0) {
-            var indexed = try IndexedBuilderState(fork).init(allocator, io, state);
-            defer indexed.deinit();
-            for (requests.builder_pq_registrations.items, 0..) |*request, i| {
-                errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
-                try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed);
-            }
+        for (requests.builder_pq_registrations.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
+            try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed_builder.?);
         }
     }
 
