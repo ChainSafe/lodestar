@@ -13,6 +13,7 @@ import {pq, ssz} from "@lodestar/types";
 import {WAGGLE_PIECE_MISSING, WaggleCompletedTelemetry} from "../../../../src/chain/pq/telemetry/types.js";
 import {
   ANNOUNCE_INTERVAL_MS,
+  ANNOUNCE_PEERS,
   AggregateDissemination,
   AggregateDisseminationCallbacks,
   AggregateIncompleteNotification,
@@ -54,6 +55,9 @@ function encodeMetadata(have: number[], request: number[] = []): Uint8Array {
 
 const allChunks = Array.from({length: TOTAL_PROOF_CHUNKS}, (_, index) => index);
 
+/** The peers every node of a test is told are subscribed, unless the test sets its own */
+let subscribedPeers: string[] = [];
+
 type Node = {
   engine: AggregateDissemination;
   callbacks: {
@@ -64,6 +68,7 @@ type Node = {
     advertise: ReturnType<typeof vi.fn>;
     forget: ReturnType<typeof vi.fn>;
     peerCount: ReturnType<typeof vi.fn>;
+    peers: ReturnType<typeof vi.fn>;
     penalize: ReturnType<typeof vi.fn>;
   };
   /** Applies the header verdicts asked for, which the beacon node gives asynchronously */
@@ -102,6 +107,7 @@ function createNode(telemetryEnabled = false): Node {
     advertise: vi.fn(),
     forget: vi.fn(),
     peerCount: vi.fn(() => 4),
+    peers: vi.fn(() => subscribedPeers),
     penalize: vi.fn(),
   };
   const engine = new AggregateDissemination(
@@ -151,6 +157,7 @@ describe("network / waggle / AggregateDissemination", () => {
     peers = await Promise.all(
       Array.from({length: 4}, async () => peerIdFromPrivateKey(await generateKeyPair("secp256k1")))
     );
+    subscribedPeers = peers.map((peer) => peer.toString());
   });
 
   beforeEach(() => {
@@ -270,7 +277,10 @@ describe("network / waggle / AggregateDissemination", () => {
       const result = receiver.engine.onPieces({from: originPeer, objectId, pieces: served.pieces});
       expect(result.verdict, `verdict at step ${step}`).toBe("accept");
       receiver.validateHeaders();
-      vi.advanceTimersByTime(TICK_INTERVAL_MS);
+      // The round that follows completion is the one that tells the bystander below
+      if (receiver.completed.length === 0) {
+        vi.advanceTimersByTime(TICK_INTERVAL_MS);
+      }
     }
 
     expect(receiver.completed.length).toBe(1);
@@ -348,6 +358,27 @@ describe("network / waggle / AggregateDissemination", () => {
 
     vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
     expect(decodeMetadata(receiver.engine.getMetadata(objectId, bystander)).have.length).toBe(3);
+  });
+
+  it("an aggregate is announced to ANNOUNCE_PEERS peers per round, each peer once", async () => {
+    const subscribers = await Promise.all(
+      Array.from({length: 2 * ANNOUNCE_PEERS + 2}, async () => peerIdFromPrivateKey(await generateKeyPair("secp256k1")))
+    );
+    const origin = node();
+    origin.callbacks.peers.mockReturnValue(subscribers.map((peer) => peer.toString()));
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const told = new Set<string>();
+    for (const [round, expected] of [ANNOUNCE_PEERS, ANNOUNCE_PEERS, 2, 0].entries()) {
+      const toldNow = subscribers.filter((peer) => origin.engine.getMetadata(objectId, peer) !== undefined);
+      expect(toldNow, `peers told in round ${round}`).toHaveLength(expected);
+      for (const peer of toldNow) {
+        expect(told.has(peer.toString()), `peer told again in round ${round}`).toBe(false);
+        told.add(peer.toString());
+      }
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+    }
+    expect(told.size).toBe(subscribers.length);
   });
 
   it("nothing is announced to a peer known to hold every chunk of the aggregate", () => {
