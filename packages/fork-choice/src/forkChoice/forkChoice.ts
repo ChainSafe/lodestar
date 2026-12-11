@@ -430,8 +430,9 @@ export class ForkChoice implements IForkChoice {
 
   /** Spec: should_build_on_full(store, head, slot) */
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean {
-    // ADVERSARIAL (devnet test only): always reorg the parent payload by building on EMPTY
-    if (this.opts?.adversarialReorgBuildOnEmpty) return false;
+    // ADVERSARIAL (devnet test only): always reorg the parent payload by building on EMPTY.
+    // A pre-Gloas parent has no EMPTY variant, forcing it fails block production at the fork boundary
+    if (this.opts?.adversarialReorgBuildOnEmpty && isGloasBlock(head)) return false;
     return this.protoArray.shouldBuildOnFull(head, slot);
   }
 
