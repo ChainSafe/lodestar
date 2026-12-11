@@ -11,7 +11,7 @@ import {
 } from "@lodestar/params";
 import {buildProofChunks, proofFromChunks, verifyProofChunkInclusionProof} from "@lodestar/state-transition";
 import {Slot, pq, ssz} from "@lodestar/types";
-import {Logger, toRootHex} from "@lodestar/utils";
+import {Logger, toHex, toRootHex} from "@lodestar/utils";
 import {
   RawTimePoint,
   WAGGLE_PIECE_MISSING,
@@ -818,12 +818,13 @@ function requireHeader(aggregate: TrackedAggregate): pq.SignedAggregateHeader {
   return header;
 }
 
+/** The aggregate's object ID in hex: the same key for an `AggregateId` and for its serialized bytes */
 export function keyOf(id: pq.AggregateId): AggregateKey {
-  return toRootHex(ssz.pq.AggregateId.hashTreeRoot(id));
+  return toHex(ssz.pq.AggregateId.serialize(id));
 }
 
 function keyOfBytes(objectId: Uint8Array): AggregateKey {
-  return toRootHex(ssz.pq.AggregateId.hashTreeRoot(ssz.pq.AggregateId.deserialize(objectId)));
+  return toHex(objectId);
 }
 
 /** A chunk the peer asked for that it did not get from us yet */

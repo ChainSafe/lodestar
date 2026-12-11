@@ -422,6 +422,21 @@ describe("network / waggle / AggregateDissemination", () => {
     expect(receiver.callbacks.penalize).toHaveBeenCalledWith(originPeer.toString(), "invalid_proof_chunk");
   });
 
+  it("an object ID that is no aggregate ID matches nothing and its pieces are rejected", () => {
+    const origin = node();
+    const [peer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const malformed = objectId.subarray(0, objectId.length - 1);
+
+    expect(origin.engine.getMetadata(malformed, peer)).toBeUndefined();
+    expect(origin.engine.getPieces(malformed, undefined, peer)).toBeUndefined();
+    expect(origin.engine.onPeerMetadata({from: peer, objectId: malformed, metadata: encodeMetadata([0])})).toBe(
+      "ignore"
+    );
+    expect(origin.engine.onMetadata({from: peer, objectId: malformed, metadata: encodeMetadata([0])})).toBe("ignore");
+    expect(origin.engine.onPieces({from: peer, objectId: malformed, pieces: new Uint8Array(8)}).verdict).toBe("reject");
+  });
+
   it("reports incomplete receive on expiry", () => {
     const origin = node(true);
     const receiver = node(true);
