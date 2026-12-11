@@ -58,14 +58,14 @@ fn mutablePositionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *
 
 /// Add every registration of `state` to the shared registrants of PQ public keys, once per generation.
 /// Caller must hold `registrants.lock` exclusively
-fn seedRegistrantsUnlocked(
+fn addStateRegistrantsUnlocked(
     comptime fork: ForkSeq,
     registrants: *PqPubkeyRegistrants,
     positions: *PqRegistrationPositions,
     state: *BeaconState(fork),
 ) !void {
-    if (positions.seeded_generation) |seeded| {
-        if (seeded == registrants.generation) return;
+    if (positions.registrants_generation) |generation| {
+        if (generation == registrants.generation) return;
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");
@@ -76,8 +76,8 @@ fn seedRegistrantsUnlocked(
         const reg = try it.nextValue();
         try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
-    // Shared copies hold the same registrations, so the seeded generation holds for all of them
-    positions.seeded_generation = registrants.generation;
+    // Shared copies hold the same registrations, so the generation holds for all of them
+    positions.registrants_generation = registrants.generation;
 }
 
 /// Whether a validator other than `validator_index` registered `pq_pubkey` in `state`
@@ -95,10 +95,10 @@ pub fn isPqPubkeyRegisteredByOther(
     var candidates: std.ArrayListUnmanaged(u64) = .empty;
     defer candidates.deinit(allocator);
     {
-        // A clear between seeding and the lookup would hide this state's registrants
+        // A clear between adding the registrations and the lookup would hide this state's registrants
         try registrants.lock.lock(io);
         defer registrants.lock.unlock(io);
-        try seedRegistrantsUnlocked(fork, registrants, positions, state);
+        try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         try registrants.getRegistrantsUnlocked(allocator, pq_pubkey, &candidates);
     }
     if (candidates.items.len == 0) return false;
@@ -130,12 +130,12 @@ pub fn upsertValidatorPqRegistration(
         const registrants = &epoch_cache.pubkey_cache.pq_registrants;
         try registrants.lock.lock(io);
         defer registrants.lock.unlock(io);
-        try seedRegistrantsUnlocked(fork, registrants, positions, state);
-        // Overwritten keys stay until a clear. Seeding again costs one pass over the registrations,
+        try addStateRegistrantsUnlocked(fork, registrants, positions, state);
+        // Overwritten keys stay until a clear. Adding the registrations again costs one pass over them,
         // which the additions since the last clear outnumber
         if (registrants.countUnlocked() > 2 * positions.registrations_len + preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
             registrants.clearUnlocked();
-            try seedRegistrantsUnlocked(fork, registrants, positions, state);
+            try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         }
         try registrants.addUnlocked(pq_data[0..36].*, validator_index);
     }

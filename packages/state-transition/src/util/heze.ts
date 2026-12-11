@@ -40,8 +40,11 @@ function getMutablePqRegistrationPositions(state: CachedBeaconStateHeze): PqRegi
   return copy;
 }
 
-function seedPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegistrationPositions): void {
-  if (positions.seededGeneration === pqPubkeyRegistrants.generation) {
+/**
+ * Add every registration of the state to the shared `pqPubkeyRegistrants`, once per generation
+ */
+function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegistrationPositions): void {
+  if (positions.registrantsGeneration === pqPubkeyRegistrants.generation) {
     return;
   }
   state.validatorPqRegistrations.commit();
@@ -49,7 +52,7 @@ function seedPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegi
     pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
-  positions.seededGeneration = pqPubkeyRegistrants.generation;
+  positions.registrantsGeneration = pqPubkeyRegistrants.generation;
 }
 
 /**
@@ -62,7 +65,7 @@ export function isPqPubkeyRegisteredByOther(
   pqPubkeyHex: string
 ): boolean {
   const positions = getPqRegistrationPositions(state);
-  seedPqPubkeyRegistrants(state, positions);
+  addPqPubkeyRegistrants(state, positions);
   for (const candidate of pqPubkeyRegistrants.get(pqPubkeyHex)) {
     if (candidate === validatorIndex) {
       continue;
@@ -92,12 +95,12 @@ export function upsertValidatorPqRegistration(
   pqPubkeyHex: string
 ): void {
   const positions = getMutablePqRegistrationPositions(state);
-  seedPqPubkeyRegistrants(state, positions);
-  // Overwritten keys stay until a clear. Seeding again costs one pass over the registrations,
+  addPqPubkeyRegistrants(state, positions);
+  // Overwritten keys stay until a clear. Adding the registrations again costs one pass over them,
   // which the additions since the last clear outnumber
   if (pqPubkeyRegistrants.count > 2 * positions.registrationsLen + MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
     pqPubkeyRegistrants.clear();
-    seedPqPubkeyRegistrants(state, positions);
+    addPqPubkeyRegistrants(state, positions);
   }
   pqPubkeyRegistrants.add(pqPubkeyHex, validatorIndex);
 

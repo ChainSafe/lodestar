@@ -44,8 +44,8 @@ export const pqPubkeyRegistrants = new PqPubkeyRegistrants();
 export class PqRegistrationPositions {
   /** Set once a clone holds this instance, so the next change copies it first */
   shared = false;
-  /** Generation of `pqPubkeyRegistrants` that holds every registration of the state, if seeded */
-  seededGeneration: number | null = null;
+  /** Generation of `pqPubkeyRegistrants` that holds every registration of the state, null until they are added */
+  registrantsGeneration: number | null = null;
   /** Length of the registrations these positions describe; a state with another length rebuilds them */
   registrationsLen: number;
 
@@ -76,7 +76,7 @@ export class PqRegistrationPositions {
 
   clone(): PqRegistrationPositions {
     const copy = new PqRegistrationPositions(this.positions.slice(), this.registrationsLen);
-    copy.seededGeneration = this.seededGeneration;
+    copy.registrantsGeneration = this.registrantsGeneration;
     return copy;
   }
 }
