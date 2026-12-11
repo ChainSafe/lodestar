@@ -11,6 +11,9 @@ const getActivationChurnLimit = validator_mod.getActivationChurnLimit;
 const getBalanceChurnLimit = validator_mod.getBalanceChurnLimit;
 const getChurnLimit = validator_mod.getChurnLimit;
 const getMaxEffectiveBalance = validator_mod.getMaxEffectiveBalance;
+const getSweepThreshold = validator_mod.getSweepThreshold;
+const setSweepThreshold = validator_mod.setSweepThreshold;
+const getEffectiveBalanceLimit = validator_mod.getEffectiveBalanceLimit;
 const isActiveValidator = validator_mod.isActiveValidator;
 const isSlashableValidator = validator_mod.isSlashableValidator;
 
@@ -114,4 +117,52 @@ test "getMaxEffectiveBalance" {
     // BLS withdrawal credentials → MIN_ACTIVATION_BALANCE
     var bls_creds: WithdrawalCredentials = [_]u8{0x00} ++ @as([31]u8, @splat(0));
     try std.testing.expectEqual(preset.MIN_ACTIVATION_BALANCE, getMaxEffectiveBalance(&bls_creds));
+}
+
+fn compoundingCredentials(threshold_increments: u16) WithdrawalCredentials {
+    var creds: WithdrawalCredentials = @splat(0xaa);
+    creds[0] = 0x02;
+    std.mem.writeInt(u16, creds[1..3], threshold_increments, .little);
+    return creds;
+}
+
+test "getSweepThreshold reads the threshold from compounding credentials" {
+    const eth = preset.EFFECTIVE_BALANCE_INCREMENT;
+    var eth1_creds = compoundingCredentials(1000);
+    eth1_creds[0] = 0x01;
+    try std.testing.expectEqual(preset.MIN_ACTIVATION_BALANCE, getSweepThreshold(&eth1_creds));
+    var bls_creds = compoundingCredentials(1000);
+    bls_creds[0] = 0x00;
+    try std.testing.expectEqual(preset.MIN_ACTIVATION_BALANCE, getSweepThreshold(&bls_creds));
+
+    try std.testing.expectEqual(1000 * eth, getSweepThreshold(&compoundingCredentials(1000)));
+    try std.testing.expectEqual(preset.MIN_ACTIVATION_BALANCE, getSweepThreshold(&compoundingCredentials(32)));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(2048)));
+    // Out of range reads as the default
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(0)));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(31)));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(2049)));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(0xffff)));
+}
+
+test "setSweepThreshold writes little-endian increments into bytes 1..2 only" {
+    var creds = compoundingCredentials(0);
+    setSweepThreshold(&creds, 1000 * preset.EFFECTIVE_BALANCE_INCREMENT);
+    // 1000 = 0x03e8
+    var expected = compoundingCredentials(0);
+    expected[1] = 0xe8;
+    expected[2] = 0x03;
+    try std.testing.expectEqualSlices(u8, &expected, &creds);
+
+    setSweepThreshold(&creds, preset.MAX_EFFECTIVE_BALANCE_ELECTRA);
+    try std.testing.expectEqual(@as(u8, 0x00), creds[1]);
+    try std.testing.expectEqual(@as(u8, 0x08), creds[2]);
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&creds));
+}
+
+test "getEffectiveBalanceLimit uses the sweep threshold from Heze only" {
+    const creds = compoundingCredentials(100);
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE, getEffectiveBalanceLimit(.deneb, &creds));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getEffectiveBalanceLimit(.gloas, &creds));
+    try std.testing.expectEqual(100 * preset.EFFECTIVE_BALANCE_INCREMENT, getEffectiveBalanceLimit(.heze, &creds));
 }

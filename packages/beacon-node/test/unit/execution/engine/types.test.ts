@@ -7,6 +7,7 @@ import {
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   MAX_DEPOSIT_REQUESTS_PER_PAYLOAD,
+  SWEEP_THRESHOLD_REQUEST_TYPE,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
@@ -109,7 +110,7 @@ describe("execution / engine / types", () => {
       expect(serialized.length).toBe(0);
     });
 
-    it("should serialize PQ registration requests post-heze and skip them pre-heze", () => {
+    it("should serialize PQ registration and sweep threshold requests post-heze and skip them pre-heze", () => {
       const executionRequests: heze.ExecutionRequests = {
         deposits: [],
         withdrawals: [],
@@ -118,13 +119,18 @@ describe("execution / engine / types", () => {
         builderExits: [],
         validatorPqRegistrations: [ssz.heze.ValidatorPQRegistrationRequest.defaultValue()],
         builderPqRegistrations: [ssz.heze.BuilderPQRegistrationRequest.defaultValue()],
+        sweepThresholds: [ssz.heze.SetSweepThresholdRequest.defaultValue()],
       };
 
       const serialized = serializeExecutionRequests(ForkName.heze, executionRequests).map(strip0xPrefix);
 
-      expect(serialized.length).toBe(2);
+      expect(serialized.length).toBe(3);
       expect(Number(serialized[0].substring(0, 2))).toBe(VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE);
       expect(Number(serialized[1].substring(0, 2))).toBe(BUILDER_PQ_REGISTRATION_REQUEST_TYPE);
+      expect(Number(serialized[2].substring(0, 2))).toBe(SWEEP_THRESHOLD_REQUEST_TYPE);
+      expect(ssz.heze.SweepThresholdRequests.deserialize(fromHex(serialized[2].slice(2)))).toEqual(
+        executionRequests.sweepThresholds
+      );
       expect(ssz.heze.ValidatorPQRegistrationRequests.deserialize(fromHex(serialized[0].slice(2)))).toEqual(
         executionRequests.validatorPqRegistrations
       );
@@ -274,16 +280,24 @@ describe("execution / engine / types", () => {
             pqData: new Uint8Array(36).fill(0x66),
           },
         ],
+        sweepThresholds: [
+          {
+            sourceAddress: new Uint8Array(20).fill(0x77),
+            validatorPubkey: new Uint8Array(48).fill(0x88),
+            threshold: BigInt(64_000_000_000),
+          },
+        ],
       };
       const serialized = serializeExecutionRequests(ForkName.heze, hezeRequests);
 
       const deserialized = deserializeExecutionRequests(ForkName.heze, serialized) as heze.ExecutionRequests;
       expect(deserialized.validatorPqRegistrations).toEqual(hezeRequests.validatorPqRegistrations);
       expect(deserialized.builderPqRegistrations).toEqual(hezeRequests.builderPqRegistrations);
+      expect(deserialized.sweepThresholds).toEqual(hezeRequests.sweepThresholds);
       expect(serializeExecutionRequests(ForkName.heze, deserialized)).toEqual(serialized);
 
       expect(() => deserializeExecutionRequests(ForkName.gloas, serialized)).toThrow();
-      expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0800"])).toThrow();
     });
 
     it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {

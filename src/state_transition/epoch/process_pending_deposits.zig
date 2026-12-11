@@ -12,7 +12,7 @@ const preset = @import("preset").preset;
 const isValidatorKnown = @import("../utils/electra.zig").isValidatorKnown;
 const validateDepositSignature = @import("../block/process_deposit.zig").validateDepositSignature;
 const addValidatorToRegistry = @import("../block/process_deposit.zig").addValidatorToRegistry;
-const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const PendingDeposit = types.electra.PendingDeposit.Type;
@@ -20,7 +20,7 @@ const c = @import("constants");
 const GENESIS_SLOT = c.GENESIS_SLOT;
 const getActivationBalanceChurnLimit = @import("../utils/validator.zig").getActivationBalanceChurnLimit;
 
-/// Records compounding flags for validators added during this flow.
+/// Records effective balance limits for validators added during this flow.
 pub fn processPendingDeposits(
     comptime fork: ForkSeq,
     allocator: Allocator,
@@ -144,7 +144,7 @@ pub fn processPendingDeposits(
         0);
 }
 
-/// Records the compounding flag when this flow adds a validator.
+/// Records the effective balance limit when this flow adds a validator.
 /// `signature_valid` is the deposit's result from `checkNewValidatorSignatures`.
 fn applyPendingDeposit(
     comptime fork: ForkSeq,
@@ -170,7 +170,7 @@ fn applyPendingDeposit(
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
         if (signature_valid orelse return error.MissingDepositSignatureCheck) {
             try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
-            cache.appendCompoundingValidatorFlag(hasCompoundingWithdrawalCredential(withdrawal_credentials));
+            cache.appendEffectiveBalanceLimit(getEffectiveBalanceLimit(fork, withdrawal_credentials));
             // set balance, so that the next deposit of same pubkey will increase the balance correctly
             // this is to fix the double deposit issue found in mekong
             // see https://github.com/ChainSafe/lodestar/pull/7255

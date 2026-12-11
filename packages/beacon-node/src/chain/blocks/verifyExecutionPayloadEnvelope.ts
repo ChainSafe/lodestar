@@ -1,11 +1,10 @@
 import {BeaconConfig} from "@lodestar/config";
-import {isForkPostGloas} from "@lodestar/params";
 import {
   type IBeaconStateViewGloas,
   computeTimeAtSlot,
   getExecutionPayloadEnvelopeSignatureSet,
 } from "@lodestar/state-transition";
-import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, ssz, sszTypesFor} from "@lodestar/types";
+import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../bls/index.js";
 
@@ -72,9 +71,7 @@ export function verifyExecutionPayloadEnvelope(
   // Verify execution_requests_root matches bid commitment.
   // Can be skipped if already verified during gossip validation.
   if (verifyExecutionRequestsRoot) {
-    const requestsType = isForkPostGloas(state.forkName)
-      ? sszTypesFor(state.forkName).ExecutionRequests
-      : ssz.gloas.ExecutionRequests;
+    const requestsType = config.getPostGloasForkTypes(payload.slotNumber).ExecutionRequests;
     const requestsRoot = requestsType.hashTreeRoot(envelope.executionRequests);
     if (!byteArrayEquals(requestsRoot, bid.executionRequestsRoot)) {
       throw new Error(

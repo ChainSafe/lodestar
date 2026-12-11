@@ -151,6 +151,59 @@ test "Heze PQ registration positions are copied on write between cloned states" 
     try std.testing.expectEqual(@as(?usize, null), child.epoch_cache.pq_registration_positions.?.instance.get(0));
 }
 
+test "Heze PQ registration positions grow with the allocator that owns them" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    const parent = fixture.cached;
+
+    try fixture.register(parent, 0, pqData(0xa0, 1));
+    try parent.state.castToFork(.heze).commit();
+
+    // The clone allocates with another allocator and is left as the only holder of the parent's positions
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const child = try parent.clone(arena.allocator(), .{});
+    defer child.deinit();
+    parent.epoch_cache.pq_registration_positions.?.unref();
+    parent.epoch_cache.pq_registration_positions = null;
+
+    // A validator past the capacity of the positions makes them grow
+    const new_index = child.epoch_cache.pq_registration_positions.?.instance.positions.capacity;
+    const state = child.state.castToFork(.heze);
+    var validators = try state.validators();
+    for (validator_count..new_index) |i| {
+        var filler = ct.phase0.Validator.default_value;
+        filler.pubkey = try interopPubkey(i);
+        try fixture.pubkeys.append(io, filler.pubkey, i);
+        try validators.pushValue(&filler);
+    }
+    const pubkey = try interopPubkey(new_index);
+    try fixture.pubkeys.append(io, pubkey, new_index);
+    const source_address: [20]u8 = @splat(0xee);
+    var credentials: [32]u8 = @splat(0);
+    credentials[0] = c.COMPOUNDING_WITHDRAWAL_PREFIX;
+    @memcpy(credentials[12..32], &source_address);
+    var validator = ct.phase0.Validator.default_value;
+    validator.pubkey = pubkey;
+    validator.withdrawal_credentials = credentials;
+    validator.effective_balance = 32_000_000_000;
+    validator.exit_epoch = c.FAR_FUTURE_EPOCH;
+    validator.withdrawable_epoch = c.FAR_FUTURE_EPOCH;
+    try validators.pushValue(&validator);
+
+    const request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
+        .source_address = source_address,
+        .validator_pubkey = pubkey,
+        .pq_data = pqData(0xa4, 1),
+    };
+    try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &request);
+    try expectRegistrations(child, &.{
+        .{ .validator_index = 0, .pq_data = pqData(0xa0, 1) },
+        .{ .validator_index = new_index, .pq_data = pqData(0xa4, 1) },
+    });
+}
+
 test "Heze PQ registration positions are rebuilt for a clone that dropped uncommitted registrations" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);

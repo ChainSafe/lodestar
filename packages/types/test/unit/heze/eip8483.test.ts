@@ -72,6 +72,7 @@ describe("Heze EIP-8483 SSZ types", () => {
       "builder_pq_registrations",
       "consolidations",
       "deposits",
+      "sweep_thresholds",
       "validator_pq_registrations",
       "withdrawals",
     ]);

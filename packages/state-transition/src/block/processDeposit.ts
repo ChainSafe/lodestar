@@ -28,8 +28,11 @@ import {
   computeSigningRoot,
   createSingleSignatureSetFromComponents,
   getMaxEffectiveBalance,
+  getSweepThreshold,
+  hasCompoundingWithdrawalCredential,
   increaseBalance,
   verifySignatureSet,
+  withSweepThreshold,
 } from "../util/index.js";
 
 /**
@@ -112,15 +115,23 @@ export function addValidatorToRegistry(
   amount: UintNum64
 ): void {
   const {validators, epochCtx} = state;
+  // An out-of-range sweep threshold in the deposit is replaced by the default
+  const validatorWithdrawalCredentials =
+    fork >= ForkSeq.heze && hasCompoundingWithdrawalCredential(withdrawalCredentials)
+      ? withSweepThreshold(withdrawalCredentials, getSweepThreshold(withdrawalCredentials))
+      : withdrawalCredentials;
+  const maxEffectiveBalance =
+    fork >= ForkSeq.heze
+      ? getSweepThreshold(validatorWithdrawalCredentials)
+      : fork >= ForkSeq.electra
+        ? getMaxEffectiveBalance(withdrawalCredentials)
+        : MAX_EFFECTIVE_BALANCE;
   // add validator and balance entries
-  const effectiveBalance = Math.min(
-    amount - (amount % EFFECTIVE_BALANCE_INCREMENT),
-    fork < ForkSeq.electra ? MAX_EFFECTIVE_BALANCE : getMaxEffectiveBalance(withdrawalCredentials)
-  );
+  const effectiveBalance = Math.min(amount - (amount % EFFECTIVE_BALANCE_INCREMENT), maxEffectiveBalance);
   validators.push(
     ssz.phase0.Validator.toViewDU({
       pubkey,
-      withdrawalCredentials,
+      withdrawalCredentials: validatorWithdrawalCredentials,
       activationEligibilityEpoch: FAR_FUTURE_EPOCH,
       activationEpoch: FAR_FUTURE_EPOCH,
       exitEpoch: FAR_FUTURE_EPOCH,

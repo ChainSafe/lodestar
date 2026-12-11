@@ -1,4 +1,4 @@
-import {ForkName, NUMBER_OF_COLUMNS} from "@lodestar/params";
+import {ForkName, ForkPostGloas, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
 import {
   ColumnIndex,
   RootHex,
@@ -75,7 +75,7 @@ function createPromise<T>(): PromiseParts<T> {
 export class PayloadEnvelopeInput {
   readonly blockRootHex: RootHex;
   readonly slot: Slot;
-  readonly forkName: ForkName;
+  readonly forkName: ForkPostGloas;
   readonly proposerIndex: ValidatorIndex;
   readonly bid: gloas.ExecutionPayloadBid;
   readonly versionedHashes: VersionedHashes;
@@ -109,6 +109,9 @@ export class PayloadEnvelopeInput {
   }) {
     this.blockRootHex = props.blockRootHex;
     this.slot = props.slot;
+    if (!isForkPostGloas(props.forkName)) {
+      throw Error(`Invalid slot=${props.slot} fork=${props.forkName} for a payload envelope input`);
+    }
     this.forkName = props.forkName;
     this.proposerIndex = props.proposerIndex;
     this.bid = props.bid;

@@ -1,6 +1,8 @@
 const c = @import("constants");
 const COMPOUNDING_WITHDRAWAL_PREFIX = c.COMPOUNDING_WITHDRAWAL_PREFIX;
 const MIN_ACTIVATION_BALANCE = @import("preset").preset.MIN_ACTIVATION_BALANCE;
+const MAX_EFFECTIVE_BALANCE_ELECTRA = @import("preset").preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
+const setSweepThreshold = @import("./validator.zig").setSweepThreshold;
 const GENESIS_SLOT = c.GENESIS_SLOT;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -28,6 +30,7 @@ pub fn switchToCompoundingValidator(comptime fork: ForkSeq, state: *BeaconState(
     var new_withdrawal_credentials: [32]u8 = undefined;
     @memcpy(new_withdrawal_credentials[0..], old_withdrawal_credentials[0..]);
     new_withdrawal_credentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
+    if (comptime fork.gte(.heze)) setSweepThreshold(&new_withdrawal_credentials, MAX_EFFECTIVE_BALANCE_ELECTRA);
 
     try validator.setValue("withdrawal_credentials", &new_withdrawal_credentials);
 
@@ -74,4 +77,8 @@ pub fn isValidatorKnown(comptime fork: ForkSeq, state: *BeaconState(fork), index
     const validator_index = index orelse return false;
     const validators_count = try state.validatorsCount();
     return validator_index < validators_count;
+}
+
+test {
+    _ = @import("electra_test.zig");
 }

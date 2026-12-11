@@ -14,15 +14,16 @@ const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 /// Positions of `state`'s validator PQ registrations, built on first use
 fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     var registrations = try state.inner.get("validator_pq_registrations");
-    try registrations.commit();
     const len = try registrations.length();
     if (epoch_cache.pq_registration_positions) |rc| {
-        // A clone drops uncommitted changes of its parent, so its positions may describe another list
+        // A clone drops uncommitted changes of its parent. Only a change of length is detected here, so a state must be
+        // committed before it is cloned
         if (rc.instance.registrations_len == len) return rc;
         rc.unref();
         epoch_cache.pq_registration_positions = null;
     }
 
+    try registrations.commit();
     const allocator = epoch_cache.allocator;
     var positions: PqRegistrationPositions = .{ .registrations_len = len };
     errdefer positions.deinit(allocator);
@@ -41,10 +42,11 @@ fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconS
     return rc;
 }
 
-/// Positions of `state`'s validator PQ registrations owned by this `epoch_cache` only, for changing them
-fn mutablePositions(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositions {
+/// Positions of `state`'s validator PQ registrations owned by this `epoch_cache` only, for changing them.
+/// Another state may have allocated them, so grow them with the allocator of the returned `rc`
+fn mutablePositionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     const rc = try positionsRc(fork, epoch_cache, state);
-    if (rc.getMutIfUnique()) |positions| return positions;
+    if (rc.getMutIfUnique() != null) return rc;
 
     const allocator = epoch_cache.allocator;
     var copy = try rc.instance.clone(allocator);
@@ -52,19 +54,19 @@ fn mutablePositions(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *Be
     const copy_rc = try PqRegistrationPositionsRc.create(allocator, copy);
     rc.unref();
     epoch_cache.pq_registration_positions = copy_rc;
-    return &copy_rc.instance;
+    return copy_rc;
 }
 
 /// Add every registration of `state` to the shared registrants of PQ public keys, once per generation.
 /// Caller must hold `registrants.lock` exclusively
-fn seedRegistrantsUnlocked(
+fn addStateRegistrantsUnlocked(
     comptime fork: ForkSeq,
     registrants: *PqPubkeyRegistrants,
     positions: *PqRegistrationPositions,
     state: *BeaconState(fork),
 ) !void {
-    if (positions.seeded_generation) |seeded| {
-        if (seeded == registrants.generation) return;
+    if (positions.registrants_generation) |generation| {
+        if (generation == registrants.generation) return;
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");
@@ -75,8 +77,8 @@ fn seedRegistrantsUnlocked(
         const reg = try it.nextValue();
         try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
-    // Shared copies hold the same registrations, so the seeded generation holds for all of them
-    positions.seeded_generation = registrants.generation;
+    // Shared copies hold the same registrations, so the generation holds for all of them
+    positions.registrants_generation = registrants.generation;
 }
 
 /// Whether a validator other than `validator_index` registered `pq_pubkey` in `state`
@@ -94,10 +96,10 @@ pub fn isPqPubkeyRegisteredByOther(
     var candidates: std.ArrayListUnmanaged(u64) = .empty;
     defer candidates.deinit(allocator);
     {
-        // A clear between seeding and the lookup would hide this state's registrants
+        // A clear between adding the registrations and the lookup would hide this state's registrants
         try registrants.lock.lock(io);
         defer registrants.lock.unlock(io);
-        try seedRegistrantsUnlocked(fork, registrants, positions, state);
+        try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         try registrants.getRegistrantsUnlocked(allocator, pq_pubkey, &candidates);
     }
     if (candidates.items.len == 0) return false;
@@ -123,17 +125,18 @@ pub fn upsertValidatorPqRegistration(
     validator_index: ct.primitive.ValidatorIndex.Type,
     pq_data: [72]u8,
 ) !void {
-    const positions = try mutablePositions(fork, epoch_cache, state);
+    const positions_rc = try mutablePositionsRc(fork, epoch_cache, state);
+    const positions = &positions_rc.instance;
     {
         const registrants = &epoch_cache.pubkey_cache.pq_registrants;
         try registrants.lock.lock(io);
         defer registrants.lock.unlock(io);
-        try seedRegistrantsUnlocked(fork, registrants, positions, state);
-        // Overwritten keys stay until a clear. Seeding again costs one pass over the registrations,
+        try addStateRegistrantsUnlocked(fork, registrants, positions, state);
+        // Overwritten keys stay until a clear. Adding the registrations again costs one pass over them,
         // which the additions since the last clear outnumber
         if (registrants.countUnlocked() > 2 * positions.registrations_len + preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
             registrants.clearUnlocked();
-            try seedRegistrantsUnlocked(fork, registrants, positions, state);
+            try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         }
         try registrants.addUnlocked(pq_data[0..36].*, validator_index);
     }
@@ -144,12 +147,15 @@ pub fn upsertValidatorPqRegistration(
         .pq_data = pq_data,
     };
     if (positions.get(validator_index)) |position| {
+        var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
+        try registrations.getValue(undefined, position, &existing);
+        if (existing.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
         try registrations.setValue(position, &reg);
         return;
     }
     const position = try registrations.length();
     try registrations.pushValue(&reg);
-    try positions.set(epoch_cache.allocator, validator_index, position);
+    try positions.set(positions_rc.allocator, validator_index, position);
     positions.registrations_len = position + 1;
 }
 
@@ -162,7 +168,8 @@ pub fn removeValidatorPqRegistration(
     if (comptime fork.lt(.heze)) return;
     const position = (try positionsRc(fork, epoch_cache, state)).instance.get(validator_index) orelse return;
 
-    const positions = try mutablePositions(fork, epoch_cache, state);
+    const positions_rc = try mutablePositionsRc(fork, epoch_cache, state);
+    const positions = &positions_rc.instance;
     var registrations = try state.inner.get("validator_pq_registrations");
     var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
     try registrations.getValue(undefined, position, &reg);
@@ -172,9 +179,9 @@ pub fn removeValidatorPqRegistration(
     if (position != last_position) {
         try registrations.getValue(undefined, last_position, &reg);
         try registrations.setValue(position, &reg);
-        try positions.set(epoch_cache.allocator, reg.validator_index, position);
+        try positions.set(positions_rc.allocator, reg.validator_index, position);
     }
-    try positions.set(epoch_cache.allocator, validator_index, null);
+    try positions.set(positions_rc.allocator, validator_index, null);
     positions.registrations_len = last_position;
 
     if (last_position == 0) {

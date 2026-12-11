@@ -12,6 +12,7 @@ import {
 } from "./processBuilderPqRegistrationRequest.js";
 import {processConsolidationRequest} from "./processConsolidationRequest.js";
 import {processDepositRequest} from "./processDepositRequest.js";
+import {processSetSweepThresholdRequest} from "./processSetSweepThresholdRequest.js";
 import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
@@ -42,6 +43,9 @@ export function processParentExecutionPayload(
     const hezeRequests = requests as heze.ExecutionRequests;
     if (hezeRequests.validatorPqRegistrations.length !== 0 || hezeRequests.builderPqRegistrations.length !== 0) {
       throw new Error("Pre-Heze parent execution requests cannot include PQ registration requests");
+    }
+    if (hezeRequests.sweepThresholds.length !== 0) {
+      throw new Error("Pre-Heze parent execution requests cannot include set sweep threshold requests");
     }
     requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot({
       deposits: hezeRequests.deposits,
@@ -145,6 +149,9 @@ export function applyParentExecutionPayload(
         processBuilderPqRegistrationRequest(indexedBuilderState, request, indexedBuilderPqRegistrations);
       }
     }
+    for (const request of hezeRequests.sweepThresholds) {
+      processSetSweepThresholdRequest(hezeState, request);
+    }
   }
 
   // Update parent payload availability and latest block hash
@@ -180,7 +187,9 @@ function assertEmptyExecutionRequests(fork: ForkSeq, requests: ExecutionRequests
     requests.builderDeposits.length !== 0 ||
     requests.builderExits.length !== 0 ||
     (hezeRequests !== null &&
-      (hezeRequests.validatorPqRegistrations.length !== 0 || hezeRequests.builderPqRegistrations.length !== 0))
+      (hezeRequests.validatorPqRegistrations.length !== 0 ||
+        hezeRequests.builderPqRegistrations.length !== 0 ||
+        hezeRequests.sweepThresholds.length !== 0))
   ) {
     throw new Error("Parent execution requests must be empty when parent block is EMPTY");
   }

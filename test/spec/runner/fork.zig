@@ -168,7 +168,7 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
                     cached_state.state.* = .{ .gloas = upgraded.inner };
                 },
                 .heze => {
-                    const upgraded = try upgradeStateToHeze(config, try cached_state.state.tryCastToFork(.gloas));
+                    const upgraded = try upgradeStateToHeze(self.pre.allocator, config, try cached_state.state.tryCastToFork(.gloas));
                     cached_state.state.* = .{ .heze = upgraded.inner };
                 },
                 else => unreachable,

@@ -12,6 +12,7 @@ export type {
   CachedBeaconStateGloas,
   CachedBeaconStateHeze,
   CachedBeaconStatePhase0,
+  CachedBeaconStatePostElectra,
   CachedBeaconStatePreHeze,
 } from "./cache/stateCache.js";
 export type {
@@ -26,6 +27,7 @@ export type {
   BeaconStateGloas,
   BeaconStateHeze,
   BeaconStatePhase0,
+  BeaconStatePostElectra,
   BeaconStatePreHeze,
   ShufflingGetter,
 } from "./cache/types.js";

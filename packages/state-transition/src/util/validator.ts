@@ -6,16 +6,11 @@ import {
   MAX_EFFECTIVE_BALANCE,
   MAX_EFFECTIVE_BALANCE_ELECTRA,
   MIN_ACTIVATION_BALANCE,
+  SWEEP_THRESHOLD_CREDENTIAL_OFFSET,
 } from "@lodestar/params";
 import {Epoch, ValidatorIndex, phase0} from "@lodestar/types";
 import {intDiv} from "@lodestar/utils";
-import {
-  BeaconStateAllForks,
-  CachedBeaconStateElectra,
-  CachedBeaconStateGloas,
-  CachedBeaconStateHeze,
-  EpochCache,
-} from "../types.js";
+import {BeaconStateAllForks, CachedBeaconStatePostElectra, EpochCache} from "../types.js";
 import {hasEth1WithdrawalCredential} from "./capella.js";
 import {hasCompoundingWithdrawalCredential, hasExecutionWithdrawalCredential} from "./electra.js";
 import {getSlotDurationMsAtEpoch} from "./slot.js";
@@ -187,6 +182,30 @@ export function getMaxEffectiveBalance(withdrawalCredentials: Uint8Array): numbe
 }
 
 /**
+ * The sweep threshold is stored in the compounding withdrawal credentials as a little-endian
+ * integer in `EFFECTIVE_BALANCE_INCREMENT` units. An out-of-range value, including 0, reads as
+ * the default `MAX_EFFECTIVE_BALANCE_ELECTRA`.
+ *
+ * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.6/specs/_features/eip8148/beacon-chain.md#new-get_sweep_threshold
+ */
+export function getSweepThreshold(withdrawalCredentials: Uint8Array): number {
+  if (!hasCompoundingWithdrawalCredential(withdrawalCredentials)) {
+    return getMaxEffectiveBalance(withdrawalCredentials);
+  }
+
+  const increments =
+    withdrawalCredentials[SWEEP_THRESHOLD_CREDENTIAL_OFFSET] |
+    (withdrawalCredentials[SWEEP_THRESHOLD_CREDENTIAL_OFFSET + 1] << 8);
+  const threshold = increments * EFFECTIVE_BALANCE_INCREMENT;
+
+  if (threshold < MIN_ACTIVATION_BALANCE || threshold > MAX_EFFECTIVE_BALANCE_ELECTRA) {
+    return MAX_EFFECTIVE_BALANCE_ELECTRA;
+  }
+
+  return threshold;
+}
+
+/**
  * Check if validator is partially withdrawable.
  * https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.1/specs/electra/beacon-chain.md#modified-is_partially_withdrawable_validator
  */
@@ -202,6 +221,11 @@ export function isPartiallyWithdrawableValidator(fork: ForkSeq, validator: phase
     return false;
   }
 
+  if (fork >= ForkSeq.heze) {
+    const sweepThreshold = getSweepThreshold(validator.withdrawalCredentials);
+    return validator.effectiveBalance >= sweepThreshold && balance > sweepThreshold;
+  }
+
   // Get max effective balance based on fork
   const maxEffectiveBalance = isPostElectra
     ? getMaxEffectiveBalance(validator.withdrawalCredentials)
@@ -215,7 +239,7 @@ export function isPartiallyWithdrawableValidator(fork: ForkSeq, validator: phase
 }
 
 export function getPendingBalanceToWithdraw(
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostElectra,
   validatorIndex: ValidatorIndex
 ): number {
   let total = 0;

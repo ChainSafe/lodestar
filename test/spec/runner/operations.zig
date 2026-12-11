@@ -36,6 +36,7 @@ pub const Operation = enum {
     parent_execution_payload,
     payload_attestation,
     proposer_slashing,
+    set_sweep_threshold_request,
     sync_aggregate,
     sync_aggregate_random,
     validator_pq_registration_request,
@@ -73,6 +74,7 @@ pub const Operation = enum {
             .parent_execution_payload => "BeaconBlock",
             .payload_attestation => "PayloadAttestation",
             .proposer_slashing => "ProposerSlashing",
+            .set_sweep_threshold_request => "SetSweepThresholdRequest",
             .sync_aggregate, .sync_aggregate_random => "SyncAggregate",
             .validator_pq_registration_request => "ValidatorPQRegistrationRequest",
             .voluntary_exit, .voluntary_exit_churn => "SignedVoluntaryExit",
@@ -300,6 +302,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
+                .set_sweep_threshold_request => try state_transition.processSetSweepThresholdRequest(fork, io, cached_state.epoch_cache, state, &self.op),
                 .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;

@@ -6,7 +6,7 @@ import {
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
 import {BeaconState, Epoch, Gwei, Slot, SyncPeriod} from "@lodestar/types";
-import {CachedBeaconStateElectra, CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
+import {CachedBeaconStatePostElectra} from "../types.js";
 import {getActivationExitChurnLimit, getConsolidationChurnLimit, getExitChurnLimit} from "./validator.js";
 
 /**
@@ -47,10 +47,7 @@ export function computeActivationExitEpoch(epoch: Epoch): Epoch {
   return epoch + 1 + MAX_SEED_LOOKAHEAD;
 }
 
-export function computeExitEpochAndUpdateChurn(
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas | CachedBeaconStateHeze,
-  exitBalance: Gwei
-): number {
+export function computeExitEpochAndUpdateChurn(state: CachedBeaconStatePostElectra, exitBalance: Gwei): number {
   const fork = state.config.getForkSeq(state.slot);
   let earliestExitEpoch = Math.max(state.earliestExitEpoch, computeActivationExitEpoch(state.epochCtx.epoch));
   const perEpochChurn =
@@ -76,7 +73,7 @@ export function computeExitEpochAndUpdateChurn(
 }
 
 export function computeConsolidationEpochAndUpdateChurn(
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas | CachedBeaconStateHeze,
+  state: CachedBeaconStatePostElectra,
   consolidationBalance: Gwei
 ): number {
   const fork = state.config.getForkSeq(state.slot);
