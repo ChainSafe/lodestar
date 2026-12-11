@@ -1,7 +1,7 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Seven features shipped so far (Tier 1 #1, #2, #4, #4b, #4c, #4d, and Tier 2 #6,
-see Conventions); the rest are planned.
+Status: catalog. Nine features shipped so far (Tier 1 #1, #1b, #2, #3b, #4, #4b, #4c, #4d, and
+Tier 2 #6, see Conventions); the rest are planned.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -69,7 +69,10 @@ chain flags that set a self-built bid's `block_hash` equal to its
 `parent_block_hash`, differing only in the committed `execution_requests_root` —
 a non-empty sentinel to stall the branch, or the empty root to let the honest
 child import and misclassify the parent; both binary, default false, stall wins
-if both are set; pair with `--adversarial.withhold.executionPayload`).
+if both are set; pair with `--adversarial.withhold.executionPayload`). Tenth:
+`--adversarial.ptc.attestAtDeadline` (Tier 1 #3b, as a PTC member always wait for
+the PTC deadline before attesting instead of attesting as soon as the payload is
+available; binary, default false).
 
 ## How ePBS changes the threat model
 
@@ -213,6 +216,19 @@ the opposite of what was actually observed.
   it was present. Direct control of head selection via
   `protoArray.shouldExtendPayload` and `getPayloadStatusTiebreaker`.
 
+### 3b. PTC attestation at the deadline
+
+Implemented as the validator-client flag `--adversarial.ptc.attestAtDeadline`.
+As a PTC member Lodestar attests as soon as the payload of the canonical block is
+available, and at `PAYLOAD_ATTESTATION_DUE_BPS` if it is not. With the flag it
+always waits for the deadline. The vote itself stays honest.
+
+- Injection point: `runPtcTasks` in `packages/validator/src/services/ptc.ts`
+  only sleeps until the deadline instead of racing it against the payload
+  becoming available.
+- Effect: the vote reflects the node's view at the deadline and reaches peers as
+  late as an honest vote can, as with clients that attest at the deadline.
+
 ### 4. Payload-withholding reorg (builder + proposer self-collusion)
 
 At slot N, as the builder, withhold the payload. At slot N+1, as the proposer,
@@ -323,8 +339,9 @@ disjoint peer set and the self-built block keeps the rest. A block that gets no
 peer is not published, so the node needs at least `blockCount - 1` minority peers
 to get all of them out: with 5 blocks and the default 40% that is 10 peers, with
 few peers raise `builderBlockPeersBps`. Only the canonical self-built block reveals
-its payload. The siblings are produced one after the other before anything is
-published, so each one delays the proposal by one block production.
+its payload, so a slot where a sibling wins fork choice stays EMPTY. The siblings
+are produced one after the other before anything is published, so each one delays
+the proposal by one block production.
 
 - Effect: tests block dedup, proposer slashing, split-view fork choice (a real
   competing fork that must lose), and how the bid-to-envelope binding copes with a
