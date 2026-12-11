@@ -77,6 +77,8 @@ pub const CachedBeaconState = struct {
         return self.proposer_rewards;
     }
 
+    /// Uncommitted changes are not carried over, so commit the state first: caches the clone shares, such as
+    /// the PQ registration positions, would describe the parent's uncommitted lists
     pub fn clone(self: *CachedBeaconState, allocator: Allocator, opts: CloneOpts) !*CachedBeaconState {
         const cached_state = try allocator.create(CachedBeaconState);
         errdefer allocator.destroy(cached_state);
