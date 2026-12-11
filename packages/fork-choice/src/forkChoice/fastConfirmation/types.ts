@@ -7,6 +7,8 @@ import {CheckpointWithHex} from "../store.js";
 export type FastConfirmationBalanceSource = {
   state: IBeaconStateView | null;
   balances: EffectiveBalanceIncrements;
+  /** Active balances of the checkpoint state, taken while it was cached, for when `state` is null */
+  activeBalances?: ActiveBalances | null;
 };
 
 export type BalanceSourceCacheKey = IBeaconStateView | EffectiveBalanceIncrements;
@@ -34,6 +36,9 @@ type IFastConfirmationAuxStore = {
   previousEpochObservedJustifiedBalances: EffectiveBalanceIncrements;
   currentEpochObservedJustifiedBalances: EffectiveBalanceIncrements;
   previousEpochGreatestUnrealizedBalances: EffectiveBalanceIncrements;
+  previousEpochObservedJustifiedActiveBalances?: ActiveBalances | null;
+  currentEpochObservedJustifiedActiveBalances?: ActiveBalances | null;
+  previousEpochGreatestUnrealizedActiveBalances?: ActiveBalances | null;
   stateGetter: ForkChoiceStateGetter;
 };
 

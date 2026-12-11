@@ -17,6 +17,7 @@ import {
   computeSafetyThreshold,
   findLatestConfirmedDescendant,
   getAttestationScore,
+  getCurrentBalanceSource,
   getCurrentTargetScore,
   getEquivocationScore,
   getNodeSupportBetweenSlots,
@@ -1109,5 +1110,67 @@ describe("fast confirmation", () => {
     expect(store.currentEpochObservedJustifiedCheckpoint.rootHex).toBe(greatestUnrealizedRoot);
     expect(store.previousEpochObservedJustifiedBalances).toBe(currentObservedBalances);
     expect(store.currentEpochObservedJustifiedBalances).toBe(greatestUnrealizedBalances);
+  });
+
+  it("keeps slashed active validators in the weights after the checkpoint state leaves the cache", () => {
+    // Validator 1 is slashed but still active: the spec weights count it, the vote balances do not
+    const state = makeState(4, 32, [], [1]);
+    const greatestUnrealizedRoot = rootFromNumber(21);
+    const store = makeStore(ZERO_ROOT, ZERO_ROOT, ZERO_ROOT, 0, 0, ZERO_ROOT, ZERO_ROOT, state);
+    const blocks = [makeBlock(0, ZERO_ROOT, {blockRoot: ZERO_ROOT})];
+    const unrealized = {epoch: 0, rootHex: greatestUnrealizedRoot};
+    const zeroInactiveBalances = state.getEffectiveBalanceIncrementsZeroInactive();
+    const rule = new FastConfirmationRule(store, null);
+    for (const slot of [SLOTS_PER_EPOCH - 1, SLOTS_PER_EPOCH] as Slot[]) {
+      const ctx = makeContext(slot, ZERO_ROOT, blocks, new Map(), unrealized, state, [], zeroInactiveBalances);
+      rule.onSlotStartAfterPastAttestationsApplied(ctx);
+    }
+    expect(store.currentEpochObservedJustifiedCheckpoint.rootHex).toBe(greatestUnrealizedRoot);
+
+    // The checkpoint state leaves the cache, the head state stays
+    store.stateGetter = (opts) => (opts.checkpoint ? null : state);
+    const ctx = makeContext((SLOTS_PER_EPOCH + 3) as Slot, ZERO_ROOT, blocks, new Map(), unrealized, state);
+    const cache = createFastConfirmationCache();
+    const balanceSource = getCurrentBalanceSource(store, cache);
+    const startSlot = (SLOTS_PER_EPOCH + 1) as Slot;
+    const endSlot = (SLOTS_PER_EPOCH + 2) as Slot;
+
+    expect(balanceSource.state).toBeNull();
+    expect(getTotalActiveBalance(balanceSource, cache)).toBe(4 * 32);
+    expect(computeCommitteeWeightBetweenSlots(ctx, store, cache, balanceSource, startSlot, endSlot)).toBe(gwei(4 * 32));
+  });
+
+  it("keeps the active balances snapshot when the same evicted checkpoint rotates again", () => {
+    // Validator 1 is slashed but still active: the spec weights count it, the vote balances do not
+    const state = makeState(4, 32, [], [1]);
+    const greatestUnrealizedRoot = rootFromNumber(21);
+    const store = makeStore(ZERO_ROOT, ZERO_ROOT, ZERO_ROOT, 0, 0, ZERO_ROOT, ZERO_ROOT, state);
+    const blocks = [makeBlock(0, ZERO_ROOT, {blockRoot: ZERO_ROOT})];
+    const unrealized = {epoch: 0, rootHex: greatestUnrealizedRoot};
+    const zeroInactiveBalances = state.getEffectiveBalanceIncrementsZeroInactive();
+    const rule = new FastConfirmationRule(store, null);
+    const rotate = (epoch: number): void => {
+      for (const slot of [(epoch + 1) * SLOTS_PER_EPOCH - 1, (epoch + 1) * SLOTS_PER_EPOCH] as Slot[]) {
+        const ctx = makeContext(slot, ZERO_ROOT, blocks, new Map(), unrealized, state, [], zeroInactiveBalances);
+        rule.onSlotStartAfterPastAttestationsApplied(ctx);
+      }
+    };
+
+    // First rotation takes the snapshot while the checkpoint state is cached
+    rotate(0);
+    // The checkpoint state leaves the cache, then the same checkpoint rotates again
+    store.stateGetter = (opts) => (opts.checkpoint ? null : state);
+    rotate(1);
+    expect(store.currentEpochObservedJustifiedCheckpoint.rootHex).toBe(greatestUnrealizedRoot);
+
+    const ctx = makeContext((2 * SLOTS_PER_EPOCH + 3) as Slot, ZERO_ROOT, blocks, new Map(), unrealized, state);
+    const cache = createFastConfirmationCache();
+    const balanceSource = getCurrentBalanceSource(store, cache);
+    const startSlot = (2 * SLOTS_PER_EPOCH + 1) as Slot;
+    const endSlot = (2 * SLOTS_PER_EPOCH + 2) as Slot;
+
+    expect(balanceSource.state).toBeNull();
+    expect(getTotalActiveBalance(balanceSource, cache)).toBe(4 * 32);
+    expect(computeCommitteeWeightBetweenSlots(ctx, store, cache, balanceSource, startSlot, endSlot)).toBe(gwei(4 * 32));
   });
 });
