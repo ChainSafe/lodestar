@@ -15,7 +15,6 @@ const Epoch = types.primitive.Epoch.Type;
 
 const state_transition = @import("state_transition");
 const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
-const computeEpochAtSlot = state_transition.computeEpochAtSlot;
 const getStateSlotFromBytes = state_transition.getStateSlotFromBytes;
 const getLastProcessedSlotFromStateBytes = state_transition.getLastProcessedSlotFromStateBytes;
 const STATE_SLOTS_PREFIX_LEN = state_transition.STATE_SLOTS_PREFIX_LEN;
@@ -122,10 +121,9 @@ fn isSafeCheckpointState(state_bytes: []const u8, epoch: Epoch) bool {
     const is_crcs = last_processed == state_slot;
     const is_prcs = state_slot > 0 and last_processed == state_slot - 1;
     if (!is_crcs and !is_prcs) return false;
-    // Division first: a huge on-disk epoch must read unsafe, not overflow the multiply below.
-    if (computeEpochAtSlot(state_slot) != epoch) return false;
+    const expected_slot = computeStartSlotAtEpoch(epoch) catch return false;
     // at epoch boundary (subsumes the slot % SLOTS_PER_EPOCH == 0 check).
-    return state_slot == computeStartSlotAtEpoch(epoch);
+    return state_slot == expected_slot;
 }
 
 /// In-memory datastore for tests. Backed by an insertion-ordered map so `readKeys` yields a stable

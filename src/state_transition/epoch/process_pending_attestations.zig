@@ -34,7 +34,7 @@ pub fn processPendingAttestations(
         return;
     }
 
-    const actual_target_block_root = try getBlockRootAtSlot(fork, state, computeStartSlotAtEpoch(epoch), diag);
+    const actual_target_block_root = try getBlockRootAtSlot(fork, state, try computeStartSlotAtEpoch(epoch), diag);
     for (0..attestations.len) |i| {
         const att = attestations[i];
         // Ignore empty BitArray, from spec test minimal/phase0/epoch_processing/participation_record_updates updated_participation_record

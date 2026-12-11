@@ -353,7 +353,9 @@ pub fn getBlockRoot(self: *BeaconStateView, epoch_arg: js.Number) !js.Uint8Array
     defer self.finishState();
     const epoch_value: u64 = try epoch_arg.toSafeInteger();
 
-    const slot_ = st.computeStartSlotAtEpoch(epoch_value);
+    const slot_ = st.computeStartSlotAtEpoch(epoch_value) catch {
+        return throwNullAs(js.Uint8Array, "INVALID_SLOT", "Can only get block root in the past");
+    };
 
     var diagnostics: st.Diagnostics = .{};
     const result = switch (cached_state.state.forkSeq()) {
@@ -384,7 +386,9 @@ pub fn getBlockRootAtEpoch(self: *BeaconStateView, epoch_arg: js.Number) !js.Uin
     const cached_state = try self.acquireState();
     defer self.finishState();
     const epoch_value: u64 = try epoch_arg.toSafeInteger();
-    const slot_ = st.computeStartSlotAtEpoch(epoch_value);
+    const slot_ = st.computeStartSlotAtEpoch(epoch_value) catch {
+        return throwNullAs(js.Uint8Array, "INVALID_EPOCH", "Can only get block root in the past");
+    };
 
     var diagnostics: st.Diagnostics = .{};
     const result = switch (cached_state.state.forkSeq()) {
@@ -1786,7 +1790,7 @@ pub fn getEpochPTCs(self: *BeaconStateView, epoch_arg: js.Number) !js.Array {
     const epoch_value = epoch_arg.toSafeInteger() catch return error.InvalidEpoch;
     const current_epoch = cached_state.epoch_cache.epoch;
     if (epoch_value != current_epoch and epoch_value != current_epoch + 1) return error.EpochOutOfRange;
-    const start_slot = std.math.mul(u64, epoch_value, preset.SLOTS_PER_EPOCH) catch return error.InvalidEpoch;
+    const start_slot = st.computeStartSlotAtEpoch(epoch_value) catch return error.InvalidEpoch;
     const result = try js.env().createArrayWithLength(preset.SLOTS_PER_EPOCH);
     var committee: [preset.PTC_SIZE]u64 = undefined;
     for (0..preset.SLOTS_PER_EPOCH) |i| {

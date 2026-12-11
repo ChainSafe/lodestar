@@ -1,3 +1,4 @@
+const std = @import("std");
 const preset = @import("preset").preset;
 const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const types = @import("consensus_types");
@@ -25,15 +26,16 @@ pub fn computeCheckpointEpochAtStateSlot(slot: Slot) Epoch {
 }
 
 pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
+    return slot % preset.SLOTS_PER_EPOCH;
 }
 
-pub fn computeStartSlotAtEpoch(epoch: Epoch) Slot {
-    return epoch * preset.SLOTS_PER_EPOCH;
+pub fn computeStartSlotAtEpoch(epoch: Epoch) error{Overflow}!Slot {
+    return std.math.mul(Slot, epoch, preset.SLOTS_PER_EPOCH);
 }
 
-pub fn computeEndSlotAtEpoch(epoch: Epoch) Slot {
-    return computeStartSlotAtEpoch(epoch + 1) - 1;
+pub fn computeEndSlotAtEpoch(epoch: Epoch) error{Overflow}!Slot {
+    const start_slot = try computeStartSlotAtEpoch(epoch);
+    return std.math.add(Slot, start_slot, preset.SLOTS_PER_EPOCH - 1);
 }
 
 pub fn computeActivationExitEpoch(epoch: Epoch) Epoch {
@@ -119,4 +121,8 @@ pub fn computeSyncPeriodAtEpoch(epoch: Epoch) SyncPeriod {
 
 pub fn isStartSlotOfEpoch(slot: Slot) bool {
     return slot % preset.SLOTS_PER_EPOCH == 0;
+}
+
+test {
+    _ = @import("epoch_test.zig");
 }

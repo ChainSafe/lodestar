@@ -25,7 +25,27 @@ pub fn getBlockRootAtSlot(comptime fork: ForkSeq, state: *BeaconState(fork), slo
 }
 
 pub fn getBlockRoot(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, diag: ?*Diagnostics) !*const [32]u8 {
-    return getBlockRootAtSlot(fork, state, computeStartSlotAtEpoch(epoch), diag);
+    const slot = computeStartSlotAtEpoch(epoch) catch return error.SlotTooBig;
+    return getBlockRootAtSlot(fork, state, slot, diag);
+}
+
+test "getBlockRoot returns SlotTooBig on overflowing epoch" {
+    const std = @import("std");
+    const allocator = std.testing.allocator;
+    const Node = @import("persistent_merkle_tree").Node;
+    const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
+
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 180_000 });
+    defer pool.deinit();
+
+    var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
+    defer test_state.deinit();
+
+    const state = test_state.cached_state.state;
+    const result = switch (state.forkSeq()) {
+        inline else => |f| getBlockRoot(f, state.castToFork(f), std.math.maxInt(Epoch), null),
+    };
+    try std.testing.expectError(error.SlotTooBig, result);
 }
 
 // TODO: getTemporaryBlockHeader

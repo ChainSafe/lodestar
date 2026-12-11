@@ -20,7 +20,7 @@ pub fn generateElectraBlock(allocator: Allocator, cached_state: *CachedBeaconSta
     const att_index = 0;
     const att_block_root = try getBlockRootAtSlot(.electra, fork_state, att_slot, null);
     const target_epoch = cached_state.epoch_cache.epoch;
-    const target_epoch_slot = computeStartSlotAtEpoch(target_epoch);
+    const target_epoch_slot = try computeStartSlotAtEpoch(target_epoch);
     var source_checkpoint: types.phase0.Checkpoint.Type = undefined;
     try state.currentJustifiedCheckpoint(&source_checkpoint);
 

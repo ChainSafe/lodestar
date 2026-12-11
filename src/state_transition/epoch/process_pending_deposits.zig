@@ -35,7 +35,7 @@ pub fn processPendingDeposits(
     const deposit_balance_to_consume = try state.depositBalanceToConsume();
     const churn_limit = if (comptime fork.gte(.gloas)) getActivationBalanceChurnLimit(epoch_cache) else getActivationExitChurnLimit(epoch_cache);
     const available_for_processing = deposit_balance_to_consume + churn_limit;
-    const finalized_slot = computeStartSlotAtEpoch(try state.finalizedEpoch());
+    const finalized_slot = try computeStartSlotAtEpoch(try state.finalizedEpoch());
 
     var processed_amount: u64 = 0;
     var next_deposit_index: u64 = 0;
