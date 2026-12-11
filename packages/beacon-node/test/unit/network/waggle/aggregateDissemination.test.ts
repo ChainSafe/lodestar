@@ -16,6 +16,7 @@ import {
   AggregateDissemination,
   AggregateDisseminationCallbacks,
   AggregateIncompleteNotification,
+  MAX_PUSH_SHARE,
   PUSH_PEERS,
   REQUEST_DELAY_MS,
   TICK_INTERVAL_MS,
@@ -62,6 +63,7 @@ type Node = {
     push: ReturnType<typeof vi.fn>;
     advertise: ReturnType<typeof vi.fn>;
     forget: ReturnType<typeof vi.fn>;
+    peerCount: ReturnType<typeof vi.fn>;
     penalize: ReturnType<typeof vi.fn>;
   };
   /** Applies the header verdicts asked for, which the beacon node gives asynchronously */
@@ -99,6 +101,7 @@ function createNode(telemetryEnabled = false): Node {
     push: vi.fn(),
     advertise: vi.fn(),
     forget: vi.fn(),
+    peerCount: vi.fn(() => 4),
     penalize: vi.fn(),
   };
   const engine = new AggregateDissemination(
@@ -184,6 +187,30 @@ describe("network / waggle / AggregateDissemination", () => {
       expect(count, `pushes of chunk ${index}`).toBe(PUSH_PEERS);
     }
     expect(decodeMetadata(origin.engine.getMetadata(objectId, peers[3]))).toEqual({have: allChunks, request: []});
+  });
+
+  it("a peer is pushed at most MAX_PUSH_SHARE times its even share and still gets the chunk it asks for", () => {
+    const peerCount = 32;
+    const origin = node();
+    origin.callbacks.peerCount.mockReturnValue(peerCount);
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+    const [peer, other] = peers;
+
+    const pushed: number[] = [];
+    for (;;) {
+      const sent = origin.engine.getPieces(objectId, undefined, peer);
+      if (sent === undefined) break;
+      pushed.push(decodePiece(sent.pieces).chunk.index);
+    }
+    expect(pushed).toHaveLength((TOTAL_PROOF_CHUNKS * PUSH_PEERS * MAX_PUSH_SHARE) / peerCount);
+    expect(origin.engine.getPieces(objectId, undefined, other), "another peer is still pushed chunks").toBeDefined();
+
+    const asked = allChunks.find((index) => !pushed.includes(index)) as number;
+    expect(origin.engine.onPeerMetadata({from: peer, objectId, metadata: encodeMetadata(pushed, [asked])})).toBe(
+      "track"
+    );
+    const served = origin.engine.getPieces(objectId, undefined, peer);
+    expect(decodePiece((served as {pieces: Uint8Array}).pieces).chunk.index).toBe(asked);
   });
 
   it("a node that pushes nothing serves the chunk it is asked for", () => {

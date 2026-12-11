@@ -24,6 +24,11 @@ const WAGGLE_FRAME_HEADROOM = 1024;
 const FIRST_ANNOUNCEMENTS_PER_SECOND = 4 * MAX_COMMITTEES_PER_SLOT_PQ * AGGREGATORS_PER_COMMITTEE;
 /** One step sends a peer one chunk, so no push needs more steps than this */
 const MAX_PUSH_STEPS = PUSH_PEERS * TOTAL_PROOF_CHUNKS;
+/**
+ * A step sends one chunk to each peer it reaches, and every chunk is pushed to `PUSH_PEERS` peers,
+ * so a step can start on this many peers. With fewer, all chunks go to the first peers reached.
+ */
+const PUSH_FANOUT = PUSH_PEERS * TOTAL_PROOF_CHUNKS;
 
 export function waggleTopicAtBoundary(config: BeaconConfig, boundary: ForkBoundary): string {
   const forkDigestHex = config.forkBoundary2ForkDigestHex(boundary);
@@ -158,6 +163,7 @@ export class Eth2Waggle {
       forget: (objectId) => {
         this.waggle.forget(topic, objectId);
       },
+      peerCount: () => this.waggle.getSubscribers(topic).length,
       penalize: (peer, reason) => {
         this.logger.debug("Penalizing waggle peer", {peer, reason});
         this.reportPeer(peer, PeerAction.MidToleranceError, reason);
@@ -177,7 +183,7 @@ export class Eth2Waggle {
         onMetadata: engine.onMetadata,
         onPeerMetadata: engine.onPeerMetadata,
       },
-      {publishFanout: PUSH_PEERS, metadataFanout: Number.POSITIVE_INFINITY}
+      {publishFanout: PUSH_FANOUT, metadataFanout: Number.POSITIVE_INFINITY}
     );
     this.logger.info("Subscribed waggle aggregate topic", {topic});
   }

@@ -31,6 +31,8 @@ export const REQUEST_DELAY_MS = 100;
 export const REQUEST_TIMEOUT_MS = 500;
 export const REQUEST_TIMEOUT_PER_BYTE_US = 16;
 export const TICK_INTERVAL_MS = 50;
+/** A peer is pushed at most this many times its even share of the chunks of an aggregate */
+export const MAX_PUSH_SHARE = 2;
 
 /** How long a requested chunk is waited for before it is requested again, sized for the largest chunk */
 export function requestRefreshMs(): number {
@@ -74,6 +76,8 @@ export interface AggregateDisseminationCallbacks {
   advertise(objectId: Uint8Array): void;
   /** Drop what waggle keeps for the object: the engine does not track it, or stopped tracking it */
   forget(objectId: Uint8Array): void;
+  /** How many peers are subscribed to the topic */
+  peerCount(): number;
   /** The peer sent data that cannot come from an honest node */
   penalize(peer: string, reason: string): void;
 }
@@ -84,6 +88,8 @@ type PeerAggregateState = {
   /** Chunks the peer is known to hold: those it announced, sent to us, or got from us */
   have: boolean[];
   sentChunks: Set<number>;
+  /** How many chunks were pushed to the peer, not counting those it asked for */
+  pushed: number;
   sentHeader: boolean;
   receivedChunks: Set<number>;
   /** Chunks the peer asked us for and has not got yet */
@@ -134,7 +140,8 @@ type ChunkOutcome = "gained" | "duplicate" | "invalid";
  *
  * - Push: each chunk goes to `PUSH_PEERS` peers that are not known to hold it. The aggregator
  *   pushes all of its chunks, every other node only those it gets within `PUSH_PHASE_MS` of the
- *   first one.
+ *   first one. No peer is pushed more than `MAX_PUSH_SHARE` times its even share of the chunks,
+ *   so that they spread over the peers.
  * - Announce: every peer not known to hold every chunk is told our `have`, at most once per
  *   `ANNOUNCE_INTERVAL_MS`.
  * - Request: each peer is asked for one chunk at a time among those it announced, the chunk the
@@ -313,7 +320,14 @@ export class AggregateDissemination {
       if (index === null) {
         return undefined;
       }
+      const maxPushes = Math.ceil(
+        (TOTAL_PROOF_CHUNKS * PUSH_PEERS * MAX_PUSH_SHARE) / Math.max(1, this.callbacks.peerCount())
+      );
+      if (peerState.pushed >= maxPushes) {
+        return undefined;
+      }
       aggregate.pushCount[index]++;
+      peerState.pushed++;
     }
 
     const chunk = aggregate.chunks[index];
@@ -755,6 +769,7 @@ export class AggregateDissemination {
         announced: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
         have: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
         sentChunks: new Set(),
+        pushed: 0,
         sentHeader: false,
         receivedChunks: new Set(),
         request: new Array<boolean>(TOTAL_PROOF_CHUNKS).fill(false),
