@@ -10,6 +10,7 @@ test "Heze preserves generalized indices across removed and added fields" {
         try std.testing.expect(comptime heze.BeaconState.hasField(field));
         try std.testing.expect(comptime heze.ExecutionRequests.hasField(field));
     }
+    try std.testing.expect(comptime heze.ExecutionRequests.hasField("sweep_thresholds"));
     inline for (heze.BeaconState.fields) |field| {
         if (comptime gloas.BeaconState.hasField(field.name)) {
             try std.testing.expectEqual(comptime gloas.BeaconState.getFieldGindex(field.name), comptime heze.BeaconState.getFieldGindex(field.name));

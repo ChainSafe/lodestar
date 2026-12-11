@@ -21,7 +21,7 @@ pub fn processSetSweepThresholdRequest(
     if (validator_index >= try state.validatorsCount()) return;
 
     var validators = try state.validators();
-    var validator = try validators.get(@intCast(validator_index));
+    var validator = try validators.getReadonly(@intCast(validator_index));
     var withdrawal_credentials = (try validator.getFieldRoot("withdrawal_credentials")).*;
     if (!hasCompoundingWithdrawalCredential(&withdrawal_credentials)) return;
     if (!std.mem.eql(u8, withdrawal_credentials[12..], &request.source_address)) return;
@@ -36,7 +36,8 @@ pub fn processSetSweepThresholdRequest(
     if (threshold > preset.MAX_EFFECTIVE_BALANCE_ELECTRA) return;
 
     setSweepThreshold(&withdrawal_credentials, threshold);
-    try validator.setValue("withdrawal_credentials", &withdrawal_credentials);
+    var mutable_validator = try validators.get(@intCast(validator_index));
+    try mutable_validator.setValue("withdrawal_credentials", &withdrawal_credentials);
 }
 
 test {
