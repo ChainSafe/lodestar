@@ -225,10 +225,6 @@ export function getCachedBeaconState<T extends BeaconStateAllForks>(
   // TreeViewDU.clone() creates a new object that does not have the attached cache
   const viewDUClone = cachedState.clone.bind(cachedState);
 
-  /**
-   * Uncommitted changes are not carried over, so commit the state first: caches the clone shares, such as the PQ
-   * registration positions, would describe the parent's uncommitted lists
-   */
   function clone(this: T & BeaconStateCache, dontTransferCache?: boolean): T & BeaconStateCache {
     const viewDUCloned = viewDUClone(dontTransferCache);
 
