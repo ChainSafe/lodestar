@@ -1,6 +1,6 @@
-//! JS binding for `swap_or_not_shuffle` and the committee sampling built on
-//! it. Function names and argument order match `@chainsafe/swap-or-not-shuffle`;
-//! errors surface as Zig error names, like the other bindings here.
+//! JS binding for the `swap_or_not_shuffle` module. Function names and
+//! argument order match `@chainsafe/swap-or-not-shuffle`; errors surface as
+//! Zig error names, like the other bindings here.
 
 const std = @import("std");
 const builtin = @import("builtin");

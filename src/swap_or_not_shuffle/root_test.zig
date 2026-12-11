@@ -1,7 +1,6 @@
 //! Vector provenance:
 //!  - shuffle round-trip and the 100-index spec vector: the upstream repo's
 //!    unit tests (test/unit/shuffle.test.ts)
-//!  - ComputeShuffledIndex vectors: Lodestar's earlier Zig implementation
 //!  - out-of-range wrapping vector: captured from @chainsafe/swap-or-not-shuffle
 //!    v1.2.1 (see the test)
 //!  - validation-order and error-path cases: written for this port; the

@@ -1,5 +1,4 @@
 //! Vector provenance:
-//!  - proposer and sync-committee vectors: Lodestar's earlier Zig implementation
 //!  - validation-order and error-path cases: written for this port; the
 //!    reference crashes on those inputs, so it has no equivalent
 
