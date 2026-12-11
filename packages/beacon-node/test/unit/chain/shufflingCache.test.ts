@@ -3,7 +3,11 @@ import {computeCommitteePubkeys, releaseCommitteePubkeys} from "@lodestar/native
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {BeaconStateView, EpochShuffling} from "@lodestar/state-transition";
 import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
-import {ShufflingCache, ShufflingPromiseCancelReason} from "../../../src/chain/shufflingCache.js";
+import {
+  ShufflingCache,
+  ShufflingCacheErrorCode,
+  ShufflingPromiseCancelReason,
+} from "../../../src/chain/shufflingCache.js";
 
 vi.mock("@lodestar/native/committee-pubkeys", {spy: true});
 
@@ -141,26 +145,48 @@ describe("ShufflingCache", () => {
     expect(shufflingCache.getSync(currentEpoch, currentDecisionRoot)).toEqual(state.epochCtx.currentShuffling);
   });
 
-  it("cancelPromise should resolve waiters with null and remove the promise", async () => {
+  it("cancelPromise should fail waiters and keep a failed item", async () => {
     shufflingCache.insertPromise(currentEpoch, "0x00");
     shufflingCache.insertPromise(currentEpoch, "0x01");
     const shufflingRequest = shufflingCache.get(currentEpoch, "0x00");
 
     shufflingCache.cancelPromise(currentEpoch, "0x00", ShufflingPromiseCancelReason.regenError);
 
-    expect(await shufflingRequest).toBeNull();
-    expect(await shufflingCache.get(currentEpoch, "0x00")).toBeNull();
-    // the cancelled promise does not count toward the max promises anymore
+    await expect(shufflingRequest).rejects.toThrow(ShufflingCacheErrorCode.REGEN_FAILED);
+    await expect(shufflingCache.get(currentEpoch, "0x00")).rejects.toThrow(ShufflingCacheErrorCode.REGEN_FAILED);
+    expect(shufflingCache.getSync(currentEpoch, "0x00")).toBeNull();
+    expect(shufflingCache.has(currentEpoch, "0x00")).toBe(false);
+    // the failed item does not count toward the max promises
     expect(() => shufflingCache.insertPromise(currentEpoch, "0x02")).not.toThrow();
   });
 
-  it("pruning an epoch should resolve its pending promises with null", async () => {
+  it("all waiters of a failed regen should fail until the shuffling is set", async () => {
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
+    shufflingCache.insertPromise(currentEpoch, currentDecisionRoot);
+    const shufflingRequests = Array.from({length: 3}, () => shufflingCache.get(currentEpoch, currentDecisionRoot));
+
+    shufflingCache.cancelPromise(currentEpoch, currentDecisionRoot, ShufflingPromiseCancelReason.regenError);
+
+    for (const [i, result] of (await Promise.allSettled(shufflingRequests)).entries()) {
+      expect(result.status, `waiter ${i} should fail`).toBe("rejected");
+      expect((result as PromiseRejectedResult).reason.type.code).toBe(ShufflingCacheErrorCode.REGEN_FAILED);
+    }
+    await expect(shufflingCache.get(currentEpoch, currentDecisionRoot)).rejects.toThrow(
+      ShufflingCacheErrorCode.REGEN_FAILED
+    );
+
+    shufflingCache.processState(new BeaconStateView(state));
+
+    expect(await shufflingCache.get(currentEpoch, currentDecisionRoot)).toEqual(state.epochCtx.currentShuffling);
+  });
+
+  it("pruning an epoch should fail its pending promises", async () => {
     shufflingCache.insertPromise(currentEpoch, "0x00");
     const shufflingRequest = shufflingCache.get(currentEpoch, "0x00");
 
     shufflingCache["set"](shufflingAtEpoch(currentEpoch + 1), "0x01");
 
-    expect(await shufflingRequest).toBeNull();
+    await expect(shufflingRequest).rejects.toThrow(ShufflingCacheErrorCode.REGEN_FAILED);
   });
 
   it("should return shuffling from promise", async () => {
