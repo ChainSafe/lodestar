@@ -16,12 +16,18 @@ export type DeltasResult = {
   // below is for active validators
   unchangedVoteValidators: number;
   newVoteValidators: number;
+  /** Whether every validator was visited, the counts above only cover visited validators */
+  isFullPass: boolean;
 };
 
 /**
  * Returns a list of `attestationDeltas`, where there is one delta for each of the indices in `indices`
  *
  * The attestationDeltas are formed by a change between `oldBalances` and `newBalances`, and/or a change of vote in `votes`.
+ *
+ * `changedVotes` limits the pass to the validators whose bit is set (bit `i & 31` of word `i >>> 5`). It must
+ * cover every validator whose `voteNextIndices` entry changed or who became equivocating since the previous
+ * call. It is ignored when `newBalances !== oldBalances`, so balance arrays must never be mutated in place.
  *
  * ## Errors
  *
@@ -33,7 +39,8 @@ export function computeDeltas(
   voteNextIndices: VoteIndex[],
   oldBalances: EffectiveBalanceIncrements,
   newBalances: EffectiveBalanceIncrements,
-  equivocatingIndices: Set<ValidatorIndex>
+  equivocatingIndices: Set<ValidatorIndex>,
+  changedVotes: Uint32Array | null = null
 ): DeltasResult {
   if (voteCurrentIndices.length !== voteNextIndices.length) {
     throw new Error(
@@ -52,8 +59,12 @@ export function computeDeltas(
   // avoid creating new variables in the loop to potentially reduce GC pressure
   let oldBalance: number, newBalance: number;
   let currentIndex: VoteIndex, nextIndex: VoteIndex;
+  // Without a vote or balance change the full pass leaves every other validator untouched
+  const changed = newBalances === oldBalances ? changedVotes : null;
   // sort equivocating indices to avoid Set.has() in the loop
   const equivocatingArray = Array.from(equivocatingIndices).sort((a, b) => a - b);
+  // A number past the last equivocator, comparing against undefined slows down the loop
+  equivocatingArray.push(Number.MAX_SAFE_INTEGER);
   let equivocatingIndex = 0;
   let equivocatingValidatorIndex = equivocatingArray[equivocatingIndex];
 
@@ -63,7 +74,16 @@ export function computeDeltas(
   let unchangedVoteValidators = 0;
   let newVoteValidators = 0;
 
-  for (let vIndex = 0; vIndex < voteNextIndices.length; vIndex++) {
+  for (
+    let vIndex = changed === null ? 0 : nextSetBit(changed, 0);
+    vIndex < voteNextIndices.length;
+    vIndex = changed === null ? vIndex + 1 : nextSetBit(changed, vIndex + 1)
+  ) {
+    // Visiting only the changed validators skips indices, move the cursor past skipped equivocators
+    while (equivocatingValidatorIndex < vIndex) {
+      equivocatingIndex++;
+      equivocatingValidatorIndex = equivocatingArray[equivocatingIndex];
+    }
     currentIndex = voteCurrentIndices[vIndex];
     nextIndex = voteNextIndices[vIndex];
 
@@ -159,5 +179,23 @@ export function computeDeltas(
     newInactiveValidators,
     unchangedVoteValidators,
     newVoteValidators,
+    isFullPass: changed === null,
   };
+}
+
+/** Index of the first set bit at or after `from`, or `Number.MAX_SAFE_INTEGER` if there is none */
+function nextSetBit(bits: Uint32Array, from: number): number {
+  let word = from >>> 5;
+  if (word >= bits.length) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  let value = bits[word] & (-1 << (from & 31));
+  while (value === 0) {
+    word++;
+    if (word >= bits.length) {
+      return Number.MAX_SAFE_INTEGER;
+    }
+    value = bits[word];
+  }
+  return (word << 5) + 31 - Math.clz32(value & -value);
 }

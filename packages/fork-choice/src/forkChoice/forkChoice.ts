@@ -91,6 +91,8 @@ export type UpdateAndGetHeadOpt =
 
 // the initial vote epoch for all validators
 const INIT_VOTE_SLOT: Slot = 0;
+const MAX_CHANGED_VOTES_DIVISOR = 16;
+const NEW_VALIDATOR_CAPACITY = 32_768;
 
 /**
  * Provides an implementation of "Ethereum Consensus -- Beacon Chain Fork Choice":
@@ -124,6 +126,14 @@ export class ForkChoice implements IForkChoice {
   private readonly voteCurrentIndices: VoteIndex[];
   private readonly voteNextIndices: VoteIndex[];
   private readonly voteNextSlots: Slot[];
+  /**
+   * Bitset of the validators whose vote changed since the last `computeDeltas()`, so it only visits those.
+   * Null forces a full pass.
+   */
+  private changedVotes: Uint32Array | null = null;
+  private changedVoteCount = 0;
+  /** Size of the add-only `equivocatingIndices` at the last `computeDeltas()` */
+  private equivocatingCount = 0;
 
   /**
    * Attestations that arrived at the current slot and must be queued for later processing.
@@ -579,8 +589,6 @@ export class ForkChoice implements IForkChoice {
    * Run the fork choice rule to determine the head.
    * Update the head cache.
    *
-   * Very expensive function (400ms / run as of Aug 2021). Call when the head really needs to be re-calculated.
-   *
    * ## Specification
    *
    * Is equivalent to:
@@ -588,6 +596,15 @@ export class ForkChoice implements IForkChoice {
    * https://github.com/ethereum/consensus-specs/blob/v1.1.10/specs/phase0/fork-choice.md#get_head
    */
   updateHead(): ProtoBlock {
+    this.head = this.computeHead();
+    return this.head;
+  }
+
+  /**
+   * Spec `get_head`: applies the pending vote, balance and boost changes to the scores and returns the
+   * head, without replacing the cached head that callers compare the next head against
+   */
+  private computeHead(): ProtoBlock {
     // balances is not changed but votes are changed
 
     // NOTE: In current Lodestar metrics, 100% of forkChoiceRequests this.synced = false.
@@ -601,6 +618,11 @@ export class ForkChoice implements IForkChoice {
     const newBalances = this.fcStore.justified.balances;
     const computeDeltasMetrics = this.metrics?.forkChoice.computeDeltas;
 
+    // New equivocators can come from any writer of the store, a full pass removes their votes
+    const equivocatingIndices = this.fcStore.equivocatingIndices;
+    const changedVotes = equivocatingIndices.size === this.equivocatingCount ? this.changedVotes : null;
+    this.equivocatingCount = equivocatingIndices.size;
+
     const timer = computeDeltasMetrics?.duration.startTimer();
     const {
       attestationDeltas,
@@ -609,23 +631,36 @@ export class ForkChoice implements IForkChoice {
       newInactiveValidators,
       unchangedVoteValidators,
       newVoteValidators,
+      isFullPass,
     } = computeDeltas(
       this.protoArray.nodes.length,
       this.voteCurrentIndices,
       this.voteNextIndices,
       oldBalances,
       newBalances,
-      this.fcStore.equivocatingIndices
+      equivocatingIndices,
+      changedVotes
     );
     timer?.();
+
+    // Validators that can activate before a full pass has to grow the bitset
+    const changedVotesLength = Math.ceil((this.voteNextIndices.length + NEW_VALIDATOR_CAPACITY) / 32);
+    if (this.changedVotes === null || this.changedVotes.length < changedVotesLength) {
+      this.changedVotes = new Uint32Array(changedVotesLength);
+    } else {
+      this.changedVotes.fill(0);
+    }
+    this.changedVoteCount = 0;
 
     computeDeltasMetrics?.deltasCount.set(attestationDeltas.length);
     computeDeltasMetrics?.zeroDeltasCount.set(attestationDeltas.filter((d) => d === 0).length);
     computeDeltasMetrics?.equivocatingValidators.set(equivocatingValidators);
-    computeDeltasMetrics?.oldInactiveValidators.set(oldInactiveValidators);
-    computeDeltasMetrics?.newInactiveValidators.set(newInactiveValidators);
-    computeDeltasMetrics?.unchangedVoteValidators.set(unchangedVoteValidators);
     computeDeltasMetrics?.newVoteValidators.set(newVoteValidators);
+    if (isFullPass) {
+      computeDeltasMetrics?.oldInactiveValidators.set(oldInactiveValidators);
+      computeDeltasMetrics?.newInactiveValidators.set(newInactiveValidators);
+      computeDeltasMetrics?.unchangedVoteValidators.set(unchangedVoteValidators);
+    }
 
     this.balances = newBalances;
 
@@ -677,9 +712,9 @@ export class ForkChoice implements IForkChoice {
     }
 
     // findHead returns the ProtoNode representing the head
-    this.head = this.protoArray.findHead(this.fcStore.justified.checkpoint.rootHex, currentSlot);
+    const head = this.protoArray.findHead(this.fcStore.justified.checkpoint.rootHex, currentSlot);
     this.updateHeadSlot = currentSlot;
-    return this.head;
+    return head;
   }
 
   /**
@@ -835,7 +870,8 @@ export class ForkChoice implements IForkChoice {
       isTimely &&
       // only boost the first block we see
       this.proposerBoostRoot === null &&
-      this.isProposerBoostSameDependentRoot(this.head.blockRoot, parentRootHex);
+      // Spec on_block compares against get_head(store), the cached head misses votes applied since it was computed
+      this.isProposerBoostSameDependentRoot(this.computeHead().blockRoot, parentRootHex);
     // Candidate boost root used for protoArray.onBlock's best-child weighting. Committed to the
     // store only after the insertion succeeds.
     const proposerBoostRoot = isProposerBoostBlock ? blockRootHex : this.proposerBoostRoot;
@@ -1205,12 +1241,9 @@ export class ForkChoice implements IForkChoice {
       // Process any attestations that might now be eligible before running FCR for this slot.
       this.processAttestationQueue();
       const didRecomputeHead = this.runFastConfirmation();
-
-      // An epoch-boundary checkpoint pull-up can move the head's dependent root and stale the cached
-      // head before block 0 of the new epoch is imported, making isProposerBoostSameDependentRoot()
-      // wrong for that block. Recompute the head so it reflects the new checkpoint and the queued
-      // votes — unless fast confirmation already did, to avoid a redundant head calculation.
-      if (didUpdateCheckpoints && !didRecomputeHead) {
+      // The tick applies queued votes, drops the proposer boost and, at an epoch boundary, pulls up
+      // checkpoints. Each can move the head before the next block arrives
+      if (!didRecomputeHead) {
         this.updateHead();
       }
 
@@ -2238,6 +2271,21 @@ export class ForkChoice implements IForkChoice {
       ? nextSlot > existingNextSlot
       : computeEpochAtSlot(nextSlot) > computeEpochAtSlot(existingNextSlot);
     if (existingNextSlot === INIT_VOTE_SLOT || isNewerVote) {
+      const changedVotes = this.changedVotes;
+      if (changedVotes !== null && this.voteNextIndices[validatorIndex] !== nextIndex) {
+        const word = validatorIndex >>> 5;
+        const bit = 1 << (validatorIndex & 31);
+        // Past this many changes a full pass is cheaper than visiting the changed validators
+        if (
+          word >= changedVotes.length ||
+          this.changedVoteCount > this.voteNextIndices.length / MAX_CHANGED_VOTES_DIVISOR
+        ) {
+          this.changedVotes = null;
+        } else if ((changedVotes[word] & bit) === 0) {
+          changedVotes[word] |= bit;
+          this.changedVoteCount++;
+        }
+      }
       // nextIndex is transfered to currentIndex in computeDeltas()
       this.voteNextIndices[validatorIndex] = nextIndex;
       this.voteNextSlots[validatorIndex] = nextSlot;

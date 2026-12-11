@@ -1,4 +1,5 @@
 import {beforeAll, bench, describe} from "@chainsafe/benchmark";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {EffectiveBalanceIncrements, getEffectiveBalanceIncrementsZeroed} from "@lodestar/state-transition";
 import {computeDeltas} from "../../../src/protoArray/computeDeltas.js";
 import {NULL_VOTE_INDEX} from "../../../src/protoArray/interface.js";
@@ -57,5 +58,36 @@ describe("computeDeltas", () => {
         },
       });
     }
+
+    // One slot's committee changes its vote between two head updates, spread over the registry
+    const changedValidators = Array.from(
+      {length: Math.floor(numValidator / SLOTS_PER_EPOCH)},
+      (_, i) => (i * 7919) % numValidator
+    );
+    const changedVotes = new Uint32Array(Math.ceil(numValidator / 32));
+    const voteCurrentIndices = Array.from({length: numValidator}, () => Math.floor(numProtoNode / 2));
+    const voteNextIndices = voteCurrentIndices.slice();
+    bench({
+      id: `computeDeltas ${numValidator} validators ${changedValidators.length} changed`,
+      beforeEach: () => {
+        for (const i of changedValidators) {
+          voteCurrentIndices[i] = Math.floor(numProtoNode / 2);
+          voteNextIndices[i] = Math.floor(numProtoNode / 2) + 1;
+          changedVotes[i >>> 5] |= 1 << (i & 31);
+        }
+        return {voteCurrentIndices, voteNextIndices};
+      },
+      fn: ({voteCurrentIndices, voteNextIndices}) => {
+        computeDeltas(
+          numProtoNode,
+          voteCurrentIndices,
+          voteNextIndices,
+          oldBalances,
+          oldBalances,
+          new Set([1, 2, 3, 4, 5]),
+          changedVotes
+        );
+      },
+    });
   }
 });
