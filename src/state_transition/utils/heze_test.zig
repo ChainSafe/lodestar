@@ -2,6 +2,7 @@ const std = @import("std");
 const Node = @import("persistent_merkle_tree").Node;
 const ct = @import("consensus_types");
 const c = @import("constants");
+const preset = @import("preset").preset;
 const config_module = @import("config");
 const bls = @import("bls");
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
@@ -252,4 +253,48 @@ test "Heze PQ uniqueness holds after the shared registrants are cleared" {
     try fixture.register(cached, 1, pqData(0xa0, 2));
 
     try expectRegistrations(cached, &.{.{ .validator_index = 0, .pq_data = pqData(0xa0, 1) }});
+}
+
+test "Heze PQ registrants are cleared once overwrites outgrow the registrations" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    const parent = fixture.cached;
+    const registrants = &fixture.pubkeys.pq_registrants;
+    const max_count = 2 * validator_count + preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD + 1;
+
+    try fixture.register(parent, 1, pqData(0xa0, 1));
+    try parent.state.castToFork(.heze).commit();
+    const child = try parent.clone(std.testing.allocator, .{});
+    defer {
+        child.deinit();
+        std.testing.allocator.destroy(child);
+    }
+
+    // Only the parent keeps key 0xa0
+    try fixture.register(child, 1, pqData(0xc0, 1));
+    const generation = registrants.generation;
+    var first_key: [72]u8 = undefined;
+    for (0..max_count) |i| {
+        var pq_data = pqData(0xb0, 1);
+        std.mem.writeInt(u64, pq_data[0..8], i, .little);
+        if (i == 0) first_key = pq_data;
+        try fixture.register(child, 0, pq_data);
+        try std.testing.expect(registrants.countUnlocked() <= max_count);
+    }
+    try std.testing.expect(registrants.generation != generation);
+
+    // Each state still sees validator 1's key after the clear
+    try fixture.register(child, 0, pqData(0xc0, 2));
+    try fixture.register(parent, 2, pqData(0xa0, 2));
+    try expectRegistrations(parent, &.{.{ .validator_index = 1, .pq_data = pqData(0xa0, 1) }});
+    // A key validator 0 replaced is free again
+    try fixture.register(child, 1, first_key);
+
+    var last_key = pqData(0xb0, 1);
+    std.mem.writeInt(u64, last_key[0..8], max_count - 1, .little);
+    try expectRegistrations(child, &.{
+        .{ .validator_index = 1, .pq_data = first_key },
+        .{ .validator_index = 0, .pq_data = last_key },
+    });
 }

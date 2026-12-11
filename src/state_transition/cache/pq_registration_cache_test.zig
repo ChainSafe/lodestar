@@ -7,7 +7,7 @@ const PqPubkey = pq_registration_cache.PqPubkey;
 fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: PqPubkey) ![]u64 {
     var out: std.ArrayListUnmanaged(u64) = .empty;
     errdefer out.deinit(std.testing.allocator);
-    try registrants.getRegistrants(std.testing.allocator, std.testing.io, pq_pubkey, &out);
+    try registrants.getRegistrantsUnlocked(std.testing.allocator, pq_pubkey, &out);
     return out.toOwnedSlice(std.testing.allocator);
 }
 
@@ -17,10 +17,10 @@ test "PqPubkeyRegistrants keeps every validator that registered a PQ public key 
     const key_a: PqPubkey = @splat(0xaa);
     const key_b: PqPubkey = @splat(0xbb);
 
-    try registrants.add(std.testing.io, key_a, 3);
-    try registrants.add(std.testing.io, key_a, 7);
-    try registrants.add(std.testing.io, key_a, 3);
-    try registrants.add(std.testing.io, key_b, 3);
+    try registrants.addUnlocked(key_a, 3);
+    try registrants.addUnlocked(key_a, 7);
+    try registrants.addUnlocked(key_a, 3);
+    try registrants.addUnlocked(key_b, 3);
 
     const of_a = try registrantsOf(&registrants, key_a);
     defer std.testing.allocator.free(of_a);
@@ -41,11 +41,12 @@ test "PqPubkeyRegistrants clear drops registrants and starts a new generation" {
     defer registrants.deinit();
     const key: PqPubkey = @splat(0xaa);
 
-    try registrants.add(std.testing.io, key, 1);
-    const generation = registrants.currentGeneration(std.testing.io);
+    try registrants.addUnlocked(key, 1);
+    const generation = registrants.generation;
     try registrants.clear(std.testing.io);
 
-    try std.testing.expect(registrants.currentGeneration(std.testing.io) != generation);
+    try std.testing.expect(registrants.generation != generation);
+    try std.testing.expectEqual(@as(usize, 0), registrants.countUnlocked());
     const of_key = try registrantsOf(&registrants, key);
     defer std.testing.allocator.free(of_key);
     try std.testing.expectEqual(@as(usize, 0), of_key.len);

@@ -9,6 +9,7 @@ import {
   FAR_FUTURE_EPOCH,
   ForkName,
   ForkSeq,
+  MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
   MIN_DEPOSIT_AMOUNT,
   PAYLOAD_BUILDER_VERSION,
   SLOTS_PER_EPOCH,
@@ -25,6 +26,7 @@ import {
   processParentExecutionPayload,
 } from "../../../src/block/processParentExecutionPayload.js";
 import {processValidatorPqRegistrationRequest} from "../../../src/block/processValidatorPqRegistrationRequest.js";
+import {pqPubkeyRegistrants} from "../../../src/cache/pqRegistrationCache.js";
 import {createCachedBeaconState} from "../../../src/index.js";
 import {CachedBeaconStateHeze} from "../../../src/types.js";
 import {initiateBuilderExit} from "../../../src/util/gloas.js";
@@ -294,6 +296,42 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       removeValidatorPqRegistration(state, 1);
       register(state, 0, pqData(0xa0, 3));
       expectRegistrations(state, [{validatorIndex: 0, pqData: pqData(0xa0, 3)}]);
+    });
+
+    it("clears the shared registrants once overwrites outgrow the registrations", () => {
+      const parent = buildHezeState();
+      parent.validators.get(2).withdrawalCredentials = makeWithdrawalCredentials(
+        ETH1_ADDRESS_WITHDRAWAL_PREFIX,
+        new Uint8Array(20).fill(0x33)
+      );
+      register(parent, 1, pqData(0xa0, 1));
+      parent.commit();
+      const child = parent.clone();
+      // Only the parent keeps key 0xa0
+      register(child, 1, pqData(0xc0, 1));
+
+      const maxCount = 2 * parent.validators.length + MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD + 1;
+      const generation = pqPubkeyRegistrants.generation;
+      const keys: Uint8Array[] = [];
+      for (let i = 0; i < maxCount; i++) {
+        const data = pqData(0xb0, 1);
+        new DataView(data.buffer).setUint32(0, i, true);
+        keys.push(data);
+        register(child, 0, data);
+        expect(pqPubkeyRegistrants.count).toBeLessThanOrEqual(maxCount);
+      }
+      expect(pqPubkeyRegistrants.generation).not.toBe(generation);
+
+      // Each state still sees validator 1's key after the clear
+      register(child, 0, pqData(0xc0, 2));
+      register(parent, 2, pqData(0xa0, 2));
+      expectRegistrations(parent, [{validatorIndex: 1, pqData: pqData(0xa0, 1)}]);
+      // A key validator 0 replaced is free again
+      register(child, 1, keys[0]);
+      expectRegistrations(child, [
+        {validatorIndex: 1, pqData: keys[0]},
+        {validatorIndex: 0, pqData: keys[maxCount - 1]},
+      ]);
     });
   });
 
