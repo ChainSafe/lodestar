@@ -83,7 +83,7 @@ pub fn processParentExecutionPayload(
     var requests_root: [32]u8 = undefined;
     if (comptime fork.gte(.heze)) {
         const parent_bid_slot = try parent_bid.get("slot");
-        if (config.forkSeq(parent_bid_slot).lt(.heze)) {
+        if (computeEpochAtSlot(parent_bid_slot) < config.chain.HEZE_FORK_EPOCH) {
             if (requests.validator_pq_registrations.items.len != 0 or requests.builder_pq_registrations.items.len != 0) {
                 try Diagnostics.fail(
                     diag,

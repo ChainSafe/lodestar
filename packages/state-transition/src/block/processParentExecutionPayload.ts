@@ -37,7 +37,7 @@ export function processParentExecutionPayload(
   }
 
   let requestsRoot: Uint8Array;
-  if (fork >= ForkSeq.heze && state.config.getForkSeq(parentBid.slot) < ForkSeq.heze) {
+  if (fork >= ForkSeq.heze && computeEpochAtSlot(parentBid.slot) < state.config.HEZE_FORK_EPOCH) {
     // Parent was FULL before the fork -- its bid commits to the Gloas type
     const hezeRequests = requests as heze.ExecutionRequests;
     if (hezeRequests.validatorPqRegistrations.length !== 0 || hezeRequests.builderPqRegistrations.length !== 0) {
