@@ -721,10 +721,14 @@ export function validateBlockByRangeResponse(
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const slot = block.message.slot;
-    if (limitAttesterSlashingIndices && block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)) {
+    const fork = config.getForkName(slot);
+    if (
+      limitAttesterSlashingIndices &&
+      isForkPostGloas(fork) &&
+      block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+    ) {
       throw new DownloadByRangeError({code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED, slot});
     }
-    const fork = config.getForkName(slot);
     if (isForkPostDeneb(fork)) {
       const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
       const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));

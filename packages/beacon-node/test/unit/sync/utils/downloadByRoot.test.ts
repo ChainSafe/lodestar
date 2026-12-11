@@ -152,9 +152,9 @@ describe("downloadByRoot.ts", () => {
     });
 
     it("checks the requested root before applying the attester slashing limit", async () => {
-      const block = ssz.capella.SignedBeaconBlock.defaultValue();
-      block.message.slot = slots.capella;
-      const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      const slashing = ssz.gloas.AttesterSlashing.defaultValue();
       slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
       block.message.body.attesterSlashings = [slashing];
       const chain = getChain();

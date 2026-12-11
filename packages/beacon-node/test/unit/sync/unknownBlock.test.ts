@@ -1331,14 +1331,15 @@ describe("UnknownBlockSync", () => {
     function setupSignatureTest(
       servedBlocks: Map<PeerIdStr, phase0.SignedBeaconBlock[]>,
       finalizedSlot = 0,
-      limitAttesterSlashingIndices = false
+      limitAttesterSlashingIndices = false,
+      config = sigConfig
     ) {
       const emitter = new ChainEventEmitter();
       const networkEvents = new NetworkEventBus();
       const clock = new ClockStopped(1);
       const custodyConfig = {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig;
       const seenBlockInputCache = new SeenBlockInput({
-        config: sigConfig,
+        config,
         custodyConfig,
         clock,
         chainEvents: emitter,
@@ -1370,7 +1371,7 @@ describe("UnknownBlockSync", () => {
       } as unknown as INetwork;
 
       const chainForTest = {
-        config: sigConfig,
+        config,
         emitter,
         clock,
         genesisTime: 0,
@@ -1395,7 +1396,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
       } as unknown as IBeaconChain;
 
-      const svc = new BlockInputSync(sigConfig, network, chainForTest, logger, null, defaultSyncOptions);
+      const svc = new BlockInputSync(config, network, chainForTest, logger, null, defaultSyncOptions);
       svc.subscribeToNetwork();
       const connect = (peer: PeerIdStr): void => {
         connectedPeers.add(peer);
@@ -1499,18 +1500,22 @@ describe("UnknownBlockSync", () => {
       }
     });
 
-    it("drops an oversized slashing by root without retrying or reporting the peer", async () => {
+    it("drops a Gloas block with an oversized slashing by root without retrying or reporting the peer", async () => {
+      const gloasConfig = createBeaconConfig(
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0},
+        Buffer.alloc(32, 0x01)
+      );
       const peer = await getRandPeerIdStr();
-      const unsignedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
-      unsignedBlock.message.slot = 1;
-      unsignedBlock.message.parentRoot = parentRoot;
-      const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = 1;
+      block.message.parentRoot = parentRoot;
+      const slashing = ssz.gloas.AttesterSlashing.defaultValue();
       slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
-      unsignedBlock.message.body.attesterSlashings = [slashing];
-      const block = resign(unsignedBlock, 0);
-      const rootHex = getRootHex(block);
+      block.message.body.attesterSlashings = [slashing];
+      const rootHex = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message));
       const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot, bls} =
-        setupSignatureTest(new Map([[peer, [block]]]), 0, true);
+        setupSignatureTest(new Map(), 0, true, gloasConfig);
+      sendBeaconBlocksByRoot.mockResolvedValue([block]);
       const verifySignatureSets = vi.spyOn(bls, "verifySignatureSets");
 
       try {

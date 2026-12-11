@@ -100,7 +100,11 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
   }
 
-  if (chain.opts.limitAttesterSlashingIndices && block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)) {
+  if (
+    chain.opts.limitAttesterSlashingIndices &&
+    isForkPostGloas(fork) &&
+    block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+  ) {
     throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
   }
 

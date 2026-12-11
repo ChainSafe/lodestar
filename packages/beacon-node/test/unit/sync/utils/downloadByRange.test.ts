@@ -441,31 +441,37 @@ describe("downloadByRange request errors", () => {
 });
 
 describe("attester slashing limit", () => {
+  const gloasConfig = createChainForkConfig({FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+
   it.each([
-    {count: 512, enabled: true, accepted: true},
-    {count: 513, enabled: true, accepted: false},
-    {count: 513, enabled: false, accepted: true},
-  ])("range response with $count indices, flag=$enabled, accepted=$accepted", async ({count, enabled, accepted}) => {
-    const block = ssz.phase0.SignedBeaconBlock.defaultValue();
-    const slashing = ssz.phase0.AttesterSlashing.defaultValue();
-    slashing.attestation2.attestingIndices = Array.from({length: count}, (_, i) => i);
-    block.message.body.attesterSlashings = [slashing];
-    const result = downloadByRange({
-      config,
-      limitAttesterSlashingIndices: enabled,
-      network: {sendBeaconBlocksByRange: async () => [block]} as Partial<INetwork> as INetwork,
-      logger: testLogger(),
-      peerIdStr: "peer",
-      blocksRequest: {startSlot: 0, count: 1, step: 1},
-    });
-    if (accepted) {
-      expect((await result).result.responses.validatedBlocks?.[0].block).toBe(block);
-    } else {
-      await expect(result).rejects.toMatchObject({
-        type: {code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED, slot: 0},
+    {gloas: true, count: 512, enabled: true, accepted: true},
+    {gloas: true, count: 513, enabled: true, accepted: false},
+    {gloas: true, count: 513, enabled: false, accepted: true},
+    {gloas: false, count: 513, enabled: true, accepted: true},
+  ])(
+    "range response with $count indices, gloas=$gloas, flag=$enabled, accepted=$accepted",
+    async ({gloas, count, enabled, accepted}) => {
+      const block = (gloas ? ssz.gloas : ssz.phase0).SignedBeaconBlock.defaultValue();
+      const slashing = ssz.gloas.AttesterSlashing.defaultValue();
+      slashing.attestation2.attestingIndices = Array.from({length: count}, (_, i) => i);
+      block.message.body.attesterSlashings = [slashing];
+      const result = downloadByRange({
+        config: gloas ? gloasConfig : config,
+        limitAttesterSlashingIndices: enabled,
+        network: {sendBeaconBlocksByRange: async () => [block]} as Partial<INetwork> as INetwork,
+        logger: testLogger(),
+        peerIdStr: "peer",
+        blocksRequest: {startSlot: 0, count: 1, step: 1},
       });
+      if (accepted) {
+        expect((await result).result.responses.validatedBlocks?.[0].block).toBe(block);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          type: {code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED, slot: 0},
+        });
+      }
     }
-  });
+  );
 });
 
 describe("block commitment limit", () => {

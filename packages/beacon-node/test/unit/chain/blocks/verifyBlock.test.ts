@@ -29,23 +29,24 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     vi.clearAllMocks();
   });
 
-  it("checks even later blocks of a segment for oversized attestations before BLS verification", async () => {
-    const chain = getMockedBeaconChain();
+  it("checks even later Gloas blocks of a segment for oversized attestations before BLS verification", async () => {
+    const config = createChainForkConfig({...configDef, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+    const chain = getMockedBeaconChain({config});
     chain.opts.limitAttesterSlashingIndices = true;
     const blocks = [1, 2].map((slot) => {
-      const block = ssz.electra.SignedBeaconBlock.defaultValue();
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
       block.message.slot = slot;
       if (slot === 2) {
-        const slashing = ssz.electra.AttesterSlashing.defaultValue();
+        const slashing = ssz.gloas.AttesterSlashing.defaultValue();
         slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
         slashing.attestation2.attestingIndices = [0];
         block.message.body.attesterSlashings = [slashing];
       }
-      return BlockInputPreData.createFromBlock({
+      return BlockInputNoData.createFromBlock({
         block,
-        blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
-        forkName: ForkName.electra,
-        daOutOfRange: true,
+        blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.gloas,
+        daOutOfRange: false,
         source: BlockInputSource.byRange,
         seenTimestampSec: 0,
       });
@@ -58,6 +59,29 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     });
     expect(chain.regen.getPreState).not.toHaveBeenCalled();
     expect(verifyBlocksSignatures).not.toHaveBeenCalled();
+  });
+
+  it("does not limit attester slashing indices before Gloas", async () => {
+    const chain = getMockedBeaconChain();
+    chain.opts.limitAttesterSlashingIndices = true;
+    const block = ssz.electra.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const slashing = ssz.electra.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+    slashing.attestation2.attestingIndices = [0];
+    block.message.body.attesterSlashings = [slashing];
+    const blockInput = BlockInputPreData.createFromBlock({
+      block,
+      blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
+      forkName: ForkName.electra,
+      daOutOfRange: true,
+      source: BlockInputSource.byRange,
+      seenTimestampSec: 0,
+    });
+    await expect(
+      verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {})
+    ).rejects.not.toMatchObject({type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED}});
+    expect(chain.regen.getPreState).toHaveBeenCalled();
   });
 
   it.each([

@@ -1,3 +1,4 @@
+import {isForkPostGloas} from "@lodestar/params";
 import {
   assertValidAttesterSlashing,
   getAttesterSlashableIndices,
@@ -29,7 +30,11 @@ export async function validateAttesterSlashing(
   attesterSlashing: AttesterSlashing,
   prioritizeBls = false
 ): Promise<[Domain, Domain]> {
-  if (chain.opts.limitAttesterSlashingIndices && exceedsAttesterSlashingLimit(attesterSlashing)) {
+  if (
+    chain.opts.limitAttesterSlashingIndices &&
+    isForkPostGloas(chain.config.getForkName(chain.clock.currentSlot)) &&
+    exceedsAttesterSlashingLimit(attesterSlashing)
+  ) {
     throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.TOO_MANY_INDICES});
   }
 

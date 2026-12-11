@@ -66,7 +66,10 @@ export async function verifyBlocksInEpoch(
 
   if (this.opts.limitAttesterSlashingIndices) {
     for (const block of blocks) {
-      if (block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)) {
+      if (
+        this.config.getForkSeq(block.message.slot) >= ForkSeq.gloas &&
+        block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+      ) {
         throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
       }
     }

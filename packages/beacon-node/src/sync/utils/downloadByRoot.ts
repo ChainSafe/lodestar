@@ -298,6 +298,7 @@ export async function fetchAndValidateBlock({
   }
   if (
     chain.opts.limitAttesterSlashingIndices &&
+    isForkPostGloas(config.getForkName(slot)) &&
     block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
   ) {
     throw new DownloadByRootError({
