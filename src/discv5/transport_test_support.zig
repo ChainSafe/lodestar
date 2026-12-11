@@ -19,7 +19,6 @@ pub const Pair = struct {
     record_b: enr.Record,
     transport_a: Transport,
     transport_b: Transport,
-    candidate_id: types.NodeId,
 
     pub fn init(self: *Pair, io: std.Io, call_timeout_ms: u64, install_session: bool) !void {
         self.io = io;
@@ -63,48 +62,4 @@ pub const Pair = struct {
         self.transport_b.deinit(std.testing.allocator, self.io);
         self.transport_a.deinit(std.testing.allocator, self.io);
     }
-
-    pub fn fillBucket(self: *Pair) !void {
-        const incumbent_peer = endpoint(&self.record_b);
-        try std.testing.expect(types.logDistance(
-            &self.record_a.node_id,
-            &self.record_b.node_id,
-        ) > 8);
-        try std.testing.expectEqual(
-            RoutingTable.PutResult.inserted,
-            try self.transport_a.engine.confirmPeer(&incumbent_peer, &self.record_b, 0),
-        );
-        for (1..RoutingTable.bucket_size) |index| {
-            const node_id = variantNodeId(self.record_b.node_id, @intCast(index));
-            const address = address4(10, @intCast(index), 0, 1, @intCast(10_000 + index));
-            var record = fakeRecord(node_id, address, 0);
-            const peer = types.Endpoint{ .node_id = node_id, .address = address };
-            try std.testing.expectEqual(
-                RoutingTable.PutResult.inserted,
-                try self.transport_a.engine.confirmPeer(&peer, &record, @intCast(index)),
-            );
-        }
-        self.candidate_id = variantNodeId(self.record_b.node_id, RoutingTable.bucket_size);
-        const candidate_address = address4(10, 200, 0, 1, 10_200);
-        var candidate_record = fakeRecord(self.candidate_id, candidate_address, 0);
-        const candidate_peer = types.Endpoint{
-            .node_id = self.candidate_id,
-            .address = candidate_address,
-        };
-        const pending = try self.transport_a.engine.confirmPeer(&candidate_peer, &candidate_record, 20);
-        switch (pending) {
-            .pending => |node_id| try std.testing.expectEqualSlices(
-                u8,
-                &self.record_b.node_id,
-                &node_id,
-            ),
-            else => return error.TestUnexpectedResult,
-        }
-    }
 };
-
-fn variantNodeId(base: types.NodeId, salt: u8) types.NodeId {
-    var result = base;
-    result[31] ^= salt;
-    return result;
-}

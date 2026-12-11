@@ -5,8 +5,8 @@ const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const Lookup = @import("Lookup.zig");
-const Maintenance = @import("Maintenance.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
+const Revalidation = @import("Revalidation.zig");
 const enr = @import("identity/enr.zig");
 const SocketPair = @import("udp").SocketPair;
 const types = @import("types.zig");
@@ -116,10 +116,10 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) E
     return .{ .started = true };
 }
 
-pub fn startMaintenance(self: *Transport, io: std.Io, maintenance: *Maintenance, now_ms: u64) (Error || Maintenance.Error)!StartResult {
-    const started = try maintenance.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
+pub fn startRevalidation(self: *Transport, io: std.Io, revalidation: *Revalidation, now_ms: u64) Error!StartResult {
+    const started = try revalidation.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
     self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
-        const failed = maintenance.onFailure(&self.engine, started.call.handle, now_ms, .local);
+        const failed = revalidation.onFailure(&self.engine, started.call.handle);
         std.debug.assert(failed);
         return .{ .started = true, .failure = err };
     };

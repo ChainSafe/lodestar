@@ -144,11 +144,9 @@ pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
     core.channel.sessions.install(peer, &active, 0);
 }
 
-pub fn pendingCount(table: *const RoutingTable) usize {
+pub fn replacementCount(table: *const RoutingTable) usize {
     var count_value: usize = 0;
-    for (table.pending) |candidate| {
-        if (candidate != null) count_value += 1;
-    }
+    for (table.num_replacements) |length| count_value += length;
     return count_value;
 }
 

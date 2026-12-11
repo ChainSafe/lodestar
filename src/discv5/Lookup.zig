@@ -78,7 +78,7 @@ pub fn init(
     candidates: *Candidates,
     local_id: types.NodeId,
     target: types.NodeId,
-    seeds: []const RoutingTable.Entry,
+    seeds: []const RoutingTable.Node,
     ip_mode: types.Mode,
 ) void {
     std.debug.assert(seeds.len <= result_max);
@@ -168,7 +168,7 @@ pub fn startNext(
 
 /// Adds discovered records as candidates and, on the terminal fragment, confirms the responder
 /// in routing. A responder whose routing entry was removed while the call was in flight stays
-/// out: its newer record superseded that entry.
+/// out.
 pub fn onResponse(
     self: *Lookup,
     core: *Engine,
@@ -255,7 +255,7 @@ pub fn cancel(self: *Lookup, core: *Engine) void {
     self.finish_reason = .cancelled;
 }
 
-fn addSeed(self: *Lookup, seed: *const RoutingTable.Entry) void {
+fn addSeed(self: *Lookup, seed: *const RoutingTable.Node) void {
     std.debug.assert(std.mem.eql(u8, &seed.peer.node_id, &seed.record.node_id));
     std.debug.assert(!std.mem.eql(u8, &seed.peer.node_id, &self.local_id));
     std.debug.assert(self.findCandidate(&seed.peer.node_id) == null);

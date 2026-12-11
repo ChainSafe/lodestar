@@ -384,13 +384,6 @@ fn receiveAuthenticated(
         &authenticated.nonce,
     );
     self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, event == .response);
-    // Persist hints before Transport consumes requests; no host event forwarding
-    // is needed, and a busy maintenance controller cannot lose the advertisement.
-    switch (decoded) {
-        .ping => |ping| self.routing.noteEnrSequence(&authenticated.peer, ping.enr_sequence),
-        .pong => |pong| self.routing.noteEnrSequence(&authenticated.peer, pong.enr_sequence),
-        else => {},
-    }
     return .{ .accepted = .{ .event = event } };
 }
 

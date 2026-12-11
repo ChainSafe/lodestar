@@ -1,7 +1,6 @@
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Transport = @import("Transport.zig");
-const Maintenance = @import("Maintenance.zig");
 const Lookup = @import("Lookup.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
@@ -13,66 +12,6 @@ const endpoint = test_support.endpoint;
 const driver = @import("driver.zig");
 const fault_io = @import("fault_io");
 const SocketPair = @import("udp").SocketPair;
-
-test "transport inbound PING refreshes ENR through FINDNODE zero even while maintenance is busy" {
-    const enr = @import("identity/enr.zig");
-    for ([_]bool{ false, true }) |busy| {
-        var pair: Pair = undefined;
-        try pair.init(std.testing.io, 1_000, true);
-        defer pair.deinit();
-        const now = Transport.monotonicMilliseconds(std.testing.io);
-        var controller: Maintenance = undefined;
-        try controller.init(now - 10, .{ .probe_interval_ms = 1, .stale_after_ms = 300_000, .retry_interval_ms = 1 }, .ip4);
-        defer controller.cancel(&pair.transport_a.engine);
-        var out: [1280]u8 = undefined;
-        var occupied: ?ActiveCalls.Handle = null;
-        if (busy) {
-            const other_key = try test_support.keyPair(3);
-            const other = try enr.Record.initTrusted(&other_key, 1, address4(203, 3, 1, 1, 9000));
-            _ = try pair.transport_a.engine.routing.addKnown(&endpoint(&other), &other);
-            const call = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now)).?;
-            occupied = call.call.handle;
-        }
-        _ = try pair.transport_a.engine.routing.upsertContact(&endpoint(&pair.record_b), &pair.record_b);
-        const key_b = try test_support.keyPair(0x22);
-        const updated = try enr.Record.initTrusted(&key_b, 2, pair.record_b.endpoint().?);
-        try pair.transport_b.engine.channel.updateLocalRecord(&updated);
-        const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{2}), .enr_sequence = 2 } };
-        const ping_handle = try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &ping, now);
-        var expired: [4]ActiveCalls.Expired = undefined;
-        const answered = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
-        try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
-        try std.testing.expectEqual(@as(?u64, null), pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
-        const pong = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
-        try std.testing.expectEqual(ping_handle, pong.datagram.accepted.response.matched.handle);
-        try std.testing.expect(pong.datagram.accepted.response.matched.response == .pong);
-        var fetch_ms = pong.now_ms;
-        if (occupied) |handle| {
-            try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{3}), pong.now_ms)) == null);
-            try std.testing.expect(controller.onFailure(&pair.transport_a.engine, handle, pong.now_ms, .local));
-            fetch_ms += controller.config.retry_interval_ms;
-            const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{5}), fetch_ms)).?;
-            try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, fetch_ms, .local));
-        }
-        const fetch = try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{4}), fetch_ms);
-        try std.testing.expect(fetch != null);
-        var decode: message.DecodeScratch = .{};
-        const request = try message.Message.decode(pair.transport_a.engine.calls.requestBytes(fetch.?.call.handle).?, &decode);
-        try std.testing.expect(request == .find_node);
-        try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
-        try pair.transport_a.transmit(std.testing.io, fetch.?.peer.address, null, out[0..fetch.?.call.packet_length]);
-        const nodes_sent = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
-        try std.testing.expectEqual(@as(u8, 1), nodes_sent.datagram.accepted.answered);
-        const nodes = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(100) });
-        try std.testing.expectEqual(fetch.?.call.handle, nodes.datagram.accepted.response.matched.handle);
-        try std.testing.expect(controller.onResponse(&pair.transport_a.engine, &nodes.datagram.accepted.response, nodes.now_ms).consumed);
-        const retained = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
-        try std.testing.expectEqual(@as(u64, 2), retained.record.sequence);
-        try std.testing.expectEqualSlices(u8, updated.slice(), retained.record.slice());
-        try std.testing.expectEqual(@as(?u64, nodes.now_ms), retained.last_verified_ms);
-        try std.testing.expectEqual(.incoming, retained.direction);
-    }
-}
 
 test "transport rejects missing expiry storage before advancing" {
     var instance: Transport = undefined;
@@ -199,56 +138,6 @@ test "transport settles authenticated responses despite spoofed response exhaust
     try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 }
 
-test "maintenance bounds local replacement probe retries without blocking transport receive" {
-    var setup_io: test_support.ManualIo = .{};
-    var pair: Pair = undefined;
-    try pair.init(setup_io.io(), 1_000, true);
-    defer pair.deinit();
-    try pair.fillBucket();
-    var controller: Maintenance = undefined;
-    try controller.init(0, .{}, .ip4);
-    defer controller.cancel(&pair.transport_a.engine);
-    var out: [1_280]u8 = undefined;
-    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0)).?;
-    try std.testing.expect(controller.onFailure(&pair.transport_a.engine, started.call.handle, 0, .local));
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-    try std.testing.expectEqual(@as(usize, 1), test_support.pendingCount(&pair.transport_a.engine.routing));
-    for (0..32) |_| try std.testing.expect((try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 999)) == null);
-    setup_io.now_ms = 999;
-    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff}, .truncated = true };
-    var expired: [4]ActiveCalls.Expired = undefined;
-    const received = try driver.step(&pair.transport_a, setup_io.io(), &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(types.RejectReason.oversized_datagram, received.datagram.rejected);
-    try std.testing.expect(received.failure == null);
-    const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000)).?;
-    try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 1_000, .local));
-    try std.testing.expect(controller.pending == null);
-    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
-    try std.testing.expect(pair.transport_a.engine.routing.contains(&started.peer.node_id));
-    try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-}
-
-test "maintenance keeps the incumbent when one replacement probe failed locally and one expired" {
-    var setup_io: test_support.ManualIo = .{};
-    var pair: Pair = undefined;
-    try pair.init(setup_io.io(), 1_000, true);
-    defer pair.deinit();
-    try pair.fillBucket();
-    var controller: Maintenance = undefined;
-    try controller.init(0, .{}, .ip4);
-    defer controller.cancel(&pair.transport_a.engine);
-    var out: [1_280]u8 = undefined;
-    const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), 0)).?;
-    try std.testing.expect(controller.onFailure(&pair.transport_a.engine, started.call.handle, 0, .local));
-    const retry = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{2}), 1_000)).?;
-    try std.testing.expect(controller.onFailure(&pair.transport_a.engine, retry.call.handle, 2_000, .expired));
-    try std.testing.expect(controller.pending == null);
-    try std.testing.expectEqual(@as(usize, 0), test_support.pendingCount(&pair.transport_a.engine.routing));
-    try std.testing.expect(pair.transport_a.engine.routing.contains(&started.peer.node_id));
-    try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.candidate_id));
-}
-
 test "transport reports truncation alongside already produced expiries" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
@@ -352,30 +241,6 @@ test "transport send failure releases lookup call ownership" {
     }
 }
 
-test "transport send failure releases maintenance call ownership" {
-    for ([_]std.Io.net.Socket.SendError{ error.SystemResources, error.AddressFamilyUnsupported }) |send_failure| {
-        var setup_io: test_support.ManualIo = .{};
-        var pair: Pair = undefined;
-        try pair.init(setup_io.io(), 1_000, true);
-        defer pair.deinit();
-        _ = try pair.transport_a.engine.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
-        var maintenance: Maintenance = undefined;
-        try maintenance.init(0, .{ .probe_interval_ms = 1, .stale_after_ms = 1 }, .ip4);
-        defer maintenance.cancel(&pair.transport_a.engine);
-        var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
-        const result = try pair.transport_a.startMaintenance(faults.io(), &maintenance, 1);
-        try std.testing.expect(result.started);
-        try std.testing.expectEqual(if (send_failure == error.SystemResources) error.SystemResources else error.DestinationUnreachable, result.failure.?);
-        try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-        try std.testing.expect(maintenance.pending == null);
-        try std.testing.expect(!pair.transport_a.engine.calls.isPeerBusy(&pair.record_b.node_id));
-        try std.testing.expectEqual(@as(?u64, 0), pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.last_verified_ms);
-        var expired: [4]ActiveCalls.Expired = undefined;
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(2_000, &expired));
-    }
-}
-
 test "transport advance expires at supplied time without reading the host clock" {
     var host: test_support.ManualIo = .{ .now_ms = 9999 };
     var pair: Pair = undefined;
@@ -397,37 +262,6 @@ test "transport advance expires at supplied time without reading the host clock"
     try std.testing.expectEqual(error.Canceled, due.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.receive, due.failure.?.stage);
     try std.testing.expectEqual(@as(usize, 0), faults.clock_calls);
-}
-
-test "a local send failure after an endpoint move is retried on the retry interval" {
-    const enr = @import("identity/enr.zig");
-    var setup_io: test_support.ManualIo = .{};
-    var pair: Pair = undefined;
-    try pair.init(setup_io.io(), 1_000, true);
-    defer pair.deinit();
-    const core = &pair.transport_a.engine;
-    _ = try core.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
-    var moved_address = pair.record_b.endpoint().?;
-    moved_address.ip4.port = if (moved_address.ip4.port == 65_535) 65_534 else moved_address.ip4.port + 1;
-    const moved = try enr.Record.initTrusted(&try test_support.keyPair(0x22), 2, moved_address);
-    _ = try core.routing.upsertContact(&endpoint(&moved), &moved);
-    try std.testing.expectEqual(@as(?u64, null), core.routing.get(&moved.node_id).?.last_verified_ms);
-
-    var maintenance: Maintenance = undefined;
-    try maintenance.init(0, .{}, .ip4);
-    defer maintenance.cancel(core);
-    var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = error.SystemResources };
-    const refused = try pair.transport_a.startMaintenance(faults.io(), &maintenance, 1_000);
-    try std.testing.expect(refused.started);
-    try std.testing.expectEqual(@as(?Transport.Error, error.SystemResources), refused.failure);
-    try std.testing.expectEqual(@as(u64, 0), core.routing.get(&moved.node_id).?.probe_after_ms);
-
-    const retry_ms = 1_000 + maintenance.config.retry_interval_ms;
-    try std.testing.expect(!(try pair.transport_a.startMaintenance(setup_io.io(), &maintenance, retry_ms - 1)).started);
-    const retried = try pair.transport_a.startMaintenance(setup_io.io(), &maintenance, retry_ms);
-    try std.testing.expect(retried.started);
-    try std.testing.expectEqual(@as(?Transport.Error, null), retried.failure);
-    try std.testing.expectEqual(endpoint(&moved), maintenance.pending.?.entry.peer);
 }
 
 test "transport preserves challenge resends, admission, and handshake delivery" {
