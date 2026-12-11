@@ -1,3 +1,4 @@
+import {MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD} from "@lodestar/params";
 import {BLSPubkey, ValidatorIndex, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
@@ -40,7 +41,7 @@ function getMutablePqRegistrationPositions(state: CachedBeaconStateHeze): PqRegi
 }
 
 function seedPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegistrationPositions): void {
-  if (positions.seeded) {
+  if (positions.seededGeneration === pqPubkeyRegistrants.generation) {
     return;
   }
   state.validatorPqRegistrations.commit();
@@ -48,7 +49,7 @@ function seedPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegi
     pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
-  positions.seeded = true;
+  positions.seededGeneration = pqPubkeyRegistrants.generation;
 }
 
 /**
@@ -92,6 +93,12 @@ export function upsertValidatorPqRegistration(
 ): void {
   const positions = getMutablePqRegistrationPositions(state);
   seedPqPubkeyRegistrants(state, positions);
+  // Overwritten keys stay until a clear. Seeding again costs one pass over the registrations,
+  // which the additions since the last clear outnumber
+  if (pqPubkeyRegistrants.count > 2 * positions.registrationsLen + MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
+    pqPubkeyRegistrants.clear();
+    seedPqPubkeyRegistrants(state, positions);
+  }
   pqPubkeyRegistrants.add(pqPubkeyHex, validatorIndex);
 
   const registrations = state.validatorPqRegistrations;

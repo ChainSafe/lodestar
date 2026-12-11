@@ -3,11 +3,13 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const ct = @import("consensus_types");
+const preset = @import("preset").preset;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const pq_registration_cache = @import("../cache/pq_registration_cache.zig");
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
 const PqRegistrationPositionsRc = pq_registration_cache.PqRegistrationPositionsRc;
 const PqPubkey = pq_registration_cache.PqPubkey;
+const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 
 /// Positions of `state`'s validator PQ registrations, built on first use
 fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
@@ -53,27 +55,28 @@ fn mutablePositions(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *Be
     return &copy_rc.instance;
 }
 
-/// Add every registration of `state` to the shared registrants of PQ public keys, once per generation
-fn ensureRegistrantsSeeded(comptime fork: ForkSeq, io: std.Io, epoch_cache: *EpochCache, state: *BeaconState(fork)) !void {
-    const rc = try positionsRc(fork, epoch_cache, state);
-    const registrants = &epoch_cache.pubkey_cache.pq_registrants;
-    if (rc.instance.seeded_generation) |seeded| {
-        if (seeded == registrants.currentGeneration(io)) return;
+/// Add every registration of `state` to the shared registrants of PQ public keys, once per generation.
+/// Caller must hold `registrants.lock` exclusively
+fn seedRegistrantsUnlocked(
+    comptime fork: ForkSeq,
+    registrants: *PqPubkeyRegistrants,
+    positions: *PqRegistrationPositions,
+    state: *BeaconState(fork),
+) !void {
+    if (positions.seeded_generation) |seeded| {
+        if (seeded == registrants.generation) return;
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");
     try registrations.commit();
     const len = try registrations.length();
-
-    try registrants.lock.lock(io);
-    defer registrants.lock.unlock(io);
     var it = registrations.iteratorReadonly(0);
     for (0..len) |_| {
         const reg = try it.nextValue();
         try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the seeded generation holds for all of them
-    rc.instance.seeded_generation = registrants.generation;
+    positions.seeded_generation = registrants.generation;
 }
 
 /// Whether a validator other than `validator_index` registered `pq_pubkey` in `state`
@@ -85,14 +88,20 @@ pub fn isPqPubkeyRegisteredByOther(
     validator_index: ct.primitive.ValidatorIndex.Type,
     pq_pubkey: PqPubkey,
 ) !bool {
-    try ensureRegistrantsSeeded(fork, io, epoch_cache, state);
+    const positions = &(try positionsRc(fork, epoch_cache, state)).instance;
+    const registrants = &epoch_cache.pubkey_cache.pq_registrants;
     const allocator = epoch_cache.allocator;
     var candidates: std.ArrayListUnmanaged(u64) = .empty;
     defer candidates.deinit(allocator);
-    try epoch_cache.pubkey_cache.pq_registrants.getRegistrants(allocator, io, pq_pubkey, &candidates);
+    {
+        // A clear between seeding and the lookup would hide this state's registrants
+        try registrants.lock.lock(io);
+        defer registrants.lock.unlock(io);
+        try seedRegistrantsUnlocked(fork, registrants, positions, state);
+        try registrants.getRegistrantsUnlocked(allocator, pq_pubkey, &candidates);
+    }
     if (candidates.items.len == 0) return false;
 
-    const positions = &epoch_cache.pq_registration_positions.?.instance;
     var registrations = try state.inner.get("validator_pq_registrations");
     for (candidates.items) |candidate| {
         if (candidate == validator_index) continue;
@@ -114,9 +123,20 @@ pub fn upsertValidatorPqRegistration(
     validator_index: ct.primitive.ValidatorIndex.Type,
     pq_data: [72]u8,
 ) !void {
-    try ensureRegistrantsSeeded(fork, io, epoch_cache, state);
     const positions = try mutablePositions(fork, epoch_cache, state);
-    try epoch_cache.pubkey_cache.pq_registrants.add(io, pq_data[0..36].*, validator_index);
+    {
+        const registrants = &epoch_cache.pubkey_cache.pq_registrants;
+        try registrants.lock.lock(io);
+        defer registrants.lock.unlock(io);
+        try seedRegistrantsUnlocked(fork, registrants, positions, state);
+        // Overwritten keys stay until a clear. Seeding again costs one pass over the registrations,
+        // which the additions since the last clear outnumber
+        if (registrants.countUnlocked() > 2 * positions.registrations_len + preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
+            registrants.clearUnlocked();
+            try seedRegistrantsUnlocked(fork, registrants, positions, state);
+        }
+        try registrants.addUnlocked(pq_data[0..36].*, validator_index);
+    }
 
     var registrations = try state.inner.get("validator_pq_registrations");
     const reg: ForkTypes(fork).ValidatorPQRegistration.Type = .{

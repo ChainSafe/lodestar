@@ -3,9 +3,10 @@
 //! `PqRegistrationPositions` belongs to one state and is shared copy-on-write through `EpochCache`:
 //! it holds the position of each validator's registration, so exits and overwrites find it without a scan.
 //!
-//! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache` and is append-only: it holds every
-//! validator that registered each PQ public key in a processed state. It is a superset of any one
-//! state's registrations, so a uniqueness check confirms each candidate against that state's entry.
+//! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
+//! registered each PQ public key in a state processed since the last clear. Each state adds all of its
+//! registrations once per generation before using it, so it is a superset of that state's registrations
+//! and a uniqueness check confirms each candidate against the state's entry.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const RefCount = @import("../utils/ref_count.zig").RefCount;
@@ -56,25 +57,23 @@ pub const PqPubkeyRegistrants = struct {
         self.registrants.deinit(self.allocator);
     }
 
-    /// Test/reset API, see `PubkeyCache.clear`
     pub fn clear(self: *PqPubkeyRegistrants, io: std.Io) !void {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
-        self.heads.clearRetainingCapacity();
-        self.registrants.clearRetainingCapacity();
+        self.clearUnlocked();
+    }
+
+    /// Drop every registrant and start a new generation, so each state adds its registrations again.
+    /// Caller must hold `lock` exclusively
+    pub fn clearUnlocked(self: *PqPubkeyRegistrants) void {
+        self.heads.clearAndFree(self.allocator);
+        self.registrants.clearAndFree(self.allocator);
         self.generation += 1;
     }
 
-    pub fn currentGeneration(self: *PqPubkeyRegistrants, io: std.Io) u64 {
-        self.lock.lockSharedUncancelable(io);
-        defer self.lock.unlockShared(io);
-        return self.generation;
-    }
-
-    pub fn add(self: *PqPubkeyRegistrants, io: std.Io, pq_pubkey: PqPubkey, validator_index: u64) !void {
-        try self.lock.lock(io);
-        defer self.lock.unlock(io);
-        try self.addUnlocked(pq_pubkey, validator_index);
+    /// Number of (PQ public key, validator) entries. Caller must hold `lock`
+    pub fn countUnlocked(self: *const PqPubkeyRegistrants) usize {
+        return self.registrants.items.len;
     }
 
     /// Caller must hold `lock` exclusively
@@ -96,16 +95,13 @@ pub const PqPubkeyRegistrants = struct {
         self.registrants.appendAssumeCapacity(.{ .validator_index = validator_index, .next = next });
     }
 
-    /// Append to `out` every validator that registered `pq_pubkey` in a processed state
-    pub fn getRegistrants(
+    /// Append to `out` every validator that registered `pq_pubkey` in a processed state. Caller must hold `lock`
+    pub fn getRegistrantsUnlocked(
         self: *PqPubkeyRegistrants,
         allocator: Allocator,
-        io: std.Io,
         pq_pubkey: PqPubkey,
         out: *std.ArrayListUnmanaged(u64),
     ) !void {
-        self.lock.lockSharedUncancelable(io);
-        defer self.lock.unlockShared(io);
         var cursor = self.heads.getContext(pq_pubkey, self.context) orelse return;
         while (cursor != none) {
             const registrant = self.registrants.items[cursor];

@@ -1,11 +1,15 @@
 import {ValidatorIndex} from "@lodestar/types";
 
 /**
- * Validators that registered each PQ public key in a processed state. It is shared by all states and only
- * grows, so it is a superset of any one state's registrations and every candidate must be confirmed against
- * that state's entry.
+ * Validators that registered each PQ public key in a state processed since the last clear. It is shared by
+ * all states and each state adds all of its registrations once per generation before using it, so it is a
+ * superset of that state's registrations and every candidate must be confirmed against the state's entry.
  */
 export class PqPubkeyRegistrants {
+  /** Bumped by `clear`, so each state adds its registrations again */
+  generation = 0;
+  /** Number of (PQ public key, validator) entries */
+  count = 0;
   private readonly registrants = new Map<string, ValidatorIndex[]>();
 
   add(pqPubkeyHex: string, validatorIndex: ValidatorIndex): void {
@@ -14,7 +18,16 @@ export class PqPubkeyRegistrants {
       this.registrants.set(pqPubkeyHex, [validatorIndex]);
     } else if (!registrants.includes(validatorIndex)) {
       registrants.push(validatorIndex);
+    } else {
+      return;
     }
+    this.count++;
+  }
+
+  clear(): void {
+    this.registrants.clear();
+    this.count = 0;
+    this.generation++;
   }
 
   get(pqPubkeyHex: string): readonly ValidatorIndex[] {
@@ -31,8 +44,8 @@ export const pqPubkeyRegistrants = new PqPubkeyRegistrants();
 export class PqRegistrationPositions {
   /** Set once a clone holds this instance, so the next change copies it first */
   shared = false;
-  /** Whether every registration of the state was added to `pqPubkeyRegistrants` */
-  seeded = false;
+  /** Generation of `pqPubkeyRegistrants` that holds every registration of the state, if seeded */
+  seededGeneration: number | null = null;
   /** Length of the registrations these positions describe; a state with another length rebuilds them */
   registrationsLen: number;
 
@@ -63,7 +76,7 @@ export class PqRegistrationPositions {
 
   clone(): PqRegistrationPositions {
     const copy = new PqRegistrationPositions(this.positions.slice(), this.registrationsLen);
-    copy.seeded = this.seeded;
+    copy.seededGeneration = this.seededGeneration;
     return copy;
   }
 }
