@@ -3,8 +3,9 @@
 //!    unit tests (test/unit/shuffle.test.ts)
 //!  - out-of-range wrapping vector: captured from @chainsafe/swap-or-not-shuffle
 //!    v1.2.1 (see the test)
-//!  - validation-order and error-path cases: written for this port; the
-//!    reference crashes on those inputs, so it has no equivalent
+//!  - validation-order and error-path cases: written for this port;
+//!    https://github.com/ChainSafe/swap-or-not-shuffle crashes on those
+//!    inputs, so it has no equivalent
 //!  - parallel unshuffle: checked against the serial unshuffle
 
 const std = @import("std");
