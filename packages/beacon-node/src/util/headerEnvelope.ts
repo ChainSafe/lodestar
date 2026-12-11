@@ -66,7 +66,7 @@ export function signedHeaderEnvelopeToFull<F extends ForkPostGloas = ForkPostGlo
   return {
     message: {...envelopeFields, payload: {...scalars, ...bodies}},
     signature: headerEnvelope.signature,
-  } as SignedExecutionPayloadEnvelope<F>;
+  };
 }
 
 function assertBodyRoot(field: ExecutionPayloadBodyField, slot: number, stored: Uint8Array, rebuilt: Uint8Array): void {
