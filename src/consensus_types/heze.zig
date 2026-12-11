@@ -71,7 +71,7 @@ pub const ValidatorPQRegistrationRequest = ssz.FixedContainerType(struct {
     pq_data: p.Bytes72,
 });
 pub const ValidatorPQRegistrationRequests = ssz.FixedProgressiveListType(ValidatorPQRegistrationRequest, .{ .limit = preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD });
-pub const ValidatorPQRegistration = ssz.FixedContainerType(struct {
+pub const ValidatorPQRegistration = ssz.StructContainerType(struct {
     validator_index: p.ValidatorIndex,
     pq_data: p.Bytes72,
 });
@@ -82,7 +82,7 @@ pub const BuilderPQRegistrationRequest = ssz.FixedContainerType(struct {
     pq_data: p.Bytes36,
 });
 pub const BuilderPQRegistrationRequests = ssz.FixedProgressiveListType(BuilderPQRegistrationRequest, .{ .limit = preset.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD });
-pub const BuilderPQRegistration = ssz.FixedContainerType(struct {
+pub const BuilderPQRegistration = ssz.StructContainerType(struct {
     builder_pubkey: p.BLSPubkey,
     pq_data: p.Bytes36,
 });
