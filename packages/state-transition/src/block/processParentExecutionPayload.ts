@@ -6,10 +6,7 @@ import {computeEpochAtSlot} from "../util/epoch.js";
 import {IndexedBuilderState} from "./indexedBuilderState.js";
 import {processBuilderDepositRequest} from "./processBuilderDepositRequest.js";
 import {processBuilderExitRequest} from "./processBuilderExitRequest.js";
-import {
-  IndexedBuilderPqRegistrations,
-  processBuilderPqRegistrationRequest,
-} from "./processBuilderPqRegistrationRequest.js";
+import {processBuilderPqRegistrationRequest} from "./processBuilderPqRegistrationRequest.js";
 import {processConsolidationRequest} from "./processConsolidationRequest.js";
 import {processDepositRequest} from "./processDepositRequest.js";
 import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
@@ -139,10 +136,9 @@ export function applyParentExecutionPayload(
     for (const request of hezeRequests.validatorPqRegistrations) {
       processValidatorPqRegistrationRequest(hezeState, request);
     }
-    if (indexedBuilderState !== null && hezeRequests.builderPqRegistrations.length > 0) {
-      const indexedBuilderPqRegistrations = new IndexedBuilderPqRegistrations(hezeState);
+    if (indexedBuilderState !== null) {
       for (const request of hezeRequests.builderPqRegistrations) {
-        processBuilderPqRegistrationRequest(indexedBuilderState, request, indexedBuilderPqRegistrations);
+        processBuilderPqRegistrationRequest(indexedBuilderState, request);
       }
     }
   }

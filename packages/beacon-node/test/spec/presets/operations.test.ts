@@ -176,11 +176,9 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
     state,
     testCase: {builder_pq_registration_request: heze.BuilderPQRegistrationRequest}
   ) => {
-    const hezeState = state as CachedBeaconStateHeze;
     blockFns.processBuilderPqRegistrationRequest(
-      new IndexedBuilderState(hezeState),
-      testCase.builder_pq_registration_request,
-      new blockFns.IndexedBuilderPqRegistrations(hezeState)
+      new IndexedBuilderState(state as CachedBeaconStateHeze),
+      testCase.builder_pq_registration_request
     );
   },
 };

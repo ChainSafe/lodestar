@@ -17,10 +17,7 @@ import {
 import {ssz} from "@lodestar/types";
 import {IndexedBuilderState} from "../../../src/block/indexedBuilderState.js";
 import {initiateValidatorExit} from "../../../src/block/initiateValidatorExit.js";
-import {
-  IndexedBuilderPqRegistrations,
-  processBuilderPqRegistrationRequest,
-} from "../../../src/block/processBuilderPqRegistrationRequest.js";
+import {processBuilderPqRegistrationRequest} from "../../../src/block/processBuilderPqRegistrationRequest.js";
 import {
   applyParentExecutionPayload,
   processParentExecutionPayload,
@@ -342,35 +339,22 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     const pq0 = new Uint8Array(36).fill(0x41);
     const pq1 = new Uint8Array(36).fill(0x42);
     const indexed = new IndexedBuilderState(state);
-    const pqIndexed = new IndexedBuilderPqRegistrations(state);
 
-    processBuilderPqRegistrationRequest(
-      indexed,
-      {
-        sourceAddress: b0.executionAddress,
-        builderPubkey: b0.pubkey,
-        pqData: pq0,
-      },
-      pqIndexed
-    );
-    processBuilderPqRegistrationRequest(
-      indexed,
-      {
-        sourceAddress: b1.executionAddress,
-        builderPubkey: b1.pubkey,
-        pqData: pq0,
-      },
-      pqIndexed
-    );
-    processBuilderPqRegistrationRequest(
-      indexed,
-      {
-        sourceAddress: b1.executionAddress,
-        builderPubkey: b1.pubkey,
-        pqData: pq1,
-      },
-      pqIndexed
-    );
+    processBuilderPqRegistrationRequest(indexed, {
+      sourceAddress: b0.executionAddress,
+      builderPubkey: b0.pubkey,
+      pqData: pq0,
+    });
+    processBuilderPqRegistrationRequest(indexed, {
+      sourceAddress: b1.executionAddress,
+      builderPubkey: b1.pubkey,
+      pqData: pq0,
+    });
+    processBuilderPqRegistrationRequest(indexed, {
+      sourceAddress: b1.executionAddress,
+      builderPubkey: b1.pubkey,
+      pqData: pq1,
+    });
 
     expect(state.builderPqRegistrations.length).toBe(2);
 
