@@ -15,6 +15,10 @@
     },
     .description = "Zig consensus modules for Lodestar (Ethereum beacon chain client)",
     .dependencies = .{
+        .leveldb_c = .{
+            .url = "git+https://github.com/ChainSafe/leveldb.zig#57c482f7cb3feefcac412222e7515d1b43ea944b",
+            .hash = "leveldb-0.1.0-nY4h8DCiAABczLswx1jHt3pagQ6zNtNEz7gl6khA0dcs",
+        },
         .zbuild = .{
             .url = "git+https://github.com/chainsafe/zbuild.git#fabed52d6a953bd5cdcf5c3d8d9ccf0b1d4512df",
             .hash = "zbuild-0.4.0-XJFavytyAgDwPhr5wuSHnB8oMv8j5yIHbcBeijtcBqyI",
@@ -333,6 +337,10 @@
             .root_source_file = "src/udp/root.zig",
             .imports = .{ .fault_io, .socket_test_support },
         },
+        .leveldb = .{
+            .root_source_file = "src/leveldb/root.zig",
+            .link_libraries = .{"leveldb_c:leveldb"},
+        },
         .ere_verifier = .{
             .root_source_file = "src/ere_verifier/root.zig",
             .imports = .{.ere},
@@ -473,6 +481,7 @@
             .root_module = .{
                 .root_source_file = "bindings/napi/root.zig",
                 .imports = .{
+                    .leveldb,
                     .bls,
                     .bls_options,
                     .cpu_count,
@@ -500,6 +509,7 @@
         },
     },
     .tests = .{
+        .leveldb = .{ .root_module = .leveldb },
         // Per-module unit tests (mirror the old auto-generated `test:<module>` steps).
         .constants = .{ .root_module = .constants },
         .hex = .{ .root_module = .hex },
