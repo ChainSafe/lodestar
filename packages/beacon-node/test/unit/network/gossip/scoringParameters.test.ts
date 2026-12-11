@@ -1,13 +1,26 @@
-import type {TopicScoreParams} from "@libp2p/gossipsub/score";
+import {
+  PeerScore,
+  type TopicScoreParams,
+  createPeerScoreParams,
+  validatePeerScoreParams,
+  validateTopicScoreParams,
+} from "@libp2p/gossipsub/score";
+import {RejectReason} from "@libp2p/gossipsub/types";
+import {defaultLogger} from "@libp2p/logger";
 import {describe, expect, it} from "vitest";
-import {createBeaconConfig} from "@lodestar/config";
+import {BeaconConfig, ChainConfig, createBeaconConfig} from "@lodestar/config";
 import {mainnetChainConfig} from "@lodestar/config/configs";
 import {ATTESTATION_SUBNET_COUNT, ForkName, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
-import {FORK_EPOCH_LOOKAHEAD} from "../../../../src/network/forks.js";
+import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../../../../src/network/forks.js";
+import {Eth2Context} from "../../../../src/network/gossip/gossipsub.js";
 import {computeGossipPeerScoreParams, gossipScoreThresholds} from "../../../../src/network/gossip/scoringParameters.js";
-import {stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
+import {getAllowedTopics, parseGossipTopic, stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 import {GossipType} from "../../../../src/network/index.js";
+import {NetworkConfig} from "../../../../src/network/networkConfig.js";
+import {computeNodeId} from "../../../../src/network/subnets/index.js";
+import {CustodyConfig} from "../../../../src/util/dataColumns.js";
+import {getValidPeerId} from "../../../utils/peer.js";
 
 /**
  * Refer to Teku tests at
@@ -18,6 +31,7 @@ describe("computeGossipPeerScoreParams", () => {
   // Cheap stub on new BeaconConfig instance
   config.forkBoundary2ForkDigest = () => Buffer.alloc(4, 1);
   config.forkDigest2ForkBoundary = () => ({fork: ForkName.phase0, epoch: GENESIS_EPOCH});
+  const networkConfig = getTestNetworkConfig(config);
 
   const TOLERANCE = 0.00005;
 
@@ -32,7 +46,7 @@ describe("computeGossipPeerScoreParams", () => {
     expect(gossipScoreThresholds.graylistThreshold).toEqual(-16000);
     expect(gossipScoreThresholds.acceptPXThreshold).toEqual(100);
     expect(gossipScoreThresholds.opportunisticGraftThreshold).toEqual(5);
-    const params = computeGossipPeerScoreParams({config, eth2Context});
+    const params = computeGossipPeerScoreParams({networkConfig, eth2Context});
     const allTopics = params.topics;
     if (!allTopics) {
       throw new Error("No scoring params for topics");
@@ -55,7 +69,7 @@ describe("computeGossipPeerScoreParams", () => {
     expect(gossipScoreThresholds.graylistThreshold).toEqual(-16000);
     expect(gossipScoreThresholds.acceptPXThreshold).toEqual(100);
     expect(gossipScoreThresholds.opportunisticGraftThreshold).toEqual(5);
-    const params = computeGossipPeerScoreParams({config, eth2Context});
+    const params = computeGossipPeerScoreParams({networkConfig, eth2Context});
     const allTopics = params.topics;
     if (!allTopics) {
       throw new Error("No scoring params for topics");
@@ -83,9 +97,10 @@ describe("computeGossipPeerScoreParams", () => {
       },
       ZERO_HASH
     );
+    const networkConfig = getTestNetworkConfig(config);
     const scoresAtEpoch = (currentEpoch: number) =>
       computeGossipPeerScoreParams({
-        config,
+        networkConfig,
         eth2Context: {
           activeValidatorCount: config.MIN_GENESIS_ACTIVE_VALIDATOR_COUNT,
           currentEpoch,
@@ -114,6 +129,107 @@ describe("computeGossipPeerScoreParams", () => {
     expect(scoresAtEpoch(forkEpoch)?.[oldTopic].meshMessageDeliveriesWeight).toBeLessThan(0);
     expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD)?.[oldTopic]).toBeDefined();
     expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD + 1)?.[oldTopic]).toBeUndefined();
+  });
+
+  describe("scores invalid messages on every topic of active fork boundaries", () => {
+    const forksChainConfig: ChainConfig = {
+      ...mainnetChainConfig,
+      ALTAIR_FORK_EPOCH: 1,
+      BELLATRIX_FORK_EPOCH: 2,
+      CAPELLA_FORK_EPOCH: 3,
+      DENEB_FORK_EPOCH: 4,
+      ELECTRA_FORK_EPOCH: 5,
+      FULU_FORK_EPOCH: 6,
+      BLOB_SCHEDULE: [{EPOCH: 7, MAX_BLOBS_PER_BLOCK: 12}],
+      GLOAS_FORK_EPOCH: 8,
+    };
+    const testCases: {id: string; chainConfig: ChainConfig; epochs: number[]}[] = [
+      {id: "mainnet", chainConfig: mainnetChainConfig, epochs: [0, 450_000]},
+      {id: "forks at different epochs", chainConfig: forksChainConfig, epochs: [0, 20]},
+    ];
+
+    for (const {id, chainConfig, epochs} of testCases) {
+      const config = createBeaconConfig(chainConfig, ZERO_HASH);
+      const networkConfig = getTestNetworkConfig(config);
+
+      for (const currentEpoch of epochs) {
+        it(`${id} at epoch ${currentEpoch}`, () => {
+          const params = computeGossipPeerScoreParams({networkConfig, eth2Context: eth2ContextAtEpoch(currentEpoch)});
+          const activeForkDigests = new Set(
+            getActiveForkBoundaries(config, currentEpoch, Infinity).map((boundary) =>
+              config.forkBoundary2ForkDigestHex(boundary)
+            )
+          );
+          for (const topic of getAllowedTopics(networkConfig)) {
+            const forkDigest = config.forkBoundary2ForkDigestHex(parseGossipTopic(config, topic).boundary);
+            const topicParams = params.topics?.[topic];
+            if (!activeForkDigests.has(forkDigest)) {
+              expect(topicParams, topic).toBeUndefined();
+              continue;
+            }
+            if (topicParams === undefined) throw Error(`No score params for ${topic}`);
+            expect(() => validateTopicScoreParams(topicParams), topic).not.toThrow();
+            expect(topicParams.topicWeight * topicParams.invalidMessageDeliveriesWeight, topic).toBeLessThan(0);
+          }
+          expect(() => validatePeerScoreParams(createPeerScoreParams(params))).not.toThrow();
+        });
+      }
+    }
+
+    it("only penalizes invalid messages on topics without topic specific params", () => {
+      const config = createBeaconConfig(forksChainConfig, ZERO_HASH);
+      const currentEpoch = 20;
+      const topics =
+        computeGossipPeerScoreParams({
+          networkConfig: getTestNetworkConfig(config),
+          eth2Context: eth2ContextAtEpoch(currentEpoch),
+        }).topics ?? {};
+      const boundary = config.getForkBoundaryAtEpoch(currentEpoch);
+
+      for (const topic of [
+        stringifyGossipTopic(config, {type: GossipType.data_column_sidecar, subnet: 0, boundary}),
+        stringifyGossipTopic(config, {type: GossipType.sync_committee, subnet: 0, boundary}),
+        stringifyGossipTopic(config, {type: GossipType.sync_committee_contribution_and_proof, boundary}),
+        stringifyGossipTopic(config, {type: GossipType.light_client_finality_update, boundary}),
+        stringifyGossipTopic(config, {type: GossipType.light_client_optimistic_update, boundary}),
+      ]) {
+        assertInvalidMessagePenaltyOnly(topics[topic], topic);
+      }
+
+      const blockTopic = stringifyGossipTopic(config, {type: GossipType.beacon_block, boundary});
+      expect(topics[blockTopic].meshMessageDeliveriesWeight).toBeLessThan(0);
+    });
+
+    it("penalizes a rejected data column sidecar in gossipsub peer score", () => {
+      const config = createBeaconConfig(forksChainConfig, ZERO_HASH);
+      const currentEpoch = 20;
+      const params = computeGossipPeerScoreParams({
+        networkConfig: getTestNetworkConfig(config),
+        eth2Context: eth2ContextAtEpoch(currentEpoch),
+      });
+      const topic = stringifyGossipTopic(config, {
+        type: GossipType.data_column_sidecar,
+        subnet: 0,
+        boundary: config.getForkBoundaryAtEpoch(currentEpoch),
+      });
+      const peerScore = new PeerScore(createPeerScoreParams(params), null, defaultLogger(), {scoreCacheValidityMs: 0});
+      const peer = "peer";
+      const msgId = "msg";
+      peerScore.addPeer(peer);
+      peerScore.graft(peer, topic);
+      peerScore.validateMessage(msgId);
+      peerScore.rejectMessage(peer, msgId, topic, RejectReason.Reject);
+      expect(peerScore.score(peer)).closeTo(-142.5, TOLERANCE);
+
+      peerScore.refreshScores();
+      const decay = params.topics?.[topic].invalidMessageDeliveriesDecay ?? Number.NaN;
+      expect(peerScore.score(peer)).closeTo(-142.5 * decay * decay, TOLERANCE);
+      const topicStats = peerScore.peerStats.get(peer)?.topics[topic];
+      if (topicStats === undefined) throw Error(`No peer stats for ${topic}`);
+      for (const [key, value] of Object.entries(topicStats)) {
+        expect(Number.isFinite(Number(value)), key).toBe(true);
+      }
+    });
   });
 
   function validateVoluntaryExitTopicParams(topics: Record<string, TopicScoreParams>): void {
@@ -270,6 +386,27 @@ describe("computeGossipPeerScoreParams", () => {
     }
   }
 });
+
+function getTestNetworkConfig(config: BeaconConfig): NetworkConfig {
+  const nodeId = computeNodeId(getValidPeerId());
+  return {nodeId, config, custodyConfig: new CustodyConfig({nodeId, config})};
+}
+
+function eth2ContextAtEpoch(currentEpoch: number): Eth2Context {
+  return {
+    activeValidatorCount: mainnetChainConfig.MIN_GENESIS_ACTIVE_VALIDATOR_COUNT,
+    currentEpoch,
+    currentSlot: currentEpoch * SLOTS_PER_EPOCH,
+  };
+}
+
+function assertInvalidMessagePenaltyOnly(params: TopicScoreParams | undefined, topic: string): void {
+  if (params === undefined) throw Error(`No score params for ${topic}`);
+  assertMessageRatePenaltiesDisabled(params);
+  expect(params.timeInMeshWeight, topic).toEqual(0);
+  expect(params.firstMessageDeliveriesWeight, topic).toEqual(0);
+  expect(params.topicWeight * params.invalidMessageDeliveriesWeight, topic).closeTo(-142.5, 0.00005);
+}
 
 function assertMessageRatePenaltiesDisabled(params: TopicScoreParams): void {
   expect(params.meshMessageDeliveriesWeight).toEqual(0.0);

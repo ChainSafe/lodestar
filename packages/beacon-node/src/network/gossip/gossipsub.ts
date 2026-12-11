@@ -150,7 +150,7 @@ export class Eth2Gossipsub {
     const {config} = networkConfig;
     const gossipTopicCache = new GossipTopicCache(config);
 
-    const scoreParams = computeGossipPeerScoreParams({config, eth2Context: modules.eth2Context});
+    const scoreParams = computeGossipPeerScoreParams({networkConfig, eth2Context: modules.eth2Context});
     let metrics: Eth2GossipsubMetrics | null = null;
     if (metricsRegister) {
       metrics = createEth2GossipsubMetrics(metricsRegister);
