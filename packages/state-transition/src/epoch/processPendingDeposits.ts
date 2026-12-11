@@ -9,9 +9,14 @@ import {electra} from "@lodestar/types";
 import {addValidatorToRegistry, isValidDepositSignature} from "../block/processDeposit.js";
 import {CachedBeaconStateElectra, EpochTransitionCache} from "../types.js";
 import {increaseBalance} from "../util/balance.js";
-import {hasCompoundingWithdrawalCredential, isValidatorKnown} from "../util/electra.js";
+import {isValidatorKnown} from "../util/electra.js";
 import {computeStartSlotAtEpoch} from "../util/epoch.js";
-import {getActivationChurnLimit, getActivationExitChurnLimit} from "../util/validator.js";
+import {
+  getActivationChurnLimit,
+  getActivationExitChurnLimit,
+  getMaxEffectiveBalance,
+  getSweepThreshold,
+} from "../util/validator.js";
 
 /**
  * Starting from Electra:
@@ -132,9 +137,10 @@ function applyPendingDeposit(
     }
     // Verify the deposit signature (proof of possession) which is not checked by the deposit contract
     if (isValidDepositSignature(state.config, pubkey, withdrawalCredentials, amount, signature)) {
-      addValidatorToRegistry(ForkSeq.electra, state, pubkey, withdrawalCredentials, amount);
+      addValidatorToRegistry(fork, state, pubkey, withdrawalCredentials, amount);
       const newValidatorIndex = state.validators.length - 1;
-      cache.isCompoundingValidatorArr[newValidatorIndex] = hasCompoundingWithdrawalCredential(withdrawalCredentials);
+      cache.maxEffectiveBalanceArr[newValidatorIndex] =
+        fork >= ForkSeq.heze ? getSweepThreshold(withdrawalCredentials) : getMaxEffectiveBalance(withdrawalCredentials);
       // set balance, so that the next deposit of same pubkey will increase the balance correctly
       // this is to fix the double deposit issue found in mekong
       // see https://github.com/ChainSafe/lodestar/pull/7255

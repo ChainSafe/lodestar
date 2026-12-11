@@ -9,6 +9,7 @@ import {processBuilderExitRequest} from "./processBuilderExitRequest.js";
 import {processBuilderPqRegistrationRequest} from "./processBuilderPqRegistrationRequest.js";
 import {processConsolidationRequest} from "./processConsolidationRequest.js";
 import {processDepositRequest} from "./processDepositRequest.js";
+import {processSetSweepThresholdRequest} from "./processSetSweepThresholdRequest.js";
 import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
@@ -39,6 +40,9 @@ export function processParentExecutionPayload(
     // Parent was FULL before the fork -- its bid commits to the Gloas type
     if (requests.validatorPqRegistrations.length !== 0 || requests.builderPqRegistrations.length !== 0) {
       throw new Error("Pre-Heze parent execution requests cannot include PQ registration requests");
+    }
+    if (requests.sweepThresholds.length !== 0) {
+      throw new Error("Pre-Heze parent execution requests cannot include set sweep threshold requests");
     }
     requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot({
       deposits: requests.deposits,
@@ -128,6 +132,9 @@ export function applyParentExecutionPayload(
     for (const request of requests.builderPqRegistrations) {
       processBuilderPqRegistrationRequest(indexedBuilderState, request);
     }
+    for (const request of requests.sweepThresholds) {
+      processSetSweepThresholdRequest(hezeState, request);
+    }
   }
 
   // Update parent payload availability and latest block hash
@@ -162,7 +169,9 @@ function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas>
     requests.builderDeposits.length !== 0 ||
     requests.builderExits.length !== 0 ||
     (isHezeExecutionRequests(requests) &&
-      (requests.validatorPqRegistrations.length !== 0 || requests.builderPqRegistrations.length !== 0))
+      (requests.validatorPqRegistrations.length !== 0 ||
+        requests.builderPqRegistrations.length !== 0 ||
+        requests.sweepThresholds.length !== 0))
   ) {
     throw new Error("Parent execution requests must be empty when parent block is EMPTY");
   }

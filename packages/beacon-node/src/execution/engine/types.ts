@@ -13,6 +13,7 @@ import {
   ForkName,
   ForkPostElectra,
   ForkSeq,
+  SWEEP_THRESHOLD_REQUEST_TYPE,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
@@ -225,7 +226,7 @@ export type WithdrawalRpc = {
 };
 
 /**
- * ExecutionRequestsRpc holds at most 7 elements and no repeated type, ordered by
+ * ExecutionRequestsRpc holds at most 8 elements and no repeated type, ordered by
  * the single-byte request type prefix:
  * - ssz'ed DepositRequests                  (0x00)
  * - ssz'ed WithdrawalRequests               (0x01)
@@ -234,6 +235,7 @@ export type WithdrawalRpc = {
  * - ssz'ed BuilderExitRequests              (0x04)
  * - ssz'ed ValidatorPQRegistrationRequests  (0x05)
  * - ssz'ed BuilderPQRegistrationRequests    (0x06)
+ * - ssz'ed SweepThresholdRequests           (0x07)
  */
 export type ExecutionRequestsRpc = (
   | DepositRequestsRpc
@@ -243,6 +245,7 @@ export type ExecutionRequestsRpc = (
   | BuilderExitRequestsRpc
   | ValidatorPqRegistrationRequestsRpc
   | BuilderPqRegistrationRequestsRpc
+  | SweepThresholdRequestsRpc
 )[];
 
 export type DepositRequestsRpc = DATA;
@@ -252,6 +255,7 @@ export type BuilderDepositRequestsRpc = DATA;
 export type BuilderExitRequestsRpc = DATA;
 export type ValidatorPqRegistrationRequestsRpc = DATA;
 export type BuilderPqRegistrationRequestsRpc = DATA;
+export type SweepThresholdRequestsRpc = DATA;
 
 export type BlobAndProofV2Rpc = {
   blob: DATA;
@@ -576,7 +580,8 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
   }
 
   if (ForkSeq[fork] >= ForkSeq.heze) {
-    const {validatorPqRegistrations, builderPqRegistrations} = executionRequests as heze.ExecutionRequests;
+    const {validatorPqRegistrations, builderPqRegistrations, sweepThresholds} =
+      executionRequests as heze.ExecutionRequests;
 
     if (validatorPqRegistrations.length !== 0) {
       result.push(
@@ -595,6 +600,12 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
           builderPqRegistrations,
           BUILDER_PQ_REGISTRATION_REQUEST_TYPE
         )
+      );
+    }
+
+    if (sweepThresholds.length !== 0) {
+      result.push(
+        serializePrefixedRequests(ssz.heze.SweepThresholdRequests, sweepThresholds, SWEEP_THRESHOLD_REQUEST_TYPE)
       );
     }
   }
@@ -617,6 +628,7 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
           builderExits: [],
           validatorPqRegistrations: [],
           builderPqRegistrations: [],
+          sweepThresholds: [],
         }
       : ForkSeq[fork] >= ForkSeq.gloas
         ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
@@ -690,6 +702,13 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
         }
         (result as heze.ExecutionRequests).builderPqRegistrations =
           ssz.heze.BuilderPQRegistrationRequests.deserialize(requests);
+        break;
+      }
+      case SWEEP_THRESHOLD_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.heze) {
+          throw Error(`Sweep threshold request is not supported pre-heze fork=${fork}`);
+        }
+        (result as heze.ExecutionRequests).sweepThresholds = ssz.heze.SweepThresholdRequests.deserialize(requests);
         break;
       }
     }

@@ -1,4 +1,13 @@
-import {COMPOUNDING_WITHDRAWAL_PREFIX, GENESIS_SLOT, MIN_ACTIVATION_BALANCE} from "@lodestar/params";
+import {
+  COMPOUNDING_WITHDRAWAL_PREFIX,
+  EFFECTIVE_BALANCE_INCREMENT,
+  ForkSeq,
+  GENESIS_SLOT,
+  MAX_EFFECTIVE_BALANCE_ELECTRA,
+  MIN_ACTIVATION_BALANCE,
+  SWEEP_THRESHOLD_CREDENTIAL_LENGTH,
+  SWEEP_THRESHOLD_CREDENTIAL_OFFSET,
+} from "@lodestar/params";
 import {ValidatorIndex, ssz} from "@lodestar/types";
 import {G2_POINT_AT_INFINITY} from "../constants/constants.js";
 import {CachedBeaconStatePostElectra} from "../types.js";
@@ -26,7 +35,10 @@ export function switchToCompoundingValidator(state: CachedBeaconStatePostElectra
     validator.withdrawalCredentials.length
   );
   newWithdrawalCredentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
-  validator.withdrawalCredentials = newWithdrawalCredentials;
+  validator.withdrawalCredentials =
+    state.config.getForkSeq(state.slot) >= ForkSeq.heze
+      ? withSweepThreshold(newWithdrawalCredentials, MAX_EFFECTIVE_BALANCE_ELECTRA)
+      : newWithdrawalCredentials;
   queueExcessActiveBalance(state, index);
 }
 
@@ -65,4 +77,22 @@ export function isValidatorKnown(
   index: ValidatorIndex | null
 ): index is ValidatorIndex {
   return index !== null && index < state.validators.length;
+}
+
+/**
+ * Return a copy of `withdrawalCredentials` that stores `threshold`. Credentials of a view must be
+ * replaced, not written in place, for the tree to pick up the change.
+ *
+ * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.6/specs/_features/eip8148/beacon-chain.md#new-set_sweep_threshold
+ */
+export function withSweepThreshold(withdrawalCredentials: Uint8Array, threshold: number): Uint8Array {
+  const increments = Math.floor(threshold / EFFECTIVE_BALANCE_INCREMENT);
+  if (increments > 0xffff) {
+    throw Error(`Sweep threshold does not fit in ${SWEEP_THRESHOLD_CREDENTIAL_LENGTH} bytes threshold=${threshold}`);
+  }
+
+  const credentials = Uint8Array.prototype.slice.call(withdrawalCredentials, 0, withdrawalCredentials.length);
+  credentials[SWEEP_THRESHOLD_CREDENTIAL_OFFSET] = increments & 0xff;
+  credentials[SWEEP_THRESHOLD_CREDENTIAL_OFFSET + 1] = increments >> 8;
+  return credentials;
 }

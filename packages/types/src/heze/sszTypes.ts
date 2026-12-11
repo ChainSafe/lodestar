@@ -1,12 +1,13 @@
 import {ContainerType, ProgressiveContainerType, ProgressiveListCompositeType} from "@chainsafe/ssz";
 import {
   MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+  MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
   MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
 } from "@lodestar/params";
 import {ssz as gloasSsz} from "../gloas/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
-const {BLSPubkey, BLSSignature, Bytes36, Bytes72, ExecutionAddress, ValidatorIndex} = primitiveSsz;
+const {BLSPubkey, BLSSignature, Bytes36, Bytes72, ExecutionAddress, Gwei, ValidatorIndex} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
@@ -64,13 +65,28 @@ export const BuilderPQRegistrations = new ProgressiveListCompositeType(BuilderPQ
   typeName: "BuilderPQRegistrations",
 });
 
+// New in HEZE:EIP8148
+export const SetSweepThresholdRequest = new ContainerType(
+  {
+    sourceAddress: ExecutionAddress,
+    validatorPubkey: BLSPubkey,
+    threshold: Gwei,
+  },
+  {typeName: "SetSweepThresholdRequest", jsonCase: "eth2"}
+);
+export const SweepThresholdRequests = new ProgressiveListCompositeType(SetSweepThresholdRequest, {
+  typeName: "SweepThresholdRequests",
+  limit: MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
+});
+
 export const ExecutionRequests = new ProgressiveContainerType(
   {
     ...gloasSsz.ExecutionRequests.fields,
     validatorPqRegistrations: ValidatorPQRegistrationRequests,
     builderPqRegistrations: BuilderPQRegistrationRequests,
+    sweepThresholds: SweepThresholdRequests,
   },
-  activeFields(7),
+  activeFields(8),
   {typeName: "ExecutionRequests", jsonCase: "eth2"}
 );
 

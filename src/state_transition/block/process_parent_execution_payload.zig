@@ -16,6 +16,7 @@ const processBuilderExitRequest = @import("./process_builder_exit_request.zig").
 const validator_pq = @import("./process_validator_pq_registration_request.zig");
 const processValidatorPqRegistrationRequest = validator_pq.processValidatorPqRegistrationRequest;
 const processBuilderPqRegistrationRequest = @import("./process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
+const processSetSweepThresholdRequest = @import("./process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
 
@@ -40,8 +41,10 @@ pub fn processParentExecutionPayload(
     const requests = &block.body().inner.parent_execution_requests;
     const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
-        const pq_empty = if (comptime fork.gte(.heze))
-            requests.validator_pq_registrations.items.len == 0 and requests.builder_pq_registrations.items.len == 0
+        const heze_empty = if (comptime fork.gte(.heze))
+            requests.validator_pq_registrations.items.len == 0 and
+                requests.builder_pq_registrations.items.len == 0 and
+                requests.sweep_thresholds.items.len == 0
         else
             true;
         if (requests.deposits.items.len != 0 or
@@ -49,13 +52,13 @@ pub fn processParentExecutionPayload(
             requests.consolidations.items.len != 0 or
             requests.builder_deposits.items.len != 0 or
             requests.builder_exits.items.len != 0 or
-            !pq_empty)
+            !heze_empty)
         {
             if (comptime fork.gte(.heze)) {
                 try Diagnostics.fail(
                     diag,
                     error.ParentExecutionRequestsNotEmpty,
-                    "deposits={d} withdrawals={d} consolidations={d} builder_deposits={d} builder_exits={d} validator_pq_registrations={d} builder_pq_registrations={d}",
+                    "deposits={d} withdrawals={d} consolidations={d} builder_deposits={d} builder_exits={d} validator_pq_registrations={d} builder_pq_registrations={d} sweep_thresholds={d}",
                     .{
                         requests.deposits.items.len,
                         requests.withdrawals.items.len,
@@ -64,6 +67,7 @@ pub fn processParentExecutionPayload(
                         requests.builder_exits.items.len,
                         requests.validator_pq_registrations.items.len,
                         requests.builder_pq_registrations.items.len,
+                        requests.sweep_thresholds.items.len,
                     },
                 );
             } else {
@@ -88,6 +92,14 @@ pub fn processParentExecutionPayload(
                     error.PreHezeParentPqRegistrationsNotEmpty,
                     "parent_bid_slot={d} validator_pq_registrations={d} builder_pq_registrations={d}",
                     .{ parent_bid_slot, requests.validator_pq_registrations.items.len, requests.builder_pq_registrations.items.len },
+                );
+            }
+            if (requests.sweep_thresholds.items.len != 0) {
+                try Diagnostics.fail(
+                    diag,
+                    error.PreHezeParentSweepThresholdsNotEmpty,
+                    "parent_bid_slot={d} sweep_thresholds={d}",
+                    .{ parent_bid_slot, requests.sweep_thresholds.items.len },
                 );
             }
             const gloas_requests: ForkTypes(.gloas).ExecutionRequests.Type = .{
@@ -197,6 +209,10 @@ pub fn applyParentExecutionPayload(
         for (requests.builder_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
             try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed_builder.?);
+        }
+        for (requests.sweep_thresholds.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=sweep_thresholds index={d} parent_slot={d}", .{ i, parent_slot });
+            try processSetSweepThresholdRequest(fork, io, epoch_cache, state, request);
         }
     }
 

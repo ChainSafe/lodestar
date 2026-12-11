@@ -161,12 +161,13 @@ describe("createExecutionPayloadEnvelopeContents", () => {
     );
   });
 
-  it("verifies Heze executionRequestsRoot with PQ registration requests", () => {
+  it("verifies Heze executionRequestsRoot with PQ registration and sweep threshold requests", () => {
     const base = createBuiltPayload();
     const hezeRequests: heze.ExecutionRequests = {
       ...base.executionRequests,
       validatorPqRegistrations: [ssz.heze.ValidatorPQRegistrationRequest.defaultValue()],
       builderPqRegistrations: [ssz.heze.BuilderPQRegistrationRequest.defaultValue()],
+      sweepThresholds: [ssz.heze.SetSweepThresholdRequest.defaultValue()],
     };
     const payload: BuiltPayload = {
       ...base,

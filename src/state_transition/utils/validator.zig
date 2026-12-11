@@ -1,4 +1,6 @@
+const std = @import("std");
 const types = @import("consensus_types");
+const c = @import("constants");
 const preset = @import("preset").preset;
 const Validator = types.phase0.Validator;
 
@@ -76,6 +78,37 @@ pub fn getMaxEffectiveBalance(withdrawal_credentials: *const WithdrawalCredentia
         return preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
     }
     return preset.MIN_ACTIVATION_BALANCE;
+}
+
+const sweep_threshold_start = c.SWEEP_THRESHOLD_CREDENTIAL_OFFSET;
+const sweep_threshold_end = sweep_threshold_start + c.SWEEP_THRESHOLD_CREDENTIAL_LENGTH;
+
+/// Sweep threshold stored in bytes 1..2 of compounding credentials, in EFFECTIVE_BALANCE_INCREMENT
+/// units; an out-of-range value reads as MAX_EFFECTIVE_BALANCE_ELECTRA.
+pub fn getSweepThreshold(withdrawal_credentials: *const WithdrawalCredentials) u64 {
+    if (!hasCompoundingWithdrawalCredential(withdrawal_credentials)) {
+        return getMaxEffectiveBalance(withdrawal_credentials);
+    }
+    const increments = std.mem.readInt(u16, withdrawal_credentials[sweep_threshold_start..sweep_threshold_end], .little);
+    const threshold = @as(u64, increments) * preset.EFFECTIVE_BALANCE_INCREMENT;
+    if (threshold < preset.MIN_ACTIVATION_BALANCE or threshold > preset.MAX_EFFECTIVE_BALANCE_ELECTRA) {
+        return preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
+    }
+    return threshold;
+}
+
+/// Asserts that `threshold` fits the 2-byte field.
+pub fn setSweepThreshold(withdrawal_credentials: *WithdrawalCredentials, threshold: u64) void {
+    const increments = threshold / preset.EFFECTIVE_BALANCE_INCREMENT;
+    std.debug.assert(increments <= std.math.maxInt(u16));
+    std.mem.writeInt(u16, withdrawal_credentials[sweep_threshold_start..sweep_threshold_end], @intCast(increments), .little);
+}
+
+/// Per-validator effective balance ceiling: the sweep threshold from Heze, the max effective balance before.
+pub fn getEffectiveBalanceLimit(comptime fork: ForkSeq, withdrawal_credentials: *const WithdrawalCredentials) u64 {
+    if (comptime fork.lt(.electra)) return preset.MAX_EFFECTIVE_BALANCE;
+    if (comptime fork.gte(.heze)) return getSweepThreshold(withdrawal_credentials);
+    return getMaxEffectiveBalance(withdrawal_credentials);
 }
 
 pub fn getPendingBalanceToWithdraw(comptime fork: ForkSeq, state: *BeaconState(fork), validator_index: ValidatorIndex) !u64 {

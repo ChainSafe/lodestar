@@ -346,5 +346,6 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     // HEZE
     MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
     MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
+    MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
   };
 }

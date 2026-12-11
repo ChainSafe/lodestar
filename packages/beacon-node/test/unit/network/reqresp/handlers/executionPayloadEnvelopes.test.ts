@@ -294,6 +294,13 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
                   pqData: new Uint8Array(36).fill(0x66),
                 },
               ],
+              sweepThresholds: [
+                {
+                  sourceAddress: new Uint8Array(20).fill(0x77),
+                  validatorPubkey: new Uint8Array(48).fill(0x88),
+                  threshold: BigInt(64_000_000_000),
+                },
+              ],
             },
           },
         };

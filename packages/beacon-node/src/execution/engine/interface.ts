@@ -7,6 +7,7 @@ import {
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   ForkPostFulu,
+  SWEEP_THRESHOLD_REQUEST_TYPE,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
@@ -70,7 +71,8 @@ export type ExecutionRequestType =
   | typeof BUILDER_DEPOSIT_REQUEST_TYPE
   | typeof BUILDER_EXIT_REQUEST_TYPE
   | typeof VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
-  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE;
+  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+  | typeof SWEEP_THRESHOLD_REQUEST_TYPE;
 
 export function isExecutionRequestType(type: number): type is ExecutionRequestType {
   return (
@@ -80,7 +82,8 @@ export function isExecutionRequestType(type: number): type is ExecutionRequestTy
     type === BUILDER_DEPOSIT_REQUEST_TYPE ||
     type === BUILDER_EXIT_REQUEST_TYPE ||
     type === VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE ||
-    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE ||
+    type === SWEEP_THRESHOLD_REQUEST_TYPE
   );
 }
 

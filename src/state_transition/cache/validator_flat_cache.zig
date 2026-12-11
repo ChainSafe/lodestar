@@ -14,7 +14,9 @@ const BoundedArray = @import("bounded_array").BoundedArray;
 const types = @import("consensus_types");
 const Node = @import("persistent_merkle_tree").Node;
 const max_depth = @import("persistent_merkle_tree").max_depth;
+const preset = @import("preset").preset;
 const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const getSweepThreshold = @import("../utils/validator.zig").getSweepThreshold;
 
 const Validator = types.phase0.Validator;
 
@@ -25,6 +27,8 @@ pub const ValidatorFields = struct {
     exit_epoch: u64,
     withdrawable_epoch: u64,
     effective_balance: u64,
+    /// Read under the Heze rule whatever the fork; the epoch transition ignores it before Heze.
+    sweep_threshold_increments: u16,
     bits: Bits,
 
     pub const Bits = packed struct(u8) {
@@ -40,6 +44,7 @@ pub const ValidatorFields = struct {
             .exit_epoch = v.exit_epoch,
             .withdrawable_epoch = v.withdrawable_epoch,
             .effective_balance = v.effective_balance,
+            .sweep_threshold_increments = @intCast(getSweepThreshold(&v.withdrawal_credentials) / preset.EFFECTIVE_BALANCE_INCREMENT),
             .bits = .{
                 .slashed = v.slashed,
                 .compounding = hasCompoundingWithdrawalCredential(&v.withdrawal_credentials),

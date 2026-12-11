@@ -31,6 +31,7 @@ export * from "./processBuilderExitRequest.js";
 export * from "./processBuilderPqRegistrationRequest.js";
 export * from "./processDepositRequest.js";
 export * from "./processOperations.js";
+export * from "./processSetSweepThresholdRequest.js";
 export * from "./processValidatorPqRegistrationRequest.js";
 // Spec tests
 export {

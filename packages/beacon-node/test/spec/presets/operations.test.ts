@@ -182,6 +182,10 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
       testCase.builder_pq_registration_request
     );
   },
+
+  set_sweep_threshold_request: (state, testCase: {set_sweep_threshold_request: heze.SetSweepThresholdRequest}) => {
+    blockFns.processSetSweepThresholdRequest(state as CachedBeaconStateHeze, testCase.set_sweep_threshold_request);
+  },
 };
 
 export type BlockProcessFn<T extends CachedBeaconStateAllForks> = (state: T, testCase: any) => T | void;
@@ -254,6 +258,7 @@ const operations: TestRunnerFn<OperationsTestCase, BeaconStateAllForks> = (fork,
         // Heze
         validator_pq_registration_request: ssz.heze.ValidatorPQRegistrationRequest,
         builder_pq_registration_request: ssz.heze.BuilderPQRegistrationRequest,
+        set_sweep_threshold_request: ssz.heze.SetSweepThresholdRequest,
       },
       shouldError: (testCase) => testCase.post === undefined,
       getExpected: (testCase) => testCase.post,

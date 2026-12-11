@@ -1,6 +1,8 @@
+import {MAX_EFFECTIVE_BALANCE_ELECTRA} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {getCachedBeaconState} from "../cache/stateCache.js";
 import {CachedBeaconStateGloas, CachedBeaconStateHeze} from "../types.js";
+import {hasCompoundingWithdrawalCredential, withSweepThreshold} from "../util/electra.js";
 
 /**
  * Upgrade a state from Gloas to Heze.
@@ -62,6 +64,18 @@ export function upgradeStateToHeze(stateGloas: CachedBeaconStateGloas): CachedBe
 
   stateHezeView.payloadExpectedWithdrawals = stateHezeCloned.payloadExpectedWithdrawals;
   stateHezeView.ptcWindow = stateHezeCloned.ptcWindow;
+
+  // [New in Heze:EIP8148] existing compounding validators start at the default sweep threshold
+  const validatorsArr = stateHezeView.validators.getAllReadonlyValues();
+  for (let i = 0; i < validatorsArr.length; i++) {
+    const {withdrawalCredentials} = validatorsArr[i];
+    if (hasCompoundingWithdrawalCredential(withdrawalCredentials)) {
+      stateHezeView.validators.get(i).withdrawalCredentials = withSweepThreshold(
+        withdrawalCredentials,
+        MAX_EFFECTIVE_BALANCE_ELECTRA
+      );
+    }
+  }
 
   const stateHeze = getCachedBeaconState(stateHezeView, stateGloas);
   stateHeze.commit();

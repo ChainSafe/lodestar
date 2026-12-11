@@ -87,6 +87,7 @@ function buildPayload(fork: ForkPostBellatrix): {
     const requests: heze.ExecutionRequests = {...ssz.heze.ExecutionRequests.defaultValue(), ...executionRequests};
     requests.validatorPqRegistrations.push(ssz.heze.ValidatorPQRegistrationRequest.defaultValue());
     requests.builderPqRegistrations.push(ssz.heze.BuilderPQRegistrationRequest.defaultValue());
+    requests.sweepThresholds.push(ssz.heze.SetSweepThresholdRequest.defaultValue());
     executionRequests = requests;
   }
 
@@ -167,7 +168,7 @@ describe.each(implementations)("execution / engine / blockHash / $id", ({compute
     [ForkName.deneb, "0xe4719330bc2498bf325ca88bd3a80baa9c250a9bbff7390c54d4cb68ffec3d68"],
     [ForkName.electra, "0x1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45"],
     [ForkName.gloas, "0x0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f"],
-    [ForkName.heze, "0xe28f6faa70f5a9045d438ff3ecc005d8568ab6a1aaf59b6c76fb4c1ba6eab0b3"],
+    [ForkName.heze, "0x794cad8cb3bb8367212ef3acd05e4b4b5deabbe1faf72a9ba87e6fca88b37b35"],
   ];
 
   for (const [fork, expectedHash] of expectedHashes) {
