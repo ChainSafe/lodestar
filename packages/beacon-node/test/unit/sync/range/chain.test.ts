@@ -344,8 +344,9 @@ describe("sync / range / chain", () => {
     expect(reportPeerSpy).not.toHaveBeenCalled();
   });
 
-  it("fails without reporting peers when the terminal batch keeps returning 0 blocks without the target block", async () => {
-    const target: ChainTarget = {slot: computeStartSlotAtEpoch(4), root: ZERO_HASH};
+  it.each([0, 1])("retries a terminal response with %i blocks when the target is missing", async (terminalCount) => {
+    const terminalStart = computeStartSlotAtEpoch(4);
+    const target: ChainTarget = {slot: terminalStart + 1, root: ZERO_HASH};
     const imported = new Set<Slot>();
     const reportPeerSpy = vi.fn();
     let terminalRequests = 0;
@@ -356,11 +357,9 @@ describe("sync / range / chain", () => {
 
     const downloadByRange: SyncChainFns["downloadByRange"] = async (_peer, request) => {
       const blocks: IBlockInput[] = [];
-      if (request.startSlot === target.slot) {
-        terminalRequests++;
-        return {result: {blocks, payloadEnvelopes: null}, warnings: null};
-      }
-      for (let i = request.startSlot; i < request.startSlot + request.count; i++) {
+      const count = request.startSlot === terminalStart ? terminalCount : request.count;
+      if (request.startSlot === terminalStart) terminalRequests++;
+      for (let i = request.startSlot; i < request.startSlot + count; i++) {
         blocks.push(
           BlockInputPreData.createFromBlock({
             block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
