@@ -16,7 +16,8 @@ fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconS
     var registrations = try state.inner.get("validator_pq_registrations");
     const len = try registrations.length();
     if (epoch_cache.pq_registration_positions) |rc| {
-        // A clone drops uncommitted changes of its parent, so its positions may describe another list
+        // A clone drops uncommitted changes of its parent. Only a change of length is detected here, so a state must be
+        // committed before it is cloned
         if (rc.instance.registrations_len == len) return rc;
         rc.unref();
         epoch_cache.pq_registration_positions = null;
@@ -146,6 +147,9 @@ pub fn upsertValidatorPqRegistration(
         .pq_data = pq_data,
     };
     if (positions.get(validator_index)) |position| {
+        var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
+        try registrations.getValue(undefined, position, &existing);
+        if (existing.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
         try registrations.setValue(position, &reg);
         return;
     }

@@ -30,7 +30,8 @@ function validatorIndexAt(view: DataView, position: number): ValidatorIndex {
 function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistrationPositions {
   const registrations = state.validatorPqRegistrations;
   const existing = state.epochCtx.pqRegistrationPositions;
-  // A clone drops uncommitted changes of its parent, so its positions may describe another list
+  // A clone drops uncommitted changes of its parent. Only a change of length is detected here, so a state must be
+  // committed before it is cloned
   if (existing !== null && existing.registrationsLen === registrations.length) {
     return existing;
   }
@@ -128,7 +129,11 @@ export function upsertValidatorPqRegistration(
   const registrations = state.validatorPqRegistrations;
   const position = positions.get(validatorIndex);
   if (position !== null) {
-    registrations.get(position).pqData = pqData;
+    const registration = registrations.get(position);
+    if (registration.validatorIndex !== validatorIndex) {
+      throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
+    }
+    registration.pqData = pqData;
     return;
   }
   const newPosition = registrations.length;
