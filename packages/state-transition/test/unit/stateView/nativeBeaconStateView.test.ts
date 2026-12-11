@@ -105,10 +105,11 @@ describe("NativeBeaconStateView", () => {
     expect(binding.release).not.toHaveBeenCalled();
   });
 
-  it("serializes Heze parent execution requests including PQ registration requests", () => {
+  it("serializes Heze parent execution requests including PQ registration and sweep threshold requests", () => {
     const requests = ssz.heze.ExecutionRequests.defaultValue();
     requests.validatorPqRegistrations.push(ssz.heze.ValidatorPQRegistrationRequest.defaultValue());
     requests.builderPqRegistrations.push(ssz.heze.BuilderPQRegistrationRequest.defaultValue());
+    requests.sweepThresholds.push(ssz.heze.SetSweepThresholdRequest.defaultValue());
     const postBinding = {forkName: "heze", release: vi.fn()} as unknown as IBeaconStateViewNative;
     const binding = {
       forkName: "heze",

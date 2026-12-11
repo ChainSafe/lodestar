@@ -31,7 +31,7 @@ export function processSetSweepThresholdRequest(
     return;
   }
 
-  const validator = state.validators.get(validatorIndex);
+  const validator = state.validators.getReadonly(validatorIndex);
   const {withdrawalCredentials} = validator;
   if (!hasCompoundingWithdrawalCredential(withdrawalCredentials)) {
     return;
@@ -49,5 +49,5 @@ export function processSetSweepThresholdRequest(
     return;
   }
 
-  validator.withdrawalCredentials = withSweepThreshold(withdrawalCredentials, threshold);
+  state.validators.get(validatorIndex).withdrawalCredentials = withSweepThreshold(withdrawalCredentials, threshold);
 }

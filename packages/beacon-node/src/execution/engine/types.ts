@@ -226,7 +226,7 @@ export type WithdrawalRpc = {
 };
 
 /**
- * ExecutionRequestsRpc holds at most 7 elements and no repeated type, ordered by
+ * ExecutionRequestsRpc holds at most 8 elements and no repeated type, ordered by
  * the single-byte request type prefix:
  * - ssz'ed DepositRequests                  (0x00)
  * - ssz'ed WithdrawalRequests               (0x01)
@@ -235,6 +235,7 @@ export type WithdrawalRpc = {
  * - ssz'ed BuilderExitRequests              (0x04)
  * - ssz'ed ValidatorPQRegistrationRequests  (0x05)
  * - ssz'ed BuilderPQRegistrationRequests    (0x06)
+ * - ssz'ed SweepThresholdRequests           (0x07)
  */
 export type ExecutionRequestsRpc = (
   | DepositRequestsRpc
@@ -244,6 +245,7 @@ export type ExecutionRequestsRpc = (
   | BuilderExitRequestsRpc
   | ValidatorPqRegistrationRequestsRpc
   | BuilderPqRegistrationRequestsRpc
+  | SweepThresholdRequestsRpc
 )[];
 
 export type DepositRequestsRpc = DATA;
@@ -253,6 +255,7 @@ export type BuilderDepositRequestsRpc = DATA;
 export type BuilderExitRequestsRpc = DATA;
 export type ValidatorPqRegistrationRequestsRpc = DATA;
 export type BuilderPqRegistrationRequestsRpc = DATA;
+export type SweepThresholdRequestsRpc = DATA;
 
 export type BlobAndProofV2Rpc = {
   blob: DATA;
