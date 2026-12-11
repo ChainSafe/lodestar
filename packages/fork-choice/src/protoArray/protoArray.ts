@@ -22,12 +22,12 @@ import {
 
 /**
  * Threshold for payload timeliness (>50% of PTC must vote)
- * Spec: gloas/fork-choice.md (PAYLOAD_TIMELY_THRESHOLD = PTC_SIZE // 2)
+ * Spec: gloas/fork-choice.md (PTC_SIZE // PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR)
  */
 const PAYLOAD_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / 2);
 /**
  * Threshold for blob data availability via PTC vote
- * Spec: gloas/fork-choice.md (DATA_AVAILABILITY_TIMELY_THRESHOLD = PTC_SIZE // 2)
+ * Spec: gloas/fork-choice.md (PTC_SIZE // DATA_AVAILABILITY_THRESHOLD_DENOMINATOR)
  */
 const DATA_AVAILABILITY_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / 2);
 
