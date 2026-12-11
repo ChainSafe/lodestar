@@ -41,10 +41,11 @@ fn positionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconS
     return rc;
 }
 
-/// Positions of `state`'s validator PQ registrations owned by this `epoch_cache` only, for changing them
-fn mutablePositions(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositions {
+/// Positions of `state`'s validator PQ registrations owned by this `epoch_cache` only, for changing them.
+/// Another state may have allocated them, so grow them with the allocator of the returned `rc`
+fn mutablePositionsRc(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     const rc = try positionsRc(fork, epoch_cache, state);
-    if (rc.getMutIfUnique()) |positions| return positions;
+    if (rc.getMutIfUnique() != null) return rc;
 
     const allocator = epoch_cache.allocator;
     var copy = try rc.instance.clone(allocator);
@@ -52,7 +53,7 @@ fn mutablePositions(comptime fork: ForkSeq, epoch_cache: *EpochCache, state: *Be
     const copy_rc = try PqRegistrationPositionsRc.create(allocator, copy);
     rc.unref();
     epoch_cache.pq_registration_positions = copy_rc;
-    return &copy_rc.instance;
+    return copy_rc;
 }
 
 /// Add every registration of `state` to the shared registrants of PQ public keys, once per generation.
@@ -123,7 +124,8 @@ pub fn upsertValidatorPqRegistration(
     validator_index: ct.primitive.ValidatorIndex.Type,
     pq_data: [72]u8,
 ) !void {
-    const positions = try mutablePositions(fork, epoch_cache, state);
+    const positions_rc = try mutablePositionsRc(fork, epoch_cache, state);
+    const positions = &positions_rc.instance;
     {
         const registrants = &epoch_cache.pubkey_cache.pq_registrants;
         try registrants.lock.lock(io);
@@ -149,7 +151,7 @@ pub fn upsertValidatorPqRegistration(
     }
     const position = try registrations.length();
     try registrations.pushValue(&reg);
-    try positions.set(epoch_cache.allocator, validator_index, position);
+    try positions.set(positions_rc.allocator, validator_index, position);
     positions.registrations_len = position + 1;
 }
 
@@ -162,7 +164,8 @@ pub fn removeValidatorPqRegistration(
     if (comptime fork.lt(.heze)) return;
     const position = (try positionsRc(fork, epoch_cache, state)).instance.get(validator_index) orelse return;
 
-    const positions = try mutablePositions(fork, epoch_cache, state);
+    const positions_rc = try mutablePositionsRc(fork, epoch_cache, state);
+    const positions = &positions_rc.instance;
     var registrations = try state.inner.get("validator_pq_registrations");
     var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
     try registrations.getValue(undefined, position, &reg);
@@ -172,9 +175,9 @@ pub fn removeValidatorPqRegistration(
     if (position != last_position) {
         try registrations.getValue(undefined, last_position, &reg);
         try registrations.setValue(position, &reg);
-        try positions.set(epoch_cache.allocator, reg.validator_index, position);
+        try positions.set(positions_rc.allocator, reg.validator_index, position);
     }
-    try positions.set(epoch_cache.allocator, validator_index, null);
+    try positions.set(positions_rc.allocator, validator_index, null);
     positions.registrations_len = last_position;
 
     if (last_position == 0) {
