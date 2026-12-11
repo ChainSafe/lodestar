@@ -19,7 +19,7 @@ import {PeerIdStr, peerIdFromString, peerIdToString} from "../../util/peerId.js"
 import {Discv5Worker} from "../discv5/index.js";
 import {NetworkEventBus} from "../events.js";
 import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
-import {Eth2Gossipsub, getCoreTopicsAtFork} from "../gossip/index.js";
+import {Eth2Gossipsub, GossipType, getCoreTopicsAtFork} from "../gossip/index.js";
 import {getDataColumnSidecarTopics} from "../gossip/topic.js";
 import {Libp2p} from "../interface.js";
 import {createNodeJsLibp2p} from "../libp2p/index.js";
@@ -242,7 +242,8 @@ export class NetworkCore implements INetworkCore {
       logger,
       metrics,
       networkConfig.nodeId,
-      opts
+      opts,
+      events
     );
     const syncnetsService = new SyncnetsService(config, clock, gossip, metadata, logger, metrics, opts);
 
@@ -644,6 +645,9 @@ export class NetworkCore implements INetworkCore {
       disableLightClientServer,
     })) {
       this.gossip.subscribeTopic({...topic, boundary});
+      if (topic.type === GossipType.beacon_attestation) {
+        this.attnetsService.recordAttnetSubscription(boundary, "subscribe", topic.subnet);
+      }
     }
 
     this.waggle.subscribeTopicsAtBoundary(boundary).catch((e) => {
@@ -661,6 +665,9 @@ export class NetworkCore implements INetworkCore {
       disableLightClientServer,
     })) {
       this.gossip.unsubscribeTopic({...topic, boundary});
+      if (topic.type === GossipType.beacon_attestation) {
+        this.attnetsService.recordAttnetSubscription(boundary, "unsubscribe", topic.subnet);
+      }
     }
 
     this.waggle.unsubscribeTopicsAtBoundary(boundary).catch((e) => {

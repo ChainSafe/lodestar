@@ -4,6 +4,7 @@ import type {PeerId} from "@libp2p/interface";
 import {CustodyIndex, Status} from "@lodestar/types";
 import type {PqTrafficBatch} from "../chain/pq/telemetry/traffic.js";
 import type {WaggleCompletedTelemetry, WaggleIncompleteEvent} from "../chain/pq/telemetry/types.js";
+import type {AttnetSubscriptionUpdate} from "../chain/pq/telemetry/votes.js";
 import {PeerIdStr} from "../util/peerId.js";
 import {StrictEventEmitterSingleArg} from "../util/strictEvents.js";
 import {PendingGossipsubMessage} from "./processor/types.js";
@@ -35,6 +36,8 @@ export enum NetworkEvent {
   pqAggregateIncomplete = "waggle.pqAggregateIncomplete",
   /** (App -> Network) A reassembled aggregate failed its full checks */
   pqAggregateInvalid = "waggle.pqAggregateInvalid",
+  /** (Network -> App) An effective attestation subnet subscription change or snapshot */
+  clAttnetSubscription = "gossip.clAttnetSubscription",
 }
 
 export type NetworkEventData = {
@@ -64,6 +67,7 @@ export type NetworkEventData = {
   };
   [NetworkEvent.pqAggregateIncomplete]: WaggleIncompleteEvent;
   [NetworkEvent.pqAggregateInvalid]: {aggregateKey: string};
+  [NetworkEvent.clAttnetSubscription]: AttnetSubscriptionUpdate;
 };
 
 export enum EventDirection {
@@ -85,6 +89,7 @@ export const networkEventDirection: Record<NetworkEvent, EventDirection> = {
   [NetworkEvent.pqAggregateCompleted]: EventDirection.workerToMain,
   [NetworkEvent.pqAggregateIncomplete]: EventDirection.workerToMain,
   [NetworkEvent.pqAggregateInvalid]: EventDirection.mainToWorker,
+  [NetworkEvent.clAttnetSubscription]: EventDirection.workerToMain,
 };
 
 export type INetworkEventBus = StrictEventEmitterSingleArg<NetworkEventData>;

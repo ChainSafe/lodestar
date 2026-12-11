@@ -64,7 +64,7 @@ import {PqAttestationPool} from "./opPools/pqAttestationPool.js";
 import {IChainOptions} from "./options.js";
 import {PqAggregationScheduler} from "./pq/aggregationScheduler.js";
 import {IPqVerifier} from "./pq/index.js";
-import {ClTelemetry, PqTelemetry, TelemetrySession} from "./pq/telemetry/index.js";
+import {ClTelemetry, PqTelemetry, TelemetrySession, VoteTelemetry} from "./pq/telemetry/index.js";
 import {PqTiming} from "./pq/timing.js";
 import {AssembledBlockType, BlockAttributes, BlockType, ProduceResult} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
@@ -143,6 +143,8 @@ export interface IBeaconChain {
   readonly telemetry: TelemetrySession | null;
   readonly pqTelemetry: PqTelemetry | null;
   readonly clTelemetry: ClTelemetry | null;
+  readonly ptcTelemetry: VoteTelemetry | null;
+  readonly attestationTelemetry: VoteTelemetry | null;
   readonly pqAttestationPool: PqAttestationPool;
   readonly pqAggregationScheduler: PqAggregationScheduler;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;

@@ -168,6 +168,7 @@
     "@libp2p/logger": "^6.2.16",
     "@lodestar/spec-test-util": "workspace:^",
     "@lodestar/test-utils": "workspace:^",
+    "@opentelemetry/otlp-transformer": "^0.301.2",
     "@types/js-yaml": "^4.0.5",
     "@types/qs": "^6.9.7",
     "@types/tmp": "^0.2.3",

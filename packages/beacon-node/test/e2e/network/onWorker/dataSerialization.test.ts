@@ -138,6 +138,14 @@ describe("data serialization through worker boundary", () => {
       reconstructionReady: null,
     },
     [NetworkEvent.pqAggregateInvalid]: {aggregateKey: ZERO_HASH_HEX},
+    [NetworkEvent.clAttnetSubscription]: {
+      forkDigest: "0x6a95a1a9",
+      subscriptionSeq: 0,
+      operation: "snapshot",
+      subnets: [1, 5],
+      wallNs: "1600000000000000000",
+      hrtimeNs: "1000000000",
+    },
   });
 
   const committeeSubscription: CommitteeSubscription = {

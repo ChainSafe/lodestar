@@ -89,6 +89,16 @@ if (networkCoreWorkerMetrics) {
   });
 }
 
+// Wired before the core starts, so events of its initialization, like the first attestation
+// subnet subscriptions, reach the main thread: the port queues them until it listens
+wireEventsOnWorkerThread<NetworkEventData>(
+  NetworkWorkerThreadEventType.networkEvent,
+  events,
+  parentPort,
+  networkCoreWorkerMetrics,
+  networkEventDirection
+);
+
 const core = await NetworkCore.init({
   opts: workerData.opts,
   config,
@@ -111,13 +121,6 @@ const core = await NetworkCore.init({
   initialCustodyGroupCount: workerData.initialCustodyGroupCount,
 });
 
-wireEventsOnWorkerThread<NetworkEventData>(
-  NetworkWorkerThreadEventType.networkEvent,
-  events,
-  parentPort,
-  networkCoreWorkerMetrics,
-  networkEventDirection
-);
 wireEventsOnWorkerThread<ReqRespBridgeEventData>(
   NetworkWorkerThreadEventType.reqRespBridgeEvents,
   reqRespBridgeEventBus,

@@ -12,11 +12,12 @@ import {ChainForkConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {LoggerNode, getNodeLogger} from "@lodestar/logger/node";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ACTIVE_PRESET, PresetName, isForkPostGloas} from "@lodestar/params";
+import {ACTIVE_PRESET, PresetName, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {ErrorAborted, bytesToInt, formatBytes} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconNodeOptions, getBeaconConfigFromArgs} from "../../config/index.js";
 import {getNetworkBootnodes, isKnownNetworkName, readBootnodes} from "../../networks/index.js";
+import {parseVoteSlotsArg} from "../../options/beaconNodeOptions/chain.js";
 import {GlobalArgs, parseBeaconNodeArgs} from "../../options/index.js";
 import {LogArgs} from "../../options/logOptions.js";
 import {
@@ -210,14 +211,39 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     });
   }
   if (args.telemetryEvents !== undefined) {
-    const families = new Set<"pq" | "cl">();
+    const families = new Set<"pq" | "cl" | "cl-ptc" | "cl-attestation">();
     for (const family of args.telemetryEvents.split(",")) {
-      if (family !== "pq" && family !== "cl") {
-        throw new YargsError(`Unknown telemetry event family '${family}': pq and cl are supported`);
+      if (family !== "pq" && family !== "cl" && family !== "cl-ptc" && family !== "cl-attestation") {
+        throw new YargsError(
+          `Unknown telemetry event family '${family}': pq, cl, cl-ptc and cl-attestation are supported`
+        );
       }
       families.add(family);
     }
-    beaconNodeOptions.set({chain: {telemetry: {version, families: Array.from(families)}}});
+    beaconNodeOptions.set({
+      chain: {
+        telemetry: {
+          version,
+          families: Array.from(families),
+          ptcSlotPositions: parseVoteSlotsArg(
+            args.telemetryPtcSlots,
+            "telemetry-ptc-slots",
+            families.has("cl-ptc"),
+            SLOTS_PER_EPOCH
+          ),
+          attestationSlotPositions: parseVoteSlotsArg(
+            args.telemetryAttestationSlots,
+            "telemetry-attestation-slots",
+            families.has("cl-attestation"),
+            SLOTS_PER_EPOCH
+          ),
+        },
+      },
+    });
+  } else if (args.telemetryPtcSlots !== undefined || args.telemetryAttestationSlots !== undefined) {
+    throw new YargsError(
+      "--telemetry-ptc-slots and --telemetry-attestation-slots need their family in --telemetry-events"
+    );
   }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});

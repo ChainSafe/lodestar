@@ -16,6 +16,8 @@ import {
 } from "./types.js";
 
 const DROP_REASONS: DropReason[] = ["queue_full", "export_failed", "shutdown"];
+/** The pending summaries a process tracks at once, which the `cl` contract bounds and shares */
+const MAX_PENDING_SUMMARIES = 4096;
 
 /**
  * What the event families of a process share: its identity, its clocks, the one sequence its
@@ -30,6 +32,7 @@ export class TelemetrySession {
   private readonly closers: (() => void)[] = [];
   private eventSeq = 0;
   private refCount = 0;
+  private pendingSummaries = 0;
 
   constructor(
     private readonly identity: {nodeId: string; serviceName: string},
@@ -79,6 +82,26 @@ export class TelemetrySession {
   timeAt(hrtimeNs: bigint): TimePoint {
     const monoNs = hrtimeNs - this.originMonoNs;
     return {process_id: this.processId, unix_ns: String(this.originWallNs + monoNs), mono_ns: String(monoNs)};
+  }
+
+  /**
+   * A reading of both clocks taken on another thread of the process, which shares them: the wall
+   * clock in nanoseconds and `process.hrtime.bigint()`, read together where the observation was
+   * made.
+   */
+  pointAt(wallNs: bigint, hrtimeNs: bigint): TimePoint {
+    return {process_id: this.processId, unix_ns: String(wallNs), mono_ns: String(hrtimeNs - this.originMonoNs)};
+  }
+
+  /** Claims one of the pending summaries the process may track at once. False when all are taken. */
+  takeSummarySlot(): boolean {
+    if (this.pendingSummaries >= MAX_PENDING_SUMMARIES) return false;
+    this.pendingSummaries++;
+    return true;
+  }
+
+  releaseSummarySlot(): void {
+    if (this.pendingSummaries > 0) this.pendingSummaries--;
   }
 
   newRef(kind: string): Ref {

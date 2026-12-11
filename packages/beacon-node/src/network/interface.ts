@@ -37,6 +37,7 @@ import {
   pq,
 } from "@lodestar/types";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
+import {PqPublishObserver} from "../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {CustodyConfig} from "../util/dataColumns.js";
 import {PeerIdStr} from "../util/peerId.js";
@@ -102,7 +103,11 @@ export interface INetwork extends INetworkCorePublic {
   publishBeaconBlock(signedBlock: SignedBeaconBlock): Promise<number>;
   publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number>;
   publishPqAggregate(signedPqAggregate: pq.SignedPqAggregate): Promise<void>;
-  publishBeaconAttestation(attestation: SingleAttestation, subnet: SubnetID): Promise<number>;
+  publishBeaconAttestation(
+    attestation: SingleAttestation,
+    subnet: SubnetID,
+    observer?: PqPublishObserver
+  ): Promise<number>;
   publishDataColumnSidecar(
     dataColumnSideCar: DataColumnSidecar
   ): Promise<{sentPeers: number; alreadyPublished: boolean}>;
@@ -116,7 +121,10 @@ export interface INetwork extends INetworkCorePublic {
   publishLightClientOptimisticUpdate(update: LightClientOptimisticUpdate): Promise<number>;
   publishSignedExecutionPayloadEnvelope(signedEnvelope: gloas.SignedExecutionPayloadEnvelope): Promise<number>;
   publishSignedExecutionPayloadBid(signedBid: gloas.SignedExecutionPayloadBid): Promise<number>;
-  publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number>;
+  publishPayloadAttestationMessage(
+    payloadAttestationMessage: gloas.PayloadAttestationMessage,
+    observer?: PqPublishObserver
+  ): Promise<number>;
   publishProposerPreferences(signedProposerPreferences: gloas.SignedProposerPreferences): Promise<number>;
   publishInclusionList(signedInclusionList: heze.SignedInclusionList): Promise<number>;
 

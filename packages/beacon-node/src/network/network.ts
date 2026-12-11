@@ -175,6 +175,10 @@ export class Network implements INetwork {
     getReqRespHandler,
   }: NetworkInitModules): Promise<Network> {
     const events = new NetworkEventBus();
+    // Attached before the core starts, so the subscription stream's first records are not lost
+    if (chain.attestationTelemetry) {
+      events.on(NetworkEvent.clAttnetSubscription, chain.attestationTelemetry.attnetSubscription);
+    }
     const aggregatorTracker = new AggregatorTracker();
 
     const activeValidatorCount = chain.getHeadState().activeValidatorCount;
@@ -189,6 +193,7 @@ export class Network implements INetwork {
       ...opts,
       pqAggregateTraffic: Boolean(chain.pqTelemetry),
       pqWaggleTelemetry: Boolean(chain.pqTelemetry),
+      clAttnetSubscriptions: Boolean(chain.attestationTelemetry),
     };
     const core = opts.useWorker
       ? await WorkerNetworkCore.init({
@@ -266,6 +271,9 @@ export class Network implements INetwork {
     this.events.off(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
     if (this.chain.pqTelemetry) {
       this.events.off(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
+    if (this.chain.attestationTelemetry) {
+      this.events.off(NetworkEvent.clAttnetSubscription, this.chain.attestationTelemetry.attnetSubscription);
     }
     this.chain.emitter.off(routes.events.EventType.head, this.onHead);
     this.chain.emitter.off(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
@@ -466,13 +474,19 @@ export class Network implements INetwork {
     );
   }
 
-  async publishBeaconAttestation(attestation: SingleAttestation, subnet: SubnetID): Promise<number> {
+  async publishBeaconAttestation(
+    attestation: SingleAttestation,
+    subnet: SubnetID,
+    observer?: PqPublishObserver
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(attestation.data.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
     return this.publishGossip<GossipType.beacon_attestation>(
       {type: GossipType.beacon_attestation, boundary, subnet},
-      attestation
+      attestation,
+      undefined,
+      observer
     );
   }
 
@@ -590,13 +604,18 @@ export class Network implements INetwork {
     );
   }
 
-  async publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number> {
+  async publishPayloadAttestationMessage(
+    payloadAttestationMessage: gloas.PayloadAttestationMessage,
+    observer?: PqPublishObserver
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(payloadAttestationMessage.data.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
     return this.publishGossip<GossipType.payload_attestation_message>(
       {type: GossipType.payload_attestation_message, boundary},
-      payloadAttestationMessage
+      payloadAttestationMessage,
+      undefined,
+      observer
     );
   }
 
