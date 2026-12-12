@@ -48,16 +48,14 @@ function formatTimestamp(opts: LoggerOptions): Format {
         },
       };
 
-    case TimestampFormatCode.DateRegular:
-      return format.timestamp({format: "MMM-DD HH:mm:ss.SSS"});
     default:
-      return format.timestamp({format: "MMM-DD HH:mm:ss.SSS"});
+      return opts.format === "json" ? format.timestamp() : format.timestamp({format: "MMM-DD HH:mm:ss.SSS"});
   }
 }
 
 function jsonLogFormat(opts: LoggerOptions): Format {
   return format.combine(
-    ...(opts.timestampFormat?.format === TimestampFormatCode.Hidden ? [] : [format.timestamp()]),
+    ...(opts.timestampFormat?.format === TimestampFormatCode.Hidden ? [] : [formatTimestamp(opts)]),
     format((_info) => {
       const info = _info as WinstonInfoArg;
       info.context = logCtxToJson(info.context);
