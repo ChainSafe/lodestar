@@ -10,6 +10,7 @@ import {
   ForkPostFulu,
   ForkPostGloas,
   ForkPostHeze,
+  ForkPostIzar,
   ForkSeq,
   isForkPostAltair,
   isForkPostBellatrix,
@@ -19,6 +20,7 @@ import {
   isForkPostFulu,
   isForkPostGloas,
   isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   BeaconBlock,
@@ -311,14 +313,19 @@ export interface IBeaconStateViewHeze extends IBeaconStateViewGloas {
   forkName: ForkPostHeze;
 }
 
+/** Izar+ state fields, use isStatePostIzar() guard */
+export interface IBeaconStateViewIzar extends IBeaconStateViewHeze {
+  forkName: ForkPostIzar;
+}
+
 /**
  * Type constraint for the concrete BeaconStateView class.
- * Requires all fields from the latest fork interface (IBeaconStateViewHeze) but keeps
+ * Requires all fields from the latest fork interface (IBeaconStateViewIzar) but keeps
  * forkName as ForkName since the class wraps any fork's state.
  * Sub-interfaces retain their narrowed forkName discriminants for caller-side type guards.
  */
 export type IBeaconStateViewLatestFork = Omit<
-  IBeaconStateViewHeze,
+  IBeaconStateViewIzar,
   "forkName" | "latestExecutionPayloadHeader" | "payloadBlockNumber"
 > & {
   forkName: ForkName;
@@ -413,4 +420,8 @@ export function isStatePostGloas(state: IBeaconStateView): state is IBeaconState
 
 export function isStatePostHeze(state: IBeaconStateView): state is IBeaconStateViewHeze {
   return isForkPostHeze(state.forkName);
+}
+
+export function isStatePostIzar(state: IBeaconStateView): state is IBeaconStateViewIzar {
+  return isForkPostIzar(state.forkName);
 }

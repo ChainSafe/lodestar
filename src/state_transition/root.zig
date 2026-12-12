@@ -165,3 +165,4 @@ pub const getPayloadTimelinessCommittee = @import("utils/gloas.zig").getPayloadT
 
 pub const upgradeStateToGloas = @import("slot/upgrade_state_to_gloas.zig").upgradeStateToGloas;
 pub const upgradeStateToHeze = @import("slot/upgrade_state_to_heze.zig").upgradeStateToHeze;
+pub const upgradeStateToIzar = @import("slot/upgrade_state_to_izar.zig").upgradeStateToIzar;

@@ -1,4 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
+import {ForkSeq} from "@lodestar/params";
 import {loadState} from "../util/loadState/loadState.js";
 import {isViewDUNodesPopulated} from "../util/ssz.js";
 import {EpochCache, EpochCacheImmutableData, EpochCacheOpts} from "./epochCache.js";
@@ -153,6 +154,10 @@ export function createCachedBeaconState<T extends BeaconStateAllForks>(
   immutableData: EpochCacheImmutableData,
   opts?: EpochCacheOpts
 ): T & BeaconStateCache {
+  if (immutableData.config.getForkSeq(state.slot) >= ForkSeq.izar) {
+    throw Error("Izar is not supported by the JS state transition");
+  }
+
   const epochCache = EpochCache.createFromState(state, immutableData, opts);
   const cachedState = getCachedBeaconState(state, {
     config: immutableData.config,

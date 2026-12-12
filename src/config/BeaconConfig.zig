@@ -146,6 +146,14 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         .prev_fork_seq = .gloas,
     };
 
+    const izar = ForkInfo{
+        .fork_seq = .izar,
+        .epoch = chain_config.IZAR_FORK_EPOCH,
+        .version = chain_config.IZAR_FORK_VERSION,
+        .prev_version = chain_config.HEZE_FORK_VERSION,
+        .prev_fork_seq = .heze,
+    };
+
     const forks_ascending_epoch_order = [ForkSeq.count]ForkInfo{
         phase0,
         altair,
@@ -156,8 +164,10 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         fulu,
         gloas,
         heze,
+        izar,
     };
     const forks_descending_epoch_order = [ForkSeq.count]ForkInfo{
+        izar,
         heze,
         gloas,
         fulu,
@@ -240,7 +250,7 @@ pub fn getMaxBlobsPerBlock(self: *const BeaconConfig, epoch: Epoch) u64 {
     return switch (fork) {
         .deneb => self.chain.MAX_BLOBS_PER_BLOCK,
         .electra => self.chain.MAX_BLOBS_PER_BLOCK_ELECTRA,
-        .fulu, .gloas, .heze => self.getBlobParameters(epoch).max_blobs_per_block,
+        .fulu, .gloas, .heze, .izar => self.getBlobParameters(epoch).max_blobs_per_block,
         else =>
         // For forks before Deneb, we assume no blobs
         0,

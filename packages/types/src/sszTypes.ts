@@ -9,6 +9,7 @@ import {ssz as electraSsz} from "./electra/index.js";
 import {ssz as fuluSsz} from "./fulu/index.js";
 import {ssz as gloasSsz} from "./gloas/index.js";
 import {ssz as hezeSsz} from "./heze/index.js";
+import {ssz as izarSsz} from "./izar/index.js";
 import {ssz as phase0Ssz} from "./phase0/index.js";
 
 export * from "./primitive/sszTypes.js";
@@ -46,6 +47,18 @@ const typesByFork = {
     ...gloasSsz,
     ...hezeSsz,
   },
+  [ForkName.izar]: {
+    ...phase0Ssz,
+    ...altairSsz,
+    ...bellatrixSsz,
+    ...capellaSsz,
+    ...denebSsz,
+    ...electraSsz,
+    ...fuluSsz,
+    ...gloasSsz,
+    ...hezeSsz,
+    ...izarSsz,
+  },
 };
 
 // Export these types to ensure that each fork is a superset of the previous one (with overridden types obviously)
@@ -60,6 +73,7 @@ export const electra = typesByFork[ForkName.electra];
 export const fulu = typesByFork[ForkName.fulu];
 export const gloas = typesByFork[ForkName.gloas];
 export const heze = typesByFork[ForkName.heze];
+export const izar = typesByFork[ForkName.izar];
 export const eip8025 = eip8025Ssz;
 
 /**

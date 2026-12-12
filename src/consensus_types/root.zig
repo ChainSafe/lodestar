@@ -11,6 +11,7 @@ pub const electra = @import("electra.zig");
 pub const fulu = @import("fulu.zig");
 pub const gloas = @import("gloas.zig");
 pub const heze = @import("heze.zig");
+pub const izar = @import("izar.zig");
 
 test {
     testing.refAllDecls(primitive);
@@ -23,4 +24,5 @@ test {
     testing.refAllDecls(fulu);
     testing.refAllDecls(gloas);
     testing.refAllDecls(heze);
+    testing.refAllDecls(izar);
 }
