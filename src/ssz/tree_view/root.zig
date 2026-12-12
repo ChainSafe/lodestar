@@ -23,6 +23,7 @@ test {
     _ = @import("progressive_list_basic.zig");
     _ = @import("list_composite.zig");
     _ = @import("progressive_list_composite.zig");
+    _ = @import("root_list_composite_test.zig");
     _ = @import("root_test.zig");
     _ = @import("utils/assert.zig");
     _ = @import("utils/clone_opts.zig");
