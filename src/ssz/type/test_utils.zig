@@ -1,5 +1,6 @@
 const std = @import("std");
 const isFixedType = @import("type_kind.zig").isFixedType;
+const Node = @import("persistent_merkle_tree").Node;
 
 const hexToBytes = @import("hex").hexToBytes;
 const bytesToHex = @import("hex").bytesToHex;
@@ -87,6 +88,28 @@ pub fn typeTest(comptime ST: type) type {
                 const output = try aw.toOwnedSlice();
                 defer allocator.free(output);
                 try std.testing.expectEqualSlices(u8, tc.json, output);
+
+                // tree roundtrip
+                var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
+                defer pool.deinit();
+
+                const tree_from_val = try ST.tree.fromValue(&pool, &value);
+                defer pool.unref(tree_from_val);
+                try std.testing.expectEqualSlices(u8, &root, tree_from_val.getRoot(&pool));
+
+                var tree_out = @as([ST.fixed_size]u8, @splat(0));
+                _ = try ST.tree.toBytes(tree_from_val, &pool, &tree_out);
+                try std.testing.expectEqualSlices(u8, serialized, &tree_out);
+
+                const tree_from_bytes = try ST.tree.fromBytes(&pool, serialized);
+                defer pool.unref(tree_from_bytes);
+                try std.testing.expectEqualSlices(u8, &root, tree_from_bytes.getRoot(&pool));
+
+                var value_from_tree: ST.Type = undefined;
+                try ST.tree.toValue(tree_from_bytes, &pool, &value_from_tree);
+                var from_tree_root = @as([32]u8, @splat(0));
+                try ST.value.hashTreeRoot(&value_from_tree, &from_tree_root);
+                try std.testing.expectEqualSlices(u8, &root, &from_tree_root);
             } else {
                 // deserialize
                 var value = ST.init;
@@ -128,6 +151,32 @@ pub fn typeTest(comptime ST: type) type {
                 // sanity check first
                 try std.testing.expectEqual(tc.json.len, output2.len);
                 try std.testing.expectEqualSlices(u8, tc.json, output2);
+
+                // tree roundtrip
+                var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
+                defer pool.deinit();
+
+                const tree_from_val = try ST.tree.fromValue(&pool, &value);
+                defer pool.unref(tree_from_val);
+                try std.testing.expectEqualSlices(u8, &root, tree_from_val.getRoot(&pool));
+
+                const tree_size = try ST.tree.serializedSize(tree_from_val, &pool);
+                try std.testing.expectEqual(serialized.len, tree_size);
+                const tree_out = try allocator.alloc(u8, tree_size);
+                defer allocator.free(tree_out);
+                _ = try ST.tree.toBytes(tree_from_val, &pool, tree_out);
+                try std.testing.expectEqualSlices(u8, serialized, tree_out);
+
+                const tree_from_bytes = try ST.tree.fromBytes(&pool, serialized);
+                defer pool.unref(tree_from_bytes);
+                try std.testing.expectEqualSlices(u8, &root, tree_from_bytes.getRoot(&pool));
+
+                var value_from_tree = ST.default_value;
+                defer ST.value.deinit(allocator, &value_from_tree);
+                try ST.tree.toValue(allocator, tree_from_bytes, &pool, &value_from_tree);
+                var from_tree_root = @as([32]u8, @splat(0));
+                try ST.value.hashTreeRoot(&value_from_tree, &from_tree_root);
+                try std.testing.expectEqualSlices(u8, &root, &from_tree_root);
             }
         }
     };

@@ -8,44 +8,61 @@ const TypeTestCase = test_utils.TypeTestCase;
 const Node = @import("persistent_merkle_tree").Node;
 const BitListType = @import("bit_list.zig").BitListType;
 
-test "BitListType - sanity" {
+test "BitListType - sanity, clone, equals, default_root, and tree.zeros" {
     const allocator = std.testing.allocator;
     const Bits = BitListType(40);
     var b: Bits.Type = try Bits.Type.fromBitLen(allocator, 30);
     defer b.deinit(allocator);
-
     b.setAssumeCapacity(2, true);
 
     const b_buf = try allocator.alloc(u8, Bits.value.serializedSize(&b));
     defer allocator.free(b_buf);
-
     _ = Bits.value.toBytes(&b, b_buf);
     var b_decoded = Bits.default_value;
     defer Bits.value.deinit(allocator, &b_decoded);
     try Bits.bytes.toValue(allocator, b_buf, &b_decoded);
-
-    try std.testing.expect(try b_decoded.get(0) == false);
-}
-
-test "clone" {
-    const allocator = std.testing.allocator;
-
-    const Bits = BitListType(40);
-    var b: Bits.Type = try Bits.Type.fromBitLen(allocator, 30);
-    defer b.deinit(allocator);
+    try std.testing.expectEqual(false, try b_decoded.get(0));
+    try std.testing.expect(Bits.value.equals(&b, &b_decoded));
 
     var cloned = Bits.default_value;
     defer cloned.deinit(allocator);
     try Bits.value.clone(allocator, &b, &cloned);
-
     try std.testing.expect(&b != &cloned);
-    try std.testing.expect(b.bit_len == cloned.bit_len);
-    try std.testing.expect(std.mem.eql(u8, b.data.items, cloned.data.items));
+    try std.testing.expectEqual(b.bit_len, cloned.bit_len);
+    try std.testing.expectEqualSlices(u8, b.data.items, cloned.data.items);
     try expectEqualRoots(Bits, b, cloned);
     try expectEqualSerializedAlloc(Bits, allocator, b, cloned);
+
+    try cloned.resize(allocator, 29);
+    try std.testing.expect(!Bits.value.equals(&b, &cloned));
+
+    const Bits2048 = BitListType(2048);
+    var expected_root: [32]u8 = undefined;
+    try Bits2048.value.hashTreeRoot(&Bits2048.default_value, &expected_root);
+    try std.testing.expectEqualSlices(u8, &expected_root, &Bits2048.default_root);
+
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
+    defer pool.deinit();
+
+    const default_node = try Bits2048.tree.default(&pool);
+    defer pool.unref(default_node);
+    try std.testing.expectEqualSlices(u8, &expected_root, default_node.getRoot(&pool));
+
+    const Bits257 = BitListType(257);
+    for (Bits257.limit / 2..Bits257.limit) |len| {
+        const tree_node = try Bits257.tree.zeros(&pool, len);
+        defer pool.unref(tree_node);
+
+        var value = Bits257.default_value;
+        defer Bits257.value.deinit(allocator, &value);
+        try value.resize(allocator, len);
+
+        var zero_root: [32]u8 = undefined;
+        try Bits257.value.hashTreeRoot(&value, &zero_root);
+        try std.testing.expectEqualSlices(u8, &zero_root, tree_node.getRoot(&pool));
+    }
 }
 
-// Refer to https://github.com/ChainSafe/ssz/blob/f5ed0b457333749b5c3f49fa5eafa096a725f033/packages/ssz/test/unit/byType/bitList/valid.test.ts#L44-L69
 test "BitListType serialized forms should enforce padding and limit" {
     const allocator = std.testing.allocator;
 
@@ -96,121 +113,6 @@ test "BitListType serialized forms should enforce padding and limit" {
     );
 }
 
-// Refer to https://github.com/ChainSafe/ssz/blob/f5ed0b457333749b5c3f49fa5eafa096a725f033/packages/ssz/test/unit/byType/bitList/valid.test.ts#L5-L41
-test "BitListType - tree roundtrip" {
-    const allocator = std.testing.allocator;
-
-    const Bits = BitListType(2048);
-
-    const TestCase = struct {
-        id: []const u8,
-        serialized: []const u8,
-        expected_root: [32]u8,
-    };
-
-    const test_cases = [_]TestCase{
-        .{
-            .id = "empty",
-            .serialized = &[_]u8{0x01},
-            .expected_root = [_]u8{ 0xe8, 0xe5, 0x27, 0xe8, 0x4f, 0x66, 0x61, 0x63, 0xa9, 0x0e, 0xf9, 0x00, 0xe0, 0x13, 0xf5, 0x6b, 0x0a, 0x4d, 0x02, 0x01, 0x48, 0xb2, 0x22, 0x40, 0x57, 0xb7, 0x19, 0xf3, 0x51, 0xb0, 0x03, 0xa6 },
-        },
-        .{
-            .id = "zero'ed 1 byte",
-            .serialized = &[_]u8{ 0x00, 0x10 },
-            .expected_root = [_]u8{ 0x07, 0xeb, 0x64, 0x02, 0x82, 0xe1, 0x6e, 0xea, 0x87, 0x30, 0x0c, 0x37, 0x4c, 0x48, 0x94, 0xad, 0x69, 0xb9, 0x48, 0xde, 0x92, 0x4a, 0x15, 0x8d, 0x2d, 0x18, 0x43, 0xb3, 0xcf, 0x01, 0x89, 0x8a },
-        },
-        .{
-            .id = "zero'ed 8 bytes",
-            .serialized = &[_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10 },
-            .expected_root = [_]u8{ 0x5c, 0x59, 0x7e, 0x77, 0xf8, 0x79, 0xe2, 0x49, 0xaf, 0x95, 0xfe, 0x54, 0x3c, 0xf5, 0xf4, 0xdd, 0x16, 0xb6, 0x86, 0x94, 0x8d, 0xc7, 0x19, 0x70, 0x74, 0x45, 0xa3, 0x2a, 0x77, 0xff, 0x62, 0x66 },
-        },
-    };
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    for (test_cases) |tc| {
-        var value: Bits.Type = Bits.default_value;
-        defer value.deinit(allocator);
-        try Bits.bytes.toValue(allocator, tc.serialized, &value);
-
-        const tree_node = try Bits.tree.fromValue(&pool, &value);
-
-        var value_from_tree: Bits.Type = Bits.default_value;
-        defer value_from_tree.deinit(allocator);
-        try Bits.tree.toValue(allocator, tree_node, &pool, &value_from_tree);
-
-        try std.testing.expect(Bits.value.equals(&value, &value_from_tree));
-
-        const tree_size = try Bits.tree.serializedSize(tree_node, &pool);
-        try std.testing.expectEqual(tc.serialized.len, tree_size);
-
-        const tree_serialized = try allocator.alloc(u8, tree_size);
-        defer allocator.free(tree_serialized);
-        _ = try Bits.tree.toBytes(tree_node, &pool, tree_serialized);
-        try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
-
-        var hash_root: [32]u8 = undefined;
-        try Bits.value.hashTreeRoot(&value, &hash_root);
-        try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
-    }
-}
-
-test "BitListType - tree.fromBytes" {
-    const allocator = std.testing.allocator;
-
-    const Bits = BitListType(2048);
-
-    const TestCase = struct {
-        id: []const u8,
-        serialized: []const u8,
-        expected_root: [32]u8,
-    };
-
-    const test_cases = [_]TestCase{
-        .{
-            .id = "empty",
-            .serialized = &[_]u8{0x01},
-            .expected_root = [_]u8{ 0xe8, 0xe5, 0x27, 0xe8, 0x4f, 0x66, 0x61, 0x63, 0xa9, 0x0e, 0xf9, 0x00, 0xe0, 0x13, 0xf5, 0x6b, 0x0a, 0x4d, 0x02, 0x01, 0x48, 0xb2, 0x22, 0x40, 0x57, 0xb7, 0x19, 0xf3, 0x51, 0xb0, 0x03, 0xa6 },
-        },
-        .{
-            .id = "zero'ed 1 byte",
-            .serialized = &[_]u8{ 0x00, 0x10 },
-            .expected_root = [_]u8{ 0x07, 0xeb, 0x64, 0x02, 0x82, 0xe1, 0x6e, 0xea, 0x87, 0x30, 0x0c, 0x37, 0x4c, 0x48, 0x94, 0xad, 0x69, 0xb9, 0x48, 0xde, 0x92, 0x4a, 0x15, 0x8d, 0x2d, 0x18, 0x43, 0xb3, 0xcf, 0x01, 0x89, 0x8a },
-        },
-        .{
-            .id = "zero'ed 8 bytes",
-            .serialized = &[_]u8{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10 },
-            .expected_root = [_]u8{ 0x5c, 0x59, 0x7e, 0x77, 0xf8, 0x79, 0xe2, 0x49, 0xaf, 0x95, 0xfe, 0x54, 0x3c, 0xf5, 0xf4, 0xdd, 0x16, 0xb6, 0x86, 0x94, 0x8d, 0xc7, 0x19, 0x70, 0x74, 0x45, 0xa3, 0x2a, 0x77, 0xff, 0x62, 0x66 },
-        },
-    };
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    for (test_cases) |tc| {
-        const tree_node = try Bits.tree.fromBytes(&pool, tc.serialized);
-
-        const node_root = tree_node.getRoot(&pool);
-        try std.testing.expectEqualSlices(u8, &tc.expected_root, node_root);
-
-        var value_from_tree: Bits.Type = Bits.default_value;
-        defer value_from_tree.deinit(allocator);
-        try Bits.tree.toValue(allocator, tree_node, &pool, &value_from_tree);
-
-        const tree_size = try Bits.tree.serializedSize(tree_node, &pool);
-        try std.testing.expectEqual(tc.serialized.len, tree_size);
-        const tree_serialized = try allocator.alloc(u8, tree_size);
-        defer allocator.free(tree_serialized);
-        _ = try Bits.tree.toBytes(tree_node, &pool, tree_serialized);
-        try std.testing.expectEqualSlices(u8, tc.serialized, tree_serialized);
-
-        var hash_root: [32]u8 = undefined;
-        try Bits.value.hashTreeRoot(&value_from_tree, &hash_root);
-        try std.testing.expectEqualSlices(u8, &tc.expected_root, &hash_root);
-    }
-}
-
 test "BitListType" {
     const test_cases = [_]TypeTestCase{
         .{
@@ -257,73 +159,10 @@ test "BitListType" {
 
     const allocator = std.testing.allocator;
     const List = BitListType(2048);
-
-    const TypeTest = @import("test_utils.zig").typeTest(List);
+    const TypeTest = test_utils.typeTest(List);
 
     for (test_cases[0..]) |*tc| {
         try TypeTest.run(allocator, tc);
-    }
-}
-
-test "BitListType equals" {
-    const allocator = std.testing.allocator;
-    const BL = BitListType(32);
-
-    var a = try BL.Type.fromBitLen(allocator, 8);
-    var b = try BL.Type.fromBitLen(allocator, 8);
-    var c = try BL.Type.fromBitLen(allocator, 7);
-
-    defer a.deinit(allocator);
-    defer b.deinit(allocator);
-    defer c.deinit(allocator);
-
-    try a.set(allocator, 0, true);
-    try a.set(allocator, 3, true);
-
-    try b.set(allocator, 0, true);
-    try b.set(allocator, 3, true);
-
-    try c.set(allocator, 0, true);
-
-    try std.testing.expect(BL.value.equals(&a, &b));
-    try std.testing.expect(!BL.value.equals(&a, &c));
-}
-
-test "BitListType - default_root" {
-    const Bits2048 = BitListType(2048);
-    var expected_root: [32]u8 = undefined;
-
-    try Bits2048.value.hashTreeRoot(&Bits2048.default_value, &expected_root);
-    try std.testing.expectEqualSlices(u8, &expected_root, &Bits2048.default_root);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    const node = try Bits2048.tree.default(&pool);
-    try std.testing.expectEqualSlices(u8, &expected_root, node.getRoot(&pool));
-}
-
-test "BitListType - tree.zeros" {
-    const allocator = std.testing.allocator;
-
-    const Bits257 = BitListType(257);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
-    defer pool.deinit();
-
-    for (Bits257.limit / 2..Bits257.limit) |len| {
-        const tree_node = try Bits257.tree.zeros(&pool, len);
-        defer pool.unref(tree_node);
-
-        var value = Bits257.default_value;
-        defer Bits257.value.deinit(allocator, &value);
-        // Implicitly set all bits to 0
-        try value.resize(allocator, len);
-
-        var expected_root: [32]u8 = undefined;
-        try Bits257.value.hashTreeRoot(&value, &expected_root);
-
-        try std.testing.expectEqualSlices(u8, &expected_root, tree_node.getRoot(&pool));
     }
 }
 
