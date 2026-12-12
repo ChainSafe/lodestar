@@ -15,11 +15,13 @@ import {
   BlindedBeaconBlock,
   BlockContents,
   ProducedBlockSource,
+  Root,
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
   Slot,
   bellatrix,
+  gloas,
   isBlindedSignedBeaconBlock,
 } from "@lodestar/types";
 import {
@@ -70,6 +72,7 @@ type BlockProposalOpts = {
   adversarialEquivocateBlockProposal?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
   adversarialEquivocateBlockCount?: number;
+  adversarialEquivocateRevealSiblingPayloads?: boolean;
   adversarialWithholdExecutionPayload?: boolean;
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
@@ -334,8 +337,12 @@ export class BlockProposingService {
     // builder block to a disjoint minority, so the view splits and resolves to the self-built block.
     let signedBuilderEquivocation: SignedBeaconBlock | null = null;
     let builderEquivocationBlockRootHex: string | null = null;
-    const signedExtraEquivocations: SignedBeaconBlock[] = [];
-    const extraEquivocationBlockRootsHex: string[] = [];
+    const extraEquivocations: {
+      signedBlock: SignedBeaconBlock;
+      blockRoot: Root;
+      blockRootHex: string;
+      contents: BlockContents<ForkPostGloas> | null;
+    }[] = [];
     if (this.opts.adversarialEquivocateBlockProposal && !isSelfBuild) {
       try {
         const selfBuildRes = await this.api.validator.produceBlockV4({
@@ -410,10 +417,13 @@ export class BlockProposingService {
                 builderConfig: {minBid: 0n, builderBoostFactor: 0n, builders: []},
               });
               const extraBlockOrContents = extraRes.value();
-              const extraBlock = extraRes.meta().executionPayloadIncluded
-                ? (extraBlockOrContents as BlockContents<ForkPostGloas>).block
-                : (extraBlockOrContents as BeaconBlock<ForkPostGloas>);
-              const extraBlockRootHex = toRootHex(this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(extraBlock));
+              const extraContents = extraRes.meta().executionPayloadIncluded
+                ? (extraBlockOrContents as BlockContents<ForkPostGloas>)
+                : null;
+              const extraBlock =
+                extraContents !== null ? extraContents.block : (extraBlockOrContents as BeaconBlock<ForkPostGloas>);
+              const extraBlockRoot = this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(extraBlock);
+              const extraBlockRootHex = toRootHex(extraBlockRoot);
 
               if (
                 extraBlock.slot !== block.slot ||
@@ -422,7 +432,7 @@ export class BlockProposingService {
                 extraBlock.body.signedExecutionPayloadBid.message.builderIndex !== BUILDER_INDEX_SELF_BUILD ||
                 extraBlockRootHex === blockRootHex ||
                 extraBlockRootHex === builderEquivocationBlockRootHex ||
-                extraEquivocationBlockRootsHex.includes(extraBlockRootHex)
+                extraEquivocations.some((extra) => extra.blockRootHex === extraBlockRootHex)
               ) {
                 this.logger.warn("ADVERSARIAL: Skipping invalid extra proposer equivocation block", {
                   ...logCtx,
@@ -431,10 +441,12 @@ export class BlockProposingService {
                 continue;
               }
 
-              signedExtraEquivocations.push(
-                await this.validatorStore.signBlockForEquivocation(pubkey, extraBlock, slot, this.logger)
-              );
-              extraEquivocationBlockRootsHex.push(extraBlockRootHex);
+              extraEquivocations.push({
+                signedBlock: await this.validatorStore.signBlockForEquivocation(pubkey, extraBlock, slot, this.logger),
+                blockRoot: extraBlockRoot,
+                blockRootHex: extraBlockRootHex,
+                contents: extraContents,
+              });
             } catch (e) {
               this.logger.warn("ADVERSARIAL: Failed to prepare extra proposer equivocation block", logCtx, e as Error);
             }
@@ -461,8 +473,9 @@ export class BlockProposingService {
           .publishBlockEquivocation({
             selfBuiltBlock: signedBlock as SignedBeaconBlock,
             builderBlock: signedBuilderEquivocation,
-            extraBlocks: signedExtraEquivocations,
+            extraBlocks: extraEquivocations.map((extra) => extra.signedBlock),
             builderPeersBps,
+            importExtraBlocks: this.opts.adversarialEquivocateRevealSiblingPayloads,
           })
           .catch((e: Error) => {
             this.metrics?.blockProposingErrors.inc({error: "publish"});
@@ -474,8 +487,8 @@ export class BlockProposingService {
         ...logCtx,
         canonicalBlockRoot: blockRootHex,
         builderBlockRoot: builderEquivocationBlockRootHex,
-        extraBlockRoots: extraEquivocationBlockRootsHex.join(","),
-        blockCount: DEFAULT_EQUIVOCATION_BLOCK_COUNT + signedExtraEquivocations.length,
+        extraBlockRoots: extraEquivocations.map((extra) => extra.blockRootHex).join(","),
+        blockCount: DEFAULT_EQUIVOCATION_BLOCK_COUNT + extraEquivocations.length,
         builderPeersBps,
       });
     } else {
@@ -616,6 +629,52 @@ export class BlockProposingService {
         blockRoot: blockRootHex,
         flow,
       });
+
+      if (this.opts.adversarialEquivocateRevealSiblingPayloads) {
+        // ADVERSARIAL (devnet test only): reveal the payload of every extra self-built sibling as well, so a sibling
+        // that wins fork choice is not left without its payload.
+        for (const sibling of extraEquivocations) {
+          const siblingLogCtx = {...logCtx, blockRoot: sibling.blockRootHex};
+          try {
+            let signedEnvelopeOrContents:
+              | gloas.SignedExecutionPayloadEnvelopeContents
+              | gloas.SignedExecutionPayloadEnvelope;
+            if (sibling.contents !== null) {
+              const {executionPayloadEnvelope, kzgProofs, blobs} = sibling.contents;
+              signedEnvelopeOrContents = {
+                signedExecutionPayloadEnvelope: await this.validatorStore.signExecutionPayloadEnvelope(
+                  pubkey,
+                  executionPayloadEnvelope,
+                  slot,
+                  this.logger
+                ),
+                kzgProofs,
+                blobs,
+              };
+            } else {
+              const envelope = (
+                await this.api.validator.getExecutionPayloadEnvelope({slot, beaconBlockRoot: sibling.blockRoot})
+              ).value();
+              signedEnvelopeOrContents = await this.validatorStore.signExecutionPayloadEnvelope(
+                pubkey,
+                envelope,
+                slot,
+                this.logger
+              );
+            }
+            (
+              await this.api.beacon.publishExecutionPayloadEnvelope({signedEnvelopeOrContents, broadcastValidation})
+            ).assertOk();
+            this.logger.warn("ADVERSARIAL: Revealed execution payload of equivocation sibling", siblingLogCtx);
+          } catch (e) {
+            this.logger.warn(
+              "ADVERSARIAL: Failed to reveal execution payload of equivocation sibling",
+              siblingLogCtx,
+              e as Error
+            );
+          }
+        }
+      }
     } else {
       // Committed to a builder bid, the builder is responsible for revealing the execution payload envelope
       this.logger.info("Execution payload envelope to be revealed by builder", {

@@ -438,7 +438,8 @@ export type Endpoints = {
    * block locally, then gossips it to the majority of peers and the builder block to the disjoint
    * `builderPeersBps` minority, so the network's view splits and resolves to the self-built block. Any
    * `extraBlocks` share that minority evenly with the builder block. The request body carries
-   * [selfBuiltBlock, builderBlock, ...extraBlocks].
+   * [selfBuiltBlock, builderBlock, ...extraBlocks]. With `importExtraBlocks` the extra blocks are imported locally
+   * as well, which is required to publish their execution payload envelopes through this node.
    */
   publishBlockEquivocation: Endpoint<
     "POST",
@@ -447,8 +448,13 @@ export type Endpoints = {
       builderBlock: SignedBeaconBlock;
       extraBlocks?: SignedBeaconBlock[];
       builderPeersBps: number;
+      importExtraBlocks?: boolean;
     },
-    {body: unknown; headers: {[MetaHeader.Version]: string}; query: {builder_peers_bps: number}},
+    {
+      body: unknown;
+      headers: {[MetaHeader.Version]: string};
+      query: {builder_peers_bps: number; import_extra_blocks?: boolean};
+    },
     EmptyResponseData,
     EmptyMeta
   >;
@@ -734,7 +740,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/lodestar/publish_block_equivocation",
       method: "POST",
       req: {
-        writeReqJson: ({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps}) => {
+        writeReqJson: ({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps, importExtraBlocks}) => {
           const fork = config.getForkName(selfBuiltBlock.message.slot);
           return {
             body: ArrayOf(sszTypesFor(fork).SignedBeaconBlock).toJson([
@@ -743,7 +749,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
               ...(extraBlocks ?? []),
             ]),
             headers: {[MetaHeader.Version]: fork},
-            query: {builder_peers_bps: builderPeersBps},
+            query: {builder_peers_bps: builderPeersBps, import_extra_blocks: importExtraBlocks},
           };
         },
         parseReqJson: ({body, headers, query}) => {
@@ -751,9 +757,15 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
           const [selfBuiltBlock, builderBlock, ...extraBlocks] = ArrayOf(sszTypesFor(fork).SignedBeaconBlock).fromJson(
             body
           );
-          return {selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps: query.builder_peers_bps};
+          return {
+            selfBuiltBlock,
+            builderBlock,
+            extraBlocks,
+            builderPeersBps: query.builder_peers_bps,
+            importExtraBlocks: query.import_extra_blocks,
+          };
         },
-        writeReqSsz: ({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps}) => {
+        writeReqSsz: ({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps, importExtraBlocks}) => {
           const fork = config.getForkName(selfBuiltBlock.message.slot);
           return {
             body: ArrayOf(sszTypesFor(fork).SignedBeaconBlock).serialize([
@@ -762,7 +774,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
               ...(extraBlocks ?? []),
             ]),
             headers: {[MetaHeader.Version]: fork},
-            query: {builder_peers_bps: builderPeersBps},
+            query: {builder_peers_bps: builderPeersBps, import_extra_blocks: importExtraBlocks},
           };
         },
         parseReqSsz: ({body, headers, query}) => {
@@ -770,12 +782,18 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
           const [selfBuiltBlock, builderBlock, ...extraBlocks] = ArrayOf(
             sszTypesFor(fork).SignedBeaconBlock
           ).deserialize(body);
-          return {selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps: query.builder_peers_bps};
+          return {
+            selfBuiltBlock,
+            builderBlock,
+            extraBlocks,
+            builderPeersBps: query.builder_peers_bps,
+            importExtraBlocks: query.import_extra_blocks,
+          };
         },
         schema: {
           body: Schema.ObjectArray,
           headers: {[MetaHeader.Version]: Schema.String},
-          query: {builder_peers_bps: Schema.UintRequired},
+          query: {builder_peers_bps: Schema.UintRequired, import_extra_blocks: Schema.Boolean},
         },
       },
       resp: EmptyResponseCodec,

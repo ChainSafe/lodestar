@@ -156,12 +156,14 @@ describe("beacon / lodestar", () => {
         builderBlock,
         extraBlocks: [extraBlock],
         builderPeersBps: 4000,
+        importExtraBlocks: true,
       });
 
       expect(res.ok).toBe(true);
       expect(mockApi.publishBlockEquivocation).toHaveBeenCalledOnce();
       const [args] = mockApi.publishBlockEquivocation.mock.calls[0];
       expect(args.builderPeersBps).toBe(4000);
+      expect(args.importExtraBlocks).toBe(true);
       expect(ssz.gloas.SignedBeaconBlock.equals(args.selfBuiltBlock as typeof selfBuiltBlock, selfBuiltBlock)).toBe(
         true
       );

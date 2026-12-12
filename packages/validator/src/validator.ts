@@ -89,6 +89,7 @@ export type ValidatorOptions = {
   adversarialEquivocateBlockProposal?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
   adversarialEquivocateBlockCount?: number;
+  adversarialEquivocateRevealSiblingPayloads?: boolean;
   adversarialWithholdExecutionPayload?: boolean;
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
@@ -291,6 +292,7 @@ export class Validator {
         adversarialEquivocateBlockProposal: opts.adversarialEquivocateBlockProposal ?? false,
         adversarialEquivocateBuilderBlockPeersBps: opts.adversarialEquivocateBuilderBlockPeersBps,
         adversarialEquivocateBlockCount: opts.adversarialEquivocateBlockCount,
+        adversarialEquivocateRevealSiblingPayloads: opts.adversarialEquivocateRevealSiblingPayloads,
         adversarialWithholdExecutionPayload: opts.adversarialWithholdExecutionPayload ?? false,
         adversarialDelayExecutionPayload: opts.adversarialDelayExecutionPayload ?? false,
         adversarialDelayExecutionPayloadBps: opts.adversarialDelayExecutionPayloadBps,

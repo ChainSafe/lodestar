@@ -352,7 +352,7 @@ export function getLodestarApi({
 
     // ADVERSARIAL (devnet test only): proposer equivocation split. Import the self-built (canonical) block
     // locally, gossip it to the majority of peers and the builder block and extra blocks to the disjoint minority.
-    async publishBlockEquivocation({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps}) {
+    async publishBlockEquivocation({selfBuiltBlock, builderBlock, extraBlocks, builderPeersBps, importExtraBlocks}) {
       const seenTimestampSec = Date.now() / 1000;
       const slot = selfBuiltBlock.message.slot;
       const fork = config.getForkName(slot);
@@ -390,6 +390,36 @@ export function getLodestarApi({
       await chain.processBlock(blockForImport, {}).catch((e) => {
         chain.logger.error("ADVERSARIAL: Failed to import self-built equivocation block", {slot}, e as Error);
       });
+
+      if (importExtraBlocks && isForkPostGloas(fork)) {
+        // Import the extra blocks after the self-built block so that one keeps the proposer boost. Not awaited to
+        // not delay the payload reveal of the self-built block, publishExecutionPayloadEnvelope waits for its block.
+        for (const extraBlock of extraBlocks ?? []) {
+          const extraBlockRootHex = toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(extraBlock.message));
+          const extraBlockForImport = chain.seenBlockInputCache.getByBlock({
+            block: extraBlock,
+            source: BlockInputSource.api,
+            seenTimestampSec,
+            blockRootHex: extraBlockRootHex,
+          });
+          chain.seenPayloadEnvelopeInputCache.add({
+            blockRootHex: extraBlockRootHex,
+            block: extraBlock as SignedBeaconBlock<ForkPostGloas>,
+            forkName: fork,
+            sampledColumns: chain.custodyConfig.sampledColumns,
+            custodyColumns: chain.custodyConfig.custodyColumns,
+            seenTimestampSec,
+            source: PayloadEnvelopeInputSource.api,
+          });
+          void chain.processBlock(extraBlockForImport, {}).catch((e) => {
+            chain.logger.error(
+              "ADVERSARIAL: Failed to import extra equivocation block",
+              {slot, blockRoot: extraBlockRootHex},
+              e as Error
+            );
+          });
+        }
+      }
     },
   };
 }

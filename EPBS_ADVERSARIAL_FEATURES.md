@@ -57,7 +57,8 @@ the minority so the view splits and resolves to the self-built block, sized by
 `--adversarial.equivocate.builderBlockPeersBps` (default 4000 = 40%); default false).
 `--adversarial.equivocate.blockCount` (default 2) raises the number of conflicting
 blocks: every block beyond the first two is another self-built sibling with its own
-share of the minority peers.
+share of the minority peers. `--adversarial.equivocate.revealSiblingPayloads`
+(default false) also reveals the payload of those siblings.
 Sixth: `--adversarial.withhold.executionPayload` (Tier 1 #1, publish a self-built
 beacon block but never its execution payload envelope; default false). Seventh:
 `--adversarial.delay.executionPayload` (Tier 1 #2, publish a self-built beacon
@@ -338,10 +339,18 @@ builder block and the extra siblings, so every non-canonical block gets its own
 disjoint peer set and the self-built block keeps the rest. A block that gets no
 peer is not published, so the node needs at least `blockCount - 1` minority peers
 to get all of them out: with 5 blocks and the default 40% that is 10 peers, with
-few peers raise `builderBlockPeersBps`. Only the canonical self-built block reveals
-its payload, so a slot where a sibling wins fork choice stays EMPTY. The siblings
-are produced one after the other before anything is published, so each one delays
-the proposal by one block production.
+few peers raise `builderBlockPeersBps`. The siblings are produced one after the
+other before anything is published, so each one delays the proposal by one block
+production.
+
+Sibling payloads: by default only the canonical self-built block reveals its
+payload, so a slot where a sibling wins fork choice stays EMPTY. With
+`--adversarial.equivocate.revealSiblingPayloads` the validator also signs and
+publishes the envelope of every sibling, after the canonical one. The beacon node
+then imports the siblings locally as well (`importExtraBlocks` of
+`publishBlockEquivocation`), which it needs to publish their envelopes.
+`--adversarial.withhold.executionPayload` still withholds all of them, and
+`--adversarial.delay.executionPayload` delays all of them.
 
 - Effect: tests block dedup, proposer slashing, split-view fork choice (a real
   competing fork that must lose), and how the bid-to-envelope binding copes with a

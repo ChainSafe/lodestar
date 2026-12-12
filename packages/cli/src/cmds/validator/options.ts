@@ -60,6 +60,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "adversarial.equivocate.blockProposal"?: boolean;
     "adversarial.equivocate.builderBlockPeersBps"?: number;
     "adversarial.equivocate.blockCount"?: number;
+    "adversarial.equivocate.revealSiblingPayloads"?: boolean;
     "adversarial.withhold.executionPayload"?: boolean;
     "adversarial.delay.executionPayload"?: boolean;
     "adversarial.delay.executionPayloadBps"?: number;
@@ -362,6 +363,15 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description:
       "ADVERSARIAL (devnet test only): total number of conflicting blocks to publish during a proposer equivocation; blocks beyond the self-built and the builder block are self-built siblings with a distinct graffiti, which share the builderBlockPeersBps fraction of peers evenly with the builder block",
     default: 2,
+    group: "adversarial",
+  },
+
+  "adversarial.equivocate.revealSiblingPayloads": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "ADVERSARIAL (devnet test only): during a proposer equivocation with more than two blocks, also reveal the execution payload envelope of every extra self-built sibling instead of only the canonical self-built block's",
+    default: false,
     group: "adversarial",
   },
 
