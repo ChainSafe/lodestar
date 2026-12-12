@@ -2,6 +2,12 @@ const std = @import("std");
 const progressive = @import("progressive.zig");
 const Node = @import("persistent_merkle_tree").Node;
 
+fn merkleizeChunks(chunks: []const [32]u8, out: *[32]u8) !void {
+    var accumulator = try progressive.MerkleAccumulator.init(chunks.len);
+    for (chunks) |*chunk| try accumulator.append(chunk);
+    try accumulator.finish(out);
+}
+
 test "progressive tree builder needs no scratch allocation" {
     const allocator = std.testing.allocator;
     inline for (.{ 0, 1, 2, 5, 6, 21, 22, 85, 86, 341, 342 }) |count| {
@@ -13,7 +19,7 @@ test "progressive tree builder needs no scratch allocation" {
         for (&chunks, 0..) |*chunk, i| chunk.* = @splat(@truncate(i));
         const tree = try buildProgressiveChunks(&pool, count);
         var expected: [32]u8 = undefined;
-        try progressive.merkleizeChunks(allocator, &chunks, &expected);
+        try merkleizeChunks(&chunks, &expected);
         try std.testing.expectEqualSlices(u8, &expected, tree.getRoot(&pool));
         pool.unref(tree);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -30,13 +36,10 @@ test "progressive Merkleization matches tree roots without scratch allocation" {
         for (&chunks, 0..) |*chunk, i| chunk.* = @splat(@truncate(i));
         const tree = try buildProgressiveChunks(&pool, count);
         defer pool.unref(tree);
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         var root: [32]u8 = undefined;
-        try progressive.merkleizeChunks(failing.allocator(), &chunks, &root);
-        try std.testing.expectEqualSlices(u8, tree.getRoot(&pool), &root);
         try progressive.merkleizeChunksComptime(count, &chunks, &root);
         try std.testing.expectEqualSlices(u8, tree.getRoot(&pool), &root);
-        for (chunks, 0..) |chunk, i| try std.testing.expectEqual([_]u8{@truncate(i)} ** 32, chunk);
+        for (chunks, 0..) |chunk, i| try std.testing.expectEqual(@as([32]u8, @splat(@truncate(i))), chunk);
     }
 }
 
@@ -70,7 +73,7 @@ test "memory_safety: progressive streaming builder reclaims every partial tree" 
             var chunks: [86][32]u8 = undefined;
             for (chunks[0..count], 0..) |*chunk, i| chunk.* = @splat(@truncate(i));
             var expected: [32]u8 = undefined;
-            try progressive.merkleizeChunks(allocator, chunks[0..count], &expected);
+            try merkleizeChunks(chunks[0..count], &expected);
             try std.testing.expectEqualSlices(u8, &expected, root.getRoot(&pool));
             pool.unref(root);
             try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -171,7 +174,7 @@ test "memory_safety: progressive appendOwned consumes its input on pool exhausti
 test "progressive chunkGindex and subtreeIndex should follow subtree boundaries at runtime" {
     for (0..31) |index| {
         const expected: u64 = if (index == 0) 2 else if (index < 5) 24 + index - 1 else if (index < 21) 224 + index - 5 else 1920 + index - 21;
-        try std.testing.expectEqual(expected, @intFromEnum(progressive.chunkGindex(index)));
+        try std.testing.expectEqual(expected, @backingInt(progressive.chunkGindex(index)));
     }
     try std.testing.expectEqual(0, progressive.subtreeCount(0));
     try std.testing.expectEqual(1, progressive.subtreeCount(1));
@@ -181,7 +184,7 @@ test "progressive chunkGindex and subtreeIndex should follow subtree boundaries 
     try std.testing.expectEqual(3, progressive.subtreeCount(21));
     const Gindex = @import("persistent_merkle_tree").Gindex;
     // Gloas `finalized_checkpoint.root`: contents root, active field 20, then the `root` chunk.
-    try std.testing.expectEqual(735, @intFromEnum(Gindex.concat(&.{ @enumFromInt(2), progressive.chunkGindex(20), @enumFromInt(3) })));
+    try std.testing.expectEqual(735, @backingInt(Gindex.concat(&.{ @fromBackingInt(2), progressive.chunkGindex(20), @fromBackingInt(3) })));
 }
 
 test "progressive types should derive default roots and trees from their default values" {

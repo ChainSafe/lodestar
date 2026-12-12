@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -18,6 +19,7 @@ pub fn upgradeStateToAltair(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     phase0_state: *BeaconState(.phase0),
+    diag: ?*Diagnostics,
 ) !BeaconState(.altair) {
     var altair_state = try phase0_state.upgradeUnsafe();
     errdefer altair_state.deinit();
@@ -52,6 +54,7 @@ pub fn upgradeStateToAltair(
         active_indices,
         epoch_cache.getEffectiveBalanceIncrements(),
         &sync_committee_info,
+        diag,
     );
 
     try altair_state.setCurrentSyncCommittee(&sync_committee_info.sync_committee);
@@ -68,6 +71,7 @@ pub fn upgradeStateToAltair(
         root_cache,
         validators_count,
         try phase0_state.previousEpochPendingAttestations(),
+        diag,
     );
     defer previous_epoch_participation.deinit(allocator);
     try altair_state.setPreviousEpochParticipation(&previous_epoch_participation);
@@ -78,6 +82,7 @@ pub fn upgradeStateToAltair(
         root_cache,
         validators_count,
         try phase0_state.currentEpochPendingAttestations(),
+        diag,
     );
     defer current_epoch_participation.deinit(allocator);
     try altair_state.setCurrentEpochParticipation(&current_epoch_participation);
@@ -101,11 +106,12 @@ fn translateParticipation(
     root_cache: *RootCache(.phase0),
     validators_count: usize,
     pending_attestations_tree: *types.phase0.EpochAttestations.TreeView,
+    diag: ?*Diagnostics,
 ) !types.altair.EpochParticipation.Type {
     const pending_attestations = try pending_attestations_tree.getAllReadonlyValues(allocator);
     defer {
         for (pending_attestations) |*attestation| {
-            types.phase0.PendingAttestation.deinit(allocator, attestation);
+            types.phase0.PendingAttestation.value.deinit(allocator, attestation);
         }
         allocator.free(pending_attestations);
     }
@@ -119,8 +125,8 @@ fn translateParticipation(
 
     for (pending_attestations) |*attestation| {
         const data = &attestation.data;
-        const attestation_flag = try getAttestationParticipationStatus(.phase0, data, attestation.inclusion_delay, epoch_cache.epoch, root_cache, null);
-        const committee_indices = try epoch_cache.getBeaconCommittee(data.slot, data.index);
+        const attestation_flag = try getAttestationParticipationStatus(.phase0, data, attestation.inclusion_delay, epoch_cache.epoch, root_cache, null, diag);
+        const committee_indices = try epoch_cache.getBeaconCommittee(data.slot, data.index, diag);
         var attesting_indices = try attestation.aggregation_bits.intersectValues(ValidatorIndex, u32, allocator, committee_indices);
         defer attesting_indices.deinit(allocator);
         for (attesting_indices.items) |validator_index| {
@@ -156,14 +162,14 @@ test "memory_safety: translateParticipation should release participation on allo
     var pubkeys = try PubkeyCache.initCapacity(allocator, std.testing.io, 0);
     defer pubkeys.deinit();
     const chain_config = if (@import("preset").active_preset == .mainnet) @import("config").mainnet.chain_config else @import("config").minimal.chain_config;
-    var config = BeaconConfig.init(chain_config, .{0} ** 32);
+    var config = BeaconConfig.init(chain_config, @splat(0));
     const epoch_cache = try EpochCache.createFromState(allocator, std.testing.io, &state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
     defer epoch_cache.deinit();
 
     var attestation = types.phase0.PendingAttestation.default_value;
-    defer types.phase0.PendingAttestation.deinit(allocator, &attestation);
+    defer types.phase0.PendingAttestation.value.deinit(allocator, &attestation);
     attestation.inclusion_delay = preset.MIN_ATTESTATION_INCLUSION_DELAY;
-    const committee = try epoch_cache.getBeaconCommittee(0, 0);
+    const committee = try epoch_cache.getBeaconCommittee(0, 0, null);
     try attestation.aggregation_bits.resize(allocator, committee.len);
     for (0..committee.len) |i| try attestation.aggregation_bits.set(allocator, i, true);
     var pending = try state.previousEpochPendingAttestations();
@@ -175,7 +181,7 @@ test "memory_safety: translateParticipation should release participation on allo
             const roots = try RootCache(.phase0).init(failing_allocator, source.castToFork(.phase0));
             defer roots.deinit();
 
-            var participation = try translateParticipation(failing_allocator, cache, roots, count, try source.previousEpochPendingAttestations());
+            var participation = try translateParticipation(failing_allocator, cache, roots, count, try source.previousEpochPendingAttestations(), null);
             defer participation.deinit(failing_allocator);
 
             try std.testing.expectEqual(count, participation.items.len);

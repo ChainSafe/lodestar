@@ -23,9 +23,6 @@ genesis_validator_root: Root,
 domain_cache: DomainCache,
 
 /// Fork metadata describing one entry in the network’s fork schedule.
-///
-/// This is similar to `config/fork.zig`'s `ForkInfo`, but scoped to the derived
-/// schedule held by `BeaconConfig`.
 pub const ForkInfo = struct {
     /// The fork identifier.
     fork_seq: ForkSeq,
@@ -68,7 +65,7 @@ pub const DomainCache = struct {
     pub fn get(self: *const DomainCache, fork_seq: ForkSeq, domain_type: DomainType) !*const [32]u8 {
         inline for (ALL_DOMAINS, 0..) |d, i| {
             if (std.mem.eql(u8, &d, &domain_type)) {
-                return &self.inner[@intFromEnum(fork_seq)][i];
+                return &self.inner[@backingInt(fork_seq)][i];
             }
         }
         return error.DomainTypeNotFound;
@@ -200,7 +197,7 @@ pub fn forkInfoAtEpoch(self: *const BeaconConfig, epoch: Epoch) *const ForkInfo 
     }
 
     // phase0
-    return &self.forks_ascending_epoch_order[@intFromEnum(ForkSeq.phase0)];
+    return &self.forks_ascending_epoch_order[@backingInt(ForkSeq.phase0)];
 }
 
 /// Return the active fork sequence for `slot`.
@@ -212,16 +209,6 @@ pub fn forkSeq(self: *const BeaconConfig, slot: Slot) ForkSeq {
 pub fn forkSeqAtEpoch(self: *const BeaconConfig, epoch: Epoch) ForkSeq {
     return self.forkInfoAtEpoch(epoch).fork_seq;
 }
-
-/// Return the active fork version for `slot`.
-pub fn forkVersion(self: *const BeaconConfig, slot: Slot) *const [4]u8 {
-    return &self.forkInfo(slot).version;
-}
-
-// TODO: is forkTypes() necessary?
-// TODO: getPostBellatrixForkTypes
-// TODO: getPostAltairForkTypes
-// TODO: getPostDenebForkTypes
 
 pub const BlobParameters = struct {
     epoch: Epoch,
@@ -260,11 +247,6 @@ pub fn getMaxBlobsPerBlock(self: *const BeaconConfig, epoch: Epoch) u64 {
     };
 }
 
-/// Return the maximum number of blob sidecars that may be requested for the given fork.
-pub fn getMaxRequestBlobSidecars(self: *const BeaconConfig, fork: ForkSeq) u64 {
-    return if (fork.gte(.electra)) self.chain.MAX_REQUEST_BLOB_SIDECARS_ELECTRA else self.chain.MAX_REQUEST_BLOB_SIDECARS;
-}
-
 /// Convert basis points to milliseconds into the slot.
 ///
 /// Integer rounding via `(x + 5000) / 10000`.
@@ -288,12 +270,8 @@ pub fn getAttestationDueMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
     return self.getSlotComponentDurationMs(fork, self.chain.ATTESTATION_DUE_BPS);
 }
 
-pub fn getSlotDurationMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
-    return if (fork.gte(.heze)) self.chain.SLOT_DURATION_MS_HEZE else self.chain.SLOT_DURATION_MS;
-}
-
-pub fn getInclusionListDueMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
-    return self.getSlotComponentDurationMs(fork, self.chain.INCLUSION_LIST_DUE_BPS);
+pub fn getSlotDurationMs(self: *const BeaconConfig, _: ForkSeq) u64 {
+    return self.chain.SLOT_DURATION_MS;
 }
 
 /// Compute the signature domain for a message.
@@ -305,15 +283,19 @@ pub fn getInclusionListDueMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
 /// using the previous fork sequence (per spec rules around fork boundaries).
 pub fn getDomain(self: *const BeaconConfig, state_epoch: Epoch, domain_type: DomainType, message_slot: ?Slot) !*const [32]u8 {
     const epoch = if (message_slot) |s| @divFloor(s, preset.SLOTS_PER_EPOCH) else state_epoch;
+    return self.getDomainAtEpoch(state_epoch, domain_type, epoch);
+}
+
+pub fn getDomainAtEpoch(self: *const BeaconConfig, state_epoch: Epoch, domain_type: DomainType, message_epoch: Epoch) !*const [32]u8 {
     const state_fork_info = self.forkInfoAtEpoch(state_epoch);
-    const fork_seq = if (epoch < state_fork_info.epoch) state_fork_info.prev_fork_seq else state_fork_info.fork_seq;
+    const fork_seq = if (message_epoch < state_fork_info.epoch) state_fork_info.prev_fork_seq else state_fork_info.fork_seq;
 
     return self.domain_cache.get(fork_seq, domain_type);
 }
 
-pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, message_slot: ?Slot) !*const [32]u8 {
+pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, message_epoch: Epoch) !*const [32]u8 {
     if (state_epoch < self.chain.DENEB_FORK_EPOCH) {
-        return self.getDomain(state_epoch, DOMAIN_VOLUNTARY_EXIT, message_slot);
+        return self.getDomainAtEpoch(state_epoch, DOMAIN_VOLUNTARY_EXIT, message_epoch);
     } else {
         return self.domain_cache.get(.capella, DOMAIN_VOLUNTARY_EXIT);
     }
@@ -333,7 +315,7 @@ pub fn computeForkDataRoot(current_version: Version, genesis_validators_root: Ro
         .current_version = current_version,
         .genesis_validators_root = genesis_validators_root,
     };
-    ct.phase0.ForkData.hashTreeRoot(&fork_data, out) catch unreachable;
+    ct.phase0.ForkData.value.hashTreeRoot(&fork_data, out) catch unreachable;
 }
 
 test {

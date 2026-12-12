@@ -19,7 +19,6 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
-  isForkPostHeze,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -30,7 +29,6 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
-  getInclusionListCommittee,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -71,7 +69,6 @@ import {
 } from "@lodestar/utils";
 import {MAX_BUILDER_BOOST_FACTOR} from "@lodestar/validator";
 import {BlockInputSource} from "../../../chain/blocks/blockInput/types.js";
-import {InclusionListSource} from "../../../chain/blocks/types.js";
 import {
   AttestationError,
   AttestationErrorCode,
@@ -87,11 +84,7 @@ import {PREPARE_NEXT_SLOT_BPS} from "../../../chain/prepareNextSlot.js";
 import {BlockType, ProduceFullDeneb, ProduceFullGloas} from "../../../chain/produceBlock/index.js";
 import {RegenCaller} from "../../../chain/regen/index.js";
 import {CheckpointHex} from "../../../chain/stateCache/types.js";
-import {
-  InclusionListValidationResult,
-  validateApiAggregateAndProof,
-  validateGossipInclusionList,
-} from "../../../chain/validation/index.js";
+import {validateApiAggregateAndProof} from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
 import {ZERO_HASH} from "../../../constants/index.js";
@@ -176,6 +169,8 @@ function compareBidCandidates(a: BidCandidate, b: BidCandidate): number {
   // and the earlier received bid between builder api bids
   return a.receivedMs - b.receivedMs;
 }
+
+type ParentStates = {parentState: IBeaconStateView; parentStateWithPayload: IBeaconStateView};
 
 type ProduceBlockContentsRes = {executionPayloadValue: Wei; consensusBlockValue: Wei} & {
   data: BlockContents<ForkPreGloas>;
@@ -448,9 +443,11 @@ export function getValidatorApi(
     {
       commonBlockBodyPromise,
       parentBlock,
+      parentStatesPromise,
     }: Omit<routes.validator.ExtraProduceBlockOpts, "builderSelection"> & {
       commonBlockBodyPromise: Promise<CommonBlockBody>;
       parentBlock: ProtoBlock;
+      parentStatesPromise: Promise<ParentStates>;
     }
   ): Promise<ProduceBlindedBlockRes> {
     const version = config.getForkName(slot);
@@ -485,6 +482,7 @@ export function getValidatorApi(
         randaoReveal,
         graffiti,
         commonBlockBodyPromise,
+        ...(await parentStatesPromise),
       });
 
       metrics?.blockProductionSuccess.inc({source});
@@ -517,9 +515,11 @@ export function getValidatorApi(
       strictFeeRecipientCheck,
       commonBlockBodyPromise,
       parentBlock,
+      parentStatesPromise,
     }: Omit<routes.validator.ExtraProduceBlockOpts, "builderSelection"> & {
       commonBlockBodyPromise: Promise<CommonBlockBody>;
       parentBlock: ProtoBlock;
+      parentStatesPromise: Promise<ParentStates>;
     }
   ): Promise<ProduceBlockContentsRes & {shouldOverrideBuilder?: boolean}> {
     const version = config.getForkName(slot);
@@ -539,6 +539,7 @@ export function getValidatorApi(
         graffiti,
         feeRecipient,
         commonBlockBodyPromise,
+        ...(await parentStatesPromise),
       });
       if (strictFeeRecipientCheck && feeRecipient && isForkPostBellatrix(version)) {
         const blockFeeRecipient = toHex((block as bellatrix.BeaconBlock).body.executionPayload.feeRecipient);
@@ -634,6 +635,13 @@ export function getValidatorApi(
     notOnOutOfRangeData(parentBlockRoot);
     metrics?.blockProductionSlotDelta.set(slot - parentSlot);
 
+    // Fetch the production state once and thread it to all downstream production calls, not awaited so each
+    // block source includes it in its production time. Only reached for pre-gloas slots (produceBlockV3 rejects
+    // post-gloas forks), the execution payload is part of the parent block so its state already includes it
+    const parentStatesPromise: Promise<ParentStates> = chain.regen
+      .getBlockSlotState(parentBlock, slot, {dontTransferCache: true}, RegenCaller.produceBlock)
+      .then((parentState) => ({parentState, parentStateWithPayload: parentState}));
+
     const fork = config.getForkName(slot);
 
     const isBuilderEnabled =
@@ -676,6 +684,7 @@ export function getValidatorApi(
           strictFeeRecipientCheck: false,
           commonBlockBodyPromise,
           parentBlock,
+          parentStatesPromise,
         })
       : Promise.reject(new Error("Builder disabled"));
 
@@ -684,6 +693,7 @@ export function getValidatorApi(
       strictFeeRecipientCheck,
       commonBlockBodyPromise,
       parentBlock,
+      parentStatesPromise,
     }).then((engineBlock) => {
       // Once the engine returns a block, in the event of either:
       // - suspected builder censorship
@@ -719,28 +729,28 @@ export function getValidatorApi(
     });
 
     // Ensure builder and engine HTTP requests are sent before starting common block body production
-    // by deferring the call to next event loop iteration, allowing pending I/O operations like
-    // HTTP requests to be processed first and sent out early in slot.
-    callInNextEventLoop(() => {
-      logger.verbose("Producing common block body", loggerContext);
-      const commonBlockBodyStartedAt = Date.now();
+    // by deferring the call to next event loop iteration once the state is available, allowing pending
+    // I/O operations like HTTP requests to be processed first and sent out early in slot.
+    parentStatesPromise.then(
+      (parentStates) =>
+        callInNextEventLoop(() => {
+          logger.verbose("Producing common block body", loggerContext);
+          const commonBlockBodyStartedAt = Date.now();
 
-      chain
-        .produceCommonBlockBody({
-          slot,
-          parentBlock,
-          randaoReveal,
-          graffiti: graffitiBytes,
-        })
-        .then((commonBlockBody) => {
-          deferredCommonBlockBody.resolve(commonBlockBody);
-          logger.verbose("Produced common block body", {
-            ...loggerContext,
-            durationMs: Date.now() - commonBlockBodyStartedAt,
-          });
-        })
-        .catch(deferredCommonBlockBody.reject);
-    });
+          chain
+            .produceCommonBlockBody({slot, parentBlock, randaoReveal, graffiti: graffitiBytes, ...parentStates})
+            .then((commonBlockBody) => {
+              deferredCommonBlockBody.resolve(commonBlockBody);
+              logger.verbose("Produced common block body", {
+                ...loggerContext,
+                durationMs: Date.now() - commonBlockBodyStartedAt,
+              });
+            })
+            .catch(deferredCommonBlockBody.reject);
+        }),
+      // Both block sources fail on the state themselves and do not await the common block body
+      () => {}
+    );
 
     const [builder, engine] = await blockProductionRacePromise;
 
@@ -1008,19 +1018,23 @@ export function getValidatorApi(
         (!circuitBreakerActive &&
           chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex) !== null);
 
-      // Calculate cutoff time based on start of the slot, ensures a slow local payload build does
-      // not delay the proposal when a builder bid block is available (and vice versa)
-      const cutoffMs = Math.max(
-        0,
-        config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS) - chain.clock.msFromSlot(slot)
-      );
+      // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
+      // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
+      const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
+      const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
 
       // Give p2p bids the same time to bid up as granted to builder API bid requests via the advertised
       // deadline, the pool is read once the deadline passed and the bid requests settled. A late request
       // does not wait past the race cutoff, a pooled bid is still the fastest fallback if the local block fails
       const bidDeadlinePromise = circuitBreakerActive
         ? Promise.resolve()
-        : sleep(Math.min(chain.builderApiClient.bidDeadline, cutoffMs));
+        : sleep(Math.min(chain.builderApiClient.bidDeadline, msToCutoff()));
+
+      let parentExecutionRequestsPromise: Promise<gloas.ExecutionRequests> | null = null;
+      const getParentExecutionRequests = (): Promise<gloas.ExecutionRequests> => {
+        parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex);
+        return parentExecutionRequestsPromise;
+      };
 
       // Candidates are ranked by their boosted counted total payment, the p2p bid is governed
       // by the top-level factors and each builder API bid by its own entry. Ties prefer the
@@ -1030,10 +1044,9 @@ export function getValidatorApi(
         // Past the race cutoff a pooled p2p bid is used right away rather than waiting for pending
         // builder API requests, the local block is selected at the cutoff anyway if it is ready
         let [builderApiBids] = await Promise.all([
-          Promise.race([builderApiBidsPromise, sleep(cutoffMs).then(() => null)]),
+          Promise.race([builderApiBidsPromise, sleep(msToCutoff()).then(() => null)]),
           bidDeadlinePromise,
         ]);
-        let parentExecutionRequestsPromise: Promise<gloas.ExecutionRequests> | null = null;
 
         let p2pBid: PooledExecutionPayloadBid | null = circuitBreakerActive
           ? null
@@ -1062,10 +1075,7 @@ export function getValidatorApi(
                   parentBlockHash: bidParentBlockHash,
                   parentBlockRoot: parentBlockRootHex,
                   entry,
-                  getParentExecutionRequests: () => {
-                    parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex);
-                    return parentExecutionRequestsPromise;
-                  },
+                  getParentExecutionRequests,
                 });
                 return {
                   signedBid,
@@ -1114,23 +1124,6 @@ export function getValidatorApi(
         return rankedCandidates[0];
       })();
 
-      const commonBlockBodyPromise = chain.produceCommonBlockBody({
-        slot,
-        parentBlock,
-        randaoReveal,
-        graffiti: graffitiBytes,
-      });
-
-      const baseAttrs = {
-        slot,
-        parentBlock,
-        randaoReveal,
-        graffiti: graffitiBytes,
-        feeRecipient,
-        strictFeeRecipientCheck,
-        commonBlockBodyPromise,
-      };
-
       metrics?.blockProductionRequests.inc({source: ProducedBlockSource.engine});
 
       const timed = <T>(source: ProducedBlockSource, fn: () => Promise<T>): Promise<T> => {
@@ -1138,11 +1131,59 @@ export function getValidatorApi(
         return fn().finally(() => t?.({source}));
       };
 
+      // Fetch the production state once and apply the parent execution payload once here, so all
+      // downstream consumers share a single state: the un-applied `parentState` (for `computeNewStateRoot`)
+      // and the applied `parentStateWithPayload` (for attestation scoring and execution-payload prep).
+      // Not awaited, the race below covers it and both blocks are produced from it
+      const baseAttrsPromise = (async () => {
+        const parentState = await chain.regen.getBlockSlotState(
+          parentBlock,
+          slot,
+          {dontTransferCache: true},
+          RegenCaller.produceBlock
+        );
+        // Fetch the parent's execution requests once here and thread them via blockAttributes: they are
+        // used both to apply the parent payload below and as the block's `parentExecutionRequests` field
+        // (so both are guaranteed consistent). Only needed when building on FULL; empty parent has none.
+        const parentExecutionRequests =
+          isBuildingOnFull && isStatePostGloas(parentState)
+            ? await getParentExecutionRequests()
+            : ssz.gloas.ExecutionRequests.defaultValue();
+        // When building on EMPTY there is nothing to apply, so it stays the same view as parentState
+        // (the availability bit for parentSlot stays false, which is correct).
+        const parentStateWithPayload =
+          isBuildingOnFull && isStatePostGloas(parentState)
+            ? parentState.withParentPayloadApplied(parentExecutionRequests)
+            : parentState;
+
+        const commonBlockBodyPromise = chain.produceCommonBlockBody({
+          slot,
+          parentBlock,
+          randaoReveal,
+          graffiti: graffitiBytes,
+          parentState,
+          parentStateWithPayload,
+        });
+
+        return {
+          slot,
+          parentBlock,
+          randaoReveal,
+          graffiti: graffitiBytes,
+          feeRecipient,
+          strictFeeRecipientCheck,
+          commonBlockBodyPromise,
+          parentState,
+          parentStateWithPayload,
+          parentExecutionRequests,
+        };
+      })();
+
       // use abort controller to stop waiting for the bid block if the engine block will be selected
       const controller = new AbortController();
 
-      const enginePromise: ReturnType<typeof chain.produceBlock> = timed(ProducedBlockSource.engine, () =>
-        chain.produceBlock(baseAttrs)
+      const enginePromise: ReturnType<typeof chain.produceBlock> = timed(ProducedBlockSource.engine, async () =>
+        chain.produceBlock(await baseAttrsPromise)
       ).then((engineBlock) => {
         // No need to wait for the bid block if the engine block will always be selected, either
         // due to suspected builder censorship, or because no builders are configured and the
@@ -1157,13 +1198,13 @@ export function getValidatorApi(
           throw new NoBidReceived();
         }
         metrics?.blockProductionRequests.inc({source: ProducedBlockSource.builder});
-        return timed(ProducedBlockSource.builder, () =>
-          chain.produceBlock({...baseAttrs, builderBid: candidate.signedBid})
+        return timed(ProducedBlockSource.builder, async () =>
+          chain.produceBlock({...(await baseAttrsPromise), builderBid: candidate.signedBid})
         );
       });
 
       const [engineResult, bidBlockResult] = await resolveOrRacePromises([enginePromise, bidBlockPromise], {
-        resolveTimeoutMs: cutoffMs,
+        resolveTimeoutMs: msToCutoff(),
         raceTimeoutMs: config.getSlotDurationMs(fork),
         signal: controller.signal,
       });
@@ -2126,7 +2167,7 @@ export function getValidatorApi(
         if (validatorIndex === null || validatorIndex >= headState.validatorCount) return false;
 
         const validator = headState.getValidator(validatorIndex);
-        const status = getValidatorStatus(validator, currentEpoch);
+        const status = getValidatorStatus(validator, headState.getBalance(validatorIndex), currentEpoch);
         return (
           status === "active_exiting" ||
           status === "active_ongoing" ||
@@ -2231,120 +2272,6 @@ export function getValidatorApi(
       if (failures.length > 0) {
         throw new IndexedError("Error submitting builder preferences", failures);
       }
-    },
-
-    async produceInclusionList({slot}) {
-      notWhileSyncing(chain, sync.state);
-
-      if (!isForkPostHeze(chain.config.getForkName(slot))) {
-        throw new ApiError(400, `Producing inclusion list for pre-heze slot: ${slot}`);
-      }
-
-      await waitForSlot(slot); // Must never request for a future slot > currentSlot
-
-      const timer = metrics?.getInclusionListV1RequestsDuration.startTimer();
-      const transactions = await chain.executionEngine.getInclusionList();
-      timer?.();
-      metrics?.getInclusionListV1Requests.inc();
-
-      return {data: transactions, meta: {version: chain.config.getForkName(slot)}};
-    },
-
-    async getInclusionListCommitteeDuties({epoch, indices}) {
-      notWhileSyncing(chain, sync.state);
-
-      if (indices.length === 0) {
-        throw new ApiError(400, "No validator to get inclusion list committee duties");
-      }
-
-      if (!isForkPostHeze(chain.config.getForkName(computeStartSlotAtEpoch(epoch)))) {
-        throw new ApiError(400, `Requesting pre-heze inclusion list committee duties epoch: ${epoch}`);
-      }
-
-      // May request for an epoch that's in the future
-      await waitForNextClosestEpoch();
-
-      if (epoch > chain.clock.currentEpoch + 1) {
-        throw new ApiError(400, "Cannot get duties for epoch more than one ahead");
-      }
-
-      const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
-
-      const pubkeys = getPubkeysForIndices(state, indices);
-      const requestedIndices = new Set(indices);
-      const epochStartSlot = computeStartSlotAtEpoch(epoch);
-      const shuffling = state.getShufflingAtEpoch(epoch);
-
-      // Validators set this as `dependent_root` on their inclusion lists
-      const dependentRoot = fromHex(state.getShufflingDecisionRoot(epoch));
-
-      // A validator can be on several slots' committees in an epoch; report the earliest, as for attester duties
-      const dutySlotByValidator = new Map<ValidatorIndex, Slot>();
-      for (let i = 0; i < SLOTS_PER_EPOCH; i++) {
-        const slot = epochStartSlot + i;
-        for (const validatorIndex of getInclusionListCommittee(shuffling, slot).validatorIndices) {
-          if (requestedIndices.has(validatorIndex) && !dutySlotByValidator.has(validatorIndex)) {
-            dutySlotByValidator.set(validatorIndex, slot);
-          }
-        }
-      }
-
-      const duties: routes.validator.InclusionListDuty[] = [];
-      for (let i = 0; i < indices.length; i++) {
-        const validatorIndex = indices[i];
-        const slot = dutySlotByValidator.get(validatorIndex);
-        if (slot !== undefined) {
-          duties.push({pubkey: pubkeys[i], validatorIndex, slot, dependentRoot});
-        }
-      }
-
-      return {
-        data: duties,
-        meta: {
-          dependentRoot: toRootHex(dependentRoot),
-          executionOptimistic: isOptimisticBlock(head),
-        },
-      };
-    },
-
-    async publishInclusionList({signedInclusionList}) {
-      notWhileSyncing(chain, sync.state);
-
-      const {slot} = signedInclusionList.message;
-      if (!isForkPostHeze(chain.config.getForkName(slot))) {
-        throw new ApiError(400, `Publishing pre-heze inclusion list slot: ${slot}`);
-      }
-
-      // Timeliness is judged on receipt, as for gossip, so a list submitted in time stays timely if validation is slow
-      const secFromSlot = chain.clock.secFromSlot(slot, Date.now() / 1000);
-      metrics?.inclusionListsReceived.inc({source: InclusionListSource.api});
-      metrics?.inclusionListTransactionsReceived.inc(
-        {source: InclusionListSource.api},
-        signedInclusionList.message.transactions.length
-      );
-
-      const timer = metrics?.inclusionListsValidationTime.startTimer();
-      let validationResult: InclusionListValidationResult;
-      try {
-        validationResult = await validateGossipInclusionList(chain, signedInclusionList);
-      } finally {
-        timer?.({source: InclusionListSource.api});
-      }
-      const {committeeIndices, totalBytes} = validationResult;
-      metrics?.inclusionListsValid.inc({source: InclusionListSource.api});
-      metrics?.inclusionListsValidSize.inc(totalBytes);
-
-      const isTimely = secFromSlot * 1000 < chain.config.getInclusionListDueMs(chain.config.getForkName(slot));
-      chain.inclusionListStore.process(signedInclusionList, committeeIndices, isTimely);
-
-      chain.emitter.emit(routes.events.EventType.inclusionList, {
-        version: chain.config.getForkName(slot),
-        data: signedInclusionList,
-      });
-
-      await network.publishInclusionList(signedInclusionList);
-      metrics?.inclusionListsPublished.inc();
     },
 
     async getExecutionPayloadEnvelope({slot, beaconBlockRoot}) {

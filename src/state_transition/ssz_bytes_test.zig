@@ -12,12 +12,12 @@ test "state byte readers match a real serialized electra state" {
     state.slot = 12_345;
     state.latest_block_header.slot = 12_344;
 
-    const bytes = try testing.allocator.alloc(u8, types.electra.BeaconState.serializedSize(&state));
+    const bytes = try testing.allocator.alloc(u8, types.electra.BeaconState.value.serializedSize(&state));
     defer testing.allocator.free(bytes);
-    _ = types.electra.BeaconState.serializeIntoBytes(&state, bytes);
+    _ = types.electra.BeaconState.value.toBytes(&state, bytes);
 
-    try testing.expectEqual(@as(Slot, 12_345), try getStateSlotFromBytes(bytes));
-    try testing.expectEqual(@as(Slot, 12_344), try getLastProcessedSlotFromStateBytes(bytes));
+    try testing.expectEqual(@as(Slot, 12_345), try getStateSlotFromBytes(bytes, null));
+    try testing.expectEqual(@as(Slot, 12_344), try getLastProcessedSlotFromStateBytes(bytes, null));
 }
 
 test "state byte readers match a real serialized phase0 state" {
@@ -25,10 +25,18 @@ test "state byte readers match a real serialized phase0 state" {
     state.slot = 77;
     state.latest_block_header.slot = 76;
 
-    const bytes = try testing.allocator.alloc(u8, types.phase0.BeaconState.serializedSize(&state));
+    const bytes = try testing.allocator.alloc(u8, types.phase0.BeaconState.value.serializedSize(&state));
     defer testing.allocator.free(bytes);
-    _ = types.phase0.BeaconState.serializeIntoBytes(&state, bytes);
+    _ = types.phase0.BeaconState.value.toBytes(&state, bytes);
 
-    try testing.expectEqual(@as(Slot, 77), try getStateSlotFromBytes(bytes));
-    try testing.expectEqual(@as(Slot, 76), try getLastProcessedSlotFromStateBytes(bytes));
+    try testing.expectEqual(@as(Slot, 77), try getStateSlotFromBytes(bytes, null));
+    try testing.expectEqual(@as(Slot, 76), try getLastProcessedSlotFromStateBytes(bytes, null));
+}
+
+test "truncated state identifies the slot field and required size" {
+    var diagnostics: @import("diagnostics.zig").Diagnostics = .{};
+    const prefix: [48]u8 = @splat(0);
+    try testing.expectError(error.InvalidSize, getLastProcessedSlotFromStateBytes(&prefix, &diagnostics));
+    var buf: [128]u8 = undefined;
+    try testing.expectEqualStrings("InvalidSize field=latest_block_header.slot minimum_bytes=72 actual_bytes=48", try std.fmt.bufPrint(&buf, "{f}", .{&diagnostics.detail.?}));
 }

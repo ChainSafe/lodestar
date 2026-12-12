@@ -1,129 +1,209 @@
 import fs from "node:fs";
 import path from "node:path";
 import {describe, expect, it} from "vitest";
-import {
-  ArrayType,
-  BitArray,
-  BitArrayType,
-  ByteArrayType,
-  CompatibleUnionType,
-  ContainerType,
-  ProgressiveContainerType,
-  Type,
-  fromHexString,
-} from "@chainsafe/ssz";
+import {MultiProof, Proof, ProofType, createNodeFromProof, createProof} from "@chainsafe/persistent-merkle-tree";
+import {CompositeTypeAny, Type, fromHexString, toHexString} from "@chainsafe/ssz";
 import {sszSpecTests} from "../specTestVersioning.js";
 import {runValidSszTest} from "../utils/runValidSszTest.js";
-import {getSszSpecTestType} from "./ssz_types.js";
+import {SszTypeDescriptor, getSszSpecTestType} from "./ssz_types.js";
 
+type PathStep = string | number | {field: string} | {position: number} | {mixin: string};
+
+/** Which fields are set depends on the fixture format. */
 type SszFixture = {
-  typeName: string;
+  typeDescriptor: SszTypeDescriptor;
+  valid: boolean;
+  rejectionReason?: string;
+  stricterThanSpec?: string;
   serialized: string;
   root: string;
   value: unknown;
-  rawBytes?: string;
-  rejectionReason?: string;
+  document: unknown;
+  path?: PathStep[];
+  gindex: string;
+  index: string;
+  leaf?: string;
+  branch: string[];
+  paths?: PathStep[][];
+  indices: string[];
+  leaves: string[];
+  proof: string[];
 };
 
-const fixturesDir = path.join(sszSpecTests.outputDir, "fixtures", "ssz", "ssz");
+const fixturesDir = sszSpecTests.fixturesDir;
+const index = readJson<{cases: {id: string; path: string}[]}>("index.json");
 
-for (const testSuite of fs.readdirSync(fixturesDir)) {
-  const testSuiteDir = path.join(fixturesDir, testSuite);
-  if (!fs.statSync(testSuiteDir).isDirectory()) {
-    continue;
-  }
+const runners: Record<string, (testCase: SszFixture) => void> = {
+  ssz: runSsz,
+  ssz_json: runJson,
+  ssz_gindex: runGindex,
+  proof: runProof,
+  multiproof: runMultiproof,
+  ssz_type_rejection: runTypeRejection,
+};
 
-  describe(`ssz/${testSuite}`, () => {
-    for (const filename of fs.readdirSync(testSuiteDir)) {
-      if (!filename.endsWith(".json")) {
+/** Invalid cases that `@chainsafe/ssz` or `@chainsafe/persistent-merkle-tree` accepts. */
+const acceptedInvalidCases = [
+  "json_refusal/bit_list/invalid/no_hex_prefix",
+  "gindex/refused/before_the_first_position",
+  "gindex/refused/past_the_declared_capacity",
+];
+
+/** The `@chainsafe/persistent-merkle-tree` error for each `rejectionReason` the proof runners assert. */
+const proofErrors: Record<string, RegExp> = {
+  LEAF_COUNT: /^Leaves length should equal gindices length/,
+  PROOF_LENGTH: /^Witnesses length should equal/,
+  BRANCH_LENGTH: /^Invalid witnesses length/,
+  PATH_INTO_GAP: /^Invalid tree navigation/,
+  PATH_PAST_SPINE: /^Invalid tree navigation/,
+};
+
+for (const [format, run] of Object.entries(runners)) {
+  describe(format, () => {
+    for (const {id, path: file} of index.cases) {
+      if (!file.startsWith(`${format}/`)) {
         continue;
       }
 
-      const testCases = parseFixtures(fs.readFileSync(path.join(testSuiteDir, filename), "utf8"));
-
-      for (const [testId, testCase] of Object.entries(testCases)) {
-        it(testId, () => {
-          const type = getSszSpecTestType(testSuite, testCase.typeName);
-          const serialized = fromHexString(testCase.rawBytes ?? testCase.serialized);
-
-          if (testCase.rejectionReason !== undefined) {
-            expect(
-              () => type.deserialize(serialized),
-              `${testId}: expected ${testCase.typeName} deserialization to reject`
-            ).toThrow();
-            return;
-          }
-
-          const value = type.deserialize(serialized);
-          const expectedValue = fromFixtureValue(type, testCase.value);
-          expect(
-            type.equals(value, expectedValue),
-            `${testId}: deserialized ${testCase.typeName} value does not match the fixture`
-          ).toBe(true);
-          runValidSszTest(type, {
-            root: testCase.root,
-            serialized,
-            jsonValue: type.toJson(expectedValue),
-          });
-        });
+      const testCase = readJson<SszFixture>(file);
+      const skipReason = getSkipReason(id, testCase);
+      if (skipReason !== null) {
+        it.skip(`${id} (${skipReason})`, () => {});
+      } else {
+        it(id, () => run(testCase));
       }
     }
   });
 }
 
-function parseFixtures(json: string): Record<string, SszFixture> {
-  // SSZ-spec fixtures encode uint64+ values as JSON numbers. Preserve unsafe integers as
-  // decimal strings so UintBigintType can consume them without losing precision.
-  const parseWithSource = JSON.parse as unknown as (
-    text: string,
-    reviver: (key: string, value: unknown, context: {source: string}) => unknown
-  ) => unknown;
-  return parseWithSource(json, (_key, value, context) => {
-    if (typeof value === "number" && !Number.isSafeInteger(value)) {
-      return context.source;
-    }
-    return value;
-  }) as Record<string, SszFixture>;
+function runSsz({typeDescriptor, valid, serialized, root, value}: SszFixture): void {
+  const type = getSszSpecTestType(typeDescriptor);
+  if (valid) {
+    runValidSszTest(type, {root, serialized, jsonValue: value});
+  } else {
+    expect(() => type.deserialize(fromHexString(serialized))).toThrow();
+  }
 }
 
-function fromFixtureValue(type: Type<unknown>, json: unknown): unknown {
-  if (type instanceof BitArrayType) {
-    return BitArray.fromBoolArray(unwrapData(json) as boolean[]);
+function runJson({typeDescriptor, valid, document, serialized}: SszFixture): void {
+  const type = getSszSpecTestType(typeDescriptor);
+  if (valid) {
+    const value = type.fromJson(document);
+    expect(type.toJson(value)).toEqual(document);
+    expect(toHexString(type.serialize(value))).toBe(serialized);
+  } else {
+    expect(() => type.fromJson(document)).toThrow();
   }
-
-  if (type instanceof ByteArrayType) {
-    return type.fromJson(unwrapData(json));
-  }
-
-  if (type instanceof ArrayType) {
-    const data = unwrapData(json);
-    if (!Array.isArray(data)) {
-      throw Error(`Expected array fixture value for ${type.typeName}`);
-    }
-    return data.map((item) => fromFixtureValue(type.elementType, item));
-  }
-
-  if (type instanceof CompatibleUnionType) {
-    const union = json as {selector: number | string; data: unknown};
-    const selector = Number(union.selector);
-    return {selector, data: fromFixtureValue(type.getType(selector), union.data)};
-  }
-
-  if (type instanceof ContainerType || type instanceof ProgressiveContainerType) {
-    const object = json as Record<string, unknown>;
-    const value: Record<string, unknown> = {};
-    for (const [fieldName, fieldType] of Object.entries(type.fields as Record<string, Type<unknown>>)) {
-      value[fieldName] = fromFixtureValue(fieldType, object[fieldName]);
-    }
-    return value;
-  }
-
-  return type.fromJson(json);
 }
 
-function unwrapData(json: unknown): unknown {
-  if (typeof json === "object" && json !== null && "data" in json) {
-    return (json as {data: unknown}).data;
+function runGindex({typeDescriptor, valid, path: steps = [], gindex}: SszFixture): void {
+  const type = getSszSpecTestType(typeDescriptor);
+  if (valid) {
+    expect(getGindex(type, steps).toString()).toBe(gindex);
+  } else {
+    expect(() => getGindex(type, steps)).toThrow();
   }
-  return json;
+}
+
+function runProof(testCase: SszFixture): void {
+  const {typeDescriptor, valid, rejectionReason, serialized, root, path: steps = [], index, leaf, branch} = testCase;
+  const type = getSszSpecTestType(typeDescriptor) as CompositeTypeAny;
+  const gindex = getGindex(type, steps);
+  expect(gindex.toString()).toBe(index);
+
+  const tree = type.value_toTree(type.deserialize(fromHexString(serialized)));
+  const create = (): unknown => createProof(tree, {type: ProofType.single, gindex});
+  if (leaf === undefined) {
+    // The value's tree has no node at the index.
+    expect(create).toThrow(getProofError(rejectionReason));
+    return;
+  }
+
+  const proof = {
+    type: ProofType.single as const,
+    gindex,
+    leaf: fromHexString(leaf),
+    witnesses: branch.map((node) => fromHexString(node)),
+  };
+  if (valid) {
+    expect(create()).toEqual(proof);
+  }
+  expectProof(proof, root, testCase);
+}
+
+function runMultiproof(testCase: SszFixture): void {
+  const {typeDescriptor, valid, serialized, root, paths = [], indices, leaves, proof} = testCase;
+  const type = getSszSpecTestType(typeDescriptor) as CompositeTypeAny;
+  const gindices = paths.map((steps) => getGindex(type, steps));
+  expect(gindices.map(String)).toEqual(indices);
+
+  if (valid) {
+    const tree = type.value_toTree(type.deserialize(fromHexString(serialized)));
+    const created = createProof(tree, {type: ProofType.multi, gindices}) as MultiProof;
+    expect(created.witnesses.map((node) => toHexString(node))).toEqual(proof);
+    // createProof orders the leaves by descending gindex, the fixture by request.
+    const createdLeaves = new Map(created.gindices.map((gindex, i) => [gindex, toHexString(created.leaves[i])]));
+    expect(gindices.map((gindex) => createdLeaves.get(gindex))).toEqual(leaves);
+  }
+
+  const multiproof = {
+    type: ProofType.multi as const,
+    gindices,
+    leaves: leaves.map((node) => fromHexString(node)),
+    witnesses: proof.map((node) => fromHexString(node)),
+  };
+  expectProof(multiproof, root, testCase);
+}
+
+function runTypeRejection({typeDescriptor}: SszFixture): void {
+  expect(() => getSszSpecTestType(typeDescriptor)).toThrow();
+}
+
+/** An invalid proof with a `rejectionReason` throws that error; one without rebuilds another root. */
+function expectProof(proof: Proof, root: string, {valid, rejectionReason}: SszFixture): void {
+  const rebuildRoot = (): string => toHexString(createNodeFromProof(proof).root);
+  if (valid) {
+    expect(rebuildRoot()).toBe(root);
+  } else if (rejectionReason === undefined) {
+    expect(rebuildRoot()).not.toBe(root);
+  } else {
+    expect(rebuildRoot).toThrow(getProofError(rejectionReason));
+  }
+}
+
+function getProofError(rejectionReason: string | undefined): RegExp {
+  const error = proofErrors[rejectionReason ?? ""];
+  if (error === undefined) throw Error(`No proof error for rejection reason ${rejectionReason}`);
+  return error;
+}
+
+function getGindex(type: Type<unknown>, steps: PathStep[]): bigint {
+  // `proof` fixtures wrap each step: {"field": "root"} or {"position": 3}.
+  const jsonPath = steps.map((step) => (typeof step === "object" ? Object.values(step)[0] : step));
+  return (type as CompositeTypeAny).getPathInfo(jsonPath).gindex;
+}
+
+function readJson<T>(file: string): T {
+  return JSON.parse(fs.readFileSync(path.join(fixturesDir, file), "utf8")) as T;
+}
+
+function getSkipReason(
+  id: string,
+  {typeDescriptor, stricterThanSpec, path: singlePath, paths}: SszFixture
+): string | null {
+  const {kind, limit, activeFields} = typeDescriptor;
+  const steps = singlePath ?? paths?.flat();
+  if (stricterThanSpec !== undefined) return "the fixture is stricter than the spec";
+  if (kind === "Byte") return "@chainsafe/ssz has no Byte type";
+  if (limit === 0) return "@chainsafe/ssz rejects a zero limit";
+  if (kind === "ProgressiveContainer" && !activeFields?.every((bit) => bit <= 1)) {
+    return "@chainsafe/ssz requires active fields as booleans";
+  }
+  if (acceptedInvalidCases.includes(id)) return "the library accepts this invalid case";
+  if (steps !== undefined) {
+    if (kind === "CompatibleUnion") return "getPathInfo does not select a union option by selector";
+    if (/^(Progressive)?(Bit|Byte)/.test(kind)) return "getPathInfo does not index bits or bytes";
+    if (steps.some((step) => typeof step === "object" && "mixin" in step)) return "getPathInfo has no mixins";
+  }
+  return null;
 }

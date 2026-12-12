@@ -2,6 +2,7 @@ const std = @import("std");
 const TypeKind = @import("type_kind.zig").TypeKind;
 const UintType = @import("uint.zig").UintType;
 const hexToBytes = @import("hex").hexToBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const hexByteLen = @import("hex").hexByteLen;
 const bytesToHex = @import("hex").bytesToHex;
 const merkleize = @import("hashing").merkleize;
@@ -29,42 +30,48 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
         pub const Type: type = [length]Element.Type;
         pub const TreeView: type = ArrayBasicTreeView(@This());
         pub const fixed_size: usize = Element.fixed_size * length;
-        pub const chunk_count: usize = std.math.divCeil(usize, fixed_size, 32) catch unreachable;
+        pub const chunk_count: usize = @divCeil(@as(usize, fixed_size), 32);
         pub const chunk_depth: Depth = maxChunksToDepth(chunk_count);
 
-        pub const default_value: Type = [_]Element.Type{Element.default_value} ** length;
+        pub const default_value: Type = @as([length]Element.Type, @splat(Element.default_value));
         pub const init: Type = default_value;
 
         pub const default_root: [32]u8 = getZeroHash(chunk_depth).*;
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            return std.mem.eql(u8, a, b);
-        }
-
-        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
-            var chunks = [_][32]u8{[_]u8{0} ** 32} ** ((chunk_count + 1) / 2 * 2);
-            _ = serializeIntoBytes(value, @ptrCast(&chunks));
-            try merkleize(@ptrCast(&chunks), chunk_depth, out);
-        }
-
-        pub fn clone(value: *const Type, out: *Type) !void {
-            out.* = value.*;
-        }
-
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            @memcpy(out[0..fixed_size], value);
-            return length;
-        }
-
-        pub fn deserializeFromBytes(data: []const u8, out: *Type) !void {
-            if (data.len != fixed_size) {
-                return error.InvalidSize;
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                return std.mem.eql(u8, a, b);
             }
 
-            @memcpy(out, data[0..fixed_size]);
-        }
+            pub fn hashTreeRoot(input: *const Type, out: *[32]u8) !void {
+                var chunks = @as([((chunk_count + 1) / 2 * 2)][32]u8, @splat(@as([32]u8, @splat(0))));
+                _ = toBytes(input, @ptrCast(&chunks));
+                try merkleize(@ptrCast(&chunks), chunk_depth, out);
+            }
 
-        pub const serialized = struct {
+            pub fn clone(input: *const Type, out: *Type) !void {
+                out.* = input.*;
+            }
+
+            pub fn serializedSize(_: *const Type) usize {
+                return fixed_size;
+            }
+
+            pub fn toBytes(input: *const Type, out: []u8) usize {
+                @memcpy(out[0..fixed_size], input);
+                return length;
+            }
+        };
+
+        pub const bytes = struct {
+            pub fn toValue(data: []const u8, out: *Type) !void {
+                if (data.len != fixed_size) {
+                    return error.InvalidSize;
+                }
+
+                @memcpy(out, data[0..fixed_size]);
+            }
+
             pub fn validate(data: []const u8) !void {
                 if (data.len != fixed_size) {
                     return error.InvalidSize;
@@ -72,7 +79,7 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
             }
 
             pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
-                var chunks = [_][32]u8{[_]u8{0} ** 32} ** ((chunk_count + 1) / 2 * 2);
+                var chunks = @as([((chunk_count + 1) / 2 * 2)][32]u8, @splat(@as([32]u8, @splat(0))));
                 @memcpy(@as([]u8, @ptrCast(&chunks))[0..fixed_size], data);
                 try merkleize(@ptrCast(&chunks), chunk_depth, out);
             }
@@ -80,19 +87,19 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
 
         pub const tree = struct {
             pub fn default(_: *Node.Pool) !Node.Id {
-                return @enumFromInt(chunk_depth);
+                return @fromBackingInt(chunk_depth);
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
                 if (data.len != fixed_size) {
                     return error.InvalidSize;
                 }
 
-                var chunks: [chunk_count][32]u8 = [_][32]u8{[_]u8{0} ** 32} ** chunk_count;
+                var chunks: [chunk_count][32]u8 = @as([chunk_count][32]u8, @splat(@as([32]u8, @splat(0))));
                 const chunk_bytes: []u8 = @ptrCast(&chunks);
                 @memcpy(chunk_bytes[0..length], data[0..length]);
 
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @enumFromInt(0)));
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 for (&chunks, 0..) |*chunk, i| {
@@ -119,12 +126,12 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
                 }
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @enumFromInt(0)));
+            pub fn fromValue(pool: *Node.Pool, input: *const Type) !Node.Id {
+                var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
                 for (0..chunk_count) |i| {
-                    var leaf_buf = [_]u8{0} ** 32;
+                    var leaf_buf = @as([32]u8, @splat(0));
                     const start_idx = i * 32;
                     const remaining_bytes = length - start_idx;
 
@@ -133,7 +140,7 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
 
                     // Copy data if there are bytes to copy
                     if (bytes_to_copy > 0) {
-                        @memcpy(leaf_buf[0..bytes_to_copy], value[start_idx..][0..bytes_to_copy]);
+                        @memcpy(leaf_buf[0..bytes_to_copy], input[start_idx..][0..bytes_to_copy]);
                     }
 
                     nodes[i] = try pool.createLeaf(&leaf_buf);
@@ -141,7 +148,11 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
                 return try Node.fillWithContents(pool, &nodes, chunk_depth);
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn serializedSize(_: Node.Id, _: *Node.Pool) !usize {
+                return fixed_size;
+            }
+
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 var nodes: [chunk_count]Node.Id = undefined;
                 try node.getNodesAtDepth(pool, chunk_depth, 0, &nodes);
                 for (0..chunk_count) |i| {
@@ -168,6 +179,7 @@ pub fn ByteVectorType(comptime _length: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
 
             if (hexByteLen(hex_bytes) != length) {
                 return error.InvalidJson;

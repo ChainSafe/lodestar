@@ -43,13 +43,13 @@ describe("chain / blocks / importBlock", () => {
     const chain = {
       config,
       forkChoice,
+      checkpointBalancesCache: {processState: vi.fn()},
       logger: getMockedLogger(),
       clock: {secFromSlot: vi.fn().mockReturnValue(0), msFromSlot: vi.fn().mockReturnValue(0)},
       unfinalizedBlockWrites: {
         waitForSpace: vi.fn().mockResolvedValue(undefined),
         push: vi.fn().mockResolvedValue(undefined),
       },
-      checkpointBalancesCache: {processState: vi.fn()},
     } as unknown as BeaconChain;
 
     const fullyVerifiedBlock: FullyVerifiedBlock = {
@@ -82,6 +82,18 @@ describe("chain / blocks / importBlock", () => {
     await expect(result).rejects.toMatchObject({
       type: {code: BlockErrorCode.PARENT_EXECUTION_INVALID, parentRoot: toRootHex(parentRoot)},
     });
+  });
+
+  it("reports a payload fork choice already invalidated as EXECUTION_ENGINE_INVALID", async () => {
+    const result = importGloasBlock(
+      new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_BLOCK,
+        err: {code: InvalidBlockCode.EXECUTION_INVALID, root: toRootHex(parentRoot), hash: toRootHex(parentBlockHash)},
+      })
+    );
+
+    await expect(result).rejects.toBeInstanceOf(BlockError);
+    await expect(result).rejects.toMatchObject({type: {code: BlockErrorCode.EXECUTION_ENGINE_INVALID}});
   });
 
   it("rethrows any other fork choice error", async () => {

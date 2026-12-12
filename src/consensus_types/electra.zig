@@ -54,14 +54,14 @@ pub const PowBlock = bellatrix.PowBlock;
 pub const Withdrawal = capella.Withdrawal;
 pub const BLSToExecutionChange = capella.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = capella.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = capella.SignedBLSToExecutionChanges;
+pub const BLSToExecutionChanges = capella.BLSToExecutionChanges;
 pub const HistoricalSummary = capella.HistoricalSummary;
 
 pub const BlobIdentifier = deneb.BlobIdentifier;
 pub const ExecutionPayload = deneb.ExecutionPayload;
 pub const ExecutionPayloadHeader = deneb.ExecutionPayloadHeader;
 pub const VersionedHashes = deneb.VersionedHashes;
-pub const BlobKzgCommitments = deneb.BlobKzgCommitments;
+pub const BlobKZGCommitments = deneb.BlobKZGCommitments;
 
 pub const PendingDeposit = ssz.FixedContainerType(struct {
     pubkey: p.BLSPubkey,
@@ -209,8 +209,8 @@ pub const BeaconBlockBody = ssz.VariableContainerType(struct {
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
     execution_payload: ExecutionPayload,
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
-    blob_kzg_commitments: BlobKzgCommitments,
+    bls_to_execution_changes: BLSToExecutionChanges,
+    blob_kzg_commitments: BlobKZGCommitments,
     execution_requests: ExecutionRequests,
 });
 
@@ -301,15 +301,14 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
 });
 
 test "blinded block body should have the same root as the full body" {
-    const allocator = std.testing.allocator;
     const body = BeaconBlockBody.default_value;
     var blinded_body = BlindedBeaconBlockBody.default_value;
-    try bellatrix.Transactions.hashTreeRoot(allocator, &body.execution_payload.transactions, &blinded_body.execution_payload_header.transactions_root);
-    try capella.Withdrawals.hashTreeRoot(allocator, &body.execution_payload.withdrawals, &blinded_body.execution_payload_header.withdrawals_root);
+    try bellatrix.Transactions.value.hashTreeRoot(&body.execution_payload.transactions, &blinded_body.execution_payload_header.transactions_root);
+    try capella.Withdrawals.value.hashTreeRoot(&body.execution_payload.withdrawals, &blinded_body.execution_payload_header.withdrawals_root);
 
     var full_root: [32]u8 = undefined;
     var blinded_root: [32]u8 = undefined;
-    try BeaconBlockBody.hashTreeRoot(allocator, &body, &full_root);
-    try BlindedBeaconBlockBody.hashTreeRoot(allocator, &blinded_body, &blinded_root);
+    try BeaconBlockBody.value.hashTreeRoot(&body, &full_root);
+    try BlindedBeaconBlockBody.value.hashTreeRoot(&blinded_body, &blinded_root);
     try std.testing.expectEqualSlices(u8, &full_root, &blinded_root);
 }

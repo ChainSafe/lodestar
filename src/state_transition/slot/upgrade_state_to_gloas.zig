@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -17,7 +18,7 @@ const metrics = @import("../metrics.zig");
 const time = @import("time");
 
 /// Consumes fulu_state only on success. Compatible element roots remain shared.
-pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const BeaconConfig, epoch_cache: *const EpochCache, fulu_state: *BeaconState(.fulu)) !BeaconState(.gloas) {
+pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const BeaconConfig, epoch_cache: *const EpochCache, fulu_state: *BeaconState(.fulu), diag: ?*Diagnostics) !BeaconState(.gloas) {
     try fulu_state.commit();
     var state = try fulu_state.upgradeUnsafe();
     errdefer state.deinit();
@@ -40,7 +41,7 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
     try state.setFork(&.{ .previous_version = try fulu_state.forkCurrentVersion(), .current_version = config.chain.GLOAS_FORK_VERSION, .epoch = epoch });
     var header = ct.fulu.ExecutionPayloadHeader.default_value;
     try fulu_state.latestExecutionPayloadHeader(allocator, &header);
-    defer ct.fulu.ExecutionPayloadHeader.deinit(allocator, &header);
+    defer ct.fulu.ExecutionPayloadHeader.value.deinit(allocator, &header);
     var block_header = try fulu_state.latestBlockHeader();
     var bid = ct.gloas.ExecutionPayloadBid.default_value;
     bid.parent_block_hash = header.parent_hash;
@@ -50,14 +51,14 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
     bid.gas_limit = header.gas_limit;
     bid.builder_index = c.BUILDER_INDEX_SELF_BUILD;
     bid.slot = try block_header.get("slot");
-    try ct.gloas.ExecutionRequests.hashTreeRoot(allocator, &ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
+    try ct.gloas.ExecutionRequests.value.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
     try state.inner.setValue("latest_execution_payload_bid", &bid);
     try state.inner.setValue("latest_block_hash", &header.block_hash);
     var availability = try state.inner.get("execution_payload_availability");
     for (0..preset.SLOTS_PER_HISTORICAL_ROOT) |i| try availability.set(i, true);
     // process_slot of the last pre-fork slot ran with Fulu rules and did not unset the fork slot
     try availability.set(@intCast((try state.slot()) % preset.SLOTS_PER_HISTORICAL_ROOT), false);
-    const ptc_window = try gloas.initializePtcWindow(.fulu, allocator, io, epoch_cache, fulu_state);
+    const ptc_window = try gloas.initializePtcWindow(.fulu, allocator, io, epoch_cache, fulu_state, diag);
     try state.inner.setValue("ptc_window", &ptc_window);
     try onboardBuilders(allocator, io, config, epoch_cache, &state);
     try state.commit();

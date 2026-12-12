@@ -5,7 +5,6 @@ import {ForkName} from "@lodestar/params";
 import {ErrorAborted, defer, fromHex} from "@lodestar/utils";
 import {EngineApiMode} from "../../../src/execution/engine/http.js";
 import {ForkchoiceUpdateResponse, PayloadStatusCode} from "../../../src/execution/engine/sszTypes.js";
-import {RpcPayload} from "../../../src/execution/engine/utils.js";
 import {IExecutionEngine, PayloadAttributes, initializeExecutionEngine} from "../../../src/execution/index.js";
 
 describe.each<EngineApiMode>(["json-rpc", "ssz"])("ExecutionEngine / http / request signal / %s", (engineApi) => {
@@ -55,15 +54,15 @@ describe.each<EngineApiMode>(["json-rpc", "ssz"])("ExecutionEngine / http / requ
       done(null, body);
     });
 
-    server.post("/", async (req, reply) => {
-      const {method} = req.body as RpcPayload;
-      if (method === "engine_getClientVersionV1") {
-        return [];
+    server.post<{Body: {id: number; method: string}}>("/", async (req, reply) => {
+      const {id, method} = req.body;
+      if (method === "engine_getClientVersionV1" || method === "engine_exchangeCapabilities") {
+        return {jsonrpc: "2.0", id, result: []};
       }
       if (await hold(reply)) return reply;
       return {
         jsonrpc: "2.0",
-        id: 1,
+        id,
         result: {payloadStatus: {status: "VALID", latestValidHash: null, validationError: null}, payloadId: null},
       };
     });

@@ -82,6 +82,7 @@ pub fn SlotsTestCase(comptime fork: ForkSeq) type {
                 self.pre.cached_state,
                 try self.pre.cached_state.state.slot() + self.slots,
                 null,
+                null,
             );
         }
 
@@ -147,13 +148,13 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
             tc.blocks = try allocator.alloc(SignedBeaconBlock.Type, blocks_count);
             errdefer {
                 for (tc.blocks) |*block| {
-                    SignedBeaconBlock.deinit(allocator, block);
+                    SignedBeaconBlock.value.deinit(allocator, block);
                 }
                 allocator.free(tc.blocks);
             }
             for (tc.blocks, 0..) |*block, i| {
                 block.* = SignedBeaconBlock.default_value;
-                const block_filename = try std.fmt.allocPrint(allocator, "blocks_{d}.ssz_snappy", .{i});
+                const block_filename = try allocator.print("blocks_{d}.ssz_snappy", .{i});
                 defer allocator.free(block_filename);
                 try loadSszValue(SignedBeaconBlock, allocator, dir, block_filename, block);
             }
@@ -163,8 +164,8 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
 
         pub fn deinit(self: *Self) void {
             for (self.blocks) |*block| {
-                if (comptime @hasDecl(SignedBeaconBlock, "deinit")) {
-                    SignedBeaconBlock.deinit(self.pre.allocator, block);
+                if (comptime @hasDecl(SignedBeaconBlock.value, "deinit")) {
+                    SignedBeaconBlock.value.deinit(self.pre.allocator, block);
                 }
             }
             self.pre.allocator.free(self.blocks);
@@ -175,7 +176,7 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
             }
         }
 
-        pub fn process(self: *Self) !*state_transition.CachedBeaconState {
+        pub fn process(self: *Self, diag: ?*state_transition.Diagnostics) !*state_transition.CachedBeaconState {
             const verify = self.bls_setting.verify();
             var result: ?*state_transition.CachedBeaconState = null;
             for (self.blocks) |*block| {
@@ -205,6 +206,7 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
                         input_cached_state,
                         signed_block,
                         .{
+                            .diagnostics = diag,
                             .verify_signatures = verify,
                             .verify_proposer = verify,
                         },
@@ -224,15 +226,16 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
 
         pub fn runTest(self: *Self) !void {
             if (self.post) |post| {
-                const actual = try self.process();
+                const actual = try self.process(null);
                 defer {
                     actual.deinit();
                     self.pre.allocator.destroy(actual);
                 }
                 try expectEqualBeaconStates(post, actual.state);
             } else {
-                const unexpected = self.process() catch |err| {
-                    return test_case.expectConsensusInvalid(err);
+                var diagnostics: state_transition.Diagnostics = .{};
+                const unexpected = self.process(&diagnostics) catch |err| {
+                    return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 defer {
                     unexpected.deinit();

@@ -17,7 +17,8 @@ fn acquirePool(allocator: Allocator) !*Node.Pool {
         shared_pool = try Node.Pool.init(.{
             .page_allocator = std.heap.page_allocator,
             .allocator = allocator,
-            .pool_size = 1_000_000,
+            // Fits a `Transactions` list at its limit of 2**20 elements.
+            .pool_size = 4_000_000,
         });
         shared_pool_idle_nodes = shared_pool.?.nodes_in_use;
     }
@@ -175,6 +176,74 @@ pub fn parseYamlToJson(allocator: Allocator, y: yaml.Yaml.Value, writer: anytype
     }
 }
 
+/// Runs an `ssz_static` case, which is valid unless its `meta.yaml` declares `valid: false`.
+/// Lists at their limit ship no `value.yaml`, the root and the re-encoding pin the decoded value.
+pub fn staticTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir) !void {
+    if (try declaresInvalid(gpa, path)) return invalidTestCase(ST, gpa, path);
+    path.access(std.testing.io, "value.yaml", .{}) catch |err| switch (err) {
+        error.FileNotFound => return rootTestCase(ST, gpa, path),
+        else => return err,
+    };
+    return validTestCase(ST, gpa, path, "roots.yaml");
+}
+
+fn rootTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir) !void {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const io = std.testing.io;
+
+    const roots_bytes = try path.readFileAlloc(io, "roots.yaml", allocator, .unlimited);
+    var roots_yaml = yaml.Yaml{ .source = roots_bytes };
+    try roots_yaml.load(allocator);
+    const roots = try roots_yaml.parse(allocator, struct { root: []const u8 });
+    const root_expected = try hex.hexToRoot(roots.root[0..66]);
+
+    const serialized_snappy_bytes = try path.readFileAlloc(io, "serialized.ssz_snappy", allocator, .unlimited);
+    const serialized_buf = try allocator.alloc(u8, try snappy.uncompressedLength(serialized_snappy_bytes));
+    const serialized_len = try snappy.uncompress(serialized_snappy_bytes, serialized_buf);
+    const serialized_expected = serialized_buf[0..serialized_len];
+
+    try ST.bytes.validate(serialized_expected);
+    const value = try allocator.create(ST.Type);
+    value.* = if (comptime ST.kind == .compatible_union) undefined else ST.default_value;
+    if (comptime ssz.isFixedType(ST)) {
+        try ST.bytes.toValue(serialized_expected, value);
+    } else {
+        try ST.bytes.toValue(allocator, serialized_expected, value);
+    }
+
+    var root_actual: [32]u8 = undefined;
+    try ST.value.hashTreeRoot(value, &root_actual);
+    try std.testing.expectEqualSlices(u8, &root_expected, &root_actual);
+
+    const serialized_actual = try allocator.alloc(u8, ST.value.serializedSize(value));
+    _ = ST.value.toBytes(value, serialized_actual);
+    try std.testing.expectEqualSlices(u8, serialized_expected, serialized_actual);
+
+    const pool = try acquirePool(gpa);
+    defer releasePool();
+
+    const node = try ST.tree.fromBytes(pool, serialized_expected);
+    defer pool.unref(node);
+    try std.testing.expectEqualSlices(u8, &root_expected, node.getRoot(pool));
+}
+
+fn declaresInvalid(gpa: Allocator, path: std.Io.Dir) !bool {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const meta_bytes = path.readFileAlloc(std.testing.io, "meta.yaml", allocator, .unlimited) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    var meta_yaml = yaml.Yaml{ .source = meta_bytes };
+    try meta_yaml.load(allocator);
+    const meta = try meta_yaml.parse(allocator, struct { valid: bool });
+    return !meta.valid;
+}
+
 pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_file_name: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -233,11 +302,8 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
     // test serialization - value to ssz
 
     {
-        const serialized_actual = try allocator.alloc(
-            u8,
-            if (comptime ssz.isFixedType(ST)) ST.fixed_size else ST.serializedSize(value_expected),
-        );
-        const serialized_actual_size = ST.serializeIntoBytes(value_expected, serialized_actual);
+        const serialized_actual = try allocator.alloc(u8, ST.value.serializedSize(value_expected));
+        const serialized_actual_size = ST.value.toBytes(value_expected, serialized_actual);
         try std.testing.expectEqual(serialized_expected.len, serialized_actual_size);
         try std.testing.expectEqualSlices(u8, serialized_expected, serialized_actual);
     }
@@ -245,17 +311,17 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
     // test deserialization - ssz to value
 
     {
-        try ST.serialized.validate(serialized_expected);
+        try ST.bytes.validate(serialized_expected);
 
         const value_actual = try allocator.create(ST.Type);
         value_actual.* = if (comptime ST.kind == .compatible_union) undefined else ST.default_value;
 
         if (comptime ssz.isFixedType(ST)) {
-            try ST.deserializeFromBytes(serialized_expected, value_actual);
+            try ST.bytes.toValue(serialized_expected, value_actual);
         } else {
-            try ST.deserializeFromBytes(allocator, serialized_expected, value_actual);
+            try ST.bytes.toValue(allocator, serialized_expected, value_actual);
         }
-        try std.testing.expect(ST.equals(value_expected, value_actual));
+        try std.testing.expect(ST.value.equals(value_expected, value_actual));
     }
 
     // test serialization - value to json
@@ -291,32 +357,18 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
             try ST.deserializeFromJson(allocator, &scanner, value_actual);
         }
 
-        try std.testing.expect(ST.equals(value_expected, value_actual));
+        try std.testing.expect(ST.value.equals(value_expected, value_actual));
     }
 
     // test merkleization
 
     var root_actual_oneshot: [32]u8 = undefined;
-    if (comptime ssz.isFixedType(ST)) {
-        try ST.hashTreeRoot(value_expected, &root_actual_oneshot);
-    } else {
-        try ST.hashTreeRoot(allocator, value_expected, &root_actual_oneshot);
-    }
+    try ST.value.hashTreeRoot(value_expected, &root_actual_oneshot);
     try std.testing.expectEqualSlices(u8, &root_expected, &root_actual_oneshot);
 
     var root_actual_serialized: [32]u8 = undefined;
-    if (comptime ssz.isFixedType(ST)) {
-        try ST.serialized.hashTreeRoot(serialized_expected, &root_actual_serialized);
-    } else {
-        try ST.serialized.hashTreeRoot(allocator, serialized_expected, &root_actual_serialized);
-    }
+    try ST.bytes.hashTreeRoot(serialized_expected, &root_actual_serialized);
     try std.testing.expectEqualSlices(u8, &root_expected, &root_actual_serialized);
-
-    const Hasher = ssz.Hasher(ST);
-    var hash_scratch: ssz.HasherData = if (comptime ssz.isBasicType(ST)) undefined else try Hasher.init(allocator);
-    var root_actual: [32]u8 = undefined;
-    try Hasher.hash(&hash_scratch, value_expected, &root_actual);
-    try std.testing.expectEqualSlices(u8, &root_expected, &root_actual);
 
     const pool = try acquirePool(gpa);
     defer releasePool();
@@ -336,20 +388,20 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
         } else {
             try ST.tree.toValue(allocator, node, pool, value_from_tree);
         }
-        try std.testing.expect(ST.equals(value_expected, value_from_tree));
+        try std.testing.expect(ST.value.equals(value_expected, value_from_tree));
     }
 
     // test conversion between tree and serialized
     {
-        const node = try ST.tree.deserializeFromBytes(pool, serialized_expected);
+        const node = try ST.tree.fromBytes(pool, serialized_expected);
         defer pool.unref(node);
 
         try std.testing.expectEqualSlices(u8, &root_expected, node.getRoot(pool));
 
-        const serialized_size = if (comptime ssz.isFixedType(ST)) ST.fixed_size else try ST.tree.serializedSize(node, pool);
+        const serialized_size = try ST.tree.serializedSize(node, pool);
         const serialized_from_tree = try allocator.alloc(u8, serialized_size);
         defer allocator.free(serialized_from_tree);
-        _ = try ST.tree.serializeIntoBytes(node, pool, serialized_from_tree);
+        _ = try ST.tree.toBytes(node, pool, serialized_from_tree);
         try std.testing.expectEqualSlices(u8, serialized_expected, serialized_from_tree);
     }
 
@@ -363,9 +415,9 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
         const value_from_tree = try allocator.create(Chunked.Type);
         value_from_tree.* = Chunked.default_value;
         try Chunked.tree.toValue(allocator, from_value, pool, value_from_tree);
-        try std.testing.expect(Chunked.equals(value_expected, value_from_tree));
+        try std.testing.expect(Chunked.value.equals(value_expected, value_from_tree));
 
-        const from_bytes = try Chunked.tree.deserializeFromBytes(pool, serialized_expected);
+        const from_bytes = try Chunked.tree.fromBytes(pool, serialized_expected);
         defer pool.unref(from_bytes);
 
         try std.testing.expectEqualSlices(u8, &root_expected, from_bytes.getRoot(pool));
@@ -373,7 +425,7 @@ pub fn validTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir, meta_f
         const serialized_size = try Chunked.tree.serializedSize(from_bytes, pool);
         const serialized_from_tree = try allocator.alloc(u8, serialized_size);
         defer allocator.free(serialized_from_tree);
-        _ = try Chunked.tree.serializeIntoBytes(from_bytes, pool, serialized_from_tree);
+        _ = try Chunked.tree.toBytes(from_bytes, pool, serialized_from_tree);
         try std.testing.expectEqualSlices(u8, serialized_expected, serialized_from_tree);
     }
 }
@@ -420,7 +472,7 @@ pub fn invalidTestCase(comptime ST: type, gpa: Allocator, path: std.Io.Dir) !voi
 }
 
 fn deserializeTree(comptime ST: type, pool: *Node.Pool, serialized: []const u8) !void {
-    const node = ST.tree.deserializeFromBytes(pool, serialized) catch |err| switch (@as(anyerror, err)) {
+    const node = ST.tree.fromBytes(pool, serialized) catch |err| switch (@as(anyerror, err)) {
         error.OutOfMemory, error.PoolExhausted, error.RefCountOverflow => return err,
         else => return error.InvalidSSZ,
     };
@@ -453,16 +505,14 @@ test "tree invalid-case normalization preserves resource errors" {
     try std.testing.expectError(error.OutOfMemory, deserializeTree(Container, &payload_pool, &.{1}));
 }
 
-// Wrap validate with a single error type
 fn validate(comptime ST: type, serialized: []const u8) !void {
-    return ST.serialized.validate(serialized) catch error.InvalidSSZ;
+    return ST.bytes.validate(serialized) catch error.InvalidSSZ;
 }
 
-// Wrap deserializeFromBytes with a single error type
 fn deserialize(comptime ST: type, allocator: Allocator, serialized_expected: []const u8, value_actual: anytype) !void {
     if (comptime ssz.isFixedType(ST)) {
-        return ST.deserializeFromBytes(serialized_expected, value_actual) catch error.InvalidSSZ;
+        return ST.bytes.toValue(serialized_expected, value_actual) catch error.InvalidSSZ;
     } else {
-        return ST.deserializeFromBytes(allocator, serialized_expected, value_actual) catch error.InvalidSSZ;
+        return ST.bytes.toValue(allocator, serialized_expected, value_actual) catch error.InvalidSSZ;
     }
 }

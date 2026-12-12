@@ -8,13 +8,13 @@ const BeaconState = @import("fork_types").BeaconState;
 const Node = @import("persistent_merkle_tree").Node;
 const upgradeStateToHeze = @import("upgrade_state_to_heze.zig").upgradeStateToHeze;
 
-test "Heze upgrade preserves bid fields and initializes inclusion list bits" {
+test "Heze upgrade preserves bid fields" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
     defer pool.deinit();
     const config = BeaconConfig.init(config_module.mainnet.chain_config, @splat(0));
     var value = ct.gloas.BeaconState.default_value;
-    defer ct.gloas.BeaconState.deinit(allocator, &value);
+    defer ct.gloas.BeaconState.value.deinit(allocator, &value);
     value.slot = 3 * preset.SLOTS_PER_EPOCH;
     value.fork.current_version = config.chain.GLOAS_FORK_VERSION;
     value.eth1_deposit_index = 42;
@@ -36,18 +36,17 @@ test "Heze upgrade preserves bid fields and initializes inclusion list bits" {
     var source = BeaconState(.gloas){ .inner = try ct.gloas.BeaconState.TreeView.fromValue(allocator, &pool, &value) };
     var source_owned = true;
     defer if (source_owned) source.deinit();
-    var upgraded = try upgradeStateToHeze(allocator, &config, &source);
+    var upgraded = try upgradeStateToHeze(&config, &source);
     source_owned = false;
     defer upgraded.deinit();
     try std.testing.expectEqualSlices(u8, &config.chain.HEZE_FORK_VERSION, &try upgraded.forkCurrentVersion());
     try std.testing.expectEqual(3, try (try upgraded.fork()).get("epoch"));
     var bid = ct.heze.ExecutionPayloadBid.default_value;
-    defer ct.heze.ExecutionPayloadBid.deinit(allocator, &bid);
+    defer ct.heze.ExecutionPayloadBid.value.deinit(allocator, &bid);
     try upgraded.inner.getValue(allocator, "latest_execution_payload_bid", &bid);
     inline for (ct.gloas.ExecutionPayloadBid.fields) |field| {
-        try std.testing.expect(field.type.equals(&@field(value.latest_execution_payload_bid, field.name), &@field(bid, field.name)));
+        try std.testing.expect(field.type.value.equals(&@field(value.latest_execution_payload_bid, field.name), &@field(bid, field.name)));
     }
-    try std.testing.expect(bid.inclusion_list_bits.equals(&ct.heze.InclusionListBits.default_value));
     var balances = try upgraded.balances();
     try std.testing.expectEqual(17, try balances.get(0));
 }
@@ -61,7 +60,7 @@ test "Heze upgrade accepts an unset deposit requests start index" {
     var source_owned = true;
     defer if (source_owned) source.deinit();
     try source.setDepositRequestsStartIndex(constants.UNSET_DEPOSIT_REQUESTS_START_INDEX);
-    var upgraded = try upgradeStateToHeze(allocator, &config, &source);
+    var upgraded = try upgradeStateToHeze(&config, &source);
     source_owned = false;
     defer upgraded.deinit();
     try std.testing.expectEqualSlices(u8, &config.chain.HEZE_FORK_VERSION, &try upgraded.forkCurrentVersion());
@@ -73,7 +72,7 @@ test "memory_safety: Heze upgrade retains source ownership on allocation failure
     defer pool.deinit();
     const config = BeaconConfig.init(config_module.mainnet.chain_config, @splat(0));
     var value = ct.gloas.BeaconState.default_value;
-    defer ct.gloas.BeaconState.deinit(allocator, &value);
+    defer ct.gloas.BeaconState.value.deinit(allocator, &value);
     try value.latest_execution_payload_bid.blob_kzg_commitments.append(allocator, @splat(9));
     var template = BeaconState(.gloas){ .inner = try ct.gloas.BeaconState.TreeView.fromValue(allocator, &pool, &value) };
     defer template.deinit();
@@ -86,7 +85,7 @@ test "memory_safety: Heze upgrade retains source ownership on allocation failure
         failing.fail_index = failing.alloc_index + fail_index;
         pool.allocator = failing.allocator();
         defer pool.allocator = allocator;
-        if (upgradeStateToHeze(failing.allocator(), &config, &source)) |result| {
+        if (upgradeStateToHeze(&config, &source)) |result| {
             var upgraded = result;
             upgraded.deinit();
             succeeded = true;

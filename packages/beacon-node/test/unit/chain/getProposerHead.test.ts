@@ -1,7 +1,9 @@
 import {describe, expect, it, vi} from "vitest";
-import {UpdateHeadOpt} from "@lodestar/fork-choice";
+import {routes} from "@lodestar/api";
+import {AncestorStatus, UpdateHeadOpt} from "@lodestar/fork-choice";
 import {fromHex} from "@lodestar/utils";
 import {BeaconChain} from "../../../src/chain/chain.js";
+import {getMockedLogger} from "../../mocks/loggerMock.js";
 import {generateProtoBlock} from "../../utils/typeGenerator.js";
 
 describe("BeaconChain.getProposerHead", () => {
@@ -17,15 +19,22 @@ describe("BeaconChain.getProposerHead", () => {
     });
     const updateHead = vi.fn(async () => {});
     const emit = vi.fn();
-    const chain = Object.assign(Object.create(BeaconChain.prototype) as BeaconChain, {
-      clock: {msFromSlot: () => 0},
+    const chain: BeaconChain = Object.assign(Object.create(BeaconChain.prototype), {
+      abortController: new AbortController(),
+      clock: {msFromSlot: () => 0, secFromSlot: () => 0},
+      config: {getForkName: () => "gloas"},
       emitter: {emit},
       forkChoice: {
         getHead: () => cachedHead,
         updateAndGetHead,
+        getDependentRoot: () => previousHead.blockRoot,
         getFinalizedCheckpoint: () => finalizedCheckpoint,
+        getCommonAncestorDepth: () => ({code: AncestorStatus.Descendant}),
       },
       lightClientServer: {updateHead},
+      logger: getMockedLogger(),
+      onNewHead: vi.fn(),
+      regen: {updateHeadState: vi.fn()},
     });
 
     expect(chain.getProposerHead(3)).toBe(proposerHead);
@@ -34,6 +43,12 @@ describe("BeaconChain.getProposerHead", () => {
 
     expect(chain.getProposerHead(3)).toBe(proposerHead);
     expect(updateHead).toHaveBeenCalledTimes(1);
-    expect(emit).not.toHaveBeenCalled();
+    expect(emit.mock.calls).toEqual([
+      [routes.events.EventType.head, expect.objectContaining({block: canonicalHead.blockRoot})],
+      [
+        routes.events.EventType.headV2,
+        expect.objectContaining({data: expect.objectContaining({block: canonicalHead.blockRoot})}),
+      ],
+    ]);
   });
 });

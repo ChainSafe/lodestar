@@ -1,7 +1,9 @@
+import {BitArray} from "@chainsafe/ssz";
 import {ForkName} from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, bellatrix} from "@lodestar/types";
+import {BlobsBundle, ColumnIndex, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {
+  BlobCellsAndProofs,
   ClientVersion,
   ForkchoiceUpdatedResult,
   PayloadAttributes,
@@ -33,8 +35,7 @@ export interface IEngineTransport {
     executionPayload: ExecutionPayload,
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
-    executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    executionRequests?: ExecutionRequests
   ): Promise<PayloadStatusResult>;
 
   forkchoiceUpdated(
@@ -43,6 +44,7 @@ export interface IEngineTransport {
     safeBlockHash: RootHex,
     finalizedBlockHash: RootHex,
     payloadAttributes?: PayloadAttributes,
+    custodyColumns?: BitArray,
     signal?: AbortSignal
   ): Promise<ForkchoiceUpdatedResult>;
 
@@ -52,7 +54,9 @@ export interface IEngineTransport {
 
   getBlobsV2(versionedHashes: VersionedHashes, buffers?: Uint8Array[]): Promise<BlobAndProofV2[] | null>;
 
-  getClientVersion(clientVersion: ClientVersion): Promise<ClientVersion[]>;
+  getBlobsV4(versionedHashes: VersionedHashes, columns: ColumnIndex[]): Promise<(BlobCellsAndProofs | null)[] | null>;
 
-  getInclusionList(): Promise<bellatrix.Transactions>;
+  exchangeCapabilities(methods: string[]): Promise<string[]>;
+
+  getClientVersion(clientVersion: ClientVersion): Promise<ClientVersion[]>;
 }

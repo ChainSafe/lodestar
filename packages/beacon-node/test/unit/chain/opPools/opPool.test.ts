@@ -95,6 +95,7 @@ function makeState(
 function makeChain(state: BeaconStateView, beaconConfig: BeaconConfig = config) {
   const chain = getMockedBeaconChain({config: beaconConfig});
   chain.getHeadState.mockReturnValue(state);
+  vi.spyOn(chain.clock, "currentSlot", "get").mockReturnValue(state.slot);
   const bls = new BlsSingleThreadVerifier({metrics: null});
   return {
     ...chain,
@@ -204,6 +205,28 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
     expect(() =>
       assertValidAttesterSlashing(beaconConfig, after.slot, after.validatorCount, attesterSlashings[0])
     ).not.toThrow();
+  });
+
+  it("verifies slashings with the fork of the clock slot while the head state is pre-fork", async () => {
+    const chain = makeChain(makeState(beforeSlot, beaconConfig), beaconConfig);
+    vi.spyOn(chain.clock, "currentSlot", "get").mockReturnValue(afterSlot);
+    const proposerSlashing = makeProposerSlashing(afterSlot, afterSlot, beaconConfig);
+    const attesterSlashing = makeAttesterSlashing(1, afterSlot, beaconConfig, 1);
+    const pool = new OpPool(beaconConfig);
+    pool.insertProposerSlashing(proposerSlashing, await validateGossipProposerSlashing(chain, proposerSlashing));
+    pool.insertAttesterSlashing(
+      beaconConfig.getForkName(afterSlot),
+      attesterSlashing,
+      await validateGossipAttesterSlashing(chain, attesterSlashing)
+    );
+
+    const [attesterSlashings, proposerSlashings] = pool.getSlashingsAndExits(
+      makeState(afterSlot, beaconConfig),
+      BlockType.Full,
+      null
+    );
+    expect(proposerSlashings).toEqual([proposerSlashing]);
+    expect(attesterSlashings).toEqual([attesterSlashing]);
   });
 
   it("does not let an invalid proposer slashing exclude a valid attester slashing", async () => {
@@ -326,6 +349,7 @@ describe("slashing verification context", () => {
       chain.bls.verifySignatureSets.mockImplementation(async (sets) => {
         const valid = await bls.verifySignatureSets(sets);
         chain.getHeadState.mockReturnValue(after);
+        vi.spyOn(chain.clock, "currentSlot", "get").mockReturnValue(after.slot);
         return valid;
       });
       const pool = new OpPool(config);
@@ -443,6 +467,7 @@ describe("persisted slashings", () => {
       await pool.toPersisted(db);
       pool.getSlashingsAndExits(after, BlockType.Full, null);
       chain.getHeadState.mockReturnValue(after);
+      vi.spyOn(chain.clock, "currentSlot", "get").mockReturnValue(after.slot);
       pool.insertProposerSlashing(replacement, await validateGossipProposerSlashing(chain, replacement));
       await pool.toPersisted(db);
 
@@ -555,4 +580,67 @@ describe("persisted slashings", () => {
       }
     }
   );
+});
+
+describe("prune voluntary exits", () => {
+  const beaconConfig = forkTransitions[1].beaconConfig;
+
+  function makeVoluntaryExit(epoch: number): phase0.SignedVoluntaryExit {
+    const voluntaryExit = ssz.phase0.SignedVoluntaryExit.defaultValue();
+    voluntaryExit.message.epoch = epoch;
+    return voluntaryExit;
+  }
+
+  function pruneAll(pool: OpPool, headState: BeaconStateView, finalizedState: BeaconStateView | Uint8Array): void {
+    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue();
+    headBlock.message.slot = headState.slot;
+    pool.pruneAll(headBlock, headState, finalizedState);
+  }
+
+  it("keeps an exit signed at or before the finalized epoch until the validator has exited", () => {
+    const state = makeState(beforeSlot, beaconConfig);
+    const voluntaryExit = makeVoluntaryExit(0);
+    expect(voluntaryExit.message.epoch).toBeLessThanOrEqual(state.finalizedCheckpoint.epoch);
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(voluntaryExit);
+
+    pruneAll(pool, state, state);
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+
+    const exited = makeState(beforeSlot, beaconConfig, {exitEpoch: 10});
+    pruneAll(pool, exited, exited);
+    expect(pool.voluntaryExitsSize).toBe(0);
+  });
+
+  it("keeps an exit that only the head state has processed", () => {
+    const finalized = makeState(beforeSlot, beaconConfig);
+    const head = makeState(beforeSlot, beaconConfig, {exitEpoch: 10});
+    const voluntaryExit = makeVoluntaryExit(0);
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(voluntaryExit);
+
+    pruneAll(pool, head, finalized);
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+
+    pruneAll(pool, head, finalized.serialize());
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+  });
+
+  it("prunes an exited validator when the finalized state is only available as bytes", () => {
+    const exited = makeState(beforeSlot, beaconConfig, {exitEpoch: 10});
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(makeVoluntaryExit(0));
+
+    pruneAll(pool, exited, exited.serialize());
+    expect(pool.voluntaryExitsSize).toBe(0);
+  });
+
+  it("keeps an exit signed in an earlier fork across the fulu to gloas boundary", () => {
+    const voluntaryExit = makeVoluntaryExit(0);
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(voluntaryExit);
+
+    pruneAll(pool, makeState(afterSlot, beaconConfig), makeState(beforeSlot, beaconConfig));
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+  });
 });

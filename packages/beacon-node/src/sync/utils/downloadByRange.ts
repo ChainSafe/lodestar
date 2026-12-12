@@ -1,5 +1,14 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, ForkPostFulu, ForkPostGloas, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkName,
+  ForkPostDeneb,
+  ForkPostFulu,
+  ForkPostGloas,
+  isForkPostDeneb,
+  isForkPostFulu,
+  isForkPostGloas,
+} from "@lodestar/params";
+import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
   ColumnIndex,
   DataColumnSidecar,
@@ -28,6 +37,7 @@ import {INetwork} from "../../network/index.js";
 import {CustodyConfig, getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {PeerIdStr} from "../../util/peerId.js";
 import {WarnResult} from "../../util/wrapError.js";
+import {getRateLimitedUntilMs} from "./rateLimit.js";
 
 export type DownloadByRangeRequests = {
   blocksRequest?: phase0.BeaconBlocksByRangeRequest;
@@ -61,6 +71,7 @@ export type ParentPayload = {
 export type DownloadByRangeResponses = {
   blocks?: SignedBeaconBlock[];
   columnSidecars?: DataColumnSidecar[];
+  parentColumnSidecars?: DataColumnSidecar[];
   payloadEnvelopes?: gloas.SignedExecutionPayloadEnvelope[];
 };
 
@@ -327,6 +338,8 @@ export async function downloadByRange({
       parentPayloadRequest,
     });
   } catch (err) {
+    // Rethrow rate limit errors as is, so range sync can back off from the peer instead of counting a failed download
+    if (getRateLimitedUntilMs(err) !== null) throw err;
     throw new DownloadByRangeError({
       code: DownloadByRangeErrorCode.REQ_RESP_ERROR,
       reason: (err as Error).message,
@@ -363,6 +376,7 @@ export async function requestByRange({
 }): Promise<DownloadByRangeResponses> {
   let blocks: undefined | SignedBeaconBlock[];
   const columnSidecars: DataColumnSidecar[] = [];
+  const parentColumnSidecars: DataColumnSidecar[] = [];
   const payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[] = [];
 
   const requests: Promise<unknown>[] = [];
@@ -409,7 +423,7 @@ export async function requestByRange({
           {blockRoot: parentPayloadRequest.blockRoot, columns: parentPayloadRequest.columns},
         ])
         .then((columnResponse) => {
-          columnSidecars.push(...columnResponse);
+          parentColumnSidecars.push(...columnResponse);
         })
     );
   }
@@ -419,6 +433,7 @@ export async function requestByRange({
   return {
     blocks,
     columnSidecars,
+    parentColumnSidecars,
     payloadEnvelopes,
   };
 }
@@ -436,6 +451,7 @@ export async function validateResponses({
   parentPayload,
   blocks,
   columnSidecars,
+  parentColumnSidecars = [],
   payloadEnvelopes,
   peerDasMetrics,
 }: DownloadByRangeRequests &
@@ -485,9 +501,28 @@ export async function validateResponses({
   }
 
   if (!columnsRequest) {
+    // Same as the 0-block check below, for a post-Gloas batch outside the DA window where no columns are requested
+    const payloadEnvelopeCount = payloadEnvelopes?.length ?? 0;
+    if (
+      payloadEnvelopeCount > 0 &&
+      parentPayload === undefined &&
+      !validatedResponses.validatedBlocks?.length &&
+      !batchBlocks?.length
+    ) {
+      throw new DownloadByRangeError(
+        {
+          code: DownloadByRangeErrorCode.DATA_WITHOUT_BLOCKS,
+          ...requestsLogMeta({blocksRequest}),
+          columnSidecarCount: 0,
+          payloadEnvelopeCount,
+        },
+        "Envelopes returned without blocks in BeaconBlocksByRange response"
+      );
+    }
+
     // Only envelope and/or parent-by-root validation needed
     if (parentPayload !== undefined) {
-      const parentValidated = await validateParentPayloadColumns(parentPayload, columnSidecars ?? [], peerDasMetrics);
+      const parentValidated = await validateParentPayloadColumns(parentPayload, parentColumnSidecars, peerDasMetrics);
       if (parentValidated) {
         validatedResponses.validatedColumnSidecars = [parentValidated];
       }
@@ -507,14 +542,27 @@ export async function validateResponses({
     validatedResponses.validatedBlocks?.length ? validatedResponses.validatedBlocks : undefined
   );
 
+  // Epoch with 0 blocks: columns and envelopes only exist for a block, so data here means the peer withheld blocks or
+  // served junk. The parent payload is not requested either, Batch only does once it has blocks
   if (!blocksForDataValidation.length) {
-    throw new DownloadByRangeError(
-      {
-        code: DownloadByRangeErrorCode.MISSING_BLOCKS_RESPONSE,
-        ...requestsLogMeta({columnsRequest}),
-      },
-      "No blocks in data request slot range to validate data response against"
-    );
+    const columnSidecarCount = columnSidecars?.length ?? 0;
+    const payloadEnvelopeCount = payloadEnvelopes?.length ?? 0;
+    if (columnSidecarCount > 0 || payloadEnvelopeCount > 0) {
+      throw new DownloadByRangeError(
+        {
+          code: DownloadByRangeErrorCode.DATA_WITHOUT_BLOCKS,
+          ...requestsLogMeta({blocksRequest}),
+          columnSidecarCount,
+          payloadEnvelopeCount,
+        },
+        "Columns or envelopes returned without blocks in BeaconBlocksByRange response"
+      );
+    }
+
+    return {
+      result: {responses: validatedResponses, payloadEnvelopes: needsEnvelopeValidation ? new Map() : null},
+      warnings,
+    };
   }
 
   if (!columnSidecars) {
@@ -539,7 +587,7 @@ export async function validateResponses({
 
   // Parent columns (by-root): KZG-validate against parent's bid commitments and append.
   if (parentPayload !== undefined) {
-    const parentValidated = await validateParentPayloadColumns(parentPayload, columnSidecars ?? [], peerDasMetrics);
+    const parentValidated = await validateParentPayloadColumns(parentPayload, parentColumnSidecars, peerDasMetrics);
     if (parentValidated) {
       validatedResponses.validatedColumnSidecars = [
         ...(validatedResponses.validatedColumnSidecars ?? []),
@@ -606,26 +654,19 @@ export function validateBlockByRangeResponse(
 ): WarnResult<ValidatedBlock[], DownloadByRangeError> {
   const {startSlot, count} = blocksRequest;
 
-  // An error was thrown here by @twoeths in #8150 but it breaks for epochs with 0 blocks during chain
-  // liveness issues. See comment https://github.com/ChainSafe/lodestar/issues/8147#issuecomment-3246434697
-  // There are instances where clients return no blocks though.  Need to monitor this via the warns to see
-  // if what the correct behavior should be
+  // A 0-block response is accepted as correct, epochs with 0 blocks happen on devnets with poor liveness.
+  // If it was wrong, the next batch fails with an unknown parent and SyncChain handles it,
+  // see classifyProcessingFault()
   if (!blocks.length) {
-    throw new DownloadByRangeError({
-      code: DownloadByRangeErrorCode.MISSING_BLOCKS_RESPONSE,
-      ...requestsLogMeta({blocksRequest}),
-    });
-    // TODO: this was causing deadlock again. need to come back and fix this so that its possible to process through
-    //       an empty epoch for periods with poor liveness
-    // return {
-    //   result: [],
-    //   warnings: [
-    //     new DownloadByRangeError({
-    //       code: DownloadByRangeErrorCode.MISSING_BLOCKS_RESPONSE,
-    //       ...requestsLogMeta({blocksRequest}),
-    //     }),
-    //   ],
-    // };
+    return {
+      result: [],
+      warnings: [
+        new DownloadByRangeError({
+          code: DownloadByRangeErrorCode.MISSING_BLOCKS_RESPONSE,
+          ...requestsLogMeta({blocksRequest}),
+        }),
+      ],
+    };
   }
 
   if (blocks.length > count) {
@@ -672,6 +713,15 @@ export function validateBlockByRangeResponse(
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
+    const slot = block.message.slot;
+    const fork = config.getForkName(slot);
+    if (isForkPostDeneb(fork)) {
+      const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
+      const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));
+      if (count > limit) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot, count, limit});
+      }
+    }
     const blockRoot = type.hashTreeRoot(block.message);
     response.push({block, blockRoot});
 
@@ -800,12 +850,7 @@ export async function validateColumnsByRangeResponse(
     }
 
     seenSlotColumns.set(columnSidecar.index, columnSidecar);
-    if (currentSlot !== slot) {
-      // a new slot has started, reset index
-      currentIndex = -1;
-    } else {
-      currentIndex = columnSidecar.index;
-    }
+    currentIndex = columnSidecar.index;
     currentSlot = slot;
   }
 
@@ -995,6 +1040,8 @@ function requestsLogMeta({blocksRequest, columnsRequest}: DownloadByRangeRequest
 export enum DownloadByRangeErrorCode {
   MISSING_BLOCKS_RESPONSE = "DOWNLOAD_BY_RANGE_ERROR_MISSING_BLOCK_RESPONSE",
   MISSING_COLUMNS_RESPONSE = "DOWNLOAD_BY_RANGE_ERROR_MISSING_COLUMNS_RESPONSE",
+  /** Columns or envelopes were returned for a range with no blocks */
+  DATA_WITHOUT_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_DATA_WITHOUT_BLOCKS",
 
   /** Error at the reqresp layer */
   REQ_RESP_ERROR = "DOWNLOAD_BY_RANGE_ERROR_REQ_RESP_ERROR",
@@ -1003,6 +1050,7 @@ export enum DownloadByRangeErrorCode {
 
   PARENT_ROOT_MISMATCH = "DOWNLOAD_BY_RANGE_ERROR_PARENT_ROOT_MISMATCH",
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
+  TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1037,6 +1085,19 @@ export type DownloadByRangeErrorType =
       blockCount?: number;
       columnStartSlot?: number;
       columnCount?: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.DATA_WITHOUT_BLOCKS;
+      blockStartSlot?: number;
+      blockCount?: number;
+      columnSidecarCount: number;
+      payloadEnvelopeCount: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS;
+      slot: Slot;
+      count: number;
+      limit: number;
     }
   | {
       code: DownloadByRangeErrorCode.OUT_OF_RANGE_BLOCKS;

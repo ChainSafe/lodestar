@@ -32,7 +32,10 @@ pub const EpochShuffling = struct {
 
     shuffling: []const u32,
 
-    /// the internal last-level committee shared the same data with `shuffling` so don't need to free it
+    /// All committees of the epoch, slot-major. Each committee is a slice of `shuffling`.
+    all_committees: []const Committee,
+
+    /// `committees[slot]` is a subrange of `all_committees`
     committees: EpochCommittees,
 
     committees_per_slot: usize,
@@ -45,10 +48,14 @@ pub const EpochShuffling = struct {
         errdefer allocator.free(shuffling);
         try unshuffleListParallel(u32, io, shuffling, seed[0..], preset.SHUFFLE_ROUND_COUNT);
 
-        const committees = try buildCommitteesFromShuffling(allocator, shuffling);
-        errdefer for (committees) |slot_committees| {
-            allocator.free(slot_committees);
-        };
+        const committees_per_slot = computeCommitteeCount(active_indices.len);
+        const all_committees = try buildCommitteesFromShuffling(allocator, shuffling, committees_per_slot);
+        errdefer allocator.free(all_committees);
+
+        var committees: EpochCommittees = undefined;
+        for (&committees, 0..) |*slot_committees, slot| {
+            slot_committees.* = all_committees[slot * committees_per_slot ..][0..committees_per_slot];
+        }
 
         const epoch_shuffling_ptr = try allocator.create(EpochShuffling);
         epoch_shuffling_ptr.* = EpochShuffling{
@@ -56,47 +63,33 @@ pub const EpochShuffling = struct {
             .epoch = epoch,
             .active_indices = active_indices,
             .shuffling = shuffling,
+            .all_committees = all_committees,
             .committees = committees,
-            .committees_per_slot = computeCommitteeCount(active_indices.len),
+            .committees_per_slot = committees_per_slot,
         };
 
         return epoch_shuffling_ptr;
     }
 
     pub fn deinit(self: *EpochShuffling) void {
-        for (self.committees) |committees_per_slot| {
-            // no need to free each committee since they are slices of `shuffling`
-            self.allocator.free(committees_per_slot);
-        }
+        self.allocator.free(self.all_committees);
         self.allocator.free(self.active_indices);
         self.allocator.free(self.shuffling);
-        // no need to free `commitees` because it's stack allocation
         self.allocator.destroy(self);
     }
 
-    fn buildCommitteesFromShuffling(allocator: Allocator, shuffling: []const u32) !EpochCommittees {
+    /// Spec `compute_committee` boundaries for every committee of the epoch, slot-major.
+    fn buildCommitteesFromShuffling(allocator: Allocator, shuffling: []const u32, committees_per_slot: usize) ![]const Committee {
         const active_validator_count = shuffling.len;
-        const committees_per_slot = computeCommitteeCount(active_validator_count);
         const committee_count = committees_per_slot * preset.SLOTS_PER_EPOCH;
 
-        var epoch_committees: [preset.SLOTS_PER_EPOCH]SlotCommittees = undefined;
-        var initialized_count: usize = 0;
-        errdefer for (epoch_committees[0..initialized_count]) |slot_committees| {
-            allocator.free(slot_committees);
-        };
-        for (0..preset.SLOTS_PER_EPOCH) |slot| {
-            const slot_committees = try allocator.alloc(Committee, committees_per_slot);
-            for (0..committees_per_slot) |committee_index| {
-                const index = slot * committees_per_slot + committee_index;
-                const start_offset = @divFloor(active_validator_count * index, committee_count);
-                const end_offset = @divFloor(active_validator_count * (index + 1), committee_count);
-                slot_committees[committee_index] = shuffling[start_offset..end_offset];
-            }
-            epoch_committees[slot] = slot_committees;
-            initialized_count += 1;
+        const all_committees = try allocator.alloc(Committee, committee_count);
+        for (all_committees, 0..) |*committee, index| {
+            const start_offset = @divFloor(active_validator_count * index, committee_count);
+            const end_offset = @divFloor(active_validator_count * (index + 1), committee_count);
+            committee.* = shuffling[start_offset..end_offset];
         }
-
-        return epoch_committees;
+        return all_committees;
     }
 };
 
@@ -104,7 +97,7 @@ test EpochShuffling {
     const validator_count_arr = comptime [_]usize{ 256, 2_000_000 };
     inline for (validator_count_arr) |validator_count| {
         const allocator = std.testing.allocator;
-        const seed: [32]u8 = [_]u8{0} ** 32;
+        const seed: [32]u8 = @as([32]u8, @splat(0));
         const active_indices = try allocator.alloc(u32, validator_count);
         // active_indices is transferred to EpochShuffling so no need to free it here
         for (0..validator_count) |i| {
@@ -132,7 +125,7 @@ pub fn computeEpochShufflingForFork(
     active_indices: []u32,
     epoch: Epoch,
 ) !*EpochShuffling {
-    var seed = [_]u8{0} ** 32;
+    var seed = @as([32]u8, @splat(0));
     try getSeed(fork, state, epoch, c.DOMAIN_BEACON_ATTESTER, &seed);
     return EpochShuffling.init(allocator, io, seed, epoch, active_indices);
 }
@@ -153,7 +146,7 @@ test computeCommitteeCount {
 pub fn calculateDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
     const pivot_slot = computeStartSlotAtEpoch(epoch -| 1) -| 1;
     const block_root = switch (state.forkSeq()) {
-        inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot),
+        inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot, null),
     };
 
     return block_root.*;

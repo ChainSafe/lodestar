@@ -12,7 +12,7 @@ const GetNodeRandomly = struct {
     length: usize,
     root: Node.Id,
     num_iterations: usize,
-    random: std.Random,
+    seed: u64,
 
     pub fn init(
         depth: Depth,
@@ -21,21 +21,21 @@ const GetNodeRandomly = struct {
         root: Node.Id,
         seed: u64,
     ) !GetNodeRandomly {
-        var random_impl = std.Random.DefaultPrng.init(seed);
-        const random = random_impl.random();
         return GetNodeRandomly{
             .depth = depth,
             .length = length,
             .root = root,
             .num_iterations = @intFromFloat(@as(f32, @floatFromInt(length)) * pct),
-            .random = random,
+            .seed = seed,
         };
     }
 
     pub fn run(self: *GetNodeRandomly, allocator: std.mem.Allocator) void {
         _ = allocator;
+        var random_impl = std.Random.DefaultPrng.init(self.seed);
+        const random = random_impl.random();
         for (0..self.num_iterations) |_| {
-            const index = self.random.uintLessThanBiased(usize, self.length);
+            const index = random.uintLessThanBiased(usize, self.length);
             std.mem.doNotOptimizeAway(
                 self.root.getNodeAtDepth(&pool, self.depth, index) catch unreachable,
             );
@@ -48,7 +48,7 @@ const SetNodeRandomly = struct {
     length: usize,
     root: *Node.Id,
     num_iterations: usize,
-    random: std.Random,
+    seed: u64,
 
     pub fn init(
         depth: Depth,
@@ -57,21 +57,21 @@ const SetNodeRandomly = struct {
         root: *Node.Id,
         seed: u64,
     ) !SetNodeRandomly {
-        var random_impl = std.Random.DefaultPrng.init(seed);
-        const random = random_impl.random();
         return SetNodeRandomly{
             .depth = depth,
             .length = length,
             .root = root,
             .num_iterations = @intFromFloat(@as(f32, @floatFromInt(length)) * pct),
-            .random = random,
+            .seed = seed,
         };
     }
 
     pub fn run(self: *SetNodeRandomly, allocator: std.mem.Allocator) void {
         _ = allocator;
+        var random_impl = std.Random.DefaultPrng.init(self.seed);
+        const random = random_impl.random();
         for (0..self.num_iterations) |_| {
-            const index = self.random.uintLessThanBiased(usize, self.length);
+            const index = random.uintLessThanBiased(usize, self.length);
             const leaf = pool.createLeafFromUint(index) catch unreachable;
             const new_node = self.root.setNodeAtDepth(&pool, self.depth, index, leaf) catch unreachable;
             pool.ref(new_node) catch unreachable;
@@ -95,8 +95,7 @@ pub fn main(init: std.process.Init) !void {
     const pct = 0.5;
 
     var node_root = try createTree(allocator, depth, length);
-    // const node_root = try createTree(allocator, depth, length);
-    // try pool.ref(node_root);
+    defer pool.unref(node_root);
 
     const get_nodes_randomly = try GetNodeRandomly.init(depth, length, pct, node_root, 0);
     try bench.addParam("get_nodes_randomly", &get_nodes_randomly, .{});

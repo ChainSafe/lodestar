@@ -21,11 +21,10 @@ pub const max_depth = @import("hashing").max_depth;
 /// the assertion is gated.
 ///
 /// This is turned on by default for `Debug` builds for testing, and set to true for fuzzing.
-pub const expensive_safety_checks = build_options.expensive_safety_checks orelse (builtin.mode == .Debug);
+pub const expensive_safety_checks = build_options.expensive_safety_checks orelse (builtin.optimize == .debug);
 
 pub const Gindex = @import("gindex.zig").Gindex;
 pub const Node = @import("Node.zig");
-pub const View = @import("View.zig");
 pub const proof = @import("proof.zig");
 pub const ChunkedLeaf = @import("ChunkedLeaf.zig");
 
@@ -37,5 +36,4 @@ test {
     _ = @import("gindex.zig");
     _ = @import("Node.zig");
     _ = @import("proof.zig");
-    _ = @import("View.zig");
 }

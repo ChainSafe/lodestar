@@ -33,125 +33,16 @@ test "BitVectorTreeView get/set roundtrip" {
     try expected.set(7, false);
     try expected.set(12, true);
 
+    var bytes: [Bits.fixed_size]u8 = undefined;
+    try std.testing.expectEqual(bytes.len, try view.serializedSize());
+    try std.testing.expectEqual(bytes.len, try view.toBytes(&bytes));
+    try std.testing.expectEqualSlices(u8, &expected.data, &bytes);
+
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&expected, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try Bits.value.hashTreeRoot(&expected, &expected_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
-}
-
-test "BitVectorTreeView clone(false) does not transfer cache" {
-    const allocator = std.testing.allocator;
-    const Bits = BitVectorType(44);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2048 });
-    defer pool.deinit();
-
-    var value: Bits.Type = Bits.default_value;
-    try value.set(1, true);
-    try value.set(7, true);
-    try value.set(31, true);
-
-    const root = try Bits.tree.fromValue(&pool, &value);
-    var view = try Bits.TreeView.init(allocator, &pool, root);
-    defer view.deinit();
-
-    _ = try view.get(0);
-    try std.testing.expect(view.data.state.children_nodes.count() > 0);
-
-    var cloned_no_cache = try view.clone(.{ .transfer_cache = false });
-    defer cloned_no_cache.deinit();
-
-    try std.testing.expect(view.data.state.children_nodes.count() > 0);
-    try std.testing.expectEqual(@as(usize, 0), cloned_no_cache.data.state.children_nodes.count());
-}
-
-test "BitVectorTreeView clone(true) transfers cache and clears source" {
-    const allocator = std.testing.allocator;
-    const Bits = BitVectorType(44);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2048 });
-    defer pool.deinit();
-
-    var value: Bits.Type = Bits.default_value;
-    try value.set(1, true);
-    try value.set(7, true);
-    try value.set(31, true);
-
-    const root = try Bits.tree.fromValue(&pool, &value);
-    var view = try Bits.TreeView.init(allocator, &pool, root);
-    defer view.deinit();
-
-    _ = try view.get(0);
-    try std.testing.expect(view.data.state.children_nodes.count() > 0);
-
-    var cloned = try view.clone(.{});
-    defer cloned.deinit();
-
-    try std.testing.expectEqual(@as(usize, 0), view.data.state.children_nodes.count());
-    try std.testing.expect(cloned.data.state.children_nodes.count() > 0);
-}
-
-test "BitVectorTreeView clone isolates updates" {
-    const allocator = std.testing.allocator;
-    const Bits = BitVectorType(44);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2048 });
-    defer pool.deinit();
-
-    const root = try Bits.tree.fromValue(&pool, &Bits.default_value);
-    var v1 = try Bits.TreeView.init(allocator, &pool, root);
-    defer v1.deinit();
-
-    var v2 = try v1.clone(.{});
-    defer v2.deinit();
-
-    try v2.set(0, true);
-    try v2.commit();
-
-    try std.testing.expect(!try v1.get(0));
-    try std.testing.expect(try v2.get(0));
-}
-
-test "BitVectorTreeView clone reads committed state" {
-    const allocator = std.testing.allocator;
-    const Bits = BitVectorType(44);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2048 });
-    defer pool.deinit();
-
-    const root = try Bits.tree.fromValue(&pool, &Bits.default_value);
-    var v1 = try Bits.TreeView.init(allocator, &pool, root);
-    defer v1.deinit();
-
-    try v1.set(1, true);
-    try v1.commit();
-
-    var v2 = try v1.clone(.{});
-    defer v2.deinit();
-
-    try std.testing.expect(try v2.get(1));
-}
-
-test "BitVectorTreeView clone drops uncommitted changes" {
-    const allocator = std.testing.allocator;
-    const Bits = BitVectorType(44);
-
-    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2048 });
-    defer pool.deinit();
-
-    const root = try Bits.tree.fromValue(&pool, &Bits.default_value);
-    var v = try Bits.TreeView.init(allocator, &pool, root);
-    defer v.deinit();
-
-    try v.set(2, true);
-    try std.testing.expect(try v.get(2));
-
-    var dropped = try v.clone(.{});
-    defer dropped.deinit();
-
-    try std.testing.expect(!try v.get(2));
-    try std.testing.expect(!try dropped.get(2));
 }
 
 test "BitVectorTreeView toBoolArray roundtrip" {
@@ -258,8 +149,8 @@ test "BitVectorTreeView multi-chunk" {
 
     var expected_root: [32]u8 = undefined;
     var view_root: [32]u8 = undefined;
-    try Bits.hashTreeRoot(&value, &expected_root);
-    try view.hashTreeRoot(&view_root);
+    try Bits.value.hashTreeRoot(&value, &expected_root);
+    try view.hashTreeRootInto(&view_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &view_root);
 }
 

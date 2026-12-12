@@ -4,6 +4,7 @@ import {beforeEach, describe, it} from "vitest";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName} from "@lodestar/params";
 import {describeDirectorySpecTest} from "@lodestar/spec-test-util";
+import {consensusSpecFixtureVersion} from "@lodestar/spec-test-util/fixtures";
 import {nativeStateTransition} from "./stateTransition.js";
 import {RunnerType, TestRunner} from "./types.js";
 
@@ -72,7 +73,9 @@ const coveredTestRunners = [
 // ],
 // ```
 export const defaultSkipOpts: SkipOpts = {
-  skippedForks: [],
+  // v1.7.0-beta.5 still has EIP-7805 in Heze, removed in https://github.com/ethereum/consensus-specs/pull/5927.
+  // Remove with the next spec release
+  skippedForks: consensusSpecFixtureVersion() === "v1.7.0-beta.5" ? [ForkName.heze] : [],
   skippedTestSuites: [
     // Merge transition tests are skipped because we no longer support performing the merge transition.
     // All networks have already completed the merge, so this code path is no longer needed.
@@ -82,6 +85,7 @@ export const defaultSkipOpts: SkipOpts = {
     /^fulu\/ssz_static\/PartialDataColumn(GroupID|Header|PartsMetadata|Sidecar)\/.*$/,
     /^gloas\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
     /^heze\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
+    /^(gloas|heze)\/ssz_static\/CellsBitList\/.*$/,
     /^heze\/fork_choice_compliance\/.*/,
   ],
   skippedTests: [
@@ -89,6 +93,10 @@ export const defaultSkipOpts: SkipOpts = {
     // Legacy blob sidecars are not tracked for these forks, so the runner does not load the blobs and the
     // block imports successfully. See https://github.com/ChainSafe/lodestar/issues/9956
     /^(deneb|electra)\/fork_choice\/on_block\/pyspec_tests\/invalid_(incorrect_proof|data_unavailable|wrong_blobs_length|wrong_proofs_length)$/,
+    // v1.7.0-beta.5 compliance vector expects no proposer boost at step 119, but pyspec boosts the block there too:
+    // the consensus-specs reference runner (tests/generators/compliance_runners/fork_choice/runner/test_run.py)
+    // fails this case at the same proposer_boost_root check
+    /^gloas\/fork_choice_compliance\/block_tree_test\/pyspec_tests\/block_tree_test_5_196133628_1$/,
   ],
   skippedRunners: [],
   // Gossip handlers not implemented in the spec runner.

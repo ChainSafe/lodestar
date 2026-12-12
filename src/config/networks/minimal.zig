@@ -6,7 +6,7 @@ const b = @import("hex").hexToBytesComptime;
 
 pub const config = BeaconConfig.init(chain_config, genesis_validators_root);
 
-pub const genesis_validators_root = [_]u8{0} ** 32;
+pub const genesis_validators_root = @as([32]u8, @splat(0));
 
 pub const chain_config = ChainConfig{
     .PRESET_BASE = Preset.minimal,
@@ -39,15 +39,10 @@ pub const chain_config = ChainConfig{
     .GLOAS_FORK_EPOCH = std.math.maxInt(u64),
     .HEZE_FORK_VERSION = b(4, "0x08000001"),
     .HEZE_FORK_EPOCH = std.math.maxInt(u64),
-    .INCLUSION_LIST_DUE_BPS = 7500,
-    .MAX_REQUEST_INCLUSION_LIST = 16,
-    .MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS = 1,
-    .MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST = 8192,
 
     // Time parameters
     .SECONDS_PER_SLOT = 6,
     .SLOT_DURATION_MS = 6000,
-    .SLOT_DURATION_MS_HEZE = 6000,
     .SECONDS_PER_ETH1_BLOCK = 14,
     .MIN_VALIDATOR_WITHDRAWABILITY_DELAY = 256,
     .SHARD_COMMITTEE_PERIOD = 64,
@@ -65,6 +60,7 @@ pub const chain_config = ChainConfig{
     .PROPOSER_SCORE_BOOST = 40,
     .REORG_HEAD_WEIGHT_THRESHOLD = 20,
     .REORG_PARENT_WEIGHT_THRESHOLD = 160,
+    .CONFIRMATION_BYZANTINE_THRESHOLD = 25,
     .REORG_MAX_EPOCHS_SINCE_FINALIZATION = 2,
     .PROPOSER_REORG_CUTOFF_BPS = 1667,
 
@@ -108,7 +104,6 @@ pub const chain_config = ChainConfig{
     .MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS = 4096,
     .SAMPLES_PER_SLOT = 8,
     .CUSTODY_REQUIREMENT = 4,
-    .NODE_CUSTODY_REQUIREMENT = 1,
     .VALIDATOR_CUSTODY_REQUIREMENT = 8,
     .BALANCE_PER_ADDITIONAL_CUSTODY_GROUP = 32000000000,
 

@@ -11,40 +11,46 @@ pub fn BoolType() type {
         pub const default_value: Type = false;
         pub const init: Type = default_value;
 
-        pub const default_root: [32]u8 = [_]u8{0} ** 32;
+        pub const default_root: [32]u8 = @as([32]u8, @splat(0));
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            return a.* == b.*;
-        }
-
-        pub fn clone(value: *const Type, out: *Type) !void {
-            out.* = value.*;
-        }
-
-        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
-            @memset(out, 0);
-            out[0] = if (value.*) 1 else 0;
-        }
-
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            const byte: u8 = if (value.*) 1 else 0;
-            out[0] = byte;
-            return 1;
-        }
-
-        pub fn deserializeFromBytes(data: []const u8, out: *Type) !void {
-            if (data.len != 1) {
-                return error.InvalidSize;
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                return a.* == b.*;
             }
-            const byte = data[0];
-            switch (byte) {
-                0 => out.* = false,
-                1 => out.* = true,
-                else => return error.invalidBoolean,
-            }
-        }
 
-        pub const serialized = struct {
+            pub fn clone(flag: *const Type, out: *Type) !void {
+                out.* = flag.*;
+            }
+
+            pub fn hashTreeRoot(flag: *const Type, out: *[32]u8) !void {
+                @memset(out, 0);
+                out[0] = if (flag.*) 1 else 0;
+            }
+
+            pub fn serializedSize(_: *const Type) usize {
+                return fixed_size;
+            }
+
+            pub fn toBytes(flag: *const Type, out: []u8) usize {
+                const byte: u8 = if (flag.*) 1 else 0;
+                out[0] = byte;
+                return 1;
+            }
+        };
+
+        pub const bytes = struct {
+            pub fn toValue(data: []const u8, out: *Type) !void {
+                if (data.len != 1) {
+                    return error.InvalidSize;
+                }
+                const byte = data[0];
+                switch (byte) {
+                    0 => out.* = false,
+                    1 => out.* = true,
+                    else => return error.invalidBoolean,
+                }
+            }
+
             pub fn validate(data: []const u8) !void {
                 if (data.len != 1) {
                     return error.InvalidSize;
@@ -62,9 +68,9 @@ pub fn BoolType() type {
         };
 
         pub const tree = struct {
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
-                try serialized.validate(data);
-                var leaf: [32]u8 = [_]u8{0} ** 32;
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+                try bytes.validate(data);
+                var leaf: [32]u8 = @as([32]u8, @splat(0));
                 leaf[0] = data[0];
                 return try pool.createLeaf(&leaf);
             }
@@ -74,8 +80,8 @@ pub fn BoolType() type {
                 out.* = if (hash[0] == 0) false else true;
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                const byte: u8 = if (value.*) 1 else 0;
+            pub fn fromValue(pool: *Node.Pool, flag: *const Type) !Node.Id {
+                const byte: u8 = if (flag.*) 1 else 0;
                 return try pool.createLeafFromUint(byte);
             }
 
@@ -85,11 +91,11 @@ pub fn BoolType() type {
                 out.* = if (hash[offset] == 0) false else true;
             }
 
-            pub fn fromValuePacked(node: Node.Id, pool: *Node.Pool, index: usize, value: *const Type) !Node.Id {
+            pub fn fromValuePacked(node: Node.Id, pool: *Node.Pool, index: usize, flag: *const Type) !Node.Id {
                 const hash = node.getRoot(pool);
                 var new_leaf: [32]u8 = hash.*;
                 const offset = index % 32;
-                new_leaf[offset] = if (value.*) 1 else 0;
+                new_leaf[offset] = if (flag.*) 1 else 0;
                 return try pool.createLeaf(&new_leaf);
             }
 
@@ -103,18 +109,18 @@ pub fn BoolType() type {
             /// Encode a packed item directly into chunk bytes (mutates `chunk` in place).
             /// Used by chunked_leaf-backed containers; the caller is responsible for any CoW
             /// of the chunk before calling.
-            pub fn fromValuePackedIntoChunk(chunk: *[32]u8, index: usize, value: *const Type) void {
+            pub fn fromValuePackedIntoChunk(chunk: *[32]u8, index: usize, flag: *const Type) void {
                 const offset = index % 32;
-                chunk[offset] = if (value.*) 1 else 0;
+                chunk[offset] = if (flag.*) 1 else 0;
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 const hash = node.getRoot(pool);
                 out[0] = hash[0];
                 return fixed_size;
             }
 
-            pub fn serializedSize(_: Node.Id, _: *Node.Pool) usize {
+            pub fn serializedSize(_: Node.Id, _: *Node.Pool) !usize {
                 return fixed_size;
             }
         };
