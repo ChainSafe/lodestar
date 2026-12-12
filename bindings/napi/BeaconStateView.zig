@@ -932,7 +932,7 @@ pub fn isExecutionEnabled(self: *BeaconStateView, block: js.Value) !js.Boolean {
     if (fork_seq.lt(.bellatrix)) return js.Boolean.from(false);
 
     const merge_complete: bool = switch (fork_seq) {
-        inline .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze => |f| st.isMergeTransitionComplete(f, cached_state.state.castToFork(f)),
+        inline .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze, .izar => |f| st.isMergeTransitionComplete(f, cached_state.state.castToFork(f)),
         else => unreachable,
     };
     if (merge_complete) return js.Boolean.from(true);
@@ -1686,7 +1686,7 @@ fn gloasFieldValue(self: *BeaconStateView, comptime field: []const u8) !napi.Val
     const cached_state = try self.acquireState();
     defer self.finishState();
     return switch (cached_state.state.*) {
-        inline .gloas, .heze => |state, f| blk: {
+        inline .gloas, .heze, .izar => |state, f| blk: {
             const ST = fork_types.ForkTypes(f).BeaconState.getFieldType(field);
             var value = ST.default_value;
             defer if (comptime @hasDecl(ST.value, "deinit")) ST.value.deinit(cached_state.allocator, &value);
@@ -1727,7 +1727,7 @@ pub fn getBuilder(self: *BeaconStateView, index_arg: js.Number) !js.Value {
     defer self.finishState();
     const index = index_arg.toSafeInteger() catch return error.InvalidBuilderIndex;
     var builders = switch (cached_state.state.*) {
-        inline .gloas, .heze => |state| try state.getReadonly("builders"),
+        inline .gloas, .heze, .izar => |state| try state.getReadonly("builders"),
         else => return error.InvalidAtFork,
     };
     var view = try builders.getReadonly(index);
@@ -1742,7 +1742,7 @@ pub fn canBuilderCoverBid(self: *BeaconStateView, builder_index: js.Number, bid_
     const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
     const amount = bid_amount.toSafeInteger() catch return error.InvalidBidAmount;
     return switch (cached_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
+        inline .gloas, .heze, .izar => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
         else => error.InvalidAtFork,
     };
 }
@@ -1752,7 +1752,7 @@ pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.
     defer self.finishState();
     const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
     return switch (cached_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
+        inline .gloas, .heze, .izar => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
         else => error.InvalidAtFork,
     };
 }
@@ -1764,7 +1764,7 @@ fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: 
     if (epoch_value + 1 < current_epoch or epoch_value > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.EpochOutOfRange;
     const epoch_offset = epoch_value + 1 - current_epoch;
     var window = switch (cached_state.state.*) {
-        inline .gloas, .heze => |state| try state.getReadonly("ptc_window"),
+        inline .gloas, .heze, .izar => |state| try state.getReadonly("ptc_window"),
         else => return error.InvalidAtFork,
     };
     var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
@@ -1838,7 +1838,7 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
         allocator.destroy(post_state);
     }
     switch (post_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err),
+        inline .gloas, .heze, .izar => |f| st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err),
         else => unreachable,
     }
     try post_state.state.commit();
@@ -2142,7 +2142,7 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
     };
 
     switch (fork_seq) {
-        inline .capella, .deneb, .electra, .fulu, .gloas, .heze => |f| {
+        inline .capella, .deneb, .electra, .fulu, .gloas, .heze, .izar => |f| {
             st.getExpectedWithdrawals(
                 f,
                 cached_state.epoch_cache,

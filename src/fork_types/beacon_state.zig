@@ -483,7 +483,8 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             .electra => .fulu,
             .fulu => .gloas,
             .gloas => .heze,
-            .heze => .heze,
+            .heze => .izar,
+            .izar => .izar,
         }) {
             const cur = self.inner;
             const allocator = cur.allocator;
@@ -498,7 +499,8 @@ pub fn BeaconState(comptime f: ForkSeq) type {
                 .electra => .{ .inner = try populateFields(ForkTypes(.electra).BeaconState, ForkTypes(.fulu).BeaconState, allocator, pool, cur) },
                 .fulu => .{ .inner = try populateFields(ForkTypes(.fulu).BeaconState, ForkTypes(.gloas).BeaconState, allocator, pool, cur) },
                 .gloas => .{ .inner = try populateFields(ForkTypes(.gloas).BeaconState, ForkTypes(.heze).BeaconState, allocator, pool, cur) },
-                .heze => return error.InvalidAtFork,
+                .heze => .{ .inner = try populateFields(ForkTypes(.heze).BeaconState, ForkTypes(.izar).BeaconState, allocator, pool, cur) },
+                .izar => return error.InvalidAtFork,
             };
         }
     };

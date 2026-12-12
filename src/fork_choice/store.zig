@@ -1242,7 +1242,7 @@ pub const Store = struct {
     fn indexPtcMessages(self: *const Store, block: AnyBeaconBlock, post_state: *CachedBeaconState, out: *PtcMessages) !void {
         if (try post_state.state.slot() == 0) return;
         switch (block.forkSeq()) {
-            inline .gloas, .heze => |fork| {
+            inline .gloas, .heze, .izar => |fork| {
                 const typed = block.castToFork(.full, fork);
                 const state = post_state.state.castToFork(fork);
                 const payload_attestations = typed.body().inner.payload_attestations.items;

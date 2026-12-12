@@ -191,6 +191,7 @@ test "computeBlockHash for each fork" {
         .{ .gloas, "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f" },
         // Same payload and header layout as gloas
         .{ .heze, "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f" },
+        .{ .izar, "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f" },
     };
     for (vectors) |vector| {
         const fork, const expected = vector;

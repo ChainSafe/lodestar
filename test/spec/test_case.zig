@@ -23,6 +23,7 @@ const electra = types.electra;
 const fulu = types.fulu;
 const gloas = types.gloas;
 const heze = types.heze;
+const izar = types.izar;
 
 /// Share one pool across tests to avoid reallocating per test case
 var shared_pool: ?Node.Pool = null;
@@ -75,6 +76,7 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
                 .fulu => .electra,
                 .gloas => .fulu,
                 .heze => .gloas,
+                .izar => .heze,
                 else => unreachable,
             };
         }
@@ -480,6 +482,16 @@ pub fn loadSignedBeaconBlock(allocator: std.mem.Allocator, fork: ForkSeq, dir: s
                 .full_heze = out,
             };
         },
+        .izar => blk: {
+            const out = try allocator.create(izar.SignedBeaconBlock.Type);
+            errdefer allocator.destroy(out);
+            out.* = izar.SignedBeaconBlock.default_value;
+            errdefer izar.SignedBeaconBlock.value.deinit(allocator, out);
+            try loadSszSnappyValue(types.izar.SignedBeaconBlock, allocator, dir, file_name, out);
+            break :blk AnySignedBeaconBlock{
+                .full_izar = out,
+            };
+        },
     };
 }
 
@@ -542,6 +554,10 @@ pub fn deinitSignedBeaconBlock(signed_block: AnySignedBeaconBlock, allocator: st
             heze.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
+        .full_izar => |b| {
+            izar.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
+            allocator.destroy(b);
+        },
     }
 }
 
@@ -602,6 +618,7 @@ pub fn expectEqualBeaconStates(expected: *AnyBeaconState, actual: *AnyBeaconStat
             .fulu => try Debug.printDiff(types.fulu.BeaconState, .fulu, expected, actual),
             .gloas => try Debug.printDiff(types.gloas.BeaconState, .gloas, expected, actual),
             .heze => try Debug.printDiff(types.heze.BeaconState, .heze, expected, actual),
+            .izar => try Debug.printDiff(types.izar.BeaconState, .izar, expected, actual),
         }
         return error.NotEqual;
     }

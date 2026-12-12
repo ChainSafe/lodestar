@@ -31,6 +31,7 @@ const block_types = .{
     ct.fulu.SignedBeaconBlock,
     ct.gloas.SignedBeaconBlock,
     ct.heze.SignedBeaconBlock,
+    ct.izar.SignedBeaconBlock,
 };
 
 pub export fn zig_fuzz_init() callconv(.c) void {

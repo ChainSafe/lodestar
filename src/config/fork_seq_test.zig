@@ -13,6 +13,7 @@ test "fork - ForkSeq.name" {
     try std.testing.expectEqualSlices(u8, "fulu", ForkSeq.fulu.name());
     try std.testing.expectEqualSlices(u8, "gloas", ForkSeq.gloas.name());
     try std.testing.expectEqualSlices(u8, "heze", ForkSeq.heze.name());
+    try std.testing.expectEqualSlices(u8, "izar", ForkSeq.izar.name());
 }
 
 test "fork - ForkSeq.fromName" {
@@ -25,4 +26,5 @@ test "fork - ForkSeq.fromName" {
     try std.testing.expectEqual(ForkSeq.fulu, ForkSeq.fromName("fulu"));
     try std.testing.expectEqual(ForkSeq.gloas, ForkSeq.fromName("gloas"));
     try std.testing.expectEqual(ForkSeq.heze, ForkSeq.fromName("heze"));
+    try std.testing.expectEqual(ForkSeq.izar, ForkSeq.fromName("izar"));
 }

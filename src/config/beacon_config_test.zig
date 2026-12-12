@@ -21,6 +21,19 @@ test "Heze fork activation and domains" {
     try std.testing.expect(!std.mem.eql(u8, domain, try config.domain_cache.get(.gloas, domain_type)));
 }
 
+test "Izar fork activation" {
+    const preset = @import("preset").preset;
+    const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .GLOAS_FORK_EPOCH = 1, .HEZE_FORK_EPOCH = 2, .IZAR_FORK_EPOCH = 3 });
+    const config = BeaconConfig.init(chain, @splat(7));
+    try std.testing.expectEqual(.heze, config.forkInfo(3 * preset.SLOTS_PER_EPOCH - 1).fork_seq);
+    const info = config.forkInfo(3 * preset.SLOTS_PER_EPOCH);
+    try std.testing.expectEqual(.izar, info.fork_seq);
+    try std.testing.expectEqual(.heze, info.prev_fork_seq);
+    try std.testing.expectEqualSlices(u8, &chain.IZAR_FORK_VERSION, &info.version);
+    try std.testing.expectEqualSlices(u8, &chain.HEZE_FORK_VERSION, &info.prev_version);
+    try std.testing.expectEqual(config.getMaxBlobsPerBlock(2), config.getMaxBlobsPerBlock(3));
+}
+
 test "getDomainAtEpoch selects the fork from the message epoch" {
     const domain_type = @import("constants").DOMAIN_BEACON_ATTESTER;
     const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .GLOAS_FORK_EPOCH = 1, .HEZE_FORK_EPOCH = 3 });

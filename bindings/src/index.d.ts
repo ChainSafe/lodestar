@@ -136,6 +136,7 @@ export enum ForkName {
   fulu = "fulu",
   gloas = "gloas",
   heze = "heze",
+  izar = "izar",
 }
 
 export enum ForkSeq {
@@ -148,6 +149,7 @@ export enum ForkSeq {
   fulu = 6,
   gloas = 7,
   heze = 8,
+  izar = 9,
 }
 
 interface SyncCommittee {

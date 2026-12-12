@@ -29,6 +29,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     fulu: *ct.fulu.BeaconState.TreeView,
     gloas: *ct.gloas.BeaconState.TreeView,
     heze: *ct.heze.BeaconState.TreeView,
+    izar: *ct.izar.BeaconState.TreeView,
 
     pub fn fromValue(allocator: Allocator, pool: *Node.Pool, comptime fork_seq: ForkSeq, value: anytype) !AnyBeaconState {
         return switch (fork_seq) {
@@ -58,6 +59,9 @@ pub const AnyBeaconState = union(ForkSeq) {
             },
             .heze => .{
                 .heze = try ct.heze.BeaconState.TreeView.fromValue(allocator, pool, value),
+            },
+            .izar => .{
+                .izar = try ct.izar.BeaconState.TreeView.fromValue(allocator, pool, value),
             },
         };
     }
@@ -90,6 +94,9 @@ pub const AnyBeaconState = union(ForkSeq) {
             },
             .heze => .{
                 .heze = try ct.heze.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
+            },
+            .izar => .{
+                .izar = try ct.izar.BeaconState.TreeView.fromBytes(allocator, pool, bytes),
             },
         };
     }
@@ -151,6 +158,12 @@ pub const AnyBeaconState = union(ForkSeq) {
                 _ = try state.toBytes(out);
                 return out;
             },
+            .izar => |state| {
+                const out = try allocator.alloc(u8, try state.serializedSize());
+                errdefer allocator.free(out);
+                _ = try state.toBytes(out);
+                return out;
+            },
         }
     }
 
@@ -165,6 +178,7 @@ pub const AnyBeaconState = union(ForkSeq) {
             .fulu => |state| .{ .fulu = try state.clone(opts) },
             .gloas => |state| .{ .gloas = try state.clone(opts) },
             .heze => |state| .{ .heze = try state.clone(opts) },
+            .izar => |state| .{ .izar = try state.clone(opts) },
         };
     }
 
@@ -192,7 +206,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     pub fn getFinalizedRootProof(self: *AnyBeaconState, allocator: Allocator) !SingleProof {
         const gindex_value: u64 = switch (self.*) {
             .electra, .fulu => constants.FINALIZED_ROOT_GINDEX_ELECTRA,
-            .gloas, .heze => constants.FINALIZED_ROOT_GINDEX_GLOAS,
+            .gloas, .heze, .izar => constants.FINALIZED_ROOT_GINDEX_GLOAS,
             else => constants.FINALIZED_ROOT_GINDEX,
         };
         return self.getSingleProof(allocator, gindex_value);
@@ -309,6 +323,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     pub fn eth1Data(self: *AnyBeaconState) !*ct.phase0.Eth1Data.TreeView {
         return switch (self.*) {
             .heze => return error.InvalidAtFork,
+            .izar => return error.InvalidAtFork,
             inline else => |state| try state.get("eth1_data"),
         };
     }
@@ -316,6 +331,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     pub fn eth1DepositIndex(self: *AnyBeaconState) !u64 {
         return switch (self.*) {
             .heze => return error.InvalidAtFork,
+            .izar => return error.InvalidAtFork,
             inline else => |state| try state.get("eth1_deposit_index"),
         };
     }
@@ -323,6 +339,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     pub fn setEth1DepositIndex(self: *AnyBeaconState, index: u64) !void {
         return switch (self.*) {
             .heze => return error.InvalidAtFork,
+            .izar => return error.InvalidAtFork,
             inline else => |state| try state.set("eth1_deposit_index", index),
         };
     }
@@ -514,7 +531,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn latestExecutionPayloadHeader(self: *AnyBeaconState, allocator: Allocator, out: *AnyExecutionPayloadHeader) !void {
         return switch (self.*) {
-            .phase0, .altair, .gloas, .heze => error.InvalidAtFork,
+            .phase0, .altair, .gloas, .heze, .izar => error.InvalidAtFork,
             .bellatrix => |state| {
                 out.* = .{ .bellatrix = ct.bellatrix.ExecutionPayloadHeader.default_value };
                 try state.getValue(allocator, "latest_execution_payload_header", &out.bellatrix);

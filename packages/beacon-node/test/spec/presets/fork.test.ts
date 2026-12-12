@@ -46,6 +46,8 @@ const fork: TestRunnerFn<ForkStateCase, BeaconStateAllForks> = (forkNext) => {
           return slotFns.upgradeStateToGloas(preState as CachedBeaconStateFulu);
         case ForkName.heze:
           return slotFns.upgradeStateToHeze(preState as CachedBeaconStateGloas);
+        case ForkName.izar:
+          throw Error("Izar is not supported by the JS state transition");
       }
     },
     options: {
