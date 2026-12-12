@@ -115,3 +115,25 @@ test "getMaxEffectiveBalance" {
     var bls_creds: WithdrawalCredentials = [_]u8{0x00} ++ @as([31]u8, @splat(0));
     try std.testing.expectEqual(preset.MIN_ACTIVATION_BALANCE, getMaxEffectiveBalance(&bls_creds));
 }
+
+test "getPendingBalanceToWithdraw includes same-block writes without marking entries dirty" {
+    const Node = @import("persistent_merkle_tree").Node;
+    const BeaconState = @import("fork_types").BeaconState;
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 350_000 });
+    defer pool.deinit();
+
+    inline for (.{ .electra, .gloas }) |fork| {
+        const State = @field(types, @tagName(fork)).BeaconState;
+        var state = BeaconState(fork){ .inner = try State.TreeView.fromValue(allocator, &pool, &State.default_value) };
+        defer state.deinit();
+        const pending = try state.pendingPartialWithdrawals();
+        try pending.pushValue(&.{ .validator_index = 1, .amount = 10, .withdrawable_epoch = 1 });
+        try pending.pushValue(&.{ .validator_index = 2, .amount = 20, .withdrawable_epoch = 1 });
+        try state.commit();
+        try pending.pushValue(&.{ .validator_index = 1, .amount = 30, .withdrawable_epoch = 2 });
+
+        try std.testing.expectEqual(40, try validator_mod.getPendingBalanceToWithdraw(fork, &state, 1));
+        try std.testing.expectEqual(0, pending.chunks.state.changed.count());
+    }
+}
