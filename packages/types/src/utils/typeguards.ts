@@ -89,7 +89,9 @@ export function isElectraSingleAttestation(
   return (singleAttestation as SingleAttestation<ForkPostElectra>).committeeIndex !== undefined;
 }
 
-export function isElectraLightClientUpdate(update: LightClientUpdate): update is LightClientUpdate<ForkPostElectra> {
+export function isElectraLightClientUpdate(
+  update: Pick<LightClientUpdate, "finalityBranch">
+): update is LightClientUpdate<ForkPostElectra> {
   const updatePostElectra = update as LightClientUpdate<ForkPostElectra>;
   return (
     updatePostElectra.finalityBranch !== undefined &&

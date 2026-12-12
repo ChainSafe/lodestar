@@ -19,6 +19,7 @@ import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  type ForkPostAltair,
   type ForkPostFulu,
   type ForkPostGloas,
   GENESIS_SLOT,
@@ -99,8 +100,14 @@ import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
 import {ForkchoiceCaller, initializeForkChoice} from "./forkChoice/index.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
+import {createGenesisBlock} from "./initState.js";
 import {CommonBlockBody, FindHeadFnName, IBeaconChain, ProposerPreparationData, StateGetOpts} from "./interface.js";
-import {LightClientServer} from "./lightClient/index.js";
+import {
+  LightClientAnchorData,
+  LightClientServer,
+  blockToLightClientHeader,
+  extractAnchorData,
+} from "./lightClient/index.js";
 import {
   AggregatedAttestationPool,
   AttestationPool,
@@ -171,6 +178,14 @@ const DEFAULT_MAX_PENDING_UNFINALIZED_BLOCK_WRITES = 16;
  */
 const DEFAULT_MAX_PENDING_UNFINALIZED_PAYLOAD_ENVELOPE_WRITES = 16;
 
+type LightClientAnchorInit = {
+  checkpoint: phase0.Checkpoint;
+  blockHeader: phase0.BeaconBlockHeader;
+  data: LightClientAnchorData;
+  /** The startup state is released before `init()`, and genesis is never imported to read its block back */
+  genesisBlock: SignedBeaconBlock | null;
+};
+
 export class BeaconChain implements IBeaconChain {
   readonly genesisTime: UintNum64;
   readonly genesisValidatorsRoot: Root;
@@ -187,6 +202,8 @@ export class BeaconChain implements IBeaconChain {
   readonly bufferPool: BufferPool;
 
   readonly anchorStateLatestBlockSlot: Slot;
+  /** Anchor inputs read while the startup state is available, used once in `init()` */
+  private lightClientAnchor: LightClientAnchorInit | null = null;
 
   readonly bls: IBlsVerifier;
   readonly forkChoice: IForkChoice;
@@ -483,6 +500,24 @@ export class BeaconChain implements IBeaconChain {
 
     if (!opts.disableLightClientServer) {
       this.lightClientServer = new LightClientServer(opts, {config, clock, db, metrics, emitter, logger, signal});
+      // Read the anchor inputs now, so the startup state is not retained until `init()`
+      if (isStatePostAltair(anchorState)) {
+        if (anchorState.slot !== anchorState.latestBlockHeader.slot) {
+          this.logger.debug("Skip light client anchor, state is not the post state of its block", {
+            stateSlot: anchorState.slot,
+            blockSlot: anchorState.latestBlockHeader.slot,
+          });
+        } else {
+          this.lightClientAnchor = {
+            ...anchorState.computeAnchorCheckpoint(),
+            data: extractAnchorData(anchorState),
+            genesisBlock:
+              anchorState.slot === GENESIS_SLOT
+                ? (createGenesisBlock(this.config, anchorState) as SignedBeaconBlock)
+                : null,
+          };
+        }
+      }
     }
 
     this.reprocessController = new ReprocessController(this.metrics);
@@ -611,6 +646,18 @@ export class BeaconChain implements IBeaconChain {
   async init(): Promise<void> {
     await this.archiveStore.init();
     await this.loadFromDisk();
+    const anchor = this.lightClientAnchor;
+    // The anchor inputs are only needed here, do not retain them for the node lifetime
+    this.lightClientAnchor = null;
+    // Registries are only written once blocks are processed, so the anchor must be in place before
+    // `Network.init()` starts importing
+    if (anchor) {
+      try {
+        await this.initLightClientAnchor(anchor);
+      } catch (e) {
+        this.logger.error("Error initializing light client anchor", {slot: anchor.blockHeader.slot}, e as Error);
+      }
+    }
   }
 
   async close(): Promise<void> {
@@ -1456,6 +1503,10 @@ export class BeaconChain implements IBeaconChain {
     }
 
     try {
+      // Missing dependent roots must not prevent light client reconciliation.
+      if (headRootChanged) {
+        this.updateLightClientHead(newHead);
+      }
       this.emitHeadEvents(newHead, headRootChanged);
       if (headRootChanged) {
         this.onHeadChanged(prevHead, newHead, headState);
@@ -1507,6 +1558,40 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
+  /**
+   * The anchor block is never imported, so its light client data has to be registered from the anchor
+   * state. That is only possible if the state is the block's post state, without empty slots applied,
+   * and if the block itself is available to derive its header.
+   */
+  private async initLightClientAnchor(anchor: LightClientAnchorInit): Promise<void> {
+    const {checkpoint, blockHeader, genesisBlock} = anchor;
+    const block =
+      genesisBlock ??
+      (await this.db.block.get(checkpoint.root)) ??
+      (await this.db.blockArchive.getByRoot(checkpoint.root));
+    if (!block) {
+      this.logger.debug("Skip light client anchor, anchor block not available", {
+        slot: blockHeader.slot,
+        root: toRootHex(checkpoint.root),
+      });
+      return;
+    }
+
+    const header = blockToLightClientHeader(
+      this.config.getForkName(block.message.slot),
+      block.message as BeaconBlock<ForkPostAltair>
+    );
+    if (!ssz.phase0.BeaconBlockHeader.equals(header.beacon, blockHeader)) {
+      this.logger.debug("Skip light client anchor, anchor block does not match the anchor state", {
+        slot: blockHeader.slot,
+        root: toRootHex(checkpoint.root),
+      });
+      return;
+    }
+
+    await this.lightClientServer?.initAnchor(checkpoint.root, header, anchor.data);
+  }
+
   private emitHeadEvents(head: ProtoBlock, headRootChanged: boolean): void {
     try {
       const previousDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.previous);
@@ -1547,6 +1632,16 @@ export class BeaconChain implements IBeaconChain {
         e as Error
       );
     }
+  }
+
+  private updateLightClientHead(head: ProtoBlock): void {
+    const lightClientServer = this.lightClientServer;
+    if (!lightClientServer || this.abortController.signal.aborted) {
+      return;
+    }
+    lightClientServer.updateHead(fromHex(head.blockRoot), this.forkChoice.getFinalizedCheckpoint()).catch((e) => {
+      this.logger.error("Error updating light client head", {slot: head.slot, root: head.blockRoot}, e as Error);
+    });
   }
 
   predictProposerHead(): ProtoBlock {

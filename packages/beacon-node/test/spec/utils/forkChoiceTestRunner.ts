@@ -132,7 +132,7 @@ export const forkChoiceTestRunner =
             disableArchiveOnCheckpoint: true,
             // Since the tests have deep-reorgs attested data is not available often printing lots of error logs.
             // While this function is only called for head blocks, best to disable.
-            disableLightClientServerOnImportBlockHead: true,
+            disableLightClientServerCollection: true,
             // No need to log BlockErrors, the spec test runner will only log them if not not expected
             // Otherwise spec tests logs get cluttered with expected errors
             disableOnBlockError: true,
