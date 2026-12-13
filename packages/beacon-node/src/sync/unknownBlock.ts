@@ -2160,7 +2160,8 @@ export class BlockInputSync {
           if (
             errorCode === DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT ||
             errorCode === DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID ||
-            errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER
+            errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER ||
+            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
           }
