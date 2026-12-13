@@ -1,3 +1,4 @@
+const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 
 const BlockType = @import("./block_type.zig").BlockType;
@@ -52,6 +53,29 @@ pub fn BeaconBlockBody(comptime bt: BlockType, comptime f: ForkSeq) type {
             return ForkTypes(f).BlindedBeaconBlockBody.value.hashTreeRoot(&self.inner, out);
         }
 
+        /// Same root as `hashTreeRoot`, without hashing the payload's transactions and withdrawals
+        /// again: a blinded body has the same root as its full body. `header` must be the header of
+        /// this body's execution payload.
+        pub fn hashTreeRootWithPayloadHeader(
+            self: *const Self,
+            header: *const ForkTypes(f).ExecutionPayloadHeader.Type,
+            out: *[32]u8,
+        ) !void {
+            if (bt != .full) @compileError("hashTreeRootWithPayloadHeader is only available for full blocks");
+            if (f.lt(.bellatrix) or f.gte(.gloas)) @compileError("hashTreeRootWithPayloadHeader needs an execution payload in the body");
+
+            // Shallow copy that borrows the full body's lists, so it must not be deinited.
+            var blinded: ForkTypes(f).BlindedBeaconBlockBody.Type = undefined;
+            inline for (@typeInfo(ForkTypes(f).BlindedBeaconBlockBody.Type).@"struct".field_names) |name| {
+                if (comptime std.mem.eql(u8, name, "execution_payload_header")) {
+                    blinded.execution_payload_header = header.*;
+                } else {
+                    @field(blinded, name) = @field(self.inner, name);
+                }
+            }
+            return ForkTypes(f).BlindedBeaconBlockBody.value.hashTreeRoot(&blinded, out);
+        }
+
         pub inline fn eth1Data(self: *const Self) *const ForkTypes(f).Eth1Data.Type {
             return &self.inner.eth1_data;
         }
@@ -99,4 +123,8 @@ pub fn BeaconBlockBody(comptime bt: BlockType, comptime f: ForkSeq) type {
             return self.inner.blob_kzg_commitments.items;
         }
     };
+}
+
+test {
+    _ = @import("beacon_block_test.zig");
 }

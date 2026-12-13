@@ -1,6 +1,5 @@
 const std = @import("std");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
-const Allocator = std.mem.Allocator;
 const config = @import("config");
 const ForkSeq = config.ForkSeq;
 const ForkTypes = @import("fork_types").ForkTypes;
@@ -12,14 +11,15 @@ const BeaconConfig = config.BeaconConfig;
 const isMergeTransitionComplete = @import("../utils/execution.zig").isMergeTransitionComplete;
 const getRandaoMix = @import("../utils/seed.zig").getRandaoMix;
 
+/// `payload_header` must be the header of `body`'s execution payload.
 pub fn processExecutionPayload(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     beacon_config: *const BeaconConfig,
     state: *BeaconState(fork),
     current_epoch: u64,
     comptime block_type: BlockType,
     body: *const BeaconBlockBody(block_type, fork),
+    payload_header: *const ForkTypes(fork).ExecutionPayloadHeader.Type,
     external_data: BlockExternalData,
     diag: ?*Diagnostics,
 ) !void {
@@ -110,20 +110,5 @@ pub fn processExecutionPayload(
         );
     }
 
-    var payload_header = ForkTypes(fork).ExecutionPayloadHeader.default_value;
-    switch (block_type) {
-        .full => try body.executionPayload().createExecutionPayloadHeader(allocator, &payload_header),
-        .blinded => {
-            errdefer ForkTypes(fork).ExecutionPayloadHeader.value.deinit(allocator, &payload_header);
-
-            try ForkTypes(fork).ExecutionPayloadHeader.value.clone(
-                allocator,
-                &body.executionPayloadHeader().inner,
-                &payload_header,
-            );
-        },
-    }
-    defer ForkTypes(fork).ExecutionPayloadHeader.value.deinit(allocator, &payload_header);
-
-    try state.setLatestExecutionPayloadHeader(&payload_header);
+    try state.setLatestExecutionPayloadHeader(payload_header);
 }

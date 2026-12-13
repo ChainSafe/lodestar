@@ -32,26 +32,61 @@ const BenchOpts = struct {
     verify_signature: bool,
 };
 
+fn hasPayload(comptime fork: ForkSeq) bool {
+    return fork.gte(.bellatrix) and fork.lt(.gloas);
+}
+
+fn PayloadHeader(comptime fork: ForkSeq) type {
+    return if (hasPayload(fork)) fork_types.ForkTypes(fork).ExecutionPayloadHeader.Type else void;
+}
+
+fn deinitPayloadHeader(comptime fork: ForkSeq, allocator: std.mem.Allocator, header: *PayloadHeader(fork)) void {
+    if (comptime hasPayload(fork)) fork_types.ForkTypes(fork).ExecutionPayloadHeader.value.deinit(allocator, header);
+}
+
+/// Mirrors the `processBlockHeader` step of `processBlock`: builds the payload header into
+/// `payload_header`, which the caller deinits, and reuses it for the body root.
+fn processBlockHeaderStep(
+    comptime fork: ForkSeq,
+    allocator: std.mem.Allocator,
+    block: *const BeaconBlock(.full, fork),
+    payload_header: *PayloadHeader(fork),
+) !void {
+    const body = block.body();
+    var body_root: [32]u8 = undefined;
+    if (comptime hasPayload(fork)) {
+        payload_header.* = fork_types.ForkTypes(fork).ExecutionPayloadHeader.default_value;
+        try body.executionPayload().createExecutionPayloadHeader(allocator, payload_header);
+        try body.hashTreeRootWithPayloadHeader(payload_header, &body_root);
+    } else {
+        try body.hashTreeRoot(&body_root);
+    }
+    try state_transition.processBlockHeader(
+        fork,
+        BenchState.cloned_cached_state.epoch_cache,
+        BenchState.cloned_cached_state.state.castToFork(fork),
+        .full,
+        block,
+        &body_root,
+        null,
+    );
+}
+
 fn ProcessBlockHeaderBench(comptime fork: ForkSeq) type {
     return struct {
         block: *const BeaconBlock(.full, fork),
 
-        pub fn run(self: *@This(), _: std.mem.Allocator) void {
-            state_transition.processBlockHeader(
-                fork,
-                BenchState.cloned_cached_state.epoch_cache,
-                BenchState.cloned_cached_state.state.castToFork(fork),
-                .full,
-                self.block,
-                null,
-            ) catch unreachable;
+        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+            var payload_header: PayloadHeader(fork) = undefined;
+            processBlockHeaderStep(fork, allocator, self.block, &payload_header) catch unreachable;
+            deinitPayloadHeader(fork, allocator, &payload_header);
         }
     };
 }
 
 fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
     return struct {
-        body: *const BeaconBlockBody(.full, fork),
+        payload_header: *const PayloadHeader(fork),
 
         pub fn run(self: *@This(), _: std.mem.Allocator) void {
             var withdrawals_buf: [preset.MAX_WITHDRAWALS_PER_PAYLOAD]types.capella.Withdrawal.Type = undefined;
@@ -68,15 +103,11 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
                 null,
             ) catch unreachable;
 
-            const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
-            var payload_withdrawals_root: [32]u8 = undefined;
-            types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
-
             state_transition.processWithdrawals(
                 fork,
                 state,
                 withdrawals_result,
-                payload_withdrawals_root,
+                self.payload_header.withdrawals_root,
                 null,
             ) catch unreachable;
         }
@@ -86,17 +117,18 @@ fn ProcessWithdrawalsBench(comptime fork: ForkSeq) type {
 fn ProcessExecutionPayloadBench(comptime fork: ForkSeq) type {
     return struct {
         body: *const BeaconBlockBody(.full, fork),
+        payload_header: *const PayloadHeader(fork),
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             const external_data = BlockExternalData{ .execution_payload_status = .valid, .data_availability_status = .available };
             state_transition.processExecutionPayload(
                 fork,
-                allocator,
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 BenchState.cloned_cached_state.epoch_cache.epoch,
                 .full,
                 self.body,
+                self.payload_header,
                 external_data,
                 null,
             ) catch unreachable;
@@ -303,14 +335,9 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
             const block_start = time.start(io);
 
             const header_start = time.start(io);
-            state_transition.processBlockHeader(
-                fork,
-                epoch_cache,
-                state,
-                .full,
-                self.block,
-                null,
-            ) catch unreachable;
+            var payload_header: PayloadHeader(fork) = undefined;
+            processBlockHeaderStep(fork, allocator, self.block, &payload_header) catch unreachable;
+            defer deinitPayloadHeader(fork, allocator, &payload_header);
             recordSegment(.block_header, @as(u64, @intCast(time.since(io, header_start).nanoseconds)));
 
             if (comptime fork.gte(.capella) and fork.lt(.gloas)) {
@@ -327,14 +354,11 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                     &withdrawals_result,
                     null,
                 ) catch unreachable;
-                const actual_withdrawals = self.body.executionPayload().inner.withdrawals;
-                var payload_withdrawals_root: [32]u8 = undefined;
-                types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &payload_withdrawals_root) catch unreachable;
                 state_transition.processWithdrawals(
                     fork,
                     state,
                     withdrawals_result,
-                    payload_withdrawals_root,
+                    payload_header.withdrawals_root,
                     null,
                 ) catch unreachable;
                 recordSegment(.withdrawals, @as(u64, @intCast(time.since(io, withdrawals_start).nanoseconds)));
@@ -345,12 +369,12 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 const external_data = BlockExternalData{ .execution_payload_status = .valid, .data_availability_status = .available };
                 state_transition.processExecutionPayload(
                     fork,
-                    allocator,
                     BenchState.cloned_cached_state.config,
                     state,
                     epoch_cache.epoch,
                     .full,
                     self.body,
+                    &payload_header,
                     external_data,
                     null,
                 ) catch unreachable;
@@ -554,11 +578,14 @@ fn runBenchmark(
 
     try bench.addParam("block_header", &ProcessBlockHeaderBench(fork){ .block = block }, .{ .hooks = hooks });
 
+    var payload_header: PayloadHeader(fork) = if (comptime hasPayload(fork)) fork_types.ForkTypes(fork).ExecutionPayloadHeader.default_value else {};
+    if (comptime hasPayload(fork)) try body.executionPayload().createExecutionPayloadHeader(allocator, &payload_header);
+    defer deinitPayloadHeader(fork, allocator, &payload_header);
     if (comptime fork.gte(.capella) and fork.lt(.gloas)) {
-        try bench.addParam("withdrawals", &ProcessWithdrawalsBench(fork){ .body = body }, .{ .hooks = hooks });
+        try bench.addParam("withdrawals", &ProcessWithdrawalsBench(fork){ .payload_header = &payload_header }, .{ .hooks = hooks });
     }
-    if (comptime fork.gte(.bellatrix) and fork.lt(.gloas)) {
-        try bench.addParam("execution_payload", &ProcessExecutionPayloadBench(fork){ .body = body }, .{ .hooks = hooks });
+    if (comptime hasPayload(fork)) {
+        try bench.addParam("execution_payload", &ProcessExecutionPayloadBench(fork){ .body = body, .payload_header = &payload_header }, .{ .hooks = hooks });
     }
 
     try bench.addParam("randao", &ProcessRandaoBench(fork, .{ .verify_signature = true }){ .block = block, .body = body, .io = io }, .{ .hooks = hooks });

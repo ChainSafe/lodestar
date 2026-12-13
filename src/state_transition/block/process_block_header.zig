@@ -10,12 +10,14 @@ const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const ZERO_HASH = @import("constants").ZERO_HASH;
 const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconProposer;
 
+/// `body_root` must be the hash tree root of `block`'s body.
 pub fn processBlockHeader(
     comptime fork: ForkSeq,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     comptime block_type: BlockType,
     block: *const BeaconBlock(block_type, fork),
+    body_root: *const [32]u8,
     diag: ?*Diagnostics,
 ) !void {
     errdefer Diagnostics.fallback(
@@ -64,15 +66,13 @@ pub fn processBlockHeader(
         );
     }
 
-    var body_root: [32]u8 = undefined;
-    try block.body().hashTreeRoot(&body_root);
     // cache current block as the new latest block
     const latest_block_header: BeaconBlockHeader = .{
         .slot = slot,
         .proposer_index = proposer_index,
         .parent_root = block.parentRoot().*,
         .state_root = ZERO_HASH,
-        .body_root = body_root,
+        .body_root = body_root.*,
     };
     try state.setLatestBlockHeader(&latest_block_header);
 

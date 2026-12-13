@@ -201,12 +201,15 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .block_header => {
                     const epoch_cache = cached_state.epoch_cache;
                     const fork_block = BeaconBlock(.full, fork){ .inner = self.op };
+                    var body_root: [32]u8 = undefined;
+                    try fork_block.body().hashTreeRoot(&body_root);
                     try state_transition.processBlockHeader(
                         fork,
                         epoch_cache,
                         state,
                         .full,
                         &fork_block,
+                        &body_root,
                         diag,
                     );
                 },
@@ -234,14 +237,17 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     const epoch_cache = cached_state.epoch_cache;
                     const current_epoch = epoch_cache.epoch;
                     const fork_body = BeaconBlockBody(.full, fork){ .inner = self.op };
+                    var payload_header = ForkTypes.ExecutionPayloadHeader.default_value;
+                    try fork_body.executionPayload().createExecutionPayloadHeader(allocator, &payload_header);
+                    defer ForkTypes.ExecutionPayloadHeader.value.deinit(allocator, &payload_header);
                     try state_transition.processExecutionPayload(
                         fork,
-                        allocator,
                         config,
                         state,
                         current_epoch,
                         .full,
                         &fork_body,
+                        &payload_header,
                         .{
                             .data_availability_status = .available,
                             .execution_payload_status = self.execution_payload_status,

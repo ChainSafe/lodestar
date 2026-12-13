@@ -12,6 +12,7 @@ const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buil
 const BeaconState = @import("fork_types").BeaconState;
 const BlockType = @import("fork_types").BlockType;
 const BeaconBlock = @import("fork_types").BeaconBlock;
+const ForkTypes = @import("fork_types").ForkTypes;
 const ForkSeq = @import("config").ForkSeq;
 const types = @import("consensus_types");
 const Root = types.primitive.Root.Type;
@@ -74,14 +75,33 @@ pub fn processBlock(
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     var timer = time.start(io);
     step = "processBlockHeader";
-    try processBlockHeader(fork, epoch_cache, state, block_type, block, diag);
+    const body = block.body();
+    // Built once: reused for the body root, the withdrawals check and the latest payload header.
+    const has_payload = comptime fork.gte(.bellatrix) and fork.lt(.gloas);
+    const builds_payload_header = comptime has_payload and block_type == .full;
+    var built_payload_header = if (has_payload) ForkTypes(fork).ExecutionPayloadHeader.default_value else {};
+    if (comptime builds_payload_header) {
+        try body.executionPayload().createExecutionPayloadHeader(allocator, &built_payload_header);
+    }
+    defer if (comptime builds_payload_header) ForkTypes(fork).ExecutionPayloadHeader.value.deinit(allocator, &built_payload_header);
+    const payload_header = if (comptime has_payload) switch (block_type) {
+        .full => &built_payload_header,
+        .blinded => &body.executionPayloadHeader().inner,
+    } else {};
+
+    var body_root: Root = undefined;
+    if (comptime builds_payload_header) {
+        try body.hashTreeRootWithPayloadHeader(payload_header, &body_root);
+    } else {
+        try body.hashTreeRoot(&body_root);
+    }
+    try processBlockHeader(fork, epoch_cache, state, block_type, block, &body_root, diag);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processBlockHeader },
         time.durationSeconds(time.since(io, timer)),
     );
     // Keep cache slot in sync with latest_block_header without forcing a rebuild.
     slashings_cache.updateLatestBlockSlot(block.slot());
-    const body = block.body();
     const current_epoch = epoch_cache.epoch;
 
     // The call to the process_execution_payload must happen before the call to the process_randao as the former depends
@@ -105,23 +125,17 @@ pub fn processBlock(
                 );
 
                 step = "processWithdrawals";
-                const payload_withdrawals_root = switch (block_type) {
-                    .full => blk: {
-                        const actual_withdrawals = block.body().executionPayload().inner.withdrawals;
-                        if (withdrawals_result.withdrawals.items.len != actual_withdrawals.items.len) {
-                            try diagnostics.withdrawalsLengthMismatch(
-                                opts.diagnostics,
-                                withdrawals_result.withdrawals.items.len,
-                                actual_withdrawals.items.len,
-                            );
-                        }
-                        var root: Root = undefined;
-                        try types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &root);
-                        break :blk root;
-                    },
-                    .blinded => block.body().executionPayloadHeader().inner.withdrawals_root,
-                };
-                try processWithdrawals(fork, state, withdrawals_result, payload_withdrawals_root, opts.diagnostics);
+                if (block_type == .full) {
+                    const actual_withdrawals = block.body().executionPayload().inner.withdrawals;
+                    if (withdrawals_result.withdrawals.items.len != actual_withdrawals.items.len) {
+                        try diagnostics.withdrawalsLengthMismatch(
+                            opts.diagnostics,
+                            withdrawals_result.withdrawals.items.len,
+                            actual_withdrawals.items.len,
+                        );
+                    }
+                }
+                try processWithdrawals(fork, state, withdrawals_result, payload_header.withdrawals_root, opts.diagnostics);
                 try metrics.state_transition.process_block_step.observe(
                     .{ .step = .processWithdrawals },
                     time.durationSeconds(time.since(io, timer)),
@@ -132,12 +146,12 @@ pub fn processBlock(
             step = "processExecutionPayload";
             try processExecutionPayload(
                 fork,
-                allocator,
                 config,
                 state,
                 current_epoch,
                 block_type,
                 body,
+                payload_header,
                 external_data,
                 diag,
             );
