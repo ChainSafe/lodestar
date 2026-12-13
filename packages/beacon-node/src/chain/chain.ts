@@ -2152,9 +2152,10 @@ export class BeaconChain implements IBeaconChain {
     // Validators attached to the node
     const validatorIndices = this.beaconProposerCache.getValidatorIndices();
 
-    // Update custody requirement based on finalized state
+    // Update custody requirement based on finalized state, pending and slashed validators
+    // count with their effective balance as in the spec, unlike in fork choice balances
     let effectiveBalances: number[];
-    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint);
+    const effectiveBalanceIncrements = this.checkpointBalancesCache.getAll(finalizedCheckpoint);
     if (effectiveBalanceIncrements) {
       effectiveBalances = validatorIndices.map(
         (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT

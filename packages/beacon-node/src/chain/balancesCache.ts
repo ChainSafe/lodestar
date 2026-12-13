@@ -10,7 +10,10 @@ const MAX_BALANCE_CACHE_SIZE = 4;
 type BalancesCacheItem = {
   rootHex: RootHex;
   epoch: Epoch;
+  /** Effective balances with inactive and slashed validators zeroed, used by fork choice */
   balances: EffectiveBalanceIncrements;
+  /** Effective balances of all validators, including inactive and slashed, used by validator custody */
+  allBalances: EffectiveBalanceIncrements;
 };
 
 /**
@@ -54,11 +57,25 @@ export class CheckpointBalancesCache {
       epoch,
       rootHex: epochBoundaryRoot,
       balances: checkpointState.getEffectiveBalanceIncrementsZeroInactive(),
+      // Copy since the array may be shared with other states and be longer than the validator count
+      allBalances: checkpointState.effectiveBalanceIncrements.slice(0, checkpointState.validatorCount),
     });
   }
 
+  /**
+   * Effective balances of the checkpoint state with inactive and slashed validators as 0, used by fork choice
+   */
   get(checkpoint: CheckpointWithHex): EffectiveBalanceIncrements | undefined {
     const {rootHex, epoch} = checkpoint;
     return this.items.find((item) => item.epoch === epoch && item.rootHex === rootHex)?.balances;
+  }
+
+  /**
+   * Effective balances of all validators in the checkpoint state, including inactive and slashed validators,
+   * used by validator custody
+   */
+  getAll(checkpoint: CheckpointWithHex): EffectiveBalanceIncrements | undefined {
+    const {rootHex, epoch} = checkpoint;
+    return this.items.find((item) => item.epoch === epoch && item.rootHex === rootHex)?.allBalances;
   }
 }

@@ -1,10 +1,13 @@
 import {describe, expect, it, vi} from "vitest";
-import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
-import {BeaconStateView, IBeaconStateView} from "@lodestar/state-transition";
+import {createBeaconConfig} from "@lodestar/config";
+import {getConfig} from "@lodestar/config/test-utils";
+import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {FAR_FUTURE_EPOCH, ForkName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {BeaconStateView, IBeaconStateView, createCachedBeaconState} from "@lodestar/state-transition";
 import {toRootHex} from "@lodestar/utils";
 import {CheckpointBalancesCache} from "../../../src/chain/balancesCache.js";
 import {CheckpointHex} from "../../../src/chain/stateCache/types.js";
-import {generateCachedState} from "../../utils/state.js";
+import {generateCachedState, generateState} from "../../utils/state.js";
 
 describe("CheckpointBalancesCache", () => {
   const epoch = 3;
@@ -66,6 +69,38 @@ describe("CheckpointBalancesCache", () => {
     const balances = cache.get({epoch, root: rootB, rootHex: toRootHex(rootB)});
     expect(balances).toEqual(postState.getEffectiveBalanceIncrementsZeroInactive());
     expect(balances?.[slashedIndex]).toBe(0);
+  });
+
+  it("block at boundary slot: caches effective balances of pending and slashed validators separately", () => {
+    const pendingIndex = 5;
+    const config = getConfig(ForkName.phase0);
+    const state = generateState({slot: boundarySlot}, config, true);
+    // The shuffling is computed when the cached state is created, so the validator must be pending before that
+    const pending = state.validators.get(pendingIndex);
+    pending.activationEligibilityEpoch = epoch;
+    pending.activationEpoch = FAR_FUTURE_EPOCH;
+    state.validators.get(slashedIndex).slashed = true;
+    state.commit();
+    const postState = new BeaconStateView(
+      createCachedBeaconState(state, {config: createBeaconConfig(config, state.genesisValidatorsRoot), pubkeyCache})
+    );
+    const cache = new CheckpointBalancesCache({
+      get: () => {
+        throw Error("checkpoint state lookup not expected");
+      },
+    });
+
+    cache.processState(toRootHex(rootB), postState);
+
+    const checkpoint = {epoch, root: rootB, rootHex: toRootHex(rootB)};
+    const balances = cache.get(checkpoint);
+    expect(balances?.[pendingIndex]).toBe(0);
+    expect(balances?.[slashedIndex]).toBe(0);
+    const allBalances = cache.getAll(checkpoint);
+    expect(allBalances).toHaveLength(postState.validatorCount);
+    expect(allBalances).toEqual(postState.effectiveBalanceIncrements.slice(0, postState.validatorCount));
+    expect(allBalances?.[pendingIndex]).toBe(32);
+    expect(allBalances?.[slashedIndex]).toBe(32);
   });
 
   it("retains four canonical checkpoints and scans each only once", () => {

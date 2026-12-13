@@ -29,7 +29,7 @@ describe("BeaconChain validators custody requirement", () => {
       },
       executionEngine: {setCustodyColumns: vi.fn()},
       beaconProposerCache: {getValidatorIndices: () => [0]},
-      checkpointBalancesCache: {get: () => [32]},
+      checkpointBalancesCache: {getAll: () => [32]},
       metrics: null,
       logger: getMockedLogger(),
       emitter: {emit: vi.fn()},
@@ -49,6 +49,36 @@ describe("BeaconChain validators custody requirement", () => {
       slot: currentSlotWithGossipDisparity + 1,
     });
     expect(chain.emitter.emit).toHaveBeenCalledWith(ChainEvent.updateStatus);
+  });
+
+  it("counts the effective balances of attached validators that are pending or slashed", async () => {
+    const validatorCount = 10;
+    const chain = {
+      config,
+      custodyConfig: {
+        targetCustodyGroupCount: chainConfig.CUSTODY_REQUIREMENT,
+        sampledColumns: [],
+        updateTargetCustodyGroupCount: vi.fn(),
+      },
+      executionEngine: {setCustodyColumns: vi.fn()},
+      beaconProposerCache: {getValidatorIndices: () => Array.from({length: validatorCount}, (_, i) => i)},
+      // Fork choice balances count the validators as 0, custody must use their effective balances
+      checkpointBalancesCache: {
+        get: () => new Uint16Array(validatorCount),
+        getAll: () => new Uint16Array(validatorCount).fill(32),
+      },
+      metrics: null,
+      logger: getMockedLogger(),
+      emitter: {emit: vi.fn()},
+      clock: {currentSlot: 100, currentSlotWithGossipDisparity: 100},
+      db: {custodyUpdate: {set: vi.fn()}},
+      custodyUpdateSlot: 0,
+    };
+
+    await BeaconChain.prototype["updateValidatorsCustodyRequirement"].call(chain as unknown as BeaconChain, cp);
+
+    // 10 * 32 ETH / BALANCE_PER_ADDITIONAL_CUSTODY_GROUP (32 ETH), above VALIDATOR_CUSTODY_REQUIREMENT (8)
+    expect(chain.custodyConfig.updateTargetCustodyGroupCount).toHaveBeenCalledWith(validatorCount);
   });
 
   it("advertises the earliest available block once the custody update slot leaves the retention period", () => {
