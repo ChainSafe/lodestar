@@ -31,6 +31,7 @@ export type BeaconPaths = {
  *     ├── beacon.config.json
  *     ├── peer-id.json
  *     ├── enr
+ *     ├── metadata.json
  *     ├── pubkeys
  *     ├── chain-db
  *     └── beacon.log
