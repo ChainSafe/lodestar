@@ -1623,6 +1623,18 @@ export class BlockInputSync {
     }
 
     this.metrics?.blockInputSync.downloadedPayloadsResult.inc({result: DownloadResult.Failed});
+    // Once the next proposer has built on the block or on its EMPTY variant, a payload no peer can serve was most
+    // likely never revealed. A block that builds on it adds the root again
+    if (
+      typeof payloadSlot === "number" &&
+      this.chain.clock.currentSlot > payloadSlot + 1 &&
+      !(res.err instanceof UnknownBlockRateLimitedError)
+    ) {
+      this.pendingPayloads.delete(rootHex);
+      this.metrics?.blockInputSync.removedPayloads.inc({reason: DroppedItemReason.notRevealed}, 1);
+      this.logger.debug("Failed to download unknown payload root, dropped", logCtx, res.err);
+      return;
+    }
     this.logger.debug("Failed to download unknown payload root, retained for retry", logCtx, res.err);
     if (!isPendingPayloadEnvelope(payload)) {
       payload.status = PendingPayloadInputStatus.pending;
