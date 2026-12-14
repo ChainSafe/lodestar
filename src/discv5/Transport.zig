@@ -276,7 +276,7 @@ fn sendResponse(
     to: types.Address,
     now_ms: u64,
 ) Error!void {
-    try self.engine.prepareResponse(request, &self.response);
+    self.engine.prepareResponse(request, &self.response);
     for (0..self.response.packetCount()) |index| {
         const packet_length = try self.engine.encodeResponsePacket(
             &self.send_buffer,

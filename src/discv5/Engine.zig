@@ -338,7 +338,7 @@ pub fn prepareResponse(
     self: *const Engine,
     request: *const AuthenticatedRequest,
     response: *OutboundResponse,
-) Error!void {
+) void {
     switch (request.message) {
         .ping => |ping| response.preparePong(
             request.peer,
@@ -346,7 +346,7 @@ pub fn prepareResponse(
             self.channel.local_record.sequence,
         ),
         .find_node => |find_node| {
-            const records = try self.routing.findNodes(
+            const records = self.routing.findNodes(
                 &self.channel.local_record,
                 request.peer.address,
                 find_node.distances,

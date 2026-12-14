@@ -48,10 +48,8 @@ pub const InitError = std.mem.Allocator.Error;
 pub const Error = error{
     AddressLimit,
     IncomingLimit,
-    InvalidDistance,
     InvalidRemoteRecord,
     SelfNode,
-    TooManyDistances,
 };
 
 pub const Direction = enum { incoming, outgoing };
@@ -294,49 +292,37 @@ fn insert(self: *RoutingTable, index: usize, node: *const Node) void {
     self.num_nodes[index] += 1;
 }
 
-/// Returns responsive records at the requested distances, most recently verified first, with the local
-/// record standing in for distance 0. The folded bucket is filtered by exact distance, and every
-/// record is filtered by relay scope against `requester`.
+/// Returns responsive records in the order of `distances` (unique, at most `types.distance_max`),
+/// newest verified first within a distance, with the local record for distance 0. The folded bucket
+/// is filtered by exact distance, and every record by relay scope against `requester`.
 pub fn findNodes(
     self: *const RoutingTable,
     local_record: *const enr.Record,
-    requester: ?types.Address,
+    requester: types.Address,
     distances: []const u16,
     out: []enr.Record,
-) Error![]enr.Record {
+) []enr.Record {
     std.debug.assert(std.mem.eql(u8, &local_record.node_id, &self.local_id));
-    if (distances.len > types.distance_count) return error.TooManyDistances;
-    var requested = @as([types.distance_count]bool, @splat(false));
-    for (distances) |distance| {
-        if (distance > types.distance_max) return error.InvalidDistance;
-        requested[distance] = true;
-    }
-
     const limit = @min(out.len, types.findnode_result_max);
     var result_length: usize = 0;
     const local_has_address = local_record.ip4 != null or local_record.ip6 != null;
-    if (requested[0] and result_length < limit and
-        (!local_has_address or recordRelayAllowed(local_record, requester)))
-    {
-        out[result_length] = local_record.*;
-        result_length += 1;
-    }
     for (distances) |distance| {
         if (result_length == limit) break;
-        if (distance == 0 or !requested[distance]) continue;
-        requested[distance] = false;
-        const index = bucketIndex(distance);
-        const nodes = self.bucketnodes(index);
+        if (distance == 0) {
+            if (!local_has_address or recordRelayAllowed(local_record, requester)) {
+                out[result_length] = local_record.*;
+                result_length += 1;
+            }
+            continue;
+        }
+        const nodes = self.bucketnodes(bucketIndex(distance));
         var position = nodes.len;
         while (position > 0 and result_length < limit) {
             position -= 1;
             const node = &nodes[position];
             if (node.last_verified_ms == null) continue;
-            if (types.logDistance(&self.local_id, &node.peer.node_id) != distance)
-                continue;
-            if (requester) |source| {
-                if (!source.relayAllowed(node.peer.address)) continue;
-            }
+            if (types.logDistance(&self.local_id, &node.peer.node_id) != distance) continue;
+            if (!requester.relayAllowed(node.peer.address)) continue;
             out[result_length] = node.record;
             result_length += 1;
         }
@@ -517,10 +503,9 @@ fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {
     };
 }
 
-fn recordRelayAllowed(record: *const enr.Record, requester: ?types.Address) bool {
-    const source = requester orelse return true;
+fn recordRelayAllowed(record: *const enr.Record, requester: types.Address) bool {
     for (record.endpoints()) |candidate| if (candidate) |address| {
-        if (source.relayAllowed(address)) return true;
+        if (requester.relayAllowed(address)) return true;
     };
     return false;
 }
