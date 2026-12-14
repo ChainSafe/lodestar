@@ -105,6 +105,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
   const fuluForkRelevant = localConfig.FULU_FORK_EPOCH < Infinity;
   const gloasForkRelevant = localConfig.GLOAS_FORK_EPOCH < Infinity;
   const hezeForkRelevant = localConfig.HEZE_FORK_EPOCH < Infinity;
+  const izarForkRelevant = localConfig.IZAR_FORK_EPOCH < Infinity;
 
   return {
     // # Config
@@ -149,6 +150,9 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     // heze
     HEZE_FORK_VERSION: hezeForkRelevant,
     HEZE_FORK_EPOCH: hezeForkRelevant,
+    // izar
+    IZAR_FORK_VERSION: izarForkRelevant,
+    IZAR_FORK_EPOCH: izarForkRelevant,
 
     // Time parameters
     SECONDS_PER_SLOT: false, // Deprecated

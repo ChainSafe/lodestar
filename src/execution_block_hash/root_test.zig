@@ -191,6 +191,8 @@ test "computeBlockHash for each fork" {
         .{ .fulu, "1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45" },
         .{ .gloas, "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f" },
         .{ .heze, "e28f6faa70f5a9045d438ff3ecc005d8568ab6a1aaf59b6c76fb4c1ba6eab0b3" },
+        // Same payload and header layout as heze
+        .{ .izar, "e28f6faa70f5a9045d438ff3ecc005d8568ab6a1aaf59b6c76fb4c1ba6eab0b3" },
     };
     for (vectors) |vector| {
         const fork, const expected = vector;

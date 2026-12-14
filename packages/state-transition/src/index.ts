@@ -55,6 +55,7 @@ export {
   type IBeaconStateViewFulu,
   type IBeaconStateViewGloas,
   type IBeaconStateViewHeze,
+  type IBeaconStateViewIzar,
   type IBeaconStateViewNative,
   isStatePostAltair,
   isStatePostBellatrix,
@@ -64,6 +65,7 @@ export {
   isStatePostFulu,
   isStatePostGloas,
   isStatePostHeze,
+  isStatePostIzar,
 } from "./stateView/interface.js";
 export {NativeBeaconStateView} from "./stateView/nativeBeaconStateView.js";
 export {createBeaconStateView, createBeaconStateViewForHistoricalRegen} from "./stateView/stateViewFactory.js";
