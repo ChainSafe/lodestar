@@ -12,9 +12,8 @@ pub const first_nonce_counter: u32 = 1;
 
 sessions: SessionMap,
 session_capacity: u32,
-/// A packed array for `Challenge`s. Entries bounded by `challenge_count` and are swap-removed.
-challenges: []Challenge,
-challenge_count: usize = 0,
+/// Pending challenges, swap-removed.
+challenges: std.ArrayList(Challenge),
 oldest_challenge_ms: ?u64 = null,
 oldest_session_ms: ?u64 = null,
 
@@ -70,18 +69,17 @@ pub fn init(
     var sessions: SessionMap = .empty;
     errdefer sessions.deinit(allocator);
     try sessions.ensureTotalCapacity(allocator, session_capacity);
-    const challenges = try allocator.alloc(Challenge, challenge_capacity);
     self.* = .{
         .sessions = sessions,
         .session_capacity = @intCast(session_capacity),
-        .challenges = challenges,
+        .challenges = try .initCapacity(allocator, challenge_capacity),
     };
 }
 
 pub fn deinit(self: *SessionStore, allocator: std.mem.Allocator) void {
     for (self.sessions.values()) |*entry| clearSession(entry);
     self.sessions.deinit(allocator);
-    allocator.free(self.challenges);
+    self.challenges.deinit(allocator);
     self.* = undefined;
 }
 
@@ -158,14 +156,14 @@ pub fn putChallenge(
     now_ms: u64,
 ) bool {
     if (self.findChallenge(peer) != null) return false;
-    var index = self.challenge_count;
-    if (index == self.challenges.len) {
-        index = 0;
-        for (self.challenges, 0..) |*stored, candidate| {
-            if (stored.sent_at_ms < self.challenges[index].sent_at_ms) index = candidate;
+    const challenge: Challenge = .{ .peer = peer, .data = data.*, .sent_at_ms = now_ms, .known = known };
+    self.challenges.appendBounded(challenge) catch {
+        var oldest = &self.challenges.items[0];
+        for (self.challenges.items[1..]) |*stored| {
+            if (stored.sent_at_ms < oldest.sent_at_ms) oldest = stored;
         }
-    } else self.challenge_count += 1;
-    self.challenges[index] = .{ .peer = peer, .data = data.*, .sent_at_ms = now_ms, .known = known };
+        oldest.* = challenge;
+    };
     self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse now_ms, now_ms);
     return true;
 }
@@ -174,15 +172,15 @@ pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize
     if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_challenge_ms = null;
-    var index = self.challenge_count;
+    var index = self.challenges.items.len;
     while (index > 0) {
         index -= 1;
-        const sent_at_ms = self.challenges[index].sent_at_ms;
+        const sent_at_ms = self.challenges.items[index].sent_at_ms;
         if (!expiredAt(sent_at_ms, now_ms, timeout_ms)) {
             self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse sent_at_ms, sent_at_ms);
             continue;
         }
-        self.removeChallenge(&self.challenges[index]);
+        self.removeChallenge(&self.challenges.items[index]);
         expired += 1;
     }
     return expired;
@@ -223,7 +221,7 @@ pub fn nextDeadlineMs(
 }
 
 pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*Challenge {
-    for (self.challenges[0..self.challenge_count]) |*entry| {
+    for (self.challenges.items) |*entry| {
         if (entry.peer.eql(&peer)) return entry;
     }
     return null;
@@ -232,9 +230,8 @@ pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*Challenge {
 /// Moves the last pending challenge into `entry`, so pointers from `findChallenge` are invalid
 /// after any removal.
 pub fn removeChallenge(self: *SessionStore, entry: *Challenge) void {
-    self.challenge_count -= 1;
-    entry.* = self.challenges[self.challenge_count];
-    if (self.challenge_count == 0) self.oldest_challenge_ms = null;
+    entry.* = self.challenges.pop().?;
+    if (self.challenges.items.len == 0) self.oldest_challenge_ms = null;
 }
 
 fn evictOldestSession(self: *SessionStore) void {
@@ -270,7 +267,7 @@ fn clearSession(entry: *SessionEntry) void {
 comptime {
     std.debug.assert(@sizeOf(SessionEntry) <= 128);
     std.debug.assert(@sizeOf(Challenge) <= 208);
-    std.debug.assert(@sizeOf(SessionStore) <= 104);
+    std.debug.assert(@sizeOf(SessionStore) <= 112);
 }
 
 test {
