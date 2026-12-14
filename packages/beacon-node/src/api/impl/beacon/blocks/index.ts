@@ -600,8 +600,14 @@ export function getBeaconBlockApi(
 
     async getBlockHeader({blockId}) {
       const {block, executionOptimistic, finalized} = await getBlockResponse(chain, blockId);
+      const header = toBeaconHeaderResponse(config, block, true);
+      const blockRoot = toRootHex(header.root);
+      // A block that is no longer in fork choice is served from the archive, which only holds canonical blocks
+      if (chain.forkChoice.hasBlockHex(blockRoot)) {
+        header.canonical = chain.forkChoice.getCanonicalBlockAtSlot(block.message.slot)?.blockRoot === blockRoot;
+      }
       return {
-        data: toBeaconHeaderResponse(config, block, true),
+        data: header,
         meta: {executionOptimistic, finalized},
       };
     },
