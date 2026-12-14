@@ -30,10 +30,7 @@ export type BeaconStateCache = {
   readonly clonedCountWithTransferCache: number;
   readonly createdWithTransferCache: boolean;
   proposerRewards: RewardCache;
-  /**
-   * Positions of the validator PQ registrations, built on first use and shared with clones until one of them
-   * changes them
-   */
+  /** Positions of the validator PQ registrations, built on first use and shared by clones until one changes them */
   pqRegistrationPositions: PqRegistrationPositions | null;
 };
 

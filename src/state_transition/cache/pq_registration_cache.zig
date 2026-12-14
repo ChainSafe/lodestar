@@ -150,8 +150,7 @@ pub const PqRegistrationPositions = struct {
 
 pub const PqRegistrationPositionsRc = RefCount(PqRegistrationPositions);
 
-/// Positions of one state's validator PQ registrations, built on first use and shared across clones until one of
-/// them changes them
+/// Positions of one state's validator PQ registrations, built on first use and shared by clones until one changes them
 pub const PqRegistrationPositionsCache = struct {
     allocator: Allocator,
     rc: ?*PqRegistrationPositionsRc = null,
