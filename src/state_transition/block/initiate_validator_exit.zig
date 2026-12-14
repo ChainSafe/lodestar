@@ -7,6 +7,7 @@ const types = @import("consensus_types");
 const c = @import("constants");
 const FAR_FUTURE_EPOCH = c.FAR_FUTURE_EPOCH;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const computeExitEpochAndUpdateChurn = @import("../utils/epoch.zig").computeExitEpochAndUpdateChurn;
 const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
 
@@ -34,6 +35,7 @@ pub fn initiateValidatorExit(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     validator: *types.phase0.Validator.TreeView,
     validator_index: types.primitive.ValidatorIndex.Type,
     diag: ?*Diagnostics,
@@ -73,5 +75,5 @@ pub fn initiateValidatorExit(
         try Diagnostics.fail(diag, error.Overflow, "validator_index={d} exit_epoch={d} min_validator_withdrawability_delay={d}", .{ validator_index, exit_epoch, delay });
     try validator.set("withdrawable_epoch", withdrawable_epoch);
 
-    try removeValidatorPqRegistration(fork, epoch_cache, state, validator_index);
+    try removeValidatorPqRegistration(fork, state, pq_registration_positions, validator_index);
 }

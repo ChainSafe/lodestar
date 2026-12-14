@@ -22,8 +22,8 @@ import {removeValidatorPqRegistration} from "../../../src/util/heze.js";
 import {interopSecretKey} from "../../../src/util/interop.js";
 
 // PERF: The registrations of a state grow with the number of registered validators, up to the whole validator set.
-// Requests, exits and overwrites look up one validator, so they must not depend on that number, except for
-// removing a registration, which keeps the list order and rewrites every later entry.
+// Requests, exits and overwrites look up one validator and a removal only moves the last registration, so they must
+// not depend on that number.
 
 const requestCount = 1024;
 const exitCount = MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD;
@@ -174,7 +174,7 @@ for (const registrationCount of [100_000]) {
       maxWarmUpRuns: 1,
       beforeEach: () => {
         const state = warmState.clone();
-        state.epochCtx.pqRegistrationPositions = null;
+        state.pqRegistrationPositions = null;
         return state;
       },
       fn: (state) => removeValidatorPqRegistration(state, unregisteredExiter(0)),

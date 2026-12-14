@@ -106,7 +106,7 @@ const Fixture = struct {
             .validator_pubkey = self.validator_pubkeys[validator_index],
             .pq_data = pq_data,
         };
-        try processValidatorPqRegistrationRequest(.heze, io, cached.epoch_cache, cached.state.castToFork(.heze), &request);
+        try processValidatorPqRegistrationRequest(.heze, io, cached.epoch_cache, cached.state.castToFork(.heze), &cached.pq_registration_positions, &request);
     }
 };
 
@@ -121,7 +121,7 @@ fn expectRegistrations(cached: *CachedBeaconState, expected: []const Registratio
     for (expected, actual, 0..) |want, got, position| {
         try std.testing.expectEqual(want.validator_index, got.validator_index);
         try std.testing.expectEqualSlices(u8, &want.pq_data, &got.pq_data);
-        const indexed = cached.epoch_cache.pq_registration_positions.?.instance.get(want.validator_index);
+        const indexed = cached.pq_registration_positions.rc.?.instance.get(want.validator_index);
         try std.testing.expectEqual(@as(?usize, position), indexed);
     }
 }
@@ -139,16 +139,16 @@ test "Heze PQ registration positions are copied on write between cloned states" 
         child.deinit();
         std.testing.allocator.destroy(child);
     }
-    try std.testing.expectEqual(parent.epoch_cache.pq_registration_positions.?, child.epoch_cache.pq_registration_positions.?);
+    try std.testing.expectEqual(parent.pq_registration_positions.rc.?, child.pq_registration_positions.rc.?);
 
     try fixture.register(child, 1, pqData(0xa1, 1));
-    try removeValidatorPqRegistration(.heze, child.epoch_cache, child.state.castToFork(.heze), 0);
+    try removeValidatorPqRegistration(.heze, child.state.castToFork(.heze), &child.pq_registration_positions, 0);
 
-    try std.testing.expect(parent.epoch_cache.pq_registration_positions.? != child.epoch_cache.pq_registration_positions.?);
+    try std.testing.expect(parent.pq_registration_positions.rc.? != child.pq_registration_positions.rc.?);
     try expectRegistrations(parent, &.{.{ .validator_index = 0, .pq_data = pqData(0xa0, 1) }});
-    try std.testing.expectEqual(@as(?usize, null), parent.epoch_cache.pq_registration_positions.?.instance.get(1));
+    try std.testing.expectEqual(@as(?usize, null), parent.pq_registration_positions.rc.?.instance.get(1));
     try expectRegistrations(child, &.{.{ .validator_index = 1, .pq_data = pqData(0xa1, 1) }});
-    try std.testing.expectEqual(@as(?usize, null), child.epoch_cache.pq_registration_positions.?.instance.get(0));
+    try std.testing.expectEqual(@as(?usize, null), child.pq_registration_positions.rc.?.instance.get(0));
 }
 
 test "Heze PQ registration positions grow with the allocator that owns them" {
@@ -165,11 +165,11 @@ test "Heze PQ registration positions grow with the allocator that owns them" {
     defer arena.deinit();
     const child = try parent.clone(arena.allocator(), .{});
     defer child.deinit();
-    parent.epoch_cache.pq_registration_positions.?.unref();
-    parent.epoch_cache.pq_registration_positions = null;
+    parent.pq_registration_positions.rc.?.unref();
+    parent.pq_registration_positions.rc = null;
 
     // A validator past the capacity of the positions makes them grow
-    const new_index = child.epoch_cache.pq_registration_positions.?.instance.positions.capacity;
+    const new_index = child.pq_registration_positions.rc.?.instance.positions.capacity;
     const state = child.state.castToFork(.heze);
     var validators = try state.validators();
     for (validator_count..new_index) |i| {
@@ -197,7 +197,7 @@ test "Heze PQ registration positions grow with the allocator that owns them" {
         .validator_pubkey = pubkey,
         .pq_data = pqData(0xa4, 1),
     };
-    try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &request);
+    try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &child.pq_registration_positions, &request);
     try expectRegistrations(child, &.{
         .{ .validator_index = 0, .pq_data = pqData(0xa0, 1) },
         .{ .validator_index = new_index, .pq_data = pqData(0xa4, 1) },
@@ -219,7 +219,7 @@ test "Heze PQ registration positions are rebuilt for a clone that dropped uncomm
 
     // Cloning drops the uncommitted registration from both states, so validator 0 holds no key
     try fixture.register(child, 1, pqData(0xa0, 2));
-    try removeValidatorPqRegistration(.heze, child.epoch_cache, child.state.castToFork(.heze), 0);
+    try removeValidatorPqRegistration(.heze, child.state.castToFork(.heze), &child.pq_registration_positions, 0);
     try fixture.register(parent, 2, pqData(0xa2, 1));
 
     try expectRegistrations(parent, &.{.{ .validator_index = 2, .pq_data = pqData(0xa2, 1) }});
@@ -236,12 +236,12 @@ test "Heze exit of a validator without a PQ registration leaves the registration
     try fixture.register(cached, 0, pqData(0xa0, 1));
     try state.commit();
     const root_before = (try state.hashTreeRoot()).*;
-    const positions_before = cached.epoch_cache.pq_registration_positions.?;
+    const positions_before = cached.pq_registration_positions.rc.?;
 
-    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 2);
+    try removeValidatorPqRegistration(.heze, state, &cached.pq_registration_positions, 2);
     try state.commit();
     try std.testing.expectEqualSlices(u8, &root_before, try state.hashTreeRoot());
-    try std.testing.expectEqual(positions_before, cached.epoch_cache.pq_registration_positions.?);
+    try std.testing.expectEqual(positions_before, cached.pq_registration_positions.rc.?);
 }
 
 test "Heze PQ registration positions follow swap-and-pop removal and overwrites" {
@@ -255,16 +255,16 @@ test "Heze PQ registration positions follow swap-and-pop removal and overwrites"
     try fixture.register(cached, 1, pqData(0xa1, 1));
     try fixture.register(cached, 2, pqData(0xa2, 1));
     try fixture.register(cached, 3, pqData(0xa3, 1));
-    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 0);
-    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 2);
+    try removeValidatorPqRegistration(.heze, state, &cached.pq_registration_positions, 0);
+    try removeValidatorPqRegistration(.heze, state, &cached.pq_registration_positions, 2);
     try fixture.register(cached, 3, pqData(0xa3, 2));
     try expectRegistrations(cached, &.{
         .{ .validator_index = 3, .pq_data = pqData(0xa3, 2) },
         .{ .validator_index = 1, .pq_data = pqData(0xa1, 1) },
     });
 
-    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 3);
-    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 1);
+    try removeValidatorPqRegistration(.heze, state, &cached.pq_registration_positions, 3);
+    try removeValidatorPqRegistration(.heze, state, &cached.pq_registration_positions, 1);
     try expectRegistrations(cached, &.{});
 
     try fixture.register(cached, 2, pqData(0xa2, 2));
@@ -285,7 +285,7 @@ test "Heze PQ public keys are only unavailable while another validator holds the
     try fixture.register(cached, 1, pqData(0xa0, 2));
     // Validator 2's key becomes available once its registration is removed
     try fixture.register(cached, 2, pqData(0xc0, 1));
-    try removeValidatorPqRegistration(.heze, cached.epoch_cache, state, 2);
+    try removeValidatorPqRegistration(.heze, state, &cached.pq_registration_positions, 2);
     try fixture.register(cached, 3, pqData(0xc0, 2));
 
     try expectRegistrations(cached, &.{

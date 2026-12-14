@@ -1,6 +1,6 @@
 //! Lookups over `validator_pq_registrations` that outlive a block.
 //!
-//! `PqRegistrationPositions` belongs to one state and is shared copy-on-write through `EpochCache`:
+//! `PqRegistrationPositions` belongs to one state and is shared copy-on-write through `CachedBeaconState`:
 //! it holds the position of each validator's registration, so exits and overwrites find it without a scan.
 //!
 //! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
@@ -149,6 +149,21 @@ pub const PqRegistrationPositions = struct {
 };
 
 pub const PqRegistrationPositionsRc = RefCount(PqRegistrationPositions);
+
+/// Positions of one state's validator PQ registrations, built on first use and shared by clones until one changes them
+pub const PqRegistrationPositionsCache = struct {
+    allocator: Allocator,
+    rc: ?*PqRegistrationPositionsRc = null,
+
+    pub fn clone(self: *const PqRegistrationPositionsCache, allocator: Allocator) PqRegistrationPositionsCache {
+        return .{ .allocator = allocator, .rc = if (self.rc) |rc| rc.ref() else null };
+    }
+
+    pub fn deinit(self: *PqRegistrationPositionsCache) void {
+        if (self.rc) |rc| rc.unref();
+        self.* = undefined;
+    }
+};
 
 test {
     _ = @import("pq_registration_cache_test.zig");

@@ -3,6 +3,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegisteredByOther;
 const upsertValidatorPqRegistration = @import("../utils/heze.zig").upsertValidatorPqRegistration;
 const c = @import("constants");
@@ -13,6 +14,7 @@ pub fn processValidatorPqRegistrationRequest(
     io: std.Io,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     request: *const ForkTypes(fork).ValidatorPQRegistrationRequest.Type,
 ) !void {
     const validator_index = epoch_cache.pubkey_cache.get(io, request.validator_pubkey) orelse return;
@@ -26,6 +28,6 @@ pub fn processValidatorPqRegistrationRequest(
     if (!hasExecutionWithdrawalCredential(withdrawal_credentials)) return;
     if (!std.mem.eql(u8, withdrawal_credentials[12..], &request.source_address)) return;
 
-    if (try isPqPubkeyRegisteredByOther(fork, io, epoch_cache, state, validator_index, request.pq_data[0..36].*)) return;
-    try upsertValidatorPqRegistration(fork, io, epoch_cache, state, validator_index, request.pq_data);
+    if (try isPqPubkeyRegisteredByOther(fork, io, epoch_cache, state, pq_registration_positions, validator_index, request.pq_data[0..36].*)) return;
+    try upsertValidatorPqRegistration(fork, io, epoch_cache, state, pq_registration_positions, validator_index, request.pq_data);
 }
