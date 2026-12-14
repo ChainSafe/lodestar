@@ -332,6 +332,11 @@ type TypesByFork = {
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: gloas.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelopeContents: gloas.SignedExecutionPayloadEnvelopeContents;
+    ExecutionPayloadHeaderEnvelope: gloas.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -354,7 +359,7 @@ type TypesByFork = {
     BlindedBeaconBlockBody: electra.BlindedBeaconBlockBody;
     SignedBlindedBeaconBlock: electra.SignedBlindedBeaconBlock;
     ExecutionPayload: gloas.ExecutionPayload;
-    NewPayloadRequest: gloas.NewPayloadRequest;
+    NewPayloadRequest: heze.NewPayloadRequest;
     ExecutionPayloadHeader: deneb.ExecutionPayloadHeader;
     BuilderBid: electra.BuilderBid;
     SignedBuilderBid: electra.SignedBuilderBid;
@@ -372,8 +377,13 @@ type TypesByFork = {
     AttesterSlashing: gloas.AttesterSlashing;
     AggregateAndProof: gloas.AggregateAndProof;
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
-    ExecutionRequests: gloas.ExecutionRequests;
+    ExecutionRequests: heze.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: heze.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: heze.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelopeContents: heze.SignedExecutionPayloadEnvelopeContents;
+    ExecutionPayloadHeaderEnvelope: heze.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: heze.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -443,3 +453,13 @@ export type AttesterSlashing<F extends ForkName = ForkAll> = TypesByFork[F]["Att
 export type AggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["AggregateAndProof"];
 export type SignedAggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["SignedAggregateAndProof"];
 export type ExecutionPayloadBid<F extends ForkPostGloas = ForkPostGloas> = TypesByFork[F]["ExecutionPayloadBid"];
+export type ExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["ExecutionPayloadEnvelope"];
+export type SignedExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadEnvelope"];
+export type SignedExecutionPayloadEnvelopeContents<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadEnvelopeContents"];
+export type ExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["ExecutionPayloadHeaderEnvelope"];
+export type SignedExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadHeaderEnvelope"];

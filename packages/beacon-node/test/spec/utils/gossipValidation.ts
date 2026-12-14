@@ -309,7 +309,10 @@ function importBlockPayload(
   payloadName: string,
   payloadStatus: MetaPayloadStatus | undefined
 ): void {
-  const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(loadSszSnappy(testCaseDir, payloadName));
+  const envelopeType = isForkPostGloas(fork)
+    ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+    : ssz.gloas.SignedExecutionPayloadEnvelope;
+  const envelope = envelopeType.deserialize(loadSszSnappy(testCaseDir, payloadName));
   const {payload} = envelope.message;
   chain.seenPayloadEnvelopeInputCache
     .add({
@@ -810,9 +813,10 @@ async function validateMessageForTopic(
     }
 
     case GossipType.execution_payload: {
-      const signedEnvelope = rejectOnInvalidSerializedBytes(() =>
-        ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(bytes)
-      );
+      const envelopeType = isForkPostGloas(fork)
+        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+        : ssz.gloas.SignedExecutionPayloadEnvelope;
+      const signedEnvelope = rejectOnInvalidSerializedBytes(() => envelopeType.deserialize(bytes));
       const blockRootHex = toRootHex(signedEnvelope.message.beaconBlockRoot);
 
       if (failedBlockRoots.has(blockRootHex)) {

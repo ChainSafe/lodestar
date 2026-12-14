@@ -2,6 +2,7 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const BeaconState = @import("fork_types").BeaconState;
 const types = @import("consensus_types");
 const c = @import("constants");
@@ -19,6 +20,7 @@ pub fn processVoluntaryExit(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     signed_voluntary_exit: *const SignedVoluntaryExit,
     verify_signature: bool,
     diag: ?*Diagnostics,
@@ -40,7 +42,7 @@ pub fn processVoluntaryExit(
     );
     var validators = try state.validators();
     const validator = try validators.get(@intCast(signed_voluntary_exit.message.validator_index));
-    try initiateValidatorExit(fork, config, epoch_cache, state, validator, signed_voluntary_exit.message.validator_index, diag);
+    try initiateValidatorExit(fork, config, epoch_cache, state, pq_registration_positions, validator, signed_voluntary_exit.message.validator_index, diag);
 }
 
 pub fn isValidVoluntaryExit(

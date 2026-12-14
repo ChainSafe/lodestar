@@ -108,6 +108,7 @@ pub fn processSlots(
                         config,
                         epoch_cache,
                         state.castToFork(f),
+                        &cached_state.pq_registration_positions,
                         &epoch_transition_cache,
                         diag,
                     );
@@ -309,6 +310,7 @@ pub fn stateTransition(
                             post_state.castToFork(f),
                             &post_cached_state.proposer_rewards,
                             &post_cached_state.slashings_cache,
+                            &post_cached_state.pq_registration_positions,
                             bt,
                             block.castToFork(bt, f),
                             opts.block_external_data,

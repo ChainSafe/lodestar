@@ -223,7 +223,7 @@ describe("ExecutionEngine / http", () => {
 
     returnValue = response;
 
-    const res = await executionEngine.getPayloadBodiesByHashV2(reqBlockHashes);
+    const res = await executionEngine.getPayloadBodiesByHashV2(reqBlockHashes, ForkName.gloas);
 
     expect(reqJsonRpcPayload).toEqual({
       jsonrpc: "2.0",

@@ -27,6 +27,7 @@ pub const Operation = enum {
     bls_to_execution_change,
     builder_deposit_request,
     builder_exit_request,
+    builder_pq_registration_request,
     consolidation_request,
     deposit,
     deposit_request,
@@ -37,6 +38,7 @@ pub const Operation = enum {
     proposer_slashing,
     sync_aggregate,
     sync_aggregate_random,
+    validator_pq_registration_request,
     voluntary_exit,
     voluntary_exit_churn,
     withdrawal_request,
@@ -62,6 +64,7 @@ pub const Operation = enum {
             .bls_to_execution_change => "SignedBLSToExecutionChange",
             .builder_deposit_request => "BuilderDepositRequest",
             .builder_exit_request => "BuilderExitRequest",
+            .builder_pq_registration_request => "BuilderPQRegistrationRequest",
             .consolidation_request => "ConsolidationRequest",
             .deposit => "Deposit",
             .deposit_request => "DepositRequest",
@@ -71,6 +74,7 @@ pub const Operation = enum {
             .payload_attestation => "PayloadAttestation",
             .proposer_slashing => "ProposerSlashing",
             .sync_aggregate, .sync_aggregate_random => "SyncAggregate",
+            .validator_pq_registration_request => "ValidatorPQRegistrationRequest",
             .voluntary_exit, .voluntary_exit_churn => "SignedVoluntaryExit",
             .withdrawal_request => "WithdrawalRequest",
             .withdrawals => "ExecutionPayload",
@@ -192,6 +196,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
+                        &cached_state.pq_registration_positions,
                         current_epoch,
                         &self.op,
                         verify,
@@ -216,10 +221,15 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 },
                 .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
+                .builder_pq_registration_request => {
+                    var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
+                    defer indexed_builder.deinit();
+                    try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op, &indexed_builder);
+                },
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &self.op);
+                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op);
                 },
                 .deposit => {
                     const config = cached_state.config;
@@ -252,7 +262,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, allocator, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
                 .parent_execution_payload => {
                     const block = BeaconBlock(.full, fork){ .inner = self.op };
-                    try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &block, diag);
+                    try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &block, diag);
                 },
                 // Standalone payload-attestation vectors include invalid signatures
                 // without bls_setting metadata, matching Lodestar's operation runner.
@@ -269,6 +279,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
+                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -289,6 +300,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
+                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -298,6 +310,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         config,
                         epoch_cache,
                         state,
+                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -306,7 +319,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &self.op, diag);
+                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op, diag);
                 },
                 .withdrawals => {
                     const epoch_cache = cached_state.epoch_cache;
