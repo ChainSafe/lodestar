@@ -485,12 +485,12 @@ test "engine retirement preserves a CID reused by another connection" {
     const replacement = try pair.dial();
     try std.testing.expect(first.index != replacement.index);
     try std.testing.expect(cid.eql(&pair.client.registry.slots[replacement.index].scid));
-    try std.testing.expectEqual(@as(?u16, replacement.index), pair.client.registry.findRoute(&cid));
+    try std.testing.expectEqual(pair.client.registry.liveView(replacement), pair.client.registry.findRoute(&cid));
     var events: [2]Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), pair.client.pollEvents(&events));
     try std.testing.expectEqual(Engine.CloseReason.send_failed, try expectClosed(events[0], first, .outbound, null));
     pair.client.releaseReported();
-    try std.testing.expectEqual(@as(?u16, replacement.index), pair.client.registry.findRoute(&cid));
+    try std.testing.expectEqual(pair.client.registry.liveView(replacement), pair.client.registry.findRoute(&cid));
     try std.testing.expectEqual(@as(usize, 1), pair.client.registry.routes.count);
 
     try pair.pump();

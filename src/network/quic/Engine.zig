@@ -507,7 +507,7 @@ pub fn receive(
     if (std.meta.activeTag(to.*) != std.meta.activeTag(from.*)) return .dropped;
     const header = binding.Header.parse(datagram, &self.header_token) catch
         return .dropped;
-    if (self.registry.connectionForCid(&header.dcid)) |slot| {
+    if (self.registry.findRoute(&header.dcid)) |slot| {
         if (!self.feed(slot, datagram, from, to, false)) return .dropped;
         return .{ .accepted = self.registry.toHandle(slot) };
     }

@@ -180,11 +180,11 @@ fn unlink(self: *Registry, index: u16) void {
     self.timers.clear(index);
 }
 
-pub fn findRoute(self: *const Registry, cid: *const binding.Cid) ?u16 {
+pub fn findRoute(self: *const Registry, cid: *const binding.Cid) ?*Connection {
     const index = self.routes.find(cid) orelse return null;
     assert(index < self.slots.len);
     assert(self.slots[index].state != .free);
-    return index;
+    return &self.slots[index];
 }
 
 pub fn addRoute(self: *Registry, index: u16) RouteTable.Error!void {
@@ -248,11 +248,6 @@ pub fn getSendable(self: *const Registry, index: u16) ?*Connection {
 pub fn sendOwner(self: *const Registry, index: u16) ?types.Handle {
     const slot = self.getSendable(index) orelse return null;
     return self.toHandle(slot);
-}
-
-pub fn connectionForCid(self: *const Registry, cid: *const binding.Cid) ?*Connection {
-    const index = self.findRoute(cid) orelse return null;
-    return &self.slots[index];
 }
 
 /// The only open connection with this peer address, or null when none or several match.
@@ -451,16 +446,6 @@ pub fn noteEvents(self: *Registry, slot: *Connection) void {
     }
 }
 
-pub fn isPending(self: *const Registry, slot: *const Connection) bool {
-    _ = self.indexOf(slot);
-    return slot.pending_link.linked;
-}
-
-pub fn isDirty(self: *const Registry, slot: *const Connection) bool {
-    _ = self.indexOf(slot);
-    return slot.dirty_link.linked;
-}
-
 /// Moves every due timer key onto `pending` and returns how many it moved.
 pub fn pendDue(self: *Registry, now_ns: u64) u64 {
     var moved: u64 = 0;
@@ -502,10 +487,6 @@ pub fn requeueDirty(self: *Registry, index: u16, drained: bool) *Connection {
         if (!drained and live) self.dirty.append(self.slots, "dirty_link", index);
     }
     return slot;
-}
-
-pub fn deadlineOf(self: *const Registry, slot: *const Connection) ?u64 {
-    return self.timers.get(self.indexOf(slot));
 }
 
 pub fn setDeadline(self: *Registry, slot: *const Connection, deadline: ?u64) void {
