@@ -188,7 +188,7 @@ pub fn processSlots(
             if (state_epoch == config.chain.IZAR_FORK_EPOCH) {
                 step = "upgradeStateToIzar";
                 const heze_state = try state.tryCastToFork(.heze);
-                const upgraded = try upgradeStateToIzar(config, heze_state);
+                const upgraded = try upgradeStateToIzar(allocator, io, config, epoch_cache, &cached_state.pq_registration_positions, heze_state, diag);
                 state.* = .{ .izar = upgraded.inner };
             }
 

@@ -28,6 +28,7 @@ const computeActivationExitEpoch = @import("../utils/epoch.zig").computeActivati
 const effectiveBalanceIncrementsInit = @import("./effective_balance_increments.zig").effectiveBalanceIncrementsInit;
 const getTotalSlashingsByIncrement = @import("../epoch/process_slashings.zig").getTotalSlashingsByIncrement;
 const computeEpochShuffling = @import("../utils/epoch_shuffling.zig").computeEpochShuffling;
+const computeEpochShufflingForFork = @import("../utils/epoch_shuffling.zig").computeEpochShufflingForFork;
 const getSeed = @import("../utils/seed.zig").getSeed;
 const computeProposers = @import("../utils/seed.zig").computeProposers;
 const SyncCommitteeCacheRc = @import("./sync_committee_cache.zig").SyncCommitteeCacheRc;
@@ -151,6 +152,25 @@ pub const EpochCache = struct {
         errdefer allocator.destroy(rc);
 
         const epoch_shuffling = try computeEpochShuffling(allocator, io, state, active_indices, epoch);
+        rc.init(allocator, epoch_shuffling);
+        return rc;
+    }
+
+    /// Takes the indices out of `active_indices` on success
+    fn initEpochShufflingRcForFork(
+        comptime fork: ForkSeq,
+        allocator: Allocator,
+        io: std.Io,
+        state: *BeaconState(fork),
+        active_indices: *std.ArrayList(u32),
+        epoch: Epoch,
+    ) !*EpochShufflingRc {
+        const rc = try allocator.create(EpochShufflingRc);
+        errdefer allocator.destroy(rc);
+
+        const indices = try active_indices.toOwnedSlice(allocator);
+        errdefer allocator.free(indices);
+        const epoch_shuffling = try computeEpochShufflingForFork(fork, allocator, io, state, indices, epoch);
         rc.init(allocator, epoch_shuffling);
         return rc;
     }
@@ -646,6 +666,48 @@ pub const EpochCache = struct {
         self.current_target_unslashed_balance_increments = 0;
         self.epoch = computeEpochAtSlot(slot);
         self.sync_period = computeSyncPeriodAtEpoch(self.epoch);
+    }
+
+    /// Computes again what depends on the active validators of the current and the next epoch. An epoch transition
+    /// never changes those validators, an upgrade that exits validators at once does
+    pub fn resetActiveValidators(self: *EpochCache, comptime fork: ForkSeq, io: std.Io, state: *BeaconState(fork)) !void {
+        const allocator = self.allocator;
+        const next_epoch = self.epoch + 1;
+        const validators = try state.validatorsPtrSlice(allocator);
+        defer allocator.free(validators);
+        const effective_balance_increments = self.effective_balance_increments.get().items;
+
+        var current_active_indices: std.ArrayList(u32) = .empty;
+        defer current_active_indices.deinit(allocator);
+        var next_active_indices: std.ArrayList(u32) = .empty;
+        defer next_active_indices.deinit(allocator);
+        var total_active_balance_increments: u64 = 0;
+        for (validators, 0..) |validator, i| {
+            if (isActiveValidator(validator, self.epoch)) {
+                try current_active_indices.append(allocator, @intCast(i));
+                total_active_balance_increments += effective_balance_increments[i];
+            }
+            if (isActiveValidator(validator, next_epoch)) try next_active_indices.append(allocator, @intCast(i));
+        }
+        const active_count = current_active_indices.items.len;
+
+        const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
+        errdefer current_shuffling.unref();
+        const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
+
+        self.current_shuffling.unref();
+        self.current_shuffling = current_shuffling;
+        self.next_shuffling.unref();
+        self.next_shuffling = next_shuffling;
+
+        self.churn_limit = getChurnLimit(self.config, active_count);
+        self.activation_churn_limit = getActivationChurnLimit(self.config, fork, active_count);
+        // Spec: `EFFECTIVE_BALANCE_INCREMENT` Gwei minimum to avoid divisions by zero
+        self.total_active_balance_increments = @max(1, total_active_balance_increments);
+        self.sync_participant_reward = computeSyncParticipantReward(self.total_active_balance_increments);
+        const sync_participant_reward_f64: f64 = @floatFromInt(self.sync_participant_reward);
+        self.sync_proposer_reward = @intFromFloat(std.math.floor(sync_participant_reward_f64 * proposer_weight_factor));
+        self.base_reward_per_increment = computeBaseRewardPerIncrement(self.total_active_balance_increments);
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.

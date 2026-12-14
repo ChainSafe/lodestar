@@ -1,3 +1,7 @@
+const ssz = @import("ssz");
+const p = @import("primitive.zig");
+const c = @import("constants");
+const preset = @import("preset").preset;
 const heze = @import("heze.zig");
 
 pub const Fork = heze.Fork;
@@ -135,4 +139,52 @@ pub const SignedExecutionPayloadBid = heze.SignedExecutionPayloadBid;
 pub const BeaconBlockBody = heze.BeaconBlockBody;
 pub const BeaconBlock = heze.BeaconBlock;
 pub const SignedBeaconBlock = heze.SignedBeaconBlock;
-pub const BeaconState = heze.BeaconState;
+/// One VRF root per validator, taken from its PQ registration at the upgrade
+pub const ValidatorVrfRoots = ssz.FixedProgressiveListType(p.Bytes36, .{});
+
+/// The PQ registrations of Heze are consumed by the upgrade, so their lists leave gaps
+pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
+    genesis_time: p.Uint64,
+    genesis_validators_root: p.Root,
+    slot: p.Slot,
+    fork: Fork,
+    latest_block_header: BeaconBlockHeader,
+    block_roots: HistoricalBlockRoots,
+    state_roots: HistoricalStateRoots,
+    historical_roots: ssz.FixedListType(p.Root, preset.HISTORICAL_ROOTS_LIMIT, .{}),
+    validators: Validators,
+    balances: Balances,
+    randao_mixes: ssz.FixedVectorType(p.Bytes32, preset.EPOCHS_PER_HISTORICAL_VECTOR, .{}),
+    slashings: ssz.FixedVectorType(p.Gwei, preset.EPOCHS_PER_SLASHINGS_VECTOR, .{}),
+    previous_epoch_participation: EpochParticipation,
+    current_epoch_participation: EpochParticipation,
+    justification_bits: ssz.BitVectorType(c.JUSTIFICATION_BITS_LENGTH),
+    previous_justified_checkpoint: Checkpoint,
+    current_justified_checkpoint: Checkpoint,
+    finalized_checkpoint: Checkpoint,
+    inactivity_scores: InactivityScores,
+    current_sync_committee: SyncCommittee,
+    next_sync_committee: SyncCommittee,
+    latest_block_hash: p.Bytes32,
+    next_withdrawal_index: p.WithdrawalIndex,
+    next_withdrawal_validator_index: p.ValidatorIndex,
+    historical_summaries: ssz.FixedListType(HistoricalSummary, preset.HISTORICAL_ROOTS_LIMIT, .{}),
+    deposit_balance_to_consume: p.Gwei,
+    exit_balance_to_consume: p.Gwei,
+    earliest_exit_epoch: p.Epoch,
+    consolidation_balance_to_consume: p.Gwei,
+    earliest_consolidation_epoch: p.Epoch,
+    pending_deposits: PendingDeposits,
+    pending_partial_withdrawals: PendingPartialWithdrawals,
+    pending_consolidations: PendingConsolidations,
+    proposer_lookahead: ProposerLookahead,
+    builders: Builders,
+    next_withdrawal_builder_index: BuilderIndex,
+    execution_payload_availability: ssz.BitVectorType(preset.SLOTS_PER_HISTORICAL_ROOT),
+    builder_pending_payments: BuilderPendingPayments,
+    builder_pending_withdrawals: BuilderPendingWithdrawals,
+    latest_execution_payload_bid: ExecutionPayloadBid,
+    payload_expected_withdrawals: Withdrawals,
+    ptc_window: PtcWindow,
+    validator_vrf_roots: ValidatorVrfRoots,
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1 });

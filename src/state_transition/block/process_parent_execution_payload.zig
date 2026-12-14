@@ -169,7 +169,7 @@ pub fn applyParentExecutionPayload(
         try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation);
     }
 
-    const has_builder_pq_registrations = if (comptime fork.gte(.heze))
+    const has_builder_pq_registrations = if (comptime fork == .heze)
         requests.builder_pq_registrations.items.len > 0
     else
         false;
@@ -192,7 +192,8 @@ pub fn applyParentExecutionPayload(
         }
     }
 
-    if (comptime fork.gte(.heze)) {
+    // The Izar upgrade consumes the registrations, requests after it are ignored
+    if (comptime fork == .heze) {
         for (requests.validator_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
             try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, pq_registration_positions, request);
