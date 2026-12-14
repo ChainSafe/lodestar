@@ -13,7 +13,7 @@ const getConfig = @import("../test_utils/generate_state.zig").getConfig;
 const interopPubkeysCached = @import("../test_utils/interop_pubkeys.zig").interopPubkeysCached;
 const processSlots = @import("../state_transition.zig").processSlots;
 const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
-const padPqPubkey = @import("upgrade_state_to_izar.zig").padPqPubkey;
+const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegisteredByOther;
 
 const io = std.testing.io;
 const upgrade_epoch = 5;
@@ -187,6 +187,11 @@ fn isRegistered(validator_index: u64) bool {
     return validator_index < registered_count;
 }
 
+fn expectPqPubkey(pq_pubkey: *const [36]u8, pubkey: *const [48]u8) !void {
+    try std.testing.expectEqualSlices(u8, &@as([12]u8, @splat(0)), pubkey[0..12]);
+    try std.testing.expectEqualSlices(u8, pq_pubkey, pubkey[12..48]);
+}
+
 test "Izar upgrade gives validators and builders with a finalized PQ registration their PQ public key and exits the others" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
@@ -213,7 +218,7 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
     for (validators, vrf_roots, 0..) |validator, vrf_root, i| {
         if (isRegistered(i)) {
             const pq_data = pqData(i);
-            try std.testing.expectEqualSlices(u8, &padPqPubkey(pq_data[0..36]), &validator.pubkey);
+            try expectPqPubkey(pq_data[0..36], &validator.pubkey);
             try std.testing.expectEqualSlices(u8, pq_data[36..72], &vrf_root);
             try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, validator.exit_epoch);
             try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, validator.withdrawable_epoch);
@@ -234,7 +239,7 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
     var builders_view = try state.inner.get("builders");
     const builders = try builders_view.getAllReadonlyValues(std.testing.allocator);
     defer std.testing.allocator.free(builders);
-    try std.testing.expectEqualSlices(u8, &padPqPubkey(&builderPqData(registered_builder)), &builders[registered_builder].pubkey);
+    try expectPqPubkey(&builderPqData(registered_builder), &builders[registered_builder].pubkey);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builders[registered_builder].withdrawable_epoch);
     for ([_]usize{ unfinalized_builder, unregistered_builder }) |i| {
         try std.testing.expectEqualSlices(u8, &builderPubkey(i), &builders[i].pubkey);
@@ -255,6 +260,19 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     try cached.state.castToFork(.heze).inner.getValue(std.testing.allocator, "ptc_window", heze_window);
     const previous_committees = heze_window[preset.SLOTS_PER_EPOCH..][0..preset.SLOTS_PER_EPOCH];
     try std.testing.expectEqual(validator_count - 2, epoch_cache.getActiveIndicesAtEpoch(upgrade_epoch).?.len);
+
+    // A registration request in Heze fills both caches of registrations
+    _ = try isPqPubkeyRegisteredByOther(
+        .heze,
+        io,
+        epoch_cache,
+        cached.state.castToFork(.heze),
+        &cached.pq_registration_positions,
+        unregistered_index,
+        pqData(unregistered_index)[0..36].*,
+    );
+    try std.testing.expect(cached.pq_registration_positions.rc != null);
+    try std.testing.expect(fixture.pubkeys.pq_registrants.countUnlocked() > 0);
 
     try fixture.upgrade();
     const state = cached.state.castToFork(.izar);

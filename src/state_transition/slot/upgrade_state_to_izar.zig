@@ -29,7 +29,7 @@ const computeProposers = seed_utils.computeProposers;
 
 /// A PQ public key in the 48 bytes of a BLS public key. A compressed BLS public key has the top bit of its first
 /// byte set, so it never equals a padded PQ public key
-pub fn padPqPubkey(pq_pubkey: *const [36]u8) [48]u8 {
+fn padPqPubkey(pq_pubkey: *const [36]u8) [48]u8 {
     var pubkey: [48]u8 = @splat(0);
     @memcpy(pubkey[12..], pq_pubkey);
     return pubkey;
