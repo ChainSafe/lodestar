@@ -103,7 +103,6 @@ pub fn init(
 }
 
 pub fn deinit(self: *ActiveCalls, allocator: std.mem.Allocator) void {
-    for (self.entries) |*entry| clearEntry(entry);
     allocator.free(self.entries);
     self.* = undefined;
 }
@@ -120,7 +119,6 @@ pub fn begin(
     if (self.isPeerBusy(&peer.node_id)) return error.PeerBusy;
     const expected = try expectedResponse(request);
     var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
-    defer std.crypto.secureZero(u8, &encoded);
     const request_bytes = try request.encode(&encoded);
     if (request_bytes.len > request_capacity) return error.RequestTooLarge;
     const index = try self.availableIndex();
@@ -311,7 +309,7 @@ pub fn checkResponseNonce(
 
 pub fn cancel(self: *ActiveCalls, handle: Handle) bool {
     if (self.get(handle) == null) return false;
-    clearEntry(&self.entries[handle.index]);
+    self.entries[handle.index] = null;
     self.refreshDeadline();
     return true;
 }
@@ -333,7 +331,7 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
             .peer = entry.peer,
         };
         expired_count += 1;
-        clearEntry(slot);
+        slot.* = null;
     }
     self.refreshDeadline();
     return expired_count;
@@ -385,14 +383,14 @@ fn acceptNodes(
         .accepted_nodes = accepted_nodes,
     };
     if (terminal) {
-        clearEntry(&self.entries[handle.index]);
+        self.entries[handle.index] = null;
         self.refreshDeadline();
     }
     return result;
 }
 
 fn complete(self: *ActiveCalls, handle: Handle, response: Response) MatchResult {
-    clearEntry(&self.entries[handle.index]);
+    self.entries[handle.index] = null;
     self.refreshDeadline();
     return .{ .matched = .{
         .handle = handle,
@@ -483,13 +481,6 @@ fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
     if (state.total != 0 and state.total != total) return error.InvalidResponseCount;
     if (state.received >= total) return error.InvalidResponseCount;
     return total;
-}
-
-fn clearEntry(entry: *?Entry) void {
-    if (entry.*) |*stored| {
-        std.crypto.secureZero(u8, stored.request[0..stored.request_length]);
-    }
-    entry.* = null;
 }
 
 comptime {
