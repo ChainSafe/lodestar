@@ -17,7 +17,7 @@ import {routes} from "@lodestar/api";
 import {BeaconConfig, ChainConfig, ForkBoundary} from "@lodestar/config";
 import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
 import {getSlotDurations} from "@lodestar/state-transition";
-import {SubnetID, ssz} from "@lodestar/types";
+import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
@@ -42,6 +42,12 @@ import {GossipTopicCache, getAllowedTopics, getCoreTopicsAtFork, stringifyGossip
 const GOSSIPSUB_HEARTBEAT_INTERVAL = 0.7 * 1000;
 
 const MAX_OUTBOUND_BUFFER_SIZE = 2 ** 24; // 16MB
+
+/**
+ * Min size of a received message, as compressed on the wire, to send IDONTWANT for it to mesh peers.
+ * Low enough to cover data column sidecars, high enough to skip attestations, aggregates and sync committee messages
+ */
+const IDONTWANT_MIN_DATA_SIZE = 1024;
 
 /**
  * Snappy worst-case compressed length for a payload of `n` bytes
@@ -196,10 +202,7 @@ export class Eth2Gossipsub {
       // if this is false, only publish to mesh peers. If there is not enough GOSSIP_D mesh peers,
       // publish to some more topic peers to make sure we always publish to at least GOSSIP_D peers
       floodPublish: !opts?.disableFloodPublish,
-      // Only send IDONTWANT messages if the message size is larger than this
-      // This should be large enough to not send IDONTWANT for "small" messages
-      // See https://github.com/ChainSafe/lodestar/pull/7077#issuecomment-2383679472
-      idontwantMinDataSize: ssz.gloas.SignedAggregateAndProof.maxSize,
+      idontwantMinDataSize: IDONTWANT_MIN_DATA_SIZE,
     })(modules.libp2p.services.components) as GossipSubInternal;
 
     if (metrics) {

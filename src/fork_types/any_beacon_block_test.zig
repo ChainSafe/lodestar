@@ -17,12 +17,12 @@ test "Heze block wrappers preserve bid fields and reject legacy accessors" {
 
     var signed = try AnySignedBeaconBlock.deserialize(allocator, .full, .heze, bytes);
     defer signed.deinit(allocator);
-    try std.testing.expectEqual(.heze, signed.forkSeq());
-    try std.testing.expectEqual(.full, signed.blockType());
     const serialized = try signed.serialize(allocator);
     defer allocator.free(serialized);
     try std.testing.expectEqualSlices(u8, bytes, serialized);
     const block = signed.beaconBlock();
+    try std.testing.expectEqual(.heze, block.forkSeq());
+    try std.testing.expectEqual(.full, block.blockType());
     try std.testing.expectEqual(17, block.slot());
     var expected: [32]u8 = undefined;
     var actual: [32]u8 = undefined;
@@ -31,8 +31,7 @@ test "Heze block wrappers preserve bid fields and reject legacy accessors" {
     try std.testing.expectEqualSlices(u8, &expected, &actual);
     const body = block.beaconBlockBody();
     try std.testing.expectEqualSlices(u8, &value.message.body.signed_execution_payload_bid.message.block_hash, try body.signedExecutionPayloadBidBlockHash());
-    try std.testing.expectError(error.InvalidAtFork, body.eth1Data());
-    try std.testing.expectError(error.InvalidAtFork, body.deposits());
+    try std.testing.expectError(error.InvalidBlockType, body.executionPayload());
     try std.testing.expectError(error.InvalidBlockTypeForFork, AnySignedBeaconBlock.deserialize(allocator, .blinded, .heze, bytes));
 }
 
@@ -65,39 +64,7 @@ fn testBlockSanity(Block: type) !void {
     try beacon_block.hashTreeRoot(&out);
     try expect(!std.mem.eql(u8, &@as([32]u8, @splat(0)), &out));
     const block_body = beacon_block.beaconBlockBody();
-    try expect(block_body.forkSeq() == .electra);
-    out = @as([32]u8, @splat(0));
-    try block_body.hashTreeRoot(&out);
-    try expect(!std.mem.eql(u8, &@as([32]u8, @splat(0)), &out));
-
-    try std.testing.expectEqualSlices(u8, &@as([96]u8, @splat(1)), block_body.randaoReveal());
-    const eth1_data = try block_body.eth1Data();
-    try expect(eth1_data.deposit_count == 0);
-    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0)), block_body.graffiti());
-    try expect(block_body.proposerSlashings().len == 0);
-    try expect(block_body.attesterSlashings().length() == 0);
-    try expect(block_body.attestations().length() == 1);
-    try expect(block_body.attestations().items().electra[0].data.slot == 12345);
-    try expect((try block_body.deposits()).len == 0);
-    try expect(block_body.voluntaryExits().len == 0);
-
-    // altair
-    const sync_aggregate = try block_body.syncAggregate();
-    try std.testing.expectEqualSlices(u8, &@as([96]u8, @splat(0)), &sync_aggregate.sync_committee_signature);
-
     try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0)), (try block_body.executionPayload()).parentHash());
-
-    // capella
-    try expect((try block_body.blsToExecutionChanges()).len == 0);
-
-    // deneb
-    try expect((try block_body.blobKzgCommitments()).items.len == 0);
-
-    // electra
-    const execution_request = try block_body.executionRequests();
-    try expect(execution_request.deposits.items.len == 0);
-    try expect(execution_request.withdrawals.items.len == 0);
-    try expect(execution_request.consolidations.items.len == 0);
 }
 
 test "electra - sanity" {

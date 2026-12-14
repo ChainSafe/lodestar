@@ -212,7 +212,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 },
                 .bls_to_execution_change => {
                     const config = cached_state.config;
-                    try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, diag);
+                    try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, verify, diag);
                 },
                 .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
