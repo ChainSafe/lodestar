@@ -146,6 +146,7 @@ pub fn startNext(
         return null;
     };
     const candidate = &self.candidates[index];
+    std.debug.assert(self.ip_mode.supports(candidate.peer.address));
     const distances = requestDistances(&self.target, &candidate.peer.node_id);
     const request = message.Message{ .find_node = .{
         .request_id = request_id,
