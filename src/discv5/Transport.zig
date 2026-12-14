@@ -103,7 +103,7 @@ pub fn startCall(
     return started.handle;
 }
 
-pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) (Error || Lookup.Error)!StartResult {
+pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) Error!StartResult {
     const started = try lookup.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
     self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
         const released = if (err == error.DestinationUnreachable)
