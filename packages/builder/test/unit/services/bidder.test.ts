@@ -3,7 +3,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
 import {ForkName, type ForkPostGloas} from "@lodestar/params";
-import {BuilderStatus, ssz} from "@lodestar/types";
+import {BuilderStatus, ssz, sszTypesFor} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {
   Bidder,
@@ -143,6 +143,7 @@ describe("Bidder", () => {
       payloadSource.prepare.mockResolvedValue({sourceId: "el", fork, payloadId: "0x01"});
       payloadSource.getPayload.mockResolvedValue({
         ...mockBuiltPayload({slot, parentHash: parentBlockHash, prevRandao}),
+        executionRequests: sszTypesFor(fork).ExecutionRequests.defaultValue(),
         fork,
       });
       addProposerPreferences();

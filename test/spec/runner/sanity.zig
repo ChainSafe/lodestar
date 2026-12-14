@@ -190,6 +190,7 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
                     .fulu => AnySignedBeaconBlock{ .full_fulu = block },
                     .gloas => AnySignedBeaconBlock{ .full_gloas = block },
                     .heze => AnySignedBeaconBlock{ .full_heze = block },
+                    .izar => AnySignedBeaconBlock{ .full_izar = block },
                 };
                 const input_cached_state = if (result) |res| res else self.pre.cached_state;
                 {

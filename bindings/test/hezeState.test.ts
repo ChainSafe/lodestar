@@ -1,40 +1,29 @@
-import {ContainerType, ProgressiveContainerType} from "@chainsafe/ssz";
 import {ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
 import {createGloasState, gloasConfig} from "./gloasFixture.js";
 
-// Lodestar fe4e7408b4's EIP-8015 layouts, not yet present in the pinned JS release.
-const {
-  eth1Data: _eth1Data,
-  eth1DataVotes: _eth1DataVotes,
-  eth1DepositIndex: _eth1DepositIndex,
-  depositRequestsStartIndex: _depositRequestsStartIndex,
-  ...stateFields
-} = ssz.heze.BeaconState.fields;
-const HEZE_STATE = new ProgressiveContainerType(
-  stateFields,
-  Array.from({length: 46}, (_, index) => ![8, 9, 10, 28].includes(index))
-);
-const {eth1Data: _bodyEth1Data, deposits: _deposits, ...bodyFields} = ssz.heze.BeaconBlockBody.fields;
-const HEZE_BLOCK_BODY = new ProgressiveContainerType(
-  bodyFields,
-  Array.from({length: 13}, (_, index) => ![1, 6].includes(index))
-);
-const HEZE_BLOCK = new ContainerType({...ssz.heze.BeaconBlock.fields, body: HEZE_BLOCK_BODY});
-
 function createNative() {
   const gloas = createGloasState();
+  const {
+    eth1Data: _eth1Data,
+    eth1DataVotes: _eth1DataVotes,
+    eth1DepositIndex: _eth1DepositIndex,
+    depositRequestsStartIndex: _depositRequestsStartIndex,
+    ...hezeBase
+  } = gloas;
   const value = {
-    ...gloas,
+    ...hezeBase,
+    builderPqRegistrations: [],
     fork: {
       currentVersion: gloasConfig.HEZE_FORK_VERSION,
       epoch: 0,
       previousVersion: gloasConfig.GLOAS_FORK_VERSION,
     },
+    validatorPqRegistrations: [],
   };
-  const bytes = HEZE_STATE.serialize(value);
+  const bytes = ssz.heze.BeaconState.serialize(value);
   pubkeyCache.ensureCapacity(value.validators.length);
   const config = new bindings.BeaconConfig({...gloasConfig, HEZE_FORK_EPOCH: 0}, value.genesisValidatorsRoot);
   return {bytes, state: bindings.BeaconStateView.createFromBytes(bytes, config), value};
@@ -47,14 +36,14 @@ describe("Heze native state view", () => {
       expect(state.forkName).toBe("heze");
       expect(state.forkSeq).toBe(8);
       expect(Buffer.compare(state.serialize(), bytes)).toBe(0);
-      expect(state.hashTreeRoot()).toEqual(HEZE_STATE.hashTreeRoot(value));
-      expect(Buffer.compare(HEZE_STATE.serialize(state.toValue()), bytes)).toBe(0);
+      expect(state.hashTreeRoot()).toEqual(ssz.heze.BeaconState.hashTreeRoot(value));
+      expect(Buffer.compare(ssz.heze.BeaconState.serialize(state.toValue()), bytes)).toBe(0);
       expect(state.latestExecutionPayloadBid).toEqual(value.latestExecutionPayloadBid);
       expect(state.latestBlockHash).toEqual(value.latestBlockHash);
       expect(state.getBuilder(0)).toEqual(value.builders[0]);
       expect(state.canBuilderCoverBid(0, 0)).toBe(true);
       expect(state.isMergeTransitionComplete).toBe(true);
-      expect(state.isExecutionEnabled(HEZE_BLOCK.defaultValue())).toBe(true);
+      expect(state.isExecutionEnabled(ssz.heze.BeaconBlock.defaultValue())).toBe(true);
       expect(() => state.eth1Data).toThrow("InvalidAtFork");
       expect(state.getFinalizedRootProof()).toHaveLength(9);
       const slotsPerEpoch = value.builderPendingPayments.length / 2;
@@ -64,7 +53,7 @@ describe("Heze native state view", () => {
       const cloned = state.processSlots(state.slot, {dontTransferCache: true});
       state.release();
       try {
-        expect(cloned.hashTreeRoot()).toEqual(HEZE_STATE.hashTreeRoot(value));
+        expect(cloned.hashTreeRoot()).toEqual(ssz.heze.BeaconState.hashTreeRoot(value));
       } finally {
         cloned.release();
       }
@@ -73,16 +62,23 @@ describe("Heze native state view", () => {
     }
   });
 
-  it("applies parent payload requests without changing the source", () => {
+  it("applies parent payload requests including PQ registrations without changing the source", () => {
     const {value, state} = createNative();
     try {
-      const post = state.withParentPayloadApplied(
-        ssz.gloas.ExecutionRequests.serialize(ssz.gloas.ExecutionRequests.defaultValue())
-      );
+      const requests = ssz.heze.ExecutionRequests.defaultValue();
+      const pqData = new Uint8Array(36).fill(0x55);
+      requests.builderPqRegistrations.push({
+        builderPubkey: value.builders[0].pubkey,
+        pqData,
+        sourceAddress: value.builders[0].executionAddress,
+      });
+      const post = state.withParentPayloadApplied(ssz.heze.ExecutionRequests.serialize(requests));
       try {
         expect(post.forkName).toBe("heze");
         expect(post.latestBlockHash).toEqual(value.latestExecutionPayloadBid.blockHash);
-        expect(state.hashTreeRoot()).toEqual(HEZE_STATE.hashTreeRoot(value));
+        const postValue = ssz.heze.BeaconState.deserialize(post.serialize());
+        expect(postValue.builderPqRegistrations).toEqual([{builderPubkey: value.builders[0].pubkey, pqData}]);
+        expect(state.hashTreeRoot()).toEqual(ssz.heze.BeaconState.hashTreeRoot(value));
       } finally {
         post.release();
       }

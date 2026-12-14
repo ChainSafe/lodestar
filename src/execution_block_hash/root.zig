@@ -1,5 +1,5 @@
 //! Execution block hash of a consensus `ExecutionPayload`: keccak256 of the
-//! RLP-encoded execution block header, bellatrix through heze.
+//! RLP-encoded execution block header, bellatrix through izar.
 //!
 //! Inputs are SSZ serializations, read in place at the field offsets of the
 //! consensus types. The header field order follows `class Header` in

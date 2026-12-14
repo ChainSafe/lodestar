@@ -372,20 +372,20 @@ export class RestEngineTransport implements IEngineTransport {
     return {executionPayload: payload, executionPayloadValue: blockValue, shouldOverrideBuilder: false};
   }
 
-  async getPayloadBodiesByHashV2(blockHashes: RootHex[]): Promise<(ExecutionPayloadBodyV2 | null)[]> {
+  async getPayloadBodiesByHashV2(blockHashes: RootHex[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]> {
     assertReqSizeLimit(blockHashes.length, this.limits.bodiesMaxCount);
     const body = BodiesByHashRequest.serialize({blockHashes: blockHashes.map((hash) => fromHex(hash))});
     const res = await this.client.request(
       {
         method: "POST",
         path: "/bodies/hash",
-        executionFork: toExecutionForkName(ForkName.gloas),
+        executionFork: toExecutionForkName(fork),
         body,
         responseType: "ssz",
       },
       getPayloadBodiesByHashOpts
     );
-    const bodies = deserializeBodiesResponse(ForkName.gloas, res.body, this.metrics);
+    const bodies = deserializeBodiesResponse(fork, res.body, this.metrics);
     if (bodies.length !== blockHashes.length) {
       throw Error(`Invalid bodies response length=${bodies.length} blockHashes=${blockHashes.length}`);
     }

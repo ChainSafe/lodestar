@@ -156,6 +156,9 @@ pub const processParentExecutionPayload = @import("block/process_parent_executio
 pub const applyParentExecutionPayload = @import("block/process_parent_execution_payload.zig").applyParentExecutionPayload;
 pub const processBuilderDepositRequest = @import("block/process_builder_deposit_request.zig").processBuilderDepositRequest;
 pub const processBuilderExitRequest = @import("block/process_builder_exit_request.zig").processBuilderExitRequest;
+pub const processValidatorPqRegistrationRequest = @import("block/process_validator_pq_registration_request.zig").processValidatorPqRegistrationRequest;
+pub const processBuilderPqRegistrationRequest = @import("block/process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
+pub const IndexedBuilderState = @import("block/indexed_builder_state.zig").IndexedBuilderState;
 pub const processPayloadAttestation = @import("block/process_payload_attestation.zig").processPayloadAttestation;
 pub const processBuilderPendingPayments = @import("epoch/process_builder_pending_payments.zig").processBuilderPendingPayments;
 pub const processPtcWindow = @import("epoch/process_ptc_window.zig").processPtcWindow;
@@ -165,3 +168,4 @@ pub const getPayloadTimelinessCommittee = @import("utils/gloas.zig").getPayloadT
 
 pub const upgradeStateToGloas = @import("slot/upgrade_state_to_gloas.zig").upgradeStateToGloas;
 pub const upgradeStateToHeze = @import("slot/upgrade_state_to_heze.zig").upgradeStateToHeze;
+pub const upgradeStateToIzar = @import("slot/upgrade_state_to_izar.zig").upgradeStateToIzar;

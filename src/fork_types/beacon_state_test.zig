@@ -142,5 +142,8 @@ test "upgrade state - sanity" {
     var heze_state = try gloas_state.upgradeUnsafe();
     defer heze_state.deinit();
 
-    try std.testing.expectError(error.InvalidAtFork, heze_state.upgradeUnsafe());
+    var izar_state = try heze_state.upgradeUnsafe();
+    defer izar_state.deinit();
+
+    try std.testing.expectError(error.InvalidAtFork, izar_state.upgradeUnsafe());
 }
