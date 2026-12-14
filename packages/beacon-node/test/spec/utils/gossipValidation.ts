@@ -275,6 +275,7 @@ function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatu
     case ForkName.fulu:
     case ForkName.gloas:
     case ForkName.heze:
+    case ForkName.izar:
       return DataAvailabilityStatus.Available;
 
     default:
