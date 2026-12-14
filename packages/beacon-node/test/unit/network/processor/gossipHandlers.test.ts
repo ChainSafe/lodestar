@@ -355,6 +355,22 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
     expect(payloadInput.hasPayloadEnvelope()).toBe(true);
   });
 
+  it("ignores an envelope whose payload input is no longer cached before deserializing", async () => {
+    const {getPayloadInput, payloadInput, sendEnvelope} = setup();
+    vi.mocked(validateGossipExecutionPayloadEnvelope).mockClear();
+    getPayloadInput.mockReturnValue(undefined);
+
+    const result = sendEnvelope();
+    await expect(result).rejects.toThrow(
+      new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+        code: ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING,
+        blockRoot: payloadInput.blockRootHex,
+      })
+    );
+    await expect(result).rejects.toHaveProperty("action", GossipAction.IGNORE);
+    expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
+  });
+
   it("bounds the transaction count by the bid's gas limit if the parent payload's gas limit is unknown", async () => {
     const {config, payloadInput, sendEnvelope} = setup(0, 30_000_000n, 0);
     const maxTransactionCount = Math.floor(30_000_000 / config.MIN_TRANSACTION_GAS);

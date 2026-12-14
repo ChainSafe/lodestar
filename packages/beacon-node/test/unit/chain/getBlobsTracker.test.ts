@@ -55,7 +55,7 @@ describe("GetBlobsTracker", () => {
     getBlobs = vi.fn().mockResolvedValue(null);
     tracker = new GetBlobsTracker({
       logger: testLogger(),
-      executionEngine: {getBlobs} as unknown as IExecutionEngine,
+      executionEngine: {getBlobs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       emitter: new ChainEventEmitter(),
       seenDataColumnSidecars: new SeenDataColumnSidecars(),
       metrics: null,
@@ -184,7 +184,7 @@ describe("GetBlobsTracker", () => {
     beforeEach(() => {
       gloasTracker = new GetBlobsTracker({
         logger: testLogger(),
-        executionEngine: {getBlobs} as unknown as IExecutionEngine,
+        executionEngine: {getBlobs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
         emitter: new ChainEventEmitter(),
         seenDataColumnSidecars: new SeenDataColumnSidecars(),
         metrics: null,

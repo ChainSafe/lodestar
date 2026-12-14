@@ -32,8 +32,8 @@
             .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
         },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#faf702dc8b0d902742d1f3be0d349ac33019f8e6",
-            .hash = "snappy-0.1.0-n4Aaqh87AAB8Zy4C2ed_OkLUdbJb4Z1y2NUjHaUAd2kq",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#80dba14e1516a1b03b14afd2b7d78fbe8d58f601",
+            .hash = "snappy-0.1.0-n4Aaqv5AAACQ-OyXh3AzlXl7tmok_w7QQT4Qme9O8UyB",
         },
         .yaml = .{
             .url = "git+https://github.com/ChainSafe/zig-yaml.git#9e3ddb1db1049f800be4b61afe30011ffa26282b",
@@ -264,15 +264,15 @@
         },
         .ssz = .{
             .root_source_file = "src/ssz/root.zig",
-            .imports = .{ .build_options, .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
+            .imports = .{ .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
         },
         .consensus_types = .{
             .root_source_file = "src/consensus_types/root.zig",
-            .imports = .{ .build_options, .ssz, .constants, .preset },
+            .imports = .{ .ssz, .constants, .preset },
         },
         .config = .{
             .root_source_file = "src/config/root.zig",
-            .imports = .{ .build_options, .preset, .consensus_types, .hex, .constants },
+            .imports = .{ .preset, .consensus_types, .hex, .constants },
         },
         .fork_types = .{
             .root_source_file = "src/fork_types/root.zig",
@@ -396,19 +396,19 @@
         .bench_ssz_attestation = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/attestation.zig",
-                .imports = .{ .config, .consensus_types, .download_era_options, .era, .ssz, .zbench },
+                .imports = .{ .config, .consensus_types, .download_era_options, .era, .zbench },
             },
         },
         .bench_ssz_block = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/block.zig",
-                .imports = .{ .config, .consensus_types, .download_era_options, .era, .ssz, .zbench },
+                .imports = .{ .config, .consensus_types, .download_era_options, .era, .zbench },
             },
         },
         .bench_ssz_state = .{
             .root_module = .{
                 .root_source_file = "bench/ssz/state.zig",
-                .imports = .{ .config, .consensus_types, .download_era_options, .era, .ssz, .zbench },
+                .imports = .{ .config, .consensus_types, .download_era_options, .era, .zbench },
             },
         },
         .bench_list_chunked_leaf = .{

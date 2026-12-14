@@ -13,19 +13,20 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ssz = @import("ssz");
+pub const panic = @import("panic.zig").panic;
 
 const selector_count: u32 = 4;
 const fuzz_buffer_size: u32 = 64 * 1024 * 1024;
 
-var fuzz_buf: [fuzz_buffer_size]u8 = undefined;
+// Allocated at init: Zig's C backend writes out every byte of a static buffer.
+var fuzz_buf: []u8 = &.{};
 
 const Uint64 = ssz.UintType(64);
 const Uint32 = ssz.UintType(32);
 const BoolT = ssz.BoolType();
 
 pub export fn zig_fuzz_init() callconv(.c) void {
-    // No initialization needed.
-    // FixedBufferAllocator is reset per iteration.
+    fuzz_buf = std.heap.page_allocator.alloc(u8, fuzz_buffer_size) catch @panic("OOM");
 }
 
 pub export fn zig_fuzz_test(
@@ -36,7 +37,7 @@ pub export fn zig_fuzz_test(
     if (len < 2) return;
 
     var fixed_buffer_allocator =
-        std.heap.FixedBufferAllocator.init(&fuzz_buf);
+        std.heap.FixedBufferAllocator.init(fuzz_buf);
     const allocator = fixed_buffer_allocator.allocator();
 
     const selector = buf[0];
@@ -73,7 +74,7 @@ fn fuzzFixedList(
     data: []const u8,
 ) void {
     var value: ListT.Type = ListT.Type.empty;
-    ListT.deserializeFromBytes(
+    ListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -87,13 +88,13 @@ fn fuzzFixedList(
     );
 
     // Round-trip invariant.
-    const serialized_size = ListT.serializedSize(&value);
+    const serialized_size = ListT.value.serializedSize(&value);
     assert(serialized_size == data.len);
     const output = allocator.alloc(
         u8,
         serialized_size,
     ) catch return;
-    const written = ListT.serializeIntoBytes(&value, output);
+    const written = ListT.value.toBytes(&value, output);
     assert(written == serialized_size);
     assert(std.mem.eql(u8, output, data));
 }
@@ -104,7 +105,7 @@ fn fuzzVariableList(
     data: []const u8,
 ) void {
     var value: ListT.Type = ListT.Type.empty;
-    ListT.deserializeFromBytes(
+    ListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -114,13 +115,13 @@ fn fuzzVariableList(
     assert(value.items.len <= ListT.limit);
 
     // Round-trip invariant.
-    const serialized_size = ListT.serializedSize(&value);
+    const serialized_size = ListT.value.serializedSize(&value);
     assert(serialized_size == data.len);
     const output = allocator.alloc(
         u8,
         serialized_size,
     ) catch return;
-    const written = ListT.serializeIntoBytes(&value, output);
+    const written = ListT.value.toBytes(&value, output);
     assert(written == serialized_size);
     assert(std.mem.eql(u8, output, data));
 }

@@ -7,6 +7,33 @@ const RunnerKind = @import("./runner_kind.zig").RunnerKind;
 // Remove with the next spec release.
 const skip_heze = std.mem.eql(u8, spec_test_options.spec_test_version, "v1.7.0-beta.5");
 
+// v1.7.0-beta.5 vectors with Gloas lists over the limits that SSZ decoding enforces since
+// https://github.com/ethereum/consensus-specs/pull/5642. Remove with the next spec release.
+const skip_over_limit_vectors = std.mem.eql(u8, spec_test_options.spec_test_version, "v1.7.0-beta.5");
+const over_limit_vectors = [_][]const u8{
+    "invalid_old_style_deposit_rejected",
+    "invalid_too_many_attestations",
+    "invalid_too_many_attester_slashings",
+    "invalid_too_many_attesting_indices",
+    "invalid_too_many_bls_to_execution_changes",
+    "invalid_too_many_builder_deposit_requests",
+    "invalid_too_many_builder_exit_requests",
+    "invalid_too_many_consolidation_requests",
+    "invalid_too_many_deposits",
+    "invalid_too_many_payload_attestations",
+    "invalid_too_many_proposer_slashings",
+    "invalid_too_many_voluntary_exits",
+    "invalid_too_many_withdrawal_requests",
+};
+
+fn isOverLimitVector(fork: ForkSeq, kind: RunnerKind, case: []const u8) bool {
+    if (!skip_over_limit_vectors or fork != .gloas or (kind != .sanity and kind != .operations)) return false;
+    for (over_limit_vectors) |name| {
+        if (std.mem.eql(u8, case, name)) return true;
+    }
+    return false;
+}
+
 const supported_forks = [_]ForkSeq{
     .phase0,
     .altair,
@@ -169,6 +196,17 @@ pub fn writeTests(
             keys.items.len = write_idx;
 
             for (keys.items) |k| {
+                if (isOverLimitVector(fork, kind, k.case)) {
+                    try writer.print(
+                        \\// Skipped: over the SSZ limit, see https://github.com/ethereum/consensus-specs/pull/5642
+                        \\test "{s} {s} {s} {s}" {{
+                        \\    return error.SkipZigTest;
+                        \\}}
+                        \\
+                        \\
+                    , .{ @tagName(fork), @tagName(kind), @tagName(handler), k.case });
+                    continue;
+                }
                 if (comptime kind.hasSuiteCase()) {
                     try TestWriter(kind).writeTest(writer, fork, handler, k.suite, k.case);
                 } else {

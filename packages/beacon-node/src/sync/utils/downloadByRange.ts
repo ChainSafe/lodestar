@@ -71,6 +71,7 @@ export type ParentPayload = {
 export type DownloadByRangeResponses = {
   blocks?: SignedBeaconBlock[];
   columnSidecars?: DataColumnSidecar[];
+  parentColumnSidecars?: DataColumnSidecar[];
   payloadEnvelopes?: gloas.SignedExecutionPayloadEnvelope[];
 };
 
@@ -375,6 +376,7 @@ export async function requestByRange({
 }): Promise<DownloadByRangeResponses> {
   let blocks: undefined | SignedBeaconBlock[];
   const columnSidecars: DataColumnSidecar[] = [];
+  const parentColumnSidecars: DataColumnSidecar[] = [];
   const payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[] = [];
 
   const requests: Promise<unknown>[] = [];
@@ -421,7 +423,7 @@ export async function requestByRange({
           {blockRoot: parentPayloadRequest.blockRoot, columns: parentPayloadRequest.columns},
         ])
         .then((columnResponse) => {
-          columnSidecars.push(...columnResponse);
+          parentColumnSidecars.push(...columnResponse);
         })
     );
   }
@@ -431,6 +433,7 @@ export async function requestByRange({
   return {
     blocks,
     columnSidecars,
+    parentColumnSidecars,
     payloadEnvelopes,
   };
 }
@@ -448,6 +451,7 @@ export async function validateResponses({
   parentPayload,
   blocks,
   columnSidecars,
+  parentColumnSidecars = [],
   payloadEnvelopes,
   peerDasMetrics,
 }: DownloadByRangeRequests &
@@ -518,7 +522,7 @@ export async function validateResponses({
 
     // Only envelope and/or parent-by-root validation needed
     if (parentPayload !== undefined) {
-      const parentValidated = await validateParentPayloadColumns(parentPayload, columnSidecars ?? [], peerDasMetrics);
+      const parentValidated = await validateParentPayloadColumns(parentPayload, parentColumnSidecars, peerDasMetrics);
       if (parentValidated) {
         validatedResponses.validatedColumnSidecars = [parentValidated];
       }
@@ -583,7 +587,7 @@ export async function validateResponses({
 
   // Parent columns (by-root): KZG-validate against parent's bid commitments and append.
   if (parentPayload !== undefined) {
-    const parentValidated = await validateParentPayloadColumns(parentPayload, columnSidecars ?? [], peerDasMetrics);
+    const parentValidated = await validateParentPayloadColumns(parentPayload, parentColumnSidecars, peerDasMetrics);
     if (parentValidated) {
       validatedResponses.validatedColumnSidecars = [
         ...(validatedResponses.validatedColumnSidecars ?? []),

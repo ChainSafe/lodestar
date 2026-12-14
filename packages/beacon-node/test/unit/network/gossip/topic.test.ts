@@ -7,9 +7,6 @@ import {
   BYTES_PER_CELL,
   ForkName,
   GENESIS_EPOCH,
-  MAX_ATTESTER_SLASHING_SIZE,
-  MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
-  MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
   SLOTS_PER_EPOCH,
   ZERO_HASH,
 } from "@lodestar/params";
@@ -245,7 +242,7 @@ describe("network / gossip / topic", () => {
     }
   });
 
-  it("should match the preset p2p size bounds for Gloas progressive objects", () => {
+  it("should bound Gloas progressive objects by their ssz max size", () => {
     const boundary = {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH};
 
     expect({
@@ -267,9 +264,9 @@ describe("network / gossip / topic", () => {
       }),
     }).toEqual({
       [GossipType.beacon_block]: config.MAX_PAYLOAD_SIZE,
-      [GossipType.beacon_aggregate_and_proof]: MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
-      [GossipType.attester_slashing]: MAX_ATTESTER_SLASHING_SIZE,
-      [GossipType.execution_payload_bid]: MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
+      [GossipType.beacon_aggregate_and_proof]: 16829,
+      [GossipType.attester_slashing]: 2097616,
+      [GossipType.execution_payload_bid]: 196932,
     });
   });
 
@@ -402,9 +399,10 @@ describe("network / gossip / topic", () => {
 
     gossipTopicCache.setTopic(topicStr, topic);
 
-    expect(() =>
-      transform.outboundTransform(topicStr, new Uint8Array(MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE + 1))
-    ).toThrow(`ssz_snappy encoded data length ${MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE + 1}`);
+    const maxSize = ssz.gloas.SignedAggregateAndProof.maxSize;
+    expect(() => transform.outboundTransform(topicStr, new Uint8Array(maxSize + 1))).toThrow(
+      `ssz_snappy encoded data length ${maxSize + 1}`
+    );
   });
 
   describe("getAllowedTopics", () => {

@@ -1,3 +1,5 @@
+import {BitArray} from "@chainsafe/ssz";
+import {CELLS_PER_EXT_BLOB} from "@lodestar/params";
 import {bigIntToBytes, bytesToBigInt, fromHex, fromHexInto, isErrorAborted, isFetchError, toHex} from "@lodestar/utils";
 import {isQueueErrorAborted} from "../../util/queue/errors.js";
 import {ExecutionEngineState, ExecutionPayloadStatus} from "./interface.js";
@@ -106,6 +108,14 @@ export function dataToBytes(hex: DATA, fixedLength: number | null): Uint8Array {
     (e as Error).message = `Invalid hex string: ${(e as Error).message}`;
     throw e;
   }
+}
+
+export function columnsToBitArray(columns: number[]): BitArray {
+  const bits = BitArray.fromBitLen(CELLS_PER_EXT_BLOB);
+  for (const column of columns) {
+    bits.set(column, true);
+  }
+  return bits;
 }
 
 /**

@@ -10,15 +10,16 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ssz = @import("ssz");
+pub const panic = @import("panic.zig").panic;
 
 const selector_count: u32 = 3;
 const fuzz_buffer_size: u32 = 64 * 1024 * 1024;
 
-var fuzz_buf: [fuzz_buffer_size]u8 = undefined;
+// Allocated at init: Zig's C backend writes out every byte of a static buffer.
+var fuzz_buf: []u8 = &.{};
 
 pub export fn zig_fuzz_init() callconv(.c) void {
-    // No initialization needed.
-    // FixedBufferAllocator is reset per iteration.
+    fuzz_buf = std.heap.page_allocator.alloc(u8, fuzz_buffer_size) catch @panic("OOM");
 }
 
 pub export fn zig_fuzz_test(
@@ -29,7 +30,7 @@ pub export fn zig_fuzz_test(
     if (len < 2) return;
 
     var fixed_buffer_allocator =
-        std.heap.FixedBufferAllocator.init(&fuzz_buf);
+        std.heap.FixedBufferAllocator.init(fuzz_buf);
     const allocator = fixed_buffer_allocator.allocator();
 
     const selector = buf[0];
@@ -61,7 +62,7 @@ fn fuzzByteList(
     data: []const u8,
 ) void {
     var value: ByteListT.Type = ByteListT.Type.empty;
-    ByteListT.deserializeFromBytes(
+    ByteListT.bytes.toValue(
         allocator,
         data,
         &value,
@@ -70,7 +71,7 @@ fn fuzzByteList(
     // Postcondition: deserialized length within limit.
     assert(value.items.len <= ByteListT.limit);
     // Postcondition: round-trip size must match input.
-    const serialized_size = ByteListT.serializedSize(&value);
+    const serialized_size = ByteListT.value.serializedSize(&value);
     assert(serialized_size == data.len);
 
     // Round-trip invariant.
@@ -78,7 +79,7 @@ fn fuzzByteList(
         u8,
         serialized_size,
     ) catch return;
-    const written = ByteListT.serializeIntoBytes(
+    const written = ByteListT.value.toBytes(
         &value,
         output,
     );

@@ -148,7 +148,7 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
             tc.blocks = try allocator.alloc(SignedBeaconBlock.Type, blocks_count);
             errdefer {
                 for (tc.blocks) |*block| {
-                    SignedBeaconBlock.deinit(allocator, block);
+                    SignedBeaconBlock.value.deinit(allocator, block);
                 }
                 allocator.free(tc.blocks);
             }
@@ -164,8 +164,8 @@ pub fn BlocksTestCase(comptime fork: ForkSeq) type {
 
         pub fn deinit(self: *Self) void {
             for (self.blocks) |*block| {
-                if (comptime @hasDecl(SignedBeaconBlock, "deinit")) {
-                    SignedBeaconBlock.deinit(self.pre.allocator, block);
+                if (comptime @hasDecl(SignedBeaconBlock.value, "deinit")) {
+                    SignedBeaconBlock.value.deinit(self.pre.allocator, block);
                 }
             }
             self.pre.allocator.free(self.blocks);

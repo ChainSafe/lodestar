@@ -36,6 +36,7 @@ import {
   config as blocksAndDataConfig,
   generateBlockWithColumnSidecars,
   generateChainOfBlockMaybeSidecars,
+  slots,
 } from "../../../utils/blocksAndData.js";
 
 /**
@@ -557,6 +558,46 @@ describe("validateColumnsByRangeResponse", () => {
     );
 
     expect(warnings?.map((w) => w.type.code)).toEqual([DownloadByRangeErrorCode.OUT_OF_ORDER_COLUMNS]);
+  });
+});
+
+describe("downloadByRange dangling parent columns", () => {
+  it("does not check the parent columns by root against the order of columns by range", async () => {
+    const parent = generateBlockWithColumnSidecars({forkName: ForkName.gloas, slot: slots.gloas});
+    const child = generateBlockWithColumnSidecars({
+      forkName: ForkName.gloas,
+      slot: slots.gloas + 1,
+      parentRoot: parent.blockRoot,
+    });
+    const network = {
+      sendBeaconBlocksByRange: async () => [child.block],
+      sendDataColumnSidecarsByRange: async () => [child.columnSidecars[0]],
+      sendDataColumnSidecarsByRoot: async () => [parent.columnSidecars[0]],
+    } as Partial<INetwork> as INetwork;
+
+    const {result, warnings} = await downloadByRange({
+      config: blocksAndDataConfig,
+      network,
+      logger: testLogger(),
+      peerIdStr: "peer",
+      blocksRequest: {startSlot: child.block.message.slot, count: 1, step: 1},
+      columnsRequest: {startSlot: child.block.message.slot, count: 1, columns: [0]},
+      parentPayloadRequest: {blockRoot: parent.blockRoot, columns: [0]},
+      parentPayload: {
+        blockRoot: parent.blockRoot,
+        blockRootHex: parent.rootHex,
+        slot: parent.block.message.slot,
+        proposerIndex: parent.block.message.proposerIndex,
+        forkName: ForkName.gloas,
+        bid: parent.block.message.body.signedExecutionPayloadBid.message,
+      },
+    });
+
+    expect(warnings).toBeNull();
+    expect(result.responses.validatedColumnSidecars?.map(({blockRoot}) => toRootHex(blockRoot))).toEqual([
+      child.rootHex,
+      parent.rootHex,
+    ]);
   });
 });
 

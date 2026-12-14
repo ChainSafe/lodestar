@@ -315,10 +315,7 @@ export async function importExecutionPayload(
     throw e;
   }
   const head = this.forkChoice.getHead();
-  this.emitHeadEvents(prevHead, head);
-  if (head.blockRoot !== prevHead.blockRoot) {
-    this.onHeadChanged(prevHead, head);
-  }
+  this.processHeadChange(prevHead, head);
 
   // 7. Queue notifyForkchoiceUpdate to engine api
   if (

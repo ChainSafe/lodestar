@@ -116,7 +116,7 @@ pub fn processBlock(
                             );
                         }
                         var root: Root = undefined;
-                        try types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &root);
+                        try types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &root);
                         break :blk root;
                     },
                     .blinded => block.body().executionPayloadHeader().inner.withdrawals_root,

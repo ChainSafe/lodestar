@@ -1044,7 +1044,7 @@
 - name: BlobKZGCommitments#deneb
   sources:
     - file: packages/types/src/deneb/sszTypes.ts
-      search: "export const BlobKzgCommitments ="
+      search: "export const BlobKZGCommitments ="
   spec: |
     <spec container="BlobKZGCommitments" fork="deneb" hash="509b79a9">
     class BlobKZGCommitments(List[KZGCommitment]):
@@ -1058,7 +1058,7 @@
 - name: BlobKZGCommitments#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
-      search: "export const BlobKzgCommitments ="
+      search: "export const BlobKZGCommitments ="
   spec: |
     <spec container="BlobKZGCommitments" fork="gloas" hash="b314c15b">
     class BlobKZGCommitments(ProgressiveList[KZGCommitment]):
