@@ -15,7 +15,7 @@ const computeEpochAtSlot = store_mod.computeEpochAtSlot;
 
 pub const Error = error{ UnknownBlock, UnknownParent, ProposerBoostNotWornOff };
 
-/// Why `get_proposer_head` keeps the head, in the order a client reports them.
+/// Why `get_proposer_head` keeps the head, in the order `decide` checks them.
 pub const KeepReason = enum {
     head_timely,
     shuffling_not_stable,

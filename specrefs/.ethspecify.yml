@@ -108,6 +108,11 @@ exceptions:
     - Store#heze
 
   presets:
+    # gloas (replaced by SSZ type limits in consensus-specs#5642 after v1.7.0-beta.5)
+    - MAX_ATTESTER_SLASHING_SIZE#gloas
+    - MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE#gloas
+    - MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE#gloas
+
     # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
     - INCLUSION_LIST_COMMITTEE_SIZE#heze
     - MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE#heze

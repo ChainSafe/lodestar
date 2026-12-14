@@ -39,7 +39,7 @@ pub fn generateElectraState(allocator: Allocator, pool: *Node.Pool, chain_config
 
     const electra_state = try allocator.create(ElectraBeaconState);
     defer {
-        types.electra.BeaconState.deinit(allocator, electra_state);
+        types.electra.BeaconState.value.deinit(allocator, electra_state);
         allocator.destroy(electra_state);
     }
     electra_state.* = types.electra.BeaconState.default_value;

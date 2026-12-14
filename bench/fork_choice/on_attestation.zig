@@ -38,7 +38,7 @@ const OnAttestationBench = struct {
     pub fn run(self: *OnAttestationBench, _: std.mem.Allocator) void {
         for (self.attestations) |*attestation| {
             var data_root: [32]u8 = undefined;
-            consensus_types.phase0.AttestationData.hashTreeRoot(&attestation.data, &data_root) catch unreachable;
+            consensus_types.phase0.AttestationData.value.hashTreeRoot(&attestation.data, &data_root) catch unreachable;
             std.mem.doNotOptimizeAway(data_root);
             self.bench.store.onAttestation(.{ .phase0 = attestation }, false) catch unreachable;
         }

@@ -1,10 +1,5 @@
-//! Beacon chain fork choice, written against consensus-specs v1.7.0-beta.5.
-//! - LMD-GHOST with Casper FFG filtering, from `specs/*/fork-choice.md`.
-//! - The fast confirmation rule, from `specs/*/fast-confirmation.md`.
-//! - `Store` follows the spec `Store` but holds no beacon states. The caller keeps the states
-//!   and passes in what fork choice needs (post-state checkpoints, indexed attestations,
-//!   committees) through handler arguments and `StateProvider`.
-//! - Spec helpers keep their spec names in camelCase, so code and spec read side by side.
+//! Beacon chain fork choice (LMD-GHOST with Casper FFG filtering) and the fast confirmation rule,
+//! following consensus-specs v1.7.0-beta.5. Spec helpers keep their spec names in camelCase.
 
 const std = @import("std");
 

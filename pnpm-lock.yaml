@@ -218,8 +218,8 @@ importers:
         specifier: ^17.0.0
         version: 17.0.0
       '@chainsafe/libp2p-quic':
-        specifier: ^2.1.6
-        version: 2.1.6
+        specifier: ^2.1.7
+        version: 2.1.7
       '@chainsafe/persistent-merkle-tree':
         specifier: ^1.3.2
         version: 1.3.2
@@ -1211,54 +1211,54 @@ packages:
   '@chainsafe/libp2p-noise@17.0.0':
     resolution: {integrity: sha512-vwrmY2Y+L1xYhIDiEpl61KHxwrLCZoXzTpwhyk34u+3+6zCAZPL3GxH3i2cs+u5IYNoyLptORdH17RKFXy7upA==}
 
-  '@chainsafe/libp2p-quic-darwin-arm64@2.1.6':
-    resolution: {integrity: sha512-7EaKtoXNHriiSsdb9x2tlrZPXAkw1Gj96EJNhFir76yd1pPzZly77oVYxl8mA1HY2HjQYtD0AD5oiKExoT50pQ==}
+  '@chainsafe/libp2p-quic-darwin-arm64@2.1.7':
+    resolution: {integrity: sha512-45hT8tSln1wC2+LHCoOaSmYgEVMNAW3kdUWDJJS2SzXtrecS9TylkizVd2efEOywvNWzUwueErisKpPds9ZEJQ==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [darwin]
 
-  '@chainsafe/libp2p-quic-darwin-x64@2.1.6':
-    resolution: {integrity: sha512-0yyJhnYD8Py5khz4L9i6Z/LAUYd+lmjv2A8JDUw3HB7HkClh9k0dAaElBp9vez7U6+BC02VmU9e0Nzjh+i56QA==}
+  '@chainsafe/libp2p-quic-darwin-x64@2.1.7':
+    resolution: {integrity: sha512-EaCXdX+bIPqsO/FWA7aO0A07PBF0L7kZsjEImTU9SP6Q/MVr7BjpKTbTKW9T2otwJ3Vg6MnBMl5R7bbyOpgPNQ==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [darwin]
 
-  '@chainsafe/libp2p-quic-linux-arm64-gnu@2.1.6':
-    resolution: {integrity: sha512-uXv6uG7BDj/BzQ8vc6GYUSbgKb/hPsfXT4JMBsC8xvPYOWK9kfrlLSlc5sIDUTb+1KuNfjX2DCuo0gwKxnFjEg==}
+  '@chainsafe/libp2p-quic-linux-arm64-gnu@2.1.7':
+    resolution: {integrity: sha512-yHk94C0a8HcCSSRHfzGnZJootcMqNWU09dtGxKLYFNGc2M1/eo0iHFbM+PP1DjbqKdqjSxKMFDlDZ37+DXlNQA==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@chainsafe/libp2p-quic-linux-arm64-musl@2.1.6':
-    resolution: {integrity: sha512-aTPzbmp4GgUDDtoQgV5xDCHz1vlnWGFYzkDT+1olO/k1ZYF1QB4Phr8m65Srx2vLoXWIPIvDCdSxnLrn9UD2dw==}
+  '@chainsafe/libp2p-quic-linux-arm64-musl@2.1.7':
+    resolution: {integrity: sha512-6uOikVzGVwaVUxBNRm/ycad8GSaWkcBLyCyHdPz0NU26O1k8ZFlCgDWvx8s8Rir6/ZtlHMzLCNWU7p4NIefRjg==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@chainsafe/libp2p-quic-linux-x64-gnu@2.1.6':
-    resolution: {integrity: sha512-b7KbHMXQ0lTs6xecB8e9Sixw27sofa3awE6dGPZQvUDt3/4ZvLA7yNumsX/Q7F9MnbVRkWKNdBh1BsqsQHFiHA==}
+  '@chainsafe/libp2p-quic-linux-x64-gnu@2.1.7':
+    resolution: {integrity: sha512-rIqxy3Kawdw7QOm7rntG3AqylwA/6mjGLSNL/frnbBx0VnQHeSz2XQiKSSDXpa9ga+P0sg0er1a2rf+atObT5g==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@chainsafe/libp2p-quic-linux-x64-musl@2.1.6':
-    resolution: {integrity: sha512-g4INGYNH3ILzk4gG3czk16A1JmM+kS3pl8YlzfgNuyZqX9f34nayBo8zns+odGGeKaE/OfZD92soimyL3Pcbmg==}
+  '@chainsafe/libp2p-quic-linux-x64-musl@2.1.7':
+    resolution: {integrity: sha512-aUrbshHOvOebVunaHH/WKhe19uyAyGtGBVA6y1JqDhsB8teW72K0jNYl9icMDnBB+XyvB+72fi2pZGOx+Hk3aA==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@chainsafe/libp2p-quic-win32-x64-msvc@2.1.6':
-    resolution: {integrity: sha512-kgqOO6Thrjj/XpdWzDSdY0WWrzEjb4GNpXQK6w0rb0TQBW3oB1zt0gx86Bi1tJ67gwkU8GLZmZZozTvqfVtb2Q==}
+  '@chainsafe/libp2p-quic-win32-x64-msvc@2.1.7':
+    resolution: {integrity: sha512-7ghU7Q17zBDIoZvtYeuPmTX55/X5P51+OF/Qi9OwAREGVd5Hw5EVtv3XlJNQxu7GLxCXhqzNFR5OqtnRpeDlwg==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [win32]
 
-  '@chainsafe/libp2p-quic@2.1.6':
-    resolution: {integrity: sha512-u6iByTD7rE9ooeDq93AVAGa3jJJOlW4zjlJM5x49y8fDGuyhNPR6GUBAtk9vVs/L4OqbvWvuDKH3lbBRewyqmQ==}
+  '@chainsafe/libp2p-quic@2.1.7':
+    resolution: {integrity: sha512-NMUJkEHk5DzlZpxodymU/KrcIerGkVqmgnz/C5yKFhAXv5jSYnDGbJuz5OVTtvvyBacLRJ9eXv8G5rapPyWJiQ==}
     engines: {node: '>= 22'}
 
   '@chainsafe/netmask@2.0.0':
@@ -6533,28 +6533,28 @@ snapshots:
       uint8arrays: 5.1.0
       wherearewe: 2.0.1
 
-  '@chainsafe/libp2p-quic-darwin-arm64@2.1.6':
+  '@chainsafe/libp2p-quic-darwin-arm64@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic-darwin-x64@2.1.6':
+  '@chainsafe/libp2p-quic-darwin-x64@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic-linux-arm64-gnu@2.1.6':
+  '@chainsafe/libp2p-quic-linux-arm64-gnu@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic-linux-arm64-musl@2.1.6':
+  '@chainsafe/libp2p-quic-linux-arm64-musl@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic-linux-x64-gnu@2.1.6':
+  '@chainsafe/libp2p-quic-linux-x64-gnu@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic-linux-x64-musl@2.1.6':
+  '@chainsafe/libp2p-quic-linux-x64-musl@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic-win32-x64-msvc@2.1.6':
+  '@chainsafe/libp2p-quic-win32-x64-msvc@2.1.7':
     optional: true
 
-  '@chainsafe/libp2p-quic@2.1.6':
+  '@chainsafe/libp2p-quic@2.1.7':
     dependencies:
       '@libp2p/crypto': 5.2.0
       '@libp2p/interface': 3.4.0
@@ -6565,13 +6565,13 @@ snapshots:
       race-signal: 1.1.3
       uint8arraylist: 2.4.8
     optionalDependencies:
-      '@chainsafe/libp2p-quic-darwin-arm64': 2.1.6
-      '@chainsafe/libp2p-quic-darwin-x64': 2.1.6
-      '@chainsafe/libp2p-quic-linux-arm64-gnu': 2.1.6
-      '@chainsafe/libp2p-quic-linux-arm64-musl': 2.1.6
-      '@chainsafe/libp2p-quic-linux-x64-gnu': 2.1.6
-      '@chainsafe/libp2p-quic-linux-x64-musl': 2.1.6
-      '@chainsafe/libp2p-quic-win32-x64-msvc': 2.1.6
+      '@chainsafe/libp2p-quic-darwin-arm64': 2.1.7
+      '@chainsafe/libp2p-quic-darwin-x64': 2.1.7
+      '@chainsafe/libp2p-quic-linux-arm64-gnu': 2.1.7
+      '@chainsafe/libp2p-quic-linux-arm64-musl': 2.1.7
+      '@chainsafe/libp2p-quic-linux-x64-gnu': 2.1.7
+      '@chainsafe/libp2p-quic-linux-x64-musl': 2.1.7
+      '@chainsafe/libp2p-quic-win32-x64-msvc': 2.1.7
 
   '@chainsafe/netmask@2.0.0':
     dependencies:

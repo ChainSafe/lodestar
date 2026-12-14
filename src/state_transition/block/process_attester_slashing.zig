@@ -135,7 +135,7 @@ test "attester slashing identifies an invalid index in the second attestation" {
     defer state.deinit();
 
     var slashing = types.phase0.AttesterSlashing.default_value;
-    defer types.phase0.AttesterSlashing.deinit(allocator, &slashing);
+    defer types.phase0.AttesterSlashing.value.deinit(allocator, &slashing);
     slashing.attestation_2.data.beacon_block_root[0] = 1;
     try slashing.attestation_1.attesting_indices.append(allocator, 0);
     try slashing.attestation_2.attesting_indices.appendSlice(allocator, &.{ 1, 1 });

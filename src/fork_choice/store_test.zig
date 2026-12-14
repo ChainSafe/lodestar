@@ -72,7 +72,7 @@ const Chain = struct {
         self.anchor_block.slot = try cached_state.state.slot();
         var header = ct.phase0.BeaconBlockHeader.default_value;
         header.slot = self.anchor_block.slot;
-        try ct.electra.BeaconBlockBody.hashTreeRoot(&self.anchor_block.body, &header.body_root);
+        try ct.electra.BeaconBlockBody.value.hashTreeRoot(&self.anchor_block.body, &header.body_root);
         try cached_state.state.setLatestBlockHeader(&header);
         self.anchor_block.state_root = (try cached_state.state.hashTreeRoot()).*;
         const block: AnyBeaconBlock = .{ .full_electra = &self.anchor_block };
@@ -90,7 +90,7 @@ const Chain = struct {
         }
         self.states.deinit(self.allocator);
         for (self.blocks.items) |block| {
-            ct.electra.SignedBeaconBlock.deinit(self.allocator, block);
+            ct.electra.SignedBeaconBlock.value.deinit(self.allocator, block);
             self.allocator.destroy(block);
         }
         self.blocks.deinit(self.allocator);
@@ -247,7 +247,6 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     try store.onAttestation(.{ .electra = &same_epoch }, false);
     try testing.expectEqual(a2_index, store.latestMessage(0).?.block);
 
-    // Equivocation removes the vote.
     var slashing = ct.electra.AttesterSlashing.default_value;
     slashing.attestation_1 = vote;
     slashing.attestation_2 = same_epoch;
@@ -359,7 +358,6 @@ fn expectVoteWeightsMatchRecount(store: *Store) !void {
     try testing.expectEqual(vote_changes_total, cache.vote_changes_total);
     const weights = try testing.allocator.dupe(u64, cache.vote_weight.items);
     defer testing.allocator.free(weights);
-    // A run with no changes leaves the totals as they are.
     cache.dirty = true;
     _ = try store.getHead();
     try testing.expectEqualSlices(u64, weights, cache.vote_weight.items);

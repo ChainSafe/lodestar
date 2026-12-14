@@ -222,9 +222,7 @@
     </spec>
 
 - name: MAX_ATTESTER_SLASHING_SIZE#gloas
-  sources:
-    - file: packages/params/src/presets/mainnet.ts
-      search: "MAX_ATTESTER_SLASHING_SIZE:"
+  sources: []
   spec: |
     <spec preset_var="MAX_ATTESTER_SLASHING_SIZE" fork="gloas" hash="76e0362f">
     MAX_ATTESTER_SLASHING_SIZE: Uint64 = 2097616
@@ -393,18 +391,14 @@
     </spec>
 
 - name: MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE#gloas
-  sources:
-    - file: packages/params/src/presets/mainnet.ts
-      search: "MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE:"
+  sources: []
   spec: |
     <spec preset_var="MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE" fork="gloas" hash="935e9fff">
     MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE: Uint64 = 16829
     </spec>
 
 - name: MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE#gloas
-  sources:
-    - file: packages/params/src/presets/mainnet.ts
-      search: "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE:"
+  sources: []
   spec: |
     <spec preset_var="MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE" fork="gloas" hash="f5051abf">
     MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE: Uint64 = 196932

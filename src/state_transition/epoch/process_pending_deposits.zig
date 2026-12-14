@@ -16,8 +16,8 @@ const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCo
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const PendingDeposit = types.electra.PendingDeposit.Type;
-const GENESIS_SLOT = @import("preset").GENESIS_SLOT;
 const c = @import("constants");
+const GENESIS_SLOT = c.GENESIS_SLOT;
 const getActivationBalanceChurnLimit = @import("../utils/validator.zig").getActivationBalanceChurnLimit;
 
 /// Records compounding flags for validators added during this flow.
