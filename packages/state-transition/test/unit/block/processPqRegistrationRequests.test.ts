@@ -206,7 +206,7 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       state.validatorPqRegistrations.commit();
       expect(state.validatorPqRegistrations.getAllReadonlyValues()).toEqual(expected);
       for (let position = 0; position < expected.length; position++) {
-        expect(state.epochCtx.pqRegistrationPositions?.get(expected[position].validatorIndex)).toBe(position);
+        expect(state.pqRegistrationPositions?.get(expected[position].validatorIndex)).toBe(position);
       }
     }
 
@@ -239,16 +239,16 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       register(parent, 0, pqData(0xa0, 1));
       parent.commit();
       const child = parent.clone();
-      expect(child.epochCtx.pqRegistrationPositions).toBe(parent.epochCtx.pqRegistrationPositions);
+      expect(child.pqRegistrationPositions).toBe(parent.pqRegistrationPositions);
 
       register(child, 1, pqData(0xa1, 1));
       removeValidatorPqRegistration(child, 0);
 
-      expect(child.epochCtx.pqRegistrationPositions).not.toBe(parent.epochCtx.pqRegistrationPositions);
+      expect(child.pqRegistrationPositions).not.toBe(parent.pqRegistrationPositions);
       expectRegistrations(parent, [{validatorIndex: 0, pqData: pqData(0xa0, 1)}]);
-      expect(parent.epochCtx.pqRegistrationPositions?.get(1)).toBeNull();
+      expect(parent.pqRegistrationPositions?.get(1)).toBeNull();
       expectRegistrations(child, [{validatorIndex: 1, pqData: pqData(0xa1, 1)}]);
-      expect(child.epochCtx.pqRegistrationPositions?.get(0)).toBeNull();
+      expect(child.pqRegistrationPositions?.get(0)).toBeNull();
     });
 
     it("rebuilds positions that describe another list than the state holds", () => {
@@ -268,13 +268,13 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       register(state, 0, pqData(0xa0, 1));
       state.commit();
       const rootBefore = state.hashTreeRoot();
-      const positionsBefore = state.epochCtx.pqRegistrationPositions;
+      const positionsBefore = state.pqRegistrationPositions;
 
       removeValidatorPqRegistration(state, 1);
 
       state.commit();
       expect(state.hashTreeRoot()).toEqual(rootBefore);
-      expect(state.epochCtx.pqRegistrationPositions).toBe(positionsBefore);
+      expect(state.pqRegistrationPositions).toBe(positionsBefore);
     });
 
     it("only blocks a PQ public key while another validator holds it", () => {

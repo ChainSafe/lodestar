@@ -169,7 +169,7 @@ for (const registrationCount of [100_000]) {
       maxWarmUpRuns: 1,
       beforeEach: () => {
         const state = warmState.clone();
-        state.epochCtx.pqRegistrationPositions = null;
+        state.pqRegistrationPositions = null;
         return state;
       },
       fn: (state) => removeValidatorPqRegistration(state, unregisteredExiter(0)),

@@ -7,6 +7,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const BeaconBlock = @import("fork_types").BeaconBlock;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const preset = @import("preset").preset;
 const processDepositRequest = @import("./process_deposit_request.zig").processDepositRequest;
 const processWithdrawalRequest = @import("./process_withdrawal_request.zig").processWithdrawalRequest;
@@ -26,6 +27,7 @@ pub fn processParentExecutionPayload(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     block: *const BeaconBlock(.full, fork),
     diag: ?*Diagnostics,
 ) !void {
@@ -114,7 +116,7 @@ pub fn processParentExecutionPayload(
         );
     }
 
-    try applyParentExecutionPayload(fork, allocator, io, config, epoch_cache, state, requests, diag);
+    try applyParentExecutionPayload(fork, allocator, io, config, epoch_cache, state, pq_registration_positions, requests, diag);
 }
 
 pub fn applyParentExecutionPayload(
@@ -124,6 +126,7 @@ pub fn applyParentExecutionPayload(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     requests: *const ForkTypes(fork).ExecutionRequests.Type,
     diag: ?*Diagnostics,
 ) !void {
@@ -158,12 +161,12 @@ pub fn applyParentExecutionPayload(
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
         errdefer Diagnostics.fallback(diag, "operation=withdrawals index={d} parent_slot={d}", .{ i, parent_slot });
-        try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal, diag);
+        try processWithdrawalRequest(fork, io, config, epoch_cache, state, pq_registration_positions, withdrawal, diag);
     }
 
     for (requests.consolidations.items, 0..) |*consolidation, i| {
         errdefer Diagnostics.fallback(diag, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
-        try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
+        try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation);
     }
 
     const has_builder_pq_registrations = if (comptime fork.gte(.heze))
@@ -192,7 +195,7 @@ pub fn applyParentExecutionPayload(
     if (comptime fork.gte(.heze)) {
         for (requests.validator_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, request);
+            try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, pq_registration_positions, request);
         }
         for (requests.builder_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });

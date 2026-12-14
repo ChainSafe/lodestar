@@ -153,6 +153,7 @@ fn computeAttestationsReward(
             scratch.config,
             scratch.epoch_cache,
             scratch.state.castToFork(fork),
+            &scratch.pq_registration_positions,
             block,
             diag,
         );
