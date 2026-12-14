@@ -17,7 +17,6 @@ const BuilderDepositSignatureCacheRc = @import("builder_deposit_signature_cache.
 const EpochShuffling = @import("../utils//epoch_shuffling.zig").EpochShuffling;
 const EpochShufflingRc = @import("../utils/epoch_shuffling.zig").EpochShufflingRc;
 const EffectiveBalanceIncrementsRc = @import("./effective_balance_increments.zig").EffectiveBalanceIncrementsRc;
-const PqRegistrationPositionsRc = @import("./pq_registration_cache.zig").PqRegistrationPositionsRc;
 const EffectiveBalanceIncrements = @import("./effective_balance_increments.zig").EffectiveBalanceIncrements;
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
@@ -132,9 +131,6 @@ pub const EpochCache = struct {
     sync_period: SyncPeriod,
 
     epoch: Epoch,
-
-    // Built on first use from post-Heze states, shared across clones until one of them changes it
-    pq_registration_positions: ?*PqRegistrationPositionsRc = null,
 
     fn initEffectiveBalanceIncrementsRc(allocator: Allocator, validator_count: usize) !*EffectiveBalanceIncrementsRc {
         var effective_balance_increments = try effectiveBalanceIncrementsInit(allocator, validator_count);
@@ -523,7 +519,6 @@ pub const EpochCache = struct {
         // unref the sync committee caches
         self.current_sync_committee_indexed.unref();
         self.next_sync_committee_indexed.unref();
-        if (self.pq_registration_positions) |positions| positions.unref();
         self.allocator.destroy(self);
     }
 
@@ -566,7 +561,6 @@ pub const EpochCache = struct {
             .next_sync_committee_indexed = self.next_sync_committee_indexed.ref(),
             .sync_period = self.sync_period,
             .epoch = self.epoch,
-            .pq_registration_positions = if (self.pq_registration_positions) |positions| positions.ref() else null,
         };
 
         return epoch_cache_ptr;

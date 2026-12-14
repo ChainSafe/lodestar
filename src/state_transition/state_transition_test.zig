@@ -384,9 +384,9 @@ test "proposer rewards should accumulate slashing rewards with and without a whi
     const whistleblower_before = try balances.get(whistleblower);
 
     try @import("cache/slashings_cache.zig").buildFromStateIfNeeded(allocator, state, &cached.slashings_cache);
-    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, slashed, null, null);
+    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, &cached.pq_registration_positions, slashed, null, null);
     try std.testing.expectEqual(@as(u64, reward), cached.getProposerRewards().slashing);
-    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, second_slashed, whistleblower, null);
+    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, &cached.pq_registration_positions, second_slashed, whistleblower, null);
     try std.testing.expectEqual(@as(u64, reward + proposer_share), cached.getProposerRewards().slashing);
     try std.testing.expectEqual(@as(u64, reward + proposer_share), try balances.get(proposer) - before);
     try std.testing.expectEqual(@as(u64, reward - proposer_share), try balances.get(whistleblower) - whistleblower_before);
