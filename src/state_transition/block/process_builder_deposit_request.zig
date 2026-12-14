@@ -54,6 +54,13 @@ pub fn processBuilderDepositRequestWithIndex(
         var builder: ForkTypes(fork).Builder.Type = undefined;
         try builders.getValue(allocator, idx, &builder);
 
+        // From PQ anyone can deposit for the key derived from a BLS public key, so a legacy
+        // deposit tops up only a builder with its execution address and is discarded otherwise.
+        if (comptime fork == .pq) {
+            if (pq.isLegacyPubkey(&request.pubkey) and
+                !std.mem.eql(u8, request.withdrawal_credentials[12..32], &builder.execution_address)) return;
+        }
+
         if (builder.withdrawable_epoch != c.FAR_FUTURE_EPOCH and builder.balance == 0) {
             builder.withdrawable_epoch = computeEpochAtSlot(try state.slot()) + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
         }
@@ -101,4 +108,8 @@ pub fn processBuilderDepositRequestWithIndex(
         const new_index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, allocator, state, &pubkey);
         try gloas_utils.initiateBuilderExit(fork, config, state, new_index orelse return error.BuilderNotFound);
     }
+}
+
+test {
+    _ = @import("process_builder_deposit_request_test.zig");
 }

@@ -61,6 +61,16 @@ export function processBuilderDepositRequest(
 
   const builder = state.builders.get(builderIndex);
 
+  // Anyone can deposit for the key derived from a BLS public key, so a legacy deposit tops up
+  // only a builder with its execution address and is discarded otherwise
+  if (
+    isPq &&
+    isLegacyPubkey(pubkey) &&
+    !byteArrayEquals(withdrawalCredentials.subarray(12), builder.executionAddress)
+  ) {
+    return;
+  }
+
   // If the builder has exited and been fully swept (balance drained to 0), reset the
   // withdrawable epoch so this top-up becomes withdrawable again. Must run before the
   // balance increase, since the reset is gated on the current balance being 0.
