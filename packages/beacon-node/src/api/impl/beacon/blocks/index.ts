@@ -1113,7 +1113,11 @@ export function getBeaconBlockApi(
 
       return {
         data,
-        meta: {executionOptimistic: payload !== null && isOptimisticBlock(payload), finalized, version: fork},
+        meta: {
+          executionOptimistic: payload !== null && isOptimisticBlock(payload),
+          finalized: payloadFinalized,
+          version: fork,
+        },
       };
     },
 
@@ -1200,15 +1204,16 @@ export function getBeaconBlockApi(
       }
 
       let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
-        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
         const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
         payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
       }
 
       return {
         data,
-        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized: payloadFinalized, version: fork},
       };
     },
 
@@ -1304,15 +1309,16 @@ export function getBeaconBlockApi(
       }
 
       let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
-        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
         const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
         payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
       }
 
       return {
         data: blobs,
-        meta: {executionOptimistic: payloadExecutionOptimistic, finalized},
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized: payloadFinalized},
       };
     },
   };

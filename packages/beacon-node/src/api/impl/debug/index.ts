@@ -190,8 +190,9 @@ export function getDebugApi({
       }
 
       let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
-        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
         const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
         payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
       }
@@ -200,7 +201,7 @@ export function getDebugApi({
         data: (indices
           ? dataColumnSidecars.filter(({index}) => indices.includes(index))
           : dataColumnSidecars) as DataColumnSidecars,
-        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized: payloadFinalized, version: fork},
       };
     },
   };
