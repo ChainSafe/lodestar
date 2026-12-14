@@ -9,7 +9,7 @@ import {CachedBeaconStateHeze} from "../types.js";
  */
 function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistrationPositions {
   const registrations = state.validatorPqRegistrations;
-  const existing = state.epochCtx.pqRegistrationPositions;
+  const existing = state.pqRegistrationPositions;
   // A clone drops uncommitted changes of its parent. Only a change of length is detected here, so a state must be
   // committed before it is cloned
   if (existing !== null && existing.registrationsLen === registrations.length) {
@@ -24,7 +24,7 @@ function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistratio
       positions.set(values[i].validatorIndex, i);
     }
   }
-  state.epochCtx.pqRegistrationPositions = positions;
+  state.pqRegistrationPositions = positions;
   return positions;
 }
 
@@ -37,7 +37,7 @@ function getMutablePqRegistrationPositions(state: CachedBeaconStateHeze): PqRegi
     return positions;
   }
   const copy = positions.clone();
-  state.epochCtx.pqRegistrationPositions = copy;
+  state.pqRegistrationPositions = copy;
   return copy;
 }
 

@@ -3,6 +3,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
 const FAR_FUTURE_EPOCH = @import("constants").FAR_FUTURE_EPOCH;
@@ -27,6 +28,7 @@ pub fn processConsolidationRequest(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     consolidation: *const ConsolidationRequest,
 ) !void {
     const source_pubkey = consolidation.source_pubkey;
@@ -115,7 +117,7 @@ pub fn processConsolidationRequest(
     };
     try pending_consolidations.pushValue(&pending_consolidation);
 
-    try removeValidatorPqRegistration(fork, epoch_cache, state, source_index);
+    try removeValidatorPqRegistration(fork, state, pq_registration_positions, source_index);
 }
 
 fn isValidSwitchToCompoundRequest(

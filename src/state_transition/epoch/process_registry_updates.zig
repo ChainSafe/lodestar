@@ -3,6 +3,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
 const computeActivationExitEpoch = @import("../utils/epoch.zig").computeActivationExitEpoch;
 const initiateValidatorExit = @import("../block/initiate_validator_exit.zig").initiateValidatorExit;
@@ -12,6 +13,7 @@ pub fn processRegistryUpdates(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     cache: *const EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
@@ -25,7 +27,7 @@ pub fn processRegistryUpdates(
         // set validator exit epoch and withdrawable epoch
         // TODO: Figure out a way to quickly set properties on the validators tree
         const validator = try validators.get(i);
-        try initiateValidatorExit(fork, config, epoch_cache, state, validator, i, diag);
+        try initiateValidatorExit(fork, config, epoch_cache, state, pq_registration_positions, validator, i, diag);
     }
 
     // set new activation eligibilities

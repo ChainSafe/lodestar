@@ -196,6 +196,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
+                        &cached_state.pq_registration_positions,
                         current_epoch,
                         &self.op,
                         verify,
@@ -228,7 +229,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &self.op);
+                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op);
                 },
                 .deposit => {
                     const config = cached_state.config;
@@ -261,7 +262,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, allocator, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
                 .parent_execution_payload => {
                     const block = BeaconBlock(.full, fork){ .inner = self.op };
-                    try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &block, diag);
+                    try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &block, diag);
                 },
                 // Standalone payload-attestation vectors include invalid signatures
                 // without bls_setting metadata, matching Lodestar's operation runner.
@@ -278,6 +279,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
+                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -298,7 +300,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &self.op),
+                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -308,6 +310,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         config,
                         epoch_cache,
                         state,
+                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -316,7 +319,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &self.op, diag);
+                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op, diag);
                 },
                 .withdrawals => {
                     const epoch_cache = cached_state.epoch_cache;
