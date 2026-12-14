@@ -3,7 +3,6 @@ const metrics = @import("metrics.zig");
 const binding = @import("binding.zig");
 const Connection = @import("Connection.zig");
 const constants = @import("../constants.zig");
-const index_list = @import("../index_list.zig");
 const bounds = @import("limits.zig");
 const Registry = @import("Registry.zig");
 const retry = @import("retry.zig");
@@ -152,7 +151,6 @@ limits: Limits,
 registry: Registry,
 connection_window: u64,
 stream_window: u64,
-outbound_max: u16,
 csprng: std.Random.DefaultCsprng,
 retry_key: [32]u8,
 visits: Visits = .{},
@@ -163,21 +161,10 @@ stream_capture: ?*stream_trace.Capture = null,
 /// rather than a local so ReleaseSafe does not fill it for every datagram.
 header_token: [binding.Header.token_max]u8 = undefined,
 
-pub const Resources = struct {
-    /// Occupied slots, including closed connections awaiting retirement.
-    active: u16,
-    /// Inbound connections still handshaking.
-    handshaking: u16,
-    /// Outbound connections still handshaking.
-    dialing: u16,
-};
+pub const Resources = Registry.Resources;
 
 pub fn resourceSnapshot(self: *const Engine) Resources {
-    return .{
-        .active = self.registry.active_len,
-        .handshaking = self.registry.handshaking,
-        .dialing = self.registry.dialing,
-    };
+    return self.registry.resourceSnapshot();
 }
 
 pub fn init(allocator: std.mem.Allocator, options: Options) Error!Engine {
@@ -206,7 +193,14 @@ pub fn init(allocator: std.mem.Allocator, options: Options) Error!Engine {
     var route_seed = csprng.random().int(u64);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&route_seed));
 
-    var registry = try Registry.init(allocator, wanted.connections_max, route_seed);
+    var registry = try Registry.init(allocator, wanted.connections_max, route_seed, .{
+        .handshaking_max = wanted.handshaking_max,
+        .handshaking_per_source_max = wanted.handshaking_per_source_max,
+        .handshaking_per_prefix_max = wanted.handshaking_per_prefix_max,
+        .dialing_max = wanted.dialing_max,
+        .outbound_max = wanted.outboundLimit(),
+        .outbound_reserved = wanted.outbound_reserved,
+    });
     errdefer registry.deinit(allocator);
 
     return .{
@@ -217,7 +211,6 @@ pub fn init(allocator: std.mem.Allocator, options: Options) Error!Engine {
         .registry = registry,
         .connection_window = connection_window,
         .stream_window = stream_window,
-        .outbound_max = wanted.outboundLimit(),
         .csprng = csprng,
         .retry_key = retry_key,
     };
@@ -233,25 +226,18 @@ pub fn deinit(self: *Engine) void {
 }
 
 pub fn sendOwner(self: *const Engine, index: u16) ?Handle {
-    if (index >= self.registry.slots.len) return null;
-    const slot = &self.registry.slots[index];
-    if (slot.state == .free or slot.state == .closed) return null;
-    return .{ .index = index, .generation = slot.generation };
+    return self.registry.sendOwner(index);
 }
 
 pub fn failSend(self: *Engine, conn: Handle) bool {
-    const slot = self.liveView(conn) orelse return false;
+    const slot = self.registry.liveView(conn) orelse return false;
     if (slot.state == .closed) return false;
-    self.markClosed(conn.index, .send_failed);
+    self.markClosed(slot, .send_failed);
     return true;
 }
 
 pub fn metricsSnapshot(self: *const Engine) metrics.Snapshot {
-    var result: metrics.Snapshot = .{ .counters = self.registry.retired_metrics };
-    for (self.registry.activeIndices()) |index| {
-        if (self.registry.slots[index].conn) |conn| result.observe(conn);
-    }
-    return result;
+    return self.registry.metricsSnapshot();
 }
 
 pub fn memoryPlan(self: *const Engine) MemoryPlan {
@@ -274,36 +260,19 @@ pub fn dial(
     now: Now,
 ) DialError!Handle {
     if (!self.admission_open) return error.Stopped;
-    assert(self.registry.active_len <= self.registry.active.len);
-    assert(self.registry.dialing <= self.registry.outbound);
-    if (self.registry.dialing >= self.limits.dialing_max) return error.DialLimit;
-    if (self.registry.outbound >= self.outbound_max) return error.DialLimit;
+    if (!self.registry.canDial()) return error.DialLimit;
     if (std.meta.activeTag(local.*) != std.meta.activeTag(peer.*)) return error.AddressFamilyUnsupported;
-    const index = self.registry.claim() orelse return error.TableFull;
-    assert(index < self.registry.slots.len);
-    const slot = &self.registry.slots[index];
-    slot.open(&self.tls, &self.config, .{
+    if (!self.registry.hasUsableRow()) return error.TableFull;
+    const slot = try self.registry.openOutbound(&self.tls, &self.config, .{
         .direction = .outbound,
         .local = local.*,
         .peer = peer.*,
         .scid = self.connectionId(),
         .expected_peer_id = expected,
         .now = now,
-    }) catch {
-        self.registry.unclaim(index);
-        return error.OpenFailed;
-    };
-    self.registry.addRoute(index) catch {
-        self.registry.retire(index);
-        return error.TableFull;
-    };
-    self.registry.dialing += 1;
-    self.registry.outbound += 1;
-    assert(self.registry.dialing <= self.limits.dialing_max);
-    assert(self.registry.outbound <= self.outbound_max);
-    self.markDirty(index);
-    self.rekey(index, now);
-    return .{ .index = index, .generation = slot.generation };
+    });
+    self.rekey(slot, now);
+    return self.registry.toHandle(slot);
 }
 
 fn connectionId(self: *Engine) [bounds.local_cid_length]u8 {
@@ -315,31 +284,16 @@ fn connectionId(self: *Engine) [bounds.local_cid_length]u8 {
 /// An outbound connection whose final handshake flight may be unsent closes on the turn after
 /// a flush drains its output.
 pub fn close(self: *Engine, conn: Handle, code: u64) bool {
-    const slot = self.liveSlot(conn) catch return false;
+    const slot = self.registry.liveSlot(conn) orelse return false;
     assert(slot.conn != null);
     assert(slot.closing == .none);
     if (slot.flight_pending) slot.deferClose(.host, code) else slot.close(.host, code);
-    self.markDirty(conn.index);
+    self.registry.markDirty(slot);
     return true;
 }
 
 pub fn abandon(self: *Engine, conn: Handle) bool {
-    const slot = self.readableSlot(conn) catch return false;
-    switch (slot.state) {
-        .handshaking => {
-            self.leaveHandshaking(slot);
-            if (slot.direction == .outbound) {
-                assert(self.registry.outbound > 0);
-                self.registry.outbound -= 1;
-            }
-        },
-        .closed => {},
-        else => return false,
-    }
-    assert(conn.index < self.registry.slots.len);
-    assert(self.registry.active_len > 0);
-    self.registry.retire(conn.index);
-    return true;
+    return self.registry.abandon(conn);
 }
 
 /// Permanently rejects new inbound and outbound connections. Existing routes remain usable
@@ -351,14 +305,15 @@ pub fn stopAdmission(self: *Engine) void {
 /// Closes current connections without changing admission. Includes handshakes not yet admitted to the peer catalog. Retirement can reorder the
 /// active list, so walk the bounded slot storage rather than that list.
 pub fn closeAll(self: *Engine) void {
-    for (self.registry.slots, 0..) |*slot, index| {
-        const handle: Handle = .{ .index = @intCast(index), .generation = slot.generation };
+    var rows = self.registry.rows();
+    while (rows.next()) |slot| {
+        const handle = self.registry.toHandle(slot);
         if (!self.abandon(handle)) _ = self.close(handle, 0);
     }
 }
 
 pub fn peerId(self: *const Engine, conn: Handle) ?peer_id.PeerId {
-    const slot = self.liveView(conn) orelse return null;
+    const slot = self.registry.liveView(conn) orelse return null;
     assert(slot.state != .free);
     assert(slot.generation == conn.generation);
     return slot.peer_id;
@@ -366,7 +321,7 @@ pub fn peerId(self: *const Engine, conn: Handle) ?peer_id.PeerId {
 
 /// True once an outbound handshake processed any packet from the server, including a Retry.
 pub fn dialAnswered(self: *const Engine, conn: Handle) bool {
-    const slot = self.liveView(conn) orelse return false;
+    const slot = self.registry.liveView(conn) orelse return false;
     return slot.direction == .outbound and slot.answered;
 }
 
@@ -379,26 +334,26 @@ fn handshakeLimitMs(self: *const Engine, slot: *const Connection) u64 {
 /// QUIC may accept stream data from a path before validating it. Once received traffic
 /// mixes endpoints, stream reads cannot recover which path supplied their bytes.
 pub fn receiveEndpoint(self: *const Engine, conn: Handle) ?Address {
-    const slot = self.liveView(conn) orelse return null;
+    const slot = self.registry.liveView(conn) orelse return null;
     if (slot.peer_id == null or !slot.receive_endpoint_known) return null;
     return slot.peer;
 }
 
 /// Fixed for the connection's lifetime.
 pub fn localAddress(self: *const Engine, conn: Handle) ?Address {
-    const slot = self.liveView(conn) orelse return null;
+    const slot = self.registry.liveView(conn) orelse return null;
     return slot.local;
 }
 
 pub fn peerAddress(self: *const Engine, conn: Handle) ?Address {
-    const slot = self.liveView(conn) orelse return null;
+    const slot = self.registry.liveView(conn) orelse return null;
     assert(slot.state != .free);
     assert(slot.generation == conn.generation);
     return slot.peer;
 }
 
 pub fn direction(self: *const Engine, conn: Handle) ?Direction {
-    const slot = self.liveView(conn) orelse return null;
+    const slot = self.registry.liveView(conn) orelse return null;
     assert(slot.state != .free);
     assert(slot.generation == conn.generation);
     return slot.direction;
@@ -406,9 +361,9 @@ pub fn direction(self: *const Engine, conn: Handle) ?Direction {
 
 /// Opening a stream queues no frame, so it marks nothing.
 pub fn openStream(self: *Engine, conn: Handle) StreamError!StreamHandle {
-    const slot = try self.liveSlot(conn);
+    const slot = self.registry.liveSlot(conn) orelse return error.StaleHandle;
     const opened = slot.openStream() catch |err| {
-        if (err != error.StreamLimit and err != error.StreamTableFull and err != error.NotEstablished) self.markDirty(conn.index);
+        if (err != error.StreamLimit and err != error.StreamTableFull and err != error.NotEstablished) self.registry.markDirty(slot);
         return streamError(err);
     };
     assert(opened.index < bounds.streams_per_connection);
@@ -421,7 +376,7 @@ pub fn openStream(self: *Engine, conn: Handle) StreamError!StreamHandle {
 pub fn read(self: *Engine, stream: StreamHandle, buf: []u8) StreamError!Read {
     const target = try self.readableStream(stream);
     var effects: Connection.Effects = .{};
-    defer self.streamEffects(stream, effects);
+    defer self.streamEffects(target.slot, stream, effects);
     const result = target.slot.read(target.index, target.id, buf, &effects) catch |err| return streamError(err);
     if (self.stream_capture) |capture| capture.data(stream, .inbound, buf[0..result.len]);
     return result;
@@ -437,7 +392,7 @@ pub fn bindStream(self: *Engine, stream: StreamHandle, owner: Route) StreamError
 
 /// The owner bound to a live stream, or null when the handle is stale. O(1).
 pub fn route(self: *const Engine, stream: StreamHandle) ?Route {
-    const slot = self.liveView(stream.conn) orelse return null;
+    const slot = self.registry.liveView(stream.conn) orelse return null;
     if (!slot.table.matches(stream.slot, stream.id)) return null;
     return slot.table.entries[stream.slot].route;
 }
@@ -453,7 +408,7 @@ pub const StreamWaits = struct {
 /// otherwise. Owners check their ready lists against it.
 pub fn streamWaits(self: *const Engine, stream: StreamHandle) ?StreamWaits {
     if (self.route(stream) == null) return null;
-    const slot = &self.registry.slots[stream.conn.index];
+    const slot = self.registry.liveView(stream.conn).?;
     if (slot.state != .established or slot.closing != .none) return null;
     const entry = &slot.table.entries[stream.slot];
     return .{
@@ -475,25 +430,24 @@ pub fn streamReadable(self: *Engine, stream: StreamHandle) StreamError!bool {
 pub fn write(self: *Engine, stream: StreamHandle, bytes: []const u8, fin: bool) StreamError!usize {
     const target = try self.liveStream(stream);
     var effects: Connection.Effects = .{};
-    defer self.streamEffects(stream, effects);
+    defer self.streamEffects(target.slot, stream, effects);
     const count = target.slot.write(target.index, target.id, bytes, fin, &effects) catch |err| return streamError(err);
     if (self.stream_capture) |capture| capture.data(stream, .outbound, bytes[0..count]);
     return count;
 }
 
-fn streamEffects(self: *Engine, stream: StreamHandle, effects: Connection.Effects) void {
+fn streamEffects(self: *Engine, slot: *Connection, stream: StreamHandle, effects: Connection.Effects) void {
     if (effects.closed) |closed| if (self.stream_capture) |capture| capture.streamClosed(stream, closed == .reset);
-    const index = stream.conn.index;
-    if (effects.dirty) self.markLiveDirty(index);
-    if (effects.collect) self.markPending(index);
-    self.noteEvents(index);
+    if (effects.dirty) self.registry.markLiveDirty(slot);
+    if (effects.collect) self.registry.markPending(slot);
+    self.registry.noteEvents(slot);
 }
 
 pub fn streamCapacity(self: *Engine, stream: StreamHandle) StreamError!usize {
     const target = try self.readableStream(stream);
     assert(target.slot.table.matches(target.index, target.id));
     var effects: Connection.Effects = .{};
-    defer self.streamEffects(stream, effects);
+    defer self.streamEffects(target.slot, stream, effects);
     const available = target.slot.capacity(target.index, target.id, &effects) catch |err|
         return streamError(err);
     assert(target.index < bounds.streams_per_connection);
@@ -502,39 +456,24 @@ pub fn streamCapacity(self: *Engine, stream: StreamHandle) StreamError!usize {
 
 pub fn shutdown(self: *Engine, stream: StreamHandle, dir: ShutdownDirection, code: u64) void {
     const target = self.liveStream(stream) catch return;
-    self.streamEffects(stream, target.slot.shutdown(target.index, target.id, dir, code));
+    self.streamEffects(target.slot, stream, target.slot.shutdown(target.index, target.id, dir, code));
 }
 
 pub fn closeStream(self: *Engine, stream: StreamHandle, code: u64) void {
     const target = self.liveStream(stream) catch return;
-    self.streamEffects(stream, target.slot.closeStream(target.index, target.id, code));
+    self.streamEffects(target.slot, stream, target.slot.closeStream(target.index, target.id, code));
 }
 
 /// Drains connections with undelivered events in FIFO order. A connection whose events do
 /// not fit stays at the head. Per connection: connected, path_changed, stream events, closed.
 pub fn pollEvents(self: *Engine, events: []Event) usize {
-    const slots = self.registry.slots;
-    var count: usize = 0;
-    var visited: usize = 0;
-    while (count < events.len) : (visited += 1) {
-        assert(visited <= slots.len);
-        const head = self.registry.events.head;
-        if (head == index_list.none) break;
-        const index: u16 = @intCast(head);
-        const slot = &slots[index];
-        assert(slot.state != .free);
-        count += slot.drainEvents(self.toHandle(index), events[count..]);
-        if (slot.hasEvents()) break;
-        self.registry.events.remove(slots, "event_link", index);
-        if (slot.close_event == .reported) _ = self.registry.released.insert(slots, "release_link", index);
-    }
-    assert(count <= events.len);
+    const count = self.registry.drainEvents(events);
     if (self.stream_capture) |capture| for (events[0..count]) |event| switch (event) {
         .connected => |connected| {
-            const slot = &slots[connected.conn.index];
+            const slot = self.registry.liveView(connected.conn).?;
             capture.connected(connected.conn, &connected.peer_id, slot.peer, slot.local, connected.direction);
         },
-        .path_changed => |changed| capture.pathChanged(changed.conn, changed.peer, slots[changed.conn.index].local),
+        .path_changed => |changed| capture.pathChanged(changed.conn, changed.peer, self.registry.liveView(changed.conn).?.local),
         .stream_closed => |closed| capture.streamClosed(closed.stream, closed.reset_code != null),
         .closed => |closed| capture.disconnected(closed.conn),
         else => {},
@@ -544,28 +483,26 @@ pub fn pollEvents(self: *Engine, events: []Event) usize {
 
 /// O(1).
 pub fn eventsPending(self: *const Engine) bool {
-    return self.registry.events.len > 0;
+    return self.registry.eventsPending();
 }
 
 /// First connection that may have output. O(1).
 pub fn nextDirty(self: *const Engine) ?u16 {
-    const head = self.registry.dirty.head;
-    return if (head == index_list.none) null else @intCast(head);
+    return self.registry.nextDirty();
 }
 
 pub fn dirtyCount(self: *const Engine) usize {
-    return self.registry.dirty.len;
+    return self.registry.dirtyCount();
 }
 
 /// A flush left connections with output. O(1).
 pub fn backlog(self: *const Engine) bool {
-    return self.registry.dirty.len > 0;
+    return self.registry.dirtyCount() > 0;
 }
 
 /// Earliest timer key in monotonic nanoseconds. O(1).
 pub fn nextDeadlineNs(self: *const Engine) ?u64 {
-    const top = self.registry.timers.peek() orelse return null;
-    return top.deadline;
+    return self.registry.nextDeadlineNs();
 }
 
 /// `to` is the local address the datagram was sent to. A datagram for a connection with another
@@ -579,21 +516,21 @@ pub fn receive(
     out: []u8,
 ) ReceiveOutcome {
     assert(datagram.len <= out.len);
-    assert(self.registry.slots.len > 0);
+    assert(self.registry.capacity() > 0);
     if (std.meta.activeTag(to.*) != std.meta.activeTag(from.*)) return .dropped;
     const header = binding.Header.parse(datagram, &self.header_token) catch
         return .dropped;
-    if (self.registry.findRoute(&header.dcid)) |index| {
-        if (!self.feed(index, datagram, from, to, false)) return .dropped;
-        return .{ .accepted = self.toHandle(index) };
+    if (self.registry.connectionForCid(&header.dcid)) |slot| {
+        if (!self.feed(slot, datagram, from, to, false)) return .dropped;
+        return .{ .accepted = self.registry.toHandle(slot) };
     }
     if (header.packet_type == .short) {
         // A peer that changed its connection ID after a rebinding is found by address. Junk
         // from a live peer's address marks nothing.
-        const index = self.slotForPeer(from) orelse
+        const slot = self.registry.slotForPeer(from) orelse
             return .dropped;
-        if (!self.feed(index, datagram, from, to, true)) return .dropped;
-        return .{ .accepted = self.toHandle(index) };
+        if (!self.feed(slot, datagram, from, to, true)) return .dropped;
+        return .{ .accepted = self.registry.toHandle(slot) };
     }
     if (!self.admission_open) return .dropped;
     if (datagram.len < bounds.client_initial_min) {
@@ -608,26 +545,13 @@ pub fn receive(
     if (header.packet_type != .initial) return .dropped;
     // RFC 9000 section 7.2 requires at least eight bytes for a new connection's DCID.
     if (header.dcid.len < bounds.initial_dcid_length_min) return .dropped;
-    if (self.registry.handshaking >= self.limits.handshaking_max) {
-        return .dropped;
-    }
-    if (self.handshakingFromSource(from, false) >= self.limits.handshaking_per_source_max or
-        self.handshakingFromSource(from, true) >= self.limits.handshaking_per_prefix_max)
-    {
-        return .dropped;
-    }
+    if (!self.registry.canAcceptHandshake(from)) return .dropped;
     if (!retry.isLocal(header.token)) {
         return self.sendRetry(&header, from, now, out);
     }
     const original = retry.validate(&self.retry_key, from, &header.dcid, header.token, now.millis(), self.limits.handshake_timeout_ms) orelse return .dropped;
     const scid = header.dcid.bytes[0..bounds.local_cid_length].*;
-    const reserved = self.limits.outbound_reserved -| self.registry.dialing;
-    if (self.limits.connections_max - self.registry.active_len <= reserved)
-        return .dropped;
-    const index = self.registry.claim() orelse return .dropped;
-
-    const slot = &self.registry.slots[index];
-    slot.open(&self.tls, &self.config, .{
+    const slot = self.registry.openInbound(&self.tls, &self.config, .{
         .direction = .inbound,
         .original_dcid = original,
         .local = to.*,
@@ -635,20 +559,11 @@ pub fn receive(
         .scid = scid,
         .expected_peer_id = null,
         .now = now,
-    }) catch {
-        self.registry.unclaim(index);
-        return .dropped;
-    };
-    self.registry.addRoute(index) catch {
-        self.registry.retire(index);
-        return .dropped;
-    };
+    }) orelse return .dropped;
     assert(slot.scid.eql(&header.dcid));
-    self.registry.handshaking += 1;
-    assert(self.registry.handshaking <= self.limits.handshaking_max);
-    _ = self.feed(index, datagram, from, to, false);
-    self.rekey(index, now);
-    return .{ .accepted = self.toHandle(index) };
+    _ = self.feed(slot, datagram, from, to, false);
+    self.rekey(slot, now);
+    return .{ .accepted = self.registry.toHandle(slot) };
 }
 
 fn sendRetry(self: *Engine, header: *const binding.Header, from: *const Address, now: Now, out: []u8) ReceiveOutcome {
@@ -681,20 +596,12 @@ fn negotiateVersion(
 /// Call after the receive batch, before observing events, streams or the next deadline.
 /// Sending remains a separate phase and refreshes deadlines after each burst.
 pub fn advance(self: *Engine, now: Now) void {
-    const registry = &self.registry;
-    const slots = registry.slots;
     // Gather due keys before re-keying any connection, including immediately due ones.
-    for (0..slots.len) |_| {
-        const row = registry.timers.popDue(now.nanos()) orelse break;
-        self.visits.timer +|= 1;
-        self.markPending(@intCast(row));
-    }
+    self.visits.timer +|= self.registry.pendDue(now.nanos());
 
     var visited: usize = 0;
-    while (registry.pending.head != index_list.none) : (visited += 1) {
-        assert(visited < slots.len);
-        const index: u16 = @intCast(registry.pending.head);
-        const slot = &slots[index];
+    while (self.registry.nextPending()) |slot| : (visited += 1) {
+        assert(visited < self.registry.capacity());
         assert(slot.state == .handshaking or slot.state == .established);
         self.visits.advance +|= 1;
         // Received packets may have replaced the timer represented by the old heap key.
@@ -715,24 +622,22 @@ pub fn advance(self: *Engine, now: Now) void {
             slot.last_send_ms = now.millis();
         }
         slot.closeAfterFlight();
-        self.refresh(index);
+        self.refresh(slot);
         slot.collectStreams();
-        self.observePath(index);
-        self.markLiveDirty(index);
-        self.rekey(index, now);
-        self.noteEvents(index);
+        self.observePath(slot);
+        self.registry.markLiveDirty(slot);
+        self.rekey(slot, now);
+        self.registry.noteEvents(slot);
         // Keep it linked through refresh so establishment cannot enqueue it twice.
-        if (slot.pending_link.linked) registry.pending.remove(slots, "pending_link", index);
+        self.registry.finishPending(slot);
     }
 }
 
 /// Sends one datagram from the connection, or returns null when quiche has nothing to send.
 pub fn sendOne(self: *Engine, index: u16, now: Now, out: []u8) ?Sent {
-    if (index >= self.registry.slots.len) return null;
-    const slot = &self.registry.slots[index];
-    if (slot.state == .free or slot.state == .closed) return null;
+    const slot = self.registry.getSendable(index) orelse return null;
     const datagram = slot.send(now.millis(), out) catch {
-        self.refresh(index);
+        self.refresh(slot);
         return null;
     };
     if (datagram == null) {
@@ -740,7 +645,7 @@ pub fn sendOne(self: *Engine, index: u16, now: Now, out: []u8) ?Sent {
         // ACK regardless of congestion and then discards the Initial space's bytes in flight.
         // Cubic keeps two datagrams of window and the final flight fits one, so Done means it left.
         slot.flight_pending = false;
-        self.refresh(index);
+        self.refresh(slot);
     }
     return datagram;
 }
@@ -749,17 +654,10 @@ pub fn sendOne(self: *Engine, index: u16, now: Now, out: []u8) ?Sent {
 /// connection from dirty or moves an undrained one to its tail. The key adds quiche's
 /// remaining time to `now`, so a live clock is read after the burst.
 pub fn sent(self: *Engine, index: u16, now: Now, drained: bool) void {
-    assert(index < self.registry.slots.len);
     self.visits.flush +|= 1;
-    const slots = self.registry.slots;
-    const slot = &slots[index];
-    if (slot.dirty_link.linked) {
-        self.registry.dirty.remove(slots, "dirty_link", index);
-        const live = slot.state == .handshaking or slot.state == .established;
-        if (!drained and live) self.registry.dirty.append(slots, "dirty_link", index);
-    }
-    self.rekey(index, now);
-    self.noteEvents(index);
+    const slot = self.registry.requeueDirty(index, drained);
+    self.rekey(slot, now);
+    self.registry.noteEvents(slot);
 }
 
 /// Ends a turn's flush pass. Test builds check the engine invariants here.
@@ -769,25 +667,14 @@ pub fn finishFlush(self: *Engine, now: Now) void {
 
 /// E1 to E5. Runs after the turn's last send.
 pub fn checkInvariants(self: *Engine, now: Now) void {
-    const slots = self.registry.slots;
+    self.registry.checkInvariants();
     var scratch: [constants.datagram_size_max]u8 = undefined;
-    for (slots, 0..) |*slot, position| {
-        const index: u16 = @intCast(position);
-        if (slot.state == .free) {
-            assert(!slot.pending_link.linked and !slot.dirty_link.linked and !slot.event_link.linked and !slot.release_link.linked);
-            assert(self.registry.timers.get(index) == null);
-            continue;
-        }
-        // E3: undelivered events if and only if the slot is on the events list.
-        assert(slot.event_link.linked == slot.hasEvents());
-        if (slot.state == .closed) {
-            assert(!slot.pending_link.linked and !slot.dirty_link.linked);
-            assert(self.registry.timers.get(index) == null);
-            continue;
-        }
+    var rows = self.registry.rows();
+    while (rows.next()) |slot| {
+        if (slot.state != .handshaking and slot.state != .established) continue;
         // E1: application deadlines remain covered. rekey checks the native deadline using
         // the timeout sampled there; resampling it here would mix two clock readings.
-        const key = self.registry.timers.get(index);
+        const key = self.registry.deadlineOf(slot);
         if (slot.closing == .none or (slot.closing == .after_flight and !slot.flight_pending)) assert(key != null);
         if (key) |deadline| {
             if (slot.closing == .none) {
@@ -800,38 +687,28 @@ pub fn checkInvariants(self: *Engine, now: Now) void {
             if (slot.closing == .after_flight and !slot.flight_pending) assert(deadline <= now.nanos());
         }
         // E2: a slot off the dirty list has no output.
-        if (!slot.dirty_link.linked) {
+        if (!self.registry.isDirty(slot)) {
             var info: binding.SendInfo = undefined;
             const rc = binding.connSend(slot.conn.?, &scratch, &info);
             assert(rc == c.QUICHE_ERR_DONE);
         }
-        if (slot.pending_link.linked or slot.state != .established or slot.closing == .after_flight) continue;
+        if (self.registry.isPending(slot) or slot.state != .established or slot.closing == .after_flight) continue;
         slot.checkStreamInvariants();
     }
 }
 
 pub fn releasesPending(self: *const Engine) bool {
-    return self.registry.released.len > 0;
+    return self.registry.releasesPending();
 }
 
 /// Retires the connections whose close event was delivered by an earlier pollEvents call.
 pub fn releaseReported(self: *Engine) void {
-    const slots = self.registry.slots;
-    var released: usize = 0;
-    while (self.registry.released.pop(slots, "release_link")) |row| : (released += 1) {
-        assert(released < slots.len);
-        const index: u16 = @intCast(row);
-        const slot = &slots[index];
-        assert(slot.state == .closed and slot.close_event == .reported);
-        assert(!slot.hasEvents());
-        self.registry.retire(index);
-    }
+    self.registry.releaseReported();
 }
 
 /// The earliest deadline among quiche's timers, the handshake limit, keep-alive and a deferred
 /// close whose flight left, or null when none is armed.
-fn deadlineNs(self: *const Engine, index: u16, now: Now, native_deadline: ?u64) ?u64 {
-    const slot = &self.registry.slots[index];
+fn deadlineNs(self: *const Engine, slot: *const Connection, now: Now, native_deadline: ?u64) ?u64 {
     if (slot.state != .handshaking and slot.state != .established) return null;
     var deadline = native_deadline;
     if (slot.closing == .none) {
@@ -846,43 +723,13 @@ fn deadlineNs(self: *const Engine, index: u16, now: Now, native_deadline: ?u64) 
     return deadline;
 }
 
-fn rekey(self: *Engine, index: u16, now: Now) void {
-    const slot = &self.registry.slots[index];
+fn rekey(self: *Engine, slot: *Connection, now: Now) void {
     const live = slot.state == .handshaking or slot.state == .established;
     const remaining = if (live) slot.timeoutNs() else null;
     const native_deadline = if (remaining) |ns| now.nanos() +| ns else null;
-    const scheduled = self.deadlineNs(index, now, native_deadline);
-    if (scheduled) |deadline| {
-        self.registry.timers.set(index, deadline);
-    } else self.registry.timers.clear(index);
-    assert(self.registry.timers.get(index) == scheduled);
-    if (native_deadline) |deadline| assert(self.registry.timers.get(index).? <= deadline);
-}
-
-fn markPending(self: *Engine, index: u16) void {
-    _ = self.registry.pending.insert(self.registry.slots, "pending_link", index);
-}
-
-fn markDirty(self: *Engine, index: u16) void {
-    const slot = &self.registry.slots[index];
-    assert(slot.state == .handshaking or slot.state == .established);
-    _ = self.registry.dirty.insert(self.registry.slots, "dirty_link", index);
-}
-
-fn markLiveDirty(self: *Engine, index: u16) void {
-    const slot = &self.registry.slots[index];
-    if (slot.state == .handshaking or slot.state == .established) self.markDirty(index);
-}
-
-fn noteEvents(self: *Engine, index: u16) void {
-    const slot = &self.registry.slots[index];
-    if (slot.state == .free) return;
-    if (slot.hasEvents()) {
-        _ = self.registry.events.insert(self.registry.slots, "event_link", index);
-    } else if (slot.event_link.linked) {
-        // Retiring a routed stream can remove its last undelivered readiness event.
-        self.registry.events.remove(self.registry.slots, "event_link", index);
-    }
+    const scheduled = self.deadlineNs(slot, now, native_deadline);
+    if (native_deadline) |deadline| assert(scheduled.? <= deadline);
+    self.registry.setDeadline(slot, scheduled);
 }
 
 fn streamError(err: Connection.Error) StreamError {
@@ -898,53 +745,26 @@ fn streamError(err: Connection.Error) StreamError {
 }
 
 fn liveStream(self: *Engine, stream: StreamHandle) StreamError!Stream {
-    const slot = try self.liveSlot(stream.conn);
-    if (!slot.table.matches(stream.slot, stream.id)) return error.UnknownStream;
-    assert(stream.slot < bounds.streams_per_connection);
-    assert(slot.conn != null);
-    return .{ .slot = slot, .index = stream.slot, .id = stream.id };
+    const slot = self.registry.liveSlot(stream.conn) orelse return error.StaleHandle;
+    return streamOn(slot, stream);
 }
 
 fn readableStream(self: *Engine, stream: StreamHandle) StreamError!Stream {
-    const slot = try self.readableSlot(stream.conn);
+    const slot = self.registry.readableSlot(stream.conn) orelse return error.StaleHandle;
+    return streamOn(slot, stream);
+}
+
+fn streamOn(slot: *Connection, stream: StreamHandle) StreamError!Stream {
     if (!slot.table.matches(stream.slot, stream.id)) return error.UnknownStream;
     assert(stream.slot < bounds.streams_per_connection);
     assert(slot.conn != null);
     return .{ .slot = slot, .index = stream.slot, .id = stream.id };
-}
-
-fn readableSlot(self: *Engine, conn: Handle) StreamError!*Connection {
-    if (conn.index >= self.registry.slots.len) return error.StaleHandle;
-    const slot = &self.registry.slots[conn.index];
-    if (slot.generation != conn.generation or slot.conn == null) return error.StaleHandle;
-    return slot;
-}
-
-fn liveSlot(self: *Engine, conn: Handle) StreamError!*Connection {
-    const slot = try self.readableSlot(conn);
-    if (slot.state == .free or slot.state == .closed or slot.closing != .none) {
-        return error.StaleHandle;
-    }
-    return slot;
-}
-
-fn liveView(self: *const Engine, conn: Handle) ?*const Connection {
-    if (conn.index >= self.registry.slots.len) return null;
-    const slot = &self.registry.slots[conn.index];
-    if (slot.generation != conn.generation or slot.state == .free) return null;
-    return slot;
-}
-
-fn toHandle(self: *const Engine, index: u16) Handle {
-    return .{ .index = index, .generation = self.registry.slots[index].generation };
 }
 
 /// Returns false when the datagram was sent to another local address, or when progress was
 /// required and quiche neither processed a packet nor started closing.
-fn feed(self: *Engine, index: u16, datagram: []u8, from: *const Address, to: *const Address, require_progress: bool) bool {
-    assert(index < self.registry.slots.len);
+fn feed(self: *Engine, slot: *Connection, datagram: []u8, from: *const Address, to: *const Address, require_progress: bool) bool {
     assert(datagram.len > 0);
-    const slot = &self.registry.slots[index];
     assert(slot.state != .free);
     if (!to.eql(slot.local)) return false;
     if (slot.state == .closed) return !require_progress;
@@ -956,19 +776,17 @@ fn feed(self: *Engine, index: u16, datagram: []u8, from: *const Address, to: *co
     if (require_progress and slot.receivedPackets() == received_before and !slot.isFinished()) return false;
     if (received) slot.answered = true;
     // Admission permits must be released before receiving the next Initial in this batch.
-    if (slot.state == .handshaking) self.refresh(index);
+    if (slot.state == .handshaking) self.refresh(slot);
     // Address fallback for the next datagram needs the latest validated path.
-    self.observePath(index);
+    self.observePath(slot);
     if (slot.state == .handshaking or slot.state == .established) {
-        self.markPending(index);
-        self.markDirty(index);
+        self.registry.markPending(slot);
+        self.registry.markDirty(slot);
     }
     return true;
 }
 
-fn observePath(self: *Engine, index: u16) void {
-    assert(index < self.registry.slots.len);
-    const slot = &self.registry.slots[index];
+fn observePath(self: *Engine, slot: *Connection) void {
     if (slot.state == .closed or slot.conn == null) return;
     const peer = slot.drainPathEvents() orelse return;
     assert(slot.state != .free);
@@ -977,25 +795,12 @@ fn observePath(self: *Engine, index: u16) void {
     slot.peer = peer;
     slot.peer_sockaddr = binding.SockAddr.fromAddress(peer);
     slot.path_changed_pending = peer;
-    self.noteEvents(index);
+    self.registry.noteEvents(slot);
 }
 
-fn leaveHandshaking(self: *Engine, slot: *const Connection) void {
-    assert(slot.state == .handshaking);
-    if (slot.direction == .inbound) {
-        assert(self.registry.handshaking > 0);
-        self.registry.handshaking -= 1;
-    } else {
-        assert(self.registry.dialing > 0);
-        self.registry.dialing -= 1;
-    }
-}
-
-fn refresh(self: *Engine, index: u16) void {
-    const slot = &self.registry.slots[index];
+fn refresh(self: *Engine, slot: *Connection) void {
     if (slot.state == .handshaking and slot.isEstablished()) {
-        self.leaveHandshaking(slot);
-        slot.state = .established;
+        self.registry.establish(slot);
         slot.flight_pending = slot.direction == .outbound;
         slot.learnPeerWindows();
         if (slot.handshake.peer_id) |id| {
@@ -1006,21 +811,22 @@ fn refresh(self: *Engine, index: u16) void {
             } else {
                 slot.connected_pending = true;
                 self.connection_metrics.established[@backingInt(slot.direction)] +|= 1;
-                std.log.scoped(.network_quic).debug("connection_established connection={d}:{d} direction={s} peer={f}", .{ index, slot.generation, @tagName(slot.direction), logging.peer(&id) });
+                const handle = self.registry.toHandle(slot);
+                std.log.scoped(.network_quic).debug("connection_established connection={d}:{d} direction={s} peer={f}", .{ handle.index, handle.generation, @tagName(slot.direction), logging.peer(&id) });
             }
         } else {
             slot.close(.tls_failed, types.app_error_normal);
         }
-        if (slot.state == .established and slot.closing != .after_flight) self.markPending(index);
+        if (slot.state == .established and slot.closing != .after_flight) self.registry.markPending(slot);
     }
     if (slot.state != .closed and slot.isFinished()) {
-        self.markClosed(index, slot.closeReason());
+        self.markClosed(slot, slot.closeReason());
     }
-    self.noteEvents(index);
+    self.registry.noteEvents(slot);
 }
 
-fn markClosed(self: *Engine, index: u16, reason: CloseReason) void {
-    const slot = &self.registry.slots[index];
+/// Logs the pre-close state, so the transition comes after the log line.
+fn markClosed(self: *Engine, slot: *Connection, reason: CloseReason) void {
     assert(slot.state == .handshaking or slot.state == .established);
     self.connection_metrics.closed[@backingInt(slot.direction)][@backingInt(reason)] +|= 1;
     const code: u64 = switch (reason) {
@@ -1028,57 +834,9 @@ fn markClosed(self: *Engine, index: u16, reason: CloseReason) void {
         .transport_error => |value| value,
         else => 0,
     };
-    std.log.scoped(.network_quic).debug("connection_closed connection={d}:{d} direction={s} state={s} reason={s} code={d}", .{ index, slot.generation, @tagName(slot.direction), @tagName(slot.state), @tagName(reason), code });
-    if (slot.state == .handshaking) {
-        self.leaveHandshaking(slot);
-    }
-    if (slot.direction == .outbound) {
-        assert(self.registry.outbound > 0);
-        self.registry.outbound -= 1;
-    }
-    slot.markClosed(reason);
-    self.registry.removeRoute(index);
-    const slots = self.registry.slots;
-    if (slot.pending_link.linked) self.registry.pending.remove(slots, "pending_link", index);
-    if (slot.dirty_link.linked) self.registry.dirty.remove(slots, "dirty_link", index);
-    self.registry.timers.clear(index);
-    self.noteEvents(index);
-    assert(self.registry.dialing <= self.registry.outbound);
-}
-
-fn slotForPeer(self: *const Engine, from: *const Address) ?u16 {
-    assert(self.registry.active_len <= self.registry.active.len);
-    var found: ?u16 = null;
-    for (self.registry.activeIndices()) |index| {
-        const slot = &self.registry.slots[index];
-        assert(slot.state != .free);
-        if (slot.state == .closed or !slot.peer.eql(from.*)) continue;
-        if (found != null) return null;
-        found = index;
-    }
-    return found;
-}
-
-fn handshakingFromSource(self: *const Engine, from: *const Address, prefix: bool) u16 {
-    assert(self.registry.active_len <= self.registry.active.len);
-    var count: u16 = 0;
-    for (self.registry.activeIndices()) |index| {
-        const slot = &self.registry.slots[index];
-        if (slot.state != .handshaking or slot.direction != .inbound) continue;
-        const same_source = switch (slot.peer) {
-            .ip4 => |peer| switch (from.*) {
-                .ip4 => |source| std.mem.eql(u8, peer.octets[0..if (prefix) @as(usize, 3) else 4], source.octets[0..if (prefix) @as(usize, 3) else 4]),
-                .ip6 => false,
-            },
-            .ip6 => |peer| switch (from.*) {
-                .ip4 => false,
-                .ip6 => |source| std.mem.eql(u8, peer.octets[0..if (prefix) @as(usize, 7) else 8], source.octets[0..if (prefix) @as(usize, 7) else 8]),
-            },
-        };
-        if (same_source) count += 1;
-    }
-    assert(count <= self.registry.handshaking);
-    return count;
+    const handle = self.registry.toHandle(slot);
+    std.log.scoped(.network_quic).debug("connection_closed connection={d}:{d} direction={s} state={s} reason={s} code={d}", .{ handle.index, handle.generation, @tagName(slot.direction), @tagName(slot.state), @tagName(reason), code });
+    self.registry.close(slot, reason);
 }
 
 comptime {

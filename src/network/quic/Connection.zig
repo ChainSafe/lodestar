@@ -72,6 +72,8 @@ pub const OpenParams = struct {
 
 const Connection = @This();
 
+/// Row in the registry's storage, owned by the registry. Set once by `Registry.init`.
+index: u16,
 state: State = .free,
 generation: u32 = 0,
 direction: types.Direction = .inbound,

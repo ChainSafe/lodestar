@@ -240,7 +240,7 @@ test "engine junk short header from a live peer's address marks nothing" {
 }
 
 test "engine registry retires exhausted connection generations" {
-    var registry = try Registry.init(std.testing.allocator, 2, 1);
+    var registry = try Registry.init(std.testing.allocator, 2, 1, .{ .handshaking_max = 2, .handshaking_per_source_max = 2, .handshaking_per_prefix_max = 2, .dialing_max = 2, .outbound_max = 2, .outbound_reserved = 0 });
     defer registry.deinit(std.testing.allocator);
     registry.slots[0].generation = std.math.maxInt(u32);
     try std.testing.expectEqual(@as(?u16, 1), registry.claim());
