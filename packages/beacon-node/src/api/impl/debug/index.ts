@@ -193,8 +193,8 @@ export function getDebugApi({
       let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
         payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {

@@ -1084,8 +1084,8 @@ export function getBeaconBlockApi(
 
       // A Gloas checkpoint finalizes the payload its block builds on.
       const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-      const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-      if (!payloadFinalized && payload === null) {
+      const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+      if (!payloadFinalized && fullBlock === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
 
@@ -1114,7 +1114,7 @@ export function getBeaconBlockApi(
       return {
         data,
         meta: {
-          executionOptimistic: payload !== null && isOptimisticBlock(payload),
+          executionOptimistic: fullBlock !== null && isOptimisticBlock(fullBlock),
           finalized: payloadFinalized,
           version: fork,
         },
@@ -1207,8 +1207,8 @@ export function getBeaconBlockApi(
       let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
         payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {
@@ -1312,8 +1312,8 @@ export function getBeaconBlockApi(
       let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
         payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {
