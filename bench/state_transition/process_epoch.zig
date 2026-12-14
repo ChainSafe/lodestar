@@ -689,6 +689,13 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
 
 var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);
 
