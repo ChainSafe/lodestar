@@ -225,7 +225,8 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
             self.oldest_session_ms = @min(self.oldest_session_ms orelse last_used_ms, last_used_ms);
             continue;
         }
-        self.removeSessionAt(index);
+        clearSession(&self.sessions.values()[index]);
+        self.sessions.swapRemoveAt(index);
         expired += 1;
     }
     return expired;
@@ -267,14 +268,9 @@ fn evictOldestSession(self: *SessionStore) void {
     for (values[1..], 1..) |entry, index| {
         if (entry.last_used_ms < values[oldest].last_used_ms) oldest = index;
     }
-    self.removeSessionAt(oldest);
+    clearSession(&values[oldest]);
+    self.sessions.swapRemoveAt(oldest);
     if (self.sessions.count() == 0) self.oldest_session_ms = null;
-}
-
-fn removeSessionAt(self: *SessionStore, index: usize) void {
-    clearSession(&self.sessions.values()[index]);
-    self.sessions.swapRemoveAt(index);
-    std.crypto.secureZero(u8, std.mem.asBytes(&self.sessions.values().ptr[self.sessions.count()]));
 }
 
 pub fn makeNonce(counter: u32, random_tail: *const [8]u8) [constants.nonce_size]u8 {
