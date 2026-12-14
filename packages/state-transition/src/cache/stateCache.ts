@@ -2,6 +2,7 @@ import {BeaconConfig} from "@lodestar/config";
 import {loadState} from "../util/loadState/loadState.js";
 import {isViewDUNodesPopulated} from "../util/ssz.js";
 import {EpochCache, EpochCacheImmutableData, EpochCacheOpts} from "./epochCache.js";
+import {PqRegistrationPositions} from "./pqRegistrationCache.js";
 import {RewardCache, createEmptyRewardCache} from "./rewardCache.js";
 import {
   BeaconStateAllForks,
@@ -29,6 +30,8 @@ export type BeaconStateCache = {
   readonly clonedCountWithTransferCache: number;
   readonly createdWithTransferCache: boolean;
   proposerRewards: RewardCache;
+  /** Positions of the validator PQ registrations, built on first use and shared by clones until one changes them */
+  pqRegistrationPositions: PqRegistrationPositions | null;
 };
 
 type Mutable<T> = {
@@ -165,6 +168,7 @@ export function createCachedBeaconState<T extends BeaconStateAllForks>(
     clonedCountWithTransferCache: 0,
     createdWithTransferCache: false,
     proposerRewards: createEmptyRewardCache(),
+    pqRegistrationPositions: null,
   });
 
   return cachedState;
@@ -220,6 +224,7 @@ export function getCachedBeaconState<T extends BeaconStateAllForks>(
   (cachedState as BeaconStateCacheMutable).clonedCountWithTransferCache = cache.clonedCountWithTransferCache;
   (cachedState as BeaconStateCacheMutable).createdWithTransferCache = cache.createdWithTransferCache;
   cachedState.proposerRewards = cache.proposerRewards;
+  cachedState.pqRegistrationPositions = cache.pqRegistrationPositions;
 
   // Overwrite .clone function to preserve cache
   // TreeViewDU.clone() creates a new object that does not have the attached cache
@@ -235,6 +240,10 @@ export function getCachedBeaconState<T extends BeaconStateAllForks>(
       (this as BeaconStateCacheMutable).clonedCountWithTransferCache++;
     }
 
+    if (this.pqRegistrationPositions !== null) {
+      this.pqRegistrationPositions.shared = true;
+    }
+
     return getCachedBeaconState(viewDUCloned, {
       config: this.config,
       epochCtx: this.epochCtx.clone(),
@@ -242,6 +251,7 @@ export function getCachedBeaconState<T extends BeaconStateAllForks>(
       clonedCountWithTransferCache: 0,
       createdWithTransferCache: !dontTransferCache,
       proposerRewards: createEmptyRewardCache(), // this sets the rewards to 0 while cloning new state
+      pqRegistrationPositions: this.pqRegistrationPositions,
     }) as T & BeaconStateCache;
   }
 

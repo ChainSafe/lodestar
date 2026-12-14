@@ -57,7 +57,6 @@ import {sumTargetUnslashedBalanceIncrements} from "../util/targetUnslashedBalanc
 import {BuilderDepositSignatureCache} from "./builderDepositSignatureCache.js";
 import {EffectiveBalanceIncrements, getEffectiveBalanceIncrementsWithLen} from "./effectiveBalanceIncrements.js";
 import {EpochTransitionCache} from "./epochTransitionCache.js";
-import {PqRegistrationPositions} from "./pqRegistrationCache.js";
 import {CachedBeaconStateAllForks, CachedBeaconStateFulu, CachedBeaconStateGloas} from "./stateCache.js";
 import {
   SyncCommitteeCache,
@@ -248,9 +247,6 @@ export class EpochCache {
   syncPeriod: SyncPeriod;
 
   epoch: Epoch;
-
-  /** Built on first use from post-Heze states, shared with clones until one of them changes it */
-  pqRegistrationPositions: PqRegistrationPositions | null = null;
 
   get nextEpoch(): Epoch {
     return this.epoch + 1;
@@ -621,10 +617,6 @@ export class EpochCache {
       epoch: this.epoch,
       syncPeriod: this.syncPeriod,
     });
-    if (this.pqRegistrationPositions !== null) {
-      this.pqRegistrationPositions.shared = true;
-      epochCache.pqRegistrationPositions = this.pqRegistrationPositions;
-    }
     return epochCache;
   }
 

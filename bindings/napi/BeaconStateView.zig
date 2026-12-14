@@ -1841,7 +1841,7 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
                 post_state.deinit();
                 allocator.destroy(post_state);
             }
-            st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
+            st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &post_state.pq_registration_positions, &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
             try post_state.state.commit();
             return .{
                 .cached_state = post_state,

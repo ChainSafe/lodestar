@@ -251,6 +251,7 @@ pub const TestCachedBeaconState = struct {
             // error cleanup still owns `state`, so cached_state.deinit() would free it twice.
             cached_state.epoch_cache.deinit();
             cached_state.slashings_cache.deinit();
+            cached_state.pq_registration_positions.deinit();
             allocator.destroy(cached_state);
         }
 
