@@ -50,7 +50,8 @@ pub const SessionEntry = struct {
     last_used_ms: u64,
 };
 
-const SessionMap = std.AutoHashMapUnmanaged(types.Endpoint, SessionEntry);
+// Never grows but churns for life; tombstones would turn every miss into a full-capacity probe.
+const SessionMap = std.array_hash_map.Auto(types.Endpoint, SessionEntry);
 
 const ChallengeEntry = struct {
     peer: types.Endpoint,
@@ -71,8 +72,9 @@ pub fn init(
         return error.InvalidCapacity;
 
     var sessions: SessionMap = .empty;
-    try sessions.ensureTotalCapacity(allocator, @intCast(session_capacity));
+    // Growing allocates entries and index separately; a failed index allocation keeps the entries.
     errdefer sessions.deinit(allocator);
+    try sessions.ensureTotalCapacity(allocator, session_capacity);
     const challenges = try allocator.alloc(?ChallengeEntry, challenge_capacity);
 
     @memset(challenges, null);
@@ -84,8 +86,7 @@ pub fn init(
 }
 
 pub fn deinit(self: *SessionStore, allocator: std.mem.Allocator) void {
-    var iterator = self.sessions.valueIterator();
-    while (iterator.next()) |entry| clearSession(entry);
+    for (self.sessions.values()) |*entry| clearSession(entry);
     self.sessions.deinit(allocator);
     allocator.free(self.challenges);
     self.* = undefined;
@@ -218,15 +219,16 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     if (!expiredAt(self.oldest_session_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_session_ms = null;
-    var iterator = self.sessions.iterator();
-    while (iterator.next()) |entry| {
-        if (!expiredAt(entry.value_ptr.last_used_ms, now_ms, timeout_ms)) {
-            const last_used_ms = entry.value_ptr.last_used_ms;
+    // Backwards, so each swap-remove moves in an entry that was already checked.
+    var index = self.sessions.count();
+    while (index > 0) {
+        index -= 1;
+        const last_used_ms = self.sessions.values()[index].last_used_ms;
+        if (!expiredAt(last_used_ms, now_ms, timeout_ms)) {
             self.oldest_session_ms = @min(self.oldest_session_ms orelse last_used_ms, last_used_ms);
             continue;
         }
-        clearSession(entry.value_ptr);
-        self.sessions.removeByPtr(entry.key_ptr);
+        self.removeSessionAt(index);
         expired += 1;
     }
     return expired;
@@ -262,16 +264,21 @@ pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
 }
 
 fn evictOldestSession(self: *SessionStore) void {
-    var iterator = self.sessions.iterator();
-    var oldest = iterator.next().?;
-    while (iterator.next()) |entry| {
-        if (entry.value_ptr.last_used_ms < oldest.value_ptr.last_used_ms) oldest = entry;
+    const values = self.sessions.values();
+    std.debug.assert(values.len > 0);
+    var oldest: usize = 0;
+    for (values[1..], 1..) |entry, index| {
+        if (entry.last_used_ms < values[oldest].last_used_ms) oldest = index;
     }
-    const key = oldest.key_ptr.*;
-    clearSession(oldest.value_ptr);
-    const removed = self.sessions.remove(key);
-    std.debug.assert(removed);
+    self.removeSessionAt(oldest);
     if (self.sessions.count() == 0) self.oldest_session_ms = null;
+}
+
+fn removeSessionAt(self: *SessionStore, index: usize) void {
+    clearSession(&self.sessions.values()[index]);
+    self.sessions.swapRemoveAt(index);
+    // Swap-removal copies the last entry into `index` and leaves its keys in the vacated slot.
+    std.crypto.secureZero(u8, std.mem.asBytes(&self.sessions.values().ptr[self.sessions.count()]));
 }
 
 pub fn makeNonce(counter: u32, random_tail: *const [8]u8) [constants.nonce_size]u8 {
@@ -294,7 +301,7 @@ fn clearSession(entry: *SessionEntry) void {
 comptime {
     std.debug.assert(@sizeOf(SessionEntry) <= 128);
     std.debug.assert(@sizeOf(ChallengeEntry) <= 208);
-    std.debug.assert(@sizeOf(SessionStore) <= 96);
+    std.debug.assert(@sizeOf(SessionStore) <= 104);
 }
 
 test {
