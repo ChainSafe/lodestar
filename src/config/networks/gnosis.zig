@@ -39,6 +39,8 @@ pub const chain_config = ChainConfig{
     .GLOAS_FORK_EPOCH = std.math.maxInt(u64),
     .HEZE_FORK_VERSION = b(4, "0x08000064"),
     .HEZE_FORK_EPOCH = std.math.maxInt(u64),
+    .IZAR_FORK_VERSION = b(4, "0x09000064"),
+    .IZAR_FORK_EPOCH = std.math.maxInt(u64),
 
     // Time parameters
     .SECONDS_PER_SLOT = 5,
