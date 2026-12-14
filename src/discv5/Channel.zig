@@ -237,7 +237,7 @@ pub fn resendChallenge(
     now_ms: u64,
 ) Error!?u16 {
     const pending = self.liveChallenge(peer, now_ms) orelse return null;
-    const resent = try packet.encodeWhoareyou(out, &peer.node_id, &pending.value.data);
+    const resent = try packet.encodeWhoareyou(out, &peer.node_id, &pending.data);
     return @intCast(resent.len);
 }
 
@@ -353,18 +353,17 @@ pub fn nextDeadlineMs(self: *const Channel) ?u64 {
 pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,
-    pending: *SessionStore.ChallengeEntry,
+    pending: *SessionStore.Challenge,
     now_ms: u64,
     scratch: *Scratch,
 ) HandshakeResult {
     const authdata = decoded.form.handshake;
     const peer = pending.peer;
     std.debug.assert(std.mem.eql(u8, &peer.node_id, &authdata.source_id));
-    const stored = &pending.value;
     // Failed authentication may retry, but each attempt spends a fixed per-challenge budget.
-    stored.attempts_remaining -= 1;
-    defer if (stored.attempts_remaining == 0) self.sessions.removeChallenge(pending);
-    const identity = selectIdentity(authdata.enr, stored.known, &peer.node_id) catch |err|
+    pending.attempts_remaining -= 1;
+    defer if (pending.attempts_remaining == 0) self.sessions.removeChallenge(pending);
+    const identity = selectIdentity(authdata.enr, pending.known, &peer.node_id) catch |err|
         return .{ .rejected = switch (err) {
             error.MissingIdentity => .invalid_handshake,
             else => .invalid_record,
@@ -372,7 +371,7 @@ pub fn receiveHandshake(
     handshake.verifyProof(
         authdata.id_signature,
         &identity.public_key,
-        &stored.data,
+        &pending.data,
         authdata.ephemeral_key,
         &self.local_record.node_id,
     ) catch return .{ .rejected = .invalid_handshake };
@@ -381,12 +380,12 @@ pub fn receiveHandshake(
         authdata.ephemeral_key,
         &peer.node_id,
         &self.local_record.node_id,
-        &stored.data,
+        &pending.data,
     ) catch return .{ .rejected = .invalid_handshake };
     defer std.crypto.secureZero(u8, std.mem.asBytes(&keys));
     const plaintext = packet.decrypt(decoded, &keys.initiator, &scratch.packet_decrypt) catch
         return .{ .rejected = .invalid_handshake };
-    stored.attempts_remaining = 0;
+    pending.attempts_remaining = 0;
     var active = SessionStore.Session{
         .read_key = keys.initiator,
         .write_key = keys.recipient,
@@ -402,9 +401,9 @@ pub fn receiveHandshake(
 }
 
 /// Returns the live WHOAREYOU challenge for `peer`, pruning it if expired.
-pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.ChallengeEntry {
+pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.Challenge {
     const pending = self.sessions.findChallenge(peer) orelse return null;
-    if (now_ms >= pending.value.sent_at_ms +| self.config.challenge_timeout_ms) {
+    if (now_ms >= pending.sent_at_ms +| self.config.challenge_timeout_ms) {
         self.sessions.removeChallenge(pending);
         return null;
     }

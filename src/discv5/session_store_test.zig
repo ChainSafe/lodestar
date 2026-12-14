@@ -87,7 +87,7 @@ test "install preserves a challenge until explicit consumption" {
     var replacement = challenge;
     replacement[0] = 0x66;
     try std.testing.expect(!table.putChallenge(peer, &replacement, null, 11));
-    try std.testing.expectEqual(challenge, table.findChallenge(peer).?.value.data);
+    try std.testing.expectEqual(challenge, table.findChallenge(peer).?.data);
     try std.testing.expectEqual(@as(usize, 0), table.expireChallenges(19, 10));
     const key = @as([16]u8, @splat(0x11));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };

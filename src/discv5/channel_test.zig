@@ -165,7 +165,7 @@ const VectorNode = struct {
         const random = scripted.interface();
         const nonce = hexBytes(12, "0102030405060708090a0b0c");
         _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, random, 0);
-        try std.testing.expectEqual(expected, self.channel.sessions.findChallenge(vector_peer_a).?.value.data);
+        try std.testing.expectEqual(expected, self.channel.sessions.findChallenge(vector_peer_a).?.data);
     }
 };
 
@@ -450,7 +450,7 @@ test "decode leaves handshake work untouched and openOrdinary rejects bad tags w
     const length = try pair.challengeAndHandshake("ping", null, 1);
     const decoded_hs = try pair.node_b.decode(pair.a_to_b[0..length], &pair.scratch);
     try std.testing.expect(decoded_hs.form == .handshake);
-    try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.findChallenge(pair.peerA()).?.value.attempts_remaining);
+    try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.findChallenge(pair.peerA()).?.attempts_remaining);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
 
     const handshake = pair.node_b.receiveHandshake(&decoded_hs, pair.node_b.liveChallenge(pair.peerA(), 2).?, 2, &pair.scratch);
