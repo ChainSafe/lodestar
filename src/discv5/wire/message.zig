@@ -83,10 +83,7 @@ pub const Message = union(enum) {
     pub fn encode(self: *const Message, out: *[constants.ordinary_plaintext_size_max]u8) Error![]u8 {
         out[0] = self.code();
         var writer = rlp.Writer.init(out[1..]);
-        encodePayload(self, &writer) catch |err| switch (err) {
-            error.BufferTooSmall => return error.InvalidMessage,
-            else => return err,
-        };
+        try encodePayload(self, &writer);
         return out[0 .. 1 + writer.bytes().len];
     }
 
@@ -185,19 +182,19 @@ fn encodeTalkResponse(writer: *rlp.Writer, talk_response: *const TalkResponse) E
 fn decodePing(data: []const u8) Error!Ping {
     var list = try readMessageList(data);
     const request_id = try readRequestId(&list);
-    const enr_sequence = try readUint(&list);
-    try expectEnd(&list);
+    const enr_sequence = try list.readUint();
+    if (!list.atEnd()) return error.InvalidEncoding;
     return .{ .request_id = request_id, .enr_sequence = enr_sequence };
 }
 
 fn decodePong(data: []const u8) Error!Pong {
     var list = try readMessageList(data);
     const request_id = try readRequestId(&list);
-    const enr_sequence = try readUint(&list);
-    const ip_bytes = try readBytes(&list);
-    const port = try readUint(&list);
+    const enr_sequence = try list.readUint();
+    const ip_bytes = try list.readBytes();
+    const port = try list.readUint();
     if (port > std.math.maxInt(u16)) return error.InvalidMessage;
-    try expectEnd(&list);
+    if (!list.atEnd()) return error.InvalidEncoding;
     return .{
         .request_id = request_id,
         .enr_sequence = enr_sequence,
@@ -213,11 +210,11 @@ fn decodePong(data: []const u8) Error!Pong {
 fn decodeFindNode(data: []const u8, scratch: *DecodeScratch) Error!FindNode {
     var list = try readMessageList(data);
     const request_id = try readRequestId(&list);
-    var distances = try readList(&list);
+    var distances = try list.readList();
     var seen = std.bit_set.Static(types.distance_count).empty;
     var distances_count: usize = 0;
     while (!distances.atEnd()) {
-        const distance = try readUint(&distances);
+        const distance = try distances.readUint();
         if (distance > types.distance_max) continue;
         const index: usize = @intCast(distance);
         if (seen.isSet(index)) continue;
@@ -225,7 +222,7 @@ fn decodeFindNode(data: []const u8, scratch: *DecodeScratch) Error!FindNode {
         scratch.distances[distances_count] = @intCast(distance);
         distances_count += 1;
     }
-    try expectEnd(&list);
+    if (!list.atEnd()) return error.InvalidEncoding;
 
     return .{ .request_id = request_id, .distances = scratch.distances[0..distances_count] };
 }
@@ -233,15 +230,15 @@ fn decodeFindNode(data: []const u8, scratch: *DecodeScratch) Error!FindNode {
 fn decodeNodes(data: []const u8, scratch: *DecodeScratch) Error!Nodes {
     var list = try readMessageList(data);
     const request_id = try readRequestId(&list);
-    const total = try readUint(&list);
-    var enrs = try readList(&list);
+    const total = try list.readUint();
+    var enrs = try list.readList();
     var enrs_count: usize = 0;
     while (!enrs.atEnd()) {
         if (enrs_count == types.findnode_result_max) return error.InvalidMessage;
-        scratch.enrs[enrs_count] = enrs.readRawItem() catch return error.InvalidEncoding;
+        scratch.enrs[enrs_count] = try enrs.readRawItem();
         enrs_count += 1;
     }
-    try expectEnd(&list);
+    if (!list.atEnd()) return error.InvalidEncoding;
 
     return .{ .request_id = request_id, .total = total, .enrs = scratch.enrs[0..enrs_count] };
 }
@@ -250,10 +247,10 @@ fn decodeTalkRequest(data: []const u8) Error!TalkRequest {
     var list = try readMessageList(data);
     const result = TalkRequest{
         .request_id = try readRequestId(&list),
-        .protocol = try readBytes(&list),
-        .request = try readBytes(&list),
+        .protocol = try list.readBytes(),
+        .request = try list.readBytes(),
     };
-    try expectEnd(&list);
+    if (!list.atEnd()) return error.InvalidEncoding;
     return result;
 }
 
@@ -261,38 +258,22 @@ fn decodeTalkResponse(data: []const u8) Error!TalkResponse {
     var list = try readMessageList(data);
     const result = TalkResponse{
         .request_id = try readRequestId(&list),
-        .response = try readBytes(&list),
+        .response = try list.readBytes(),
     };
-    try expectEnd(&list);
+    if (!list.atEnd()) return error.InvalidEncoding;
     return result;
 }
 
 fn readMessageList(data: []const u8) Error!rlp.Reader {
     if (data.len < 2) return error.InvalidMessage;
     var outer = rlp.Reader.init(data[1..]);
-    const list = outer.readList() catch return error.InvalidEncoding;
+    const list = try outer.readList();
     if (!outer.atEnd()) return error.InvalidEncoding;
     return list;
 }
 
 fn readRequestId(reader: *rlp.Reader) Error!RequestId {
-    return RequestId.init(try readBytes(reader));
-}
-
-fn readBytes(reader: *rlp.Reader) Error![]const u8 {
-    return reader.readBytes() catch return error.InvalidEncoding;
-}
-
-fn readList(reader: *rlp.Reader) Error!rlp.Reader {
-    return reader.readList() catch return error.InvalidEncoding;
-}
-
-fn readUint(reader: *rlp.Reader) Error!u64 {
-    return reader.readUint() catch return error.InvalidEncoding;
-}
-
-fn expectEnd(reader: *const rlp.Reader) Error!void {
-    if (!reader.atEnd()) return error.InvalidEncoding;
+    return RequestId.init(try reader.readBytes());
 }
 
 comptime {
