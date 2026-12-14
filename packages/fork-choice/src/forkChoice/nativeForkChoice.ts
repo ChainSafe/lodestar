@@ -67,7 +67,13 @@ import {
   NotReorgedReason,
   ShouldOverrideForkChoiceUpdateResult,
 } from "./interface.js";
-import {CheckpointWithHex, IForkChoiceStore, equalCheckpointWithHex, toCheckpointWithHex} from "./store.js";
+import {
+  CheckpointWithHex,
+  FinalizedBlockDependentRoots,
+  IForkChoiceStore,
+  equalCheckpointWithHex,
+  toCheckpointWithHex,
+} from "./store.js";
 
 /** The anchor of a fork choice store: a block and the facts of its post-state */
 export type NativeForkChoiceAnchor = {
@@ -728,6 +734,7 @@ export class NativeForkChoice implements IForkChoice {
     }
     const finalized = toCheckpointWithHex(checkpoints.finalized);
     if (!equalCheckpointWithHex(finalized, this.fcStore.finalizedCheckpoint)) {
+      this.fcStore.finalizedBlockDependentRoots = this.computeFinalizedBlockDependentRoots(finalized.rootHex);
       this.fcStore.finalizedCheckpoint = finalized;
       updated = true;
     }
@@ -1662,13 +1669,27 @@ export class NativeForkChoice implements IForkChoice {
       return genesisBlock.blockRoot;
     }
 
-    const finalizedSlot = this.getFinalizedBlock().slot;
+    // Do not use getFinalizedBlock(): from syncCheckpoints the store has already finalized past
+    // fcStore.finalizedCheckpoint, so getFinalizedBlock no longer returns that block
+    const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+    const finalizedSlot = this.getDefaultNode(finalizedRoot)?.slot;
+    if (finalizedSlot === undefined) {
+      throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: finalizedRoot});
+    }
+    const finalizedDependentRoots = this.fcStore.finalizedBlockDependentRoots;
     while (block.slot >= finalizedSlot) {
       if (block.slot < beforeSlot) {
         return block.blockRoot;
       }
       if (block.slot === beforeSlot) {
         return block.parentRoot;
+      }
+
+      // The dependent block is below the finalized block, which the proto-array does not hold
+      if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
+        const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
+        if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;
+        if (beforeSlot === epochStartSlot - SLOTS_PER_EPOCH) return finalizedDependentRoots.previous;
       }
 
       // A block at the first slot of its epoch is its own target
@@ -1681,6 +1702,22 @@ export class NativeForkChoice implements IForkChoice {
     }
 
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
+  }
+
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
+  // https://github.com/ChainSafe/lodestar/issues/11110
+  private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
+    const block = this.getDefaultNode(rootHex);
+    if (block === undefined) return null;
+    try {
+      return {
+        blockRoot: rootHex,
+        previous: this.getDependentRoot(block, EpochDifference.previous),
+        current: this.getDependentRoot(block, EpochDifference.current),
+      };
+    } catch {
+      return null;
+    }
   }
 
   // Node bookkeeping
