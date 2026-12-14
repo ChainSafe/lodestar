@@ -7,6 +7,7 @@ const config_module = @import("config");
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const applyParentExecutionPayload = @import("process_parent_execution_payload.zig").applyParentExecutionPayload;
 const BeaconBlock = @import("fork_types").BeaconBlock;
 const processParentExecutionPayload = @import("process_parent_execution_payload.zig").processParentExecutionPayload;
@@ -44,10 +45,12 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     defer pubkeys.deinit();
     const cache = try EpochCache.createFromState(allocator, std.testing.io, &any_state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
     defer cache.deinit();
+    var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
+    defer pq_registration_positions.deinit();
     var requests = ct.gloas.ExecutionRequests.default_value;
     defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.builder_exits.append(allocator, .{ .pubkey = builder.pubkey, .source_address = builder.execution_address });
-    try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &requests, null);
+    try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &requests, null);
     try builders.getValue(undefined, 0, &builder);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builder.withdrawable_epoch);
     var pending = try state.inner.getReadonly("builder_pending_withdrawals");
@@ -145,6 +148,8 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
         .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true },
     );
     defer cache.deinit();
+    var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
+    defer pq_registration_positions.deinit();
 
     const pq_a: [72]u8 = @splat(0xaa);
     const pq_b: [72]u8 = @splat(0xbb);
@@ -172,7 +177,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
         .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x32) },
     });
 
-    try applyParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &requests, null);
+    try applyParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &requests, null);
 
     var val_regs = try state.inner.getReadonly("validator_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try val_regs.length());
@@ -190,7 +195,7 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
 
     // Exiting validator 0 and builder 0 removes their PQ registrations
     const v0 = try (try state.validators()).get(0);
-    try initiateValidatorExit(.heze, &config, cache, state, v0, 0, null);
+    try initiateValidatorExit(.heze, &config, cache, state, &pq_registration_positions, v0, 0, null);
     var val_regs_after = try state.inner.getReadonly("validator_pq_registrations");
     try std.testing.expectEqual(@as(usize, 1), try val_regs_after.length());
     try val_regs_after.getValue(undefined, 0, &vr0);
@@ -241,6 +246,8 @@ test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
         .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true },
     );
     defer cache.deinit();
+    var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
+    defer pq_registration_positions.deinit();
 
     var block: BeaconBlock(.full, .heze) = .{ .inner = ct.heze.BeaconBlock.default_value };
     defer ct.heze.BeaconBlock.value.deinit(allocator, &block.inner);
@@ -251,7 +258,7 @@ test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
     try block.inner.body.parent_execution_requests.validator_pq_registrations.append(allocator, ct.heze.ValidatorPQRegistrationRequest.default_value);
     try std.testing.expectError(
         error.PreHezeParentPqRegistrationsNotEmpty,
-        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null),
+        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &block, null),
     );
     block.inner.body.parent_execution_requests.validator_pq_registrations.clearRetainingCapacity();
 
@@ -259,12 +266,12 @@ test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
     try block.inner.body.parent_execution_requests.sweep_thresholds.append(allocator, ct.heze.SetSweepThresholdRequest.default_value);
     try std.testing.expectError(
         error.PreHezeParentSweepThresholdsNotEmpty,
-        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null),
+        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &block, null),
     );
     block.inner.body.parent_execution_requests.sweep_thresholds.clearRetainingCapacity();
 
     // Succeeds when PQ lists are empty and root matches gloas.ExecutionRequests
-    try processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null);
+    try processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &block, null);
     try std.testing.expectEqualSlices(u8, &bid.block_hash, try state.inner.getFieldRoot("latest_block_hash"));
 }
 
@@ -294,6 +301,8 @@ test "Heze rejects sweep threshold requests on an EMPTY parent" {
         .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true },
     );
     defer cache.deinit();
+    var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
+    defer pq_registration_positions.deinit();
 
     var block: BeaconBlock(.full, .heze) = .{ .inner = ct.heze.BeaconBlock.default_value };
     defer ct.heze.BeaconBlock.value.deinit(allocator, &block.inner);
@@ -302,6 +311,6 @@ test "Heze rejects sweep threshold requests on an EMPTY parent" {
     try block.inner.body.parent_execution_requests.sweep_thresholds.append(allocator, ct.heze.SetSweepThresholdRequest.default_value);
     try std.testing.expectError(
         error.ParentExecutionRequestsNotEmpty,
-        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &block, null),
+        processParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &block, null),
     );
 }

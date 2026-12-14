@@ -10,6 +10,7 @@ const interopPubkey = @import("../test_utils/heze_state.zig").interopPubkey;
 const getSweepThreshold = @import("../utils/validator.zig").getSweepThreshold;
 const processSetSweepThresholdRequest = @import("process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const applyParentExecutionPayload = @import("process_parent_execution_payload.zig").applyParentExecutionPayload;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 
 const eth = preset.EFFECTIVE_BALANCE_INCREMENT;
 const address: [20]u8 = @splat(0x11);
@@ -88,7 +89,9 @@ test "applyParentExecutionPayload processes sweep threshold requests after PQ re
         // A later request in the same payload overwrites an earlier one
         .{ .source_address = address, .validator_pubkey = try interopPubkey(0), .threshold = 200 * eth },
     });
-    try applyParentExecutionPayload(.heze, allocator, std.testing.io, &fixture.config, fixture.epoch_cache, state, &requests, null);
+    var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
+    defer pq_registration_positions.deinit();
+    try applyParentExecutionPayload(.heze, allocator, std.testing.io, &fixture.config, fixture.epoch_cache, state, &pq_registration_positions, &requests, null);
 
     try std.testing.expectEqual(200 * eth, getSweepThreshold(&try fixture.credentials(0)));
     try std.testing.expectEqual(40 * eth, getSweepThreshold(&try fixture.credentials(1)));
