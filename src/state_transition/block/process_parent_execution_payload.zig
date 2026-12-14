@@ -114,6 +114,17 @@ pub fn applyParentExecutionPayload(
         try state.inner.set("builder_pending_withdrawals", builder_pending_withdrawals);
     }
 
+    // From PQ preregistrations come first, so a deposit for the same key in this payload must
+    // match the binding instead of voiding it.
+    if (comptime fork == .pq) {
+        for (requests.validator_preregistrations.items) |*request| {
+            try preregistrations.processValidatorPreregistrationRequest(fork, io, epoch_cache, state, request);
+        }
+        for (requests.builder_preregistrations.items) |*request| {
+            try preregistrations.processBuilderPreregistrationRequest(fork, allocator, state, request);
+        }
+    }
+
     for (requests.deposits.items, 0..) |*deposit, i| {
         errdefer Diagnostics.fallback(diag, "operation=deposits index={d} parent_slot={d}", .{ i, parent_slot });
         try processDepositRequest(fork, allocator, state, deposit);
@@ -143,12 +154,6 @@ pub fn applyParentExecutionPayload(
     }
 
     if (comptime fork == .pq) {
-        for (requests.validator_preregistrations.items) |*request| {
-            try preregistrations.processValidatorPreregistrationRequest(fork, io, epoch_cache, state, request);
-        }
-        for (requests.builder_preregistrations.items) |*request| {
-            try preregistrations.processBuilderPreregistrationRequest(fork, allocator, state, request);
-        }
         for (requests.voluntary_exits.items) |*request| {
             try processVoluntaryExitRequest(fork, io, config, epoch_cache, state, request);
         }

@@ -83,6 +83,19 @@ export function applyParentExecutionPayload(state: CachedBeaconStateGloas, reque
 
   // Process execution requests from parent's payload. The execution
   // requests are processed at state.slot (child's slot), not the parent's slot.
+  // From pq preregistrations come first, so a deposit for the same key in this payload must
+  // match the binding instead of voiding it
+  if (fork === ForkSeq.pq) {
+    const statePq = state as unknown as CachedBeaconStatePq;
+    const {validatorPreregistrations, builderPreregistrations} = requests as pq.ExecutionRequests;
+    for (const request of validatorPreregistrations) {
+      processValidatorPreregistrationRequest(statePq, request);
+    }
+    for (const request of builderPreregistrations) {
+      processBuilderPreregistrationRequest(statePq, request);
+    }
+  }
+
   for (const deposit of requests.deposits) {
     processDepositRequest(fork, state, deposit);
   }
@@ -107,13 +120,7 @@ export function applyParentExecutionPayload(state: CachedBeaconStateGloas, reque
 
   if (fork === ForkSeq.pq) {
     const statePq = state as unknown as CachedBeaconStatePq;
-    const {validatorPreregistrations, builderPreregistrations, voluntaryExits} = requests as pq.ExecutionRequests;
-    for (const request of validatorPreregistrations) {
-      processValidatorPreregistrationRequest(statePq, request);
-    }
-    for (const request of builderPreregistrations) {
-      processBuilderPreregistrationRequest(statePq, request);
-    }
+    const {voluntaryExits} = requests as pq.ExecutionRequests;
     for (const request of voluntaryExits) {
       processVoluntaryExitRequest(statePq, request);
     }

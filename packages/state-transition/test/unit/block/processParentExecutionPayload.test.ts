@@ -9,10 +9,10 @@ import {
   PAYLOAD_BUILDER_VERSION,
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
-import {gloas, ssz} from "@lodestar/types";
+import {gloas, pq, ssz} from "@lodestar/types";
 import {applyParentExecutionPayload} from "../../../src/block/processParentExecutionPayload.js";
 import {createCachedBeaconState} from "../../../src/index.js";
-import {CachedBeaconStateGloas} from "../../../src/types.js";
+import {CachedBeaconStateGloas, CachedBeaconStatePq} from "../../../src/types.js";
 import {getPendingBalanceToWithdrawForBuilder, isActiveBuilder} from "../../../src/util/gloas.js";
 
 const builderIndex = 0;
@@ -91,5 +91,54 @@ describe("applyParentExecutionPayload", () => {
 
     expect(state.builderPendingWithdrawals.length).toBe(0);
     expect(state.builders.getReadonly(builderIndex).withdrawableEpoch).not.toBe(FAR_FUTURE_EPOCH);
+  });
+});
+
+describe("pq applyParentExecutionPayload", () => {
+  function buildPqState(): CachedBeaconStateGloas {
+    const config = getConfig(ForkName.pq);
+    const view = ssz.pq.BeaconState.defaultViewDU();
+    view.slot = SLOTS_PER_EPOCH;
+    view.fork = ssz.phase0.Fork.toViewDU({
+      previousVersion: config.GLOAS_FORK_VERSION,
+      currentVersion: config.PQ_FORK_VERSION,
+      epoch: 0,
+    });
+    view.commit();
+    return createCachedBeaconState(
+      view,
+      {config: createBeaconConfig(config, view.genesisValidatorsRoot), pubkeyCache},
+      {skipSyncCommitteeCache: true}
+    ) as unknown as CachedBeaconStateGloas;
+  }
+
+  it("processes a preregistration before a deposit for the same key", () => {
+    const state = buildPqState();
+    const xmssPubkey = new Uint8Array(32).fill(9);
+    const depositPubkey = new Uint8Array(48);
+    depositPubkey.set(xmssPubkey, 16);
+    const requests: pq.ExecutionRequests = {
+      ...ssz.pq.ExecutionRequests.defaultValue(),
+      // A deposit for the same key with other withdrawal credentials, in the same payload
+      deposits: [
+        {
+          pubkey: depositPubkey,
+          withdrawalCredentials: new Uint8Array(32).fill(0x77),
+          amount: MIN_DEPOSIT_AMOUNT,
+          signature: new Uint8Array(96),
+          index: 0n,
+        },
+      ],
+      validatorPreregistrations: [
+        {pubkey: xmssPubkey, withdrawalCredentials: new Uint8Array(32).fill(7), vrfRoot: new Uint8Array(32).fill(8)},
+      ],
+    };
+
+    applyParentExecutionPayload(state, requests as unknown as gloas.ExecutionRequests);
+
+    const statePq = state as unknown as CachedBeaconStatePq;
+    expect(state.pendingDeposits.length).toBe(0);
+    expect(statePq.validatorPreregistrations.length).toBe(1);
+    expect(statePq.validatorPreregistrations.getReadonly(0).pubkey).toEqual(xmssPubkey);
   });
 });

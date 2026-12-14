@@ -81,3 +81,44 @@ test "Gloas request operation limits apply independently of SSZ decoding" {
         );
     }
 }
+
+test "PQ processes a preregistration before a deposit for the same key" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 400_000 });
+    defer pool.deinit();
+    var any_state = try AnyBeaconState.fromValue(allocator, &pool, .pq, &ct.pq.BeaconState.default_value);
+    defer any_state.deinit();
+    const state = any_state.castToFork(.pq);
+    try state.setSlot(preset.SLOTS_PER_EPOCH);
+    const active_config = if (@import("preset").active_preset == .mainnet) config_module.mainnet.chain_config else config_module.minimal.chain_config;
+    var config = config_module.BeaconConfig.init(active_config, c.ZERO_HASH);
+    var pubkeys = PubkeyCache.init(allocator, std.testing.io);
+    defer pubkeys.deinit();
+    const cache = try EpochCache.createFromState(allocator, std.testing.io, &any_state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
+    defer cache.deinit();
+
+    const xmss_pubkey: [32]u8 = @splat(9);
+    var requests = ct.pq.ExecutionRequests.default_value;
+    defer ct.pq.ExecutionRequests.deinit(allocator, &requests);
+    // A deposit for the same key with other withdrawal credentials, in the same payload.
+    var deposit = ct.electra.DepositRequest.default_value;
+    deposit.pubkey[16..48].* = xmss_pubkey;
+    deposit.withdrawal_credentials = @splat(0x77);
+    deposit.amount = preset.MIN_DEPOSIT_AMOUNT;
+    try requests.deposits.append(allocator, deposit);
+    try requests.validator_preregistrations.append(allocator, .{
+        .pubkey = xmss_pubkey,
+        .withdrawal_credentials = @splat(7),
+        .vrf_root = @splat(8),
+    });
+
+    try applyParentExecutionPayload(.pq, allocator, std.testing.io, &config, cache, state, &requests, null);
+
+    var pending_deposits = try state.pendingDeposits();
+    try std.testing.expectEqual(@as(usize, 0), try pending_deposits.length());
+    var stored = try state.inner.getReadonly("validator_preregistrations");
+    try std.testing.expectEqual(@as(usize, 1), try stored.length());
+    var preregistration: ct.pq.ValidatorPreregistration.Type = undefined;
+    try stored.getValue(undefined, 0, &preregistration);
+    try std.testing.expectEqualSlices(u8, &xmss_pubkey, &preregistration.pubkey);
+}
