@@ -1,45 +1,32 @@
-import {PeerId} from "@libp2p/interface";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {config} from "@lodestar/config/default";
-import {phase0} from "@lodestar/types";
 import {sleep} from "@lodestar/utils";
-import {GoodByeReasonCode} from "../../../src/constants/index.js";
-import {Network, NetworkEvent, ReqRespMethod} from "../../../src/network/index.js";
+import {Network, NetworkEvent} from "../../../src/network/index.js";
 import {connect, disconnect, onPeerConnect, onPeerDisconnect} from "../../utils/network.js";
 import {getNetworkForTest} from "../../utils/networkWithMockDb.js";
 import {getValidPeerId} from "../../utils/peer.js";
 
-describe("network / main thread", () => {
-  vi.setConfig({testTimeout: 3000});
-
-  runTests({useWorker: false});
-});
-
-describe("network / worker", () => {
+describe("network", () => {
   vi.setConfig({testTimeout: 10_000});
 
-  runTests({useWorker: true});
-});
-
-function runTests({useWorker}: {useWorker: boolean}): void {
   const afterEachCallbacks: (() => Promise<void> | void)[] = [];
-
-  afterEach(async () => {
-    while (afterEachCallbacks.length > 0) {
-      const callback = afterEachCallbacks.pop();
-      if (callback) await callback();
-    }
-  });
 
   let controller: AbortController;
 
   beforeEach(() => {
     controller = new AbortController();
   });
-  afterEach(() => controller.abort());
+
+  afterEach(async () => {
+    controller.abort();
+    while (afterEachCallbacks.length > 0) {
+      const callback = afterEachCallbacks.pop();
+      if (callback) await callback();
+    }
+  });
 
   async function createTestNode(nodeName: string) {
-    const [network, closeAll] = await getNetworkForTest(nodeName, config, {opts: {useWorker}});
+    const [network, closeAll] = await getNetworkForTest(nodeName, config, {});
 
     afterEachCallbacks.push(async () => {
       await closeAll();
@@ -49,19 +36,16 @@ function runTests({useWorker}: {useWorker: boolean}): void {
   }
 
   async function createTestNodesAB(): Promise<[Network, Network]> {
-    return Promise.all([
-      createTestNode(`network-${useWorker ? "worker" : "main"}-A`),
-      createTestNode(`network-${useWorker ? "worker" : "main"}-A`),
-    ]);
+    return Promise.all([createTestNode("network-A"), createTestNode("network-A")]);
   }
 
   it("Disconnect peer", async () => {
-    const network = await createTestNode(`network-${useWorker ? "worker" : "main"}-DP`);
+    const network = await createTestNode("network-DP");
     await network.disconnectPeer(getValidPeerId().toString());
   });
 
   it("return getNetworkIdentity", async () => {
-    const network = await createTestNode(`network-${useWorker ? "worker" : "main"}-NI`);
+    const network = await createTestNode("network-NI");
     const networkIdentity = await network.getNetworkIdentity();
     expect(networkIdentity.peerId).toBe(network.peerId.toString());
   });
@@ -104,12 +88,7 @@ function runTests({useWorker}: {useWorker: boolean}): void {
     // Wait some time and stop netA expecting to goodbye netB
     await sleep(500, controller.signal);
 
-    // NetworkEvent.reqRespRequest does not work on worker thread
-    // so we only test the peerDisconnected event
-    const onGoodbyeNetB = useWorker ? null : vi.fn<(message: phase0.Goodbye, peerId: PeerId) => void>();
-    netB.events.on(NetworkEvent.reqRespRequest, ({request, peer}) => {
-      if (request.method === ReqRespMethod.Goodbye && onGoodbyeNetB) onGoodbyeNetB(request.body, peer);
-    });
+    // NetworkEvent.reqRespRequest is not emitted across the worker boundary
     const onDisconnectNetB = vi.fn<(_: string) => void>();
     netB.events.on(NetworkEvent.peerDisconnected, ({peer}) => {
       onDisconnectNetB(peer);
@@ -118,19 +97,12 @@ function runTests({useWorker}: {useWorker: boolean}): void {
     await netA.close();
     await sleep(500, controller.signal);
 
-    if (onGoodbyeNetB) {
-      // this only works on main thread mode
-      expect(onGoodbyeNetB).toHaveBeenCalledOnce();
-      const [goodbye, peer] = onGoodbyeNetB.mock.calls[0];
-      expect(peer.toString()).toBe(netA.peerId.toString());
-      expect(goodbye).toBe(BigInt(GoodByeReasonCode.CLIENT_SHUTDOWN));
-    }
     const [peer] = onDisconnectNetB.mock.calls[0];
     expect(peer).toBe(netA.peerId.toString());
   });
 
   it("Should subscribe to gossip core topics on demand", async () => {
-    const netA = await createTestNode(`network-${useWorker ? "worker" : "main"}-CT`);
+    const netA = await createTestNode("network-CT");
 
     // Beacon attestation topics are subscribed to when a nodeId is passed in to
     // the constructor of AttnetsService.
@@ -156,7 +128,7 @@ function runTests({useWorker}: {useWorker: boolean}): void {
       expect.stringContaining("beacon_attestation"),
     ]);
   });
-}
+});
 
 async function getTopics(net: Network): Promise<string[]> {
   return Object.keys(await net.dumpMeshPeers());

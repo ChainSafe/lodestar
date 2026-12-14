@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
@@ -14,6 +15,7 @@ pub fn getProposerSlashingSignatureSets(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     proposer_slashing: *const types.phase0.ProposerSlashing.Type,
+    diag: ?*Diagnostics,
 ) ![2]SingleSignatureSet {
     const signed_header_1 = proposer_slashing.signed_header_1;
     const signed_header_2 = proposer_slashing.signed_header_2;
@@ -29,14 +31,24 @@ pub fn getProposerSlashingSignatureSets(
 
     result[0] = SingleSignatureSet{
         .pubkey = epoch_cache.pubkey_cache.getPubkey(io, signed_header_1.message.proposer_index) orelse
-            return error.PubkeyNotFound,
+            try Diagnostics.fail(
+                diag,
+                error.PubkeyNotFound,
+                "header=1 slot={d} proposer_index={d}",
+                .{ signed_header_1.message.slot, signed_header_1.message.proposer_index },
+            ),
         .signing_root = signing_root_1,
         .signature = signed_header_1.signature,
     };
 
     result[1] = SingleSignatureSet{
         .pubkey = epoch_cache.pubkey_cache.getPubkey(io, signed_header_2.message.proposer_index) orelse
-            return error.PubkeyNotFound,
+            try Diagnostics.fail(
+                diag,
+                error.PubkeyNotFound,
+                "header=2 slot={d} proposer_index={d}",
+                .{ signed_header_2.message.slot, signed_header_2.message.proposer_index },
+            ),
         .signing_root = signing_root_2,
         .signature = signed_header_2.signature,
     };
@@ -56,7 +68,7 @@ pub fn proposerSlashingsSignatureSets(
 ) !void {
     const proposer_slashings = signed_block.message.body.proposer_slashings.items;
     for (proposer_slashings) |*proposer_slashing| {
-        const signature_sets = try getProposerSlashingSignatureSets(io, config, epoch_cache, proposer_slashing);
+        const signature_sets = try getProposerSlashingSignatureSets(io, config, epoch_cache, proposer_slashing, null);
         try out.append(allocator, signature_sets[0]);
         try out.append(allocator, signature_sets[1]);
     }

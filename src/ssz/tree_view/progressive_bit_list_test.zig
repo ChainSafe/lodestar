@@ -10,7 +10,7 @@ test "ProgressiveBitListTreeView should match value roots across subtree boundar
     const baseline = pool.getNodesInUse();
     {
         var expected = ST.default_value;
-        defer ST.deinit(allocator, &expected);
+        defer ST.value.deinit(allocator, &expected);
         try expected.resize(allocator, 5500);
         const view = try ST.TreeView.fromValue(allocator, &pool, &expected);
         defer view.deinit();
@@ -19,7 +19,10 @@ test "ProgressiveBitListTreeView should match value roots across subtree boundar
             try expected.set(allocator, i, true);
         }
         var root: [32]u8 = undefined;
-        try ST.hashTreeRoot(allocator, &expected, &root);
+        try ST.value.hashTreeRoot(&expected, &root);
+        var view_root: [32]u8 = undefined;
+        try view.hashTreeRootInto(&view_root);
+        try std.testing.expectEqualSlices(u8, &root, &view_root);
         try std.testing.expectEqualSlices(u8, &root, try view.hashTreeRoot());
         const copy = try view.clone(.{});
         defer copy.deinit();
@@ -31,8 +34,8 @@ test "ProgressiveBitListTreeView should match value roots across subtree boundar
         try std.testing.expect(try transferred.get(0));
         const bytes = try allocator.alloc(u8, try view.serializedSize());
         defer allocator.free(bytes);
-        _ = try view.serializeIntoBytes(bytes);
-        const decoded = try ST.TreeView.deserialize(allocator, &pool, bytes);
+        _ = try view.toBytes(bytes);
+        const decoded = try ST.TreeView.fromBytes(allocator, &pool, bytes);
         defer decoded.deinit();
         try std.testing.expectEqualSlices(u8, &root, try decoded.hashTreeRoot());
         try std.testing.expectError(error.IndexOutOfBounds, view.set(5500, true));
@@ -50,7 +53,7 @@ test "memory_safety: ProgressiveBitListTreeView should release cached values and
             const baseline = pool.getNodesInUse();
             defer std.debug.assert(pool.getNodesInUse() == baseline);
             var value = ST.default_value;
-            defer ST.deinit(alloc, &value);
+            defer ST.value.deinit(alloc, &value);
             try value.resize(alloc, 300);
             const view = try ST.TreeView.fromValue(alloc, &pool, &value);
             defer view.deinit();

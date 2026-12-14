@@ -29,8 +29,8 @@ const NUM_WITNESS_ELECTRA: u8 = 5;
 
 fn fillSyncCommittee(byte: u8) ct.altair.SyncCommittee.Type {
     return .{
-        .pubkeys = [_][48]u8{[_]u8{byte} ** 48} ** preset.SYNC_COMMITTEE_SIZE,
-        .aggregate_pubkey = [_]u8{byte} ** 48,
+        .pubkeys = @as([preset.SYNC_COMMITTEE_SIZE][48]u8, @splat(@as([48]u8, @splat(byte)))),
+        .aggregate_pubkey = @as([48]u8, @splat(byte)),
     };
 }
 
@@ -45,7 +45,7 @@ fn fromGindex(gindex: usize) struct { depth: usize, index: usize } {
 /// that verifyMerkleBranch expects. Only the first `depth` slots are read by
 /// verifyMerkleBranch.
 fn packProof(branch: []const [32]u8) [33][32]u8 {
-    var proof: [33][32]u8 = .{[_]u8{0} ** 32} ** 33;
+    var proof: [33][32]u8 = @splat(@as([32]u8, @splat(0)));
     for (branch, 0..) |w, i| proof[i] = w;
     return proof;
 }
@@ -166,7 +166,7 @@ test "getSyncCommitteesWitness: currentSyncCommittee proof" {
         try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
 
         var current_leaf: [32]u8 = undefined;
-        try ct.altair.SyncCommittee.hashTreeRoot(&fixture.current_sync_committee, &current_leaf);
+        try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.current_sync_committee, &current_leaf);
 
         const pos = fromGindex(tc.current_sync_committee_gindex);
         const proof = packProof(&branch_buf);
@@ -210,7 +210,7 @@ test "getSyncCommitteesWitness: nextSyncCommittee proof" {
         try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
 
         var next_leaf: [32]u8 = undefined;
-        try ct.altair.SyncCommittee.hashTreeRoot(&fixture.next_sync_committee, &next_leaf);
+        try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.next_sync_committee, &next_leaf);
 
         const pos = fromGindex(tc.next_sync_committee_gindex);
         const proof = packProof(&branch_buf);
@@ -235,12 +235,12 @@ test "getSyncCommitteesWitness: Gloas separate committee branches" {
     value.current_sync_committee = fixture.current_sync_committee;
     value.next_sync_committee = fixture.next_sync_committee;
     var expected_root: [32]u8 = undefined;
-    try ct.gloas.BeaconState.hashTreeRoot(std.testing.allocator, value, &expected_root);
+    try ct.gloas.BeaconState.value.hashTreeRoot(value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &fixture.state_root);
     var current_root: [32]u8 = undefined;
     var next_root: [32]u8 = undefined;
-    try ct.altair.SyncCommittee.hashTreeRoot(&fixture.current_sync_committee, &current_root);
-    try ct.altair.SyncCommittee.hashTreeRoot(&fixture.next_sync_committee, &next_root);
+    try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.current_sync_committee, &current_root);
+    try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.next_sync_committee, &next_root);
     try std.testing.expectEqualSlices(u8, &current_root, &witness_data.current_sync_committee_root);
     try std.testing.expectEqualSlices(u8, &next_root, &witness_data.next_sync_committee_root);
 

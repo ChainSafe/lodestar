@@ -287,4 +287,17 @@ describe("api - beacon - getBlockHeaders", () => {
     });
     expect(blockHeaders).toHaveLength(1);
   });
+
+  it("parent root + slot 0 filter", async () => {
+    modules.db.blockArchive.getByParentRoot.mockResolvedValue(null);
+    modules.forkChoice.getBlockSummariesByParentRoot.mockReturnValue([generateProtoBlock({slot: 1})]);
+    when(modules.forkChoice.getCanonicalBlockAtSlot).calledWith(1).thenReturn(generateProtoBlock());
+    modules.chain.getBlockByRoot.mockResolvedValue({
+      block: generateSignedBlockAtSlot(1),
+      executionOptimistic: false,
+      finalized: false,
+    });
+    const {data: blockHeaders} = await api.getBlockHeaders({parentRoot, slot: 0});
+    expect(blockHeaders).toHaveLength(0);
+  });
 });

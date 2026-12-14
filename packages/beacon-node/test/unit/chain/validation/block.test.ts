@@ -6,7 +6,7 @@ import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/p
 import {BeaconStateView, signedBlockToSignedHeader} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {BlockErrorCode} from "../../../../src/chain/errors/index.js";
+import {BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
 import {QueuedStateRegenerator} from "../../../../src/chain/regen/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/index.js";
 import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
@@ -200,6 +200,65 @@ describe("gossip block validation", () => {
       expect(chain.seenBlockProposers.getConflictingBlockRoots(clockSlot, proposerIndex, blockRoot)).toEqual([]);
     });
 
+    it("rejects a block whose root is known with another signature without verifying it", async () => {
+      const forkTypes = gloasConfig.getForkTypes(clockSlot);
+      const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      signedBlock.message.proposerIndex = proposerIndex;
+      const blockRoot = toRootHex(forkTypes.BeaconBlock.hashTreeRoot(signedBlock.message));
+      chain.seenBlockProposers.observeBlockRoot(
+        clockSlot,
+        proposerIndex,
+        blockRoot,
+        signedBlockToSignedHeader(gloasConfig, signedBlock)
+      );
+      chain.seenBlockProposers.add(clockSlot, proposerIndex, blockRoot);
+
+      const conflictingBlock = forkTypes.SignedBeaconBlock.clone(signedBlock);
+      conflictingBlock.message.stateRoot = Buffer.alloc(32, 1);
+      const conflictingBlockRoot = toRootHex(forkTypes.BeaconBlock.hashTreeRoot(conflictingBlock.message));
+      const conflictingHeader = signedBlockToSignedHeader(gloasConfig, conflictingBlock);
+      conflictingHeader.signature = Buffer.alloc(96, 1);
+      chain.seenBlockProposers.observeBlockRoot(clockSlot, proposerIndex, conflictingBlockRoot, conflictingHeader);
+
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(gloasConfig, chain, conflictingBlock, ForkName.gloas),
+        BlockErrorCode.PROPOSAL_SIGNATURE_INVALID
+      );
+      expect(verifySignature).not.toHaveBeenCalled();
+    });
+
+    it("skips proposer signature verification of a block whose root is known with the same signature", async () => {
+      const forkTypes = gloasConfig.getForkTypes(clockSlot);
+      const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      signedBlock.message.proposerIndex = proposerIndex;
+      const blockRoot = toRootHex(forkTypes.BeaconBlock.hashTreeRoot(signedBlock.message));
+      chain.seenBlockProposers.observeBlockRoot(
+        clockSlot,
+        proposerIndex,
+        blockRoot,
+        signedBlockToSignedHeader(gloasConfig, signedBlock)
+      );
+      chain.seenBlockProposers.add(clockSlot, proposerIndex, blockRoot);
+
+      const conflictingBlock = forkTypes.SignedBeaconBlock.clone(signedBlock);
+      conflictingBlock.message.stateRoot = Buffer.alloc(32, 1);
+      const conflictingBlockRoot = toRootHex(forkTypes.BeaconBlock.hashTreeRoot(conflictingBlock.message));
+      chain.seenBlockProposers.observeBlockRoot(
+        clockSlot,
+        proposerIndex,
+        conflictingBlockRoot,
+        signedBlockToSignedHeader(gloasConfig, conflictingBlock)
+      );
+
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(gloasConfig, chain, conflictingBlock, ForkName.gloas),
+        BlockErrorCode.REPEAT_PROPOSAL
+      );
+      expect(verifySignature).not.toHaveBeenCalled();
+    });
+
     it("skips proposer signature verification after observing an equivocation", async () => {
       const forkTypes = gloasConfig.getForkTypes(clockSlot);
       const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();
@@ -276,6 +335,22 @@ describe("gossip block validation", () => {
       validateGossipBlock(config, chain, job, ForkName.phase0),
       BlockErrorCode.PARENT_BLOCK_UNKNOWN
     );
+  });
+
+  it("NOT_FINALIZED_DESCENDANT", async () => {
+    // Return not known for proposed block
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+    // Fork choice does not return the parent as a descendant of the finalized block
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+    // But fork choice still holds the parent, so it conflicts with finalization
+    forkChoice.hasBlockHexUnsafe.mockReturnValueOnce(true);
+
+    const promise = validateGossipBlock(config, chain, job, ForkName.phase0);
+    await expect(promise).rejects.toBeInstanceOf(BlockGossipError);
+    await expect(promise).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: BlockErrorCode.NOT_FINALIZED_DESCENDANT, parentRoot: toRootHex(job.message.parentRoot)},
+    });
   });
 
   it("NOT_LATER_THAN_PARENT", async () => {

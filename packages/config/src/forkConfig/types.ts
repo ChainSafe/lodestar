@@ -68,7 +68,6 @@ export type ForkConfig = {
   getProposerReorgCutoffMs(fork: ForkName): number;
   getPayloadDueMs(fork: ForkName): number;
   getPayloadAttestationDueMs(fork: ForkName): number;
-  getInclusionListDueMs(fork: ForkName): number;
 
   /** Get slot duration in ms for a given fork */
   getSlotDurationMs(fork: ForkName): number;

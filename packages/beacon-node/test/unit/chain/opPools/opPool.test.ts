@@ -581,3 +581,66 @@ describe("persisted slashings", () => {
     }
   );
 });
+
+describe("prune voluntary exits", () => {
+  const beaconConfig = forkTransitions[1].beaconConfig;
+
+  function makeVoluntaryExit(epoch: number): phase0.SignedVoluntaryExit {
+    const voluntaryExit = ssz.phase0.SignedVoluntaryExit.defaultValue();
+    voluntaryExit.message.epoch = epoch;
+    return voluntaryExit;
+  }
+
+  function pruneAll(pool: OpPool, headState: BeaconStateView, finalizedState: BeaconStateView | Uint8Array): void {
+    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue();
+    headBlock.message.slot = headState.slot;
+    pool.pruneAll(headBlock, headState, finalizedState);
+  }
+
+  it("keeps an exit signed at or before the finalized epoch until the validator has exited", () => {
+    const state = makeState(beforeSlot, beaconConfig);
+    const voluntaryExit = makeVoluntaryExit(0);
+    expect(voluntaryExit.message.epoch).toBeLessThanOrEqual(state.finalizedCheckpoint.epoch);
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(voluntaryExit);
+
+    pruneAll(pool, state, state);
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+
+    const exited = makeState(beforeSlot, beaconConfig, {exitEpoch: 10});
+    pruneAll(pool, exited, exited);
+    expect(pool.voluntaryExitsSize).toBe(0);
+  });
+
+  it("keeps an exit that only the head state has processed", () => {
+    const finalized = makeState(beforeSlot, beaconConfig);
+    const head = makeState(beforeSlot, beaconConfig, {exitEpoch: 10});
+    const voluntaryExit = makeVoluntaryExit(0);
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(voluntaryExit);
+
+    pruneAll(pool, head, finalized);
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+
+    pruneAll(pool, head, finalized.serialize());
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+  });
+
+  it("prunes an exited validator when the finalized state is only available as bytes", () => {
+    const exited = makeState(beforeSlot, beaconConfig, {exitEpoch: 10});
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(makeVoluntaryExit(0));
+
+    pruneAll(pool, exited, exited.serialize());
+    expect(pool.voluntaryExitsSize).toBe(0);
+  });
+
+  it("keeps an exit signed in an earlier fork across the fulu to gloas boundary", () => {
+    const voluntaryExit = makeVoluntaryExit(0);
+    const pool = new OpPool(beaconConfig);
+    pool.insertVoluntaryExit(voluntaryExit);
+
+    pruneAll(pool, makeState(afterSlot, beaconConfig), makeState(beforeSlot, beaconConfig));
+    expect(pool.getAllVoluntaryExits()).toEqual([voluntaryExit]);
+  });
+});

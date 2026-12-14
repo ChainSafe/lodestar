@@ -1,5 +1,14 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, ForkPostFulu, ForkPostGloas, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkName,
+  ForkPostDeneb,
+  ForkPostFulu,
+  ForkPostGloas,
+  isForkPostDeneb,
+  isForkPostFulu,
+  isForkPostGloas,
+} from "@lodestar/params";
+import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
   ColumnIndex,
   DataColumnSidecar,
@@ -28,6 +37,7 @@ import {INetwork} from "../../network/index.js";
 import {CustodyConfig, getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {PeerIdStr} from "../../util/peerId.js";
 import {WarnResult} from "../../util/wrapError.js";
+import {getRateLimitedUntilMs} from "./rateLimit.js";
 
 export type DownloadByRangeRequests = {
   blocksRequest?: phase0.BeaconBlocksByRangeRequest;
@@ -61,6 +71,7 @@ export type ParentPayload = {
 export type DownloadByRangeResponses = {
   blocks?: SignedBeaconBlock[];
   columnSidecars?: DataColumnSidecar[];
+  parentColumnSidecars?: DataColumnSidecar[];
   payloadEnvelopes?: gloas.SignedExecutionPayloadEnvelope[];
 };
 
@@ -327,6 +338,8 @@ export async function downloadByRange({
       parentPayloadRequest,
     });
   } catch (err) {
+    // Rethrow rate limit errors as is, so range sync can back off from the peer instead of counting a failed download
+    if (getRateLimitedUntilMs(err) !== null) throw err;
     throw new DownloadByRangeError({
       code: DownloadByRangeErrorCode.REQ_RESP_ERROR,
       reason: (err as Error).message,
@@ -363,6 +376,7 @@ export async function requestByRange({
 }): Promise<DownloadByRangeResponses> {
   let blocks: undefined | SignedBeaconBlock[];
   const columnSidecars: DataColumnSidecar[] = [];
+  const parentColumnSidecars: DataColumnSidecar[] = [];
   const payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[] = [];
 
   const requests: Promise<unknown>[] = [];
@@ -409,7 +423,7 @@ export async function requestByRange({
           {blockRoot: parentPayloadRequest.blockRoot, columns: parentPayloadRequest.columns},
         ])
         .then((columnResponse) => {
-          columnSidecars.push(...columnResponse);
+          parentColumnSidecars.push(...columnResponse);
         })
     );
   }
@@ -419,6 +433,7 @@ export async function requestByRange({
   return {
     blocks,
     columnSidecars,
+    parentColumnSidecars,
     payloadEnvelopes,
   };
 }
@@ -436,6 +451,7 @@ export async function validateResponses({
   parentPayload,
   blocks,
   columnSidecars,
+  parentColumnSidecars = [],
   payloadEnvelopes,
   peerDasMetrics,
 }: DownloadByRangeRequests &
@@ -506,7 +522,7 @@ export async function validateResponses({
 
     // Only envelope and/or parent-by-root validation needed
     if (parentPayload !== undefined) {
-      const parentValidated = await validateParentPayloadColumns(parentPayload, columnSidecars ?? [], peerDasMetrics);
+      const parentValidated = await validateParentPayloadColumns(parentPayload, parentColumnSidecars, peerDasMetrics);
       if (parentValidated) {
         validatedResponses.validatedColumnSidecars = [parentValidated];
       }
@@ -571,7 +587,7 @@ export async function validateResponses({
 
   // Parent columns (by-root): KZG-validate against parent's bid commitments and append.
   if (parentPayload !== undefined) {
-    const parentValidated = await validateParentPayloadColumns(parentPayload, columnSidecars ?? [], peerDasMetrics);
+    const parentValidated = await validateParentPayloadColumns(parentPayload, parentColumnSidecars, peerDasMetrics);
     if (parentValidated) {
       validatedResponses.validatedColumnSidecars = [
         ...(validatedResponses.validatedColumnSidecars ?? []),
@@ -697,6 +713,15 @@ export function validateBlockByRangeResponse(
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
+    const slot = block.message.slot;
+    const fork = config.getForkName(slot);
+    if (isForkPostDeneb(fork)) {
+      const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
+      const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));
+      if (count > limit) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot, count, limit});
+      }
+    }
     const blockRoot = type.hashTreeRoot(block.message);
     response.push({block, blockRoot});
 
@@ -825,12 +850,7 @@ export async function validateColumnsByRangeResponse(
     }
 
     seenSlotColumns.set(columnSidecar.index, columnSidecar);
-    if (currentSlot !== slot) {
-      // a new slot has started, reset index
-      currentIndex = -1;
-    } else {
-      currentIndex = columnSidecar.index;
-    }
+    currentIndex = columnSidecar.index;
     currentSlot = slot;
   }
 
@@ -1030,6 +1050,7 @@ export enum DownloadByRangeErrorCode {
 
   PARENT_ROOT_MISMATCH = "DOWNLOAD_BY_RANGE_ERROR_PARENT_ROOT_MISMATCH",
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
+  TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1071,6 +1092,12 @@ export type DownloadByRangeErrorType =
       blockCount?: number;
       columnSidecarCount: number;
       payloadEnvelopeCount: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS;
+      slot: Slot;
+      count: number;
+      limit: number;
     }
   | {
       code: DownloadByRangeErrorCode.OUT_OF_RANGE_BLOCKS;

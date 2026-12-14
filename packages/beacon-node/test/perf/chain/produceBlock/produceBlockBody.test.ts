@@ -48,7 +48,6 @@ describe("produceBlockBody", () => {
       {
         proposerBoost: true,
         proposerBoostReorg: true,
-        computeUnrealized: false,
         disableArchiveOnCheckpoint: true,
         suggestedFeeRecipient: defaultValidatorOptions.suggestedFeeRecipient,
         skipCreateStateCacheIfAvailable: true,

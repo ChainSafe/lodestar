@@ -6,7 +6,11 @@ import {ForkName, ForkPostCapella, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {getBlockProposerSignatureSet, interopSecretKey} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
+import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
+import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
+import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
+import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {DataColumnSidecarValidationError} from "../../../../src/chain/errors/dataColumnSidecarError.js";
 import {IBeaconChain} from "../../../../src/chain/interface.js";
 import {INetwork} from "../../../../src/network/index.js";
@@ -15,6 +19,7 @@ import {PendingBlockInputStatus} from "../../../../src/sync/types.js";
 import {
   DownloadByRootError,
   DownloadByRootErrorCode,
+  downloadByRoot,
   fetchAndValidateBlock,
   fetchAndValidateColumns,
   fetchByRoot,
@@ -285,6 +290,60 @@ describe("downloadByRoot.ts", () => {
       expect(sendDataColumnSidecarsByRoot).not.toHaveBeenCalled();
       expect(response.result.block).toEqual(block);
       expect(response.result.columnSidecars).toBeUndefined();
+    });
+  });
+
+  describe("downloadByRoot", () => {
+    afterEach(() => {
+      vi.resetAllMocks();
+    });
+
+    it("seeds the payload input of a downloaded gloas block as unvalidated", async () => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      block.message.proposerIndex = proposerIndex;
+      const blockRoot = signBlock(block);
+      const rootHex = toRootHex(blockRoot);
+      network = {sendBeaconBlocksByRoot: vi.fn(() => Promise.resolve([block]))} as unknown as INetwork;
+      const blockInput = BlockInputNoData.createFromBlock({
+        block,
+        blockRootHex: rootHex,
+        forkName: ForkName.gloas,
+        daOutOfRange: false,
+        source: BlockInputSource.byRoot,
+        seenTimestampSec: 0,
+        peerIdStr,
+      });
+      const addPayloadInput = vi.fn();
+      const chain = {
+        ...getChain(),
+        custodyConfig: {sampledColumns: [], custodyColumns: []},
+        seenBlockInputCache: {
+          isVerifiedProposerSignature: vi.fn().mockReturnValue(false),
+          markVerifiedProposerSignature: vi.fn(),
+          getByBlock: vi.fn().mockReturnValue(blockInput),
+        },
+        seenPayloadEnvelopeInputCache: {add: addPayloadInput},
+      } as unknown as IBeaconChain;
+
+      await downloadByRoot({
+        config,
+        chain,
+        network,
+        emitter: new ChainEventEmitter(),
+        peerMeta,
+        cacheItem: {
+          status: PendingBlockInputStatus.pending,
+          rootHex,
+          timeAddedSec: 0,
+          peerIdStrings: new Set(),
+        },
+      });
+
+      expect(addPayloadInput).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({blockRootHex: rootHex, source: PayloadEnvelopeInputSource.byRoot}),
+        {unvalidated: true}
+      );
     });
   });
 

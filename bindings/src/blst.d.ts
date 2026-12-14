@@ -69,7 +69,7 @@ export class Signature {
     sigValidate?: boolean | undefined | null,
     sigInfcheck?: boolean | undefined | null
   ): Signature;
-  static aggregate(sigs: Signature[], sigsGroupcheck: boolean): Signature;
+  static aggregate(sigs: Signature[], sigsGroupcheck?: boolean): Signature;
   /**
    * Serialize a signature to a byte array.
    *

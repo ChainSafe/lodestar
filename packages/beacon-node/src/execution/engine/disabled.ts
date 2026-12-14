@@ -29,7 +29,13 @@ export class ExecutionEngineDisabled implements IExecutionEngine {
     throw Error("Execution engine disabled");
   }
 
-  getInclusionList(): Promise<never> {
+  supportsGetBlobsV4(): boolean {
+    return false;
+  }
+
+  getBlobsV4(): Promise<never> {
     throw Error("Execution engine disabled");
   }
+
+  setCustodyColumns(): void {}
 }

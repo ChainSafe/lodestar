@@ -72,7 +72,9 @@ Post-Merge Ethereum requires validators to set a **Fee Recipient** which allows 
 
 Configure your validator client's fee recipient address by using the [`--suggestedFeeRecipient`](./validator-cli.md#--suggestedfeerecipient) flag. Ensure you specify an Ethereum address you control. An example of a fee recipient set with the address `0xB7576e9d314Df41EC5506494293Afb1bd5D3f65d` would add the following flag to their configuration: `--suggestedFeeRecipient 0xB7576e9d314Df41EC5506494293Afb1bd5D3f65d`.
 
-You may choose to use the [`--strictFeeRecipientCheck`](./validator-cli.md#--strictfeerecipientcheck) flag to enable a strict check of the fee recipient address with the one returned by the beacon node for added reassurance.
+When a fee recipient is configured with `--suggestedFeeRecipient`, the proposer configuration or the keymanager API, the validator client checks that a block or execution payload returned by the beacon node pays it before signing, and does not sign it otherwise. Pre-Gloas blocks from a builder are not checked as the builder can pay the proposer with a transaction.
+
+You may choose to use the [`--strictFeeRecipientCheck`](./validator-cli.md#--strictfeerecipientcheck) flag to also enable a strict check of the fee recipient address by the beacon node with the one returned by the execution engine.
 
 :::note
 If you would like to set unique proposer metadata (e.g. fee recipient address) for each validator you are running, see the [Proposer Configuration](./proposer-config.md) feature. This feature is also available via the keymanager API.

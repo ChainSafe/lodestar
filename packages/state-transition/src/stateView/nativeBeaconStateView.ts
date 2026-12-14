@@ -64,6 +64,9 @@ import {
  * (`proposerRewards`, `clonedCount`, `clonedCountWithTransferCache`) stay
  * pass-through. Methods with arguments are pass-through too — caching them
  * would need a per-arg map and isn't worth it without a hot-path signal.
+ * One-time methods that are not state fields (`toValue`, `serialize`,
+ * `serializeValidators`, `getAllValidators`, `getAllBalances`) are pass-through:
+ * each call returns a new copy, so caching would keep it alive as long as the view.
  */
 export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   // phase0
@@ -149,8 +152,6 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   private cachedCurrentShuffling: EpochShuffling | null = null;
   private cachedNextShuffling: EpochShuffling | null = null;
   private cachedEffectiveBalanceIncrementsZeroInactive: EffectiveBalanceIncrements | null = null;
-  private cachedAllValidators: phase0.Validator[] | null = null;
-  private cachedAllBalances: number[] | null = null;
   private cachedLatestWeakSubjectivityCheckpointEpoch: Epoch | null = null;
   private cachedFinalizedRootProof: Uint8Array[] | null = null;
   private cachedUnrealizedCheckpoints: {
@@ -159,10 +160,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   } | null = null;
   private cachedAnchorCheckpoint: {checkpoint: phase0.Checkpoint; blockHeader: phase0.BeaconBlockHeader} | null = null;
   private cachedIsStateValidatorsNodesPopulated: boolean | null = null;
-  private cachedValue: BeaconState | null = null;
-  private cachedSerialized: Uint8Array | null = null;
   private cachedSerializedSize: number | null = null;
-  private cachedSerializedValidators: Uint8Array | null = null;
   private cachedSerializedValidatorsSize: number | null = null;
   private cachedHashTreeRoot: Uint8Array | null = null;
   private cachedSyncCommitteesWitness: SyncCommitteeWitness | null = null;
@@ -482,17 +480,11 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   getAllValidators(): phase0.Validator[] {
-    if (this.cachedAllValidators === null) {
-      this.cachedAllValidators = this.binding.getAllValidators();
-    }
-    return this.cachedAllValidators;
+    return this.binding.getAllValidators();
   }
 
   getAllBalances(): number[] {
-    if (this.cachedAllBalances === null) {
-      this.cachedAllBalances = this.binding.getAllBalances();
-    }
-    return this.cachedAllBalances;
+    return this.binding.getAllBalances();
   }
 
   // API
@@ -607,26 +599,16 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   // Serialization
 
-  loadOtherState(
-    stateBytes: Uint8Array,
-    seedValidatorsBytes?: Uint8Array,
-    opts?: {preloadValidatorsAndBalances?: boolean}
-  ): IBeaconStateView {
-    return new NativeBeaconStateView(this.config, this.binding.loadOtherState(stateBytes, seedValidatorsBytes, opts));
+  loadOtherState(stateBytes: Uint8Array, seedValidatorsBytes?: Uint8Array): IBeaconStateView {
+    return new NativeBeaconStateView(this.config, this.binding.loadOtherState(stateBytes, seedValidatorsBytes));
   }
 
   toValue(): BeaconState {
-    if (this.cachedValue === null) {
-      this.cachedValue = this.binding.toValue();
-    }
-    return this.cachedValue;
+    return this.binding.toValue();
   }
 
   serialize(): Uint8Array {
-    if (this.cachedSerialized === null) {
-      this.cachedSerialized = this.binding.serialize();
-    }
-    return this.cachedSerialized;
+    return this.binding.serialize();
   }
 
   serializedSize(): number {
@@ -641,10 +623,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   serializeValidators(): Uint8Array {
-    if (this.cachedSerializedValidators === null) {
-      this.cachedSerializedValidators = this.binding.serializeValidators();
-    }
-    return this.cachedSerializedValidators;
+    return this.binding.serializeValidators();
   }
 
   serializedValidatorsSize(): number {

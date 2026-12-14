@@ -99,6 +99,7 @@ export async function beaconHandler(args: BeaconArgs & GlobalArgs): Promise<void
       dataDir: beaconPaths.dataDir,
       dataColumnDir: beaconPaths.dataColumnDir,
       peerStoreDir: beaconPaths.peerStoreDir,
+      metadataFile: args.persistNetworkIdentity ? path.join(beaconPaths.beaconDir, "metadata.json") : undefined,
       anchorState,
       isAnchorStateFinalized: isFinalized,
       earliestAvailableSlot,

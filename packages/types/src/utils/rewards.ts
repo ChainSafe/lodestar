@@ -1,6 +1,19 @@
-import {ContainerType, ValueOf} from "@chainsafe/ssz";
+import {ContainerType, UintNumberType, ValueOf} from "@chainsafe/ssz";
 import {UintNum64, ValidatorIndex} from "../sszTypes.js";
 import {ArrayOf} from "./array.js";
+
+/** Signed int64 for JSON only, SSZ serialization of negative values is not supported */
+class IntNumber64Type extends UintNumberType {
+  fromJson(json: unknown): number {
+    const num = typeof json === "string" ? Number.parseInt(json, 10) : json;
+    if (typeof num !== "number" || !Number.isSafeInteger(num)) {
+      throw Error(`JSON invalid int64 value ${json}`);
+    }
+    return num;
+  }
+}
+
+const IntNum64 = new IntNumber64Type(8, {typeName: "int64"});
 
 export const BlockRewardsType = new ContainerType(
   {
@@ -23,15 +36,15 @@ export const BlockRewardsType = new ContainerType(
 export const AttestationsRewardType = new ContainerType(
   {
     /** Reward for head vote. Could be negative to indicate penalty */
-    head: UintNum64,
+    head: IntNum64,
     /** Reward for target vote. Could be negative to indicate penalty */
-    target: UintNum64,
+    target: IntNum64,
     /** Reward for source vote. Could be negative to indicate penalty */
-    source: UintNum64,
+    source: IntNum64,
     /** Inclusion delay reward (phase0 only) */
     inclusionDelay: UintNum64,
     /** Inactivity penalty. Should be a negative number to indicate penalty */
-    inactivity: UintNum64,
+    inactivity: IntNum64,
   },
   {jsonCase: "eth2"}
 );
@@ -64,7 +77,7 @@ export const SyncCommitteeRewardsType = ArrayOf(
   new ContainerType(
     {
       validatorIndex: ValidatorIndex,
-      reward: UintNum64,
+      reward: IntNum64,
     },
     {jsonCase: "eth2"}
   )

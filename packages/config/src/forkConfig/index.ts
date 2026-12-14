@@ -272,10 +272,6 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
       return this.getSlotComponentDurationMs(fork, config.PAYLOAD_ATTESTATION_DUE_BPS);
     },
 
-    getInclusionListDueMs(fork: ForkName): number {
-      return this.getSlotComponentDurationMs(fork, config.INCLUSION_LIST_DUE_BPS);
-    },
-
     getSlotDurationMs(_fork: ForkName): number {
       return config.SLOT_DURATION_MS;
     },

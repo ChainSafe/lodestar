@@ -17,7 +17,7 @@ fn fuluState(allocator: std.mem.Allocator, pool: *Node.Pool) !TestCachedBeaconSt
     var fixture = try TestCachedBeaconState.init(allocator, pool, 64);
     errdefer fixture.deinit();
     const state = fixture.cached_state;
-    const upgraded = try upgradeStateToFulu(std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.electra));
+    const upgraded = try upgradeStateToFulu(std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.electra), null);
     state.state.* = .{ .fulu = upgraded.inner };
     try state.state.commit();
     return fixture;
@@ -161,7 +161,7 @@ test "deposit preverify resumes bounded work and warms validator prefixes across
     const pool = try bls.ThreadPool.init(allocator, std.testing.io, .{ .n_workers = 1 });
     defer pool.deinit(std.testing.io);
 
-    const first = try preVerify(std.testing.io, pool, state, 7, 60_000);
+    const first = try preVerify(std.testing.io, pool, state, 7, 60_000, null);
     try std.testing.expectEqual(@as(usize, 0), first.invalid_validator_signatures_count);
     try std.testing.expectEqual(@as(usize, 1), first.valid_builder_signatures_count);
     try std.testing.expectEqual(@as(usize, 1), first.valid_validator_signatures_count);
@@ -171,9 +171,9 @@ test "deposit preverify resumes bounded work and warms validator prefixes across
         allocator.destroy(clone);
     }
     try std.testing.expectEqual(state.epoch_cache.builder_deposit_signature_cache, clone.epoch_cache.builder_deposit_signature_cache);
-    const second = try preVerify(std.testing.io, pool, clone, 10_000, 0);
+    const second = try preVerify(std.testing.io, pool, clone, 10_000, 0, null);
     try std.testing.expectEqual(@as(usize, 32), second.invalid_validator_signatures_count);
-    const third = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const third = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, 8), third.invalid_validator_signatures_count);
     try std.testing.expectEqual(@as(usize, 0), third.valid_builder_signatures_count);
     try std.testing.expectEqual(@as(usize, 0), third.valid_validator_signatures_count);
@@ -182,7 +182,7 @@ test "deposit preverify resumes bounded work and warms validator prefixes across
 
     try metrics.init(allocator, std.testing.io, .{});
     defer metrics.deinit();
-    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu));
+    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu), null);
     state.state.* = .{ .gloas = upgraded.inner };
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 1), try builders.length());
@@ -224,7 +224,7 @@ test "deposit preverify unrelated validators do not exhaust capacity before a bu
 
     var valid_builder_signatures: usize = 0;
     for (0..3) |_| {
-        const result = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+        const result = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
         valid_builder_signatures += result.valid_builder_signatures_count;
     }
 
@@ -257,11 +257,11 @@ test "deposit preverify bounds scans even when no deposit needs verification" {
     try state.state.commit();
     const pool = try bls.ThreadPool.init(allocator, std.testing.io, .{ .n_workers = 1 });
     defer pool.deinit(std.testing.io);
-    const first = try preVerify(std.testing.io, pool, state, 10_000, 0);
+    const first = try preVerify(std.testing.io, pool, state, 10_000, 0, null);
     try std.testing.expectEqual(@as(usize, 32), first.scanned_pending_deposits);
     try std.testing.expectEqual(@as(usize, 0), first.total_cached_deposits);
     try std.testing.expectEqual(@as(usize, 32), state.epoch_cache.builder_deposit_signature_cache.instance.scan_cursor);
-    const second = try preVerify(std.testing.io, pool, state, 0, 60_000);
+    const second = try preVerify(std.testing.io, pool, state, 0, 60_000, null);
     try std.testing.expectEqual(@as(usize, 0), second.scanned_pending_deposits);
 }
 
@@ -290,7 +290,7 @@ test "deposit preverify covers a late builder trigger and skips recoverable top-
     try state.state.commit();
     const pool = try bls.ThreadPool.init(allocator, std.testing.io, .{ .n_workers = 4 });
     defer pool.deinit(std.testing.io);
-    const result = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const result = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, 0), result.invalid_validator_signatures_count);
     try std.testing.expectEqual(@as(usize, 1), result.valid_builder_signatures_count);
     try std.testing.expectEqual(@as(usize, 23), result.invalid_builder_signatures_count);
@@ -299,7 +299,7 @@ test "deposit preverify covers a late builder trigger and skips recoverable top-
     const builder_root = (try pending.getFieldRoot((try pending.length()) - 1)).*;
     try metrics.init(allocator, std.testing.io, .{});
     defer metrics.deinit();
-    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu));
+    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu), null);
     state.state.* = .{ .gloas = upgraded.inner };
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 2), try builders.length());
@@ -347,12 +347,12 @@ test "deposit preverify caches builder deposits that reuse a known validator pub
     try state.state.commit();
     const pool = try bls.ThreadPool.init(allocator, std.testing.io, .{ .n_workers = 4 });
     defer pool.deinit(std.testing.io);
-    const pre = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const pre = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, deposit_count), pre.invalid_builder_signatures_count);
 
     try metrics.init(allocator, std.testing.io, .{});
     defer metrics.deinit();
-    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu));
+    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu), null);
     state.state.* = .{ .gloas = upgraded.inner };
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 0), try builders.length());
@@ -385,18 +385,18 @@ test "deposit preverify caches a builder deposit queued after a valid same-pubke
     try state.state.commit();
     const pool = try bls.ThreadPool.init(allocator, std.testing.io, .{ .n_workers = 4 });
     defer pool.deinit(std.testing.io);
-    const first = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const first = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, 1), first.valid_validator_signatures_count);
 
     // The builder deposit arrives after the validator deposit is already cached as valid.
     try pending.pushValue(&builder);
     try state.state.commit();
-    const second = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const second = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, 1), second.valid_builder_signatures_count);
 
     try metrics.init(allocator, std.testing.io, .{});
     defer metrics.deinit();
-    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu));
+    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu), null);
     state.state.* = .{ .gloas = upgraded.inner };
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 1), try builders.length());
@@ -436,15 +436,15 @@ test "deposit preverify valid validator prefix suppresses later signatures at th
     try state.state.commit();
     const pool = try bls.ThreadPool.init(allocator, std.testing.io, .{ .n_workers = 4 });
     defer pool.deinit(std.testing.io);
-    const first = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const first = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, 1), first.total_cached_deposits);
     try std.testing.expectEqual(@as(usize, 0), first.valid_validator_signatures_count);
-    const second = try preVerify(std.testing.io, pool, state, 10_000, 60_000);
+    const second = try preVerify(std.testing.io, pool, state, 10_000, 60_000, null);
     try std.testing.expectEqual(@as(usize, 33), second.total_cached_deposits);
     try std.testing.expectEqual(@as(usize, 1), second.valid_validator_signatures_count);
     try metrics.init(allocator, std.testing.io, .{});
     defer metrics.deinit();
-    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu));
+    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, state.config, state.epoch_cache, state.state.castToFork(.fulu), null);
     state.state.* = .{ .gloas = upgraded.inner };
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 0), try builders.length());

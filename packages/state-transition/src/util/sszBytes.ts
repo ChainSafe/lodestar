@@ -1,6 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {EFFECTIVE_BALANCE_INCREMENT, ForkAll, ForkSeq} from "@lodestar/params";
-import {Epoch, SSZTypesFor, Slot, ssz} from "@lodestar/types";
+import {Epoch, SSZTypesFor, Slot, phase0, ssz} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
 
 const UINT64_SIZE = 8;
@@ -134,6 +134,23 @@ export function getValidatorPubkeyFromStateBytes(
     return null;
   }
   return stateBytes.subarray(start, start + PUBKEY_SIZE);
+}
+
+/** Returns null if the index is not in the registry. */
+export function getValidatorFromStateBytes(
+  config: ChainForkConfig,
+  stateBytes: Uint8Array,
+  index: number
+): phase0.Validator | null {
+  const range = getValidatorsRangeFromStateBytes(stateBytes, getStateTypeFromBytes(config, stateBytes));
+  if (range === null) {
+    return null;
+  }
+  const start = range.start + index * VALIDATOR_BYTES_SIZE;
+  if (index < 0 || start >= range.end) {
+    return null;
+  }
+  return ssz.phase0.Validator.deserialize(stateBytes.subarray(start, start + VALIDATOR_BYTES_SIZE));
 }
 
 function getValidatorsRangeFromStateBytes(

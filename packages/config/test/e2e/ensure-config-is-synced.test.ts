@@ -1,10 +1,11 @@
 import {describe, expect, it, vi} from "vitest";
+import {pinnedSpecFixtureVersions} from "@lodestar/spec-test-util/fixtures";
 import {fetch, fromHex} from "@lodestar/utils";
 import {chainConfig as mainnetChainConfig} from "../../src/chainConfig/configs/mainnet.js";
 import {chainConfig as minimalChainConfig} from "../../src/chainConfig/configs/minimal.js";
 import {ChainConfig} from "../../src/chainConfig/types.js";
-// biome-ignore lint/correctness/useImportExtensions: false positive, the import resolves through a symlink to a .json file
-import specTestsVersions from "../spec-tests-version.json" with {type: "json"};
+
+const specVersion = pinnedSpecFixtureVersions().consensus;
 
 // Not e2e, but slow. Run with e2e tests
 
@@ -45,6 +46,11 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   // EIP-8198 quick slots are not implemented.
   "MIN_BLOB_DATA_RETENTION_MS" as keyof ChainConfig,
   "SLOT_DURATION_MS_EIP8198" as keyof ChainConfig,
+  // EIP-7805 is no longer part of Heze, see https://github.com/ethereum/consensus-specs/pull/5927
+  "INCLUSION_LIST_DUE_BPS" as keyof ChainConfig,
+  "MAX_REQUEST_INCLUSION_LIST" as keyof ChainConfig,
+  "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS" as keyof ChainConfig,
+  "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" as keyof ChainConfig,
 ];
 
 /**
@@ -57,18 +63,12 @@ describe("Ensure chainConfig is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});
 
   it("mainnet chainConfig values match spec", async () => {
-    const remoteConfig = await downloadRemoteConfig(
-      "mainnet",
-      specTestsVersions.ethereumConsensusSpecsTests.specVersion
-    );
+    const remoteConfig = await downloadRemoteConfig("mainnet", specVersion);
     assertCorrectConfig({...mainnetChainConfig}, remoteConfig);
   });
 
   it("minimal chainConfig values match spec", async () => {
-    const remoteConfig = await downloadRemoteConfig(
-      "minimal",
-      specTestsVersions.ethereumConsensusSpecsTests.specVersion
-    );
+    const remoteConfig = await downloadRemoteConfig("minimal", specVersion);
     assertCorrectConfig({...minimalChainConfig}, remoteConfig);
   });
 });

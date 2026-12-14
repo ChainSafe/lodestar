@@ -1044,7 +1044,7 @@
 - name: BlobKZGCommitments#deneb
   sources:
     - file: packages/types/src/deneb/sszTypes.ts
-      search: "export const BlobKzgCommitments ="
+      search: "export const BlobKZGCommitments ="
   spec: |
     <spec container="BlobKZGCommitments" fork="deneb" hash="509b79a9">
     class BlobKZGCommitments(List[KZGCommitment]):
@@ -1058,7 +1058,7 @@
 - name: BlobKZGCommitments#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
-      search: "export const BlobKzgCommitments ="
+      search: "export const BlobKZGCommitments ="
   spec: |
     <spec container="BlobKZGCommitments" fork="gloas" hash="b314c15b">
     class BlobKZGCommitments(ProgressiveList[KZGCommitment]):
@@ -1933,9 +1933,7 @@
     </spec>
 
 - name: ExecutionPayloadBid#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const ExecutionPayloadBid =
+  sources: []
   spec: |
     <spec container="ExecutionPayloadBid" fork="heze" hash="b8244b40">
     class ExecutionPayloadBid(ProgressiveContainer):
@@ -2256,9 +2254,7 @@
     </spec>
 
 - name: InclusionList#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const InclusionList =
+  sources: []
   spec: |
     <spec container="InclusionList" fork="heze" hash="e97e4658">
     class InclusionList(Container):
@@ -2269,9 +2265,7 @@
     </spec>
 
 - name: InclusionListBits#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const InclusionListBits =
+  sources: []
   spec: |
     <spec container="InclusionListBits" fork="heze" hash="c3296dc8">
     class InclusionListBits(BitVector):
@@ -2284,9 +2278,7 @@
     </spec>
 
 - name: InclusionListCommittee#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const InclusionListCommittee =
+  sources: []
   spec: |
     <spec container="InclusionListCommittee" fork="heze" hash="8eb55a4c">
     class InclusionListCommittee(Vector[ValidatorIndex]):
@@ -3268,9 +3260,7 @@
     </spec>
 
 - name: SignedExecutionPayloadBid#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const SignedExecutionPayloadBid =
+  sources: []
   spec: |
     <spec container="SignedExecutionPayloadBid" fork="heze" hash="ce64ecf2">
     class SignedExecutionPayloadBid(Container):
@@ -3309,9 +3299,7 @@
     </spec>
 
 - name: SignedInclusionList#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const SignedInclusionList =
+  sources: []
   spec: |
     <spec container="SignedInclusionList" fork="heze" hash="d1f6abde">
     class SignedInclusionList(Container):

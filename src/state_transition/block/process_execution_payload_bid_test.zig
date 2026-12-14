@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Node = @import("persistent_merkle_tree").Node;
 const ct = @import("consensus_types");
 const c = @import("constants");
@@ -39,9 +40,15 @@ test "Gloas builder bid signature is checked only when verify_signature is set" 
     signed_bid.message.block_hash = @splat(3);
     signed_bid.signature = @splat(4);
 
-    try std.testing.expectError(error.InvalidBidSignature, processExecutionPayloadBid(.gloas, allocator, &config, cache, state, &signed_bid, true));
+    var diag: Diagnostics = .{};
+    try std.testing.expectError(error.InvalidBidSignature, processExecutionPayloadBid(.gloas, allocator, &config, cache, state, &signed_bid, true, &diag));
+    var buffer: [128]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        std.fmt.comptimePrint("InvalidBidSignature builder_index=0 slot={d}", .{3 * preset.SLOTS_PER_EPOCH}),
+        try std.fmt.bufPrint(&buffer, "{f}", .{&diag.detail.?}),
+    );
 
-    try processExecutionPayloadBid(.gloas, allocator, &config, cache, state, &signed_bid, false);
+    try processExecutionPayloadBid(.gloas, allocator, &config, cache, state, &signed_bid, false, null);
     var latest_bid = try state.inner.getReadonly("latest_execution_payload_bid");
     try std.testing.expectEqualSlices(u8, &signed_bid.message.block_hash, try latest_bid.getFieldRoot("block_hash"));
 }

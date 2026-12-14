@@ -27,7 +27,7 @@ test "memory_safety: deserializeContainerOverrideFields... cleans up pool nodes 
         ssz.VariableContainerType(Fields),
         ssz.VariableProgressiveContainerType(Fields, &.{ 1, 0, 1 }),
     }) |ContainerST| {
-        const ranges = try ContainerST.readFieldRanges(bytes[0..]);
+        const ranges = try ContainerST.bytes.fieldRanges(bytes[0..]);
         try std.testing.expectError(
             error.UnexpectedRemainder,
             deserializeContainerOverrideFieldsWithRanges(
@@ -47,7 +47,7 @@ test "memory_safety: container overrides survive partial builds and view allocat
     const allocator = std.testing.allocator;
     const Items = ssz.FixedListType(ssz.UintType(64), 4, .{});
     const Fields = struct { a: ssz.UintType(64), items: Items, c: ssz.UintType(64) };
-    const active = [_]u1{1} ++ [_]u1{0} ** 4 ++ [_]u1{1} ++ [_]u1{0} ** 15 ++ [_]u1{1};
+    const active = [_]u1{1} ++ @as([4]u1, @splat(0)) ++ [_]u1{1} ++ @as([15]u1, @splat(0)) ++ [_]u1{1};
 
     inline for (.{
         ssz.VariableContainerType(Fields),
@@ -55,16 +55,16 @@ test "memory_safety: container overrides survive partial builds and view allocat
         ssz.VariableContainerType(struct { items: Items }),
     }) |ST| {
         var value = ST.default_value;
-        defer ST.deinit(allocator, &value);
+        defer ST.value.deinit(allocator, &value);
         if (@hasField(ST.Type, "a")) value.a = 11;
         if (@hasField(ST.Type, "c")) value.c = 17;
         try value.items.appendSlice(allocator, &.{ 4, 9 });
-        const bytes = try allocator.alloc(u8, ST.serializedSize(&value));
+        const bytes = try allocator.alloc(u8, ST.value.serializedSize(&value));
         defer allocator.free(bytes);
-        _ = ST.serializeIntoBytes(&value, bytes);
-        const ranges = try ST.readFieldRanges(bytes);
+        _ = ST.value.toBytes(&value, bytes);
+        const ranges = try ST.bytes.fieldRanges(bytes);
         var expected_root: [32]u8 = undefined;
-        try ST.hashTreeRoot(allocator, &value, &expected_root);
+        try ST.value.hashTreeRoot(&value, &expected_root);
 
         var pool = try Node.Pool.init(.{ .allocator = allocator, .page_allocator = allocator, .pool_size = 128 });
         defer pool.deinit();

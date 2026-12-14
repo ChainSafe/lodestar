@@ -225,7 +225,7 @@ export async function validateGossipFuluDataColumnSidecar(
 
   // 12) [IGNORE] The sidecar is the first sidecar for the tuple (block_header.slot, block_header.proposer_index,
   //              sidecar.index) with valid header signature, sidecar inclusion proof, and kzg proof
-  //              -- Handled in seenGossipBlockInput
+  //              -- Handled in gossip handler with seenDataColumnSidecars
 }
 
 // SPEC FUNCTION
@@ -424,7 +424,7 @@ export async function verifyDataColumnSidecarKzgProofs(
  */
 export function verifyDataColumnSidecarInclusionProof(dataColumnSidecar: fulu.DataColumnSidecar): boolean {
   return verifyMerkleBranch(
-    ssz.deneb.BlobKzgCommitments.hashTreeRoot(dataColumnSidecar.kzgCommitments),
+    ssz.deneb.BlobKZGCommitments.hashTreeRoot(dataColumnSidecar.kzgCommitments),
     dataColumnSidecar.kzgCommitmentsInclusionProof,
     KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH,
     KZG_COMMITMENTS_SUBTREE_INDEX,

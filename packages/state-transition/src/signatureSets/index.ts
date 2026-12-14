@@ -24,7 +24,6 @@ export * from "./attesterSlashings.js";
 export * from "./blsToExecutionChange.js";
 export * from "./executionPayloadBid.js";
 export * from "./executionPayloadEnvelope.js";
-export * from "./inclusionList.js";
 export * from "./indexedAttestation.js";
 export * from "./indexedPayloadAttestation.js";
 export * from "./proposer.js";
@@ -59,7 +58,7 @@ export function getBlockSignatureSets(
     ...getAttesterSlashingsSignatureSets(config, signedBlock),
     ...getAttestationsSignatureSets(config, signedBlock, indexedAttestations, opts?.attestationShufflings),
     ...signedBlock.message.body.voluntaryExits.map((voluntaryExit) =>
-      getVoluntaryExitSignatureSet(config, state, voluntaryExit)
+      getVoluntaryExitSignatureSet(config, state.slot, voluntaryExit)
     ),
   ];
 

@@ -12,6 +12,7 @@ const itemsPerChunk = type_root.itemsPerChunk;
 const chunkDepth = type_root.chunkDepth;
 
 const BasicPackedChunks = @import("chunks.zig").BasicPackedChunks;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -50,6 +51,9 @@ pub fn ListBasicTreeView(comptime ST: type) type {
         // instantiations.
         const ChunkedLeaf = if (ST.opts.chunked_leaf) pmt.ChunkedLeaf else struct {};
         const chunked_leaf_depth: Depth = if (ST.opts.chunked_leaf) chunk_depth - ChunkedLeaf.k_log2 else 0;
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -106,12 +110,6 @@ pub fn ListBasicTreeView(comptime ST: type) type {
         pub fn hashTreeRoot(self: *Self) !*const [32]u8 {
             try self.commit();
             return self.chunks.state.root.getRoot(self.chunks.state.pool);
-        }
-
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
         }
 
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
@@ -195,7 +193,7 @@ pub fn ListBasicTreeView(comptime ST: type) type {
                         std.debug.assert(self.last_chunked_leaf_idx == null or
                             chunked_leaf_idx == self.last_chunked_leaf_idx.? + 1);
                         const sid = try self.depth_iterator.next();
-                        if (pool.nodes.items(.state)[@intFromEnum(sid)].kind() == .zero) {
+                        if (pool.nodes.items(.state)[@backingInt(sid)].kind() == .zero) {
                             self.current_chunks = null;
                             self.current_is_zero = true;
                         } else {
@@ -323,7 +321,7 @@ pub fn ListBasicTreeView(comptime ST: type) type {
             std.debug.assert(chunked_leaf_offset < ChunkedLeaf.K);
 
             const boundary = try Node.Id.getNodeAtDepth(self.chunks.state.root, pool, chunked_leaf_depth, chunked_leaf_idx);
-            const boundary_kind = pool.nodes.items(.state)[@intFromEnum(boundary)].kind();
+            const boundary_kind = pool.nodes.items(.state)[@backingInt(boundary)].kind();
 
             const truncate_input: Node.Id = blk: {
                 if (boundary_kind == .zero) {
@@ -372,7 +370,7 @@ pub fn ListBasicTreeView(comptime ST: type) type {
             var length_node: ?Node.Id = try pool.createLeafFromUint(@intCast(new_length));
             defer if (length_node) |id| pool.unref(id);
 
-            const root_with_length = try Node.Id.setNode(new_root, pool, @enumFromInt(3), length_node.?);
+            const root_with_length = try Node.Id.setNode(new_root, pool, @fromBackingInt(3), length_node.?);
             errdefer pool.unref(root_with_length);
             length_node = null;
 
@@ -419,7 +417,7 @@ pub fn ListBasicTreeView(comptime ST: type) type {
 
             // setNode takes `length_node` into the tree, so null it below to keep the defer from
             // unref-ing what the tree now owns.
-            const root_with_length = try Node.Id.setNode(new_root, pool, @enumFromInt(3), length_node.?);
+            const root_with_length = try Node.Id.setNode(new_root, pool, @fromBackingInt(3), length_node.?);
             errdefer pool.unref(root_with_length);
             length_node = null;
 
@@ -428,9 +426,9 @@ pub fn ListBasicTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.chunks.state.root, self.chunks.state.pool, out);
+            return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.

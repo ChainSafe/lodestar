@@ -8,7 +8,6 @@ const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
 const applyParentExecutionPayload = @import("process_parent_execution_payload.zig").applyParentExecutionPayload;
-const validateExecutionRequests = @import("process_parent_execution_payload.zig").validateExecutionRequests;
 
 test "Gloas settles a delayed parent payment before processing its builder exit" {
     const allocator = std.testing.allocator;
@@ -41,9 +40,9 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     const cache = try EpochCache.createFromState(allocator, std.testing.io, &any_state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
     defer cache.deinit();
     var requests = ct.gloas.ExecutionRequests.default_value;
-    defer ct.gloas.ExecutionRequests.deinit(allocator, &requests);
+    defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.builder_exits.append(allocator, .{ .pubkey = builder.pubkey, .source_address = builder.execution_address });
-    try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &requests);
+    try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &requests, null);
     try builders.getValue(undefined, 0, &builder);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builder.withdrawable_epoch);
     var pending = try state.inner.getReadonly("builder_pending_withdrawals");
@@ -52,23 +51,4 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     try pending.getValue(undefined, 0, &withdrawal);
     try std.testing.expectEqual(@as(u64, 17), withdrawal.amount);
     try std.testing.expectEqualSlices(u8, &bid.block_hash, try state.inner.getFieldRoot("latest_block_hash"));
-}
-
-test "Gloas request operation limits apply independently of SSZ decoding" {
-    inline for (.{
-        .{ "withdrawals", preset.MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD },
-        .{ "consolidations", preset.MAX_CONSOLIDATION_REQUESTS_PER_PAYLOAD },
-        .{ "builder_deposits", preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD },
-        .{ "builder_exits", preset.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD },
-    }) |field_limit| {
-        const field = field_limit[0];
-        const limit = field_limit[1];
-        const Element = ct.gloas.ExecutionRequests.getFieldType(field).Element;
-        var values: [limit + 1]Element.Type = @splat(Element.default_value);
-        var requests = ct.gloas.ExecutionRequests.default_value;
-        @field(requests, field) = .{ .items = values[0..limit], .capacity = limit + 1 };
-        try validateExecutionRequests(.gloas, &requests);
-        @field(requests, field).items = values[0..];
-        try std.testing.expectError(error.TooManyExecutionRequests, validateExecutionRequests(.gloas, &requests));
-    }
 }

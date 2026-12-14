@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -18,6 +19,7 @@ const processAttestationsAltair = @import("../block/process_attestation_altair.z
 const processParentExecutionPayload = @import("../block/process_parent_execution_payload.zig").processParentExecutionPayload;
 const findAttesterSlashableIndices = @import("../utils/attestation.zig").findAttesterSlashableIndices;
 const findAttesterSlashableIndicesFromSlices = @import("../utils/attestation.zig").findAttesterSlashableIndicesFromSlices;
+const isSlashableValidator = @import("../utils/validator.zig").isSlashableValidator;
 
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 
@@ -57,6 +59,7 @@ pub fn computeBlockRewards(
     pre_state: *CachedBeaconState,
     block: *const BeaconBlock(block_type, fork),
     cached: ?ProposerRewards,
+    diag: ?*Diagnostics,
 ) !BlockRewards {
     const body = block.body();
     const fork_state = pre_state.state.castToFork(fork);
@@ -67,26 +70,38 @@ pub fn computeBlockRewards(
     const attestations = if (cached_rewards.attestations != 0)
         cached_rewards.attestations
     else
-        try computeAttestationsReward(fork, block_type, allocator, io, pre_state, block);
+        try computeAttestationsReward(fork, block_type, allocator, io, pre_state, block, diag);
 
     const sync_aggregate = if (cached_rewards.sync_aggregate != 0)
         cached_rewards.sync_aggregate
     else
         try computeSyncAggregateReward(fork, block_type, pre_state, body);
 
+    // Validators that an earlier slashing of this block slashes are not slashable again
+    var slashed_indices: std.AutoHashMapUnmanaged(ValidatorIndex, void) = .empty;
+    defer slashed_indices.deinit(allocator);
+
     var proposer_slashings: u64 = 0;
     for (body.inner.proposer_slashings.items) |*slashing| {
         const offender = slashing.signed_header_1.message.proposer_index;
         proposer_slashings += @divFloor(try effectiveBalance(fork, allocator, fork_state, offender), quotient);
+        try slashed_indices.put(allocator, offender, {});
     }
 
+    const current_epoch = pre_state.epoch_cache.epoch;
+    var validators = try fork_state.validators();
     var attester_slashings: u64 = 0;
     for (body.inner.attester_slashings.items) |*slashing| {
         var indices: std.ArrayList(ValidatorIndex) = .empty;
         defer indices.deinit(allocator);
         try findAttesterSlashableIndicesFromSlices(allocator, slashing.attestation_1.attesting_indices.items, slashing.attestation_2.attesting_indices.items, &indices);
         for (indices.items) |offender| {
-            attester_slashings += @divFloor(try effectiveBalance(fork, allocator, fork_state, offender), quotient);
+            var validator: types.phase0.Validator.Type = undefined;
+            try validators.getValue(allocator, offender, &validator);
+            // Only validators that `process_attester_slashing` slashes earn the proposer a reward
+            if (slashed_indices.contains(offender) or !isSlashableValidator(&validator, current_epoch)) continue;
+            try slashed_indices.put(allocator, offender, {});
+            attester_slashings += @divFloor(validator.effective_balance, quotient);
         }
     }
 
@@ -107,8 +122,14 @@ fn computeAttestationsReward(
     io: std.Io,
     pre_state: *CachedBeaconState,
     block: *const BeaconBlock(block_type, fork),
+    diag: ?*Diagnostics,
 ) !u64 {
-    if (comptime !fork.gte(.altair)) return error.BlockAttestationRewardUnsupportedFork;
+    if (comptime !fork.gte(.altair)) try Diagnostics.fail(
+        diag,
+        error.BlockAttestationRewardUnsupportedFork,
+        "fork={s} first_supported=altair",
+        .{@tagName(fork)},
+    );
 
     var scratch = try pre_state.clone(allocator, .{ .transfer_cache = false });
     defer {
@@ -119,7 +140,12 @@ fn computeAttestationsReward(
     // The block applies the parent payload before its attestations, the head flag of an attestation that
     // is not same-slot depends on the payload availability of the parent slot
     if (comptime fork.gte(.gloas)) {
-        if (comptime block_type != .full) return error.InvalidBlockTypeForFork;
+        if (comptime block_type != .full) try Diagnostics.fail(
+            diag,
+            error.InvalidBlockTypeForFork,
+            "fork={s} block_type={s}",
+            .{ @tagName(fork), @tagName(block_type) },
+        );
         try processParentExecutionPayload(
             fork,
             allocator,
@@ -128,6 +154,7 @@ fn computeAttestationsReward(
             scratch.epoch_cache,
             scratch.state.castToFork(fork),
             block,
+            diag,
         );
     }
 
@@ -144,6 +171,7 @@ fn computeAttestationsReward(
         body.inner.attestations.items,
         null,
         false,
+        diag,
     );
 
     return scratch.proposer_rewards.attestations;
@@ -171,13 +199,16 @@ pub fn computeBlockRewardsAny(
     pre_state: *CachedBeaconState,
     block: AnyBeaconBlock,
     cached: ?ProposerRewards,
+    diag: ?*Diagnostics,
 ) !BlockRewards {
+    if (diag) |d| d.* = .{};
+    errdefer Diagnostics.fallback(diag, "operation=compute_block_rewards fork={s} block_slot={d}", .{ @tagName(block.forkSeq()), block.slot() });
     return switch (block.forkSeq()) {
         inline else => |f| switch (block.blockType()) {
             inline else => |bt| if (comptime (bt == .blinded and f.lt(.bellatrix)) or (bt == .blinded and f.gte(.gloas)))
-                error.InvalidBlockTypeForFork
+                try Diagnostics.fail(diag, error.InvalidBlockTypeForFork, "fork={s} block_type={s}", .{ @tagName(f), @tagName(bt) })
             else
-                try computeBlockRewards(f, bt, allocator, io, pre_state, block.castToFork(bt, f), cached),
+                try computeBlockRewards(f, bt, allocator, io, pre_state, block.castToFork(bt, f), cached, diag),
         },
     };
 }

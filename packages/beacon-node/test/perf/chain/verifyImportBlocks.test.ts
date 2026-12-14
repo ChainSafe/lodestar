@@ -85,7 +85,6 @@ describe.skip("verify+import blocks - range sync perf test", () => {
         {
           proposerBoost: true,
           proposerBoostReorg: true,
-          computeUnrealized: false,
           disableArchiveOnCheckpoint: true,
           suggestedFeeRecipient: defaultValidatorOptions.suggestedFeeRecipient,
           skipCreateStateCacheIfAvailable: true,

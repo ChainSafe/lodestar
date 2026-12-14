@@ -29,7 +29,7 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         try view.growTo(22);
         var value: Checkpoint.Type = undefined;
         try view.getValue(allocator, 2, &value);
-        try std.testing.expect(Checkpoint.equals(&Checkpoint.default_value, &value));
+        try std.testing.expect(Checkpoint.value.equals(&Checkpoint.default_value, &value));
         try std.testing.expectEqual(0, try (try view.getReadonly(20)).get("epoch"));
         try std.testing.expectEqualSlices(u8, &Checkpoint.default_root, try view.getFieldRoot(21));
         try std.testing.expectEqual(original, view.getRoot());
@@ -48,7 +48,7 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         defer defaults.deinit(allocator);
         try defaults.appendNTimes(allocator, Checkpoint.default_value, 22);
         var expected: [32]u8 = undefined;
-        try List.hashTreeRoot(allocator, &defaults, &expected);
+        try List.value.hashTreeRoot(&defaults, &expected);
         try std.testing.expectEqualSlices(u8, &expected, try view.hashTreeRoot());
     }
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -67,7 +67,7 @@ test "ProgressiveListCompositeTreeView iteratorReadonly should walk struct eleme
 
     var list: ListType.Type = .empty;
     defer list.deinit(allocator);
-    for (0..5) |i| try list.append(allocator, .{ .epoch = @intCast(i + 1), .root = [_]u8{@intCast(i)} ** 32 });
+    for (0..5) |i| try list.append(allocator, .{ .epoch = @intCast(i + 1), .root = @as([32]u8, @splat(@intCast(i))) });
 
     const root = try ListType.tree.fromValue(&pool, &list);
     var view = try ListType.TreeView.init(allocator, &pool, root);
@@ -115,7 +115,7 @@ test "ProgressiveListCompositeTreeView getValueWithRoot includes pending element
             const item = try view.getValueWithRoot(index);
             const expected: ElementType.Type = .{ .epoch = @intCast(index + 1), .root = @splat(@intCast(index)) };
             var expected_root: [32]u8 = undefined;
-            try ElementType.hashTreeRoot(&expected, &expected_root);
+            try ElementType.value.hashTreeRoot(&expected, &expected_root);
             try std.testing.expectEqualDeep(expected, item.value);
             try std.testing.expectEqualSlices(u8, &expected_root, &item.root);
         }
@@ -128,7 +128,7 @@ test "ProgressiveListCompositeTreeView getValueWithRoot includes pending element
         const changed = try view.getValueWithRoot(5);
         try std.testing.expectEqual(@as(u64, 100), changed.value.epoch);
         var changed_root: [32]u8 = undefined;
-        try ElementType.hashTreeRoot(&changed.value, &changed_root);
+        try ElementType.value.hashTreeRoot(&changed.value, &changed_root);
         try std.testing.expectEqualSlices(u8, &changed_root, &changed.root);
         try std.testing.expectEqualDeep(replacement, (try view.getValueWithRoot(0)).value);
         try std.testing.expectEqual(original, view.getRoot());
@@ -167,7 +167,7 @@ test "ProgressiveListCompositeTreeView sliceFrom should match the value suffix a
     for (&values, 0..) |*value, idx| {
         value.* = Checkpoint.Type{
             .epoch = @intCast(idx),
-            .root = [_]u8{@as(u8, @intCast(idx))} ** 32,
+            .root = @as([32]u8, @splat(@as(u8, @intCast(idx)))),
         };
     }
     try list.appendSlice(allocator, values[0..list_length]);
@@ -234,14 +234,14 @@ test "ProgressiveListCompositeTreeView push and growTo should enforce length bou
     var list: ListType.Type = .empty;
     defer list.deinit(allocator);
 
-    const first = Checkpoint.Type{ .epoch = 9, .root = [_]u8{9} ** 32 };
+    const first = Checkpoint.Type{ .epoch = 9, .root = @as([32]u8, @splat(9)) };
     try list.append(allocator, first);
 
     const root_node = try ListType.tree.fromValue(&pool, &list);
     var view = try ListType.TreeView.init(allocator, &pool, root_node);
     defer view.deinit();
 
-    const next_checkpoint = Checkpoint.Type{ .epoch = 10, .root = [_]u8{10} ** 32 };
+    const next_checkpoint = Checkpoint.Type{ .epoch = 10, .root = @as([32]u8, @splat(10)) };
     const next_node = try Checkpoint.tree.fromValue(&pool, &next_checkpoint);
     var element_view = try Checkpoint.TreeView.init(allocator, &pool, next_node);
     var transferred = false;
@@ -254,7 +254,7 @@ test "ProgressiveListCompositeTreeView push and growTo should enforce length bou
     try std.testing.expectError(error.LengthOverLimit, view.growTo(ListType.limit + 1));
 
     const length_node = try pool.createLeafFromUint(ListType.limit + 1);
-    const oversized = try pool.createBranch(@enumFromInt(0), length_node);
+    const oversized = try pool.createBranch(@fromBackingInt(0), length_node);
     defer pool.unref(oversized);
     try std.testing.expectError(error.LengthOverLimit, ListType.TreeView.init(allocator, &pool, oversized));
     try std.testing.expectEqual(@as(usize, 2), try view.length());
@@ -304,7 +304,7 @@ test "ProgressiveListCompositeTreeView should commit nested list length updates"
     try outer.commit();
 
     var actual: Outer.Type = .empty;
-    defer Outer.deinit(allocator, &actual);
+    defer Outer.value.deinit(allocator, &actual);
     try outer.toValue(allocator, &actual);
     try std.testing.expectEqual(@as(usize, 1), actual.items.len);
     try std.testing.expectEqual(@as(usize, 2), actual.items[0].items.len);
@@ -313,7 +313,7 @@ test "ProgressiveListCompositeTreeView should commit nested list length updates"
     try std.testing.expectEqual(@as(u32, 22), actual.items[0].items[1].id);
 
     var expected: [32]u8 = undefined;
-    try Outer.hashTreeRoot(allocator, &actual, &expected);
+    try Outer.value.hashTreeRoot(&actual, &expected);
     try std.testing.expectEqualSlices(u8, &expected, try outer.hashTreeRoot());
 }
 
@@ -329,7 +329,7 @@ test "ProgressiveListCompositeTreeView sliceTo should match incremental snapshot
     for (&values, 0..) |*value, idx| {
         value.* = Checkpoint.Type{
             .epoch = @intCast(idx + 1),
-            .root = [_]u8{@as(u8, @intCast(idx + 1))} ** 32,
+            .root = @as([32]u8, @splat(@as(u8, @intCast(idx + 1)))),
         };
     }
 
@@ -366,21 +366,21 @@ test "ProgressiveListCompositeTreeView sliceTo should match incremental snapshot
         }
 
         var expected_root: [32]u8 = undefined;
-        try ListType.hashTreeRoot(allocator, &expected, &expected_root);
+        try ListType.value.hashTreeRoot(&expected, &expected_root);
 
         var actual_root: [32]u8 = undefined;
         try sliced.hashTreeRootInto(&actual_root);
 
         try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 
-        const serialized_len = ListType.serializedSize(&expected);
+        const serialized_len = ListType.value.serializedSize(&expected);
         const expected_bytes = try allocator.alloc(u8, serialized_len);
         defer allocator.free(expected_bytes);
         const actual_bytes = try allocator.alloc(u8, serialized_len);
         defer allocator.free(actual_bytes);
 
-        _ = ListType.serializeIntoBytes(&expected, expected_bytes);
-        _ = ListType.serializeIntoBytes(&actual, actual_bytes);
+        _ = ListType.value.toBytes(&expected, expected_bytes);
+        _ = ListType.value.toBytes(&actual, actual_bytes);
 
         try std.testing.expectEqualSlices(u8, expected_bytes, actual_bytes);
     }
@@ -403,7 +403,7 @@ test "memory_safety: ProgressiveListCompositeTreeView getAllReadonlyValues shoul
     defer pool.deinit();
 
     var source: ListType.Type = .empty;
-    defer ListType.deinit(allocator, &source);
+    defer ListType.value.deinit(allocator, &source);
 
     try source.append(allocator, Element.default_value);
     try source.append(allocator, Element.default_value);
@@ -424,7 +424,7 @@ test "memory_safety: ProgressiveListCompositeTreeView getAllReadonlyValues shoul
         ) !void {
             const values = try input.getAllReadonlyValues(output_allocator);
             defer output_allocator.free(values);
-            defer for (values) |*value| Element.deinit(output_allocator, value);
+            defer for (values) |*value| Element.value.deinit(output_allocator, value);
             try std.testing.expectEqual(@as(usize, 2), values.len);
         }
     }.run, .{view});
@@ -447,7 +447,7 @@ test "memory_safety: ProgressiveListCompositeTreeView iterator nextValue should 
     defer pool.deinit();
 
     var source: ListType.Type = .empty;
-    defer ListType.deinit(allocator, &source);
+    defer ListType.value.deinit(allocator, &source);
 
     try source.append(allocator, Element.default_value);
     try source.items[0].first.appendSlice(allocator, &.{1});
@@ -465,7 +465,7 @@ test "memory_safety: ProgressiveListCompositeTreeView iterator nextValue should 
         ) !void {
             var iterator = input.iteratorReadonly(0);
             var value = try iterator.nextValue(output_allocator);
-            defer Element.deinit(output_allocator, &value);
+            defer Element.value.deinit(output_allocator, &value);
             try std.testing.expectEqualSlices(u8, &.{1}, value.first.items);
             try std.testing.expectEqualSlices(u8, &.{2}, value.second.items);
         }
@@ -482,7 +482,7 @@ test "memory_safety: ProgressiveListCompositeTreeView sliceTo should not leak po
 
     var list: ListType.Type = .empty;
     defer list.deinit(allocator);
-    for (0..8) |i| try list.append(allocator, .{ .epoch = @intCast(i), .root = [_]u8{@intCast(i)} ** 32 });
+    for (0..8) |i| try list.append(allocator, .{ .epoch = @intCast(i), .root = @as([32]u8, @splat(@intCast(i))) });
 
     const root_node = try ListType.tree.fromValue(&pool, &list);
     var view = try ListType.TreeView.init(allocator, &pool, root_node);
@@ -502,8 +502,8 @@ test "memory_safety: ProgressiveListCompositeTreeView pushValue should not doubl
 
     var list: ListType.Type = .empty;
     defer list.deinit(std.testing.allocator);
-    for (0..3) |i| try list.append(std.testing.allocator, .{ .epoch = @intCast(i), .root = [_]u8{@intCast(i)} ** 32 });
-    const newval: Checkpoint.Type = .{ .epoch = 99, .root = [_]u8{0xee} ** 32 };
+    for (0..3) |i| try list.append(std.testing.allocator, .{ .epoch = @intCast(i), .root = @as([32]u8, @splat(@intCast(i))) });
+    const newval: Checkpoint.Type = .{ .epoch = 99, .root = @as([32]u8, @splat(0xee)) };
 
     var backing = DoubleFreeDetectAllocator.init(std.testing.allocator, std.math.maxInt(usize));
     defer backing.deinit();
@@ -533,8 +533,8 @@ test "memory_safety: ProgressiveListCompositeTreeView growing commit should not 
     var list: ListType.Type = .empty;
     defer list.deinit(std.testing.allocator);
     // Five elements fill subtrees 0 and 1, so the push makes commit extend the spine.
-    for (0..5) |i| try list.append(std.testing.allocator, .{ .epoch = @intCast(i), .root = [_]u8{@intCast(i)} ** 32 });
-    const newval: Checkpoint.Type = .{ .epoch = 99, .root = [_]u8{0xee} ** 32 };
+    for (0..5) |i| try list.append(std.testing.allocator, .{ .epoch = @intCast(i), .root = @as([32]u8, @splat(@intCast(i))) });
+    const newval: Checkpoint.Type = .{ .epoch = 99, .root = @as([32]u8, @splat(0xee)) };
 
     var backing = DoubleFreeDetectAllocator.init(std.testing.allocator, std.math.maxInt(usize));
     defer backing.deinit();
@@ -575,7 +575,7 @@ test "memory_safety: ProgressiveListCompositeTreeView sliceFrom should restore b
         defer suffix.deinit(allocator);
         try suffix.appendSlice(allocator, list.items[1..]);
         var expected_root: [32]u8 = undefined;
-        try ListType.hashTreeRoot(allocator, &suffix, &expected_root);
+        try ListType.value.hashTreeRoot(&suffix, &expected_root);
 
         const view = try ListType.TreeView.fromValue(allocator, &pool, &list);
         defer view.deinit();

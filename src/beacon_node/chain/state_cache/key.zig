@@ -24,7 +24,7 @@ pub const CheckpointContext = struct {
 
 pub fn datastoreKey(cp: Checkpoint) DatastoreKey {
     var out: DatastoreKey = undefined;
-    const n = phase0.Checkpoint.serializeIntoBytes(&cp, &out);
+    const n = phase0.Checkpoint.value.toBytes(&cp, &out);
     std.debug.assert(n == DATASTORE_KEY_LEN);
     return out;
 }
@@ -33,7 +33,7 @@ pub fn checkpointFromDatastoreKey(dk: DatastoreKey) Checkpoint {
     var out: Checkpoint = undefined;
     // `dk` is exactly `fixed_size` bytes, so deserialize's only error (a length mismatch) cannot
     // fire; the u64/Bytes32 fields have no invalid bit patterns either.
-    phase0.Checkpoint.deserializeFromBytes(&dk, &out) catch unreachable;
+    phase0.Checkpoint.bytes.toValue(&dk, &out) catch unreachable;
     return out;
 }
 
@@ -43,7 +43,7 @@ pub fn datastoreKeyEpoch(dk: DatastoreKey) Epoch {
 }
 
 test "datastoreKey round-trips a checkpoint" {
-    const cp = Checkpoint{ .root = [_]u8{0xab} ** 32, .epoch = 0x1122334455667788 };
+    const cp = Checkpoint{ .root = @as([32]u8, @splat(0xab)), .epoch = 0x1122334455667788 };
     const dk = datastoreKey(cp);
     try std.testing.expectEqual(@as(u8, 0x88), dk[0]);
     try std.testing.expectEqual(@as(u8, 0xab), dk[8]);

@@ -16,11 +16,11 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn downloadFixture(allocator: std.mem.Allocator, io: std.Io, zkvm: []const u8, file: []const u8) !void {
-    const out_dir = try std.fs.path.join(allocator, &.{ options.ere_fixture_out_dir, zkvm });
+    const out_dir = try std.Io.Dir.path.join(allocator, &.{ options.ere_fixture_out_dir, zkvm });
     defer allocator.free(out_dir);
     try std.Io.Dir.createDirPath(.cwd(), io, out_dir);
 
-    const out_path = try std.fs.path.join(allocator, &.{ out_dir, file });
+    const out_path = try std.Io.Dir.path.join(allocator, &.{ out_dir, file });
     defer allocator.free(out_path);
 
     if (std.Io.Dir.openFile(.cwd(), io, out_path, .{})) |f| {
@@ -29,8 +29,7 @@ fn downloadFixture(allocator: std.mem.Allocator, io: std.Io, zkvm: []const u8, f
         return;
     } else |_| {}
 
-    const url = try std.fmt.allocPrint(
-        allocator,
+    const url = try allocator.print(
         "{s}/crates/verifier/{s}/tests/fixtures/{s}",
         .{ options.ere_fixture_base_url, zkvm, file },
     );

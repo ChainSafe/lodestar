@@ -65,7 +65,7 @@ test "Gloas upgrade rechecks pending validators queued after a dropped invalid b
     defer pubkeys.deinit();
     const epoch_cache = try EpochCache.createFromState(allocator, std.testing.io, &state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
     defer epoch_cache.deinit();
-    var upgraded = try upgradeStateToGloas(allocator, std.testing.io, &config, epoch_cache, state.castToFork(.fulu));
+    var upgraded = try upgradeStateToGloas(allocator, std.testing.io, &config, epoch_cache, state.castToFork(.fulu), null);
     state = .{ .gloas = upgraded.inner };
 
     var builders = try upgraded.inner.get("builders");
@@ -82,7 +82,7 @@ test "Gloas upgrade rechecks pending validators queued after a dropped invalid b
 
 fn sourceState(allocator: std.mem.Allocator, pool: *Node.Pool, config: *const BeaconConfig, include_pending: bool) !AnyBeaconState {
     var value = ct.fulu.BeaconState.default_value;
-    defer ct.fulu.BeaconState.deinit(allocator, &value);
+    defer ct.fulu.BeaconState.value.deinit(allocator, &value);
     value.slot = preset.SLOTS_PER_EPOCH;
     value.fork = .{ .previous_version = config.chain.ELECTRA_FORK_VERSION, .current_version = config.chain.FULU_FORK_VERSION, .epoch = 0 };
     value.latest_block_header.slot = value.slot - 1;
@@ -137,7 +137,7 @@ test "memory_safety: Gloas upgrade preserves Fulu across view and pool payload a
         failing.fail_index = failing.alloc_index + fail_index;
         pool.allocator = failing.allocator();
         defer pool.allocator = allocator;
-        if (upgradeStateToGloas(failing.allocator(), std.testing.io, &config, epoch_cache, &source)) |upgraded_value| {
+        if (upgradeStateToGloas(failing.allocator(), std.testing.io, &config, epoch_cache, &source, null)) |upgraded_value| {
             failing.fail_index = std.math.maxInt(usize);
             var upgraded = upgraded_value;
             defer upgraded.deinit();
@@ -175,7 +175,7 @@ test "Gloas upgrade migrates empty pending queues" {
     defer pubkeys.deinit();
     const epoch_cache = try EpochCache.createFromState(allocator, std.testing.io, &state, .{ .config = &config, .pubkey_cache = &pubkeys }, .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true });
     defer epoch_cache.deinit();
-    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, &config, epoch_cache, state.castToFork(.fulu));
+    const upgraded = try upgradeStateToGloas(allocator, std.testing.io, &config, epoch_cache, state.castToFork(.fulu), null);
     state = .{ .gloas = upgraded.inner };
     inline for (.{ "pending_deposits", "pending_partial_withdrawals", "pending_consolidations" }) |field| {
         var pending = try upgraded.inner.get(field);

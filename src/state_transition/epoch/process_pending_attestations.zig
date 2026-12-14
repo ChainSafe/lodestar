@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const types = @import("consensus_types");
@@ -25,6 +26,7 @@ pub fn processPendingAttestations(
     source_flag: u8,
     target_flag: u8,
     head_flag: u8,
+    diag: ?*Diagnostics,
 ) !void {
     const state_slot = try state.slot();
     const prev_epoch = epoch_cache.getPreviousShuffling().epoch;
@@ -32,7 +34,7 @@ pub fn processPendingAttestations(
         return;
     }
 
-    const actual_target_block_root = try getBlockRootAtSlot(fork, state, computeStartSlotAtEpoch(epoch));
+    const actual_target_block_root = try getBlockRootAtSlot(fork, state, computeStartSlotAtEpoch(epoch), diag);
     for (0..attestations.len) |i| {
         const att = attestations[i];
         // Ignore empty BitArray, from spec test minimal/phase0/epoch_processing/participation_record_updates updated_participation_record
@@ -47,10 +49,10 @@ pub fn processPendingAttestations(
         const att_slot = att_data.slot;
         const att_voted_target_root = std.mem.eql(u8, att_data.target.root[0..], actual_target_block_root[0..]);
         const att_voted_head_root = if (att_slot < state_slot) blk: {
-            const head_root = try getBlockRootAtSlot(fork, state, att_slot);
+            const head_root = try getBlockRootAtSlot(fork, state, att_slot, diag);
             break :blk std.mem.eql(u8, att_data.beacon_block_root[0..], head_root[0..]);
         } else false;
-        const committee = try epoch_cache.getBeaconCommittee(att_slot, att_data.index);
+        const committee = try epoch_cache.getBeaconCommittee(att_slot, att_data.index, diag);
         var participants = try att.aggregation_bits.intersectValues(ValidatorIndex, u32, allocator, committee);
         defer participants.deinit(allocator);
 

@@ -171,7 +171,7 @@ export interface IBeaconStateView {
 
   // Serialization
   /** Set `preloadValidatorsAndBalances` only when the whole state will be consumed
-   *  immediately (e.g. CP reload before block replay). */
+   *  immediately (e.g. CP reload before block replay). No-op on the native backend. */
   loadOtherState(
     stateBytes: Uint8Array,
     seedValidatorsBytes?: Uint8Array,

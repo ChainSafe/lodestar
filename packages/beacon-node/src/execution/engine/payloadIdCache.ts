@@ -1,6 +1,4 @@
-import {byteArrayEquals} from "@chainsafe/ssz";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {bellatrix} from "@lodestar/types";
 import {pruneSetToMax} from "@lodestar/utils";
 import {PayloadAttributesRpc} from "./types.js";
 import {DATA, QUANTITY} from "./utils.js";
@@ -22,15 +20,10 @@ export type WithdrawalV1 = {
   amount: QUANTITY;
 };
 
-type FcuAttributes = {headBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals" | "inclusionListTransactions"> & {
-    inclusionListTransactions?: bellatrix.Transactions;
-  };
+type FcuAttributes = {headBlockHash: DATA} & Omit<PayloadAttributesRpc, "withdrawals">;
 
 export class PayloadIdCache {
-  private readonly payloadIdByFcuAttributes = new Map<
-    string,
-    PreparedPayloadId & {fullKey: string; inclusionListTransactions?: bellatrix.Transactions}
-  >();
+  private readonly payloadIdByFcuAttributes = new Map<string, PreparedPayloadId & {fullKey: string}>();
 
   getFullKey({headBlockHash, timestamp, prevRandao, suggestedFeeRecipient}: FcuAttributes): string {
     return `${headBlockHash}-${timestamp}-${prevRandao}-${suggestedFeeRecipient}`;
@@ -47,13 +40,7 @@ export class PayloadIdCache {
   add(fcuAttributes: FcuAttributes, payloadId: PayloadId): void {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
-    const {inclusionListTransactions} = fcuAttributes;
-    this.payloadIdByFcuAttributes.set(key, {
-      payloadId,
-      preparedAtMs: performance.now(),
-      fullKey,
-      inclusionListTransactions,
-    });
+    this.payloadIdByFcuAttributes.set(key, {payloadId, preparedAtMs: performance.now(), fullKey});
   }
 
   prune(): void {
@@ -65,16 +52,8 @@ export class PayloadIdCache {
     const key = this.getKey(fcuAttributes);
     const fullKey = this.getFullKey(fcuAttributes);
     const payloadInfo = this.payloadIdByFcuAttributes.get(key);
-    return payloadInfo?.fullKey === fullKey &&
-      isSameInclusionList(payloadInfo.inclusionListTransactions, fcuAttributes.inclusionListTransactions)
+    return payloadInfo?.fullKey === fullKey
       ? {payloadId: payloadInfo.payloadId, preparedAtMs: payloadInfo.preparedAtMs}
       : undefined;
   }
-}
-
-function isSameInclusionList(a?: bellatrix.Transactions, b?: bellatrix.Transactions): boolean {
-  if (a === undefined || b === undefined) {
-    return a === b;
-  }
-  return byteArrayEquals(a.bytes, b.bytes);
 }

@@ -1,8 +1,10 @@
+import {BitArray} from "@chainsafe/ssz";
 import {ForkName, ForkSeq} from "@lodestar/params";
-import {ExecutionPayload, ExecutionRequests, Root, RootHex, bellatrix} from "@lodestar/types";
+import {ColumnIndex, ExecutionPayload, ExecutionRequests, Root, RootHex} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {strip0xPrefix} from "@lodestar/utils";
 import {
+  BlobCellsAndProofs,
   ClientCode,
   ClientVersion,
   ForkchoiceUpdatedResult,
@@ -21,17 +23,16 @@ import {
   assertReqSizeLimit,
   deserializeBlobAndProofsV2,
   deserializeBlobAndProofsV2IntoBytes,
+  deserializeBlobCellsAndProofsV1,
   deserializeExecutionPayloadBodyV2,
-  deserializeInclusionList,
   parseExecutionPayload,
   serializeBeaconBlockRoot,
   serializeExecutionPayload,
   serializeExecutionRequests,
-  serializeInclusionList,
   serializePayloadAttributes,
   serializeVersionedHashes,
 } from "./types.js";
-import {bytesToData} from "./utils.js";
+import {bytesToData, columnsToBitArray} from "./utils.js";
 
 /**
  * Maximum number of version hashes that can be sent in a getBlobs request
@@ -46,8 +47,9 @@ const forkchoiceUpdatedOpts: ReqOpts = {routeId: "forkchoiceUpdated"};
 const getPayloadOpts: ReqOpts = {routeId: "getPayload"};
 const getPayloadBodiesByHashOpts: ReqOpts = {routeId: "getPayloadBodiesByHash"};
 const getBlobsV2Opts: ReqOpts = {routeId: "getBlobsV2"};
+const getBlobsV4Opts: ReqOpts = {routeId: "getBlobsV4"};
 const getClientVersionOpts: ReqOpts = {routeId: "getClientVersion"};
-const getInclusionListOpts: ReqOpts = {routeId: "getInclusionList"};
+const exchangeCapabilitiesOpts: ReqOpts = {routeId: "exchangeCapabilities"};
 
 /**
  * Legacy `engine_*` JSON-RPC methods
@@ -65,8 +67,7 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     executionPayload: ExecutionPayload,
     versionedHashes?: VersionedHashes,
     parentBeaconBlockRoot?: Root,
-    executionRequests?: ExecutionRequests,
-    inclusionListTransactions?: bellatrix.Transactions
+    executionRequests?: ExecutionRequests
   ): Promise<PayloadStatusResult> {
     const serializedExecutionPayload = serializeExecutionPayload(fork, executionPayload);
 
@@ -84,28 +85,6 @@ export class JsonRpcEngineTransport implements IEngineTransport {
       if (ForkSeq[fork] >= ForkSeq.electra) {
         if (executionRequests === undefined) {
           throw Error(`executionRequests required in notifyNewPayload for fork=${fork}`);
-        }
-        if (ForkSeq[fork] >= ForkSeq.heze) {
-          if (inclusionListTransactions === undefined) {
-            throw Error(`inclusionListTransactions required in notifyNewPayload for fork=${fork}`);
-          }
-          const method = "engine_newPayloadV6";
-          return this.rpc.fetchWithRetries<
-            EngineApiRpcReturnTypes[typeof method],
-            EngineApiRpcParamTypes[typeof method]
-          >(
-            {
-              method,
-              params: [
-                serializedExecutionPayload,
-                serializedVersionedHashes,
-                serializedParentBeaconBlockRoot,
-                serializeExecutionRequests(fork, executionRequests),
-                serializeInclusionList(inclusionListTransactions),
-              ],
-            },
-            notifyNewPayloadOpts
-          );
         }
         const method = ForkSeq[fork] >= ForkSeq.gloas ? "engine_newPayloadV5" : "engine_newPayloadV4";
         return this.rpc.fetchWithRetries<EngineApiRpcReturnTypes[typeof method], EngineApiRpcParamTypes[typeof method]>(
@@ -142,18 +121,17 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     safeBlockHash: RootHex,
     finalizedBlockHash: RootHex,
     payloadAttributes?: PayloadAttributes,
+    custodyColumns?: BitArray,
     signal?: AbortSignal
   ): Promise<ForkchoiceUpdatedResult> {
     const method =
-      ForkSeq[fork] >= ForkSeq.heze
-        ? "engine_forkchoiceUpdatedV5"
-        : ForkSeq[fork] >= ForkSeq.gloas
-          ? "engine_forkchoiceUpdatedV4"
-          : ForkSeq[fork] >= ForkSeq.deneb
-            ? "engine_forkchoiceUpdatedV3"
-            : ForkSeq[fork] >= ForkSeq.capella
-              ? "engine_forkchoiceUpdatedV2"
-              : "engine_forkchoiceUpdatedV1";
+      ForkSeq[fork] >= ForkSeq.gloas
+        ? "engine_forkchoiceUpdatedV4"
+        : ForkSeq[fork] >= ForkSeq.deneb
+          ? "engine_forkchoiceUpdatedV3"
+          : ForkSeq[fork] >= ForkSeq.capella
+            ? "engine_forkchoiceUpdatedV2"
+            : "engine_forkchoiceUpdatedV1";
     const payloadAttributesRpc = payloadAttributes ? serializePayloadAttributes(payloadAttributes) : undefined;
     // If we are just fcUing and not asking execution for payload, retry is not required
     // and we can move on, as the next fcU will be issued soon on the new slot
@@ -163,7 +141,17 @@ export class JsonRpcEngineTransport implements IEngineTransport {
       EngineApiRpcReturnTypes[typeof method],
       EngineApiRpcParamTypes[typeof method]
     >(
-      {method, params: [{headBlockHash, safeBlockHash, finalizedBlockHash}, payloadAttributesRpc]},
+      {
+        method,
+        params:
+          custodyColumns !== undefined && ForkSeq[fork] >= ForkSeq.gloas
+            ? [
+                {headBlockHash, safeBlockHash, finalizedBlockHash},
+                payloadAttributesRpc,
+                bytesToData(custodyColumns.uint8Array),
+              ]
+            : [{headBlockHash, safeBlockHash, finalizedBlockHash}, payloadAttributesRpc],
+      },
       {...fcUReqOpts, signal}
     );
 
@@ -251,6 +239,41 @@ export class JsonRpcEngineTransport implements IEngineTransport {
     return response.map(deserializeBlobAndProofsV2);
   }
 
+  async getBlobsV4(
+    versionedHashes: VersionedHashes,
+    columns: ColumnIndex[]
+  ): Promise<(BlobCellsAndProofs | null)[] | null> {
+    assertReqSizeLimit(versionedHashes.length, MAX_VERSIONED_HASHES);
+    const response = await this.rpc.fetchWithRetries<
+      EngineApiRpcReturnTypes["engine_getBlobsV4"],
+      EngineApiRpcParamTypes["engine_getBlobsV4"]
+    >(
+      {
+        method: "engine_getBlobsV4",
+        params: [versionedHashes.map(bytesToData), bytesToData(columnsToBitArray(columns).uint8Array)],
+      },
+      getBlobsV4Opts
+    );
+
+    if (response == null) {
+      return null;
+    }
+    if (response.length !== versionedHashes.length) {
+      throw Error(
+        `Invalid engine_getBlobsV4 response length=${response.length} versionedHashes=${versionedHashes.length}`
+      );
+    }
+    return response.map((entry) => (entry === null ? null : deserializeBlobCellsAndProofsV1(entry, columns.length)));
+  }
+
+  async exchangeCapabilities(methods: string[]): Promise<string[]> {
+    const method = "engine_exchangeCapabilities";
+    return this.rpc.fetchWithRetries<EngineApiRpcReturnTypes[typeof method], EngineApiRpcParamTypes[typeof method]>(
+      {method, params: [methods]},
+      exchangeCapabilitiesOpts
+    );
+  }
+
   async getClientVersion(clientVersion: ClientVersion): Promise<ClientVersion[]> {
     const method = "engine_getClientVersionV1";
 
@@ -263,14 +286,5 @@ export class JsonRpcEngineTransport implements IEngineTransport {
       const code = cv.code in ClientCode ? ClientCode[cv.code as keyof typeof ClientCode] : ClientCode.XX;
       return {code, name: cv.name, version: cv.version, commit: strip0xPrefix(cv.commit)};
     });
-  }
-
-  async getInclusionList(): Promise<bellatrix.Transactions> {
-    const method = "engine_getInclusionListV1";
-    const response = await this.rpc.fetchWithRetries<
-      EngineApiRpcReturnTypes[typeof method],
-      EngineApiRpcParamTypes[typeof method]
-    >({method, params: []}, getInclusionListOpts);
-    return deserializeInclusionList(response);
   }
 }

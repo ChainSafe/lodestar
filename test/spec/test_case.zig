@@ -84,7 +84,7 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
             const ForkPreTypes = @field(types, fork_pre.name());
             var pre_state = ForkPreTypes.BeaconState.default_value;
             try loadSszSnappyValue(ForkPreTypes.BeaconState, allocator, dir, "pre.ssz_snappy", &pre_state);
-            defer ForkPreTypes.BeaconState.deinit(allocator, &pre_state);
+            defer ForkPreTypes.BeaconState.value.deinit(allocator, &pre_state);
 
             const pre_state_all_forks = try allocator.create(AnyBeaconState);
             errdefer allocator.destroy(pre_state_all_forks);
@@ -102,9 +102,13 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
         }
 
         pub fn loadPreState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir) !TestCachedBeaconState {
+            return loadCachedState(allocator, pool, dir, "pre.ssz_snappy");
+        }
+
+        pub fn loadCachedState(allocator: Allocator, pool: *Node.Pool, dir: std.Io.Dir, file_name: []const u8) !TestCachedBeaconState {
             var pre_state = ForkTypes.BeaconState.default_value;
-            try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, "pre.ssz_snappy", &pre_state);
-            defer ForkTypes.BeaconState.deinit(allocator, &pre_state);
+            try loadSszSnappyValue(ForkTypes.BeaconState, allocator, dir, file_name, &pre_state);
+            defer ForkTypes.BeaconState.value.deinit(allocator, &pre_state);
 
             const pre_state_all_forks = try allocator.create(AnyBeaconState);
             errdefer allocator.destroy(pre_state_all_forks);
@@ -130,7 +134,7 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
                 error.FileNotFound => return null,
                 else => return err,
             };
-            defer ForkTypes.BeaconState.deinit(allocator, &post_state);
+            defer ForkTypes.BeaconState.value.deinit(allocator, &post_state);
 
             const post_state_all_forks = try allocator.create(AnyBeaconState);
             errdefer allocator.destroy(post_state_all_forks);
@@ -175,9 +179,10 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
     if (document.docs.items.len != 1) return error.InvalidSpecConfig;
     const map = try document.docs.items[0].asMap();
     var overrides: ChainConfig.OptionalChainConfig = .{};
-    inline for (std.meta.fields(ChainConfig)) |field| {
-        if (map.get(field.name)) |value| {
-            if (comptime std.mem.eql(u8, field.name, "BLOB_SCHEDULE")) {
+    const info = @typeInfo(ChainConfig).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, Field| {
+        if (map.get(field_name)) |value| {
+            if (comptime std.mem.eql(u8, field_name, "BLOB_SCHEDULE")) {
                 const entries = try value.asList();
                 if (entries.len > 1024) return error.InvalidBlobSchedule;
                 const schedule = try a.alloc(ChainConfig.BlobScheduleEntry, entries.len);
@@ -191,25 +196,25 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
                         .MAX_BLOBS_PER_BLOCK = try std.fmt.parseInt(u64, try max_blobs.asScalar(), 0),
                     };
                 }
-                @field(overrides, field.name) = schedule;
+                @field(overrides, field_name) = schedule;
             } else {
                 const scalar = try value.asScalar();
-                @field(overrides, field.name) = switch (@typeInfo(field.type)) {
-                    .int => try std.fmt.parseInt(field.type, scalar, 0),
+                @field(overrides, field_name) = switch (@typeInfo(Field)) {
+                    .int => try std.fmt.parseInt(Field, scalar, 0),
                     .array => |array| blk: {
                         comptime std.debug.assert(array.child == u8);
                         if (scalar.len != 2 + 2 * array.len or !std.mem.startsWith(u8, scalar, "0x")) return error.InvalidConfigBytes;
-                        var bytes: field.type = undefined;
+                        var bytes: Field = undefined;
                         _ = try std.fmt.hexToBytes(&bytes, scalar[2..]);
                         break :blk bytes;
                     },
                     .@"enum" => blk: {
-                        const preset = std.meta.stringToEnum(field.type, scalar) orelse return error.InvalidPreset;
+                        const preset = std.meta.stringToEnum(Field, scalar) orelse return error.InvalidPreset;
                         if (preset != active_preset) return error.SpecPresetMismatch;
                         break :blk preset;
                     },
                     .pointer => scalar,
-                    else => @compileError("Unsupported spec config field type: " ++ field.name),
+                    else => @compileError("Unsupported spec config field type: " ++ field_name),
                 };
             }
         }
@@ -358,6 +363,21 @@ pub fn expectConsensusInvalid(err: anyerror) !void {
     }
 }
 
+pub fn expectConsensusDiagnostic(err: anyerror, diagnostics: *const state_transition.Diagnostics) !void {
+    try expectConsensusInvalid(err);
+    if (diagnostics.detail == null) {
+        std.debug.print("Missing STF diagnostic for {s}\n", .{@errorName(err)});
+        return error.MissingTransitionDiagnostic;
+    }
+    var buffer: [state_transition.Diagnostics.max_message_len]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try diagnostics.write(err, &writer);
+    const message = writer.buffered();
+    const code = @errorName(err);
+    try std.testing.expect(message.len > code.len + 1 and message[code.len] == ' ');
+    try std.testing.expectEqualStrings(code, message[0..code.len]);
+}
+
 pub fn loadBlsSetting(allocator: Allocator, dir: std.Io.Dir) !BlsSetting {
     const contents = dir.readFileAlloc(std.testing.io, "meta.yaml", allocator, .limited(16 * 1024)) catch |err| switch (err) {
         error.FileNotFound => return .default,
@@ -454,7 +474,7 @@ pub fn loadSignedBeaconBlock(allocator: std.mem.Allocator, fork: ForkSeq, dir: s
             const out = try allocator.create(heze.SignedBeaconBlock.Type);
             errdefer allocator.destroy(out);
             out.* = heze.SignedBeaconBlock.default_value;
-            errdefer heze.SignedBeaconBlock.deinit(allocator, out);
+            errdefer heze.SignedBeaconBlock.value.deinit(allocator, out);
             try loadSszSnappyValue(types.heze.SignedBeaconBlock, allocator, dir, file_name, out);
             break :blk AnySignedBeaconBlock{
                 .full_heze = out,
@@ -467,59 +487,59 @@ pub fn loadSignedBeaconBlock(allocator: std.mem.Allocator, fork: ForkSeq, dir: s
 pub fn deinitSignedBeaconBlock(signed_block: AnySignedBeaconBlock, allocator: std.mem.Allocator) void {
     switch (signed_block) {
         .phase0 => |b| {
-            phase0.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            phase0.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .altair => |b| {
-            altair.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            altair.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_bellatrix => |b| {
-            bellatrix.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            bellatrix.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_bellatrix => |b| {
-            bellatrix.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            bellatrix.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_capella => |b| {
-            capella.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            capella.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_capella => |b| {
-            capella.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            capella.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_deneb => |b| {
-            deneb.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            deneb.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_deneb => |b| {
-            deneb.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            deneb.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_electra => |b| {
-            electra.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            electra.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_electra => |b| {
-            electra.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            electra.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_fulu => |b| {
-            fulu.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            fulu.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .blinded_fulu => |b| {
-            fulu.SignedBlindedBeaconBlock.deinit(allocator, @constCast(b));
+            fulu.SignedBlindedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_gloas => |b| {
-            gloas.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            gloas.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
         .full_heze => |b| {
-            heze.SignedBeaconBlock.deinit(allocator, @constCast(b));
+            heze.SignedBeaconBlock.value.deinit(allocator, @constCast(b));
             allocator.destroy(b);
         },
     }
@@ -536,9 +556,9 @@ pub fn loadSszSnappyValue(comptime ST: type, allocator: std.mem.Allocator, dir: 
     const serialized = serialized_buf[0..serialized_len];
 
     if (comptime isFixedType(ST)) {
-        try ST.deserializeFromBytes(serialized, out);
+        try ST.bytes.toValue(serialized, out);
     } else {
-        try ST.deserializeFromBytes(allocator, serialized, out);
+        try ST.bytes.toValue(allocator, serialized, out);
     }
 }
 

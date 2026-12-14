@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -73,10 +74,11 @@ pub fn getRewardsAndPenaltiesAltair(
     cache: *const EpochTransitionCache,
     rewards: []u64,
     penalties: []u64,
+    diag: ?*Diagnostics,
 ) !void {
     const validator_count = try state.validatorsCount();
     if (rewards.len != validator_count or penalties.len != validator_count) {
-        return error.InvalidArrayLength;
+        try Diagnostics.fail(diag, error.InvalidArrayLength, "expected={d} rewards={d} penalties={d}", .{ validator_count, rewards.len, penalties.len });
     }
     std.debug.assert(cache.flags.len == validator_count);
 

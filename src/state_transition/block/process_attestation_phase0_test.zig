@@ -5,6 +5,7 @@ const ct = @import("consensus_types");
 const preset = @import("preset").preset;
 const Node = @import("persistent_merkle_tree").Node;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const validateAttestation = @import("process_attestation_phase0.zig").validateAttestation;
 
 test "validateAttestation should require a set bit in every selected committee" {
@@ -41,24 +42,31 @@ test "validateAttestation should require a set bit in every selected committee" 
     try attestation.committee_bits.set(0, true);
     try attestation.committee_bits.set(1, true);
 
-    const first = try cached.epoch_cache.getBeaconCommittee(attestation.data.slot, 0);
-    const second = try cached.epoch_cache.getBeaconCommittee(attestation.data.slot, 1);
+    const first = try cached.epoch_cache.getBeaconCommittee(attestation.data.slot, 0, null);
+    const second = try cached.epoch_cache.getBeaconCommittee(attestation.data.slot, 1, null);
     try std.testing.expectEqual(@as(usize, committee_size), first.len);
     try std.testing.expectEqual(@as(usize, committee_size), second.len);
 
+    var diag: Diagnostics = .{};
     try attestation.aggregation_bits.set(allocator, committee_size, true);
     try std.testing.expectError(
         error.InvalidAttestationCommitteeAggregationBitsAllFalse,
-        validateAttestation(.electra, cached.epoch_cache, state, &attestation),
+        validateAttestation(.electra, cached.epoch_cache, state, &attestation, &diag),
+    );
+    var actual: [256]u8 = undefined;
+    var expected: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        try std.fmt.bufPrint(&expected, "InvalidAttestationCommitteeAggregationBitsAllFalse committee_index=0 bit_offset=0 committee_size={d}", .{committee_size}),
+        try std.fmt.bufPrint(&actual, "{f}", .{&diag.detail.?}),
     );
 
     try attestation.aggregation_bits.set(allocator, committee_size, false);
     try attestation.aggregation_bits.set(allocator, 0, true);
     try std.testing.expectError(
         error.InvalidAttestationCommitteeAggregationBitsAllFalse,
-        validateAttestation(.electra, cached.epoch_cache, state, &attestation),
+        validateAttestation(.electra, cached.epoch_cache, state, &attestation, null),
     );
 
     try attestation.aggregation_bits.set(allocator, committee_size, true);
-    try validateAttestation(.electra, cached.epoch_cache, state, &attestation);
+    try validateAttestation(.electra, cached.epoch_cache, state, &attestation, null);
 }

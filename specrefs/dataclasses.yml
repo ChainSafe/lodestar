@@ -125,11 +125,7 @@
     </spec>
 
 - name: GetInclusionListResponse#heze
-  sources:
-    - file: packages/beacon-node/src/execution/engine/types.ts
-      search: export function deserializeInclusionList(
-    - file: packages/beacon-node/src/execution/engine/interface.ts
-      search: "getInclusionList(): Promise<bellatrix.Transactions>;"
+  sources: []
   spec: |
     <spec dataclass="GetInclusionListResponse" fork="heze" hash="2d1de077">
     class GetInclusionListResponse:
@@ -209,9 +205,7 @@
     </spec>
 
 - name: InclusionListEntry#heze
-  sources:
-    - file: packages/beacon-node/src/chain/opPools/inclusionListStore.ts
-      search: type InclusionListEntry = {
+  sources: []
   spec: |
     <spec dataclass="InclusionListEntry" fork="heze" hash="a9d09dc2">
     @dataclass(eq=True, frozen=True)
@@ -221,9 +215,7 @@
     </spec>
 
 - name: InclusionListStore#heze
-  sources:
-    - file: packages/beacon-node/src/chain/opPools/inclusionListStore.ts
-      search: export class InclusionListStore {
+  sources: []
   spec: |
     <spec dataclass="InclusionListStore" fork="heze" hash="bd9d1c07">
     class InclusionListStore:
@@ -377,9 +369,7 @@
     </spec>
 
 - name: PayloadAttributes#heze
-  sources:
-    - file: packages/types/src/heze/sszTypes.ts
-      search: export const PayloadAttributes =
+  sources: []
   spec: |
     <spec dataclass="PayloadAttributes" fork="heze" hash="c1298bc5">
     class PayloadAttributes:
@@ -616,15 +606,7 @@
     </spec>
 
 - name: Store#heze
-  sources:
-    - file: packages/fork-choice/src/forkChoice/store.ts
-      search: export interface IForkChoiceStore
-    - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: private payloadInclusionListSatisfaction =
-    - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: private payloadTimelinessVotes =
-    - file: packages/fork-choice/src/protoArray/protoArray.ts
-      search: private payloadDataAvailabilityVotes =
+  sources: []
   spec: |
     <spec dataclass="Store" fork="heze" hash="4e71d490">
     class Store:

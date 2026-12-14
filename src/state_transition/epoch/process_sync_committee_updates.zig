@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ForkSeq = @import("config").ForkSeq;
@@ -13,6 +14,7 @@ pub fn processSyncCommitteeUpdates(
     io: std.Io,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    diag: ?*Diagnostics,
 ) !void {
     const next_epoch = epoch_cache.epoch + 1;
     if (next_epoch % preset.EPOCHS_PER_SYNC_COMMITTEE_PERIOD == 0) {
@@ -30,6 +32,7 @@ pub fn processSyncCommitteeUpdates(
             active_validator_indices,
             effective_balance_increments,
             &next_sync_committee_info,
+            diag,
         );
 
         // Rotate syncCommittee in state
