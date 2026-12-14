@@ -1,5 +1,6 @@
 const std = @import("std");
 const binding = @import("binding.zig");
+const constants = @import("../constants.zig");
 const Connection = @import("Connection.zig");
 const index_list = @import("../index_list.zig");
 const RouteTable = @import("RouteTable.zig");
@@ -268,23 +269,6 @@ pub fn slotForPeer(self: *const Registry, from: *const types.Address) ?*Connecti
     return found;
 }
 
-/// Iterates every row, including free ones, in storage order. Retirement does not reorder it.
-pub const Rows = struct {
-    registry: *const Registry,
-    next_row: usize = 0,
-
-    pub fn next(self: *Rows) ?*Connection {
-        if (self.next_row >= self.registry.slots.len) return null;
-        const slot = &self.registry.slots[self.next_row];
-        self.next_row += 1;
-        return slot;
-    }
-};
-
-pub fn rows(self: *const Registry) Rows {
-    return .{ .registry = self };
-}
-
 pub fn metricsSnapshot(self: *const Registry) metrics.Snapshot {
     var result: metrics.Snapshot = .{ .counters = self.retired_metrics };
     for (self.activeIndices()) |index| {
@@ -381,7 +365,7 @@ pub fn establish(self: *Registry, slot: *Connection) void {
 
 /// Unlinks the connection from pending, dirty and the timer heap but keeps its events link:
 /// the close event is still delivered, and the row enters `released` only once it was reported.
-pub fn close(self: *Registry, slot: *Connection, reason: types.CloseReason) void {
+pub fn markClosed(self: *Registry, slot: *Connection, reason: types.CloseReason) void {
     const index = self.indexOf(slot);
     self.leaveOpen(slot);
     slot.markClosed(reason);
@@ -391,6 +375,25 @@ pub fn close(self: *Registry, slot: *Connection, reason: types.CloseReason) void
     self.timers.clear(index);
     self.noteEvents(slot);
     assert(self.dialing <= self.outbound);
+}
+
+/// An outbound connection whose final handshake flight may be unsent closes on the turn after
+/// a flush drains its output.
+pub fn close(self: *Registry, conn: types.Handle, code: u64) bool {
+    const slot = self.liveSlot(conn) orelse return false;
+    assert(slot.conn != null);
+    assert(slot.closing == .none);
+    if (slot.flight_pending) slot.deferClose(.host, code) else slot.close(.host, code);
+    self.markDirty(slot);
+    return true;
+}
+
+/// Retirement can reorder the active list, so walk the bounded slot storage rather than that list.
+pub fn closeAll(self: *Registry) void {
+    for (self.slots) |*slot| {
+        const handle = self.toHandle(slot);
+        if (!self.abandon(handle)) _ = self.close(handle, 0);
+    }
 }
 
 /// Retires a handshaking or closed connection. Established connections must close first.
@@ -558,7 +561,15 @@ pub fn releaseReported(self: *Registry) void {
     }
 }
 
-pub fn checkInvariants(self: *const Registry) void {
+pub const InvariantLimits = struct {
+    handshake_timeout_ms: u64,
+    unanswered_dial_timeout_ms: u64,
+    keep_alive_ms: u64,
+};
+
+/// E1 to E5. Runs after the turn's last send.
+pub fn checkInvariants(self: *const Registry, now: types.Now, limits: InvariantLimits) void {
+    var scratch: [constants.datagram_size_max]u8 = undefined;
     for (self.slots, 0..) |*slot, position| {
         const index: u16 = @intCast(position);
         assert(slot.index == index);
@@ -572,7 +583,34 @@ pub fn checkInvariants(self: *const Registry) void {
         if (slot.state == .closed) {
             assert(!slot.pending_link.linked and !slot.dirty_link.linked);
             assert(self.timers.get(index) == null);
+            continue;
         }
+        // E1: application deadlines remain covered. rekey checks the native deadline using
+        // the timeout sampled there; resampling it here would mix two clock readings.
+        const key = self.timers.get(index);
+        if (slot.closing == .none or (slot.closing == .after_flight and !slot.flight_pending)) assert(key != null);
+        if (key) |deadline| {
+            if (slot.closing == .none) {
+                const handshake_limit_ms = if (slot.direction == .outbound and !slot.answered)
+                    @min(limits.unanswered_dial_timeout_ms, limits.handshake_timeout_ms)
+                else
+                    limits.handshake_timeout_ms;
+                const due_ms = if (slot.state == .handshaking)
+                    slot.created_ms +| handshake_limit_ms
+                else
+                    slot.last_send_ms +| limits.keep_alive_ms;
+                assert(deadline <= due_ms *| std.time.ns_per_ms);
+            }
+            if (slot.closing == .after_flight and !slot.flight_pending) assert(deadline <= now.nanos());
+        }
+        // E2: a slot off the dirty list has no output.
+        if (!slot.dirty_link.linked) {
+            var info: binding.SendInfo = undefined;
+            const rc = binding.connSend(slot.conn.?, &scratch, &info);
+            assert(rc == binding.c.QUICHE_ERR_DONE);
+        }
+        if (slot.pending_link.linked or slot.state != .established or slot.closing == .after_flight) continue;
+        slot.checkStreamInvariants();
     }
 }
 

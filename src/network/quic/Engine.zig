@@ -2,7 +2,6 @@ const std = @import("std");
 const metrics = @import("metrics.zig");
 const binding = @import("binding.zig");
 const Connection = @import("Connection.zig");
-const constants = @import("../constants.zig");
 const bounds = @import("limits.zig");
 const Registry = @import("Registry.zig");
 const retry = @import("retry.zig");
@@ -281,15 +280,8 @@ fn connectionId(self: *Engine) [bounds.local_cid_length]u8 {
     return bytes;
 }
 
-/// An outbound connection whose final handshake flight may be unsent closes on the turn after
-/// a flush drains its output.
 pub fn close(self: *Engine, conn: Handle, code: u64) bool {
-    const slot = self.registry.liveSlot(conn) orelse return false;
-    assert(slot.conn != null);
-    assert(slot.closing == .none);
-    if (slot.flight_pending) slot.deferClose(.host, code) else slot.close(.host, code);
-    self.registry.markDirty(slot);
-    return true;
+    return self.registry.close(conn, code);
 }
 
 pub fn abandon(self: *Engine, conn: Handle) bool {
@@ -302,14 +294,9 @@ pub fn stopAdmission(self: *Engine) void {
     self.admission_open = false;
 }
 
-/// Closes current connections without changing admission. Includes handshakes not yet admitted to the peer catalog. Retirement can reorder the
-/// active list, so walk the bounded slot storage rather than that list.
+/// Closes current connections without changing admission. Includes handshakes not yet admitted to the peer catalog.
 pub fn closeAll(self: *Engine) void {
-    var rows = self.registry.rows();
-    while (rows.next()) |slot| {
-        const handle = self.registry.toHandle(slot);
-        if (!self.abandon(handle)) _ = self.close(handle, 0);
-    }
+    self.registry.closeAll();
 }
 
 pub fn peerId(self: *const Engine, conn: Handle) ?peer_id.PeerId {
@@ -665,36 +652,12 @@ pub fn finishFlush(self: *Engine, now: Now) void {
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkInvariants(now);
 }
 
-/// E1 to E5. Runs after the turn's last send.
 pub fn checkInvariants(self: *Engine, now: Now) void {
-    self.registry.checkInvariants();
-    var scratch: [constants.datagram_size_max]u8 = undefined;
-    var rows = self.registry.rows();
-    while (rows.next()) |slot| {
-        if (slot.state != .handshaking and slot.state != .established) continue;
-        // E1: application deadlines remain covered. rekey checks the native deadline using
-        // the timeout sampled there; resampling it here would mix two clock readings.
-        const key = self.registry.deadlineOf(slot);
-        if (slot.closing == .none or (slot.closing == .after_flight and !slot.flight_pending)) assert(key != null);
-        if (key) |deadline| {
-            if (slot.closing == .none) {
-                const due_ms = if (slot.state == .handshaking)
-                    slot.created_ms +| self.handshakeLimitMs(slot)
-                else
-                    slot.last_send_ms +| self.limits.keep_alive_ms;
-                assert(deadline <= due_ms *| std.time.ns_per_ms);
-            }
-            if (slot.closing == .after_flight and !slot.flight_pending) assert(deadline <= now.nanos());
-        }
-        // E2: a slot off the dirty list has no output.
-        if (!self.registry.isDirty(slot)) {
-            var info: binding.SendInfo = undefined;
-            const rc = binding.connSend(slot.conn.?, &scratch, &info);
-            assert(rc == c.QUICHE_ERR_DONE);
-        }
-        if (self.registry.isPending(slot) or slot.state != .established or slot.closing == .after_flight) continue;
-        slot.checkStreamInvariants();
-    }
+    self.registry.checkInvariants(now, .{
+        .handshake_timeout_ms = self.limits.handshake_timeout_ms,
+        .unanswered_dial_timeout_ms = self.limits.unanswered_dial_timeout_ms,
+        .keep_alive_ms = self.limits.keep_alive_ms,
+    });
 }
 
 pub fn releasesPending(self: *const Engine) bool {
@@ -836,7 +799,7 @@ fn markClosed(self: *Engine, slot: *Connection, reason: CloseReason) void {
     };
     const handle = self.registry.toHandle(slot);
     std.log.scoped(.network_quic).debug("connection_closed connection={d}:{d} direction={s} state={s} reason={s} code={d}", .{ handle.index, handle.generation, @tagName(slot.direction), @tagName(slot.state), @tagName(reason), code });
-    self.registry.close(slot, reason);
+    self.registry.markClosed(slot, reason);
 }
 
 comptime {
