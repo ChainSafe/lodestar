@@ -14,66 +14,50 @@ import {ssz as phase0Ssz} from "./phase0/index.js";
 
 export * from "./primitive/sszTypes.js";
 
+// Each fork is a superset of the previous one (with overridden types obviously)
+// This allows us to only declare types that change in each fork in each fork subdirectory
+
+export const phase0 = {...phase0Ssz};
+export const altair = {...phase0, ...altairSsz};
+export const bellatrix = {...altair, ...bellatrixSsz};
+export const capella = {...bellatrix, ...capellaSsz};
+export const deneb = {...capella, ...denebSsz};
+export const electra = {...deneb, ...electraSsz};
+export const fulu = {...electra, ...fuluSsz};
+export const gloas = {...fulu, ...gloasSsz};
+export const heze = {...gloas, ...hezeSsz};
+export const izar = {...heze, ...izarSsz};
+
 /**
  * Index the ssz types that differ by fork
  * A record of AllForksSSZTypes indexed by fork
+ *
+ * The explicit type keeps the inferred type of this record under the length the compiler serializes
  */
-const typesByFork = {
-  [ForkName.phase0]: {...phase0Ssz},
-  [ForkName.altair]: {...phase0Ssz, ...altairSsz},
-  [ForkName.bellatrix]: {...phase0Ssz, ...altairSsz, ...bellatrixSsz},
-  [ForkName.capella]: {...phase0Ssz, ...altairSsz, ...bellatrixSsz, ...capellaSsz},
-  [ForkName.deneb]: {...phase0Ssz, ...altairSsz, ...bellatrixSsz, ...capellaSsz, ...denebSsz},
-  [ForkName.electra]: {...phase0Ssz, ...altairSsz, ...bellatrixSsz, ...capellaSsz, ...denebSsz, ...electraSsz},
-  [ForkName.fulu]: {...phase0Ssz, ...altairSsz, ...bellatrixSsz, ...capellaSsz, ...denebSsz, ...electraSsz, ...fuluSsz},
-  [ForkName.gloas]: {
-    ...phase0Ssz,
-    ...altairSsz,
-    ...bellatrixSsz,
-    ...capellaSsz,
-    ...denebSsz,
-    ...electraSsz,
-    ...fuluSsz,
-    ...gloasSsz,
-  },
-  [ForkName.heze]: {
-    ...phase0Ssz,
-    ...altairSsz,
-    ...bellatrixSsz,
-    ...capellaSsz,
-    ...denebSsz,
-    ...electraSsz,
-    ...fuluSsz,
-    ...gloasSsz,
-    ...hezeSsz,
-  },
-  [ForkName.izar]: {
-    ...phase0Ssz,
-    ...altairSsz,
-    ...bellatrixSsz,
-    ...capellaSsz,
-    ...denebSsz,
-    ...electraSsz,
-    ...fuluSsz,
-    ...gloasSsz,
-    ...hezeSsz,
-    ...izarSsz,
-  },
+const typesByFork: {
+  [ForkName.phase0]: typeof phase0;
+  [ForkName.altair]: typeof altair;
+  [ForkName.bellatrix]: typeof bellatrix;
+  [ForkName.capella]: typeof capella;
+  [ForkName.deneb]: typeof deneb;
+  [ForkName.electra]: typeof electra;
+  [ForkName.fulu]: typeof fulu;
+  [ForkName.gloas]: typeof gloas;
+  [ForkName.heze]: typeof heze;
+  [ForkName.izar]: typeof izar;
+} = {
+  [ForkName.phase0]: phase0,
+  [ForkName.altair]: altair,
+  [ForkName.bellatrix]: bellatrix,
+  [ForkName.capella]: capella,
+  [ForkName.deneb]: deneb,
+  [ForkName.electra]: electra,
+  [ForkName.fulu]: fulu,
+  [ForkName.gloas]: gloas,
+  [ForkName.heze]: heze,
+  [ForkName.izar]: izar,
 };
 
-// Export these types to ensure that each fork is a superset of the previous one (with overridden types obviously)
-// This allows us to only declare types that change in each fork in each fork subdirectory
-
-export const phase0 = typesByFork[ForkName.phase0];
-export const altair = typesByFork[ForkName.altair];
-export const bellatrix = typesByFork[ForkName.bellatrix];
-export const capella = typesByFork[ForkName.capella];
-export const deneb = typesByFork[ForkName.deneb];
-export const electra = typesByFork[ForkName.electra];
-export const fulu = typesByFork[ForkName.fulu];
-export const gloas = typesByFork[ForkName.gloas];
-export const heze = typesByFork[ForkName.heze];
-export const izar = typesByFork[ForkName.izar];
 export const eip8025 = eip8025Ssz;
 
 /**
