@@ -13,7 +13,6 @@ const RefCount = @import("../utils/ref_count.zig").RefCount;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 
-/// The first 36 bytes of a validator's `pq_data`, which no other validator may register
 pub const PqPubkey = [36]u8;
 
 const PqPubkeyContext = struct {
