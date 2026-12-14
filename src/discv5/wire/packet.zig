@@ -272,12 +272,7 @@ fn parseStaticHeader(bytes: *const [constants.static_header_size]u8) Error!Stati
         return error.InvalidProtocolId;
     if (std.mem.readInt(u16, bytes[6..8], .big) != version)
         return error.UnsupportedVersion;
-    const flag: Flag = switch (bytes[8]) {
-        0 => .message,
-        1 => .whoareyou,
-        2 => .handshake,
-        else => return error.InvalidFlag,
-    };
+    const flag = std.enums.fromInt(Flag, bytes[8]) orelse return error.InvalidFlag;
     return .{
         .flag = flag,
         .nonce = bytes[9..21].*,

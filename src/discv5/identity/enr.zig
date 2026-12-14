@@ -352,11 +352,8 @@ fn decodeFieldBytes(encoded: []const u8) Error![]const u8 {
 }
 
 fn parsePort(bytes: []const u8) Error!u16 {
-    if (bytes.len > 2) return error.InvalidRecord;
-    if (bytes.len > 0 and bytes[0] == 0) return error.InvalidRecord;
-    var value: u16 = 0;
-    for (bytes) |byte| value = (value << 8) | byte;
-    return value;
+    if (bytes.len > 2 or (bytes.len > 0 and bytes[0] == 0)) return error.InvalidRecord;
+    return std.mem.readVarInt(u16, bytes, .big);
 }
 
 // The signed content is the record list without its signature, so the list prefix has to be
