@@ -68,7 +68,12 @@ pub const Candidates = [candidate_capacity]Candidate;
 
 const Lookup = @This();
 
-/// Borrows `candidates` for the life of the lookup and allocates nothing.
+/// Inits a `Lookup`.
+///
+/// Assumptions:
+/// 1. Each node in `seeds` have a unique node ID,
+/// 2. This node is not included as one of the `seeds`,
+/// 3. Each seed's node ID must equal its ENR's node ID.
 pub fn init(
     self: *Lookup,
     candidates: *Candidates,
@@ -252,6 +257,8 @@ pub fn cancel(self: *Lookup, core: *Engine) void {
 
 fn addSeed(self: *Lookup, seed: *const RoutingTable.Entry) void {
     std.debug.assert(std.mem.eql(u8, &seed.peer.node_id, &seed.record.node_id));
+    std.debug.assert(!std.mem.eql(u8, &seed.peer.node_id, &self.local_id));
+    std.debug.assert(self.findCandidate(&seed.peer.node_id) == null);
     var peer = seed.peer;
     if (!self.ip_mode.supports(peer.address)) peer.address = seed.record.endpointFor(self.ip_mode) orelse return;
     self.appendCandidate(peer, &seed.record, self.eligibleFamilies(&seed.record, seed.peer.address, 0));
