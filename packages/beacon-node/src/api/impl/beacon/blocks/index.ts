@@ -1131,6 +1131,13 @@ export function getBeaconBlockApi(
       const blockRoot = sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message);
       const blockRootHex = toRootHex(blockRoot);
 
+      if (isForkPostGloas(fork)) {
+        throw new ApiError(
+          400,
+          `Blob sidecars are not available for post-gloas fork=${fork}, slot=${block.message.slot}, use /eth/v1/beacon/blobs instead`
+        );
+      }
+
       let data: deneb.BlobSidecars;
 
       if (isForkPostFulu(fork)) {
@@ -1205,16 +1212,9 @@ export function getBeaconBlockApi(
         data = [];
       }
 
-      let payloadExecutionOptimistic = executionOptimistic;
-      if (isForkPostGloas(fork)) {
-        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
-      }
-
       return {
         data,
-        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
+        meta: {executionOptimistic, finalized, version: fork},
       };
     },
 
