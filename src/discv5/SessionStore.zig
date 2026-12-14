@@ -262,14 +262,15 @@ pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
 }
 
 fn evictOldestSession(self: *SessionStore) void {
-    const values = self.sessions.values();
-    std.debug.assert(values.len > 0);
-    var oldest: usize = 0;
-    for (values[1..], 1..) |entry, index| {
-        if (entry.last_used_ms < values[oldest].last_used_ms) oldest = index;
+    var iterator = self.sessions.iterator();
+    var oldest = iterator.next().?;
+    while (iterator.next()) |entry| {
+        if (entry.value_ptr.last_used_ms < oldest.value_ptr.last_used_ms) oldest = entry;
     }
-    clearSession(&values[oldest]);
-    self.sessions.swapRemoveAt(oldest);
+    const key = oldest.key_ptr.*;
+    clearSession(oldest.value_ptr);
+    const removed = self.sessions.swapRemove(key);
+    std.debug.assert(removed);
     if (self.sessions.count() == 0) self.oldest_session_ms = null;
 }
 
