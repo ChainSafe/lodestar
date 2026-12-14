@@ -50,7 +50,7 @@ pub const SessionEntry = struct {
     last_used_ms: u64,
 };
 
-const SessionMap = std.AutoHashMapUnmanaged(types.Endpoint, SessionEntry);
+const SessionMap = std.array_hash_map.Auto(types.Endpoint, SessionEntry);
 
 const ChallengeEntry = struct {
     peer: types.Endpoint,
@@ -71,8 +71,8 @@ pub fn init(
         return error.InvalidCapacity;
 
     var sessions: SessionMap = .empty;
-    try sessions.ensureTotalCapacity(allocator, @intCast(session_capacity));
     errdefer sessions.deinit(allocator);
+    try sessions.ensureTotalCapacity(allocator, session_capacity);
     const challenges = try allocator.alloc(?ChallengeEntry, challenge_capacity);
 
     @memset(challenges, null);
@@ -84,8 +84,7 @@ pub fn init(
 }
 
 pub fn deinit(self: *SessionStore, allocator: std.mem.Allocator) void {
-    var iterator = self.sessions.valueIterator();
-    while (iterator.next()) |entry| clearSession(entry);
+    for (self.sessions.values()) |*entry| clearSession(entry);
     self.sessions.deinit(allocator);
     allocator.free(self.challenges);
     self.* = undefined;
@@ -218,15 +217,16 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     if (!expiredAt(self.oldest_session_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_session_ms = null;
-    var iterator = self.sessions.iterator();
-    while (iterator.next()) |entry| {
-        if (!expiredAt(entry.value_ptr.last_used_ms, now_ms, timeout_ms)) {
-            const last_used_ms = entry.value_ptr.last_used_ms;
+    var index = self.sessions.count();
+    while (index > 0) {
+        index -= 1;
+        const last_used_ms = self.sessions.values()[index].last_used_ms;
+        if (!expiredAt(last_used_ms, now_ms, timeout_ms)) {
             self.oldest_session_ms = @min(self.oldest_session_ms orelse last_used_ms, last_used_ms);
             continue;
         }
-        clearSession(entry.value_ptr);
-        self.sessions.removeByPtr(entry.key_ptr);
+        clearSession(&self.sessions.values()[index]);
+        self.sessions.swapRemoveAt(index);
         expired += 1;
     }
     return expired;
@@ -269,7 +269,7 @@ fn evictOldestSession(self: *SessionStore) void {
     }
     const key = oldest.key_ptr.*;
     clearSession(oldest.value_ptr);
-    const removed = self.sessions.remove(key);
+    const removed = self.sessions.swapRemove(key);
     std.debug.assert(removed);
     if (self.sessions.count() == 0) self.oldest_session_ms = null;
 }
@@ -294,7 +294,7 @@ fn clearSession(entry: *SessionEntry) void {
 comptime {
     std.debug.assert(@sizeOf(SessionEntry) <= 128);
     std.debug.assert(@sizeOf(ChallengeEntry) <= 208);
-    std.debug.assert(@sizeOf(SessionStore) <= 96);
+    std.debug.assert(@sizeOf(SessionStore) <= 104);
 }
 
 test {
