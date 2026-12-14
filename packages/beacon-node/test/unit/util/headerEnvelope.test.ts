@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {ContainerType, SerializedList, Type} from "@chainsafe/ssz";
 import {ForkName, isForkPostGloas} from "@lodestar/params";
-import {gloas, ssz, sszTypesFor} from "@lodestar/types";
+import {gloas, heze, ssz, sszTypesFor} from "@lodestar/types";
 import {EnvelopeReconstructionError, EnvelopeReconstructionErrorCode} from "../../../src/chain/errors/index.js";
 import {decodeArchivedEnvelope, encodeArchivedHeaderEnvelope} from "../../../src/db/repositories/index.js";
 import type {ExecutionPayloadBodies} from "../../../src/util/headerEnvelope.js";
@@ -133,5 +133,55 @@ describe("headerEnvelope", () => {
     if (type.code !== EnvelopeReconstructionErrorCode.BODY_ROOT_MISMATCH) throw Error("unreachable");
     expect(type.field).toBe(field);
     expect(type.slot).toBe(8);
+  });
+
+  it("preserves Heze PQ registration requests through header envelope, archive framing, and reconstruction", () => {
+    const base = generateSignedExecutionPayloadEnvelope(8);
+    const hezeEnvelope: heze.SignedExecutionPayloadEnvelope = {
+      ...base,
+      message: {
+        ...base.message,
+        executionRequests: {
+          ...base.message.executionRequests,
+          validatorPqRegistrations: [
+            {
+              sourceAddress: new Uint8Array(20).fill(0x11),
+              validatorPubkey: new Uint8Array(48).fill(0x22),
+              pqData: new Uint8Array(72).fill(0x33),
+            },
+          ],
+          builderPqRegistrations: [
+            {
+              sourceAddress: new Uint8Array(20).fill(0x44),
+              builderPubkey: new Uint8Array(48).fill(0x55),
+              pqData: new Uint8Array(36).fill(0x66),
+            },
+          ],
+        },
+      },
+    };
+
+    const headerEnvelope = toSignedHeaderEnvelope<ForkName.heze>(hezeEnvelope);
+    expect(ssz.heze.ExecutionPayloadHeaderEnvelope.hashTreeRoot(headerEnvelope.message)).toEqual(
+      ssz.heze.ExecutionPayloadEnvelope.hashTreeRoot(hezeEnvelope.message)
+    );
+    expect(ssz.heze.SignedExecutionPayloadEnvelope.serialize(hezeEnvelope)[0]).toBe(0x64);
+    expect(ssz.heze.SignedExecutionPayloadHeaderEnvelope.serialize(headerEnvelope)[0]).toBe(0x64);
+
+    const encoded = encodeArchivedHeaderEnvelope(headerEnvelope, ssz.heze.SignedExecutionPayloadHeaderEnvelope);
+    const decoded = decodeArchivedEnvelope(encoded, ssz.heze.SignedExecutionPayloadHeaderEnvelope).headerEnvelope;
+    if (decoded === undefined) throw Error("expected a header entry");
+    expect(
+      ssz.heze.SignedExecutionPayloadHeaderEnvelope.equals(
+        decoded as heze.SignedExecutionPayloadHeaderEnvelope,
+        headerEnvelope
+      )
+    ).toBe(true);
+
+    const rebuilt = signedHeaderEnvelopeToFull<ForkName.heze>(
+      decoded as heze.SignedExecutionPayloadHeaderEnvelope,
+      bodiesOf(hezeEnvelope)
+    );
+    expect(ssz.heze.SignedExecutionPayloadEnvelope.equals(rebuilt, hezeEnvelope)).toBe(true);
   });
 });

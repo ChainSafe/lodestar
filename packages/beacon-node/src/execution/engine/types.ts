@@ -2,6 +2,7 @@ import {SerializedList, Type} from "@chainsafe/ssz";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   BYTES_PER_CELL,
   BYTES_PER_FIELD_ELEMENT,
   BYTES_PER_LOGS_BLOOM,
@@ -12,6 +13,7 @@ import {
   ForkName,
   ForkPostElectra,
   ForkSeq,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -24,6 +26,7 @@ import {
   capella,
   deneb,
   gloas,
+  heze,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -222,13 +225,15 @@ export type WithdrawalRpc = {
 };
 
 /**
- * ExecutionRequestsRpc holds at most 5 elements and no repeated type, ordered by
+ * ExecutionRequestsRpc holds at most 7 elements and no repeated type, ordered by
  * the single-byte request type prefix:
- * - ssz'ed DepositRequests          (0x00)
- * - ssz'ed WithdrawalRequests       (0x01)
- * - ssz'ed ConsolidationRequests    (0x02)
- * - ssz'ed BuilderDepositRequests   (0x03)
- * - ssz'ed BuilderExitRequests      (0x04)
+ * - ssz'ed DepositRequests                  (0x00)
+ * - ssz'ed WithdrawalRequests               (0x01)
+ * - ssz'ed ConsolidationRequests            (0x02)
+ * - ssz'ed BuilderDepositRequests           (0x03)
+ * - ssz'ed BuilderExitRequests              (0x04)
+ * - ssz'ed ValidatorPQRegistrationRequests  (0x05)
+ * - ssz'ed BuilderPQRegistrationRequests    (0x06)
  */
 export type ExecutionRequestsRpc = (
   | DepositRequestsRpc
@@ -236,6 +241,8 @@ export type ExecutionRequestsRpc = (
   | ConsolidationRequestsRpc
   | BuilderDepositRequestsRpc
   | BuilderExitRequestsRpc
+  | ValidatorPqRegistrationRequestsRpc
+  | BuilderPqRegistrationRequestsRpc
 )[];
 
 export type DepositRequestsRpc = DATA;
@@ -243,6 +250,8 @@ export type WithdrawalRequestsRpc = DATA;
 export type ConsolidationRequestsRpc = DATA;
 export type BuilderDepositRequestsRpc = DATA;
 export type BuilderExitRequestsRpc = DATA;
+export type ValidatorPqRegistrationRequestsRpc = DATA;
+export type BuilderPqRegistrationRequestsRpc = DATA;
 
 export type BlobAndProofV2Rpc = {
   blob: DATA;
@@ -566,6 +575,30 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
     }
   }
 
+  if (ForkSeq[fork] >= ForkSeq.heze) {
+    const {validatorPqRegistrations, builderPqRegistrations} = executionRequests as heze.ExecutionRequests;
+
+    if (validatorPqRegistrations.length !== 0) {
+      result.push(
+        serializePrefixedRequests(
+          ssz.heze.ValidatorPQRegistrationRequests,
+          validatorPqRegistrations,
+          VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+        )
+      );
+    }
+
+    if (builderPqRegistrations.length !== 0) {
+      result.push(
+        serializePrefixedRequests(
+          ssz.heze.BuilderPQRegistrationRequests,
+          builderPqRegistrations,
+          BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+        )
+      );
+    }
+  }
+
   return result;
 }
 
@@ -575,9 +608,19 @@ export function serializeExecutionRequests(fork: ForkName, executionRequests: Ex
 
 export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized: Uint8Array[]): ExecutionRequests {
   const result: ExecutionRequests =
-    ForkSeq[fork] >= ForkSeq.gloas
-      ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
-      : {deposits: [], withdrawals: [], consolidations: []};
+    ForkSeq[fork] >= ForkSeq.heze
+      ? {
+          deposits: [],
+          withdrawals: [],
+          consolidations: [],
+          builderDeposits: [],
+          builderExits: [],
+          validatorPqRegistrations: [],
+          builderPqRegistrations: [],
+        }
+      : ForkSeq[fork] >= ForkSeq.gloas
+        ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
+        : {deposits: [], withdrawals: [], consolidations: []};
 
   let prevRequestType: ExecutionRequestType | undefined;
 
@@ -631,6 +674,22 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
           throw Error(`Builder exit request is not supported pre-gloas fork=${fork}`);
         }
         (result as gloas.ExecutionRequests).builderExits = ssz.gloas.BuilderExitRequests.deserialize(requests);
+        break;
+      }
+      case VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.heze) {
+          throw Error(`Validator PQ registration request is not supported pre-heze fork=${fork}`);
+        }
+        (result as heze.ExecutionRequests).validatorPqRegistrations =
+          ssz.heze.ValidatorPQRegistrationRequests.deserialize(requests);
+        break;
+      }
+      case BUILDER_PQ_REGISTRATION_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.heze) {
+          throw Error(`Builder PQ registration request is not supported pre-heze fork=${fork}`);
+        }
+        (result as heze.ExecutionRequests).builderPqRegistrations =
+          ssz.heze.BuilderPQRegistrationRequests.deserialize(requests);
         break;
       }
     }
