@@ -105,9 +105,9 @@ const Pair = struct {
     fn receiveHandshakeB(self: *Pair, length: u16, now_ms: u64) !Channel.HandshakeResult {
         const decoded = try self.node_b.decode(self.a_to_b[0..length], &self.scratch);
         try std.testing.expect(decoded.form == .handshake);
-        const slot = self.node_b.liveChallenge(.{ .node_id = decoded.form.handshake.source_id, .address = self.address_a }, now_ms) orelse
+        const pending = self.node_b.liveChallenge(.{ .node_id = decoded.form.handshake.source_id, .address = self.address_a }, now_ms) orelse
             return .{ .rejected = .unexpected_handshake };
-        return self.node_b.receiveHandshake(&decoded, slot, now_ms, &self.scratch);
+        return self.node_b.receiveHandshake(&decoded, pending, now_ms, &self.scratch);
     }
 
     /// Runs `challenge` and answers it. Returns the handshake packet length in `a_to_b`.
@@ -165,7 +165,7 @@ const VectorNode = struct {
         const random = scripted.interface();
         const nonce = hexBytes(12, "0102030405060708090a0b0c");
         _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, random, 0);
-        try std.testing.expectEqual(expected, self.channel.sessions.findChallenge(vector_peer_a).?.*.?.value.data);
+        try std.testing.expectEqual(expected, self.channel.sessions.findChallenge(vector_peer_a).?.value.data);
     }
 };
 
@@ -450,7 +450,7 @@ test "decode leaves handshake work untouched and openOrdinary rejects bad tags w
     const length = try pair.challengeAndHandshake("ping", null, 1);
     const decoded_hs = try pair.node_b.decode(pair.a_to_b[0..length], &pair.scratch);
     try std.testing.expect(decoded_hs.form == .handshake);
-    try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.findChallenge(pair.peerA()).?.*.?.value.attempts_remaining);
+    try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.findChallenge(pair.peerA()).?.value.attempts_remaining);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
 
     const handshake = pair.node_b.receiveHandshake(&decoded_hs, pair.node_b.liveChallenge(pair.peerA(), 2).?, 2, &pair.scratch);

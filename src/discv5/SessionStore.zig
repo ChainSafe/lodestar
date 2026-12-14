@@ -12,7 +12,7 @@ pub const first_nonce_counter: u32 = 1;
 
 sessions: SessionMap,
 session_capacity: u32,
-challenges: []?ChallengeEntry,
+challenges: []ChallengeEntry,
 challenge_count: usize = 0,
 oldest_challenge_ms: ?u64 = null,
 oldest_session_ms: ?u64 = null,
@@ -73,9 +73,7 @@ pub fn init(
     var sessions: SessionMap = .empty;
     errdefer sessions.deinit(allocator);
     try sessions.ensureTotalCapacity(allocator, session_capacity);
-    const challenges = try allocator.alloc(?ChallengeEntry, challenge_capacity);
-
-    @memset(challenges, null);
+    const challenges = try allocator.alloc(ChallengeEntry, challenge_capacity);
     self.* = .{
         .sessions = sessions,
         .session_capacity = @intCast(session_capacity),
@@ -163,17 +161,14 @@ pub fn putChallenge(
     now_ms: u64,
 ) bool {
     if (self.findChallenge(peer) != null) return false;
-    var oldest: usize = 0;
-    for (self.challenges, 0..) |entry, index| {
-        const stored = entry orelse {
-            oldest = index;
-            break;
-        };
-        if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
-            oldest = index;
-    }
-    if (self.challenges[oldest] == null) self.challenge_count += 1;
-    self.challenges[oldest] = .{
+    var index = self.challenge_count;
+    if (index == self.challenges.len) {
+        index = 0;
+        for (self.challenges, 0..) |*stored, candidate| {
+            if (stored.value.sent_at_ms < self.challenges[index].value.sent_at_ms) index = candidate;
+        }
+    } else self.challenge_count += 1;
+    self.challenges[index] = .{
         .peer = peer,
         .value = .{ .data = data.*, .sent_at_ms = now_ms, .known = known },
     };
@@ -185,16 +180,17 @@ pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize
     if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_challenge_ms = null;
-    for (self.challenges) |*slot| {
-        const stored = slot.* orelse continue;
-        if (!expiredAt(stored.value.sent_at_ms, now_ms, timeout_ms)) {
-            self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse stored.value.sent_at_ms, stored.value.sent_at_ms);
+    var index = self.challenge_count;
+    while (index > 0) {
+        index -= 1;
+        const sent_at_ms = self.challenges[index].value.sent_at_ms;
+        if (!expiredAt(sent_at_ms, now_ms, timeout_ms)) {
+            self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse sent_at_ms, sent_at_ms);
             continue;
         }
-        slot.* = null;
+        self.removeChallenge(&self.challenges[index]);
         expired += 1;
     }
-    self.challenge_count -= expired;
     return expired;
 }
 
@@ -232,17 +228,18 @@ pub fn nextDeadlineMs(
     return next;
 }
 
-pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*?ChallengeEntry {
-    for (self.challenges) |*slot| {
-        if (slot.*) |*stored| if (stored.peer.eql(&peer)) return slot;
+pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*ChallengeEntry {
+    for (self.challenges[0..self.challenge_count]) |*entry| {
+        if (entry.peer.eql(&peer)) return entry;
     }
     return null;
 }
 
-pub fn removeChallenge(self: *SessionStore, slot: *?ChallengeEntry) void {
-    std.debug.assert(slot.* != null);
-    slot.* = null;
+/// Moves the last pending challenge into `entry`, so pointers from `findChallenge` are invalid
+/// after any removal.
+pub fn removeChallenge(self: *SessionStore, entry: *ChallengeEntry) void {
     self.challenge_count -= 1;
+    entry.* = self.challenges[self.challenge_count];
     if (self.challenge_count == 0) self.oldest_challenge_ms = null;
 }
 

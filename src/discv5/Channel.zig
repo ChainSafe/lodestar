@@ -237,7 +237,7 @@ pub fn resendChallenge(
     now_ms: u64,
 ) Error!?u16 {
     const pending = self.liveChallenge(peer, now_ms) orelse return null;
-    const resent = try packet.encodeWhoareyou(out, &peer.node_id, &pending.*.?.value.data);
+    const resent = try packet.encodeWhoareyou(out, &peer.node_id, &pending.value.data);
     return @intCast(resent.len);
 }
 
@@ -347,23 +347,23 @@ pub fn nextDeadlineMs(self: *const Channel) ?u64 {
     );
 }
 
-/// Verifies a decoded `.handshake` packet against `slot`, the live challenge for its sender,
+/// Verifies a decoded `.handshake` packet against `pending`, the live challenge for its sender,
 /// derives and installs the new session, and decrypts the carried request. Plaintext borrows
 /// `scratch.packet_decrypt` until the next decrypt.
 pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,
-    slot: *?SessionStore.ChallengeEntry,
+    pending: *SessionStore.ChallengeEntry,
     now_ms: u64,
     scratch: *Scratch,
 ) HandshakeResult {
     const authdata = decoded.form.handshake;
-    const peer = slot.*.?.peer;
+    const peer = pending.peer;
     std.debug.assert(std.mem.eql(u8, &peer.node_id, &authdata.source_id));
-    const stored = &slot.*.?.value;
+    const stored = &pending.value;
     // Failed authentication may retry, but each attempt spends a fixed per-challenge budget.
     stored.attempts_remaining -= 1;
-    defer if (stored.attempts_remaining == 0) self.sessions.removeChallenge(slot);
+    defer if (stored.attempts_remaining == 0) self.sessions.removeChallenge(pending);
     const identity = selectIdentity(authdata.enr, stored.known, &peer.node_id) catch |err|
         return .{ .rejected = switch (err) {
             error.MissingIdentity => .invalid_handshake,
@@ -402,13 +402,13 @@ pub fn receiveHandshake(
 }
 
 /// Returns the live WHOAREYOU challenge for `peer`, pruning it if expired.
-pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*?SessionStore.ChallengeEntry {
-    const slot = self.sessions.findChallenge(peer) orelse return null;
-    if (now_ms >= slot.*.?.value.sent_at_ms +| self.config.challenge_timeout_ms) {
-        self.sessions.removeChallenge(slot);
+pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.ChallengeEntry {
+    const pending = self.sessions.findChallenge(peer) orelse return null;
+    if (now_ms >= pending.value.sent_at_ms +| self.config.challenge_timeout_ms) {
+        self.sessions.removeChallenge(pending);
         return null;
     }
-    return slot;
+    return pending;
 }
 
 fn encodeOrdinary(
