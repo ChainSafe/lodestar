@@ -12,7 +12,6 @@ const PqRegistrationPositionsCache = pq_registration_cache.PqRegistrationPositio
 const PqPubkey = pq_registration_cache.PqPubkey;
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 
-/// Positions of `state`'s validator PQ registrations, built on first use
 fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     var registrations = try state.inner.get("validator_pq_registrations");
     const len = try registrations.length();
@@ -43,8 +42,7 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
     return rc;
 }
 
-/// Positions of `state`'s validator PQ registrations owned by this `cache` only, for changing them.
-/// Another state may have allocated them, so grow them with the allocator of the returned `rc`
+/// Another state may have allocated the returned positions, so grow them with the allocator of the returned `rc`
 fn mutablePositionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     const rc = try positionsRc(fork, cache, state);
     if (rc.getMutIfUnique() != null) return rc;
@@ -58,7 +56,6 @@ fn mutablePositionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCac
     return copy_rc;
 }
 
-/// Add every registration of `state` to the shared registrants of PQ public keys, once per generation.
 /// Caller must hold `registrants.lock` exclusively
 fn addStateRegistrantsUnlocked(
     comptime fork: ForkSeq,
@@ -82,7 +79,6 @@ fn addStateRegistrantsUnlocked(
     positions.registrants_generation = registrants.generation;
 }
 
-/// Whether a validator other than `validator_index` registered `pq_pubkey` in `state`
 pub fn isPqPubkeyRegisteredByOther(
     comptime fork: ForkSeq,
     io: std.Io,
@@ -118,7 +114,6 @@ pub fn isPqPubkeyRegisteredByOther(
     return false;
 }
 
-/// Overwrite the registration of `validator_index` or append one
 pub fn upsertValidatorPqRegistration(
     comptime fork: ForkSeq,
     io: std.Io,

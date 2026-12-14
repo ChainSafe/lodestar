@@ -4,9 +4,6 @@ import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
 import {CachedBeaconStateHeze} from "../types.js";
 
-/**
- * Positions of the state's validator PQ registrations, built on first use
- */
 function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistrationPositions {
   const registrations = state.validatorPqRegistrations;
   const existing = state.pqRegistrationPositions;
@@ -28,9 +25,6 @@ function getPqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistratio
   return positions;
 }
 
-/**
- * Positions of the state's validator PQ registrations that no clone shares, for changing them
- */
 function getMutablePqRegistrationPositions(state: CachedBeaconStateHeze): PqRegistrationPositions {
   const positions = getPqRegistrationPositions(state);
   if (!positions.shared) {
@@ -41,9 +35,6 @@ function getMutablePqRegistrationPositions(state: CachedBeaconStateHeze): PqRegi
   return copy;
 }
 
-/**
- * Add every registration of the state to the shared `pqPubkeyRegistrants`, once per generation
- */
 function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegistrationPositions): void {
   if (positions.registrantsGeneration === pqPubkeyRegistrants.generation) {
     return;
@@ -56,9 +47,6 @@ function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegis
   positions.registrantsGeneration = pqPubkeyRegistrants.generation;
 }
 
-/**
- * Whether a validator other than `validatorIndex` registered `pqPubkey` in the state
- */
 export function isPqPubkeyRegisteredByOther(
   state: CachedBeaconStateHeze,
   validatorIndex: ValidatorIndex,
@@ -86,9 +74,6 @@ export function isPqPubkeyRegisteredByOther(
   return false;
 }
 
-/**
- * Overwrite the registration of `validatorIndex` or append one
- */
 export function upsertValidatorPqRegistration(
   state: CachedBeaconStateHeze,
   validatorIndex: ValidatorIndex,

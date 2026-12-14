@@ -128,7 +128,7 @@ pub fn processOperations(
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=bls_to_execution_changes index={d}", .{i});
-            try processBlsToExecutionChange(fork, config, state, bls_to_execution_change, opts.diagnostics);
+            try processBlsToExecutionChange(fork, config, state, bls_to_execution_change, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
             .{ .step = .processBlsToExecutionChange },
