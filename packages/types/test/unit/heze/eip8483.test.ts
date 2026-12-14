@@ -9,25 +9,40 @@ describe("Heze EIP-8483 SSZ types", () => {
   it("encodes and decodes PQ registration containers with snake_case JSON keys", () => {
     const validatorRequest = {
       sourceAddress: new Uint8Array(20).fill(0x11),
-      validatorPubkey: new Uint8Array(48).fill(0x22),
+      sourcePubkey: new Uint8Array(48).fill(0x22),
+      targetPubkey: new Uint8Array(48).fill(0x23),
       pqData: new Uint8Array(72).fill(0x33),
+      sweepThreshold: 32,
     };
     const validatorRequestJson = ssz.heze.ValidatorPQRegistrationRequest.toJson(validatorRequest) as Record<
       string,
       unknown
     >;
-    expect(Object.keys(validatorRequestJson).sort()).toEqual(["pq_data", "source_address", "validator_pubkey"]);
+    expect(Object.keys(validatorRequestJson).sort()).toEqual([
+      "pq_data",
+      "source_address",
+      "source_pubkey",
+      "sweep_threshold",
+      "target_pubkey",
+    ]);
     expect(ssz.heze.ValidatorPQRegistrationRequest.fromJson(validatorRequestJson)).toEqual(validatorRequest);
 
     const validatorRegistration = {
       validatorIndex: 7,
+      targetIndex: 8,
       pqData: new Uint8Array(72).fill(0x44),
+      sweepThreshold: 64,
     };
     const validatorRegistrationJson = ssz.heze.ValidatorPQRegistration.toJson(validatorRegistration) as Record<
       string,
       unknown
     >;
-    expect(Object.keys(validatorRegistrationJson).sort()).toEqual(["pq_data", "validator_index"]);
+    expect(Object.keys(validatorRegistrationJson).sort()).toEqual([
+      "pq_data",
+      "sweep_threshold",
+      "target_index",
+      "validator_index",
+    ]);
     expect(ssz.heze.ValidatorPQRegistration.fromJson(validatorRegistrationJson)).toEqual(validatorRegistration);
 
     const builderRequest = {
@@ -55,8 +70,10 @@ describe("Heze EIP-8483 SSZ types", () => {
     const envelope = ssz.heze.ExecutionPayloadEnvelope.defaultValue();
     envelope.executionRequests.validatorPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xaa),
-      validatorPubkey: new Uint8Array(48).fill(0xbb),
+      sourcePubkey: new Uint8Array(48).fill(0xbb),
+      targetPubkey: new Uint8Array(48).fill(0xbb),
       pqData: new Uint8Array(72).fill(0xcc),
+      sweepThreshold: 32,
     });
     envelope.executionRequests.builderPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xdd),

@@ -19,6 +19,7 @@ const processValidatorPqRegistrationRequest = validator_pq.processValidatorPqReg
 const processBuilderPqRegistrationRequest = @import("./process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
+const PendingConsolidationTargets = @import("pending_consolidation_targets.zig").PendingConsolidationTargets;
 
 pub fn processParentExecutionPayload(
     comptime fork: ForkSeq,
@@ -193,9 +194,11 @@ pub fn applyParentExecutionPayload(
     }
 
     if (comptime fork.gte(.heze)) {
+        var pending_consolidation_targets: PendingConsolidationTargets = .{ .allocator = allocator };
+        defer pending_consolidation_targets.deinit();
         for (requests.validator_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, pq_registration_positions, request);
+            try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, pq_registration_positions, &pending_consolidation_targets, request);
         }
         for (requests.builder_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });

@@ -163,13 +163,13 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var requests = ct.heze.ExecutionRequests.default_value;
     defer ct.heze.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.validator_pq_registrations.appendSlice(allocator, &.{
-        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a },
-        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_same_prefix },
-        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_b },
-        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a },
-        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_other_suffix },
+        .{ .source_address = addr0, .source_pubkey = pk0, .target_pubkey = pk0, .pq_data = pq_a, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .source_pubkey = pk1, .target_pubkey = pk1, .pq_data = pq_a_same_prefix, .sweep_threshold = 32 },
+        .{ .source_address = addr0, .source_pubkey = pk0, .target_pubkey = pk0, .pq_data = pq_b, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .source_pubkey = pk1, .target_pubkey = pk1, .pq_data = pq_a, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .source_pubkey = pk1, .target_pubkey = pk1, .pq_data = pq_a_other_suffix, .sweep_threshold = 64 },
         // A public key that differs from validator 1's only in its last 4 bytes is not taken
-        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a_other_key_tail },
+        .{ .source_address = addr0, .source_pubkey = pk0, .target_pubkey = pk0, .pq_data = pq_a_other_key_tail, .sweep_threshold = 32 },
     });
     try requests.builder_pq_registrations.appendSlice(allocator, &.{
         .{ .source_address = b0.execution_address, .builder_pubkey = b0.pubkey, .pq_data = @splat(0x31) },
@@ -188,7 +188,9 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     try std.testing.expectEqual(@as(u64, 0), vr0.validator_index);
     try std.testing.expectEqualSlices(u8, &pq_a_other_key_tail, &vr0.pq_data);
     try std.testing.expectEqual(@as(u64, 1), vr1.validator_index);
+    try std.testing.expectEqual(@as(u64, 1), vr1.target_index);
     try std.testing.expectEqualSlices(u8, &pq_a_other_suffix, &vr1.pq_data);
+    try std.testing.expectEqual(@as(u16, 64), vr1.sweep_threshold);
 
     var bld_regs = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try bld_regs.length());

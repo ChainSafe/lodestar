@@ -6,7 +6,7 @@ import {
 import {ssz as gloasSsz} from "../gloas/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
-const {BLSPubkey, BLSSignature, Bytes36, Bytes72, ExecutionAddress, ValidatorIndex} = primitiveSsz;
+const {BLSPubkey, BLSSignature, Bytes36, Bytes72, ExecutionAddress, Uint16, ValidatorIndex} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
@@ -19,8 +19,10 @@ export const DataColumnSidecars = gloasSsz.DataColumnSidecars;
 export const ValidatorPQRegistrationRequest = new ContainerType(
   {
     sourceAddress: ExecutionAddress,
-    validatorPubkey: BLSPubkey,
+    sourcePubkey: BLSPubkey,
+    targetPubkey: BLSPubkey,
     pqData: Bytes72,
+    sweepThreshold: Uint16,
   },
   {typeName: "ValidatorPQRegistrationRequest", jsonCase: "eth2"}
 );
@@ -32,7 +34,9 @@ export const ValidatorPQRegistrationRequests = new ProgressiveListCompositeType(
 export const ValidatorPQRegistration = new ContainerType(
   {
     validatorIndex: ValidatorIndex,
+    targetIndex: ValidatorIndex,
     pqData: Bytes72,
+    sweepThreshold: Uint16,
   },
   {typeName: "ValidatorPQRegistration", jsonCase: "eth2"}
 );

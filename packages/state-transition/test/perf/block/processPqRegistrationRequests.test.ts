@@ -13,6 +13,7 @@ import {
 } from "@lodestar/params";
 import {heze, ssz} from "@lodestar/types";
 import {initiateValidatorExit} from "../../../src/block/initiateValidatorExit.js";
+import {PendingConsolidationTargets} from "../../../src/block/pendingConsolidationTargets.js";
 import {processValidatorPqRegistrationRequest} from "../../../src/block/processValidatorPqRegistrationRequest.js";
 import {createCachedBeaconState} from "../../../src/index.js";
 import {IBeaconStateViewGloas} from "../../../src/stateView/interface.js";
@@ -47,6 +48,10 @@ function pqData(seed: number): Uint8Array {
   const bytes = new Uint8Array(72);
   new DataView(bytes.buffer).setUint32(0, seed + 1);
   return bytes;
+}
+
+function registration(validatorIndex: number): heze.ValidatorPQRegistration {
+  return {validatorIndex, targetIndex: validatorIndex, pqData: pqData(validatorIndex), sweepThreshold: 32};
 }
 
 /**
@@ -84,24 +89,24 @@ function getStateBytes(registrationCount: number): Uint8Array {
   state.nextSyncCommittee.pubkeys.fill(state.validators[0].pubkey);
 
   for (let i = 0; i < registrationCount; i++) {
-    state.validatorPqRegistrations.push({validatorIndex: validatorCount + i, pqData: pqData(validatorCount + i)});
+    state.validatorPqRegistrations.push(registration(validatorCount + i));
   }
   for (let i = 0; i < exitCount; i++) {
     const position = Math.floor(((i + 0.5) * registrationCount) / exitCount);
-    state.validatorPqRegistrations[position] = {
-      validatorIndex: registeredExiter(i),
-      pqData: pqData(registeredExiter(i)),
-    };
+    state.validatorPqRegistrations[position] = registration(registeredExiter(i));
   }
   pubkeyCache.ensureCapacity(validatorCount);
   return ssz.heze.BeaconState.serialize(state);
 }
 
 function registrationRequest(validatorIndex: number): heze.ValidatorPQRegistrationRequest {
+  const pubkey = interopSecretKey(validatorIndex).toPublicKey().toBytes();
   return {
     sourceAddress: address(validatorIndex),
-    validatorPubkey: interopSecretKey(validatorIndex).toPublicKey().toBytes(),
+    sourcePubkey: pubkey,
+    targetPubkey: pubkey,
     pqData: pqData(validatorIndex),
+    sweepThreshold: 32,
   };
 }
 
@@ -128,14 +133,21 @@ for (const registrationCount of [100_000]) {
       {config, pubkeyCache},
       {skipSyncCommitteeCache: true}
     ) as CachedBeaconStateHeze;
-    processValidatorPqRegistrationRequest(warmState, registrationRequest(warmupValidator));
+    processValidatorPqRegistrationRequest(
+      warmState,
+      registrationRequest(warmupValidator),
+      new PendingConsolidationTargets(warmState)
+    );
     warmState.commit();
 
     bench({
       id: `TS ${requestCount} validator PQ registration requests`,
       beforeEach: () => warmState.clone(),
       fn: (state) => {
-        for (const request of requests) processValidatorPqRegistrationRequest(state, request);
+        const pendingConsolidationTargets = new PendingConsolidationTargets(state);
+        for (const request of requests) {
+          processValidatorPqRegistrationRequest(state, request, pendingConsolidationTargets);
+        }
       },
     });
 

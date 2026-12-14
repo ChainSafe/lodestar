@@ -15,6 +15,7 @@ import {
   CachedBeaconStatePreHeze,
   ExecutionPayloadStatus,
   IndexedBuilderState,
+  PendingConsolidationTargets,
   getBlockRootAtSlot,
 } from "@lodestar/state-transition";
 import * as blockFns from "@lodestar/state-transition/block";
@@ -169,7 +170,8 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
   ) => {
     blockFns.processValidatorPqRegistrationRequest(
       state as CachedBeaconStateHeze,
-      testCase.validator_pq_registration_request
+      testCase.validator_pq_registration_request,
+      new PendingConsolidationTargets(state as CachedBeaconStateHeze)
     );
   },
 

@@ -73,10 +73,26 @@ fn addStateRegistrantsUnlocked(
     var it = registrations.iteratorReadonly(0);
     for (0..len) |_| {
         const reg = try it.nextValue();
+        // Consolidations have no PQ data
+        if (reg.target_index != reg.validator_index) continue;
         try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the generation holds for all of them
     positions.registrants_generation = registrants.generation;
+}
+
+pub fn getValidatorPqRegistration(
+    comptime fork: ForkSeq,
+    state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
+    validator_index: ct.primitive.ValidatorIndex.Type,
+) !?ForkTypes(fork).ValidatorPQRegistration.Type {
+    const position = (try positionsRc(fork, pq_registration_positions, state)).instance.get(validator_index) orelse return null;
+    var registrations = try state.inner.get("validator_pq_registrations");
+    var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
+    try registrations.getValue(undefined, position, &reg);
+    if (reg.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
+    return reg;
 }
 
 pub fn isPqPubkeyRegisteredByOther(
@@ -109,6 +125,8 @@ pub fn isPqPubkeyRegisteredByOther(
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
+        // Consolidations have no PQ data
+        if (reg.target_index != candidate) continue;
         if (std.mem.eql(u8, reg.pq_data[0..36], &pq_pubkey)) return true;
     }
     return false;
@@ -120,12 +138,13 @@ pub fn upsertValidatorPqRegistration(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     pq_registration_positions: *PqRegistrationPositionsCache,
-    validator_index: ct.primitive.ValidatorIndex.Type,
-    pq_data: [72]u8,
+    registration: *const ForkTypes(fork).ValidatorPQRegistration.Type,
 ) !void {
+    const validator_index = registration.validator_index;
     const positions_rc = try mutablePositionsRc(fork, pq_registration_positions, state);
     const positions = &positions_rc.instance;
-    {
+    // Consolidations have no PQ data
+    if (registration.target_index == validator_index) {
         const registrants = &epoch_cache.pubkey_cache.pq_registrants;
         try registrants.lock.lock(io);
         defer registrants.lock.unlock(io);
@@ -136,23 +155,19 @@ pub fn upsertValidatorPqRegistration(
             registrants.clearUnlocked();
             try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         }
-        try registrants.addUnlocked(pq_data[0..36].*, validator_index);
+        try registrants.addUnlocked(registration.pq_data[0..36].*, validator_index);
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");
-    const reg: ForkTypes(fork).ValidatorPQRegistration.Type = .{
-        .validator_index = validator_index,
-        .pq_data = pq_data,
-    };
     if (positions.get(validator_index)) |position| {
         var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &existing);
         if (existing.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
-        try registrations.setValue(position, &reg);
+        try registrations.setValue(position, registration);
         return;
     }
     const position = try registrations.length();
-    try registrations.pushValue(&reg);
+    try registrations.pushValue(registration);
     try positions.set(positions_rc.allocator, validator_index, position);
     positions.registrations_len = position + 1;
 }

@@ -15,6 +15,7 @@ const hasCompoundingWithdrawalCredential = electra_utils.hasCompoundingWithdrawa
 const hasExecutionWithdrawalCredential = electra_utils.hasExecutionWithdrawalCredential;
 const switchToCompoundingValidator = electra_utils.switchToCompoundingValidator;
 const computeConsolidationEpochAndUpdateChurn = @import("../utils/epoch.zig").computeConsolidationEpochAndUpdateChurn;
+const getValidatorPqRegistration = @import("../utils/heze.zig").getValidatorPqRegistration;
 const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
@@ -103,6 +104,13 @@ pub fn processConsolidationRequest(
     // Verify the source has no pending withdrawals in the queue
     if (try getPendingBalanceToWithdraw(fork, state, source_index) > 0) {
         return;
+    }
+
+    if (comptime fork.gte(.heze)) {
+        // Verify the target has not registered to consolidate into another validator
+        if (try getValidatorPqRegistration(fork, state, pq_registration_positions, target_index)) |target_registration| {
+            if (target_registration.target_index != target_index) return;
+        }
     }
 
     // Initiate source validator exit and append pending consolidation
