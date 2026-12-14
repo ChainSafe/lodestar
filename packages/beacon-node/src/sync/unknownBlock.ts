@@ -1628,6 +1628,7 @@ export class BlockInputSync {
     if (
       typeof payloadSlot === "number" &&
       this.chain.clock.currentSlot > payloadSlot + 1 &&
+      !(isPendingPayloadInput(payload) && payload.payloadInput.hasPayloadEnvelope()) &&
       !(res.err instanceof UnknownBlockRateLimitedError)
     ) {
       this.pendingPayloads.delete(rootHex);
