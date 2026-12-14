@@ -50,7 +50,6 @@ pub const SessionEntry = struct {
     last_used_ms: u64,
 };
 
-// Never grows but churns for life; tombstones would turn every miss into a full-capacity probe.
 const SessionMap = std.array_hash_map.Auto(types.Endpoint, SessionEntry);
 
 const ChallengeEntry = struct {
@@ -72,7 +71,6 @@ pub fn init(
         return error.InvalidCapacity;
 
     var sessions: SessionMap = .empty;
-    // Growing allocates entries and index separately; a failed index allocation keeps the entries.
     errdefer sessions.deinit(allocator);
     try sessions.ensureTotalCapacity(allocator, session_capacity);
     const challenges = try allocator.alloc(?ChallengeEntry, challenge_capacity);
@@ -219,7 +217,6 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     if (!expiredAt(self.oldest_session_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_session_ms = null;
-    // Backwards, so each swap-remove moves in an entry that was already checked.
     var index = self.sessions.count();
     while (index > 0) {
         index -= 1;
@@ -277,7 +274,6 @@ fn evictOldestSession(self: *SessionStore) void {
 fn removeSessionAt(self: *SessionStore, index: usize) void {
     clearSession(&self.sessions.values()[index]);
     self.sessions.swapRemoveAt(index);
-    // Swap-removal copies the last entry into `index` and leaves its keys in the vacated slot.
     std.crypto.secureZero(u8, std.mem.asBytes(&self.sessions.values().ptr[self.sessions.count()]));
 }
 
