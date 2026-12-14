@@ -5,6 +5,7 @@ import {afterEach, beforeAll, describe, expect, it} from "vitest";
 import {SecretKey} from "../src/blst.js";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 
 describe("sync committee rewards", () => {
   const validatorCount = 64;
@@ -12,7 +13,6 @@ describe("sync committee rewards", () => {
   const views: InstanceType<typeof bindings.BeaconStateView>[] = [];
   let participantReward: number;
   let bytes: Uint8Array;
-  let nativeConfig: InstanceType<typeof bindings.BeaconConfig>;
   let appearances: number;
 
   beforeAll(() => {
@@ -56,7 +56,7 @@ describe("sync committee rewards", () => {
       value.genesisValidatorsRoot
     );
     value.fork.currentVersion = config.BELLATRIX_FORK_VERSION;
-    nativeConfig = new bindings.BeaconConfig(config, value.genesisValidatorsRoot);
+    configureNativeChain(config, value.genesisValidatorsRoot);
     pubkeyCache.ensureCapacity(validatorCount);
     pubkeyCache.syncPubkeys(value.validators);
     const reference = createCachedBeaconState(
@@ -73,7 +73,7 @@ describe("sync committee rewards", () => {
   });
 
   function state() {
-    const view = bindings.BeaconStateView.createFromBytes(bytes, nativeConfig);
+    const view = bindings.BeaconStateView.createFromBytes(bytes);
     views.push(view);
     return view;
   }

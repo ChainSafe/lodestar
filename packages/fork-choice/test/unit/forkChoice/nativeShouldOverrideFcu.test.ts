@@ -2,11 +2,11 @@ import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {Slot, ssz} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
 import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
-import {ExecutionStatus, NativeForkChoice, PayloadStatus, ProtoBlock} from "../../../src/index.js";
+import {ExecutionStatus, NativeForkChoice, ProtoBlock} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot, gloasConfig} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice shouldOverrideForkChoiceUpdate", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -25,27 +25,11 @@ describe("NativeForkChoice shouldOverrideForkChoiceUpdate", () => {
   const lateMs = gloasConfig.SLOT_DURATION_MS - 1;
 
   function newForkChoice(proposerBoostReorg: boolean): NativeForkChoice {
-    return new NativeForkChoice(
-      gloasConfig,
-      makeStore(),
-      {
-        block: toProtoBlock(genesisSlot, toRootHex(new Uint8Array(32)), true, {
-          parentBlockHash: toRootHex(anchorPayload),
-          executionPayloadBlockHash: toRootHex(anchorPayload),
-          executionStatus: ExecutionStatus.Syncing,
-          payloadStatus: PayloadStatus.PENDING,
-        }),
-        stateSlot: genesisSlot,
-        genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
-        justifiedCheckpoint: genesisCheckpoint,
-        finalizedCheckpoint: genesisCheckpoint,
-        payloadBlockHash: new Uint8Array(32).fill(0x22),
-        bidParentBlockHash: anchorPayload,
-      },
-      null,
-      {proposerBoost: true, proposerBoostReorg}
-    );
+    return createGloasNativeForkChoice({
+      anchorPayload: new Uint8Array(32).fill(0x22),
+      anchorParentPayload: anchorPayload,
+      opts: {proposerBoost: true, proposerBoostReorg},
+    });
   }
 
   function importBlock(

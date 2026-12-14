@@ -3,43 +3,18 @@ import {fromHexString} from "@chainsafe/ssz";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {
-  ExecutionStatus,
-  LVHInvalidJudged,
-  LVHNotAppliedReason,
-  NativeForkChoice,
-  PayloadStatus,
-} from "../../../src/index.js";
+import {ExecutionStatus, LVHInvalidJudged, LVHNotAppliedReason, PayloadStatus} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisSlot} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice validateLatestHash", () => {
   it("reports why a verdict is not applied instead of failing the node", () => {
     const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
     const genesisCheckpoint = {epoch: 0, root: genesisRoot};
-    const zeroHex = toRootHex(new Uint8Array(32));
     const anchorPayload = new Uint8Array(32).fill(0x22);
     const anchorParentPayload = new Uint8Array(32).fill(0x33);
-    const forkChoice = new NativeForkChoice(
-      gloasConfig,
-      makeStore(),
-      {
-        block: toProtoBlock(genesisSlot, zeroHex, true, {
-          parentBlockHash: toRootHex(anchorParentPayload),
-          executionPayloadBlockHash: toRootHex(anchorParentPayload),
-          executionStatus: ExecutionStatus.Syncing,
-          payloadStatus: PayloadStatus.PENDING,
-        }),
-        stateSlot: genesisSlot,
-        genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
-        justifiedCheckpoint: genesisCheckpoint,
-        finalizedCheckpoint: genesisCheckpoint,
-        payloadBlockHash: anchorPayload,
-        bidParentBlockHash: anchorParentPayload,
-      },
-      null
-    );
+    const forkChoice = createGloasNativeForkChoice({anchorPayload, anchorParentPayload});
 
     const block = ssz.gloas.BeaconBlock.defaultValue();
     block.slot = genesisSlot + 1;

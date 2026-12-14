@@ -3,55 +3,19 @@ const zapi = @import("zapi:zapi");
 const js = zapi.js;
 const napi = zapi.napi;
 const blst_bindings = @import("./blst.zig");
-const committee_pubkeys = @import("./committee_pubkeys.zig");
+const beacon_chain = @import("./beacon_chain.zig");
 const state_transition = @import("state_transition");
-const PubkeyCache = state_transition.PubkeyCache;
 const pkix = state_transition.pkix;
 const Validator = @import("consensus_types").phase0.Validator.Type;
 
-/// Backs the long-lived cache storage. `pkix.load` must use it too: `pkix.install` swaps the
-/// loaded storage, with its allocator, into the live cache.
-const cache_allocator = std.heap.page_allocator;
 const allocator = std.heap.c_allocator;
 
-const default_initial_capacity: u32 = 0;
 const max_stack_aggregate_pubkeys = 512;
-
-const State = struct {
-    cache: PubkeyCache = undefined,
-    initialized: bool = false,
-    control_env: napi.c.napi_env = null,
-
-    pub fn init(self: *State, env: napi.Env) !void {
-        if (self.initialized) return;
-
-        self.cache = try PubkeyCache.initCapacity(cache_allocator, js.io(), default_initial_capacity);
-        self.initialized = true;
-        self.control_env = env.env;
-    }
-
-    /// Last-environment cleanup runs after JS calls stop. Remaining view
-    /// finalizers do not dereference their retained pubkey-cache pointer.
-    pub fn deinit(self: *State) void {
-        if (!self.initialized) return;
-        self.cache.deinit();
-        self.initialized = false;
-        self.control_env = null;
-    }
-
-    fn requireControlEnvironment(self: *const State, env: napi.Env) !void {
-        if (self.control_env == null or self.control_env != env.env) {
-            return error.PubkeyCacheControlEnvironmentOnly;
-        }
-    }
-};
-
-pub var state: State = .{};
 
 /// JS: pubkeys.save(filePath)
 pub fn save(file_path: js.String) !void {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
-    try state.requireControlEnvironment(js.env());
+    const chain = try beacon_chain.state.get();
+    try beacon_chain.state.requireControlEnvironment(js.env());
 
     const path = try file_path.toOwnedSlice(allocator);
     defer allocator.free(path);
@@ -64,7 +28,7 @@ pub fn save(file_path: js.String) !void {
 
     var write_buf: [4096]u8 = undefined;
     var file_writer = atomic_file.file.writer(io, &write_buf);
-    try pkix.save(&state.cache, io, &file_writer.interface);
+    try pkix.save(&chain.pubkey_cache, io, &file_writer.interface);
 
     try file_writer.end();
     try atomic_file.file.sync(io);
@@ -73,8 +37,8 @@ pub fn save(file_path: js.String) !void {
 
 /// JS: pubkeys.load(filePath, maxCapacity)
 pub fn load(file_path: js.String, max_capacity: js.Number) !void {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
-    try state.requireControlEnvironment(js.env());
+    const chain = try beacon_chain.state.get();
+    try beacon_chain.state.requireControlEnvironment(js.env());
 
     const path = try file_path.toOwnedSlice(allocator);
     defer allocator.free(path);
@@ -89,7 +53,7 @@ pub fn load(file_path: js.String, max_capacity: js.Number) !void {
     var file_reader = file.reader(io, &read_buf);
 
     var loaded_cache = try pkix.load(
-        cache_allocator,
+        chain.allocator,
         io,
         &file_reader.interface,
         file_size,
@@ -97,29 +61,29 @@ pub fn load(file_path: js.String, max_capacity: js.Number) !void {
     );
     defer loaded_cache.deinit();
 
-    try pkix.install(&state.cache, io, &loaded_cache);
+    try pkix.install(&chain.pubkey_cache, io, &loaded_cache);
 }
 
 /// Also drops the committee pubkeys, which were aggregated from the cleared keys.
 ///
 /// JS: pubkeys.reset()
 pub fn reset() !void {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
-    try state.requireControlEnvironment(js.env());
-    try state.cache.clear(js.io());
-    committee_pubkeys.state.clear(js.io());
+    const chain = try beacon_chain.state.get();
+    try beacon_chain.state.requireControlEnvironment(js.env());
+    try chain.pubkey_cache.clear(js.io());
+    chain.committee_pubkeys.clear(js.io());
 }
 
 /// JS: pubkeys.getIndex(pubkeyBytes) → number | null
 pub fn getIndex(pubkey: js.Uint8Array) !js.Value {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const pubkey_slice = try pubkey.toSlice();
     if (pubkey_slice.len != 48) return error.InvalidPubkeyLength;
     const pubkey_bytes = pubkey_slice[0..48].*;
 
     const io = js.io();
-    const index = state.cache.get(io, pubkey_bytes);
+    const index = chain.pubkey_cache.get(io, pubkey_bytes);
 
     const e = js.env();
     if (index) |validator_index| {
@@ -130,21 +94,21 @@ pub fn getIndex(pubkey: js.Uint8Array) !js.Value {
 
 /// JS: pubkeys.get(index) → PublicKey | undefined
 pub fn get(index: js.Number) !?blst_bindings.PublicKey {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const idx = try index.toU32Exact();
     const io = js.io();
-    const public_key = state.cache.getPubkey(io, idx) orelse return null;
+    const public_key = chain.pubkey_cache.getPubkey(io, idx) orelse return null;
     return .{ .raw = public_key };
 }
 
 /// JS: pubkeys.getPubkeyBytes(index) → Uint8Array | undefined
 pub fn getPubkeyBytes(index: js.Number) !?js.Uint8Array {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const idx = try index.toU32Exact();
     const io = js.io();
-    const pubkey_bytes = state.cache.getPubkeyBytes(io, idx) orelse return null;
+    const pubkey_bytes = chain.pubkey_cache.getPubkeyBytes(io, idx) orelse return null;
     return js.Uint8Array.from(pubkey_bytes[0..]);
 }
 
@@ -156,7 +120,7 @@ pub fn getPubkeyBytes(index: js.Number) !?js.Uint8Array {
 ///
 /// JS: pubkeys.aggregate(indices) → PublicKey
 pub fn aggregate(indices: js.Array) !blst_bindings.PublicKey {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const len = try indices.length();
     if (len == 0) return error.EmptyPublicKeyArray;
@@ -176,9 +140,9 @@ pub fn aggregate(indices: js.Array) !blst_bindings.PublicKey {
 
     const io = js.io();
     const aggregate_pubkey = if (exact_indices.len == 1)
-        state.cache.getPubkey(io, exact_indices[0]) orelse return error.PubkeyIndexNotFound
+        chain.pubkey_cache.getPubkey(io, exact_indices[0]) orelse return error.PubkeyIndexNotFound
     else
-        state.cache.aggregate(io, exact_indices) catch |err| switch (err) {
+        chain.pubkey_cache.aggregate(io, exact_indices) catch |err| switch (err) {
             error.InvalidIndex => return error.PubkeyIndexNotFound,
             else => return error.AggregationFailed,
         };
@@ -188,7 +152,7 @@ pub fn aggregate(indices: js.Array) !blst_bindings.PublicKey {
 
 /// JS: pubkeys.append(index, pubkeyBytes)
 pub fn append(index: js.Number, pubkey: js.Uint8Array) !void {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const idx = try index.toU32Exact();
     const io = js.io();
@@ -197,16 +161,16 @@ pub fn append(index: js.Number, pubkey: js.Uint8Array) !void {
     if (pubkey_slice.len != 48) return error.InvalidPubkeyLength;
     const pubkey_bytes = pubkey_slice[0..48].*;
 
-    try state.cache.append(io, pubkey_bytes, idx);
+    try chain.pubkey_cache.append(io, pubkey_bytes, idx);
 }
 
 /// JS: pubkeys.syncPubkeys(validators)
 pub fn syncPubkeys(validators: js.Array) !void {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const validator_count = try validators.length();
     const io = js.io();
-    const num_cached = state.cache.count(io);
+    const num_cached = chain.pubkey_cache.count(io);
     if (validator_count <= num_cached) return;
 
     const num_new_validators = validator_count - num_cached;
@@ -230,31 +194,31 @@ pub fn syncPubkeys(validators: js.Array) !void {
         validator_ptrs[new_index] = &new_validators[i];
     }
 
-    try state.cache.syncPubkeys(allocator, io, validator_ptrs);
+    try chain.pubkey_cache.syncPubkeys(allocator, io, validator_ptrs);
 }
 
 /// JS: pubkeys.size() → number
 /// Note: zapi DSL does not yet support namespace-level getters, so this is a function.
 pub fn size() !js.Number {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
     const io = js.io();
-    return js.Number.from(state.cache.count(io));
+    return js.Number.from(chain.pubkey_cache.count(io));
 }
 
 /// JS: pubkeys.ensureCapacity(newSize)
 pub fn ensureCapacity(new_size: js.Number) !void {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
 
     const requested = try new_size.toU32Exact();
     const io = js.io();
-    try state.cache.ensureTotalCapacity(io, requested);
+    try chain.pubkey_cache.ensureTotalCapacity(io, requested);
 }
 
 /// JS: pubkeys.capacity() → number
 /// Note: zapi DSL does not yet support namespace-level getters, so this is a function.
 pub fn capacity() !js.Number {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+    const chain = try beacon_chain.state.get();
     const io = js.io();
-    const current_capacity: u32 = @intCast(state.cache.capacity(io));
+    const current_capacity: u32 = @intCast(chain.pubkey_cache.capacity(io));
     return js.Number.from(current_capacity);
 }

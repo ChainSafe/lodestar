@@ -62,9 +62,8 @@ export function createBeaconStateViewForHistoricalRegen(opts: RegenNodeJSOpts | 
 }
 
 function createNativeBeaconStateView(config: BeaconConfig, stateBytes: Uint8Array): IBeaconStateView {
-  const nativeConfig = new bindings.BeaconConfig(config, config.genesisValidatorsRoot);
   return new NativeBeaconStateView(
     config,
-    bindings.BeaconStateView.createFromBytes(stateBytes, nativeConfig) as IBeaconStateViewNative
+    bindings.BeaconStateView.createFromBytes(stateBytes) as IBeaconStateViewNative
   );
 }

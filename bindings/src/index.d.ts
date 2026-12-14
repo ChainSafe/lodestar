@@ -255,7 +255,8 @@ export type VoluntaryExitValidity =
 
 export declare class BeaconStateView {
   /** Requires state bytes with trusted provenance; SSZ decoding does not authenticate them. */
-  static createFromBytes(bytes: Uint8Array, config: BeaconConfig): BeaconStateView;
+  /** Uses the config set by `beaconChain.configure()`. */
+  static createFromBytes(bytes: Uint8Array): BeaconStateView;
 
   /**
    * Idempotently release this view. Subsequent state access throws InvalidState.
@@ -460,15 +461,6 @@ export declare class BeaconStateView {
   stateTransition(signedBlockBytes: Uint8Array, isBlinded: boolean, options?: TransitionOpts): BeaconStateView;
 }
 
-/**
- * Owns a copy of the configuration inputs; states retain it for their lifetime.
- * Numeric u64 fields accept safe unsigned integers or Infinity as the maximum u64 sentinel.
- */
-export declare class BeaconConfig {
-  private readonly _brand: void;
-  constructor(chainConfig: object, genesisValidatorsRoot: Uint8Array);
-}
-
 declare const bindings: {
   stateTransition: {
     /** Callers must exclude STF operations in this thread until teardown returns. */
@@ -481,7 +473,6 @@ declare const bindings: {
     unregisterLocalValidator: (index: number) => void;
   };
   BeaconStateView: typeof BeaconStateView;
-  BeaconConfig: typeof BeaconConfig;
   ForkChoice: typeof import("./fork-choice.js").ForkChoice;
 };
 

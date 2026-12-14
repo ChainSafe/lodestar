@@ -5,12 +5,7 @@ import type {BoundaryScenario} from "./fixtures/stateBoundary.js";
 
 describe("native state transition boundaries", () => {
   it.each([
-    ["missing config", "Method expects at least 2 arguments"],
-    ["invalid config undefined", "Cannot convert undefined or null to object"],
-    ["invalid config null", "Cannot convert undefined or null to object"],
-    ["invalid config {}", "Argument 2 must be an instance of BeaconConfig"],
-    ["invalid config Object.create(bindings.BeaconConfig.prototype)", "Argument 2 must be an instance of BeaconConfig"],
-    ["invalid config state", "Argument 2 must be an instance of BeaconConfig"],
+    ["missing bytes", "Method expects at least 1 arguments"],
     ["truncated state", "InvalidStateBytes"],
     ["truncated block", "InvalidSignedBlockBytes minimum_length=108 actual=107"],
     ["invalid signed block offset", "InvalidSignedBlockBytes expected_message_offset=100 actual=4294967295"],

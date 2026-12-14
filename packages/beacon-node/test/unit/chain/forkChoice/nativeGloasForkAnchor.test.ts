@@ -1,6 +1,7 @@
 import {describe, expect, it, vi} from "vitest";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   BeaconStateGloas,
@@ -37,6 +38,7 @@ describe("native fork choice anchor around the Gloas fork", () => {
     state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(latestExecutionPayloadBid);
     const cachedState = createCachedBeaconStateTest(state, config);
     const anchorRoot = computeAnchorCheckpoint(config, cachedState).checkpoint.root;
+    configureNativeChain(config);
     const forkChoice = initializeForkChoice(
       config,
       new ChainEventEmitter(),
@@ -94,6 +96,7 @@ describe("native fork choice anchor around the Gloas fork", () => {
     state.latestBlockHash = new Uint8Array(32).fill(0x10);
     const cachedState = createCachedBeaconStateTest(state, genesisConfig);
     const anchorRoot = computeAnchorCheckpoint(genesisConfig, cachedState).checkpoint.root;
+    configureNativeChain(genesisConfig);
     const forkChoice = initializeForkChoice(
       genesisConfig,
       new ChainEventEmitter(),

@@ -1,15 +1,16 @@
 import {ssz} from "@lodestar/types";
 import {beforeAll, describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createStfState, stfConfig} from "./stfFixture.js";
 
 describe("serialized state transition", () => {
-  const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
+  configureNativeChain(stfConfig);
   let state: InstanceType<typeof bindings.BeaconStateView>;
 
   beforeAll(() => {
     bindings.pubkeys.ensureCapacity(16);
-    state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(createStfState()), config);
+    state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(createStfState()));
   });
 
   it.each([false, true])("decodes a block with isBlinded=%s before checking its parent", (isBlinded) => {
@@ -60,7 +61,7 @@ describe("serialized state transition", () => {
     value.latestExecutionPayloadHeader.blockHash.fill(1);
     value.validators[0].withdrawalCredentials[0] = 1;
     value.balances[0] = 33_000_000_000;
-    const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+    const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
     let advanced: InstanceType<typeof bindings.BeaconStateView> | undefined;
     try {
       const slot = native.slot + 1;
@@ -126,7 +127,7 @@ describe("serialized state transition", () => {
     value.latestExecutionPayloadHeader.excessBlobGas = 3n;
     value.pendingPartialWithdrawals = [{amount: 1n, validatorIndex: 0, withdrawableEpoch: Infinity}];
     const bytes = ssz.fulu.BeaconState.serialize(value);
-    const native = bindings.BeaconStateView.createFromBytes(bytes, config);
+    const native = bindings.BeaconStateView.createFromBytes(bytes);
     expect(native.latestExecutionPayloadHeader).toEqual(value.latestExecutionPayloadHeader);
     const result = native.toValue();
     expect(result.eth1Data.depositCount).toBe(BigInt(value.eth1Data.depositCount));
@@ -139,7 +140,7 @@ describe("serialized state transition", () => {
     const value = createStfState();
     value.validators[0].withdrawalCredentials[0] = 1;
     value.balances[0] = 33_000_000_000;
-    const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+    const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
     expect(native.getExpectedWithdrawals().expectedWithdrawals[0].amount).toBe(1_000_000_000n);
   });
 
@@ -147,7 +148,7 @@ describe("serialized state transition", () => {
     bindings.metrics.init();
     const value = createStfState();
     value.latestExecutionPayloadHeader.blockHash.fill(1);
-    const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+    const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
     let advanced: InstanceType<typeof bindings.BeaconStateView> | undefined;
     let explicit: InstanceType<typeof bindings.BeaconStateView> | undefined;
     let regular: InstanceType<typeof bindings.BeaconStateView> | undefined;
@@ -201,8 +202,8 @@ describe("serialized state transition", () => {
       const chainConfig = {...stfConfig, SECONDS_PER_SLOT, SLOT_DURATION_MS};
       const value = createStfState();
       value.latestExecutionPayloadHeader.blockHash.fill(1);
-      const nativeConfig = new bindings.BeaconConfig(chainConfig, new Uint8Array(32));
-      const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), nativeConfig);
+      configureNativeChain(chainConfig, new Uint8Array(32));
+      const native = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
       const slot = native.slot + 1;
       const advanced = native.processSlots(slot);
       const block = ssz.fulu.SignedBeaconBlock.defaultValue();

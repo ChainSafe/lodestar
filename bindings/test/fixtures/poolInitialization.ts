@@ -8,8 +8,8 @@ switch (process.argv[2]) {
   case "idle environments": {
     const beforeImport = process.memoryUsage.rss();
     const {SecretKey} = await import("../../src/blst.js");
-    const {default: bindings} = await import("../../src/index.js");
-    Object.assign(globalThis, {config: new bindings.BeaconConfig(mainnetChainConfig, new Uint8Array(32))});
+    const {beaconChain} = await import("../../src/beacon-chain.js");
+    beaconChain.configure(mainnetChainConfig, new Uint8Array(32));
     assert.equal(SecretKey.fromKeygen(new Uint8Array(32).fill(1)).toPublicKey().toBytes().length, 48);
     const afterImport = process.memoryUsage.rss();
     const budget = 128 * 1024 * 1024;
@@ -31,25 +31,26 @@ switch (process.argv[2]) {
     const {default: bindings} = await import("../../src/index.js");
     const {pubkeyCache} = await import("../../src/pubkeys.js");
     const {createStfState, stfConfig} = await import("../stfFixture.js");
-    const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
+    const {configureNativeChain} = await import("../../src/test-utils.js");
+    configureNativeChain(stfConfig);
     pubkeyCache.ensureCapacity(16);
     const value = createStfState();
     const bytes = ssz.fulu.BeaconState.serialize(value);
-    assert.throws(() => bindings.BeaconStateView.createFromBytes(bytes.subarray(0, 47), config), {
+    assert.throws(() => bindings.BeaconStateView.createFromBytes(bytes.subarray(0, 47)), {
       code: "InvalidStateBytes",
     });
     for (const capacity of ["invalid", "2147483647"]) {
       process.env.LODESTAR_Z_NODE_POOL_CAPACITY = capacity;
       for (let i = 0; i < 10; i++) {
         assert.throws(
-          () => bindings.BeaconStateView.createFromBytes(bytes, config),
+          () => bindings.BeaconStateView.createFromBytes(bytes),
           {code: "InvalidPoolCapacity"},
           `${capacity}: ${i}`
         );
       }
     }
     process.env.LODESTAR_Z_NODE_POOL_CAPACITY = "1000000";
-    const state = bindings.BeaconStateView.createFromBytes(bytes, config);
+    const state = bindings.BeaconStateView.createFromBytes(bytes);
     assert.equal(state.slot, value.slot);
     assert.equal(state.processSlots(state.slot + 1).slot, state.slot + 1);
     break;

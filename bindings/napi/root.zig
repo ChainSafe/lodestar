@@ -7,13 +7,13 @@ const pool = @import("./pool.zig");
 pub const shuffle = @import("./shuffle.zig");
 pub const metrics = @import("./metrics.zig");
 pub const stateTransition = @import("./stateTransition.zig");
-pub const BeaconConfig = @import("./BeaconConfig.zig");
 pub const BeaconStateView = @import("./BeaconStateView.zig");
 pub const ForkChoice = @import("./ForkChoice.zig");
 pub const blst = @import("./blst.zig");
 pub const blsVerifier = @import("./bls_verifier.zig");
 pub const pubkeys = @import("./pubkeys.zig");
 pub const committeePubkeys = @import("./committee_pubkeys.zig");
+pub const beaconChain = @import("./beacon_chain.zig");
 pub const executionProofVerifier = @import("./execution_proof_verifier.zig");
 pub const executionBlockHash = @import("./execution_block_hash.zig");
 
@@ -25,8 +25,6 @@ const allocator = if (builtin.optimize == .debug) gpa.allocator() else std.heap.
 fn init(old_ref_count: u32) !void {
     if (old_ref_count == 0) {
         // First environment — initialize shared state in your threadpool init.
-        committeePubkeys.state.init();
-
         var cpu_count: u64 = options.thread_count;
         if (options.thread_count == 0) {
             cpu_count = @max(try detectCpuCount(), 2) - 1;
@@ -40,7 +38,7 @@ fn init(old_ref_count: u32) !void {
         try blst.state.init(@intCast(n_workers));
         errdefer blst.state.deinit();
 
-        try pubkeys.state.init(js.env());
+        try beaconChain.state.init(js.env());
 
         // All remaining initialization must stay infallible because the earlier errdefers no
         // longer cover every initialized global.
@@ -69,8 +67,7 @@ fn cleanup(new_ref_count: u32) void {
     if (new_ref_count == 0) {
         // Last environment — tear down shared state.
         blst.state.deinit();
-        committeePubkeys.state.deinit();
-        pubkeys.state.deinit();
+        beaconChain.state.deinit();
         executionProofVerifier.state.deinit();
     }
 }

@@ -13,14 +13,8 @@ import {
   PayloadStatus,
 } from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {
-  VALIDATOR_COUNT,
-  genesisEpoch,
-  genesisSlot,
-  gloasConfig,
-  makeStore,
-  toProtoBlock,
-} from "./proposerHeadTestUtils.js";
+import {createGloasNativeForkChoice} from "./nativeForkChoiceTestUtils.js";
+import {VALIDATOR_COUNT, genesisEpoch, genesisSlot, gloasConfig, makeStore} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice onExecutionPayload head", () => {
   const jSlot = genesisSlot;
@@ -41,26 +35,7 @@ describe("NativeForkChoice onExecutionPayload head", () => {
   ): {forkChoice: NativeForkChoice; bRoot: RootHex; cRoot: RootHex} {
     const store = makeStore();
     store.currentSlot = currentSlot;
-    const forkChoice = new NativeForkChoice(
-      gloasConfig,
-      store,
-      {
-        block: toProtoBlock(jSlot, toRootHex(new Uint8Array(32)), true, {
-          parentBlockHash: toRootHex(anchorParentPayload),
-          executionPayloadBlockHash: toRootHex(anchorParentPayload),
-          executionStatus: ExecutionStatus.Syncing,
-          payloadStatus: PayloadStatus.PENDING,
-        }),
-        stateSlot: jSlot,
-        genesisTime: 0,
-        genesisValidatorsRoot: new Uint8Array(32),
-        justifiedCheckpoint: jCheckpoint,
-        finalizedCheckpoint: jCheckpoint,
-        payloadBlockHash: anchorPayload,
-        bidParentBlockHash: anchorParentPayload,
-      },
-      null
-    );
+    const forkChoice = createGloasNativeForkChoice({store, anchorSlot: jSlot, anchorPayload, anchorParentPayload});
     const importBlock = (slot: Slot, parentRoot: Uint8Array, payload: Uint8Array): RootHex => {
       const block = ssz.gloas.BeaconBlock.defaultValue();
       block.slot = slot;

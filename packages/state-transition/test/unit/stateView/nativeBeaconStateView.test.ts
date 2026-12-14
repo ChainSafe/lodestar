@@ -2,6 +2,7 @@ import {describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {FAR_FUTURE_EPOCH, ForkName, ForkSeq, MAX_EFFECTIVE_BALANCE, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {DataAvailabilityStatus, ExecutionPayloadStatus} from "../../../src/index.js";
@@ -57,6 +58,7 @@ describe("NativeBeaconStateView", () => {
     pubkeyCache.ensureCapacity(state.validators.length);
     const stateBytes = stateType.serialize(state);
     const tree = createBeaconStateView({nativeStateTransition: false, config, stateBytes});
+    configureNativeChain(config, genesisValidatorsRoot);
     const native = createBeaconStateView({nativeStateTransition: true, config, stateBytes});
     try {
       if (!(tree instanceof BeaconStateView) || !(native instanceof NativeBeaconStateView)) {

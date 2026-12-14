@@ -1,6 +1,7 @@
 import {mainnetChainConfig, minimalChainConfig} from "@lodestar/config/configs";
 import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {describe, expect, it} from "vitest";
+import {beaconChain} from "../src/beacon-chain.js";
 import {
   type BalanceSource,
   type BlockSummary,
@@ -11,9 +12,10 @@ import {
   PayloadStatus,
   type StateProvider,
 } from "../src/fork-choice.js";
-import bindings from "../src/index.js";
+import {configureNativeChain} from "../src/test-utils.js";
 
 const chainConfig = ACTIVE_PRESET === PresetName.minimal ? minimalChainConfig : mainnetChainConfig;
+configureNativeChain(chainConfig);
 const VALIDATOR_COUNT = 8;
 const GWEI_PER_VALIDATOR = 32_000_000_000n;
 
@@ -44,7 +46,7 @@ function summary(tag: number, parent: Uint8Array, slot: number, extra?: Partial<
 }
 
 function createForkChoice(provider?: Partial<StateProvider>): ForkChoice {
-  return new ForkChoice(new bindings.BeaconConfig(chainConfig, new Uint8Array(32)), 0, summary(1, root(0), 0), {
+  return new ForkChoice(0, summary(1, root(0), 0), {
     justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
     slotCommitteeMembers: () => new Uint32Array(0),
     ...provider,
@@ -56,6 +58,16 @@ function pendingNode(blockIndex: number): number {
 }
 
 describe("ForkChoice", () => {
+  it("throws before the chain is configured and uses the config once it is set", () => {
+    beaconChain.resetConfig();
+    try {
+      expect(() => createForkChoice()).toThrow("BeaconChainNotConfigured");
+    } finally {
+      configureNativeChain(chainConfig);
+    }
+    expect(createForkChoice().blockCount).toBe(1);
+  });
+
   it("starts at the anchor", () => {
     const forkChoice = createForkChoice();
     expect(forkChoice.blockCount).toBe(1);
@@ -73,20 +85,19 @@ describe("ForkChoice", () => {
   it("starts from an anchor state past its block", () => {
     const blockSlot = 2 * SLOTS_PER_EPOCH - 1;
     const stateSlot = 2 * SLOTS_PER_EPOCH + 1;
-    const config = new bindings.BeaconConfig(chainConfig, new Uint8Array(32));
     const provider: StateProvider = {
       justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
       slotCommitteeMembers: () => new Uint32Array(0),
     };
-    const forkChoice = new ForkChoice(config, 0, {...summary(1, root(0), blockSlot), stateSlot}, provider);
+    const forkChoice = new ForkChoice(0, {...summary(1, root(0), blockSlot), stateSlot}, provider);
 
     expect(forkChoice.currentSlot).toBe(stateSlot);
     expect(forkChoice.checkpoints().finalized).toEqual({epoch: 3, root: ANCHOR});
     expect(forkChoice.getAncestor(pendingNode(0), blockSlot)).toBe(pendingNode(0));
     expect(forkChoice.getAncestor(pendingNode(0), blockSlot - 1)).toBeUndefined();
-    expect(
-      () => new ForkChoice(config, 0, {...summary(1, root(0), blockSlot), stateSlot: blockSlot - 1}, provider)
-    ).toThrow("AnchorStateBeforeBlock");
+    expect(() => new ForkChoice(0, {...summary(1, root(0), blockSlot), stateSlot: blockSlot - 1}, provider)).toThrow(
+      "AnchorStateBeforeBlock"
+    );
   });
 
   it("starts from an unfinalized anchor at its own checkpoints", () => {
@@ -99,7 +110,6 @@ describe("ForkChoice", () => {
       unrealizedFinalizedCheckpoint: finalized,
       unrealizedJustifiedCheckpoint: justified,
     };
-    const config = new bindings.BeaconConfig(chainConfig, new Uint8Array(32));
     const provider: StateProvider = {
       justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
       slotCommitteeMembers: () => new Uint32Array(0),
@@ -110,7 +120,7 @@ describe("ForkChoice", () => {
       {root: justified.root, slot: 2 * SLOTS_PER_EPOCH},
       {root: root(0x0b), slot: anchorSlot - 1},
     ];
-    const forkChoice = new ForkChoice(config, 0, anchor, provider, ancestors);
+    const forkChoice = new ForkChoice(0, anchor, provider, ancestors);
 
     expect(forkChoice.blockCount).toBe(4);
     expect(forkChoice.blockIndex(finalized.root)).toBe(0);
@@ -123,16 +133,12 @@ describe("ForkChoice", () => {
     expect(forkChoice.onBlock(summary(0x20, ANCHOR, anchorSlot + 1, checkpoints))).toBe(4);
     expect(forkChoice.getHead()).toBe(pendingNode(4));
 
-    expect(() => new ForkChoice(config, 0, anchor, provider, ancestors.slice(1))).toThrow(
-      "AnchorCheckpointNotAncestor"
-    );
-    expect(() => new ForkChoice(config, 0, anchor, provider, [...ancestors, ...ancestors, ...ancestors])).toThrow(
+    expect(() => new ForkChoice(0, anchor, provider, ancestors.slice(1))).toThrow("AnchorCheckpointNotAncestor");
+    expect(() => new ForkChoice(0, anchor, provider, [...ancestors, ...ancestors, ...ancestors])).toThrow(
       "TooManyAnchorAncestors"
     );
     const unrealizedAhead = {...anchor, unrealizedJustifiedCheckpoint: {epoch: 3, root: root(0x0b)}};
-    expect(() => new ForkChoice(config, 0, unrealizedAhead, provider, ancestors)).toThrow(
-      "AnchorUnrealizedCheckpointMismatch"
-    );
+    expect(() => new ForkChoice(0, unrealizedAhead, provider, ancestors)).toThrow("AnchorUnrealizedCheckpointMismatch");
   });
 
   it("asks the provider for the anchor's justified balances", () => {
@@ -328,7 +334,7 @@ describe("ForkChoice", () => {
     expect(() => forkChoice.shouldBuildOnFull(pendingNode(0), 1)).toThrow("PendingHeadNode");
     expect(
       () =>
-        new ForkChoice(new bindings.BeaconConfig(chainConfig, new Uint8Array(32)), 0, summary(1, root(0), 0), {
+        new ForkChoice(0, summary(1, root(0), 0), {
           justifiedBalances: () => new Uint16Array(0),
         } as unknown as StateProvider)
     ).toThrow("InvalidProvider");

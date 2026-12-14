@@ -5,6 +5,7 @@ import {afterEach, describe, expect, it} from "vitest";
 import {SecretKey} from "../src/blst.js";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
+import {configureNativeChain} from "../src/test-utils.js";
 
 describe("attestation rewards", () => {
   const views: InstanceType<typeof bindings.BeaconStateView>[] = [];
@@ -71,8 +72,8 @@ describe("attestation rewards", () => {
       stateType.toViewDU(value),
       createEmptyEpochCacheImmutableData(config, value)
     );
-    const nativeConfig = new bindings.BeaconConfig(config, value.genesisValidatorsRoot);
-    const native = bindings.BeaconStateView.createFromBytes(stateType.serialize(value), nativeConfig);
+    configureNativeChain(config, value.genesisValidatorsRoot);
+    const native = bindings.BeaconStateView.createFromBytes(stateType.serialize(value));
     views.push(native);
     return {config, native, reference, value};
   }
@@ -171,8 +172,8 @@ describe("attestation rewards", () => {
   it("rejects Phase0 before reading validator filters", () => {
     const value = ssz.phase0.BeaconState.defaultValue();
     const config = createBeaconConfig({ALTAIR_FORK_EPOCH: Infinity}, value.genesisValidatorsRoot);
-    const nativeConfig = new bindings.BeaconConfig(config, value.genesisValidatorsRoot);
-    const native = bindings.BeaconStateView.createFromBytes(ssz.phase0.BeaconState.serialize(value), nativeConfig);
+    configureNativeChain(config, value.genesisValidatorsRoot);
+    const native = bindings.BeaconStateView.createFromBytes(ssz.phase0.BeaconState.serialize(value));
     views.push(native);
     expect(() => native.computeAttestationsRewards()).toThrow("AttestationsRewardsUnsupportedFork");
   });

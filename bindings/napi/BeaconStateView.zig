@@ -13,9 +13,7 @@ const BlockType = fork_types.BlockType;
 const preset = @import("preset").preset;
 const ct = @import("consensus_types");
 const pool = @import("./pool.zig");
-const BeaconConfig = @import("./BeaconConfig.zig");
-const OwnedConfigRc = BeaconConfig.OwnedConfigRc;
-const pubkey = @import("./pubkeys.zig");
+const beacon_chain = @import("./beacon_chain.zig");
 const js_types = @import("./js_types.zig");
 const sszValueToNapiValue = @import("./to_napi_value.zig").sszValueToNapiValue;
 const numberSliceToNapiValue = @import("./to_napi_value.zig").numberSliceToNapiValue;
@@ -77,7 +75,6 @@ pub const js_meta = js.class(.{ .properties = .{
 
 cached_state: ?*CachedBeaconState = null,
 pool_rc: @TypeOf(pool.state.pool_rc) = null,
-config_rc: ?*OwnedConfigRc = null,
 active_calls: u32 = 0,
 release_requested: bool = false,
 const BeaconStateView = @This();
@@ -94,10 +91,6 @@ pub fn deinit(self: *BeaconStateView) void {
         cached_state.deinit();
         allocator.destroy(cached_state);
         self.cached_state = null;
-    }
-    if (self.config_rc) |rc| {
-        rc.unref();
-        self.config_rc = null;
     }
     if (self.pool_rc) |rc| {
         rc.instance.reportMemory();
@@ -125,7 +118,7 @@ fn initCachedState(
         state,
         .{
             .config = beacon_config,
-            .pubkey_cache = &pubkey.state.cache,
+            .pubkey_cache = &(try beacon_chain.state.get()).pubkey_cache,
             .builder_deposit_signature_cache = deposit_cache,
         },
         null,
@@ -142,10 +135,10 @@ fn stateBytesFork(beacon_config: *const c.BeaconConfig, bytes: []const u8) !c.Fo
 // Class Methods
 // -------------------------
 /// Requires state bytes with trusted provenance; SSZ decoding does not authenticate them.
-pub fn createFromBytes(bytes: js.Uint8Array, config: *const BeaconConfig) !BeaconStateView {
-    const config_rc = config.config_rc;
+pub fn createFromBytes(bytes: js.Uint8Array) !BeaconStateView {
+    const beacon_config = try (try beacon_chain.state.get()).getConfig();
     const byte_slice = try bytes.toSlice();
-    const fork_seq = try stateBytesFork(&config_rc.instance.config, byte_slice);
+    const fork_seq = try stateBytesFork(beacon_config, byte_slice);
     const pool_rc = try pool.state.poolRc();
     const owner = &pool_rc.instance;
     const allocator = owner.memory.allocator();
@@ -160,12 +153,11 @@ pub fn createFromBytes(bytes: js.Uint8Array, config: *const BeaconConfig) !Beaco
     errdefer allocator.destroy(cached_state);
 
     const io = js.io();
-    try initCachedState(allocator, cached_state, io, state, &config_rc.instance.config, null);
+    try initCachedState(allocator, cached_state, io, state, beacon_config, null);
 
     return .{
         .cached_state = cached_state,
         .pool_rc = pool_rc.ref(),
-        .config_rc = config_rc.ref(),
     };
 }
 
@@ -1313,7 +1305,6 @@ pub fn loadOtherState(
     return .{
         .cached_state = new_cached_state,
         .pool_rc = self.pool_rc.?.ref(),
-        .config_rc = self.config_rc.?.ref(),
     };
 }
 
@@ -1503,7 +1494,6 @@ pub fn processSlots(self: *BeaconStateView, slot_arg: js.Number, options: ?js.Va
     return .{
         .cached_state = post_state,
         .pool_rc = self.pool_rc.?.ref(),
-        .config_rc = self.config_rc.?.ref(),
     };
 }
 
@@ -1576,7 +1566,6 @@ pub fn stateTransition(
     return .{
         .cached_state = post_state,
         .pool_rc = self.pool_rc.?.ref(),
-        .config_rc = self.config_rc.?.ref(),
     };
 }
 
@@ -1845,7 +1834,6 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
     return .{
         .cached_state = post_state,
         .pool_rc = self.pool_rc.?.ref(),
-        .config_rc = self.config_rc.?.ref(),
     };
 }
 
@@ -1989,7 +1977,7 @@ fn parseAttestationRewardFilters(allocator: std.mem.Allocator, value: ?js.Value)
             if (hex.len != 96) return error.InvalidPubkeyLength;
             var key: [48]u8 = undefined;
             _ = try std.fmt.hexToBytes(&key, hex);
-            if (pubkey.state.cache.get(js.io(), key)) |index| try indices.append(allocator, index);
+            if ((try beacon_chain.state.get()).pubkey_cache.get(js.io(), key)) |index| try indices.append(allocator, index);
         }
     }
     std.mem.sort(u64, indices.items, {}, std.sort.asc(u64));
@@ -2081,7 +2069,7 @@ fn parseSyncRewardFilters(allocator: std.mem.Allocator, value: ?js.Value) !?[]u6
                 if (!canonical) continue;
                 var key: [48]u8 = undefined;
                 _ = try std.fmt.hexToBytes(&key, hex[2..]);
-                if (pubkey.state.cache.get(js.io(), key)) |index| try indices.append(allocator, index);
+                if ((try beacon_chain.state.get()).pubkey_cache.get(js.io(), key)) |index| try indices.append(allocator, index);
             },
             else => {},
         }

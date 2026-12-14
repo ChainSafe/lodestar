@@ -2,6 +2,7 @@ import {afterAll, bench, describe} from "@chainsafe/benchmark";
 import {ssz} from "@lodestar/types";
 import {SecretKey} from "../src/blst.js";
 import bindings from "../src/index.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {createStfState, stfConfig} from "../test/stfFixture.js";
 import {deterministicBenchmarkSeed} from "./benchmarkSeed.js";
 
@@ -18,14 +19,14 @@ value.previousEpochParticipation = value.validators.map(() => 0);
 value.currentEpochParticipation = value.validators.map(() => 0);
 value.inactivityScores = value.validators.map(() => 0);
 bindings.pubkeys.ensureCapacity(value.validators.length);
-const config = new bindings.BeaconConfig(stfConfig, new Uint8Array(32));
+configureNativeChain(stfConfig);
 
 for (const uniqueValidators of [16, committeeSize]) {
   value.currentSyncCommittee.pubkeys = value.currentSyncCommittee.pubkeys.map(
     (_, position) => value.validators[position % uniqueValidators].pubkey
   );
   value.nextSyncCommittee = value.currentSyncCommittee;
-  const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value), config);
+  const state = bindings.BeaconStateView.createFromBytes(ssz.fulu.BeaconState.serialize(value));
 
   describe(`sync committee binding - ${committeeSize} positions, ${uniqueValidators} unique validators`, () => {
     afterAll(() => state.release());

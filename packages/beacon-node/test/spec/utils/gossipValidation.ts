@@ -9,6 +9,7 @@ import {getConfig} from "@lodestar/config/test-utils";
 import {ExecutionStatus, LVHInvalidJudged} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {configureNativeChain} from "@lodestar/native/test-utils";
 import {
   ForkName,
   ForkPostFulu,
@@ -421,6 +422,7 @@ export async function runGossipValidationTest(
   );
   const anchorStateView = new BeaconStateView(cachedState);
 
+  configureNativeChain(beaconConfig, beaconConfig.genesisValidatorsRoot);
   const chain = new BeaconChain(
     {
       ...defaultChainOptions,

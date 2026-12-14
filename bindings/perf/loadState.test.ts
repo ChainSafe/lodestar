@@ -5,6 +5,7 @@ import {eraFilePaths} from "@lodestar/spec-test-util/fixtures";
 import {loadState as loadStateTS} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import bindings from "../src/index.js";
+import {configureNativeChain} from "../src/test-utils.js";
 import {getPubkeyCacheCapacityForState, getSerializedGenesisValidatorsRoot} from "../test/serializedState.ts";
 
 async function readSerializedState(path: string): Promise<Uint8Array> {
@@ -34,8 +35,8 @@ if (!loadedPkix || bindings.pubkeys.capacity() < requiredPubkeyCapacity) {
   bindings.pubkeys.ensureCapacity(requiredPubkeyCapacity);
 }
 
-const nativeConfig = new bindings.BeaconConfig(config, getSerializedGenesisValidatorsRoot(seedStateBytes));
-const seedState = bindings.BeaconStateView.createFromBytes(seedStateBytes, nativeConfig);
+configureNativeChain(config, getSerializedGenesisValidatorsRoot(seedStateBytes));
+const seedState = bindings.BeaconStateView.createFromBytes(seedStateBytes);
 const seedValidatorsBytes = seedState.serializeValidators();
 
 const tsSeedState = ssz.fulu.BeaconState.deserializeToViewDU(seedStateBytes);

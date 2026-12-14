@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import {ssz} from "@lodestar/types";
 import bindings from "../../src/index.js";
 import {pubkeyCache} from "../../src/pubkeys.js";
+import {configureNativeChain} from "../../src/test-utils.js";
 import {createGloasState, gloasConfig} from "../gloasFixture.js";
 
 const value = createGloasState();
 pubkeyCache.ensureCapacity(value.validators.length);
-const config = new bindings.BeaconConfig(gloasConfig, value.genesisValidatorsRoot);
-const state = bindings.BeaconStateView.createFromBytes(ssz.gloas.BeaconState.serialize(value), config);
+configureNativeChain(gloasConfig, value.genesisValidatorsRoot);
+const state = bindings.BeaconStateView.createFromBytes(ssz.gloas.BeaconState.serialize(value));
 const clone = state.processSlots(state.slot, {dontTransferCache: true});
 Object.defineProperty(Object.prototype, "executionPayment", {
   configurable: true,

@@ -16,6 +16,7 @@ import {
   UpdateHeadOpt,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
+import {beaconChain} from "@lodestar/native/beacon-chain";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
@@ -342,6 +343,8 @@ export class BeaconChain implements IBeaconChain {
   ) {
     this.opts = opts;
     this.config = config;
+    // The BLS pool, native fork choice and the historical regen worker read the native chain config
+    beaconChain.configure(config, config.genesisValidatorsRoot);
     this.db = db;
     this.logger = logger;
     this.processShutdownCallback = processShutdownCallback;

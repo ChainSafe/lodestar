@@ -2,8 +2,9 @@ import {config} from "@lodestar/config/default";
 import {ssz} from "@lodestar/types";
 import {expect, it} from "vitest";
 import bindings from "../src/index.js";
+import {configureNativeChain} from "../src/test-utils.js";
 
-const nativeConfig = new bindings.BeaconConfig(config, new Uint8Array(32));
+configureNativeChain(config, new Uint8Array(32));
 
 it.each([
   {count: 0n, name: "zero"},
@@ -27,7 +28,7 @@ it.each([
   data.setBigUint64(ranges[fields.indexOf("eth1Data")].start + countOffset, count, true);
   data.setBigUint64(ranges[fields.indexOf("eth1DataVotes")].start + countOffset, count, true);
 
-  const state = bindings.BeaconStateView.createFromBytes(bytes, nativeConfig);
+  const state = bindings.BeaconStateView.createFromBytes(bytes);
   try {
     const result = state.toValue();
     expect(result.eth1Data.depositCount).toBe(count);
