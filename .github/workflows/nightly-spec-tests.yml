@@ -180,15 +180,6 @@ jobs:
           NIGHTLY_BRANCH: ${{ inputs.branch }}
         run: scripts/download_nightly_spec_tests.sh "$NIGHTLY_DATE" "$NIGHTLY_REPO" "$NIGHTLY_BRANCH"
 
-      - name: Spec tests ${{ matrix.preset }} (native state transition)
-        id: spec_native
-        continue-on-error: true
-        env:
-          LODESTAR_NATIVE_STATE_TRANSITION: "true"
-          NODE_OPTIONS: "--max-old-space-size=4096"
-        run: pnpm test:spec:${{ matrix.preset }} 2>&1 | tee spec-tests-native-${{ matrix.preset }}.log
-        working-directory: packages/beacon-node
-
       - name: Fork choice spec tests ${{ matrix.preset }} (native fork choice)
         id: spec_native_fork_choice
         continue-on-error: true
@@ -199,6 +190,15 @@ jobs:
           pnpm vitest run --project spec-${{ matrix.preset }}
           test/spec/presets/fork_choice.test.ts test/spec/presets/fast_confirmation.test.ts
           2>&1 | tee spec-tests-native-fork-choice-${{ matrix.preset }}.log
+        working-directory: packages/beacon-node
+
+      - name: Spec tests ${{ matrix.preset }} (native state transition)
+        id: spec_native
+        continue-on-error: true
+        env:
+          LODESTAR_NATIVE_STATE_TRANSITION: "true"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: pnpm test:spec:${{ matrix.preset }} 2>&1 | tee spec-tests-native-${{ matrix.preset }}.log
         working-directory: packages/beacon-node
 
       - name: Upload native spec test logs
