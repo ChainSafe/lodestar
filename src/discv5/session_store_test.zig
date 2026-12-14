@@ -72,9 +72,9 @@ test "challenge churn preserves established sessions" {
 
     try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
     try std.testing.expectEqual(key, table.get(established).?.value.read_key);
-    try std.testing.expect(table.getChallenge(fakeEndpoint(2, 9_002)) == null);
-    try std.testing.expect(table.getChallenge(fakeEndpoint(3, 9_003)) != null);
-    try std.testing.expect(table.getChallenge(fakeEndpoint(4, 9_004)) != null);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(2, 9_002)) == null);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(3, 9_003)) != null);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(4, 9_004)) != null);
 }
 
 test "install preserves a challenge until explicit consumption" {
@@ -87,13 +87,13 @@ test "install preserves a challenge until explicit consumption" {
     var replacement = challenge;
     replacement[0] = 0x66;
     try std.testing.expect(!table.putChallenge(peer, &replacement, null, 11));
-    try std.testing.expectEqual(challenge, table.getChallenge(peer).?.data);
+    try std.testing.expectEqual(challenge, table.findChallenge(peer).?.*.?.value.data);
     try std.testing.expectEqual(@as(usize, 0), table.expireChallenges(19, 10));
     const key = @as([16]u8, @splat(0x11));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };
     table.install(peer, &active, 20);
     try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
-    table.removeChallenge(peer);
+    table.removeChallenge(table.findChallenge(peer).?);
     try std.testing.expectEqual(@as(usize, 0), table.challenge_count);
 
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 30));

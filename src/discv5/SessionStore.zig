@@ -52,7 +52,7 @@ pub const SessionEntry = struct {
 
 const SessionMap = std.array_hash_map.Auto(types.Endpoint, SessionEntry);
 
-const ChallengeEntry = struct {
+pub const ChallengeEntry = struct {
     peer: types.Endpoint,
     value: Challenge,
 };
@@ -181,21 +181,6 @@ pub fn putChallenge(
     return true;
 }
 
-pub fn getChallenge(self: *const SessionStore, peer: types.Endpoint) ?Challenge {
-    const index = self.findChallenge(peer) orelse return null;
-    return self.challenges[index].?.value;
-}
-
-/// Charges a pending challenge before verification, without refreshing its lifetime.
-/// The caller must have checked that the challenge is live.
-pub fn useChallengeAttempt(self: *SessionStore, peer: types.Endpoint) void {
-    const index = self.findChallenge(peer) orelse unreachable;
-    const stored = &self.challenges[index].?.value;
-    std.debug.assert(stored.attempts_remaining > 0);
-    stored.attempts_remaining -= 1;
-    if (stored.attempts_remaining == 0) self.removeChallenge(peer);
-}
-
 pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
@@ -247,16 +232,16 @@ pub fn nextDeadlineMs(
     return next;
 }
 
-fn findChallenge(self: *const SessionStore, peer: types.Endpoint) ?usize {
-    for (self.challenges, 0..) |entry, index| {
-        if (entry) |stored| if (stored.peer.eql(&peer)) return index;
+pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*?ChallengeEntry {
+    for (self.challenges) |*slot| {
+        if (slot.*) |*stored| if (stored.peer.eql(&peer)) return slot;
     }
     return null;
 }
 
-pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
-    const index = self.findChallenge(peer) orelse return;
-    self.challenges[index] = null;
+pub fn removeChallenge(self: *SessionStore, slot: *?ChallengeEntry) void {
+    std.debug.assert(slot.* != null);
+    slot.* = null;
     self.challenge_count -= 1;
     if (self.challenge_count == 0) self.oldest_challenge_ms = null;
 }

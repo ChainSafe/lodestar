@@ -105,7 +105,9 @@ const Pair = struct {
     fn receiveHandshakeB(self: *Pair, length: u16, now_ms: u64) !Channel.HandshakeResult {
         const decoded = try self.node_b.decode(self.a_to_b[0..length], &self.scratch);
         try std.testing.expect(decoded.form == .handshake);
-        return self.node_b.receiveHandshake(&decoded, self.address_a, now_ms, &self.scratch);
+        const slot = self.node_b.liveChallenge(.{ .node_id = decoded.form.handshake.source_id, .address = self.address_a }, now_ms) orelse
+            return .{ .rejected = .unexpected_handshake };
+        return self.node_b.receiveHandshake(&decoded, slot, now_ms, &self.scratch);
     }
 
     /// Runs `challenge` and answers it. Returns the handshake packet length in `a_to_b`.
@@ -163,7 +165,7 @@ const VectorNode = struct {
         const random = scripted.interface();
         const nonce = hexBytes(12, "0102030405060708090a0b0c");
         _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, random, 0);
-        try std.testing.expectEqual(expected, self.channel.sessions.getChallenge(vector_peer_a).?.data);
+        try std.testing.expectEqual(expected, self.channel.sessions.findChallenge(vector_peer_a).?.*.?.value.data);
     }
 };
 
@@ -399,8 +401,7 @@ test "challenge retry budget is bound to the original node and address" {
         }
         for (0..4) |_| {
             const decoded = try pair.node_b.decode(pair.a_to_b[0..length], &pair.scratch);
-            const unexpected = pair.node_b.receiveHandshake(&decoded, from, 2, &pair.scratch);
-            try std.testing.expectEqual(types.RejectReason.unexpected_handshake, unexpected.rejected);
+            try std.testing.expect(pair.node_b.liveChallenge(.{ .node_id = decoded.form.handshake.source_id, .address = from }, 2) == null);
         }
         if (mismatch == .node) pair.a_to_b[source_offset] ^= 1;
     }
@@ -449,10 +450,10 @@ test "decode leaves handshake work untouched and openOrdinary rejects bad tags w
     const length = try pair.challengeAndHandshake("ping", null, 1);
     const decoded_hs = try pair.node_b.decode(pair.a_to_b[0..length], &pair.scratch);
     try std.testing.expect(decoded_hs.form == .handshake);
-    try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.getChallenge(pair.peerA()).?.attempts_remaining);
+    try std.testing.expectEqual(@as(u8, 3), pair.node_b.sessions.findChallenge(pair.peerA()).?.*.?.value.attempts_remaining);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.sessions.count());
 
-    const handshake = pair.node_b.receiveHandshake(&decoded_hs, pair.address_a, 2, &pair.scratch);
+    const handshake = pair.node_b.receiveHandshake(&decoded_hs, pair.node_b.liveChallenge(pair.peerA(), 2).?, 2, &pair.scratch);
     try std.testing.expect(handshake == .authenticated);
 
     const sealed = try pair.node_a.sealEstablished(&pair.a_to_b, pair.peerB(), "ordinary", fixedRandom(0x40), 3);
@@ -761,7 +762,7 @@ test "official handshake vector with ENR authenticates an unknown sender" {
     defer node.deinit();
     try node.issueChallenge(null, vectorChallengeData(0));
     const decoded = try node.channel.decode(&raw, &node.scratch);
-    const inbound = node.channel.receiveHandshake(&decoded, vector_peer_a.address, 1, &node.scratch);
+    const inbound = node.channel.receiveHandshake(&decoded, node.channel.liveChallenge(vector_peer_a, 1).?, 1, &node.scratch);
     try std.testing.expect(inbound == .authenticated);
     try expectVectorPing(inbound.authenticated, 1);
     const record = inbound.authenticated.record.?;
@@ -781,7 +782,7 @@ test "official handshake vector without ENR authenticates against the known iden
     const known: Channel.KnownIdentity = .{ .sequence = 1, .public_key = crypto.compressedPublicKey(&key_a) };
     try node.issueChallenge(known, vectorChallengeData(1));
     const decoded = try node.channel.decode(&raw, &node.scratch);
-    const inbound = node.channel.receiveHandshake(&decoded, vector_peer_a.address, 1, &node.scratch);
+    const inbound = node.channel.receiveHandshake(&decoded, node.channel.liveChallenge(vector_peer_a, 1).?, 1, &node.scratch);
     try std.testing.expect(inbound == .authenticated);
     try expectVectorPing(inbound.authenticated, 1);
     try std.testing.expect(inbound.authenticated.record == null);
@@ -798,7 +799,7 @@ test "official handshake vector without ENR is rejected when no identity is know
     const challenge_data = vectorChallengeData(1);
     try std.testing.expect(node.channel.sessions.putChallenge(vector_peer_a, &challenge_data, null, 0));
     const decoded = try node.channel.decode(&raw, &node.scratch);
-    const inbound = node.channel.receiveHandshake(&decoded, vector_peer_a.address, 1, &node.scratch);
+    const inbound = node.channel.receiveHandshake(&decoded, node.channel.liveChallenge(vector_peer_a, 1).?, 1, &node.scratch);
     try std.testing.expectEqual(types.RejectReason.invalid_handshake, inbound.rejected);
     try std.testing.expectEqual(@as(usize, 0), node.channel.sessions.sessions.count());
 }

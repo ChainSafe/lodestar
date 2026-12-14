@@ -852,11 +852,11 @@ test "an existing session does not exempt valid handshakes from admission" {
         const burst = if (stage == .packet) Admission.packet_source_quota.burst - 1 else Admission.source_quota.burst;
         for (0..burst) |_| try std.testing.expect(pair.node_b.admission.allow(stage, &pair.address_a, 5));
         const credit = pair.node_b.admission.global;
-        const challenge = pair.node_b.channel.sessions.getChallenge(pair.peerA()).?;
+        const challenge = pair.node_b.channel.sessions.findChallenge(pair.peerA()).?.*.?.value;
         try std.testing.expectEqual(@as(u8, 3), challenge.attempts_remaining);
         const denied = try pair.node_b.receive(pair.a_to_b[0..recovery.handshake_length], pair.address_a, 5, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
-        try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.getChallenge(pair.peerA()).?);
+        try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.findChallenge(pair.peerA()).?.*.?.value);
         try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.get(pair.peerA()).?.value.read_key);
         try std.testing.expectEqual(credit[@backingInt(Admission.Stage.handshake)].charged_until_ms, pair.node_b.admission.global[@backingInt(Admission.Stage.handshake)].charged_until_ms);
         if (stage == .packet) try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
@@ -1238,7 +1238,7 @@ test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
     const challenge = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 2, &pair.scratch_b, &pair.b_to_a);
     const decoded = try packet.decode(pair.b_to_a[0..challenge.accepted.packet_length], &pair.record_a.node_id, &pair.scratch_a.channel.packet_decode);
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
-    try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.getChallenge(peer_a).?.known.?.sequence);
+    try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.findChallenge(peer_a).?.*.?.value.known.?.sequence);
 }
 
 test "an authenticated request from a peer's other listed address keeps its entry verified and relayed" {
