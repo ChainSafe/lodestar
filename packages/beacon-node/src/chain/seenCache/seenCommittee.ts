@@ -19,7 +19,7 @@ export class SeenSyncCommitteeMessages {
    * based on slot + validator index
    */
   get(slot: Slot, subnet: SubcommitteeIndex, validatorIndex: ValidatorIndex): RootHex | null {
-    const root = this.seenCacheBySlot.getOrDefault(slot).get(seenCacheKey(subnet, validatorIndex));
+    const root = this.seenCacheBySlot.get(slot)?.get(seenCacheKey(subnet, validatorIndex));
     return root ?? null;
   }
 
