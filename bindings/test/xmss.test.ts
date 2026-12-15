@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import {describe, expect, it} from "vitest";
 import {
+  PQ_ROLE,
   XMSS_INTEROP_FIRST_LEAF,
   XMSS_INTEROP_LAST_LEAF,
   XMSS_MAX_BATCH_SIZE,
@@ -8,6 +9,9 @@ import {
   XMSS_SIGNATURE_SIZE,
   XmssSecretKey,
   type XmssSignatureSet,
+  pqAccountSeed,
+  pqVrfSeed,
+  pqXmssSeed,
   xmssInteropSeed,
   xmssVerify,
   xmssVerifyBatch,
@@ -106,4 +110,15 @@ describe("xmss", () => {
     );
   });
 
+  // ERC-8517's first test case, as Lighthouse's `erc8517_test_cases`
+  it("derives the seeds of ERC-8517", () => {
+    const rootSeed = fromHex(
+      "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04"
+    );
+    const accountSeed = pqAccountSeed(rootSeed, 1, PQ_ROLE.validator, 0);
+    expect(toHex(accountSeed)).toBe("78897286a417216b2c8fed7023496767bff03e25ce194c3c8123ab1a93feaed1");
+    expect(toHex(pqXmssSeed(accountSeed))).toBe("aa81fb7ad2abaadad451a643181480e0c96b3edbfd71a09aea5fe5032072227e");
+    expect(toHex(pqVrfSeed(accountSeed))).toBe("e5048c4e07939596458c5b78ce63143c8ba44d228254ab5d8e8325349d740b42");
+    expect(() => pqAccountSeed(rootSeed, 0, PQ_ROLE.validator, 0)).toThrow("InvalidChainId");
+  });
 });
