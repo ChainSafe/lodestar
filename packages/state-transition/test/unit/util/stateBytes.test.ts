@@ -1,6 +1,6 @@
 import {afterEach, assert, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
-import {SLOTS_PER_EPOCH, forkAll, isForkPostHeze} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH, forkAll, isForkPostHeze} from "@lodestar/params";
 import {ssz, sszTypesFor} from "@lodestar/types";
 import {BeaconStatePreHeze} from "../../../src/types.js";
 import {
@@ -20,6 +20,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+/** An Izar validator has a leanXMSS public key and a VRF root, so the scans must also find its fields */
+function validatorTypeOf(fork: ForkName): typeof ssz.phase0.Validator {
+  return sszTypesFor(fork).BeaconState.fields.validators.elementType as unknown as typeof ssz.phase0.Validator;
+}
 
 describe("scanActiveValidatorsFromStateBytes", () => {
   it.each(forkAll)("scans the registry with populated surrounding fields for %s", (fork) => {
@@ -41,8 +46,8 @@ describe("scanActiveValidatorsFromStateBytes", () => {
       [3, 3, 50_000_000_000, false],
     ] as const) {
       state.validators.push(
-        ssz.phase0.Validator.toViewDU({
-          ...ssz.phase0.Validator.defaultValue(),
+        validatorTypeOf(fork).toViewDU({
+          ...validatorTypeOf(fork).defaultValue(),
           activationEpoch,
           exitEpoch,
           effectiveBalance,
@@ -109,7 +114,7 @@ describe("scanActiveValidatorsFromStateBytes", () => {
   it.each(forkAll)("returns null for malformed registry ranges in %s", (fork) => {
     const stateType = ssz[fork].BeaconState;
     const state = stateType.defaultViewDU();
-    state.validators.push(ssz.phase0.Validator.defaultViewDU());
+    state.validators.push(validatorTypeOf(fork).defaultViewDU());
     state.balances.push(32_000_000_000);
     const bytes = state.serialize();
     const fieldOffsets: Record<string, number> = {};
@@ -165,8 +170,8 @@ describe("state bytes weak subjectivity", () => {
       [Infinity, Infinity, 32_000_000_000],
     ]) {
       state.validators.push(
-        ssz.phase0.Validator.toViewDU({
-          ...ssz.phase0.Validator.defaultValue(),
+        validatorTypeOf(fork).toViewDU({
+          ...validatorTypeOf(fork).defaultValue(),
           activationEpoch,
           exitEpoch,
           effectiveBalance,
