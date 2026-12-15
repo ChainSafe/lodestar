@@ -123,7 +123,7 @@ fn buildTransactions(arena: Allocator) ![]const []const u8 {
 /// SSZ `ExecutionRequests` of `fork`: two deposits, the first with an amount
 /// and index, then one default request of every other type.
 fn buildExecutionRequests(allocator: Allocator, fork: ForkSeq) ![]u8 {
-    const request_bytes = [_]usize{ 2 * 192, 76, 116, 184, 68, 190, 104 };
+    const request_bytes = [_]usize{ 2 * 192, 76, 116, 184, 68, 198, 108 };
     const list_count: usize = if (fork.gte(.heze)) 7 else if (fork.gte(.gloas)) 5 else 3;
     const lists = request_bytes[0..list_count];
 
@@ -190,9 +190,9 @@ test "computeBlockHash for each fork" {
         // Same payload and header layout as electra
         .{ .fulu, "1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45" },
         .{ .gloas, "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f" },
-        .{ .heze, "06b20dbd6e26b3e2e4931717013e8837b4aa5af9b69b7e2d59302a915fad5c55" },
+        .{ .heze, "cc3cf2324a87fce583aa0b5a392d53579fe8b6334b10e2dee0375d65cf8828d2" },
         // Same payload and header layout as heze
-        .{ .izar, "06b20dbd6e26b3e2e4931717013e8837b4aa5af9b69b7e2d59302a915fad5c55" },
+        .{ .izar, "cc3cf2324a87fce583aa0b5a392d53579fe8b6334b10e2dee0375d65cf8828d2" },
     };
     for (vectors) |vector| {
         const fork, const expected = vector;

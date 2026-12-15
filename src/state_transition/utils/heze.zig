@@ -75,7 +75,7 @@ fn addStateRegistrantsUnlocked(
         const reg = try it.nextValuePtr();
         // Consolidations have no PQ data
         if (reg.target_index != reg.validator_index) continue;
-        try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
+        try registrants.addUnlocked(reg.pq_data[0..40].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the generation holds for all of them
     positions.registrants_generation = registrants.generation;
@@ -127,7 +127,7 @@ pub fn isPqPubkeyRegisteredByOther(
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
         // Consolidations have no PQ data
         if (reg.target_index != candidate) continue;
-        if (std.mem.eql(u8, reg.pq_data[0..36], &pq_pubkey)) return true;
+        if (std.mem.eql(u8, reg.pq_data[0..40], &pq_pubkey)) return true;
     }
     return false;
 }
@@ -155,7 +155,7 @@ pub fn upsertValidatorPqRegistration(
             registrants.clearUnlocked();
             try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         }
-        try registrants.addUnlocked(registration.pq_data[0..36].*, validator_index);
+        try registrants.addUnlocked(registration.pq_data[0..40].*, validator_index);
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");

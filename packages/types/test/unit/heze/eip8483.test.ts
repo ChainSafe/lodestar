@@ -9,9 +9,9 @@ describe("Heze EIP-8483 SSZ types", () => {
   it("encodes and decodes PQ registration containers with snake_case JSON keys", () => {
     const validatorRequest = {
       sourceAddress: new Uint8Array(20).fill(0x11),
-      sourcePubkey: new Uint8Array(48).fill(0x22),
+      validatorPubkey: new Uint8Array(48).fill(0x22),
+      pqData: new Uint8Array(80).fill(0x33),
       targetPubkey: new Uint8Array(48).fill(0x23),
-      pqData: new Uint8Array(72).fill(0x33),
       sweepThreshold: 32,
     };
     const validatorRequestJson = ssz.heze.ValidatorPQRegistrationRequest.toJson(validatorRequest) as Record<
@@ -21,16 +21,16 @@ describe("Heze EIP-8483 SSZ types", () => {
     expect(Object.keys(validatorRequestJson).sort()).toEqual([
       "pq_data",
       "source_address",
-      "source_pubkey",
       "sweep_threshold",
       "target_pubkey",
+      "validator_pubkey",
     ]);
     expect(ssz.heze.ValidatorPQRegistrationRequest.fromJson(validatorRequestJson)).toEqual(validatorRequest);
 
     const validatorRegistration = {
       validatorIndex: 7,
+      pqData: new Uint8Array(80).fill(0x44),
       targetIndex: 8,
-      pqData: new Uint8Array(72).fill(0x44),
       sweepThreshold: 64,
       slot: 9,
     };
@@ -50,7 +50,7 @@ describe("Heze EIP-8483 SSZ types", () => {
     const builderRequest = {
       sourceAddress: new Uint8Array(20).fill(0x55),
       builderPubkey: new Uint8Array(48).fill(0x66),
-      pqData: new Uint8Array(36).fill(0x77),
+      pqData: new Uint8Array(40).fill(0x77),
     };
     const builderRequestJson = ssz.heze.BuilderPQRegistrationRequest.toJson(builderRequest) as Record<string, unknown>;
     expect(Object.keys(builderRequestJson).sort()).toEqual(["builder_pubkey", "pq_data", "source_address"]);
@@ -58,7 +58,7 @@ describe("Heze EIP-8483 SSZ types", () => {
 
     const builderRegistration = {
       builderPubkey: new Uint8Array(48).fill(0x88),
-      pqData: new Uint8Array(36).fill(0x99),
+      pqData: new Uint8Array(40).fill(0x99),
       slot: 10,
     };
     const builderRegistrationJson = ssz.heze.BuilderPQRegistration.toJson(builderRegistration) as Record<
@@ -73,15 +73,15 @@ describe("Heze EIP-8483 SSZ types", () => {
     const envelope = ssz.heze.ExecutionPayloadEnvelope.defaultValue();
     envelope.executionRequests.validatorPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xaa),
-      sourcePubkey: new Uint8Array(48).fill(0xbb),
+      validatorPubkey: new Uint8Array(48).fill(0xbb),
+      pqData: new Uint8Array(80).fill(0xcc),
       targetPubkey: new Uint8Array(48).fill(0xbb),
-      pqData: new Uint8Array(72).fill(0xcc),
       sweepThreshold: 32,
     });
     envelope.executionRequests.builderPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xdd),
       builderPubkey: new Uint8Array(48).fill(0xee),
-      pqData: new Uint8Array(36).fill(0xff),
+      pqData: new Uint8Array(40).fill(0xff),
     });
 
     const json = ssz.heze.ExecutionPayloadEnvelope.toJson(envelope) as Record<string, unknown>;

@@ -14,7 +14,7 @@ const RefCount = @import("../utils/ref_count.zig").RefCount;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 
-pub const PqPubkey = [36]u8;
+pub const PqPubkey = [40]u8;
 
 const PqPubkeyContext = struct {
     hash_key: HashKey,

@@ -11,34 +11,44 @@ export function processValidatorPqRegistrationRequest(
   request: heze.ValidatorPQRegistrationRequest,
   pendingConsolidationTargets: PendingConsolidationTargets
 ): void {
-  const sourceIndex = state.epochCtx.getValidatorIndex(request.sourcePubkey);
-  const targetIndex = state.epochCtx.getValidatorIndex(request.targetPubkey);
-  if (!isValidatorKnown(state, sourceIndex) || !isValidatorKnown(state, targetIndex)) {
+  const validatorIndex = state.epochCtx.getValidatorIndex(request.validatorPubkey);
+  if (!isValidatorKnown(state, validatorIndex)) {
     return;
   }
 
-  const sourceValidator = state.validators.getReadonly(sourceIndex);
-  if (sourceValidator.exitEpoch !== FAR_FUTURE_EPOCH) {
+  const validator = state.validators.getReadonly(validatorIndex);
+  if (validator.exitEpoch !== FAR_FUTURE_EPOCH) {
     return;
   }
-  if (!hasExecutionWithdrawalCredential(sourceValidator.withdrawalCredentials)) {
+  if (!hasExecutionWithdrawalCredential(validator.withdrawalCredentials)) {
     return;
   }
-  if (!byteArrayEquals(sourceValidator.withdrawalCredentials.subarray(12), request.sourceAddress)) {
+  if (!byteArrayEquals(validator.withdrawalCredentials.subarray(12), request.sourceAddress)) {
     return;
   }
 
-  if (sourceIndex === targetIndex) {
-    if (isPqPubkeyRegisteredByOther(state, sourceIndex, request.pqData.subarray(0, 36))) {
+  let targetIndex = validatorIndex;
+  if (byteArrayEquals(request.targetPubkey, request.validatorPubkey)) {
+    if (isPqPubkeyRegisteredByOther(state, validatorIndex, request.pqData.subarray(0, 40))) {
       return;
     }
   } else {
-    // Verify the PQ data is zeroed
+    // A consolidation has no PQ data and no sweep threshold
     if (request.pqData.some((byte) => byte !== 0)) {
       return;
     }
-    // Verify the source is not the target of a pending consolidation
-    if (pendingConsolidationTargets.has(sourceIndex)) {
+    if (request.sweepThreshold !== 0) {
+      return;
+    }
+
+    const requestedTargetIndex = state.epochCtx.getValidatorIndex(request.targetPubkey);
+    if (!isValidatorKnown(state, requestedTargetIndex)) {
+      return;
+    }
+    targetIndex = requestedTargetIndex;
+
+    // Verify the validator is not the target of a pending consolidation
+    if (pendingConsolidationTargets.has(validatorIndex)) {
       return;
     }
     // Verify the target has registered for itself
@@ -48,9 +58,9 @@ export function processValidatorPqRegistrationRequest(
   }
 
   upsertValidatorPqRegistration(state, {
-    validatorIndex: sourceIndex,
-    targetIndex,
+    validatorIndex,
     pqData: request.pqData,
+    targetIndex,
     sweepThreshold: request.sweepThreshold,
     slot: state.slot,
   });

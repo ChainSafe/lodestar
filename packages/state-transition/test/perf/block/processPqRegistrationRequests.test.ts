@@ -45,13 +45,13 @@ function address(validatorIndex: number): Uint8Array {
 }
 
 function pqData(seed: number): Uint8Array {
-  const bytes = new Uint8Array(72);
+  const bytes = new Uint8Array(80);
   new DataView(bytes.buffer).setUint32(0, seed + 1);
   return bytes;
 }
 
 function registration(validatorIndex: number): heze.ValidatorPQRegistration {
-  return {validatorIndex, targetIndex: validatorIndex, pqData: pqData(validatorIndex), sweepThreshold: 32, slot: 0};
+  return {validatorIndex, pqData: pqData(validatorIndex), targetIndex: validatorIndex, sweepThreshold: 32, slot: 0};
 }
 
 /**
@@ -103,9 +103,9 @@ function registrationRequest(validatorIndex: number): heze.ValidatorPQRegistrati
   const pubkey = interopSecretKey(validatorIndex).toPublicKey().toBytes();
   return {
     sourceAddress: address(validatorIndex),
-    sourcePubkey: pubkey,
-    targetPubkey: pubkey,
+    validatorPubkey: pubkey,
     pqData: pqData(validatorIndex),
+    targetPubkey: pubkey,
     sweepThreshold: 32,
   };
 }

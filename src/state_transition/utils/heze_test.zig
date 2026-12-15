@@ -26,9 +26,9 @@ fn address(validator_index: usize) [20]u8 {
     return @splat(@intCast(0x11 * (validator_index + 1)));
 }
 
-fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [72]u8 {
-    var pq_data: [72]u8 = @splat(suffix_byte);
-    @memset(pq_data[0..36], pq_pubkey_byte);
+fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [80]u8 {
+    var pq_data: [80]u8 = @splat(suffix_byte);
+    @memset(pq_data[0..40], pq_pubkey_byte);
     return pq_data;
 }
 
@@ -101,7 +101,7 @@ const Fixture = struct {
         self.pool.deinit();
     }
 
-    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [72]u8) !void {
+    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [80]u8) !void {
         try self.request(cached, validator_index, validator_index, pq_data);
     }
 
@@ -109,10 +109,10 @@ const Fixture = struct {
         try self.request(cached, source_index, target_index, @splat(0));
     }
 
-    fn request(self: *Fixture, cached: *CachedBeaconState, source_index: usize, target_index: usize, pq_data: [72]u8) !void {
+    fn request(self: *Fixture, cached: *CachedBeaconState, source_index: usize, target_index: usize, pq_data: [80]u8) !void {
         const registration_request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
             .source_address = address(source_index),
-            .source_pubkey = self.validator_pubkeys[source_index],
+            .validator_pubkey = self.validator_pubkeys[source_index],
             .target_pubkey = self.validator_pubkeys[target_index],
             .pq_data = pq_data,
             .sweep_threshold = 0,
@@ -135,7 +135,7 @@ const Registration = struct {
     validator_index: u64,
     /// The validator itself unless set
     target_index: ?u64 = null,
-    pq_data: [72]u8,
+    pq_data: [80]u8,
 };
 
 fn expectRegistrations(cached: *CachedBeaconState, expected: []const Registration) !void {
@@ -221,7 +221,7 @@ test "Heze PQ registration positions grow with the allocator that owns them" {
 
     const request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
         .source_address = source_address,
-        .source_pubkey = pubkey,
+        .validator_pubkey = pubkey,
         .target_pubkey = pubkey,
         .pq_data = pqData(0xa4, 1),
         .sweep_threshold = 0,
@@ -358,7 +358,7 @@ test "Heze PQ registrants are cleared once overwrites outgrow the registrations"
     // Only the parent keeps key 0xa0
     try fixture.register(child, 1, pqData(0xc0, 1));
     const generation = registrants.generation;
-    var first_key: [72]u8 = undefined;
+    var first_key: [80]u8 = undefined;
     for (0..max_count) |i| {
         var pq_data = pqData(0xb0, 1);
         std.mem.writeInt(u64, pq_data[0..8], i, .little);
@@ -389,7 +389,7 @@ test "Heze PQ consolidations do not hold the zeroed PQ public key" {
     defer fixture.deinit();
     const cached = fixture.cached;
     const registrants = &fixture.pubkeys.pq_registrants;
-    const zeroed: [72]u8 = @splat(0);
+    const zeroed: [80]u8 = @splat(0);
 
     try fixture.register(cached, 1, pqData(0xa1, 1));
     try fixture.consolidate(cached, 2, 1);

@@ -146,9 +146,9 @@ describe("headerEnvelope", () => {
           validatorPqRegistrations: [
             {
               sourceAddress: new Uint8Array(20).fill(0x11),
-              sourcePubkey: new Uint8Array(48).fill(0x22),
+              validatorPubkey: new Uint8Array(48).fill(0x22),
+              pqData: new Uint8Array(80).fill(0x33),
               targetPubkey: new Uint8Array(48).fill(0x22),
-              pqData: new Uint8Array(72).fill(0x33),
               sweepThreshold: 32,
             },
           ],
@@ -156,7 +156,7 @@ describe("headerEnvelope", () => {
             {
               sourceAddress: new Uint8Array(20).fill(0x44),
               builderPubkey: new Uint8Array(48).fill(0x55),
-              pqData: new Uint8Array(36).fill(0x66),
+              pqData: new Uint8Array(40).fill(0x66),
             },
           ],
         },

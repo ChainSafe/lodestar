@@ -46,7 +46,7 @@ function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegis
     if (registration.targetIndex !== registration.validatorIndex) {
       continue;
     }
-    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
+    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 40)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
   positions.registrantsGeneration = pqPubkeyRegistrants.generation;
@@ -90,7 +90,7 @@ export function isPqPubkeyRegisteredByOther(
     if (registration.targetIndex !== candidate) {
       continue;
     }
-    if (byteArrayEquals(registration.pqData.subarray(0, 36), pqPubkey)) {
+    if (byteArrayEquals(registration.pqData.subarray(0, 40), pqPubkey)) {
       return true;
     }
   }
@@ -115,7 +115,7 @@ export function upsertValidatorPqRegistration(
       pqPubkeyRegistrants.clear();
       addPqPubkeyRegistrants(state, positions);
     }
-    pqPubkeyRegistrants.add(toHex(pqData.subarray(0, 36)), validatorIndex);
+    pqPubkeyRegistrants.add(toHex(pqData.subarray(0, 40)), validatorIndex);
   }
 
   const registrations = state.validatorPqRegistrations;
