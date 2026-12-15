@@ -122,7 +122,7 @@ export async function validatorHandler(
    * Note: local signers are already locked once returned from this function.
    */
   let signers =
-    args["pq.mnemonicFile"] !== undefined
+    isXmssKeySourceSet(args) && !args["pq.insecureInteropKeys"]
       ? []
       : await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
 

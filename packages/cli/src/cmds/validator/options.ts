@@ -80,6 +80,8 @@ export type IValidatorCliArgs = AccountValidatorArgs &
 
     "pq.mnemonicFile"?: string;
     "pq.accounts"?: number[];
+    "pq.keystoresDir"?: string;
+    "pq.secretsDir"?: string;
     "pq.xmssLeaves"?: string;
     "pq.vrfSlots"?: string;
     "pq.initLeafRecords"?: boolean;
@@ -545,6 +547,19 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description: "Izar only. Range(s) (inclusive) of ERC-8517 accounts of the mnemonic to validate with: 0..63",
     type: "array",
     coerce: (indexes: string[]): number[] => indexes.flatMap((item) => item.split(",")).flatMap(parseRange),
+    group: "pq",
+  },
+
+  "pq.keystoresDir": {
+    description:
+      "Izar only. Directory of ERC-8519 keystores named 0x<xmss pubkey>.json, in place of pq.mnemonicFile. Requires pq.secretsDir, pq.xmssLeaves and pq.vrfSlots",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.secretsDir": {
+    description: "Izar only. Directory of the passwords of the keystores of pq.keystoresDir, named 0x<xmss pubkey>.txt",
+    type: "string",
     group: "pq",
   },
 
