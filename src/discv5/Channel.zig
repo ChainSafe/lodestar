@@ -317,19 +317,19 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
     return .{ .packet_length = @intCast(encoded.len), .nonce = nonce };
 }
 
-/// Verifies a decoded `.handshake` packet from `from` against the live challenge for its sender,
+/// Verifies a decoded `.handshake` packet against `pending`, the live challenge for its sender,
 /// derives and installs the new session, and decrypts the carried request. Plaintext borrows
 /// `scratch.packet_decrypt` until the next decrypt.
 pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,
-    from: types.Address,
+    pending: *SessionStore.Challenge,
     now_ms: u64,
     scratch: *Scratch,
 ) HandshakeResult {
     const authdata = decoded.form.handshake;
-    const peer: types.Endpoint = .{ .node_id = authdata.source_id, .address = from };
-    const pending = self.liveChallenge(peer, now_ms) orelse return .{ .rejected = .unexpected_handshake };
+    const peer = pending.peer;
+    std.debug.assert(std.mem.eql(u8, &peer.node_id, &authdata.source_id));
     // Failed authentication may retry, but each attempt spends a fixed per-challenge budget.
     pending.attempts_remaining -= 1;
     defer if (pending.attempts_remaining == 0) self.sessions.removeChallenge(pending);
@@ -370,12 +370,9 @@ pub fn receiveHandshake(
     } };
 }
 
-/// Returns whether a live WHOAREYOU challenge exists for `peer`, pruning it if expired.
-pub fn hasLiveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) bool {
-    return self.liveChallenge(peer, now_ms) != null;
-}
-
-fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.Challenge {
+/// Returns the live WHOAREYOU challenge for `peer`, pruning it if expired. The pointer is valid
+/// only until any challenge is removed.
+pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.Challenge {
     const pending = self.sessions.findChallenge(peer) orelse return null;
     if (now_ms >= pending.sent_at_ms +| self.sessions.challenge_timeout_ms) {
         self.sessions.removeChallenge(pending);
