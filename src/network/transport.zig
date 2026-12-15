@@ -57,7 +57,7 @@ pub const Transport = struct {
         outgoing: [constants.send_batch_max]SocketPair.Outgoing = undefined,
         release_times: [constants.send_batch_max]u64 = undefined,
         scratch: SocketPair.BatchScratch = undefined,
-        owners: [constants.send_batch_max]types.Handle = undefined,
+        owners: [constants.send_batch_max]types.ConnectionHandle = undefined,
     };
 
     pub const ReceiveBatch = struct {
@@ -172,7 +172,7 @@ pub const Transport = struct {
         io: std.Io,
         target: *const multiaddr.Multiaddr,
         now: Engine.Now,
-    ) DialError!Engine.Handle {
+    ) DialError!Engine.ConnectionHandle {
         const expected = target.peer orelse return error.MissingPeerId;
         return self.dialPeer(io, target.address, expected, now);
     }
@@ -191,7 +191,7 @@ pub const Transport = struct {
         peer: types.Address,
         expected: peer_id.PeerId,
         now: Engine.Now,
-    ) DialError!Engine.Handle {
+    ) DialError!Engine.ConnectionHandle {
         const local = self.sockets.sourceFor(io, peer) catch |err| switch (err) {
             error.AddressFamilyUnsupported => return error.DestinationUnreachable,
             else => |source| return source,
@@ -204,13 +204,13 @@ pub const Transport = struct {
         var result = Progress{ .now = now };
         var remaining: u32 = self.work_limits.send_per_turn_max;
         assert(remaining > 0);
-        const drained = self.burst(io, handle.index, handle, now, &remaining, &result) catch |err| {
-            self.engine.sent(handle.index, keyClock(io, now), false);
+        const drained = self.burst(io, handle, now, &remaining, &result) catch |err| {
+            self.engine.sent(handle, keyClock(io, now), false);
             _ = self.engine.abandon(handle);
             return err;
         };
         const failure = self.submit(io, &result);
-        self.engine.sent(handle.index, keyClock(io, now), drained);
+        self.engine.sent(handle, keyClock(io, now), drained);
         if (failure) |err| {
             _ = self.engine.abandon(handle);
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
@@ -285,18 +285,14 @@ pub const Transport = struct {
         const visits_max = self.engine.dirtyCount() + remaining;
         for (0..visits_max) |_| {
             if (remaining == 0) break;
-            const index = self.engine.nextDirty() orelse break;
-            const owner = self.engine.sendOwner(index) orelse {
-                self.engine.sent(index, keyed, true);
-                continue;
-            };
-            const drained = self.burst(io, index, owner, now, &remaining, result) catch |err| {
+            const conn = self.engine.nextDirty() orelse break;
+            const drained = self.burst(io, conn, now, &remaining, result) catch |err| {
                 keyed = keyClock(io, keyed);
-                self.engine.sent(index, keyed, false);
+                self.engine.sent(conn, keyed, false);
                 return err;
             };
             keyed = keyClock(io, keyed);
-            self.engine.sent(index, keyed, drained);
+            self.engine.sent(conn, keyed, drained);
         }
         if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
     }
@@ -312,18 +308,18 @@ pub const Transport = struct {
 
     /// Sends up to burst_per_connection datagrams of one connection into the shared batch.
     /// Returns whether quiche reported nothing left to send.
-    fn burst(self: *Transport, io: std.Io, index: u16, owner: types.Handle, now: Engine.Now, remaining: *u32, result: *Progress) std.Io.Cancelable!bool {
+    fn burst(self: *Transport, io: std.Io, conn: types.ConnectionHandle, now: Engine.Now, remaining: *u32, result: *Progress) std.Io.Cancelable!bool {
         var count: u16 = 0;
         while (count < self.work_limits.burst_per_connection and remaining.* > 0) : (count += 1) {
             if (self.batch_len == constants.send_batch_max) {
                 if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
             }
             const at = self.batch_len;
-            const sent = self.engine.sendOne(index, now, &self.batch.buffers[at]) orelse return true;
+            const sent = self.engine.sendOne(conn, now, &self.batch.buffers[at]) orelse return true;
             assert(sent.bytes.len <= constants.datagram_size_max);
             self.batch.outgoing[at] = .{ .to = sent.to, .bytes = sent.bytes, .from = sent.from };
             self.batch.release_times[at] = sent.transmit_at_ns;
-            self.batch.owners[at] = owner;
+            self.batch.owners[at] = conn;
             self.batch_len += 1;
             remaining.* -= 1;
         }
