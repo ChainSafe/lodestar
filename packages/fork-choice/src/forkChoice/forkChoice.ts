@@ -2190,7 +2190,8 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
-    // A Gloas attestation can still point to a pre-Gloas block.
+    // For Gloas blocks, attestation index must be 0 or 1
+    // (also for Gloas attestations that still point to a pre-Gloas block)
     const gloasBlock = isGloasBlock(block);
     if (
       attestationData.index !== 0 &&
