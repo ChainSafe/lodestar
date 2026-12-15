@@ -187,14 +187,14 @@ pub fn findRoute(self: *const Registry, cid: *const binding.Cid) ?*Connection {
     return &self.slots[index];
 }
 
-pub fn addRoute(self: *Registry, index: u16) RouteTable.Error!void {
+fn addRoute(self: *Registry, index: u16) RouteTable.Error!void {
     assert(index < self.slots.len);
     assert(self.slots[index].state != .free);
     try self.routes.insert(&self.slots[index].scid, index);
     assert(self.routes.count <= self.active_len);
 }
 
-pub fn removeRoute(self: *Registry, index: u16) void {
+fn removeRoute(self: *Registry, index: u16) void {
     assert(index < self.slots.len);
     assert(self.slots[index].state != .free);
     self.routes.remove(&self.slots[index].scid, index);
@@ -211,7 +211,7 @@ pub fn toHandle(self: *const Registry, slot: *const Connection) types.Handle {
     return .{ .index = self.indexOf(slot), .generation = slot.generation };
 }
 
-fn rowFor(self: *const Registry, conn: types.Handle) ?*Connection {
+fn getConnection(self: *const Registry, conn: types.Handle) ?*Connection {
     if (conn.index >= self.slots.len) return null;
     const slot = &self.slots[conn.index];
     if (slot.generation != conn.generation) return null;
@@ -220,13 +220,13 @@ fn rowFor(self: *const Registry, conn: types.Handle) ?*Connection {
 
 /// The occupied connection a handle names, closed or not.
 pub fn liveView(self: *const Registry, conn: types.Handle) ?*Connection {
-    const slot = self.rowFor(conn) orelse return null;
+    const slot = self.getConnection(conn) orelse return null;
     return if (slot.state == .free) null else slot;
 }
 
 /// The connection a handle names while it still holds a quiche connection.
 pub fn readableSlot(self: *const Registry, conn: types.Handle) ?*Connection {
-    const slot = self.rowFor(conn) orelse return null;
+    const slot = self.getConnection(conn) orelse return null;
     return if (slot.conn == null) null else slot;
 }
 
@@ -444,6 +444,14 @@ pub fn noteEvents(self: *Registry, slot: *Connection) void {
         // Retiring a routed stream can remove its last undelivered readiness event.
         self.events.remove(self.slots, "event_link", index);
     }
+}
+
+/// Records what a stream operation changed on its connection: output queued, collection due,
+/// events added or removed.
+pub fn streamEffects(self: *Registry, slot: *Connection, effects: Connection.Effects) void {
+    if (effects.dirty) self.markLiveDirty(slot);
+    if (effects.collect) self.markPending(slot);
+    self.noteEvents(slot);
 }
 
 /// Moves every due timer key onto `pending` and returns how many it moved.

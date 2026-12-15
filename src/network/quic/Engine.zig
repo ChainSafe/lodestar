@@ -363,7 +363,7 @@ pub fn openStream(self: *Engine, conn: Handle) StreamError!StreamHandle {
 pub fn read(self: *Engine, stream: StreamHandle, buf: []u8) StreamError!Read {
     const target = try self.readableStream(stream);
     var effects: Connection.Effects = .{};
-    defer self.streamEffects(target.slot, stream, effects);
+    defer self.streamEffects(target, effects);
     const result = target.slot.read(target.index, target.id, buf, &effects) catch |err| return streamError(err);
     if (self.stream_capture) |capture| capture.data(stream, .inbound, buf[0..result.len]);
     return result;
@@ -417,24 +417,25 @@ pub fn streamReadable(self: *Engine, stream: StreamHandle) StreamError!bool {
 pub fn write(self: *Engine, stream: StreamHandle, bytes: []const u8, fin: bool) StreamError!usize {
     const target = try self.liveStream(stream);
     var effects: Connection.Effects = .{};
-    defer self.streamEffects(target.slot, stream, effects);
+    defer self.streamEffects(target, effects);
     const count = target.slot.write(target.index, target.id, bytes, fin, &effects) catch |err| return streamError(err);
     if (self.stream_capture) |capture| capture.data(stream, .outbound, bytes[0..count]);
     return count;
 }
 
-fn streamEffects(self: *Engine, slot: *Connection, stream: StreamHandle, effects: Connection.Effects) void {
-    if (effects.closed) |closed| if (self.stream_capture) |capture| capture.streamClosed(stream, closed == .reset);
-    if (effects.dirty) self.registry.markLiveDirty(slot);
-    if (effects.collect) self.registry.markPending(slot);
-    self.registry.noteEvents(slot);
+fn streamEffects(self: *Engine, target: Stream, effects: Connection.Effects) void {
+    if (effects.closed) |closed| if (self.stream_capture) |capture| {
+        const stream: StreamHandle = .{ .conn = self.registry.toHandle(target.slot), .id = target.id, .slot = target.index };
+        capture.streamClosed(stream, closed == .reset);
+    };
+    self.registry.streamEffects(target.slot, effects);
 }
 
 pub fn streamCapacity(self: *Engine, stream: StreamHandle) StreamError!usize {
     const target = try self.readableStream(stream);
     assert(target.slot.table.matches(target.index, target.id));
     var effects: Connection.Effects = .{};
-    defer self.streamEffects(target.slot, stream, effects);
+    defer self.streamEffects(target, effects);
     const available = target.slot.capacity(target.index, target.id, &effects) catch |err|
         return streamError(err);
     assert(target.index < bounds.streams_per_connection);
@@ -443,12 +444,12 @@ pub fn streamCapacity(self: *Engine, stream: StreamHandle) StreamError!usize {
 
 pub fn shutdown(self: *Engine, stream: StreamHandle, dir: ShutdownDirection, code: u64) void {
     const target = self.liveStream(stream) catch return;
-    self.streamEffects(target.slot, stream, target.slot.shutdown(target.index, target.id, dir, code));
+    self.streamEffects(target, target.slot.shutdown(target.index, target.id, dir, code));
 }
 
 pub fn closeStream(self: *Engine, stream: StreamHandle, code: u64) void {
     const target = self.liveStream(stream) catch return;
-    self.streamEffects(target.slot, stream, target.slot.closeStream(target.index, target.id, code));
+    self.streamEffects(target, target.slot.closeStream(target.index, target.id, code));
 }
 
 /// Drains connections with undelivered events in FIFO order. A connection whose events do
