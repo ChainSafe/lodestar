@@ -9,6 +9,7 @@ import {
 } from "@lodestar/beacon-node";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {getNodeLogger} from "@lodestar/logger/node";
+import {GENESIS_EPOCH} from "@lodestar/params";
 import {
   ProcessShutdownCallback,
   SlashingProtection,
@@ -44,6 +45,7 @@ import {IValidatorCliArgs, validatorMetricsDefaultOptions, validatorMonitoringDe
 import {getAccountPaths, getValidatorPaths} from "./paths.js";
 import {getSignersFromArgs} from "./signers/index.js";
 import {logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
+import {getXmssSignersFromArgs, isXmssKeySourceSet, prepareXmssLeafRecordsFromArgs} from "./signers/xmss.js";
 
 /**
  * Runs a validator client.
@@ -110,13 +112,26 @@ export async function validatorHandler(
 
   onGracefulShutdownCbs.push(async () => abortController.abort());
 
+  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
+  onGracefulShutdownCbs.push(() => db.close());
+
   /**
    * For rationale and documentation of how signers are loaded from args and disk,
    * see {@link PersistedKeysBackend} and {@link getSignersFromArgs}
    *
    * Note: local signers are already locked once returned from this function.
    */
-  const signers = await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+  let signers =
+    args["pq.mnemonicFile"] !== undefined
+      ? []
+      : await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+
+  if (isXmssKeySourceSet(args)) {
+    signers = await getXmssSignersFromArgs(args, config, signers, {db, logger, signal: abortController.signal});
+    await prepareXmssLeafRecordsFromArgs(args, signers, {db, logger});
+  } else if (config.IZAR_FORK_EPOCH === GENESIS_EPOCH && signers.length > 0) {
+    throw new YargsError("Validators sign with XMSS keys on a network that starts at Izar, set --pq.mnemonicFile");
+  }
 
   // Ensure the validator has at least one key
   if (signers.length === 0) {
@@ -124,9 +139,6 @@ export async function validatorHandler(
   }
 
   logSigners(logger, signers);
-
-  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
-  onGracefulShutdownCbs.push(() => db.close());
 
   const slashingProtection = new SlashingProtection(db);
 

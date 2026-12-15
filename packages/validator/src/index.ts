@@ -13,7 +13,7 @@ export type {
 export {MAX_BUILDER_BOOST_FACTOR, SignerType, ValidatorStore, defaultOptions} from "./services/validatorStore.js";
 export * from "./slashingProtection/index.js";
 // Types
-export type {ProcessShutdownCallback} from "./types.js";
+export type {LodestarValidatorDatabaseController, ProcessShutdownCallback} from "./types.js";
 export {Erc8517Role, deriveAccountSeed, deriveVrfSeed, deriveXmssSeed} from "./util/erc8517.js";
 // Remote signer client
 export {
