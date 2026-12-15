@@ -25,6 +25,7 @@ function root(tag: number): Uint8Array {
 
 const ANCHOR = root(1);
 const anchorCheckpoint = {epoch: 0, root: ANCHOR};
+const anchorSlashingCheckpoint = {epoch: 0n, root: ANCHOR};
 
 function summary(tag: number, parent: Uint8Array, slot: number, extra?: Partial<BlockSummary>): BlockSummary {
   return {
@@ -213,7 +214,7 @@ describe("ForkChoice", () => {
     forkChoice.onAttestation(1, 0, root(0x0a), 0, ANCHOR, Uint32Array.from([0, 1]), false);
     expect(forkChoice.getHead()).toBe(pendingNode(1));
 
-    const data = {index: 0, slot: 1, source: anchorCheckpoint, target: anchorCheckpoint};
+    const data = {index: 0n, slot: 1n, source: anchorSlashingCheckpoint, target: anchorSlashingCheckpoint};
     forkChoice.onAttesterSlashing(
       {...data, beaconBlockRoot: root(0x0a)},
       Uint32Array.from([0, 1]),
@@ -233,6 +234,50 @@ describe("ForkChoice", () => {
     ).toThrow("NotSlashableAttestationData");
   });
 
+  it("discounts validators slashed with slots and epochs above 2^53", () => {
+    const forkChoice = createForkChoice();
+    forkChoice.onTick(forkChoice.timeAtSlotMs(1));
+    forkChoice.onBlock(summary(0x0a, ANCHOR, 1));
+    forkChoice.onBlock(summary(0x0b, ANCHOR, 1));
+    forkChoice.onTick(forkChoice.timeAtSlotMs(2));
+    forkChoice.onAttestation(1, 0, root(0x0a), 0, ANCHOR, Uint32Array.from([0, 1, 2]), false);
+    expect(forkChoice.getHead()).toBe(pendingNode(1));
+
+    const large = 2n ** 60n;
+    const data = (slot: bigint, sourceEpoch: bigint, targetEpoch: bigint) => ({
+      beaconBlockRoot: root(0x0a),
+      index: large,
+      slot,
+      source: {epoch: sourceEpoch, root: ANCHOR},
+      target: {epoch: targetEpoch, root: ANCHOR},
+    });
+    // Surround vote whose epochs differ by one, so a rounded conversion would not be slashable
+    forkChoice.onAttesterSlashing(
+      data(large, large, large + 3n),
+      Uint32Array.from([0]),
+      data(large, large + 1n, large + 2n),
+      Uint32Array.from([0])
+    );
+    const maxU64 = 2n ** 64n - 1n;
+    forkChoice.onAttesterSlashing(
+      data(maxU64, 0n, maxU64),
+      Uint32Array.from([1, 2]),
+      {...data(maxU64, 0n, maxU64), beaconBlockRoot: root(0x0b)},
+      Uint32Array.from([1, 2])
+    );
+    expect(forkChoice.equivocatingCount).toBe(3);
+    expect(forkChoice.getHead()).toBe(pendingNode(2));
+
+    expect(() =>
+      forkChoice.onAttesterSlashing(
+        data(2n ** 64n, 0n, 1n),
+        Uint32Array.from([3]),
+        data(2n ** 64n, 0n, 1n),
+        Uint32Array.from([3])
+      )
+    ).toThrow("Overflow");
+  });
+
   it("rejects a provider re-entering the store", () => {
     let reentry: unknown;
     const forkChoice: ForkChoice = createForkChoice({
@@ -248,7 +293,7 @@ describe("ForkChoice", () => {
     forkChoice.onTick(forkChoice.timeAtSlotMs(1));
     forkChoice.onBlock(summary(0x0a, ANCHOR, 1));
     forkChoice.onBlock(summary(0x0b, ANCHOR, 1));
-    const data = {index: 0, slot: 1, source: anchorCheckpoint, target: anchorCheckpoint};
+    const data = {index: 0n, slot: 1n, source: anchorSlashingCheckpoint, target: anchorSlashingCheckpoint};
     forkChoice.onAttesterSlashing(
       {...data, beaconBlockRoot: root(0x0a)},
       Uint32Array.from([0]),
