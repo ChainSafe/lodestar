@@ -1,4 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
@@ -7,6 +8,7 @@ import {
   DataColumnSidecarErrorCode,
   DataColumnSidecarValidationError,
 } from "../../../../src/chain/errors/dataColumnSidecarError.js";
+import {IBeaconChain} from "../../../../src/chain/interface.js";
 import {
   computeSubnetForDataColumnSidecar,
   validateFuluBlockDataColumnSidecars,
@@ -14,6 +16,7 @@ import {
   validateGossipFuluDataColumnSidecar,
 } from "../../../../src/chain/validation/dataColumnSidecar.js";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
+import {kzg} from "../../../../src/util/kzg.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {FULU_FORK_EPOCH, config, generateBlockWithColumnSidecars} from "../../../utils/blocksAndData.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
@@ -154,6 +157,25 @@ describe("validateFuluBlockDataColumnSidecars", () => {
         [invalidSidecar]
       )
     ).rejects.toThrow(DataColumnSidecarValidationError);
+  });
+
+  it("rejects a block whose blob commitments exceed the limit of its epoch", async () => {
+    const blobCount = block.message.body.blobKzgCommitments.length;
+    const chain = {
+      config: createChainForkConfig({
+        ...config,
+        BLOB_SCHEDULE: [{EPOCH: FULU_FORK_EPOCH, MAX_BLOBS_PER_BLOCK: blobCount - 1}],
+      }),
+    } as unknown as IBeaconChain;
+    const verifyKzgProofBatch = vi.spyOn(kzg, "asyncVerifyCellKzgProofBatch");
+
+    await expect(
+      validateFuluBlockDataColumnSidecars(chain, block.message.slot, blockRoot, blobCount, columnSidecars)
+    ).rejects.toMatchObject({
+      type: {code: DataColumnSidecarErrorCode.TOO_MANY_KZG_COMMITMENTS, count: blobCount, limit: blobCount - 1},
+    });
+    expect(verifyKzgProofBatch).not.toHaveBeenCalled();
+    verifyKzgProofBatch.mockRestore();
   });
 });
 
