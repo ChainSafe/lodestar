@@ -485,12 +485,12 @@ test "engine retirement preserves a CID reused by another connection" {
     const replacement = try pair.dial();
     try std.testing.expect(first.index != replacement.index);
     try std.testing.expect(cid.eql(&pair.client.registry.slots[replacement.index].scid));
-    try std.testing.expectEqual(@as(?u16, replacement.index), pair.client.registry.findRoute(&cid));
+    try std.testing.expectEqual(pair.client.registry.liveView(replacement), pair.client.registry.findRoute(&cid));
     var events: [2]Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), pair.client.pollEvents(&events));
     try std.testing.expectEqual(Engine.CloseReason.send_failed, try expectClosed(events[0], first, .outbound, null));
     pair.client.releaseReported();
-    try std.testing.expectEqual(@as(?u16, replacement.index), pair.client.registry.findRoute(&cid));
+    try std.testing.expectEqual(pair.client.registry.liveView(replacement), pair.client.registry.findRoute(&cid));
     try std.testing.expectEqual(@as(usize, 1), pair.client.registry.routes.count);
 
     try pair.pump();
@@ -619,7 +619,7 @@ test "engine stopped admission preserves streams and close progress on existing 
 test "engine prefix admission leaves handshake room for an unrelated network" {
     var server = try initAdmissionEngine(1);
     defer server.deinit();
-    server.limits.handshaking_per_prefix_max = 1;
+    server.registry.admission.handshaking_per_prefix_max = 1;
     var first_client = try initAdmissionEngine(2);
     defer first_client.deinit();
     _ = try admitSource(&server, &first_client, &client_address);
@@ -635,4 +635,69 @@ test "engine prefix admission leaves handshake room for an unrelated network" {
     neighbor.ip4.octets[2] +%= 1;
     try std.testing.expect(server.receive(initial.bytes, &neighbor, &server_address, admission_now, &response) == .retry);
     try std.testing.expectEqual(@as(u16, 1), server.registry.handshaking);
+}
+
+test "engine registry retire undoes the counts of every open connection state" {
+    var pair: Pair = .{};
+    try pair.init(.{ .connections_max = 4, .handshaking_max = 4, .dialing_max = 1, .outbound_max = 1 }, .{});
+    defer pair.deinit();
+    const handles = try connectPair(&pair);
+    try std.testing.expectEqual(@as(u16, 1), pair.client.registry.outbound);
+    try std.testing.expectError(error.DialLimit, pair.dial());
+
+    pair.client.registry.retire(handles.client.index);
+    try std.testing.expectEqualDeep(Engine.Resources{ .active = 0, .handshaking = 0, .dialing = 0 }, pair.client.resourceSnapshot());
+    try std.testing.expectEqual(@as(u16, 0), pair.client.registry.outbound);
+    pair.server.registry.retire(handles.server.index);
+    try std.testing.expectEqualDeep(Engine.Resources{ .active = 0, .handshaking = 0, .dialing = 0 }, pair.server.resourceSnapshot());
+
+    const dialing = try pair.dial();
+    try std.testing.expectEqual(@as(u16, 1), pair.client.registry.dialing);
+    try std.testing.expectEqual(@as(u16, 1), pair.client.registry.outbound);
+    pair.client.registry.retire(dialing.index);
+    try std.testing.expectEqual(@as(u16, 0), pair.client.registry.dialing);
+    try std.testing.expectEqual(@as(u16, 0), pair.client.registry.outbound);
+
+    const inbound = try admitSource(&pair.server, &pair.client, &client_address);
+    try std.testing.expectEqual(@as(u16, 1), pair.server.registry.handshaking);
+    pair.server.registry.retire(inbound.index);
+    try std.testing.expectEqualDeep(Engine.Resources{ .active = 0, .handshaking = 0, .dialing = 0 }, pair.server.resourceSnapshot());
+    pair.client.closeAll();
+    try std.testing.expectEqualDeep(Engine.Resources{ .active = 0, .handshaking = 0, .dialing = 0 }, pair.client.resourceSnapshot());
+    try std.testing.expectEqual(@as(u16, 0), pair.client.registry.outbound);
+
+    _ = try pair.dial();
+    try pair.pump();
+    try std.testing.expectEqual(@as(u16, 1), pair.client.registry.outbound);
+    try std.testing.expectEqual(@as(u16, 0), pair.client.registry.dialing);
+}
+
+test "engine dial limit precedes the address family check and family precedes a full table" {
+    var pair: Pair = .{};
+    try pair.init(.{ .dialing_max = 1 }, .{ .connections_max = 1, .handshaking_max = 1 });
+    defer pair.deinit();
+    _ = try pair.dial();
+    const before = pair.client.resourceSnapshot();
+    const random = pair.client.csprng;
+    try std.testing.expectError(error.DialLimit, pair.client.dial(&server_ip6, &client_address, pair.server_ctx.local_peer_id, pair.now));
+    try std.testing.expectEqualDeep(before, pair.client.resourceSnapshot());
+    try std.testing.expectEqualDeep(random, pair.client.csprng);
+
+    try pair.pump();
+    try std.testing.expectEqual(@as(u16, 1), pair.server.resourceSnapshot().active);
+    const server_random = pair.server.csprng;
+    try std.testing.expectError(error.AddressFamilyUnsupported, pair.server.dial(&client_ip6, &server_address, pair.client_ctx.local_peer_id, pair.now));
+    try std.testing.expectError(error.TableFull, pair.server.dial(&client_address, &server_address, pair.client_ctx.local_peer_id, pair.now));
+    try std.testing.expectEqualDeep(server_random, pair.server.csprng);
+    try std.testing.expectEqual(@as(u16, 1), pair.server.resourceSnapshot().active);
+    try std.testing.expectEqual(@as(u16, 0), pair.server.registry.outbound);
+}
+
+test "engine derives the outbound admission limit from the connection table" {
+    var pair: Pair = .{};
+    try pair.init(.{ .connections_max = 4, .handshaking_max = 4, .dialing_max = 4 }, .{ .handshaking_per_source_max = 8 });
+    defer pair.deinit();
+    for (0..3) |_| _ = try pair.dial();
+    try std.testing.expectError(error.DialLimit, pair.dial());
+    try std.testing.expectEqual(@as(u16, 3), pair.client.registry.outbound);
 }
