@@ -60,6 +60,7 @@ import {
   SyncCommitteeMessagePool,
   SyncContributionAndProofPool,
 } from "./opPools/index.js";
+import {IzarAttestationPool} from "./opPools/izarAttestationPool.js";
 import {IChainOptions} from "./options.js";
 import {AssembledBlockType, BlockAttributes, BlockType, ProduceResult} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
@@ -134,6 +135,8 @@ export interface IBeaconChain {
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
+  /** [New in PQ:EIP8558] Verified Izar single attestations, packed into blocks without aggregation */
+  readonly izarAttestationPool: IzarAttestationPool;
   readonly proposerTracker: ProposerTracker;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool: SyncContributionAndProofPool;

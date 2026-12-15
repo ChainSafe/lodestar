@@ -540,6 +540,10 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     return this.cachedState.epochCtx.getShufflingAtEpoch(epoch);
   }
 
+  getAttestingSet(_epoch: Epoch): {core: Uint32Array; orbit: Uint32Array} {
+    throw Error("The JS state transition has no Izar states");
+  }
+
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
     return this.cachedState.epochCtx.getBeaconCommittee(slot, index);
   }

@@ -325,6 +325,10 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return cached;
   }
 
+  getAttestingSet(epoch: Epoch): {core: Uint32Array; orbit: Uint32Array} {
+    return this.binding.getAttestingSet(epoch);
+  }
+
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
     const key = `${slot}:${index}`;
     let cached = this.cachedBeaconCommittee.get(key);

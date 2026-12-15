@@ -112,6 +112,7 @@ import {
   AttestationPool,
   DeferredVoluntaryExitPool,
   ExecutionPayloadBidPool,
+  IzarAttestationPool,
   OpPool,
   PayloadAttestationPool,
   ProposerPreferencesPool,
@@ -209,6 +210,7 @@ export class BeaconChain implements IBeaconChain {
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
+  readonly izarAttestationPool = new IzarAttestationPool();
   readonly proposerTracker: ProposerTracker;
   /**
    * Head state epoch and decision root of its next epoch proposers when local proposals were last refreshed. The root
@@ -1976,6 +1978,7 @@ export class BeaconChain implements IBeaconChain {
 
     this.attestationPool.prune(slot);
     this.aggregatedAttestationPool.prune(slot);
+    this.izarAttestationPool.prune(slot);
     this.proposerTracker.prune(slot);
     this.singleAttestationPool.prune(this.proposerTracker);
     this.syncCommitteeMessagePool.prune(slot);
