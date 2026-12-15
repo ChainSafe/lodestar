@@ -1,5 +1,12 @@
 import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
-import {GENESIS_EPOCH, GENESIS_SLOT, MIN_SEED_LOOKAHEAD, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {
+  GENESIS_EPOCH,
+  GENESIS_SLOT,
+  MIN_SEED_LOOKAHEAD,
+  SLOTS_PER_EPOCH,
+  isForkPostGloas,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
@@ -10,6 +17,7 @@ import {Epoch, Slot, ValidatorIndex, gloas} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {GossipAction, ProposerPreferencesError, ProposerPreferencesErrorCode} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 /**
  * Validates a gossiped `SignedProposerPreferences` per
@@ -31,6 +39,16 @@ export async function validateGossipProposerPreferences(
       code: ProposerPreferencesErrorCode.PRE_GLOAS_PROPOSAL_SLOT,
       proposalSlot,
       proposalFork,
+    });
+  }
+
+  // [New in PQ:EIP8558]
+  // [IGNORE] The proposal epoch is not the upgrade epoch, whose proposers the upgrade draws again from the state at
+  // its start
+  if (proposalEpoch === chain.config.IZAR_FORK_EPOCH && chain.config.IZAR_FORK_EPOCH !== GENESIS_EPOCH) {
+    throw new ProposerPreferencesError(GossipAction.IGNORE, {
+      code: ProposerPreferencesErrorCode.IZAR_UPGRADE_EPOCH,
+      proposalSlot,
     });
   }
 
@@ -145,7 +163,11 @@ export async function validateGossipProposerPreferences(
     signedProposerPreferences.signature
   );
 
-  if (!(await chain.bls.verifySignatureSets([signatureSet], {batchable: true}))) {
+  // [Modified in PQ:EIP8530] Izar proposers sign with leanXMSS keys
+  const isValid = isForkPostIzar(proposalFork)
+    ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+    : await chain.bls.verifySignatureSets([signatureSet], {batchable: true});
+  if (!isValid) {
     throw new ProposerPreferencesError(GossipAction.REJECT, {
       code: ProposerPreferencesErrorCode.INVALID_SIGNATURE,
       proposalSlot,

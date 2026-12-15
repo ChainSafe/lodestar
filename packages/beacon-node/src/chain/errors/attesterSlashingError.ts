@@ -4,10 +4,13 @@ export enum AttesterSlashingErrorCode {
   ALREADY_EXISTS = "ATTESTATION_SLASHING_ERROR_ALREADY_EXISTS",
   INVALID = "ATTESTATION_SLASHING_ERROR_INVALID",
   INVALID_SIGNATURE = "ATTESTATION_SLASHING_ERROR_INVALID_SIGNATURE",
+  /** [izar] More signatures than a block can include */
+  TOO_MANY_SIGNATURES = "ATTESTATION_SLASHING_ERROR_TOO_MANY_SIGNATURES",
 }
 export type AttesterSlashingErrorType =
   | {code: AttesterSlashingErrorCode.ALREADY_EXISTS}
   | {code: AttesterSlashingErrorCode.INVALID; error: Error}
-  | {code: AttesterSlashingErrorCode.INVALID_SIGNATURE};
+  | {code: AttesterSlashingErrorCode.INVALID_SIGNATURE}
+  | {code: AttesterSlashingErrorCode.TOO_MANY_SIGNATURES; signatureCount: number};
 
 export class AttesterSlashingError extends GossipActionError<AttesterSlashingErrorType> {}

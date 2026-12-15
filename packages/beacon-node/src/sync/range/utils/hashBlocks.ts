@@ -5,9 +5,6 @@ import {IBlockInput} from "../../../chain/blocks/blockInput/types.js";
 import {PayloadEnvelopeInput} from "../../../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 
 const ROOT_SIZE = 32;
-const SIGNATURE_SIZE = 96;
-/** Every block and every payload envelope contributes a fixed-size (root, signature) entry */
-const ENTRY_SIZE = ROOT_SIZE + SIGNATURE_SIZE;
 /** uint32 LE counts of block and envelope entries, so the variable-length sections are self-describing */
 const COUNT_SIZE = 4;
 const HEADER_SIZE = COUNT_SIZE * 2;
@@ -37,7 +34,16 @@ export function hashBlocks(blocks: IBlockInput[], payloadEnvelopes: Map<Slot, Pa
           .sort(([slotA], [slotB]) => slotA - slotB)
       : [];
 
-  const buf = Buffer.allocUnsafe(HEADER_SIZE + (blocks.length + envelopes.length) * ENTRY_SIZE);
+  // An entry is a root and a signature, whose size is fixed for each fork: 96 bytes for BLS, 2264 from Izar
+  let size = HEADER_SIZE + (blocks.length + envelopes.length) * ROOT_SIZE;
+  for (const block of blocks) {
+    size += block.getBlock().signature.length;
+  }
+  for (const [, envelope] of envelopes) {
+    size += envelope.getPayloadEnvelope().signature.length;
+  }
+
+  const buf = Buffer.allocUnsafe(size);
   buf.writeUInt32LE(blocks.length, 0);
   buf.writeUInt32LE(envelopes.length, COUNT_SIZE);
   let offset = HEADER_SIZE;
@@ -45,8 +51,9 @@ export function hashBlocks(blocks: IBlockInput[], payloadEnvelopes: Map<Slot, Pa
   for (const block of blocks) {
     buf.set(fromHex(block.blockRootHex), offset);
     offset += ROOT_SIZE;
-    buf.set(block.getBlock().signature, offset);
-    offset += SIGNATURE_SIZE;
+    const {signature} = block.getBlock();
+    buf.set(signature, offset);
+    offset += signature.length;
   }
 
   for (const [, envelope] of envelopes) {
@@ -55,7 +62,7 @@ export function hashBlocks(blocks: IBlockInput[], payloadEnvelopes: Map<Slot, Pa
     buf.set(sszTypesFor(envelope.forkName).ExecutionPayloadEnvelope.hashTreeRoot(signedEnvelope.message), offset);
     offset += ROOT_SIZE;
     buf.set(signedEnvelope.signature, offset);
-    offset += SIGNATURE_SIZE;
+    offset += signedEnvelope.signature.length;
   }
 
   return toRootHex(digest(buf));

@@ -87,8 +87,12 @@ const module: Discv5WorkerApi = {
   async enr(): Promise<SignableENRData> {
     return discv5.enr.toObject();
   },
-  async setEnrValue(key: string, value: Uint8Array): Promise<void> {
-    discv5.enr.set(key, value);
+  async setEnrValue(key: string, value: Uint8Array | null): Promise<void> {
+    if (value !== null) {
+      discv5.enr.set(key, value);
+    } else if (discv5.enr.kvs.has(key)) {
+      discv5.enr.delete(key);
+    }
   },
   async kadValues(): Promise<ENRData[]> {
     return discv5.kadValues().map((enr: ENR) => enr.toObject());

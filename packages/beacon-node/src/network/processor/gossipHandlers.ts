@@ -7,11 +7,13 @@ import {
   ForkPostDeneb,
   ForkPostElectra,
   ForkPostGloas,
+  ForkPostIzar,
   ForkPreElectra,
   ForkSeq,
   NUMBER_OF_COLUMNS,
   isForkPostElectra,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   computeTimeAtSlot,
@@ -19,6 +21,7 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {
+  AttesterSlashing,
   Root,
   RootHex,
   SignedBeaconBlock,
@@ -1021,8 +1024,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       // Handler - deferred to next event loop so the validation result propagates first
       callInNextEventLoop(() => {
         try {
-          chain.opPool.insertAttesterSlashing(fork, attesterSlashing, verifiedDomains);
-          chain.forkChoice.onAttesterSlashing(attesterSlashing);
+          // Only the attesting indices and the data are read until the slashing is included in a block
+          chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verifiedDomains);
+          chain.forkChoice.onAttesterSlashing(attesterSlashing as AttesterSlashing);
           chain.emitter.emit(routes.events.EventType.attesterSlashing, attesterSlashing);
         } catch (e) {
           logger.debug(
@@ -1347,25 +1351,28 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         try {
           const delaySec = chain.clock.secFromSlot(payloadAttestationMessage.data.slot, seenTimestampSec);
           metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
-          try {
-            const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
-            if (chain.beaconProposerCache.has(nextSlotProposer)) {
-              const insertOutcome = chain.payloadAttestationPool.add(
-                payloadAttestationMessage,
-                validationResult.attDataRootHex,
-                validationResult.validatorCommitteeIndices
+          // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations, only fork choice counts the votes
+          if (!isForkPostIzar(topic.boundary.fork)) {
+            try {
+              const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
+              if (chain.beaconProposerCache.has(nextSlotProposer)) {
+                const insertOutcome = chain.payloadAttestationPool.add(
+                  payloadAttestationMessage,
+                  validationResult.attDataRootHex,
+                  validationResult.validatorCommitteeIndices
+                );
+                metrics?.opPool.payloadAttestationPool.gossipInsertOutcome.inc({insertOutcome});
+              }
+            } catch (e) {
+              logger.debug(
+                "Error adding to payloadAttestation pool",
+                {
+                  slot: payloadAttestationMessage.data.slot,
+                  root: toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
+                },
+                e as Error
               );
-              metrics?.opPool.payloadAttestationPool.gossipInsertOutcome.inc({insertOutcome});
             }
-          } catch (e) {
-            logger.debug(
-              "Error adding to payloadAttestation pool",
-              {
-                slot: payloadAttestationMessage.data.slot,
-                root: toRootHex(payloadAttestationMessage.data.beaconBlockRoot),
-              },
-              e as Error
-            );
           }
 
           // Gossip accepts adjacent slots within the clock disparity but fork choice only counts the current slot
@@ -1523,10 +1530,23 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
               indexedAttestation
             );
 
+            if (isForkPostIzar(fork)) {
+              // [Modified in PQ:EIP8558] attestations are not aggregated, a proposer packs the single attestations
+              try {
+                chain.izarAttestationPool.add(attestation as SingleAttestation<ForkPostIzar>, attDataRootHex);
+              } catch (e) {
+                logger.debug(
+                  "Error adding gossip single attestation to pool",
+                  {slot: indexedAttestation.data.slot, committeeIndex, subnet, attDataRoot: attDataRootHex},
+                  e as Error
+                );
+              }
+            }
+
             try {
               // Node may be subscribe to extra subnets (long-lived random subnets). For those, validate the messages
               // but don't add to attestation pool, to save CPU and RAM
-              if (aggregatorTracker.shouldAggregate(subnet, indexedAttestation.data.slot)) {
+              if (!isForkPostIzar(fork) && aggregatorTracker.shouldAggregate(subnet, indexedAttestation.data.slot)) {
                 const insertOutcome = chain.attestationPool.add(
                   committeeIndex,
                   attestation,
@@ -1541,7 +1561,11 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
             }
 
             // Collected only for vote slots that an upcoming block of a connected validator can include
-            if (isForkPostElectra(fork) && chain.proposerTracker.shouldCollect(indexedAttestation.data.slot)) {
+            if (
+              isForkPostElectra(fork) &&
+              !isForkPostIzar(fork) &&
+              chain.proposerTracker.shouldCollect(indexedAttestation.data.slot)
+            ) {
               try {
                 const insertOutcome = chain.singleAttestationPool.add(
                   attestation as SingleAttestation<ForkPostElectra>,

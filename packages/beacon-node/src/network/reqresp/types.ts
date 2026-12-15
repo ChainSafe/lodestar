@@ -83,7 +83,7 @@ type ResponseBodyByMethod = {
   [ReqRespMethod.Status]: Status;
   [ReqRespMethod.Goodbye]: phase0.Goodbye;
   [ReqRespMethod.Ping]: phase0.Ping;
-  [ReqRespMethod.Metadata]: Metadata;
+  [ReqRespMethod.Metadata]: Metadata<ForkAll>;
   // Do not matter
   [ReqRespMethod.BeaconBlocksByRange]: SignedBeaconBlock<ForkAll>;
   [ReqRespMethod.BeaconBlocksByRoot]: SignedBeaconBlock<ForkAll>;
@@ -142,7 +142,13 @@ export const responseSszTypeByMethod: {[K in ReqRespMethod]: ResponseTypeGetter<
   [ReqRespMethod.Goodbye]: () => ssz.phase0.Goodbye,
   [ReqRespMethod.Ping]: () => ssz.phase0.Ping,
   [ReqRespMethod.Metadata]: (_, version) =>
-    version === Version.V1 ? ssz.phase0.Metadata : version === Version.V2 ? ssz.altair.Metadata : ssz.fulu.Metadata,
+    version === Version.V1
+      ? ssz.phase0.Metadata
+      : version === Version.V2
+        ? ssz.altair.Metadata
+        : version === Version.V3
+          ? ssz.fulu.Metadata
+          : ssz.izar.Metadata,
   [ReqRespMethod.BeaconBlocksByRange]: blocksResponseType,
   [ReqRespMethod.BeaconBlocksByRoot]: blocksResponseType,
   [ReqRespMethod.BeaconBlocksByHead]: (fork) => ssz[fork].SignedBeaconBlock,
@@ -188,6 +194,7 @@ export enum Version {
   V1 = 1,
   V2 = 2,
   V3 = 3,
+  V4 = 4,
 }
 
 export type OutgoingRequestArgs = {

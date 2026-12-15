@@ -443,7 +443,7 @@ export class Network implements INetwork {
     );
   }
 
-  async publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number> {
+  async publishAttesterSlashing(attesterSlashing: AttesterSlashing<ForkAll>): Promise<number> {
     // The slashed attestations can be from a previous fork but peers unsubscribe from the topics of previous forks
     const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
