@@ -276,7 +276,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 state.deinit();
                 self.allocator.destroy(state);
             }
-            const start_slot = state_transition.computeStartSlotAtEpoch(checkpoint.epoch);
+            const start_slot = try state_transition.computeStartSlotAtEpoch(checkpoint.epoch);
             if (try state.state.slot() < start_slot) {
                 try state_transition.processSlots(self.allocator, self.io, state, start_slot, null, null);
             }
