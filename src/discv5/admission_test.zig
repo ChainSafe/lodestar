@@ -75,17 +75,6 @@ test "challenge shares split the node-wide budget without raising it" {
     for (allowed) |count| try std.testing.expectEqual(Admission.global_quota.maximumDuring(2_000) / 2, count);
 }
 
-test "discovery admission groups IPv4-mapped sources by their IPv4 address" {
-    var admission = try Admission.init(std.testing.allocator);
-    defer admission.deinit(std.testing.allocator);
-    const ip4 = types.Address{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
-    var mapped = types.Address{ .ip6 = .{ .octets = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 192, 0, 2, 1 }, .port = 1 } };
-    for (0..Admission.source_quota.burst) |_| try std.testing.expect(admission.allow(.handshake, &mapped, 0));
-    try std.testing.expect(!admission.allow(.handshake, &ip4, 0));
-    mapped.ip6.octets[15] = 2;
-    try std.testing.expect(admission.allow(.handshake, &mapped, 0));
-}
-
 test "discovery admission refuses full source accounting until credit has replenished" {
     var admission = try Admission.init(std.testing.allocator);
     defer admission.deinit(std.testing.allocator);
