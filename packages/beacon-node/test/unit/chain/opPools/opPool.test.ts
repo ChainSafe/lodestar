@@ -3,7 +3,7 @@ import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {SecretKey, aggregateSignatures} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
+import {ForkPreIzar, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
 import {
   BeaconStateView,
   ISignatureSet,
@@ -13,7 +13,7 @@ import {
   getAttesterSlashingSignatureSets,
   getProposerSlashingSignatureSets,
 } from "@lodestar/state-transition";
-import {phase0, ssz} from "@lodestar/types";
+import {phase0, ssz, sszTypesFor} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
@@ -63,7 +63,7 @@ function makeState(
   beaconConfig = config,
   validatorOverrides: Partial<phase0.Validator> = {}
 ): BeaconStateView {
-  const state = beaconConfig.getForkTypes(slot).BeaconState.defaultViewDU();
+  const state = sszTypesFor(beaconConfig.getForkName(slot) as ForkPreIzar).BeaconState.defaultViewDU();
   state.slot = slot;
   const validators = generateState({}, config, true).validators.getAllReadonlyValues();
   validators[0] = {...validators[0], ...validatorOverrides};

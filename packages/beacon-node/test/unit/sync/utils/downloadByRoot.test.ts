@@ -71,7 +71,7 @@ describe("downloadByRoot.ts", () => {
       signerIndex?: number;
     } = {}
   ): {block: SignedBeaconBlock; blockRoot: Uint8Array} {
-    const block = config.getForkTypes(slots[forkName]).SignedBeaconBlock.defaultValue();
+    const block = config.getForkTypes(slots[forkName]).SignedBeaconBlock.defaultValue() as SignedBeaconBlock;
     block.message.slot = slots[forkName];
     block.message.proposerIndex = blockProposerIndex;
     block.message.parentRoot = Uint8Array.from(randomBytes(ROOT_SIZE));
