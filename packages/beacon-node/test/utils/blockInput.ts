@@ -52,7 +52,7 @@ export class MockBlockInput implements IBlockInput {
   ): void {
     this.blockRootHex = blockRootHex;
 
-    this.block = block;
+    this.block = block as SignedBeaconBlock;
     this.blockSeenTimestampSec = seenTimestampSec;
     this.blockSource = source;
     this.blockPeerIdStr = peerIdStr;

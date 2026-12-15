@@ -162,7 +162,7 @@ export async function fetchBlock(
       continue;
     }
 
-    return res.value();
+    return res.value() as SignedBeaconBlock;
   }
 
   return;
