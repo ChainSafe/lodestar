@@ -1,7 +1,6 @@
 const std = @import("std");
 // TODO make this fork-agnostic
 const BeaconBlock = @import("consensus_types").fulu.SignedBeaconBlock;
-const ssz = @import("ssz");
 const zbench = @import("zbench");
 const download_era_options = @import("download_era_options");
 const era = @import("era");
@@ -75,27 +74,6 @@ const ValidateBlock = struct {
     }
 };
 
-const HashBlock = struct {
-    block: *BeaconBlock.Type,
-    pub fn run(self: *HashBlock, allocator: std.mem.Allocator) void {
-        var scratch = ssz.Hasher(BeaconBlock).init(allocator) catch unreachable;
-        defer scratch.deinit(allocator);
-
-        var out: [32]u8 = undefined;
-        ssz.Hasher(BeaconBlock).hash(&scratch, self.block, &out) catch unreachable;
-    }
-};
-
-const HashBlockNoAlloc = struct {
-    block: *BeaconBlock.Type,
-    scratch: *ssz.HasherData,
-    pub fn run(self: *HashBlockNoAlloc, allocator: std.mem.Allocator) void {
-        _ = allocator;
-        var out: [32]u8 = undefined;
-        ssz.Hasher(BeaconBlock).hash(self.scratch, self.block, &out) catch unreachable;
-    }
-};
-
 const HashBlockOneshot = struct {
     block: *BeaconBlock.Type,
     pub fn run(self: *HashBlockOneshot, _: std.mem.Allocator) void {
@@ -111,6 +89,13 @@ const HashBlockSerialized = struct {
         BeaconBlock.bytes.hashTreeRoot(self.bytes, &out) catch unreachable;
     }
 };
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.page_allocator;
@@ -155,18 +140,6 @@ pub fn main(init: std.process.Init) !void {
 
     const validate_block = ValidateBlock{ .bytes = block_bytes };
     try bench.addParam("validate block", &validate_block, .{});
-
-    const hash_block = HashBlock{ .block = block };
-    try bench.addParam("hash block", &hash_block, .{});
-
-    var scratch = ssz.Hasher(BeaconBlock).init(allocator) catch unreachable;
-    defer scratch.deinit(allocator);
-
-    var root: [32]u8 = undefined;
-    ssz.Hasher(BeaconBlock).hash(&scratch, block, &root) catch unreachable;
-
-    const hash_block_no_alloc = HashBlockNoAlloc{ .block = block, .scratch = &scratch };
-    try bench.addParam("hash block prealloc", &hash_block_no_alloc, .{});
 
     const hash_block_oneshot = HashBlockOneshot{ .block = block };
     try bench.addParam("hash block oneshot", &hash_block_oneshot, .{});

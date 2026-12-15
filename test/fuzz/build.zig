@@ -83,6 +83,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ssz_bitvector" },
         .{ .name = "ssz_bytelist" },
         .{ .name = "ssz_containers" },
+        .{ .name = "ssz_signed_block", .extra_libs = &.{dep_hashtree.artifact("hashtree")} },
         .{ .name = "ssz_lists" },
         .{ .name = "ssz_chunked_leaf_set", .extra_libs = &.{dep_hashtree.artifact("hashtree")} },
         .{ .name = "ssz_nested_opaque_proof", .extra_libs = &.{dep_hashtree.artifact("hashtree")} },

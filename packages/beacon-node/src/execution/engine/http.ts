@@ -438,10 +438,8 @@ export class ExecutionEngineHttp implements IExecutionEngine {
     this.payloadIdCache.prune();
   }
 
-  async getPayloadBodiesByHashV2(blockHashes: RootHex[]): Promise<(ExecutionPayloadBodyV2 | null)[]> {
-    return this.withTransport(ForkName.gloas, undefined, (transport) =>
-      transport.getPayloadBodiesByHashV2(blockHashes)
-    );
+  async getPayloadBodiesByHashV2(blockHashes: RootHex[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]> {
+    return this.withTransport(fork, undefined, (transport) => transport.getPayloadBodiesByHashV2(blockHashes, fork));
   }
 
   async getBlobs(

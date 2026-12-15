@@ -20,13 +20,6 @@ pub inline fn itemsPerChunk(comptime ElementType: type) comptime_int {
     return BYTES_PER_CHUNK / ElementType.fixed_size;
 }
 
-/// Returns the number of chunks needed to hold `length` items of `ElementType`.
-pub inline fn chunkCount(length: usize, comptime ElementType: type) usize {
-    const per_chunk = itemsPerChunk(ElementType);
-    if (length == 0) return 0;
-    return (length + per_chunk - 1) / per_chunk;
-}
-
 /// Returns the chunk depth, accounting for the extra level used by SSZ lists when
 /// mixing in their lengths.
 pub inline fn chunkDepth(comptime DepthType: type, chunk_depth: DepthType, comptime ST: type) DepthType {

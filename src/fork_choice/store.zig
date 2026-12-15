@@ -79,8 +79,10 @@ pub const PayloadIndex = u32;
 pub const NO_PAYLOAD: PayloadIndex = std.math.maxInt(PayloadIndex);
 /// A pre-Gloas block before the merge: the payload chain ends at the merge.
 pub const PRE_MERGE_PAYLOAD: PayloadIndex = NO_PAYLOAD - 1;
-pub const PAYLOAD_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / 2;
-pub const DATA_AVAILABILITY_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / 2;
+pub const PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR: u64 = 2;
+pub const DATA_AVAILABILITY_THRESHOLD_DENOMINATOR: u64 = 2;
+pub const PAYLOAD_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR;
+pub const DATA_AVAILABILITY_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR;
 pub const ATTESTATION_TIMELINESS_INDEX = 0;
 pub const PTC_TIMELINESS_INDEX = 1;
 
@@ -1242,7 +1244,7 @@ pub const Store = struct {
     fn indexPtcMessages(self: *const Store, block: AnyBeaconBlock, post_state: *CachedBeaconState, out: *PtcMessages) !void {
         if (try post_state.state.slot() == 0) return;
         switch (block.forkSeq()) {
-            inline .gloas, .heze => |fork| {
+            inline .gloas, .heze, .izar => |fork| {
                 const typed = block.castToFork(.full, fork);
                 const state = post_state.state.castToFork(fork);
                 const payload_attestations = typed.body().inner.payload_attestations.items;
@@ -1406,8 +1408,8 @@ pub const Store = struct {
 
     // --- on_attester_slashing ---------------------------------------------------------
 
-    /// Spec `on_attester_slashing` for a slashing whose indexed attestations the caller
-    /// verified against the justified checkpoint state.
+    /// Spec `on_attester_slashing` without the signature check. The caller must have verified
+    /// both indexed attestations.
     pub fn onAttesterSlashing(self: *Store, slashing: AnyAttesterSlashing) !void {
         const data_1, const data_2 = switch (slashing) {
             inline else => |s| .{ &s.attestation_1.data, &s.attestation_2.data },

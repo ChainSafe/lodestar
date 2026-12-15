@@ -528,12 +528,21 @@ describe("ExecutionEngine / rest", () => {
         ],
       });
 
-      const bodies = await engine.getPayloadBodiesByHashV2([hashHex, hashHex]);
+      const bodies = await engine.getPayloadBodiesByHashV2([hashHex, hashHex], ForkName.gloas);
 
       expect(bodies).toEqual([{transactions, withdrawals: [withdrawal], blockAccessList}, null]);
       const req = lastRequest("/engine/v1/bodies/hash");
       expect(req.headers["eth-execution-version"]).toBe("amsterdam");
       expect(BodiesByHashRequest.deserialize(req.body as Uint8Array)).toEqual({blockHashes: [hash, hash]});
+    });
+
+    it("getPayloadBodiesByHashV2 uses JSON-RPC for heze, which has no REST fork name", async () => {
+      const engine = createEngine();
+      jsonRpcResult = [null];
+
+      expect(await engine.getPayloadBodiesByHashV2([hashHex], ForkName.heze)).toEqual([null]);
+      expect(jsonRpcMethods()).toEqual(["engine_getPayloadBodiesByHashV2"]);
+      expect(requests.some((r) => r.url === "/engine/v1/bodies/hash")).toBe(false);
     });
   });
 

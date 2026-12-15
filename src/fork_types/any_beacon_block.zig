@@ -3,22 +3,11 @@ const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 const ct = @import("consensus_types");
 const Slot = ct.primitive.Slot.Type;
-const Deposit = ct.phase0.Deposit.Type;
-const SignedVoluntaryExit = ct.phase0.SignedVoluntaryExit.Type;
 const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
-const SignedBLSToExecutionChange = ct.capella.SignedBLSToExecutionChange.Type;
-const DepositRequest = ct.electra.DepositRequest.Type;
-const WithdrawalRequest = ct.electra.WithdrawalRequest.Type;
-const ConsolidationRequest = ct.electra.ConsolidationRequest.Type;
 const Root = ct.primitive.Root.Type;
-const ProposerSlashing = ct.phase0.ProposerSlashing.Type;
 const BlockType = @import("./block_type.zig").BlockType;
 const AnyExecutionPayload = @import("./any_execution_payload.zig").AnyExecutionPayload;
-const AnyExecutionPayloadHeader = @import("./any_execution_payload.zig").AnyExecutionPayloadHeader;
-const AnyAttestations = @import("./any_attestation.zig").AnyAttestations;
-const AnyAttesterSlashings = @import("./any_attester_slashing.zig").AnyAttesterSlashings;
 const BeaconBlock = @import("./beacon_block.zig").BeaconBlock;
-const BeaconBlockBody = @import("./beacon_block.zig").BeaconBlockBody;
 
 fn deserializeSignedBlock(
     comptime SignedBlock: type,
@@ -50,6 +39,7 @@ pub const AnySignedBeaconBlock = union(enum) {
     blinded_fulu: *ct.fulu.SignedBlindedBeaconBlock.Type,
     full_gloas: *ct.gloas.SignedBeaconBlock.Type,
     full_heze: *ct.heze.SignedBeaconBlock.Type,
+    full_izar: *ct.izar.SignedBeaconBlock.Type,
 
     pub fn deserialize(allocator: std.mem.Allocator, block_type: BlockType, fork_seq: ForkSeq, bytes: []const u8) !AnySignedBeaconBlock {
         switch (fork_seq) {
@@ -174,6 +164,15 @@ pub const AnySignedBeaconBlock = union(enum) {
                 );
                 return .{ .full_heze = signed_block };
             },
+            .izar => {
+                if (block_type != .full) return error.InvalidBlockTypeForFork;
+                const signed_block = try deserializeSignedBlock(
+                    ct.izar.SignedBeaconBlock,
+                    allocator,
+                    bytes,
+                );
+                return .{ .full_izar = signed_block };
+            },
         }
     }
 
@@ -233,6 +232,10 @@ pub const AnySignedBeaconBlock = union(enum) {
             },
             .full_heze => |signed_block| {
                 ct.heze.SignedBeaconBlock.value.deinit(allocator, signed_block);
+                allocator.destroy(signed_block);
+            },
+            .full_izar => |signed_block| {
+                ct.izar.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
         }
@@ -324,28 +327,13 @@ pub const AnySignedBeaconBlock = union(enum) {
                 _ = ct.heze.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
+            .full_izar => |signed_block| {
+                const out = try allocator.alloc(u8, ct.izar.SignedBeaconBlock.value.serializedSize(signed_block));
+                errdefer allocator.free(out);
+                _ = ct.izar.SignedBeaconBlock.value.toBytes(signed_block, out);
+                return out;
+            },
         }
-    }
-
-    pub fn blockType(self: *const AnySignedBeaconBlock) BlockType {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .full_capella, .full_deneb, .full_electra, .full_fulu, .full_gloas, .full_heze => .full,
-            .blinded_bellatrix, .blinded_capella, .blinded_deneb, .blinded_electra, .blinded_fulu => .blinded,
-        };
-    }
-
-    pub fn forkSeq(self: *const AnySignedBeaconBlock) ForkSeq {
-        return switch (self.*) {
-            .phase0 => .phase0,
-            .altair => .altair,
-            .full_bellatrix, .blinded_bellatrix => .bellatrix,
-            .full_capella, .blinded_capella => .capella,
-            .full_deneb, .blinded_deneb => .deneb,
-            .full_electra, .blinded_electra => .electra,
-            .full_fulu, .blinded_fulu => .fulu,
-            .full_gloas => .gloas,
-            .full_heze => .heze,
-        };
     }
 
     pub fn beaconBlock(self: *const AnySignedBeaconBlock) AnyBeaconBlock {
@@ -382,10 +370,11 @@ pub const AnyBeaconBlock = union(enum) {
     blinded_fulu: *ct.fulu.BlindedBeaconBlock.Type,
     full_gloas: *ct.gloas.BeaconBlock.Type,
     full_heze: *ct.heze.BeaconBlock.Type,
+    full_izar: *ct.izar.BeaconBlock.Type,
 
     pub fn blockType(self: *const AnyBeaconBlock) BlockType {
         return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .full_capella, .full_deneb, .full_electra, .full_fulu, .full_gloas, .full_heze => .full,
+            .phase0, .altair, .full_bellatrix, .full_capella, .full_deneb, .full_electra, .full_fulu, .full_gloas, .full_heze, .full_izar => .full,
             .blinded_bellatrix, .blinded_capella, .blinded_deneb, .blinded_electra, .blinded_fulu => .blinded,
         };
     }
@@ -401,6 +390,7 @@ pub const AnyBeaconBlock = union(enum) {
             .full_fulu, .blinded_fulu => .fulu,
             .full_gloas => .gloas,
             .full_heze => .heze,
+            .full_izar => .izar,
         };
     }
 
@@ -446,6 +436,10 @@ pub const AnyBeaconBlock = union(enum) {
                 @ptrCast(self.full_heze)
             else
                 @compileError("heze doesn't have blinded blocks (ePBS)"),
+            .izar => if (block_type == .full)
+                @ptrCast(self.full_izar)
+            else
+                @compileError("izar doesn't have blinded blocks (ePBS)"),
         };
     }
 
@@ -465,6 +459,7 @@ pub const AnyBeaconBlock = union(enum) {
             .blinded_fulu => |block| try ct.fulu.BlindedBeaconBlock.value.hashTreeRoot(block, out),
             .full_gloas => |block| try ct.gloas.BeaconBlock.value.hashTreeRoot(block, out),
             .full_heze => |block| try ct.heze.BeaconBlock.value.hashTreeRoot(block, out),
+            .full_izar => |block| try ct.izar.BeaconBlock.value.hashTreeRoot(block, out),
         }
     }
 
@@ -520,156 +515,7 @@ pub const AnyBeaconBlockBody = union(enum) {
     blinded_fulu: *ct.fulu.BlindedBeaconBlockBody.Type,
     full_gloas: *ct.gloas.BeaconBlockBody.Type,
     full_heze: *ct.heze.BeaconBlockBody.Type,
-
-    pub fn blockType(self: *const AnyBeaconBlockBody) BlockType {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .full_capella, .full_deneb, .full_electra, .full_fulu, .full_gloas, .full_heze => .full,
-            .blinded_bellatrix, .blinded_capella, .blinded_deneb, .blinded_electra, .blinded_fulu => .blinded,
-        };
-    }
-
-    pub fn forkSeq(self: *const AnyBeaconBlockBody) ForkSeq {
-        return switch (self.*) {
-            .phase0 => .phase0,
-            .altair => .altair,
-            .full_bellatrix, .blinded_bellatrix => .bellatrix,
-            .full_capella, .blinded_capella => .capella,
-            .full_deneb, .blinded_deneb => .deneb,
-            .full_electra, .blinded_electra => .electra,
-            .full_fulu, .blinded_fulu => .fulu,
-            .full_gloas => .gloas,
-            .full_heze => .heze,
-        };
-    }
-
-    pub fn castToFork(
-        self: *const AnyBeaconBlockBody,
-        comptime block_type: BlockType,
-        comptime fork: ForkSeq,
-    ) *const BeaconBlockBody(block_type, fork) {
-        return switch (fork) {
-            .phase0 => @ptrCast(self.phase0),
-            .altair => @ptrCast(self.altair),
-            .bellatrix => if (block_type == .full)
-                @ptrCast(self.full_bellatrix)
-            else
-                @ptrCast(self.blinded_bellatrix),
-            .capella => if (block_type == .full)
-                @ptrCast(self.full_capella)
-            else
-                @ptrCast(self.blinded_capella),
-            .deneb => if (block_type == .full)
-                @ptrCast(self.full_deneb)
-            else
-                @ptrCast(self.blinded_deneb),
-            .electra => if (block_type == .full)
-                @ptrCast(self.full_electra)
-            else
-                @ptrCast(self.blinded_electra),
-            .fulu => if (block_type == .full)
-                @ptrCast(self.full_fulu)
-            else
-                @ptrCast(self.blinded_fulu),
-            .gloas => if (block_type == .full)
-                @ptrCast(self.full_gloas)
-            else
-                @compileError("gloas doesn't have blinded blocks (ePBS)"),
-            .heze => if (block_type == .full)
-                @ptrCast(self.full_heze)
-            else
-                @compileError("heze doesn't have blinded blocks (ePBS)"),
-        };
-    }
-
-    pub fn hashTreeRoot(self: *const AnyBeaconBlockBody, out: *[32]u8) !void {
-        return switch (self.*) {
-            .phase0 => |body| try ct.phase0.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .altair => |body| try ct.altair.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_bellatrix => |body| try ct.bellatrix.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .blinded_bellatrix => |body| try ct.bellatrix.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_capella => |body| try ct.capella.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .blinded_capella => |body| try ct.capella.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_deneb => |body| try ct.deneb.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .blinded_deneb => |body| try ct.deneb.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_electra => |body| try ct.electra.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .blinded_electra => |body| try ct.electra.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_fulu => |body| try ct.fulu.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .blinded_fulu => |body| try ct.fulu.BlindedBeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_gloas => |body| try ct.gloas.BeaconBlockBody.value.hashTreeRoot(body, out),
-            .full_heze => |body| try ct.heze.BeaconBlockBody.value.hashTreeRoot(body, out),
-        };
-    }
-
-    pub fn isExecutionType(self: *const AnyBeaconBlockBody) bool {
-        return switch (self.*) {
-            .phase0 => false,
-            .altair => false,
-            else => true,
-        };
-    }
-
-    // phase0 fields
-    pub fn randaoReveal(self: *const AnyBeaconBlockBody) *const ct.primitive.BLSSignature.Type {
-        return switch (self.*) {
-            inline else => |body| &body.randao_reveal,
-        };
-    }
-
-    pub fn eth1Data(self: *const AnyBeaconBlockBody) !*const ct.phase0.Eth1Data.Type {
-        return switch (self.*) {
-            .full_heze => error.InvalidAtFork,
-            inline else => |body| &body.eth1_data,
-        };
-    }
-
-    pub fn graffiti(self: *const AnyBeaconBlockBody) *const ct.primitive.Bytes32.Type {
-        return switch (self.*) {
-            inline else => |body| &body.graffiti,
-        };
-    }
-
-    pub fn proposerSlashings(self: *const AnyBeaconBlockBody) []ProposerSlashing {
-        return switch (self.*) {
-            inline else => |body| body.proposer_slashings.items,
-        };
-    }
-
-    pub fn attesterSlashings(self: *const AnyBeaconBlockBody) AnyAttesterSlashings {
-        return switch (self.*) {
-            inline .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_deneb, .blinded_deneb => |body| .{ .phase0 = body.attester_slashings },
-            inline .full_electra, .blinded_electra, .full_fulu, .blinded_fulu => |body| .{ .electra = body.attester_slashings },
-            inline .full_gloas, .full_heze => |body| .{ .gloas = body.attester_slashings },
-        };
-    }
-
-    pub fn attestations(self: *const AnyBeaconBlockBody) AnyAttestations {
-        return switch (self.*) {
-            inline .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_deneb, .blinded_deneb => |body| .{ .phase0 = body.attestations },
-            inline .full_electra, .blinded_electra, .full_fulu, .blinded_fulu => |body| .{ .electra = body.attestations },
-            inline .full_gloas, .full_heze => |body| .{ .gloas = body.attestations },
-        };
-    }
-
-    pub fn deposits(self: *const AnyBeaconBlockBody) ![]Deposit {
-        return switch (self.*) {
-            .full_heze => error.InvalidAtFork,
-            inline else => |body| body.deposits.items,
-        };
-    }
-
-    pub fn voluntaryExits(self: *const AnyBeaconBlockBody) []SignedVoluntaryExit {
-        return switch (self.*) {
-            inline else => |body| body.voluntary_exits.items,
-        };
-    }
-
-    // altair fields
-    pub fn syncAggregate(self: *const AnyBeaconBlockBody) !*const ct.altair.SyncAggregate.Type {
-        return switch (self.*) {
-            .phase0 => return error.InvalidFork,
-            inline else => |body| &body.sync_aggregate,
-        };
-    }
+    full_izar: *ct.izar.BeaconBlockBody.Type,
 
     // bellatrix fields
     pub fn executionPayload(self: *const AnyBeaconBlockBody) !AnyExecutionPayload {
@@ -684,76 +530,17 @@ pub const AnyBeaconBlockBody = union(enum) {
         };
     }
 
-    pub fn executionPayloadHeader(self: *const AnyBeaconBlockBody) !AnyExecutionPayloadHeader {
-        return switch (self.*) {
-            .phase0, .altair => return error.InvalidFork,
-            .blinded_bellatrix => |body| .{ .bellatrix = body.execution_payload_header },
-            .blinded_capella => |body| .{ .capella = body.execution_payload_header },
-            .blinded_deneb => |body| .{ .deneb = body.execution_payload_header },
-            .blinded_electra => |body| .{ .deneb = body.execution_payload_header },
-            .blinded_fulu => |body| .{ .deneb = body.execution_payload_header },
-            else => return error.InvalidBlockType,
-        };
-    }
-
-    // capella fields
-    pub fn blsToExecutionChanges(self: *const AnyBeaconBlockBody) ![]SignedBLSToExecutionChange {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .blinded_bellatrix => error.InvalidFork,
-            inline else => |body| body.bls_to_execution_changes.items,
-        };
-    }
-
-    // deneb fields
-    // Gloas (ePBS): blob_kzg_commitments moved to ExecutionPayloadBid
-    pub fn blobKzgCommitments(self: *const AnyBeaconBlockBody) !*const ct.deneb.BlobKzgCommitments.Type {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_gloas, .full_heze => error.InvalidFork,
-            inline else => |body| &body.blob_kzg_commitments,
-        };
-    }
-
-    // electra fields
-    // Gloas (ePBS): execution_requests moved to ExecutionPayloadEnvelope
-    pub fn executionRequests(self: *const AnyBeaconBlockBody) !*const ct.electra.ExecutionRequests.Type {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_deneb, .blinded_deneb, .full_gloas, .full_heze => error.InvalidFork,
-            inline else => |body| &body.execution_requests,
-        };
-    }
-
-    pub fn depositRequests(self: *const AnyBeaconBlockBody) ![]DepositRequest {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_deneb, .blinded_deneb, .full_gloas, .full_heze => error.InvalidFork,
-            inline else => |body| body.execution_requests.deposits.items,
-        };
-    }
-
-    pub fn withdrawalRequests(self: *const AnyBeaconBlockBody) ![]WithdrawalRequest {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_deneb, .blinded_deneb, .full_gloas, .full_heze => error.InvalidFork,
-            inline else => |body| body.execution_requests.withdrawals.items,
-        };
-    }
-
-    pub fn consolidationRequests(self: *const AnyBeaconBlockBody) ![]ConsolidationRequest {
-        return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .blinded_bellatrix, .full_capella, .blinded_capella, .full_deneb, .blinded_deneb, .full_gloas, .full_heze => error.InvalidFork,
-            inline else => |body| body.execution_requests.consolidations.items,
-        };
-    }
-
     // gloas fields (ePBS)
     pub fn signedExecutionPayloadBidBlockHash(self: *const AnyBeaconBlockBody) !*const [32]u8 {
         return switch (self.*) {
-            inline .full_gloas, .full_heze => |body| &body.signed_execution_payload_bid.message.block_hash,
+            inline .full_gloas, .full_heze, .full_izar => |body| &body.signed_execution_payload_bid.message.block_hash,
             else => error.InvalidFork,
         };
     }
 
     pub fn signedExecutionPayloadBidParentBlockHash(self: *const AnyBeaconBlockBody) !*const [32]u8 {
         return switch (self.*) {
-            inline .full_gloas, .full_heze => |body| &body.signed_execution_payload_bid.message.parent_block_hash,
+            inline .full_gloas, .full_heze, .full_izar => |body| &body.signed_execution_payload_bid.message.parent_block_hash,
             else => error.InvalidFork,
         };
     }

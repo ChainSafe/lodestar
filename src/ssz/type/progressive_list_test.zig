@@ -8,6 +8,7 @@ const progressive = @import("progressive.zig");
 const FixedProgressiveListType = @import("progressive_list.zig").FixedProgressiveListType;
 const VariableProgressiveListType = @import("progressive_list.zig").VariableProgressiveListType;
 const UintType = @import("uint.zig").UintType;
+const isBasicType = @import("type_kind.zig").isBasicType;
 const FixedContainerType = @import("container.zig").FixedContainerType;
 const StructContainerType = @import("container.zig").StructContainerType;
 const FixedProgressiveContainerType = @import("progressive_container.zig").FixedProgressiveContainerType;
@@ -1006,6 +1007,46 @@ test "progressive limits should reject longer inputs before allocating" {
     var json_out = Fixed.default_value;
     defer json_out.deinit(std.testing.allocator);
     try std.testing.expectError(error.LengthOverLimit, Fixed.deserializeFromJson(std.testing.allocator, &scanner, &json_out));
+}
+
+test "progressive lists with a zero limit should only accept the empty list" {
+    const allocator = std.testing.allocator;
+    const Fixed = FixedProgressiveListType(UintType(64), .{ .limit = 0 });
+    const Variable = VariableProgressiveListType(Fixed, .{ .limit = 0 });
+    try std.testing.expectEqual(@as(usize, 0), Fixed.max_size);
+    try std.testing.expectEqual(@as(usize, 0), Variable.max_size);
+
+    var fixed = Fixed.default_value;
+    defer fixed.deinit(allocator);
+    try Fixed.bytes.toValue(allocator, &.{}, &fixed);
+    try std.testing.expectError(error.LengthOverLimit, Fixed.bytes.toValue(allocator, &@as([8]u8, @splat(0)), &fixed));
+
+    var variable = Variable.default_value;
+    defer variable.deinit(allocator);
+    try Variable.bytes.toValue(allocator, &.{}, &variable);
+    try std.testing.expectError(error.invalidOffsetCount, Variable.bytes.validate(&.{ 4, 0, 0, 0 }));
+
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+    const Pair = FixedContainerType(struct { a: UintType(64), b: UintType(64) });
+    inline for (.{ UintType(64), Pair }) |Element| {
+        const List = FixedProgressiveListType(Element, .{ .limit = 0 });
+        var view = try List.TreeView.init(allocator, &pool, try List.tree.fromValue(&pool, &List.default_value));
+        defer view.deinit();
+        try std.testing.expectError(error.LengthOverLimit, view.growTo(1));
+        if (comptime isBasicType(Element)) {
+            try std.testing.expectError(error.LengthOverLimit, view.push(0));
+        } else {
+            try std.testing.expectError(error.LengthOverLimit, view.pushValue(&Element.default_value));
+        }
+
+        var one: List.Type = .empty;
+        defer one.deinit(allocator);
+        try one.append(allocator, Element.default_value);
+        const one_root = try List.tree.fromValue(&pool, &one);
+        defer pool.unref(one_root);
+        try std.testing.expectError(error.LengthOverLimit, List.TreeView.init(allocator, &pool, one_root));
+    }
 }
 
 test "progressive limits should not change merkleization or serialization" {

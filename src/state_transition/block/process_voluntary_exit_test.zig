@@ -166,6 +166,7 @@ test "voluntary exit - early epoch" {
         test_state.config,
         test_state.cached_state.epoch_cache,
         test_state.cached_state.state.castToFork(.electra),
+        &test_state.cached_state.pq_registration_positions,
         &signed_exit,
         false,
         &diag,

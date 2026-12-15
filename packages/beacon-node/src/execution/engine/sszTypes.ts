@@ -335,6 +335,7 @@ export const engineSszTypes = {
   [ForkName.fulu]: fulu,
   [ForkName.gloas]: gloas,
   [ForkName.heze]: gloas,
+  [ForkName.izar]: gloas,
 };
 
 export type PayloadStatusSsz = ValueOf<typeof PayloadStatus>;
@@ -342,7 +343,7 @@ export type PayloadStatusSsz = ValueOf<typeof PayloadStatus>;
 /** Fork names accepted in the `Eth-Execution-Version` header */
 export type ExecutionForkName = "paris" | "shanghai" | "cancun" | "prague" | "osaka" | "amsterdam";
 
-/** Heze has no execution fork name in the spec yet, auto mode serves it over JSON-RPC and ssz mode fails the call */
+/** Heze and Izar have no execution fork name in the spec yet, auto mode serves them over JSON-RPC and ssz mode fails the call */
 export const executionForkName: Record<ForkPostBellatrix, ExecutionForkName | null> = {
   [ForkName.bellatrix]: "paris",
   [ForkName.capella]: "shanghai",
@@ -351,6 +352,7 @@ export const executionForkName: Record<ForkPostBellatrix, ExecutionForkName | nu
   [ForkName.fulu]: "osaka",
   [ForkName.gloas]: "amsterdam",
   [ForkName.heze]: null,
+  [ForkName.izar]: null,
 };
 
 export enum PayloadStatusCode {

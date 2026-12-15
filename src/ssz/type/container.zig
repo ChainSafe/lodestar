@@ -479,7 +479,6 @@ pub fn VariableContainerType(comptime ST: type) type {
         pub const max_size: usize = _max_size;
         pub const field_offsets: [fields.len]usize = _offsets;
         pub const fixed_end: usize = _fixed_end;
-        pub const fixed_count: usize = _fixed_count;
         pub const chunk_count: usize = fields.len;
         pub const chunk_depth: u8 = maxChunksToDepth(chunk_count);
 

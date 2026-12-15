@@ -582,14 +582,14 @@ pub fn getShufflingDecisionRoot(self: *BeaconStateView, epoch_arg: js.Number) !j
     return rootToHexString(&root);
 }
 
-pub fn previousProposers(self: *BeaconStateView) !?js.Array {
+pub fn previousProposers(self: *BeaconStateView) !js.Array {
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
     if (cached_state.epoch_cache.proposers_prev_epoch) |*proposers| {
         return .{ .val = try numberSliceToNapiValue(env, u64, proposers, .{}) };
     }
-    return null;
+    return jsNullAs(js.Array);
 }
 
 pub fn currentProposers(self: *BeaconStateView) !js.Array {
@@ -599,14 +599,19 @@ pub fn currentProposers(self: *BeaconStateView) !js.Array {
     return .{ .val = try numberSliceToNapiValue(env, u64, &cached_state.epoch_cache.proposers, .{}) };
 }
 
-pub fn nextProposers(self: *BeaconStateView) !?js.Array {
+pub fn nextProposers(self: *BeaconStateView) !js.Array {
+    var diagnostics: st.Diagnostics = .{};
     const env = js.env();
     const cached_state = try self.acquireState();
     defer self.finishState();
-    if (cached_state.epoch_cache.proposers_next_epoch) |*proposers| {
-        return .{ .val = try numberSliceToNapiValue(env, u64, proposers, .{}) };
-    }
-    return null;
+    const epoch_cache = cached_state.epoch_cache;
+    const proposers = epoch_cache.proposers_next_epoch orelse return throwStfValidationError(
+        &diagnostics,
+        error.NullNextProposersPreFulu,
+        "requested_epoch={d} cache_epoch={d}",
+        .{ epoch_cache.epoch + 1, epoch_cache.epoch },
+    );
+    return .{ .val = try numberSliceToNapiValue(env, u64, &proposers, .{}) };
 }
 
 /// Get the beacon proposer for a given slot.
@@ -927,7 +932,7 @@ pub fn isExecutionEnabled(self: *BeaconStateView, block: js.Value) !js.Boolean {
     if (fork_seq.lt(.bellatrix)) return js.Boolean.from(false);
 
     const merge_complete: bool = switch (fork_seq) {
-        inline .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze => |f| st.isMergeTransitionComplete(f, cached_state.state.castToFork(f)),
+        inline .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze, .izar => |f| st.isMergeTransitionComplete(f, cached_state.state.castToFork(f)),
         else => unreachable,
     };
     if (merge_complete) return js.Boolean.from(true);
@@ -1681,7 +1686,7 @@ fn gloasFieldValue(self: *BeaconStateView, comptime field: []const u8) !napi.Val
     const cached_state = try self.acquireState();
     defer self.finishState();
     return switch (cached_state.state.*) {
-        inline .gloas, .heze => |state, f| blk: {
+        inline .gloas, .heze, .izar => |state, f| blk: {
             const ST = fork_types.ForkTypes(f).BeaconState.getFieldType(field);
             var value = ST.default_value;
             defer if (comptime @hasDecl(ST.value, "deinit")) ST.value.deinit(cached_state.allocator, &value);
@@ -1722,7 +1727,7 @@ pub fn getBuilder(self: *BeaconStateView, index_arg: js.Number) !js.Value {
     defer self.finishState();
     const index = index_arg.toSafeInteger() catch return error.InvalidBuilderIndex;
     var builders = switch (cached_state.state.*) {
-        inline .gloas, .heze => |state| try state.getReadonly("builders"),
+        inline .gloas, .heze, .izar => |state| try state.getReadonly("builders"),
         else => return error.InvalidAtFork,
     };
     var view = try builders.getReadonly(index);
@@ -1737,7 +1742,7 @@ pub fn canBuilderCoverBid(self: *BeaconStateView, builder_index: js.Number, bid_
     const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
     const amount = bid_amount.toSafeInteger() catch return error.InvalidBidAmount;
     return switch (cached_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
+        inline .gloas, .heze, .izar => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
         else => error.InvalidAtFork,
     };
 }
@@ -1747,7 +1752,7 @@ pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.
     defer self.finishState();
     const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
     return switch (cached_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
+        inline .gloas, .heze, .izar => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
         else => error.InvalidAtFork,
     };
 }
@@ -1759,7 +1764,7 @@ fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: 
     if (epoch_value + 1 < current_epoch or epoch_value > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.EpochOutOfRange;
     const epoch_offset = epoch_value + 1 - current_epoch;
     var window = switch (cached_state.state.*) {
-        inline .gloas, .heze => |state| try state.getReadonly("ptc_window"),
+        inline .gloas, .heze, .izar => |state| try state.getReadonly("ptc_window"),
         else => return error.InvalidAtFork,
     };
     var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
@@ -1824,24 +1829,28 @@ pub fn withParentPayloadApplied(self: *BeaconStateView, execution_requests_bytes
         );
     }
     const allocator = cached_state.allocator;
-    var requests = ct.gloas.ExecutionRequests.default_value;
-    defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
-    try ct.gloas.ExecutionRequests.bytes.toValue(allocator, try execution_requests_bytes.toSlice(), &requests);
-    const post_state = try cached_state.clone(allocator, .{ .transfer_cache = false });
-    errdefer {
-        post_state.deinit();
-        allocator.destroy(post_state);
-    }
-    switch (post_state.state.forkSeq()) {
-        inline .gloas, .heze => |f| st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err),
+    const raw_bytes = try execution_requests_bytes.toSlice();
+    switch (cached_state.state.forkSeq()) {
+        inline .gloas, .heze, .izar => |f| {
+            const ExecutionRequests = fork_types.ForkTypes(f).ExecutionRequests;
+            var requests = ExecutionRequests.default_value;
+            defer ExecutionRequests.value.deinit(allocator, &requests);
+            try ExecutionRequests.bytes.toValue(allocator, raw_bytes, &requests);
+            const post_state = try cached_state.clone(allocator, .{ .transfer_cache = false });
+            errdefer {
+                post_state.deinit();
+                allocator.destroy(post_state);
+            }
+            st.applyParentExecutionPayload(f, allocator, js.io(), post_state.config, post_state.epoch_cache, post_state.state.castToFork(f), &post_state.pq_registration_positions, &requests, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
+            try post_state.state.commit();
+            return .{
+                .cached_state = post_state,
+                .pool_rc = self.pool_rc.?.ref(),
+                .config_rc = self.config_rc.?.ref(),
+            };
+        },
         else => unreachable,
     }
-    try post_state.state.commit();
-    return .{
-        .cached_state = post_state,
-        .pool_rc = self.pool_rc.?.ref(),
-        .config_rc = self.config_rc.?.ref(),
-    };
 }
 
 // --- API-only methods (used by beacon-node rewards endpoints) ---
@@ -2137,7 +2146,7 @@ pub fn getExpectedWithdrawals(self: *BeaconStateView) !js.Value {
     };
 
     switch (fork_seq) {
-        inline .capella, .deneb, .electra, .fulu, .gloas, .heze => |f| {
+        inline .capella, .deneb, .electra, .fulu, .gloas, .heze, .izar => |f| {
             st.getExpectedWithdrawals(
                 f,
                 cached_state.epoch_cache,

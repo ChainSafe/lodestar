@@ -12,7 +12,6 @@ const isFixedType = @import("../type/type_kind.zig").isFixedType;
 const canMemcpySsz = @import("../type/type_kind.zig").canMemcpySsz;
 const progressive = @import("../type/progressive.zig");
 
-const tree_view_root = @import("root.zig");
 const TreeViewState = @import("utils/tree_view_state.zig").TreeViewState;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -335,10 +334,6 @@ pub fn BasicPackedChunks(
         }
 
         fn populateAllNodes(self: *Self, chunk_count: usize) !void {
-            // ChunkedLeaf path doesn't pre-populate per-chunk Ids; getAllInto walks chunked leaves
-            // directly. No-op to keep external API stable.
-            if (comptime use_chunked_leaf) return;
-
             if (chunk_count == 0) return;
 
             const nodes = try self.state.allocator.alloc(Node.Id, chunk_count);
@@ -353,14 +348,6 @@ pub fn BasicPackedChunks(
                     gop.value_ptr.* = node;
                 }
             }
-        }
-
-        pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
-            return self.state.getChildNode(gindex);
-        }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
         }
 
         pub fn setLength(self: *Self, length: usize) !void {
@@ -597,14 +584,6 @@ pub fn CompositeChunks(
             }
 
             return values;
-        }
-
-        pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
-            return self.state.getChildNode(gindex);
-        }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
         }
 
         pub fn setLength(self: *Self, length: usize) !void {

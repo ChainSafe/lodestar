@@ -14,6 +14,7 @@ for SSZ deserialization in Lodestar.
 | `ssz_bitvector`        | `fuzz-ssz_bitvector`        | BitVector(4/32/64/512)                                                                                                      |
 | `ssz_bytelist`         | `fuzz-ssz_bytelist`         | ByteList(32/256/1024)                                                                                                       |
 | `ssz_containers`       | `fuzz-ssz_containers`       | Fork, Checkpoint, Eth1Data, Attestation, etc.                                                                               |
+| `ssz_signed_block`     | `fuzz-ssz_signed_block`     | SignedBeaconBlock and SignedBlindedBeaconBlock of every fork: round trip, root from value equals root from bytes            |
 | `ssz_lists`            | `fuzz-ssz_lists`            | FixedList(Uint64/32/Bool), VariableList(ByteList)                                                                           |
 | `ssz_chunked_leaf_set` | `fuzz-ssz_chunked_leaf_set` | FixedList(Uint64, chunked_leaf=true): replay set/commit/get op stream, assert root equivalence against fromValue(reference) |
 
@@ -338,7 +339,9 @@ docker run --rm -i --init --entrypoint /opt/fuzz/bin/fuzz-ssz_basic \
 ## Adding a New Target
 
 1. Create `src/fuzz_<name>.zig` exporting `zig_fuzz_init` and
-   `zig_fuzz_test` with `callconv(.c)`.
+   `zig_fuzz_test` with `callconv(.c)`, and declaring
+   `pub const panic = @import("panic.zig").panic;`. Allocate large buffers in
+   `zig_fuzz_init`, not as globals.
 2. Add the name to the `fuzzers` array in `build.zig`. If the target links
    against blst (i.e. it uses BLS operations), set extra_libs if you're facing similar situation that bls has: e.g., `.extra_libs = &.{dep_blst.artifact("blst")}`.
 3. Create `corpus/<name>-initial/` with hand-crafted seed files.

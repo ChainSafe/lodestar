@@ -8,6 +8,7 @@ const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
@@ -25,6 +26,7 @@ pub fn slashValidator(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
+    pq_registration_positions: *PqRegistrationPositionsCache,
     slashed_index: ValidatorIndex,
     whistle_blower_index: ?ValidatorIndex,
     diag: ?*Diagnostics,
@@ -37,7 +39,7 @@ pub fn slashValidator(
     var validator = try validators.get(@intCast(slashed_index));
 
     // TODO: Bellatrix initiateValidatorExit validators.update() with the one below
-    try initiateValidatorExit(fork, config, epoch_cache, state, validator, slashed_index, diag);
+    try initiateValidatorExit(fork, config, epoch_cache, state, pq_registration_positions, validator, slashed_index, diag);
 
     try validator.set("slashed", true);
     var latest_block_header = try state.latestBlockHeader();
@@ -66,14 +68,14 @@ pub fn slashValidator(
         .phase0 => preset.MIN_SLASHING_PENALTY_QUOTIENT,
         .altair => preset.MIN_SLASHING_PENALTY_QUOTIENT_ALTAIR,
         .bellatrix, .capella, .deneb => preset.MIN_SLASHING_PENALTY_QUOTIENT_BELLATRIX,
-        .electra, .fulu, .gloas, .heze => preset.MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA,
+        .electra, .fulu, .gloas, .heze, .izar => preset.MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA,
     };
 
     try decreaseBalance(fork, state, slashed_index, @divFloor(effective_balance, min_slashing_penalty_quotient));
 
     // apply proposer and whistleblower rewards
     const whistleblower_reward = switch (fork) {
-        .electra, .fulu, .gloas, .heze => @divFloor(effective_balance, preset.WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA),
+        .electra, .fulu, .gloas, .heze, .izar => @divFloor(effective_balance, preset.WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA),
         else => @divFloor(effective_balance, preset.WHISTLEBLOWER_REWARD_QUOTIENT),
     };
 

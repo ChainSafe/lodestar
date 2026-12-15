@@ -321,7 +321,7 @@ export async function importBlock(
   // 5. Compute head. If new head, immediately stateCache.setHeadState()
 
   const oldHead = this.forkChoice.getHead();
-  const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.importBlock);
+  const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.importBlock, postState);
   const currFinalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
 
   // Prune the gloas payload-envelope cache below the new head's parent so it stays bounded during
@@ -345,8 +345,6 @@ export async function importBlock(
   }
 
   if (newHead.blockRoot !== oldHead.blockRoot) {
-    this.onHeadChanged(oldHead, newHead, postState);
-
     const delaySec = this.clock.secFromSlot(newHead.slot);
     if (this.metrics) {
       // Only track "recent" blocks. Otherwise sync can distort this metrics heavily.
