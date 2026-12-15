@@ -8,7 +8,7 @@
 //! The fast list consists of 'nodes we are not sure about'. These can be nodes
 //! that are new, changed their address or missed their last check.
 //!
-//! The slow list consissts of nodes that answered their last check. We trust
+//! The slow list consists of nodes that answered their last check. We trust
 //! them more as a result.
 //!
 //! Each list has its own timer, up to 3 seconds for the fast list, up to 9 seconds for the slow list.
