@@ -35,6 +35,7 @@ import {SyncCommitteeService} from "./services/syncCommittee.js";
 import {SyncingStatusTracker} from "./services/syncingStatusTracker.js";
 import {
   Signer,
+  SignerType,
   ValidatorProposerConfig,
   ValidatorStore,
   defaultOptions,
@@ -42,6 +43,7 @@ import {
   getDefaultBuilderSelection,
 } from "./services/validatorStore.js";
 import {ISlashingProtection, Interchange, InterchangeFormatVersion} from "./slashingProtection/index.js";
+import {XmssLeafStore, prepareXmssLeafRecords} from "./slashingProtection/xmssLeaf.js";
 import {LodestarValidatorDatabaseController, ProcessShutdownCallback, PubkeyHex} from "./types.js";
 import {getLoggerVc} from "./util/index.js";
 
@@ -88,6 +90,8 @@ export type ValidatorOptions = {
   payloadLocal?: boolean;
   externalSigner?: ExternalSignerOptions;
   clock?: ClockOptions;
+  /** Create the leaf records of XMSS keys without one, only safe for keys that never signed */
+  initXmssLeafRecords?: boolean;
 };
 
 // TODO: Extend the timeout, and let it be customizable
@@ -234,6 +238,17 @@ export class Validator {
         )
       : null;
 
+    const xmssLeafStore = new XmssLeafStore(db);
+    const xmssPubkeys = signers.flatMap((signer) =>
+      signer.type === SignerType.LocalXmss ? [signer.xmssKey.publicKey()] : []
+    );
+    if (xmssPubkeys.length > 0) {
+      const {initialized} = await prepareXmssLeafRecords(xmssLeafStore, xmssPubkeys, opts.initXmssLeafRecords ?? false);
+      if (initialized > 0) {
+        logger.warn("Initialized XMSS leaf records, only safe for keys that never signed", {count: initialized});
+      }
+    }
+
     const validatorStore = await ValidatorStore.init(
       {
         config,
@@ -241,6 +256,7 @@ export class Validator {
         indicesService,
         doppelgangerService,
         metrics,
+        xmssLeafStore,
       },
       signers,
       valProposerConfig

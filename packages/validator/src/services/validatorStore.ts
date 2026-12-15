@@ -3,6 +3,8 @@ import {routes} from "@lodestar/api";
 import {BuilderConfigData, BuilderEntryConfig} from "@lodestar/api/keymanager";
 import {BeaconConfig} from "@lodestar/config";
 import {SecretKey} from "@lodestar/native/blst";
+import {VrfTree} from "@lodestar/native/vrf";
+import {XmssSecretKey} from "@lodestar/native/xmss";
 import {
   DOMAIN_AGGREGATE_AND_PROOF,
   DOMAIN_APPLICATION_BUILDER,
@@ -17,8 +19,10 @@ import {
   DOMAIN_SELECTION_PROOF,
   DOMAIN_SYNC_COMMITTEE,
   DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
+  ForkAll,
   ForkSeq,
   MAX_BUILDER_AUTH_DATA_SIZE,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   ZERO_HASH,
@@ -48,6 +52,7 @@ import {
   altair,
   bellatrix,
   gloas,
+  izar,
   phase0,
   ssz,
 } from "@lodestar/types";
@@ -55,11 +60,13 @@ import {fromHex, isValidAsciiHttpUrl, toHex, toPubkeyHex, toRootHex} from "@lode
 import {Metrics} from "../metrics.js";
 import {ISlashingProtection, InvalidBlockError, InvalidBlockErrorCode} from "../slashingProtection/index.js";
 import {assertValidAttestationEpochs} from "../slashingProtection/utils.js";
+import {XmssLeafStore} from "../slashingProtection/xmssLeaf.js";
 import {PubkeyHex} from "../types.js";
 import {SignableMessage, SignableMessageType, externalSignerPostSignature} from "../util/externalSignerClient.js";
 import {isValidatePubkeyHex} from "../util/format.js";
 import {LoggerVc} from "../util/logger.js";
 import {getVoluntaryExitDomainSlot} from "../util/voluntaryExit.js";
+import {toValidatorPubkey, xmssMessage} from "../util/xmss.js";
 import {DoppelgangerService} from "./doppelgangerService.js";
 import {IndicesService} from "./indices.js";
 
@@ -69,6 +76,7 @@ type ExecutionAddress = string;
 export enum SignerType {
   Local,
   Remote,
+  LocalXmss,
 }
 
 export type SignerLocal = {
@@ -80,6 +88,13 @@ export type SignerRemote = {
   type: SignerType.Remote;
   url: string;
   pubkey: PubkeyHex;
+};
+
+/** Signs from Izar on, named by the 48-byte form of its XMSS public key */
+export type SignerLocalXmss = {
+  type: SignerType.LocalXmss;
+  xmssKey: XmssSecretKey;
+  vrfTree: VrfTree;
 };
 
 type DefaultProposerConfig = {
@@ -133,6 +148,7 @@ export type ValidatorStoreModules = {
   indicesService: IndicesService;
   doppelgangerService: DoppelgangerService | null;
   metrics: Metrics | null;
+  xmssLeafStore?: XmssLeafStore | null;
 };
 
 /**
@@ -150,8 +166,9 @@ type BuilderData = {
  * Validator entity capable of producing signatures. Either:
  * - local: With BLS secret key
  * - remote: With data to contact a remote signer
+ * - local XMSS: With XMSS secret key and VRF tree, from Izar on
  */
-export type Signer = SignerLocal | SignerRemote;
+export type Signer = SignerLocal | SignerRemote | SignerLocalXmss;
 
 type ValidatorData = ProposerConfig & {
   signer: Signer;
@@ -176,6 +193,15 @@ export const defaultOptions = {
 };
 
 export const MAX_BUILDER_BOOST_FACTOR = 2n ** 64n - 1n;
+
+/** From Izar on, the RANDAO reveal is a VRF proof and there are no aggregates, sync committees or signed exits */
+const XMSS_SIGNABLE_MESSAGE_TYPES = new Set<SignableMessageType>([
+  SignableMessageType.BLOCK_V2,
+  SignableMessageType.ATTESTATION,
+  SignableMessageType.EXECUTION_PAYLOAD_ENVELOPE,
+  SignableMessageType.PAYLOAD_ATTESTATION_MESSAGE,
+  SignableMessageType.PROPOSER_PREFERENCES,
+]);
 
 /** Pre-Gloas there is no in-protocol builder so the default is local-only, post-Gloas bids are used */
 export function getDefaultBuilderSelection(isPostGloas: boolean): routes.validator.BuilderSelection {
@@ -212,6 +238,7 @@ export class ValidatorStore {
   private readonly indicesService: IndicesService;
   private readonly doppelgangerService: DoppelgangerService | null;
   private readonly metrics: Metrics | null;
+  private readonly xmssLeafStore: XmssLeafStore | null;
 
   private readonly validators = new Map<PubkeyHex, ValidatorData>();
   /** Initially true because there are no validators */
@@ -219,12 +246,13 @@ export class ValidatorStore {
   private readonly defaultProposerConfig: DefaultProposerConfig;
 
   constructor(modules: ValidatorStoreModules, valProposerConfig: ValidatorProposerConfig) {
-    const {config, slashingProtection, indicesService, doppelgangerService, metrics} = modules;
+    const {config, slashingProtection, indicesService, doppelgangerService, metrics, xmssLeafStore} = modules;
     this.config = config;
     this.slashingProtection = slashingProtection;
     this.indicesService = indicesService;
     this.doppelgangerService = doppelgangerService;
     this.metrics = metrics;
+    this.xmssLeafStore = xmssLeafStore ?? null;
 
     const defaultConfig = valProposerConfig.defaultConfig;
     const builderBoostFactor = defaultConfig.builder?.boostFactor ?? defaultOptions.builderBoostFactor;
@@ -675,10 +703,10 @@ export class ValidatorStore {
 
   async signBlock(
     pubkey: BLSPubkey,
-    blindedOrFull: BeaconBlock | BlindedBeaconBlock,
+    blindedOrFull: BeaconBlock<ForkAll> | BlindedBeaconBlock,
     dutySlot: Slot,
     logger?: LoggerVc
-  ): Promise<SignedBeaconBlock | SignedBlindedBeaconBlock> {
+  ): Promise<SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock> {
     if (blindedOrFull.slot !== dutySlot) {
       throw new InvalidBlockError({code: InvalidBlockErrorCode.SLOT_MISMATCH, slot: blindedOrFull.slot, dutySlot});
     }
@@ -688,8 +716,12 @@ export class ValidatorStore {
 
     const signingSlot = blindedOrFull.slot;
     const domain = this.config.getDomain(signingSlot, DOMAIN_BEACON_PROPOSER);
-    const blockRoot = blindedOrFullBlockHashTreeRoot(this.config, blindedOrFull);
+    // Izar blocks are never blinded, and only local XMSS keys sign them
+    const preIzarBlock = blindedOrFull as BeaconBlock | BlindedBeaconBlock;
     // Don't use `computeSigningRoot()` here to compute the objectRoot in typesafe function blindedOrFullBlockHashTreeRoot()
+    const blockRoot = isForkPostIzar(this.config.getForkName(signingSlot))
+      ? this.config.getForkTypes(signingSlot).BeaconBlock.hashTreeRoot(blindedOrFull)
+      : blindedOrFullBlockHashTreeRoot(this.config, preIzarBlock);
     const signingRoot = ssz.phase0.SigningData.hashTreeRoot({objectRoot: blockRoot, domain});
 
     logger?.debug("Signing the block proposal", {
@@ -707,13 +739,13 @@ export class ValidatorStore {
 
     const signableMessage: SignableMessage = {
       type: SignableMessageType.BLOCK_V2,
-      data: blindedOrFull,
+      data: preIzarBlock,
     };
 
     return {
       message: blindedOrFull,
       signature: await this.getSignature(pubkey, signingRoot, signingSlot, signableMessage),
-    } as SignedBeaconBlock | SignedBlindedBeaconBlock;
+    } as SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock;
   }
 
   async signExecutionPayloadEnvelope(
@@ -763,6 +795,16 @@ export class ValidatorStore {
     };
 
     return this.getSignature(pubkey, signingRoot, signingSlot, signableMessage);
+  }
+
+  /** The RANDAO reveal from Izar on: the VRF proof of the proposer for `slot` */
+  getVrfProof(pubkey: BLSPubkeyMaybeHex, slot: Slot): izar.VRFProof {
+    const pubkeyHex = typeof pubkey === "string" ? pubkey : toPubkeyHex(pubkey);
+    const signer = this.validators.get(pubkeyHex)?.signer;
+    if (signer?.type !== SignerType.LocalXmss) {
+      throw Error(`Validator pubkey ${pubkeyHex} has no VRF tree`);
+    }
+    return signer.vrfTree.proof(slot);
   }
 
   async signAttestation(
@@ -1010,6 +1052,9 @@ export class ValidatorStore {
     exitEpoch: Epoch,
     currentSlot: Slot
   ): Promise<phase0.SignedVoluntaryExit> {
+    if (isForkPostIzar(this.config.getForkName(currentSlot))) {
+      throw Error("Voluntary exits are not signed by the validator client from Izar on, see EIP-8531");
+    }
     const signingSlot = getVoluntaryExitDomainSlot(this.config, exitEpoch, currentSlot);
     const domain = this.config.getDomainForVoluntaryExit(signingSlot);
 
@@ -1164,6 +1209,10 @@ export class ValidatorStore {
       throw Error(`Validator pubkey ${pubkeyHex} not known`);
     }
 
+    if (signer.type === SignerType.LocalXmss || isForkPostIzar(this.config.getForkName(signingSlot))) {
+      return this.getXmssSignature(pubkeyHex, signer, signingRoot, signingSlot, signableMessage.type);
+    }
+
     switch (signer.type) {
       case SignerType.Local: {
         const timer = this.metrics?.localSignTime.startTimer();
@@ -1191,6 +1240,36 @@ export class ValidatorStore {
           timer?.();
         }
       }
+    }
+  }
+
+  private async getXmssSignature(
+    pubkeyHex: PubkeyHex,
+    signer: Signer,
+    signingRoot: Uint8Array,
+    signingSlot: Slot,
+    type: SignableMessageType
+  ): Promise<Uint8Array> {
+    if (!isForkPostIzar(this.config.getForkName(signingSlot))) {
+      throw Error(`XMSS keys only sign from Izar on, not ${type} of slot ${signingSlot}`);
+    }
+    if (!XMSS_SIGNABLE_MESSAGE_TYPES.has(type)) {
+      throw Error(`${type} is not signed by the validator client from Izar on`);
+    }
+    if (signer.type !== SignerType.LocalXmss) {
+      throw Error(`Validator pubkey ${pubkeyHex} has no XMSS key, which signs ${type} from Izar on`);
+    }
+    if (this.xmssLeafStore === null) {
+      throw Error("No XMSS leaf store to sign with XMSS keys");
+    }
+
+    const {xmssKey} = signer;
+    const leaf = await this.xmssLeafStore.nextLeaf(xmssKey.publicKey(), xmssKey.firstLeaf(), xmssKey.lastLeaf());
+    const timer = this.metrics?.localSignTime.startTimer();
+    try {
+      return await xmssKey.sign(xmssMessage(signingRoot), leaf);
+    } finally {
+      timer?.();
     }
   }
 
@@ -1254,5 +1333,8 @@ function getSignerPubkeyHex(signer: Signer): PubkeyHex {
         throw Error(`Bad format in RemoteSigner.pubkey ${signer.pubkey}`);
       }
       return signer.pubkey;
+
+    case SignerType.LocalXmss:
+      return toPubkeyHex(toValidatorPubkey(signer.xmssKey.publicKey()));
   }
 }

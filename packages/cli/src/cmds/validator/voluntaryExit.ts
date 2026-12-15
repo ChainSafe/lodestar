@@ -4,6 +4,7 @@ import inquirer from "inquirer";
 import {ApiClient, getClient} from "@lodestar/api";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {Signature} from "@lodestar/native/blst";
+import {isForkPostIzar} from "@lodestar/params";
 import {computeEpochAtSlot, computeSigningRoot, getCurrentSlot} from "@lodestar/state-transition";
 import {Epoch, Slot, ValidatorIndex, phase0, ssz} from "@lodestar/types";
 import {CliCommand, fromHex, toPubkeyHex} from "@lodestar/utils";
@@ -13,6 +14,7 @@ import {
   SignerType,
   externalSignerPostSignature,
   getVoluntaryExitDomainSlot,
+  toValidatorPubkey,
 } from "@lodestar/validator";
 import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
@@ -84,6 +86,11 @@ If no `pubkeys` are provided, it will exit all validators that have been importe
 
     // Set exitEpoch to current epoch if unspecified
     const currentSlot = getCurrentSlot(config, genesisTime);
+    if (isForkPostIzar(config.getForkName(currentSlot))) {
+      throw new YargsError(
+        "Voluntary exits are submitted to the voluntary exit system contract from Izar on (EIP-8531), not signed here"
+      );
+    }
     const exitEpoch = args.exitEpoch ?? computeEpochAtSlot(currentSlot);
 
     // Ignore lockfiles to allow exiting while validator client is running
@@ -281,5 +288,8 @@ function getSignerPubkeyHex(signer: Signer): string {
 
     case SignerType.Remote:
       return signer.pubkey;
+
+    case SignerType.LocalXmss:
+      return toPubkeyHex(toValidatorPubkey(signer.xmssKey.publicKey()));
   }
 }

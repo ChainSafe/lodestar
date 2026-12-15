@@ -2,8 +2,8 @@ import path from "node:path";
 import {deriveEth2ValidatorKeys, deriveKeyFromMnemonic} from "@chainsafe/bls-keygen";
 import {SecretKey} from "@lodestar/native/blst";
 import {interopSecretKey} from "@lodestar/state-transition";
-import {LogLevel, Logger, isValidHttpUrl} from "@lodestar/utils";
-import {Signer, SignerType, externalSignerGetKeys} from "@lodestar/validator";
+import {LogLevel, Logger, isValidHttpUrl, toPubkeyHex} from "@lodestar/utils";
+import {Signer, SignerType, externalSignerGetKeys, toValidatorPubkey} from "@lodestar/validator";
 import {GlobalArgs, defaultNetwork} from "../../../options/index.js";
 import {YargsError, assertValidPubkeysHex} from "../../../util/index.js";
 import {showProgress} from "../../../util/progress.js";
@@ -150,6 +150,9 @@ export function getSignerPubkeyHex(signer: Signer): string {
 
     case SignerType.Remote:
       return signer.pubkey;
+
+    case SignerType.LocalXmss:
+      return toPubkeyHex(toValidatorPubkey(signer.xmssKey.publicKey()));
   }
 }
 
