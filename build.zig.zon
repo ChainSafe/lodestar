@@ -9,6 +9,7 @@
         "build.zig.zon",
         "bench",
         "bindings",
+        "rust",
         "scripts",
         "src",
         "test",
@@ -337,6 +338,14 @@
             .root_source_file = "src/ere_verifier/root.zig",
             .imports = .{.ere},
         },
+        .xmss = .{
+            .root_source_file = "src/xmss/root.zig",
+            .imports = .{.constants},
+        },
+        .vrf = .{
+            .root_source_file = "src/vrf/root.zig",
+            .imports = .{.constants},
+        },
     },
     .executables = .{
         .download_era_files = .{
@@ -491,6 +500,8 @@
                     .metrics,
                     .hex,
                     .ere_verifier,
+                    .xmss,
+                    .vrf,
                     "zapi:zapi",
                 },
             },
@@ -524,6 +535,8 @@
         .fault_io = .{ .root_module = .fault_io },
         .udp = .{ .root_module = .udp },
         .ere_verifier = .{ .root_module = .ere_verifier },
+        .xmss = .{ .root_module = .xmss },
+        .vrf = .{ .root_module = .vrf },
         .bindings_allocator = .{
             .root_module = .{
                 .root_source_file = "bindings/napi/tracked_allocator.zig",

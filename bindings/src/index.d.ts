@@ -491,6 +491,9 @@ declare const bindings: {
 
 export default bindings;
 
+export * from "./vrf.js";
+export * from "./xmss.js";
+
 export interface SyncCommitteeRewardsBlock {
   slot: number;
   body: {
