@@ -301,7 +301,7 @@ pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, 
     }
 }
 
-fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validators_root: Root, out: *[32]u8) void {
+pub fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validators_root: Root, out: *[32]u8) void {
     var fork_data_root: [32]u8 = undefined;
     computeForkDataRoot(fork_version, genesis_validators_root, &fork_data_root);
     // 4 first bytes is domain_type

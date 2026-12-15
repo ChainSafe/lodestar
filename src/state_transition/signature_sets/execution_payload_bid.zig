@@ -21,7 +21,7 @@ pub fn getExecutionPayloadBidSigningRoot(
 
 test "execution payload bid signing domain follows bid slot across Gloas and Heze" {
     const preset = @import("preset").preset;
-    const computeDomain = @import("../utils/domain.zig").computeDomain;
+    const computeDomain = BeaconConfig.computeDomain;
     const chain_config = @import("config").minimal.chain_config.merge(.{
         .ALTAIR_FORK_EPOCH = 0,
         .BELLATRIX_FORK_EPOCH = 0,
@@ -44,7 +44,7 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
             bid.slot = slot;
             var signing_data: types.phase0.SigningData.Type = undefined;
             try ST.value.hashTreeRoot(&bid, &signing_data.object_root);
-            try computeDomain(
+            computeDomain(
                 c.DOMAIN_BEACON_BUILDER,
                 if (slot < fork_slot) before_version else after_version,
                 genesis_root,

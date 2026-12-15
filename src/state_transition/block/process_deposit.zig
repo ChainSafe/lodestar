@@ -15,7 +15,7 @@ const c = @import("constants");
 const preset = @import("preset").preset;
 const DOMAIN_DEPOSIT = c.DOMAIN_DEPOSIT;
 const ZERO_HASH = @import("constants").ZERO_HASH;
-const computeDomain = @import("../utils/domain.zig").computeDomain;
+const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const bls = @import("bls");
 const verify = @import("../utils/bls.zig").verify;
@@ -249,7 +249,7 @@ fn depositSigningRoot(
 
     // fork-agnostic domain since deposits are valid across forks
     var domain: Domain = undefined;
-    try computeDomain(DOMAIN_DEPOSIT, GENESIS_FORK_VERSION, ZERO_HASH, &domain);
+    computeDomain(DOMAIN_DEPOSIT, GENESIS_FORK_VERSION, ZERO_HASH, &domain);
     try computeSigningRoot(types.phase0.DepositMessage, &deposit_message, &domain, signing_root);
 }
 
