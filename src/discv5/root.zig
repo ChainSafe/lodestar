@@ -1,7 +1,8 @@
 //! DiscV5 node discovery.
 //!
-//! Engine owns protocol state and a seeded CSPRNG, with caller-supplied time. Transport owns its
-//! Engine, shared UDP sockets and bounded packet I/O. Lookup and Maintenance own discovery policy.
+//! Engine owns protocol state, routing table revalidation and a seeded CSPRNG, with caller-supplied
+//! time. Transport owns its Engine, shared UDP sockets and bounded packet I/O. Lookup owns discovery
+//! policy.
 
 pub const ActiveCalls = @import("ActiveCalls.zig");
 pub const Admission = @import("Admission.zig");
@@ -10,9 +11,9 @@ pub const driver = @import("driver.zig");
 pub const Transport = @import("Transport.zig");
 pub const Engine = @import("Engine.zig");
 pub const Lookup = @import("Lookup.zig");
-pub const Maintenance = @import("Maintenance.zig");
 pub const AddressVotes = @import("AddressVotes.zig");
 pub const OutboundResponse = @import("OutboundResponse.zig");
+pub const Revalidation = @import("Revalidation.zig");
 pub const RoutingTable = @import("RoutingTable.zig");
 pub const SessionStore = @import("SessionStore.zig");
 pub const identity = @import("identity/root.zig");
@@ -27,9 +28,9 @@ test {
     _ = driver;
     _ = Engine;
     _ = Lookup;
-    _ = Maintenance;
     _ = AddressVotes;
     _ = OutboundResponse;
+    _ = Revalidation;
     _ = RoutingTable;
     _ = SessionStore;
     _ = identity;

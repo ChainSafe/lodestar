@@ -18,10 +18,11 @@ pub fn step(transport: *Transport, io: std.Io, expired_calls_out: []ActiveCalls.
         std.debug.assert(limit.clock == .awake);
         if (limit.compare(.lt, deadline)) deadline = limit;
     }
-    if (transport.engine.nextDeadlineMs()) |ms| {
-        const limit: std.Io.Clock.Timestamp = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, ms) * std.time.ns_per_ms) };
-        if (limit.compare(.lt, deadline)) deadline = limit;
-    }
+    const engine_deadline: std.Io.Clock.Timestamp = .{
+        .clock = .awake,
+        .raw = .fromNanoseconds(@as(i96, transport.engine.nextDeadlineMs()) * std.time.ns_per_ms),
+    };
+    if (engine_deadline.compare(.lt, deadline)) deadline = engine_deadline;
     std.debug.assert(options.wait_max.nanoseconds >= 0);
     const wait_ns = @min(options.wait_max.nanoseconds, std.time.ns_per_s, @max(0, before_stamp.durationTo(deadline).raw.nanoseconds));
     const wait_ms: u64 = @intCast(@divCeil(wait_ns, std.time.ns_per_ms));

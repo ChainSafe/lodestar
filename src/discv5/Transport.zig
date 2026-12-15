@@ -5,7 +5,6 @@ const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const Lookup = @import("Lookup.zig");
-const Maintenance = @import("Maintenance.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
 const enr = @import("identity/enr.zig");
 const SocketPair = @import("udp").SocketPair;
@@ -31,7 +30,7 @@ pub const Error = Engine.Error || SocketPair.DatagramError ||
 
 pub const StartResult = struct { started: bool = false, failure: ?Error = null };
 
-pub const FailureStage = enum { receive, process };
+pub const FailureStage = enum { receive, process, revalidate };
 pub const Failure = struct { stage: FailureStage, cause: Error };
 
 pub const Accepted = union(enum) {
@@ -116,14 +115,16 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) E
     return .{ .started = true };
 }
 
-pub fn startMaintenance(self: *Transport, io: std.Io, maintenance: *Maintenance, now_ms: u64) (Error || Maintenance.Error)!StartResult {
-    const started = try maintenance.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
+/// Sends the next revalidation request if one is due. One that cannot be sent has failed, and only
+/// a local fault is an error.
+fn startRevalidation(self: *Transport, io: std.Io, now_ms: u64) Error!void {
+    const engine = &self.engine;
+    const started = try engine.revalidation.startNext(engine, self.sockets.mode(), &self.send_buffer, engine.randomRequestId(), now_ms) orelse return;
     self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
-        const failed = maintenance.onFailure(&self.engine, started.call.handle, now_ms, .local);
+        const failed = engine.revalidation.onFailure(engine, started.call.handle);
         std.debug.assert(failed);
-        return .{ .started = true, .failure = err };
+        if (err != error.DestinationUnreachable) return err;
     };
-    return .{ .started = true };
 }
 
 /// Failures tied to the destination collapse into `DestinationUnreachable`. A reply passes the
@@ -149,7 +150,8 @@ pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
 }
 
 /// Steps the protocol once: the owner calls this each loop turn with the current time and at most
-/// one received datagram. Expires timed-out requests, processes the datagram and sends its replies.
+/// one received datagram. Expires timed-out requests, processes the datagram, sends its replies and
+/// starts the revalidation request that is due.
 pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []ActiveCalls.Expired, input: Input) Error!AdvanceResult {
     if (expired_calls_out.len == 0) return error.MissingExpiryStorage;
     var result: AdvanceResult = .{
@@ -173,6 +175,10 @@ pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []A
     };
     if (datagram) |packet| self.processDatagram(io, packet, &result) catch |err| {
         result.failure = .{ .stage = .process, .cause = err };
+        return result;
+    };
+    self.startRevalidation(io, now_ms) catch |err| {
+        result.failure = .{ .stage = .revalidate, .cause = err };
     };
     return result;
 }

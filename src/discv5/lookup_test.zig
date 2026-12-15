@@ -39,7 +39,7 @@ test "lookup requests the target distance and adjacent buckets" {
 test "lookup uses active calls for bounded parallel queries" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    var seeds: [4]RoutingTable.Entry = undefined;
+    var seeds: [4]RoutingTable.Node = undefined;
     for (&seeds, 0..) |*seed, index| {
         seed.* = fakeEntry(@intCast(index + 1));
         installSession(&core, seed.peer, 0x55);
@@ -100,7 +100,7 @@ test "lookup uses active calls for bounded parallel queries" {
 test "lookup skips the busy closest peer and retries it after release" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
+    const seeds = [_]RoutingTable.Node{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
     for (&seeds) |*seed| installSession(&core, seed.peer, 0x55);
     var packet_buffer: [1_280]u8 = undefined;
     const request = message.Message{ .ping = .{
@@ -194,7 +194,7 @@ test "lookup rejects relayed private and low-port candidates" {
 test "lookup stops after the closest sixteen successful peers" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
+    var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
     for (&seeds, 0..) |*seed, index| {
         seed.* = fakeEntry(@intCast(index + 1));
         installSession(&core, seed.peer, 0x55);
@@ -246,7 +246,7 @@ fn matchesNode(context: *const anyopaque, record: *const enr.Record) bool {
 test "filtered lookup continues past sixteen unrelated successes and prioritizes matching records" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
+    var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
     for (&seeds, 0..) |*seed, index| {
         seed.* = fakeEntry(@intCast(index + 1));
         installSession(&core, seed.peer, 0x55);
@@ -280,7 +280,7 @@ test "filtered lookup continues past sixteen unrelated successes and prioritizes
 test "filtered lookup stops at its query budget after retiring pending calls" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2), fakeEntry(3), fakeEntry(4) };
+    const seeds = [_]RoutingTable.Node{ fakeEntry(1), fakeEntry(2), fakeEntry(3), fakeEntry(4) };
     for (&seeds) |*seed| installSession(&core, seed.peer, 0x55);
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
@@ -363,7 +363,7 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
-fn budgetEntry(id: u16) RoutingTable.Entry {
+fn budgetEntry(id: u16) RoutingTable.Node {
     var entry = fakeEntry(1);
     std.mem.writeInt(u16, entry.peer.node_id[30..32], id, .big);
     entry.record.node_id = entry.peer.node_id;
@@ -418,7 +418,7 @@ fn completeNodes(
     try std.testing.expectEqual(started.peer.node_id, consumed.responder.?.node_id);
 }
 
-fn fakeEntry(id: u8) RoutingTable.Entry {
+fn fakeEntry(id: u8) RoutingTable.Node {
     const peer = types.Endpoint{
         .node_id = nodeId(id),
         .address = address4(203, id, 1, 1, 9_000 + @as(u16, id)),
@@ -481,7 +481,7 @@ test "lookup skips unreachable IPv6 candidates without consuming call capacity" 
     for ([_]bool{ false, true }) |enabled| {
         var core = try initEngine();
         defer core.deinit(std.testing.allocator);
-        var seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2) };
+        var seeds = [_]RoutingTable.Node{ fakeEntry(1), fakeEntry(2) };
         seeds[0].peer.address = test_support.address6(.{ 0x20, 1 } ++ @as([13]u8, @splat(0)) ++ .{1}, 9000);
         seeds[0].record = fakeRecord(seeds[0].peer.node_id, seeds[0].peer.address, 1);
         for (seeds) |seed| installSession(&core, seed.peer, 0x55);
@@ -565,7 +565,7 @@ test "dual lookup retries the alternate signed seed endpoint and confirms its ex
     for ([_]types.Mode{ .ip4, .ip6 }) |first_family| {
         var core = try initEngine();
         defer core.deinit(std.testing.allocator);
-        const seed: RoutingTable.Entry = .{
+        const seed: RoutingTable.Node = .{
             .peer = .{ .node_id = record.node_id, .address = record.endpointFor(first_family).? },
             .record = record,
             .last_verified_ms = 0,
@@ -596,7 +596,7 @@ test "dual lookup does not fall back to a seed endpoint with port zero" {
     const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 0);
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seed: RoutingTable.Entry = .{
+    const seed: RoutingTable.Node = .{
         .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip4).? },
         .record = record,
         .last_verified_ms = 0,
@@ -619,7 +619,7 @@ test "a local failure requeues the candidate on the same endpoint within the que
     const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seed: RoutingTable.Entry = .{
+    const seed: RoutingTable.Node = .{
         .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip4).? },
         .record = record,
         .last_verified_ms = 0,
@@ -703,7 +703,7 @@ test "lookup evaluates each eligible filter once per selection and refreshes it 
     };
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
+    const seeds = [_]RoutingTable.Node{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
     for (&seeds) |*seed| installSession(&core, seed.peer, 0x55);
     var operation: Lookup = undefined;
     var candidates: Lookup.Candidates = undefined;
@@ -749,7 +749,7 @@ test "lookup ignores stale handles and releases owned calls on failure" {
 test "lookup keeps one candidate for a record returned by two peers" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seeds = [_]RoutingTable.Entry{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
+    const seeds = [_]RoutingTable.Node{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
     for (seeds) |seed| installSession(&core, seed.peer, 0x55);
     var candidates: Lookup.Candidates = undefined;
     var operation: Lookup = undefined;
@@ -800,7 +800,7 @@ test "lookup ignores a signed NODES record without an IP address" {
     }
 }
 
-test "a lookup response does not bring back an entry its newer record superseded" {
+test "a lookup response does not bring back an entry removed while the call was in flight" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const seed = fakeEntry(2);
@@ -818,8 +818,7 @@ test "a lookup response does not bring back an entry its newer record superseded
     const id = try message.RequestId.init(&.{1});
     const started = (try lookup.startNext(&core, &out, id, 1)).?;
 
-    const full = address4(198, 51, 100, 9, 9_000);
-    try std.testing.expectError(error.AddressLimit, core.routing.upsertContact(&.{ .node_id = seed.peer.node_id, .address = full }, &fakeRecord(seed.peer.node_id, full, 2)));
+    core.routing.failed(&seed.peer.node_id);
     try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
 
     try completeNodes(&core, &lookup, started, id, &.{}, 2);
@@ -830,7 +829,7 @@ test "a lasting local failure on one family lets the lookup query the other fami
     const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const closest: RoutingTable.Entry = .{
+    const closest: RoutingTable.Node = .{
         .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip6).? },
         .record = record,
         .last_verified_ms = 0,
@@ -913,7 +912,7 @@ test "local failures on both families requeue a candidate once on each before it
     const record = try dualRecord(.{ 203, 0, 113, 9 }, .{ 0x26, 6, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, 9000);
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
-    const seed: RoutingTable.Entry = .{
+    const seed: RoutingTable.Node = .{
         .peer = .{ .node_id = record.node_id, .address = record.endpointFor(.ip6).? },
         .record = record,
         .last_verified_ms = 0,

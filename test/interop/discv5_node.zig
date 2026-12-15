@@ -2,7 +2,7 @@
 //!
 //! Usage: discv5_interop_node <ip>[,<ip6>] <port> [bootnode-enr] [secret-key]
 //!
-//! Prints the local ENR on stdout, then serves with default protocol and maintenance policy
+//! Prints the local ENR on stdout, then serves with default protocol and revalidation policy
 //! until killed. A second address binds both families on the same port number. The secret key
 //! is 64 hex digits and random when absent. Every TALKREQ gets an empty TALKRESP, which the
 //! spec requires for an unknown protocol. With a bootnode, the node also runs a lookup toward a
@@ -15,9 +15,9 @@ const discv5 = @import("discv5");
 const udp = @import("udp");
 
 const ActiveCalls = discv5.ActiveCalls;
+const AddressVotes = discv5.AddressVotes;
 const Engine = discv5.Engine;
 const Lookup = discv5.Lookup;
-const Maintenance = discv5.Maintenance;
 const RoutingTable = discv5.RoutingTable;
 const Transport = discv5.Transport;
 const enr = discv5.identity.enr;
@@ -35,9 +35,10 @@ const enr_text_size_max = enr_text_prefix.len +
 
 const Node = struct {
     transport: Transport,
-    maintenance: Maintenance,
+    votes: AddressVotes,
     lookup: Lookup,
     lookup_active: bool,
+    bootnode: ?enr.Record,
     /// Null without a bootnode: the node then only answers and maintains.
     lookup_due_ms: ?u64,
     candidates: Lookup.Candidates,
@@ -47,8 +48,6 @@ const Node = struct {
     fn step(self: *Node, io: std.Io, expired: []ActiveCalls.Expired) !void {
         const now_ms = Transport.monotonicMilliseconds(io);
         self.logRouting(now_ms);
-        const probe = try self.transport.startMaintenance(io, &self.maintenance, now_ms);
-        if (probe.failure) |err| log.info("probe_unsent now_ms={d} reason={s}", .{ now_ms, @errorName(err) });
         try self.advanceLookup(io, now_ms);
 
         const result = try discv5.driver.step(&self.transport, io, expired, .{ .deadline = self.deadline() });
@@ -67,7 +66,7 @@ const Node = struct {
         }
         if (result.failure) |failure| {
             log.warn("step_failed now_ms={d} stage={s} cause={s}", .{ result.now_ms, @tagName(failure.stage), @errorName(failure.cause) });
-            if (failure.stage != .process or failure.cause == error.Canceled) return failure.cause;
+            if (failure.stage == .receive or failure.cause == error.Canceled) return failure.cause;
         }
     }
 
@@ -84,22 +83,17 @@ const Node = struct {
     }
 
     fn deadline(self: *const Node) ?std.Io.Clock.Timestamp {
-        var next_ms = self.maintenance.nextDeadlineMs(&self.transport.engine);
-        if (!self.lookup_active) if (self.lookup_due_ms) |due_ms| {
-            next_ms = @min(due_ms, next_ms orelse due_ms);
-        };
-        const ms = next_ms orelse return null;
+        if (self.lookup_active) return null;
+        const ms = self.lookup_due_ms orelse return null;
         return .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, ms) * std.time.ns_per_ms) };
     }
 
     fn onResponse(self: *Node, response: *const Engine.AuthenticatedResponse, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.maintenance.onResponse(engine, response, now_ms).consumed)
-            "maintenance"
-        else if (self.lookup_active and self.lookup.onResponse(engine, response, now_ms).consumed)
+        const owner = if (self.lookup_active and self.lookup.onResponse(engine, response, now_ms).consumed)
             "lookup"
         else
-            "none";
+            "revalidation";
         log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
             now_ms,
             response.peer.node_id[0..8],
@@ -108,28 +102,31 @@ const Node = struct {
             response.matched.terminal,
             owner,
         });
+        if (response.matched.response != .pong) return;
+        // Members that only contacted us could all share one operator, so only peers we found vote.
+        const entry = engine.routing.get(&response.peer.node_id) orelse return;
+        if (entry.direction != .outgoing) return;
+        if (self.votes.observe(&response.peer, &response.matched.response.pong, now_ms)) |address| {
+            log.info("external_address now_ms={d} address={f}", .{ now_ms, address.toNetwork() });
+        }
     }
 
     fn onCallFailed(self: *Node, failed: *const Engine.Failed, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.maintenance.onFailure(engine, failed.handle, now_ms, .local))
-            "maintenance"
-        else if (self.lookup_active and self.lookup.onFailure(engine, failed.handle))
-            "lookup"
-        else
-            "none";
+        const owner = if (self.lookup_active and self.lookup.onFailure(engine, failed.handle)) "lookup" else "revalidation";
         log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner });
     }
 
     fn onExpired(self: *Node, call: *const ActiveCalls.Expired, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.maintenance.onFailure(engine, call.handle, now_ms, .expired))
-            "maintenance"
-        else if (self.lookup_active and self.lookup.onFailure(engine, call.handle))
-            "lookup"
-        else
-            "none";
+        const owner = if (self.lookup_active and self.lookup.onFailure(engine, call.handle)) "lookup" else "revalidation";
         log.info("call_expired now_ms={d} peer={x} owner={s}", .{ now_ms, call.peer.node_id[0..8], owner });
+    }
+
+    fn addBootnode(self: *Node) !void {
+        const bootnode = if (self.bootnode) |*record| record else return;
+        const address = bootnode.endpointFor(self.transport.sockets.mode()) orelse return error.BootnodeUnreachable;
+        _ = try self.transport.engine.routing.addKnown(&.{ .node_id = bootnode.node_id, .address = address }, bootnode);
     }
 
     fn advanceLookup(self: *Node, io: std.Io, now_ms: u64) !void {
@@ -139,7 +136,8 @@ const Node = struct {
             self.lookup_due_ms = now_ms +| lookup_interval_ms;
             var target: types.NodeId = undefined;
             try io.randomSecure(&target);
-            var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
+            if (engine.routing.count() == 0) try self.addBootnode();
+            var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
             const closest = engine.routing.closest(&target, &seeds);
             if (closest.len == 0) return;
             self.lookup.init(&self.candidates, engine.localRecord().node_id, target, closest, self.transport.sockets.mode());
@@ -218,16 +216,16 @@ pub fn main(init: std.process.Init) !void {
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
     const now_ms = Transport.monotonicMilliseconds(io);
-    try node.maintenance.init(now_ms, .{}, node.transport.sockets.mode());
+    node.votes.init(.{ .{ .enabled = true }, .{ .enabled = true } });
     node.lookup_active = false;
+    node.bootnode = null;
     node.lookup_due_ms = null;
     node.peers_logged = 0;
     node.verified_logged = 0;
 
     if (bootnode_text) |text| {
-        const bootnode = try enr.Record.initText(text);
-        const address = bootnode.endpointFor(node.transport.sockets.mode()) orelse return error.BootnodeUnreachable;
-        _ = try node.transport.engine.routing.addKnown(&.{ .node_id = bootnode.node_id, .address = address }, &bootnode);
+        node.bootnode = try enr.Record.initText(text);
+        try node.addBootnode();
         node.lookup_due_ms = now_ms +| lookup_interval_ms;
     }
 
