@@ -2,6 +2,7 @@ import {toBufferBE} from "@vekexasia/bigint-buffer2";
 import {Mocked, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
+import {createChainForkConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
@@ -20,8 +21,21 @@ import {initValidatorStore} from "../../utils/validatorStore.js";
 
 vi.mock("../../../src/services/chainHeaderTracker.js");
 
+const forksAtGenesis = {
+  ALTAIR_FORK_EPOCH: 0,
+  BELLATRIX_FORK_EPOCH: 0,
+  CAPELLA_FORK_EPOCH: 0,
+  DENEB_FORK_EPOCH: 0,
+  ELECTRA_FORK_EPOCH: 0,
+  FULU_FORK_EPOCH: 0,
+  GLOAS_FORK_EPOCH: 0,
+  HEZE_FORK_EPOCH: 0,
+  IZAR_FORK_EPOCH: 0,
+};
+
 describe("AttestationDutiesService", () => {
   const api = getApiClientStub();
+  const config = createChainForkConfig(chainConfig);
 
   let validatorStore: ValidatorStore;
 
@@ -87,6 +101,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -118,6 +133,44 @@ describe("AttestationDutiesService", () => {
     expect(dutiesService.getDutiesAtSlot(slot)).toEqual([{duty, selectionProof: null}]);
 
     expect(api.validator.prepareBeaconCommitteeSubnet).toHaveBeenCalledOnce();
+  });
+
+  it("Should not sign selection proofs from Izar on", async () => {
+    const slot = 1;
+    const duty: routes.validator.AttesterDuty = {
+      slot,
+      committeeIndex: 1,
+      committeeLength: 1,
+      committeesAtSlot: 1,
+      validatorCommitteeIndex: 0,
+      validatorIndex: index,
+      pubkey: pubkeys[0],
+    };
+    api.validator.getAttesterDuties.mockResolvedValue(
+      mockApiResponse({data: [duty], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+    api.validator.prepareBeaconCommitteeSubnet.mockResolvedValue(mockApiResponse({}));
+    const signSelectionProof = vi.spyOn(validatorStore, "signAttestationSelectionProof");
+
+    const clock = new ClockMock();
+    const izarConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis});
+    const dutiesService = new AttestationDutiesService(
+      izarConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeadTracker,
+      new SyncingStatusTracker(loggerVc, api, clock, null),
+      null
+    );
+    await clock.tickEpochFns(0, controller.signal);
+
+    expect(dutiesService.getDutiesAtSlot(slot)).toEqual([{duty, selectionProof: null}]);
+    expect(signSelectionProof).not.toHaveBeenCalled();
+    expect(api.validator.prepareBeaconCommitteeSubnet).toHaveBeenCalledWith({
+      subscriptions: expect.arrayContaining([expect.objectContaining({validatorIndex: index, isAggregator: false})]),
+    });
   });
 
   it.each([1, 2])(
@@ -155,6 +208,7 @@ describe("AttestationDutiesService", () => {
       const clock = new ClockMock();
       const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
       const dutiesService = new AttestationDutiesService(
+        config,
         loggerVc,
         api,
         clock,
@@ -209,6 +263,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -250,6 +305,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -286,6 +342,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -382,6 +439,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -453,6 +511,7 @@ describe("AttestationDutiesService", () => {
       });
 
       dutiesService = new AttestationDutiesService(
+        config,
         loggerVc,
         api,
         clock,

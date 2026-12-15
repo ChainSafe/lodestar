@@ -2,6 +2,7 @@ import {ByteListType, ContainerType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   ForkAll,
+  ForkName,
   ForkPostDeneb,
   ForkPostGloas,
   ForkPreDeneb,
@@ -13,6 +14,7 @@ import {
   VALIDATOR_REGISTRY_LIMIT,
   isForkPostDeneb,
   isForkPostElectra,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   ArrayOf,
@@ -271,6 +273,10 @@ export const SignedProposerPreferencesListType = ArrayOf(
   ssz.gloas.SignedProposerPreferences,
   (MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH
 );
+const SignedProposerPreferencesListTypeIzar = ArrayOf(
+  ssz.izar.SignedProposerPreferences,
+  (MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH
+);
 // The url is UTF-8 bytes on the SSZ wire but a plain string in JSON
 class BuilderUrlType extends ByteListType {
   fromJson(json: unknown): Uint8Array {
@@ -351,6 +357,10 @@ export type LivenessResponseData = ValueOf<typeof LivenessResponseDataType>;
 export type LivenessResponseDataList = ValueOf<typeof LivenessResponseDataListType>;
 export type SignedValidatorRegistrationV1List = ValueOf<typeof SignedValidatorRegistrationV1ListType>;
 export type SignedProposerPreferencesList = ValueOf<typeof SignedProposerPreferencesListType>;
+
+function getSignedProposerPreferencesListType(fork: ForkName): typeof SignedProposerPreferencesListType {
+  return isForkPostIzar(fork) ? SignedProposerPreferencesListTypeIzar : SignedProposerPreferencesListType;
+}
 export type BuilderEntry = ValueOf<typeof BuilderEntryType>;
 export type BuilderConfig = ValueOf<typeof BuilderConfigType>;
 export type BuilderPreferencesEntry = ValueOf<typeof BuilderPreferencesEntryType>;
@@ -1401,21 +1411,27 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/validator/proposer_preferences",
       method: "POST",
       req: {
-        writeReqJson: ({signedProposerPreferences}) => ({
-          body: SignedProposerPreferencesListType.toJson(signedProposerPreferences),
-          headers: {[MetaHeader.Version]: config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0)},
-        }),
-        parseReqJson: ({body, headers}) => {
-          toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {signedProposerPreferences: SignedProposerPreferencesListType.fromJson(body)};
+        writeReqJson: ({signedProposerPreferences}) => {
+          const fork = config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0);
+          return {
+            body: getSignedProposerPreferencesListType(fork).toJson(signedProposerPreferences),
+            headers: {[MetaHeader.Version]: fork},
+          };
         },
-        writeReqSsz: ({signedProposerPreferences}) => ({
-          body: SignedProposerPreferencesListType.serialize(signedProposerPreferences),
-          headers: {[MetaHeader.Version]: config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0)},
-        }),
+        parseReqJson: ({body, headers}) => {
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {signedProposerPreferences: getSignedProposerPreferencesListType(fork).fromJson(body)};
+        },
+        writeReqSsz: ({signedProposerPreferences}) => {
+          const fork = config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0);
+          return {
+            body: getSignedProposerPreferencesListType(fork).serialize(signedProposerPreferences),
+            headers: {[MetaHeader.Version]: fork},
+          };
+        },
         parseReqSsz: ({body, headers}) => {
-          toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {signedProposerPreferences: SignedProposerPreferencesListType.deserialize(body)};
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {signedProposerPreferences: getSignedProposerPreferencesListType(fork).deserialize(body)};
         },
         schema: {
           body: Schema.ObjectArray,

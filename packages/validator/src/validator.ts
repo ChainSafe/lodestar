@@ -42,6 +42,7 @@ import {
   getDefaultBuilderSelection,
 } from "./services/validatorStore.js";
 import {ISlashingProtection, Interchange, InterchangeFormatVersion} from "./slashingProtection/index.js";
+import {XmssLeafStore} from "./slashingProtection/xmssLeaf.js";
 import {LodestarValidatorDatabaseController, ProcessShutdownCallback, PubkeyHex} from "./types.js";
 import {getLoggerVc} from "./util/index.js";
 
@@ -241,6 +242,7 @@ export class Validator {
         indicesService,
         doppelgangerService,
         metrics,
+        xmssLeafStore: new XmssLeafStore(db),
       },
       signers,
       valProposerConfig

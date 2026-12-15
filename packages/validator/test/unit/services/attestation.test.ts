@@ -66,6 +66,65 @@ describe("AttestationService", () => {
     ["With default configuration post-gloas", {}, gloasConfig],
   ];
 
+  it("Should publish attestations and no aggregates from Izar on", async () => {
+    const slot = 0;
+    const clock = new ClockMock();
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 0,
+    });
+    const attestationService = new AttestationService(
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      emitter,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null,
+      config
+    );
+    const singleAttestation = ssz.izar.SingleAttestation.defaultValue();
+    const duties: AttDutyAndProof[] = [
+      {
+        duty: {
+          slot,
+          committeeIndex: 0,
+          committeeLength: 1,
+          committeesAtSlot: 1,
+          validatorCommitteeIndex: 0,
+          validatorIndex: 0,
+          pubkey: pubkeys[0],
+        },
+        selectionProof: null,
+      },
+    ];
+    api.beacon.postStateValidators.mockResolvedValue(
+      mockApiResponse({data: [], meta: {executionOptimistic: false, finalized: false}})
+    );
+    api.validator.getAttesterDuties.mockResolvedValue(
+      mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+    vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot").mockImplementation(() => duties);
+    api.validator.produceAttestationData.mockResolvedValue(mockApiResponse({data: singleAttestation.data}));
+    api.beacon.submitPoolAttestationsV2.mockResolvedValue(mockApiResponse({}));
+    validatorStore.signAttestation.mockResolvedValue(singleAttestation);
+
+    await clock.tickSlotFns(slot, controller.signal);
+
+    expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledWith({signedAttestations: [singleAttestation]});
+    expect(api.validator.getAggregatedAttestationV2).not.toHaveBeenCalled();
+    expect(validatorStore.signAggregateAndProof).not.toHaveBeenCalled();
+  });
+
   for (const [title, opts, chainConfig] of testContexts) {
     describe(title, () => {
       it("Should produce, sign, and publish an attestation + aggregate", async () => {

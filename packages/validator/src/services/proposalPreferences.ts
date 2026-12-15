@@ -1,6 +1,6 @@
 import {ApiClient, ApiError, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
 import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, gloas} from "@lodestar/types";
 import {fromHex, toPubkeyHex} from "@lodestar/utils";
@@ -237,6 +237,9 @@ export class ProposalPreferencesService {
 
     for (const {duty, submission} of proposals) {
       if (submission.builderSlots.has(duty.slot)) continue;
+
+      // Builder request auths are BLS signatures, which an XMSS key can not make
+      if (isForkPostIzar(this.config.getForkName(duty.slot))) continue;
 
       const pubkeyHex = toPubkeyHex(duty.pubkey);
       const {selection} = this.validatorStore.getBuilderSelectionParams(pubkeyHex, duty.slot);

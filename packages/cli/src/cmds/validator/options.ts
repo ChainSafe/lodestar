@@ -78,6 +78,15 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     fromMnemonic?: string;
     mnemonicIndexes?: number[];
 
+    "pq.mnemonicFile"?: string;
+    "pq.accounts"?: number[];
+    "pq.keystoresDir"?: string;
+    "pq.secretsDir"?: string;
+    "pq.xmssLeaves"?: string;
+    "pq.vrfSlots"?: string;
+    "pq.initLeafRecords"?: boolean;
+    "pq.insecureInteropKeys"?: boolean;
+
     metrics?: boolean;
     "metrics.port"?: number;
     "metrics.address"?: string;
@@ -525,5 +534,61 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     coerce: (indexes: string[]): number[] =>
       // Parse ["11..13,15..17"] to ["11..13", "15..17"]
       indexes.flatMap((item) => item.split(",")).flatMap(parseRange),
+  },
+
+  "pq.mnemonicFile": {
+    description:
+      "Izar only. File with the mnemonic the XMSS keys and VRF trees of the validators are derived from (ERC-8517). Requires pq.accounts, pq.xmssLeaves and pq.vrfSlots",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.accounts": {
+    description: "Izar only. Range(s) (inclusive) of ERC-8517 accounts of the mnemonic to validate with: 0..63",
+    type: "array",
+    coerce: (indexes: string[]): number[] => indexes.flatMap((item) => item.split(",")).flatMap(parseRange),
+    group: "pq",
+  },
+
+  "pq.keystoresDir": {
+    description:
+      "Izar only. Directory of ERC-8519 keystores named 0x<xmss pubkey>.json, in place of pq.mnemonicFile. Requires pq.secretsDir, pq.xmssLeaves and pq.vrfSlots",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.secretsDir": {
+    description: "Izar only. Directory of the passwords of the keystores of pq.keystoresDir, named 0x<xmss pubkey>.txt",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.xmssLeaves": {
+    description:
+      "Izar only. Leaves the XMSS keys of the network are built over, as first:last. A key over other leaves has another public key, so it must match the genesis tool",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.vrfSlots": {
+    description:
+      "Izar only. Slots the VRF trees of the network are built over, as first:last. A tree over other slots has another root, so it must match the genesis tool",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.initLeafRecords": {
+    description:
+      "Izar only. Create an XMSS leaf record for keys without one instead of refusing to start. Only for keys that never signed, a key that signed before would sign again at used leaves and expose them",
+    type: "boolean",
+    group: "pq",
+  },
+
+  "pq.insecureInteropKeys": {
+    hidden: true,
+    description:
+      "INSECURE, for interop testing only. Sign with the XMSS key and VRF tree derived from the BLS secret key of each local validator, as Lighthouse --insecure-interop-pq-signers",
+    type: "boolean",
+    group: "pq",
   },
 };
