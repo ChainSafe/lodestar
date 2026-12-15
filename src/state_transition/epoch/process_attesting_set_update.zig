@@ -33,6 +33,7 @@ pub fn processAttestingSetUpdate(
     const epoch = current_epoch + preset.MIN_SEED_LOOKAHEAD + 1;
 
     var validators_view = try state.validators();
+    try validators_view.commit();
     const validators = try validators_view.getAllReadonlyValues(allocator);
     defer allocator.free(validators);
 

@@ -362,7 +362,9 @@ pub const EpochCache = struct {
         // Post-Fulu (EIP-7917): proposer_lookahead is the source of truth for proposers.
         // Both current and next epoch proposers are read from it directly.
         if (fork_seq.gte(.fulu)) {
-            switch (fork_seq) {
+            // The state's own fork types the lookahead read, which can differ from the configured fork
+            // of the epoch in a state built ahead of its fork
+            switch (state.forkSeq()) {
                 inline else => |f| {
                     var proposer_lookahead = try state.castToFork(f).proposerLookahead();
                     var next: [preset.SLOTS_PER_EPOCH]ValidatorIndex = undefined;

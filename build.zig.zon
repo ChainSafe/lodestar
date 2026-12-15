@@ -310,6 +310,7 @@
                 .metrics,
                 .hashing,
                 .time,
+                .xmss,
             },
         },
         .era = .{

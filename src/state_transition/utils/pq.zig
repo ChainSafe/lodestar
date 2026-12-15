@@ -4,7 +4,7 @@
 const std = @import("std");
 const c = @import("constants");
 const Shake256 = std.crypto.hash.sha3.Shake256;
-const xmss = @import("pq_crypto.zig");
+const xmss = @import("xmss");
 
 pub const XmssPubkey = [c.XMSS_PUBKEY_SIZE]u8;
 pub const XmssSignature = [c.XMSS_SIGNATURE_SIZE]u8;
