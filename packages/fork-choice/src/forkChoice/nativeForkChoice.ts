@@ -181,6 +181,12 @@ export class NativeForkChoice implements IForkChoice {
   private importingState: IBeaconStateView | null = null;
   /** Balances the provider last handed to the store, for the checkpoint they belong to */
   private providedBalances: {checkpoint: CheckpointWithHex; balances: EffectiveBalanceIncrements} | null = null;
+  /**
+   * Fast confirmation's fallback when a checkpoint state is not in memory, keyed by checkpoint. The
+   * rule observes the unrealized justified checkpoint at each epoch end, so every unrealized
+   * justified checkpoint is kept while the rule can still ask for it.
+   */
+  private readonly observedJustifiedBalances = new Map<string, EffectiveBalanceIncrements>();
   private scores: NativeScores | null = null;
 
   private readonly fastConfirmation: boolean;
@@ -253,6 +259,7 @@ export class NativeForkChoice implements IForkChoice {
     this.head = this.updateHead();
 
     if (this.fastConfirmation) {
+      this.recordUnrealizedJustifiedBalances();
       this.fcStore.confirmedRoot = toRootHex(this.store.confirmedRoot);
       metrics?.fastConfirmation.paused.set(0);
     }
@@ -721,6 +728,7 @@ export class NativeForkChoice implements IForkChoice {
         checkpoint: unrealizedJustified,
         balances: this.balancesOf(unrealizedJustified),
       };
+      this.recordUnrealizedJustifiedBalances();
     }
     const unrealizedFinalized = toCheckpointWithHex(checkpoints.unrealizedFinalized);
     if (!equalCheckpointWithHex(unrealizedFinalized, this.fcStore.unrealizedFinalizedCheckpoint)) {
@@ -739,6 +747,25 @@ export class NativeForkChoice implements IForkChoice {
       updated = true;
     }
     return updated;
+  }
+
+  /** Keeps the unrealized justified balances, and drops those fast confirmation can no longer ask for */
+  private recordUnrealizedJustifiedBalances(): void {
+    if (!this.fastConfirmation) return;
+    const {checkpoint, balances} = this.fcStore.unrealizedJustified;
+    this.observedJustifiedBalances.set(checkpointKey(checkpoint), balances);
+    const fcr = this.store.fastConfirmationStore();
+    const referenced = new Set(
+      [
+        fcr.previousEpochObservedJustifiedCheckpoint,
+        fcr.currentEpochObservedJustifiedCheckpoint,
+        fcr.previousEpochGreatestUnrealizedCheckpoint,
+      ].map((observed) => checkpointKey(toCheckpointWithHex(observed)))
+    );
+    referenced.add(checkpointKey(checkpoint));
+    for (const key of this.observedJustifiedBalances.keys()) {
+      if (!referenced.has(key)) this.observedJustifiedBalances.delete(key);
+    }
   }
 
   private balancesOf(checkpoint: CheckpointWithHex): EffectiveBalanceIncrements {
@@ -799,7 +826,10 @@ export class NativeForkChoice implements IForkChoice {
     const state = this.fcStore.stateGetter({checkpoint});
     if (state) return balanceSourceOf(state);
     // As the TypeScript rule does, fall back to the balances captured with the checkpoint
-    const balances = this.balancesOf(checkpoint);
+    const balances = this.observedJustifiedBalances.get(checkpointKey(checkpoint));
+    if (balances === undefined) {
+      throw Error(`No balances for observed justified checkpoint ${checkpoint.epoch} ${checkpoint.rootHex}`);
+    }
     const activeIndices: number[] = [];
     for (let i = 0; i < balances.length; i++) {
       if (balances[i] > 0) activeIndices.push(i);
@@ -1969,6 +1999,10 @@ export class NativeForkChoice implements IForkChoice {
         return e;
     }
   }
+}
+
+function checkpointKey(checkpoint: CheckpointWithHex): string {
+  return `${checkpoint.epoch}:${checkpoint.rootHex}`;
 }
 
 function balanceSourceOf(state: IBeaconStateView): BalanceSource {
