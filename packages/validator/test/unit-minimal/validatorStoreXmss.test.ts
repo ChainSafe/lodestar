@@ -48,7 +48,7 @@ describe("ValidatorStore with XMSS keys", () => {
 
   beforeAll(async () => {
     const xmssKey = await XmssSecretKey.generate(new Uint8Array(32).fill(2), 0, 63);
-    const vrfTree = await VrfTree.build(new Uint8Array(32).fill(3), 8);
+    const vrfTree = await VrfTree.build(new Uint8Array(32).fill(3), 0, 255);
     signer = {type: SignerType.LocalXmss, xmssKey, vrfTree};
     xmssPubkey = xmssKey.publicKey();
     pubkey = toValidatorPubkey(xmssPubkey);

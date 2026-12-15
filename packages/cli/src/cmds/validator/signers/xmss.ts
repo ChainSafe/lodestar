@@ -2,12 +2,19 @@ import fs from "node:fs";
 import {mnemonicToSeedSync, validateMnemonic} from "ethereum-cryptography/bip39/index.js";
 import {wordlist} from "ethereum-cryptography/bip39/wordlists/english.js";
 import {ChainForkConfig} from "@lodestar/config";
-import {VRF_INTEROP_POPULATED_DEPTH, vrfInteropSeed} from "@lodestar/native/vrf";
-import {XMSS_INTEROP_FIRST_LEAF, XMSS_INTEROP_LAST_LEAF, xmssInteropSeed} from "@lodestar/native/xmss";
+import {VRF_INTEROP_FIRST_SLOT, VRF_INTEROP_LAST_SLOT, vrfInteropSeed} from "@lodestar/native/vrf";
+import {
+  PQ_ROLE,
+  XMSS_INTEROP_FIRST_LEAF,
+  XMSS_INTEROP_LAST_LEAF,
+  pqAccountSeed,
+  pqVrfSeed,
+  pqXmssSeed,
+  xmssInteropSeed,
+} from "@lodestar/native/xmss";
 import {GENESIS_EPOCH} from "@lodestar/params";
 import {Logger} from "@lodestar/utils";
 import {
-  Erc8517Role,
   LodestarValidatorDatabaseController,
   Signer,
   SignerType,
@@ -18,9 +25,6 @@ import {
   XmssLeafErrorCode,
   XmssLeafStore,
   buildXmssSigners,
-  deriveAccountSeed,
-  deriveVrfSeed,
-  deriveXmssSeed,
   prepareXmssLeafRecords,
 } from "@lodestar/validator";
 import {YargsError} from "../../../util/index.js";
@@ -76,8 +80,8 @@ export async function getXmssSignersFromArgs(
     }
     const seed = mnemonicToSeedSync(mnemonic);
     const sources = Array.from(new Set(accounts)).map((account): XmssKeySource => {
-      const accountSeed = deriveAccountSeed(seed, config.DEPOSIT_CHAIN_ID, Erc8517Role.validator, account);
-      return {name: `account ${account}`, xmssSeed: deriveXmssSeed(accountSeed), vrfSeed: deriveVrfSeed(accountSeed)};
+      const accountSeed = pqAccountSeed(seed, config.DEPOSIT_CHAIN_ID, PQ_ROLE.validator, account);
+      return {name: `account ${account}`, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed)};
     });
     const ranges: XmssKeyRanges = {
       xmssLeaves: parseXmssKeyRange(xmssLeaves, "pq.xmssLeaves"),
@@ -98,7 +102,7 @@ export async function getXmssSignersFromArgs(
   });
   const ranges: XmssKeyRanges = {
     xmssLeaves: {first: XMSS_INTEROP_FIRST_LEAF, last: XMSS_INTEROP_LAST_LEAF},
-    vrfSlots: {first: 0, last: 2 ** VRF_INTEROP_POPULATED_DEPTH - 1},
+    vrfSlots: {first: VRF_INTEROP_FIRST_SLOT, last: VRF_INTEROP_LAST_SLOT},
   };
   return buildXmssSigners(sources, ranges, {db, logger, signal});
 }

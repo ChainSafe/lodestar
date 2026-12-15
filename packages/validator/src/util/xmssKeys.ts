@@ -1,5 +1,5 @@
 import {availableParallelism} from "node:os";
-import {VRF_MAX_POPULATED_DEPTH, VrfTree} from "@lodestar/native/vrf";
+import {VrfTree} from "@lodestar/native/vrf";
 import {XmssSecretKey} from "@lodestar/native/xmss";
 import {Logger, toHex} from "@lodestar/utils";
 import {XmssKeyCacheRepository} from "../repositories/xmssKeyCacheRepository.js";
@@ -19,17 +19,6 @@ export type XmssKeySource = {
 /** Parameters of the network: keys of one seed over other ranges are other keys */
 export type XmssKeyRanges = {xmssLeaves: XmssKeyRange; vrfSlots: XmssKeyRange};
 
-/** The VRF trees populate the first `2^depth` slots */
-export function getVrfPopulatedDepth(vrfSlots: XmssKeyRange): number {
-  const depth = Math.log2(vrfSlots.last - vrfSlots.first + 1);
-  if (vrfSlots.first !== 0 || !Number.isInteger(depth) || depth > VRF_MAX_POPULATED_DEPTH) {
-    throw Error(
-      `VRF slots ${vrfSlots.first}:${vrfSlots.last} are not supported, only 0:2^d-1 with d <= ${VRF_MAX_POPULATED_DEPTH}`
-    );
-  }
-  return depth;
-}
-
 /**
  * Builds the XMSS key and VRF tree of each source in parallel. An XMSS key takes seconds to generate, so it is loaded
  * from the database if a previous run cached it.
@@ -39,7 +28,6 @@ export async function buildXmssSigners(
   {xmssLeaves, vrfSlots}: XmssKeyRanges,
   {db, logger, signal}: {db: LodestarValidatorDatabaseController; logger: Logger; signal?: AbortSignal}
 ): Promise<SignerLocalXmss[]> {
-  const vrfPopulatedDepth = getVrfPopulatedDepth(vrfSlots);
   const cache = new XmssKeyCacheRepository(db);
   const signers: SignerLocalXmss[] = new Array(sources.length);
   const start = Date.now();
@@ -63,7 +51,7 @@ export async function buildXmssSigners(
         `${name}: the key over leaves ${xmssLeaves.first}:${xmssLeaves.last} has public key ${toHex(xmssKey.publicKey())}, not ${toHex(xmssPubkey)}`
       );
     }
-    return {type: SignerType.LocalXmss, xmssKey, vrfTree: await VrfTree.build(vrfSeed, vrfPopulatedDepth)};
+    return {type: SignerType.LocalXmss, xmssKey, vrfTree: await VrfTree.build(vrfSeed, vrfSlots.first, vrfSlots.last)};
   };
 
   const worker = async (): Promise<void> => {

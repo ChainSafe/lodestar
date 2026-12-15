@@ -8,7 +8,7 @@ import {XmssSecretKey} from "@lodestar/native/xmss";
 import {XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {Bucket} from "../../../src/buckets.js";
 import {XmssKeyCacheRepository} from "../../../src/repositories/xmssKeyCacheRepository.js";
-import {XmssKeyRanges, buildXmssSigners, getVrfPopulatedDepth} from "../../../src/util/xmssKeys.js";
+import {XmssKeyRanges, buildXmssSigners} from "../../../src/util/xmssKeys.js";
 import {getMockedLogger, testLogger} from "../../utils/logger.js";
 
 describe("XMSS keys", () => {
@@ -76,9 +76,15 @@ describe("XMSS keys", () => {
     );
   });
 
-  it("maps VRF slots to the populated depth of the tree", () => {
-    expect(getVrfPopulatedDepth({first: 0, last: 2 ** 14 - 1})).toBe(14);
-    expect(() => getVrfPopulatedDepth({first: 0, last: 1000})).toThrow("not supported");
-    expect(() => getVrfPopulatedDepth({first: 1, last: 2 ** 14})).toThrow("not supported");
+  it("builds the VRF trees over the slots of the network", async () => {
+    const vrfSlots = {first: 100, last: 1000};
+    const [signer] = await buildXmssSigners(
+      sources.slice(0, 1),
+      {...ranges, vrfSlots},
+      {db, logger: getMockedLogger()}
+    );
+    expect(signer.vrfTree.firstSlot()).toBe(100);
+    expect(vrfVerify(signer.vrfTree.root(), 1000, signer.vrfTree.proof(1000))).toBe(true);
+    expect(() => signer.vrfTree.proof(99)).toThrow();
   });
 });
