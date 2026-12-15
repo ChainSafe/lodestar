@@ -36,7 +36,8 @@ import {ssz as primitiveSsz} from "../primitive/index.js";
 
 // biome-ignore lint/suspicious/noShadowRestrictedNames: We explicitly want `Boolean` name to be imported
 const {Boolean} = primitiveSsz;
-const {Bytes32, CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintNum64, ValidatorIndex} = primitiveSsz;
+const {Bytes32, CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintBn64, UintNum64, ValidatorIndex} =
+  primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
@@ -435,7 +436,7 @@ export const BeaconState = new ProgressiveContainerType(
 /** `syncnets` is removed with the sync committees */
 export const Metadata = new ContainerType(
   {
-    seqNumber: UintNum64,
+    seqNumber: UintBn64,
     attnets: phase0Ssz.AttestationSubnets,
     custodyGroupCount: UintNum64,
   },

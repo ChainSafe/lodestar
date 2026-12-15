@@ -83,7 +83,7 @@ export class Discv5Worker extends (EventEmitter as {new (): StrictEventEmitter<E
     return new SignableENR(obj.kvs, obj.seq, this.opts.privateKey.raw);
   }
 
-  setEnrValue(key: string, value: Uint8Array): Promise<void> {
+  setEnrValue(key: string, value: Uint8Array | null): Promise<void> {
     return this.workerApi.setEnrValue(key, value);
   }
 

@@ -29,6 +29,12 @@ export const MetadataV3 = toProtocol({
   contextBytesType: ContextBytesType.Empty,
 });
 
+export const MetadataV4 = toProtocol({
+  method: ReqRespMethod.Metadata,
+  version: Version.V4,
+  contextBytesType: ContextBytesType.Empty,
+});
+
 export const Ping = toProtocol({
   method: ReqRespMethod.Ping,
   version: Version.V1,

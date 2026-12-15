@@ -1,5 +1,5 @@
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, Slot, SubnetID, ssz} from "@lodestar/types";
 import {Logger, MapDef} from "@lodestar/utils";
@@ -108,7 +108,11 @@ export class AttnetsService implements IAttnetsService {
     }));
 
     // could be overlap, PeerDiscovery will handle it
-    return [...shortLivedSubnets, ...longLivedSubnets];
+    const subnets = [...shortLivedSubnets, ...longLivedSubnets];
+    if (isForkPostIzar(this.config.getForkName(this.clock.currentSlot))) {
+      return subnets.filter(({subnet}) => subnet < this.config.ATTESTATION_SUBNET_COUNT_PQ);
+    }
+    return subnets;
   }
 
   /**
@@ -156,6 +160,9 @@ export class AttnetsService implements IAttnetsService {
    * Call ONLY ONCE: Two epoch before the fork, re-subscribe all existing random subscriptions to the new fork
    **/
   subscribeSubnetsNextBoundary(boundary: ForkBoundary): void {
+    if (isForkPostIzar(boundary.fork)) {
+      return;
+    }
     this.logger.info("Subscribing to long lived attnets for next fork boundary", {
       ...boundary,
       subnets: Array.from(this.longLivedSubscriptions).join(","),
@@ -170,6 +177,9 @@ export class AttnetsService implements IAttnetsService {
    * Call  ONLY ONCE: Two epochs after the fork, un-subscribe all subnets from the old fork
    **/
   unsubscribeSubnetsPrevBoundary(boundary: ForkBoundary): void {
+    if (isForkPostIzar(boundary.fork)) {
+      return;
+    }
     this.logger.info("Unsubscribing from long lived attnets of previous fork boundary", boundary);
     for (let subnet = 0; subnet < ATTESTATION_SUBNET_COUNT; subnet++) {
       if (!this.opts.subscribeAllSubnets) {
@@ -323,7 +333,7 @@ export class AttnetsService implements IAttnetsService {
    */
   private onEpoch = (epoch: Epoch): void => {
     try {
-      if (epoch % this.config.EPOCHS_PER_SUBNET_SUBSCRIPTION === 0) {
+      if (epoch % this.config.EPOCHS_PER_SUBNET_SUBSCRIPTION === 0 || epoch === this.config.IZAR_FORK_EPOCH) {
         this.recomputeLongLivedSubnets();
       }
     } catch (e) {
@@ -419,7 +429,7 @@ export class AttnetsService implements IAttnetsService {
    * shortLivedSubscriptions or longLivedSubscriptions should be updated right AFTER this called
    **/
   private subscribeToSubnets(subnets: number[], src: SubnetSource): void {
-    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch);
+    const boundaries = this.getSubnetForkBoundaries();
 
     for (const subnet of subnets) {
       if (!this.shortLivedSubscriptions.has(subnet) && !this.longLivedSubscriptions.has(subnet)) {
@@ -439,7 +449,7 @@ export class AttnetsService implements IAttnetsService {
     // No need to unsubscribeTopic(). Return early to prevent repetitive extra work
     if (this.opts.subscribeAllSubnets) return;
 
-    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch);
+    const boundaries = this.getSubnetForkBoundaries();
 
     for (const subnet of subnets) {
       if (!this.shortLivedSubscriptions.isActiveAtSlot(subnet, slot) && !this.longLivedSubscriptions.has(subnet)) {
@@ -449,6 +459,13 @@ export class AttnetsService implements IAttnetsService {
         this.metrics?.attnetsService.unsubscribeSubnets.inc({subnet, src});
       }
     }
+  }
+
+  /** [Modified in PQ:EIP8558] Every node subscribes to the attestation subnets from Izar, as core topics */
+  private getSubnetForkBoundaries(): ForkBoundary[] {
+    return getActiveForkBoundaries(this.config, this.clock.currentEpoch).filter(
+      (boundary) => !isForkPostIzar(boundary.fork)
+    );
   }
 
   private onScrapeLodestarMetrics(metrics: NetworkCoreMetrics): void {
