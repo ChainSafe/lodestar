@@ -12,7 +12,7 @@ const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
 const upgradeStateToGloas = @import("upgrade_state_to_gloas.zig").upgradeStateToGloas;
 
 const bls = @import("bls");
-const computeDomain = @import("../utils/domain.zig").computeDomain;
+const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const PendingDeposit = ct.electra.PendingDeposit.Type;
 
@@ -38,7 +38,7 @@ fn signedDeposit(config: *const BeaconConfig, seed: u8, prefix: u8, amount: u64)
         .amount = deposit.amount,
     };
     var domain: [32]u8 = undefined;
-    try computeDomain(c.DOMAIN_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain);
+    computeDomain(c.DOMAIN_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain);
     var signing_root: [32]u8 = undefined;
     try computeSigningRoot(ct.phase0.DepositMessage, &message, &domain, &signing_root);
     deposit.signature = secret_key.sign(&signing_root, bls.DST, null).compress();

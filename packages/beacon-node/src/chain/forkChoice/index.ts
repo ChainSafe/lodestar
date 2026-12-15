@@ -1,7 +1,9 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  EpochDifference,
   ExecutionStatus,
+  FinalizedBlockDependentRoots,
   ForkChoice,
   ForkChoiceStateGetter,
   ForkChoiceStore,
@@ -13,7 +15,7 @@ import {
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
 } from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   IBeaconStateView,
@@ -23,7 +25,7 @@ import {
   isStatePostBellatrix,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {Slot, phase0, ssz} from "@lodestar/types";
+import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
@@ -137,6 +139,7 @@ export function initializeForkChoiceFromFinalizedState(
       currentSlot,
       justifiedCheckpoint,
       finalizedCheckpoint,
+      getAnchorDependentRoots(state, blockHeader.slot, toRootHex(checkpoint.root)),
       justifiedBalances,
       justifiedBalancesGetter,
       stateGetter,
@@ -262,6 +265,9 @@ export function initializeNativeForkChoice(
     currentSlot,
     justifiedCheckpoint,
     finalizedCheckpoint,
+    // An unfinalized anchor's finalized block is a placeholder with a zero parent root, so its dependent roots are
+    // unknown
+    isFinalizedState ? getAnchorDependentRoots(state, blockHeader.slot, anchorRoot) : null,
     // For an unfinalized anchor this is not the justified state, but no other state is at hand
     state.getEffectiveBalanceIncrementsZeroInactive(),
     justifiedBalancesGetter,
@@ -433,6 +439,9 @@ export function initializeForkChoiceFromUnfinalizedState(
     currentSlot,
     justifiedCheckpoint,
     finalizedCheckpoint,
+    // An unfinalized anchor's finalized block is a placeholder with a zero parent root, so its dependent roots are
+    // unknown
+    null,
     justifiedBalances,
     justifiedBalancesGetter,
     stateGetter,
@@ -546,4 +555,27 @@ export function initializeForkChoiceFromUnfinalizedState(
   const forkchoiceConstructor = opts.forkchoiceConstructor ?? ForkChoice;
 
   return new forkchoiceConstructor(config, store, protoArray, unfinalizedState.validatorCount, metrics, opts, logger);
+}
+
+/**
+ * Return the dependent roots of a finalized anchor block, read from the anchor state
+ */
+function getAnchorDependentRoots(
+  state: IBeaconStateView,
+  anchorSlot: Slot,
+  anchorRoot: RootHex
+): FinalizedBlockDependentRoots | null {
+  if (anchorSlot === GENESIS_SLOT) return null;
+  const dependentRootSlot = (epochDifference: EpochDifference): Slot => {
+    const beforeSlot = anchorSlot - (anchorSlot % SLOTS_PER_EPOCH) - epochDifference * SLOTS_PER_EPOCH;
+    return Math.max(beforeSlot - 1, 0);
+  };
+  const previousRootSlot = dependentRootSlot(EpochDifference.previous);
+  // Spec get_block_root_at_slot: `slot < state.slot <= slot + SLOTS_PER_HISTORICAL_ROOT`
+  if (state.slot > previousRootSlot + SLOTS_PER_HISTORICAL_ROOT) return null;
+  return {
+    blockRoot: anchorRoot,
+    previous: toRootHex(state.getBlockRootAtSlot(previousRootSlot)),
+    current: toRootHex(state.getBlockRootAtSlot(dependentRootSlot(EpochDifference.current))),
+  };
 }

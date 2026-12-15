@@ -3,7 +3,7 @@ import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} fr
 import {createBeaconConfig} from "@lodestar/config";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, ForkPostCapella, NUMBER_OF_COLUMNS} from "@lodestar/params";
-import {getBlockProposerSignatureSet, interopSecretKey} from "@lodestar/state-transition";
+import {computeEpochAtSlot, getBlockProposerSignatureSet, interopSecretKey} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
@@ -290,6 +290,39 @@ describe("downloadByRoot.ts", () => {
       expect(sendDataColumnSidecarsByRoot).not.toHaveBeenCalled();
       expect(response.result.block).toEqual(block);
       expect(response.result.columnSidecars).toBeUndefined();
+    });
+
+    it("rejects a block whose blob commitments exceed the limit of its epoch", async () => {
+      const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.fulu;
+      block.message.proposerIndex = proposerIndex;
+      const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slots.fulu));
+      block.message.body.blobKzgCommitments = Array.from({length: limit + 1}, () => new Uint8Array(48));
+      const blockRoot = signBlock(block);
+      const sendDataColumnSidecarsByRoot = vi.fn();
+      network = {
+        sendBeaconBlocksByRoot: vi.fn(() => Promise.resolve([block])),
+        sendDataColumnSidecarsByRoot,
+      } as unknown as INetwork;
+
+      await expect(
+        fetchByRoot({
+          config,
+          chain: getChain(),
+          network,
+          peerMeta,
+          blockRoot,
+          cacheItem: {
+            status: PendingBlockInputStatus.pending,
+            rootHex: toRootHex(blockRoot),
+            timeAddedSec: 0,
+            peerIdStrings: new Set(),
+          },
+        })
+      ).rejects.toMatchObject({
+        type: {code: DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: slots.fulu, count: limit + 1, limit},
+      });
+      expect(sendDataColumnSidecarsByRoot).not.toHaveBeenCalled();
     });
   });
 

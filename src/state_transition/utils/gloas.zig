@@ -12,7 +12,7 @@ const getBlockRootAtSlot = @import("./block_root.zig").getBlockRootAtSlot;
 const computeEpochAtSlot = @import("./epoch.zig").computeEpochAtSlot;
 const RootCache = @import("../cache/root_cache.zig").RootCache;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const computeDomain = @import("./domain.zig").computeDomain;
+const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("./signing_root.zig").computeSigningRoot;
 const bls = @import("bls");
 const verify = @import("./bls.zig").verify;
@@ -201,7 +201,7 @@ pub fn isValidBuilderDepositSignature(
     };
 
     var domain: ct.primitive.Domain.Type = undefined;
-    computeDomain(c.DOMAIN_BUILDER_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain) catch return false;
+    computeDomain(c.DOMAIN_BUILDER_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain);
 
     var signing_root: [32]u8 = undefined;
     computeSigningRoot(ct.phase0.DepositMessage, &deposit_message, &domain, &signing_root) catch return false;
