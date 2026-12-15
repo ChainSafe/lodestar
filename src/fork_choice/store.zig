@@ -150,6 +150,7 @@ pub const Error = error{
     TooManyAnchorAncestors,
     InvalidAnchorAncestor,
     AnchorCheckpointNotAncestor,
+    CheckpointEpochTooLarge,
     PreGenesisTime,
     TooManyBlocks,
     UnknownParent,
@@ -714,6 +715,7 @@ pub const Store = struct {
     ) !Store {
         if (anchor_state_slot < anchor.slot) return error.AnchorStateBeforeBlock;
         if (ancestors.len > MAX_ANCHOR_ANCESTORS) return error.TooManyAnchorAncestors;
+        try checkCheckpointEpochs(&.{ checkpoints.justified, checkpoints.finalized, checkpoints.unrealized_justified, checkpoints.unrealized_finalized });
         const clock_config = ClockConfig.fromChainConfig(&config.chain, genesis_time);
         try clock_config.validate();
         // Owned by `self` from here on: `self.deinit` is the only cleanup.
@@ -1014,6 +1016,7 @@ pub const Store = struct {
         unrealized_justified: Checkpoint,
         unrealized_finalized: Checkpoint,
     ) !CheckpointUpdate {
+        try checkCheckpointEpochs(&.{ justified, finalized, unrealized_justified, unrealized_finalized });
         var update: CheckpointUpdate = .{
             .justified = newerCheckpoint(self.justified_checkpoint, justified),
             .finalized = newerCheckpoint(self.finalized_checkpoint, finalized),
@@ -2086,12 +2089,20 @@ pub fn computeEpochAtSlot(slot: Slot) Epoch {
     return slot / preset.SLOTS_PER_EPOCH;
 }
 
+/// Spec `compute_start_slot_at_epoch` for an epoch that has a start slot: a store checkpoint's
+/// epoch (`checkCheckpointEpochs` guards every way in) or an epoch computed from a slot.
 pub fn computeStartSlotAtEpoch(epoch: Epoch) Slot {
-    return epoch * preset.SLOTS_PER_EPOCH;
+    return state_transition.computeStartSlotAtEpoch(epoch) catch unreachable;
 }
 
 pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
+    return slot % preset.SLOTS_PER_EPOCH;
+}
+
+fn checkCheckpointEpochs(checkpoints: []const Checkpoint) Error!void {
+    for (checkpoints) |checkpoint| {
+        _ = state_transition.computeStartSlotAtEpoch(checkpoint.epoch) catch return error.CheckpointEpochTooLarge;
+    }
 }
 
 /// Spec `compute_shuffling_dependent_slot`.

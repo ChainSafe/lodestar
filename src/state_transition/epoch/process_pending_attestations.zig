@@ -5,7 +5,7 @@ const types = @import("consensus_types");
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
+const getBlockRoot = @import("../utils/block_root.zig").getBlockRoot;
 const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot;
 
 const Epoch = types.primitive.Epoch.Type;
@@ -34,7 +34,7 @@ pub fn processPendingAttestations(
         return;
     }
 
-    const actual_target_block_root = try getBlockRootAtSlot(fork, state, try computeStartSlotAtEpoch(epoch), diag);
+    const actual_target_block_root = try getBlockRoot(fork, state, epoch, diag);
     for (0..attestations.len) |i| {
         const att = attestations[i];
         // Ignore empty BitArray, from spec test minimal/phase0/epoch_processing/participation_record_updates updated_participation_record

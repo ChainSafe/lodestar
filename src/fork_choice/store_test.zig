@@ -716,6 +716,27 @@ test "updateCheckpoints keeps the old justified checkpoint when the new one's ba
     try testing.expectEqual(validator_count + 4, store.justified_vote_increments.len);
 }
 
+test "store rejects a checkpoint epoch with no start slot" {
+    const config = &@import("config").minimal.config;
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
+    const too_large: Checkpoint = .{ .epoch = std.math.maxInt(store_mod.Epoch), .root = tagRoot(1) };
+    var too_large_anchor = anchor;
+    too_large_anchor.justified_checkpoint = too_large;
+    too_large_anchor.finalized_checkpoint = too_large;
+    too_large_anchor.unrealized_justified_checkpoint = too_large;
+    too_large_anchor.unrealized_finalized_checkpoint = too_large;
+    try testing.expectError(
+        error.CheckpointEpochTooLarge,
+        Store.initFromUnfinalizedSummary(testing.allocator, config, 0, too_large_anchor, anchor.slot, &.{}, Provider.stateProvider()),
+    );
+
+    var store = try Store.initFromSummary(testing.allocator, config, 0, anchor, anchor.slot, Provider.stateProvider());
+    defer store.deinit();
+    const previous = store.finalized_checkpoint;
+    try testing.expectError(error.CheckpointEpochTooLarge, store.updateCheckpoints(store.justified_checkpoint, too_large));
+    try testing.expectEqual(previous, store.finalized_checkpoint);
+}
+
 test "onBlockSummary leaves the block out when its balances fail to load, so a retry imports it" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
