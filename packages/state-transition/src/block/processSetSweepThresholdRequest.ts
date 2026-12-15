@@ -1,7 +1,7 @@
 import {
   EFFECTIVE_BALANCE_INCREMENT,
   FAR_FUTURE_EPOCH,
-  MAX_EFFECTIVE_BALANCE_ELECTRA,
+  MAX_EFFECTIVE_BALANCE_HEZE,
   MIN_ACTIVATION_BALANCE,
 } from "@lodestar/params";
 import {heze} from "@lodestar/types";
@@ -18,7 +18,7 @@ export function processSetSweepThresholdRequest(
   request: heze.SetSweepThresholdRequest
 ): void {
   // Every check only returns early, so bounding the threshold first is safe and lets it fit a number
-  if (request.threshold > BigInt(MAX_EFFECTIVE_BALANCE_ELECTRA)) {
+  if (request.threshold > BigInt(MAX_EFFECTIVE_BALANCE_HEZE)) {
     return;
   }
   const threshold = Number(request.threshold);

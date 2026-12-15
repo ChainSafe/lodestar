@@ -54,7 +54,8 @@ const epochTransitionFns: Record<string, EpochTransitionFn> = {
     epochFns.processProposerLookahead(fork, state as CachedBeaconStateFulu, epochTransitionCache);
   },
   ptc_window: (state, epochTransitionCache) => {
-    epochFns.processPtcWindow(state as CachedBeaconStateGloas, epochTransitionCache);
+    const fork = state.config.getForkSeq(state.slot);
+    epochFns.processPtcWindow(fork, state as CachedBeaconStateGloas, epochTransitionCache);
   },
   builder_pending_payments: epochFns.processBuilderPendingPayments as EpochTransitionFn,
 };

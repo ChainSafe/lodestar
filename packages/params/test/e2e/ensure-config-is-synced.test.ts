@@ -16,6 +16,8 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
 const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [
   // EIP-8148 is a feature on top of Heze upstream, its preset lives in eip8148.yaml
   "MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD",
+  // Not part of the spec yet
+  "MAX_EFFECTIVE_BALANCE_HEZE",
 ];
 
 const ignoredRemotePresetFields: string[] = [];

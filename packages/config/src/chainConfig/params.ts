@@ -348,6 +348,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS: gloasForkRelevant,
 
     // HEZE
+    MAX_EFFECTIVE_BALANCE_HEZE: hezeForkRelevant,
     MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
     MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
     MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD: hezeForkRelevant,

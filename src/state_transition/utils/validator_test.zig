@@ -138,10 +138,12 @@ test "getSweepThreshold reads the threshold from compounding credentials" {
     try std.testing.expectEqual(1000 * eth, getSweepThreshold(&compoundingCredentials(1000)));
     try std.testing.expectEqual(preset.MIN_ACTIVATION_BALANCE, getSweepThreshold(&compoundingCredentials(32)));
     try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(2048)));
+    try std.testing.expectEqual(2049 * eth, getSweepThreshold(&compoundingCredentials(2049)));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_HEZE, getSweepThreshold(&compoundingCredentials(8192)));
     // Out of range reads as the default
     try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(0)));
     try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(31)));
-    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(2049)));
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(8193)));
     try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_ELECTRA, getSweepThreshold(&compoundingCredentials(0xffff)));
 }
 

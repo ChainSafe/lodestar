@@ -1,4 +1,4 @@
-import {MIN_SEED_LOOKAHEAD, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkSeq, MIN_SEED_LOOKAHEAD, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {CachedBeaconStateGloas, EpochTransitionCache} from "../types.js";
 import {computeEpochShuffling} from "../util/epochShuffling.js";
@@ -12,13 +12,14 @@ import {computePayloadTimelinessCommitteesForEpoch} from "../util/seed.js";
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.4/specs/gloas/beacon-chain.md#new-process_ptc_window
  */
-export function processPtcWindow(state: CachedBeaconStateGloas, cache: EpochTransitionCache): void {
+export function processPtcWindow(fork: ForkSeq, state: CachedBeaconStateGloas, cache: EpochTransitionCache): void {
   const nextEpoch = state.epochCtx.epoch + MIN_SEED_LOOKAHEAD + 1;
   const nextEpochShuffling =
     cache.nextShuffling ?? computeEpochShuffling(state, cache.nextShufflingActiveIndices, nextEpoch);
   cache.nextShuffling = nextEpochShuffling;
 
   const newNextPayloadTimelinessCommittees = computePayloadTimelinessCommitteesForEpoch(
+    fork,
     state,
     nextEpoch,
     nextEpochShuffling.committees,

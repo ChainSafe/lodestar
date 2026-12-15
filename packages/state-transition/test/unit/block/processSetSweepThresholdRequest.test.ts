@@ -10,6 +10,7 @@ import {
   ForkName,
   ForkSeq,
   MAX_EFFECTIVE_BALANCE_ELECTRA,
+  MAX_EFFECTIVE_BALANCE_HEZE,
   MIN_ACTIVATION_BALANCE,
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
@@ -112,12 +113,16 @@ describe("Heze EIP-8148 sweep threshold", () => {
     for (const bytes of [
       [0, 0],
       [31, 0],
-      [0x01, 0x08],
+      [0x01, 0x20],
       [0xff, 0xff],
     ] as [number, number][]) {
       expect(getSweepThreshold(credentials(COMPOUNDING_WITHDRAWAL_PREFIX, bytes))).toBe(MAX_EFFECTIVE_BALANCE_ELECTRA);
     }
     expect(getSweepThreshold(credentials(COMPOUNDING_WITHDRAWAL_PREFIX, [32, 0]))).toBe(MIN_ACTIVATION_BALANCE);
+    expect(getSweepThreshold(credentials(COMPOUNDING_WITHDRAWAL_PREFIX, [0x01, 0x08]))).toBe(2049 * ETH);
+    expect(getSweepThreshold(credentials(COMPOUNDING_WITHDRAWAL_PREFIX, [0x00, 0x20]))).toBe(
+      MAX_EFFECTIVE_BALANCE_HEZE
+    );
     expect(getSweepThreshold(credentials(ETH1_ADDRESS_WITHDRAWAL_PREFIX, [0xe8, 0x03]))).toBe(MIN_ACTIVATION_BALANCE);
   });
 
@@ -125,6 +130,8 @@ describe("Heze EIP-8148 sweep threshold", () => {
     const state = buildState(ForkName.heze);
     processSetSweepThresholdRequest(state, request(state, 100 * ETH));
     expect(getSweepThreshold(state.validators.getReadonly(0).withdrawalCredentials)).toBe(100 * ETH);
+    processSetSweepThresholdRequest(state, request(state, MAX_EFFECTIVE_BALANCE_HEZE));
+    expect(getSweepThreshold(state.validators.getReadonly(0).withdrawalCredentials)).toBe(MAX_EFFECTIVE_BALANCE_HEZE);
   });
 
   it("ignores invalid set sweep threshold requests", () => {
@@ -141,7 +148,7 @@ describe("Heze EIP-8148 sweep threshold", () => {
         {name: "below balance", mutate: (state) => state.balances.set(0, 100 * ETH + 1)},
         {name: "not a multiple of the increment", mutate: (_, req) => (req.threshold = BigInt(100 * ETH + 1))},
         {name: "below minimum", mutate: (_, req) => (req.threshold = BigInt(31 * ETH))},
-        {name: "above maximum", mutate: (_, req) => (req.threshold = BigInt(MAX_EFFECTIVE_BALANCE_ELECTRA + ETH))},
+        {name: "above maximum", mutate: (_, req) => (req.threshold = BigInt(MAX_EFFECTIVE_BALANCE_HEZE + ETH))},
         {name: "above 2**53", mutate: (_, req) => (req.threshold = BigInt(2) ** BigInt(64) - BigInt(1))},
       ];
 

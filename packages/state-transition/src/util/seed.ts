@@ -12,7 +12,6 @@ import {
   EPOCHS_PER_HISTORICAL_VECTOR,
   ForkSeq,
   MAX_EFFECTIVE_BALANCE,
-  MAX_EFFECTIVE_BALANCE_ELECTRA,
   MIN_SEED_LOOKAHEAD,
   PTC_SIZE,
   SHUFFLE_ROUND_COUNT,
@@ -24,6 +23,7 @@ import {assert, bytesToBigInt, bytesToInt, intToBytes} from "@lodestar/utils";
 import {EffectiveBalanceIncrements} from "../cache/effectiveBalanceIncrements.js";
 import {BeaconStateAllForks, CachedBeaconStateAllForks} from "../types.js";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "./epoch.js";
+import {getMaxEffectiveBalanceAtFork} from "./validator.js";
 
 /**
  * Compute proposer indices for an epoch
@@ -68,7 +68,7 @@ export function naiveComputeProposerIndex(
 
   if (fork >= ForkSeq.electra) {
     const MAX_RANDOM_VALUE = 2 ** 16 - 1;
-    const MAX_EFFECTIVE_BALANCE_INCREMENT = MAX_EFFECTIVE_BALANCE_ELECTRA / EFFECTIVE_BALANCE_INCREMENT;
+    const MAX_EFFECTIVE_BALANCE_INCREMENT = getMaxEffectiveBalanceAtFork(fork) / EFFECTIVE_BALANCE_INCREMENT;
 
     let i = 0;
     while (true) {
@@ -117,15 +117,8 @@ export function computeProposerIndex(
     throw Error("Validator indices must not be empty");
   }
 
-  let maxEffectiveBalance: number;
-  let randByteCount: 1 | 2;
-  if (fork >= ForkSeq.electra) {
-    maxEffectiveBalance = MAX_EFFECTIVE_BALANCE_ELECTRA;
-    randByteCount = 2;
-  } else {
-    maxEffectiveBalance = MAX_EFFECTIVE_BALANCE;
-    randByteCount = 1;
-  }
+  const maxEffectiveBalance = getMaxEffectiveBalanceAtFork(fork);
+  const randByteCount = fork >= ForkSeq.electra ? 2 : 1;
 
   return nativeComputeProposerIndex(
     seed,
@@ -186,7 +179,7 @@ export function naiveGetNextSyncCommitteeIndices(
 
   if (fork >= ForkSeq.electra) {
     const MAX_RANDOM_VALUE = 2 ** 16 - 1;
-    const MAX_EFFECTIVE_BALANCE_INCREMENT = MAX_EFFECTIVE_BALANCE_ELECTRA / EFFECTIVE_BALANCE_INCREMENT;
+    const MAX_EFFECTIVE_BALANCE_INCREMENT = getMaxEffectiveBalanceAtFork(fork) / EFFECTIVE_BALANCE_INCREMENT;
 
     const epoch = computeEpochAtSlot(state.slot) + 1;
     const activeValidatorCount = activeValidatorIndices.length;
@@ -244,16 +237,8 @@ export function getNextSyncCommitteeIndices(
   activeValidatorIndices: Uint32Array,
   effectiveBalanceIncrements: EffectiveBalanceIncrements
 ): Uint32Array {
-  let maxEffectiveBalance: number;
-  let randByteCount: 1 | 2;
-
-  if (fork >= ForkSeq.electra) {
-    maxEffectiveBalance = MAX_EFFECTIVE_BALANCE_ELECTRA;
-    randByteCount = 2;
-  } else {
-    maxEffectiveBalance = MAX_EFFECTIVE_BALANCE;
-    randByteCount = 1;
-  }
+  const maxEffectiveBalance = getMaxEffectiveBalanceAtFork(fork);
+  const randByteCount = fork >= ForkSeq.electra ? 2 : 1;
 
   const epoch = computeEpochAtSlot(state.slot) + 1;
   const seed = getSeed(state, epoch, DOMAIN_SYNC_COMMITTEE);
@@ -273,6 +258,7 @@ export function getNextSyncCommitteeIndices(
  * Compute PTC for all slots in an epoch eagerly.
  */
 export function computePayloadTimelinessCommitteesForEpoch(
+  fork: ForkSeq,
   state: BeaconStateAllForks,
   epoch: number,
   committees: Uint32Array[][],
@@ -300,7 +286,7 @@ export function computePayloadTimelinessCommitteesForEpoch(
     slotOffsets,
     effectiveBalanceIncrements,
     PTC_SIZE,
-    MAX_EFFECTIVE_BALANCE_ELECTRA,
+    getMaxEffectiveBalanceAtFork(fork),
     EFFECTIVE_BALANCE_INCREMENT
   );
   const result: Uint32Array[] = new Array(SLOTS_PER_EPOCH);
@@ -314,6 +300,7 @@ export function computePayloadTimelinessCommitteesForEpoch(
  * Compute PTC for a single slot.
  */
 export function computePayloadTimelinessCommitteeForSlot(
+  fork: ForkSeq,
   slotSeed: Uint8Array,
   slotCommittees: Uint32Array[],
   effectiveBalanceIncrements: EffectiveBalanceIncrements
@@ -326,7 +313,7 @@ export function computePayloadTimelinessCommitteeForSlot(
     allIndices.set(c, offset);
     offset += c.length;
   }
-  return computePayloadTimelinessCommitteeIndices(effectiveBalanceIncrements, allIndices, slotSeed);
+  return computePayloadTimelinessCommitteeIndices(fork, effectiveBalanceIncrements, allIndices, slotSeed);
 }
 
 /**
@@ -334,6 +321,7 @@ export function computePayloadTimelinessCommitteeForSlot(
  * Avoids BigInt conversions and uses DataView for efficient byte reading.
  */
 export function computePayloadTimelinessCommitteeIndices(
+  fork: ForkSeq,
   effectiveBalanceIncrements: EffectiveBalanceIncrements,
   indices: Uint32Array,
   seed: Uint8Array
@@ -346,7 +334,7 @@ export function computePayloadTimelinessCommitteeIndices(
   let resultLen = 0;
 
   const MAX_RANDOM_VALUE = 0xffff; // 2^16 - 1
-  const MAX_EFFECTIVE_BALANCE_INCREMENT = MAX_EFFECTIVE_BALANCE_ELECTRA / EFFECTIVE_BALANCE_INCREMENT;
+  const MAX_EFFECTIVE_BALANCE_INCREMENT = getMaxEffectiveBalanceAtFork(fork) / EFFECTIVE_BALANCE_INCREMENT;
   const indicesLen = indices.length;
 
   // Pre-allocate hash input buffer: seed + 8 bytes for block index
@@ -392,6 +380,7 @@ export function computePayloadTimelinessCommitteeIndices(
  * SLOW CODE - 🐢
  */
 export function naiveComputePayloadTimelinessCommitteeIndices(
+  fork: ForkSeq,
   effectiveBalanceIncrements: EffectiveBalanceIncrements,
   indices: ArrayLike<ValidatorIndex>,
   seed: Uint8Array
@@ -403,7 +392,7 @@ export function naiveComputePayloadTimelinessCommitteeIndices(
   const result = [];
 
   const MAX_RANDOM_VALUE = 2 ** 16 - 1;
-  const MAX_EFFECTIVE_BALANCE_INCREMENT = MAX_EFFECTIVE_BALANCE_ELECTRA / EFFECTIVE_BALANCE_INCREMENT;
+  const MAX_EFFECTIVE_BALANCE_INCREMENT = getMaxEffectiveBalanceAtFork(fork) / EFFECTIVE_BALANCE_INCREMENT;
 
   let i = 0;
   while (result.length < PTC_SIZE) {

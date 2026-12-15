@@ -33,7 +33,7 @@ pub fn processSetSweepThresholdRequest(
     if (threshold < try balances.get(@intCast(validator_index))) return;
     if (threshold % preset.EFFECTIVE_BALANCE_INCREMENT != 0) return;
     if (threshold < preset.MIN_ACTIVATION_BALANCE) return;
-    if (threshold > preset.MAX_EFFECTIVE_BALANCE_ELECTRA) return;
+    if (threshold > preset.MAX_EFFECTIVE_BALANCE_HEZE) return;
 
     setSweepThreshold(&withdrawal_credentials, threshold);
     var mutable_validator = try validators.get(@intCast(validator_index));

@@ -52,7 +52,7 @@ describe("computeProposerIndex", () => {
     effectiveBalanceIncrements[i] = 32 + 32 * (i % 64);
   }
 
-  for (const fork of [ForkSeq.phase0, ForkSeq.electra]) {
+  for (const fork of [ForkSeq.phase0, ForkSeq.electra, ForkSeq.heze]) {
     it(`should be the same to the naive version - ${ForkSeq[fork]}`, () => {
       const expected = naiveComputeProposerIndex(fork, effectiveBalanceIncrements, activeIndices, seed);
       const result = computeProposerIndex(fork, effectiveBalanceIncrements, activeIndices, seed);
@@ -71,7 +71,7 @@ describe("electra getNextSyncCommitteeIndices", () => {
     effectiveBalanceIncrements[i] = 32 + 32 * (i % 64);
   }
 
-  for (const fork of [ForkSeq.phase0, ForkSeq.electra]) {
+  for (const fork of [ForkSeq.phase0, ForkSeq.electra, ForkSeq.heze]) {
     it(`should be the same to the naive version - ${ForkSeq[fork]}`, () => {
       const expected = naiveGetNextSyncCommitteeIndices(
         fork,
@@ -95,9 +95,11 @@ describe("computePayloadTimelinessCommitteeIndices", () => {
   }
 
   it("should be the same to the naive version", () => {
-    const expected = naiveComputePayloadTimelinessCommitteeIndices(effectiveBalanceIncrements, indices, seed);
-    const result = computePayloadTimelinessCommitteeIndices(effectiveBalanceIncrements, indices, seed);
-    expect(result).toEqual(new Uint32Array(expected));
+    for (const fork of [ForkSeq.gloas, ForkSeq.heze]) {
+      const expected = naiveComputePayloadTimelinessCommitteeIndices(fork, effectiveBalanceIncrements, indices, seed);
+      const result = computePayloadTimelinessCommitteeIndices(fork, effectiveBalanceIncrements, indices, seed);
+      expect(result, `wrong committee at fork ${ForkSeq[fork]}`).toEqual(new Uint32Array(expected));
+    }
   });
 
   it("should compute an epoch with the same per-slot results", () => {
@@ -116,6 +118,7 @@ describe("computePayloadTimelinessCommitteeIndices", () => {
       slotSeedView.setUint32(epochSeed.length, epoch * SLOTS_PER_EPOCH + i, true);
       slotSeedView.setUint32(epochSeed.length + 4, 0, true);
       expected[i] = computePayloadTimelinessCommitteeForSlot(
+        ForkSeq.gloas,
         digest(slotSeedInput),
         shuffling.committees[i],
         epochEffectiveBalanceIncrements
@@ -124,6 +127,7 @@ describe("computePayloadTimelinessCommitteeIndices", () => {
 
     expect(
       computePayloadTimelinessCommitteesForEpoch(
+        ForkSeq.gloas,
         state,
         epoch,
         shuffling.committees,

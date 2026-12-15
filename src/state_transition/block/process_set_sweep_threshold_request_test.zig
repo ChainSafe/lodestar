@@ -29,7 +29,9 @@ test "processSetSweepThresholdRequest sets a valid threshold and ignores invalid
     const cases = [_]Case{
         .{ .name = "valid", .threshold = 1000 * eth, .expected = 1000 * eth },
         .{ .name = "valid at minimum", .spec = .{ .balance = 32 * eth }, .threshold = 32 * eth, .expected = 32 * eth },
-        .{ .name = "valid at maximum", .spec = .{ .threshold_increments = 100, .balance = 64 * eth }, .threshold = 2048 * eth, .expected = 2048 * eth },
+        .{ .name = "valid at default", .spec = .{ .threshold_increments = 100, .balance = 64 * eth }, .threshold = 2048 * eth, .expected = 2048 * eth },
+        .{ .name = "valid above default", .threshold = 2049 * eth, .expected = 2049 * eth },
+        .{ .name = "valid at maximum", .threshold = 8192 * eth, .expected = 8192 * eth },
         .{ .name = "equal to balance", .threshold = 64 * eth, .expected = 64 * eth },
         .{ .name = "unknown pubkey", .known_pubkey = false, .threshold = 1000 * eth, .expected = 2048 * eth },
         .{ .name = "eth1 credentials", .spec = .{ .prefix = c.ETH1_ADDRESS_WITHDRAWAL_PREFIX, .balance = 32 * eth }, .threshold = 1000 * eth, .expected = 32 * eth },
@@ -38,7 +40,7 @@ test "processSetSweepThresholdRequest sets a valid threshold and ignores invalid
         .{ .name = "below balance", .threshold = 63 * eth, .expected = 2048 * eth },
         .{ .name = "not a multiple of the increment", .threshold = 1000 * eth + 1, .expected = 2048 * eth },
         .{ .name = "below minimum", .spec = .{ .balance = 16 * eth }, .threshold = 31 * eth, .expected = 2048 * eth },
-        .{ .name = "above maximum", .threshold = 2049 * eth, .expected = 2048 * eth },
+        .{ .name = "above maximum", .threshold = 8193 * eth, .expected = 2048 * eth },
     };
 
     for (cases) |case| {

@@ -219,7 +219,7 @@ export function processEpoch(
 
   if (fork >= ForkSeq.gloas) {
     const timer = metrics?.epochTransitionStepTime.startTimer({step: EpochTransitionStep.processPtcWindow});
-    processPtcWindow(state as CachedBeaconStateGloas, cache);
+    processPtcWindow(fork, state as CachedBeaconStateGloas, cache);
     timer?.();
   }
 }

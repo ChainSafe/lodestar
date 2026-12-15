@@ -5,6 +5,7 @@ import {
   GENESIS_EPOCH,
   MAX_EFFECTIVE_BALANCE,
   MAX_EFFECTIVE_BALANCE_ELECTRA,
+  MAX_EFFECTIVE_BALANCE_HEZE,
   MIN_ACTIVATION_BALANCE,
   SWEEP_THRESHOLD_CREDENTIAL_OFFSET,
 } from "@lodestar/params";
@@ -182,9 +183,23 @@ export function getMaxEffectiveBalance(withdrawalCredentials: Uint8Array): numbe
 }
 
 /**
+ * Highest effective balance a validator can reach at `fork`.
+ */
+export function getMaxEffectiveBalanceAtFork(fork: ForkSeq): number {
+  if (fork >= ForkSeq.heze) {
+    return MAX_EFFECTIVE_BALANCE_HEZE;
+  }
+  if (fork >= ForkSeq.electra) {
+    return MAX_EFFECTIVE_BALANCE_ELECTRA;
+  }
+  return MAX_EFFECTIVE_BALANCE;
+}
+
+/**
  * The sweep threshold is stored in the compounding withdrawal credentials as a little-endian
- * integer in `EFFECTIVE_BALANCE_INCREMENT` units. An out-of-range value, including 0, reads as
- * the default `MAX_EFFECTIVE_BALANCE_ELECTRA`.
+ * integer in `EFFECTIVE_BALANCE_INCREMENT` units. A value outside
+ * `[MIN_ACTIVATION_BALANCE, MAX_EFFECTIVE_BALANCE_HEZE]`, including 0, reads as the default
+ * `MAX_EFFECTIVE_BALANCE_ELECTRA`.
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.6/specs/_features/eip8148/beacon-chain.md#new-get_sweep_threshold
  */
@@ -198,7 +213,7 @@ export function getSweepThreshold(withdrawalCredentials: Uint8Array): number {
     (withdrawalCredentials[SWEEP_THRESHOLD_CREDENTIAL_OFFSET + 1] << 8);
   const threshold = increments * EFFECTIVE_BALANCE_INCREMENT;
 
-  if (threshold < MIN_ACTIVATION_BALANCE || threshold > MAX_EFFECTIVE_BALANCE_ELECTRA) {
+  if (threshold < MIN_ACTIVATION_BALANCE || threshold > MAX_EFFECTIVE_BALANCE_HEZE) {
     return MAX_EFFECTIVE_BALANCE_ELECTRA;
   }
 

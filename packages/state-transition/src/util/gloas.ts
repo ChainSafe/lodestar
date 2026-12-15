@@ -224,6 +224,7 @@ export function initializePtcWindow(state: CachedBeaconStateFulu): Uint32Array[]
 
     ptcWindow.push(
       ...computePayloadTimelinessCommitteesForEpoch(
+        ForkSeq.gloas,
         state,
         epoch,
         shuffling.committees,

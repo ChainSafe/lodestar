@@ -80,18 +80,26 @@ pub fn getMaxEffectiveBalance(withdrawal_credentials: *const WithdrawalCredentia
     return preset.MIN_ACTIVATION_BALANCE;
 }
 
+/// Highest effective balance a validator can reach at `fork`.
+pub fn maxEffectiveBalanceAtFork(fork: ForkSeq) u64 {
+    if (fork.gte(.heze)) return preset.MAX_EFFECTIVE_BALANCE_HEZE;
+    if (fork.gte(.electra)) return preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
+    return preset.MAX_EFFECTIVE_BALANCE;
+}
+
 const sweep_threshold_start = c.SWEEP_THRESHOLD_CREDENTIAL_OFFSET;
 const sweep_threshold_end = sweep_threshold_start + c.SWEEP_THRESHOLD_CREDENTIAL_LENGTH;
 
 /// Sweep threshold stored in bytes 1..2 of compounding credentials, in EFFECTIVE_BALANCE_INCREMENT
-/// units; an out-of-range value reads as MAX_EFFECTIVE_BALANCE_ELECTRA.
+/// units; a value outside [MIN_ACTIVATION_BALANCE, MAX_EFFECTIVE_BALANCE_HEZE] reads as the default,
+/// MAX_EFFECTIVE_BALANCE_ELECTRA.
 pub fn getSweepThreshold(withdrawal_credentials: *const WithdrawalCredentials) u64 {
     if (!hasCompoundingWithdrawalCredential(withdrawal_credentials)) {
         return getMaxEffectiveBalance(withdrawal_credentials);
     }
     const increments = std.mem.readInt(u16, withdrawal_credentials[sweep_threshold_start..sweep_threshold_end], .little);
     const threshold = @as(u64, increments) * preset.EFFECTIVE_BALANCE_INCREMENT;
-    if (threshold < preset.MIN_ACTIVATION_BALANCE or threshold > preset.MAX_EFFECTIVE_BALANCE_ELECTRA) {
+    if (threshold < preset.MIN_ACTIVATION_BALANCE or threshold > preset.MAX_EFFECTIVE_BALANCE_HEZE) {
         return preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
     }
     return threshold;
