@@ -52,5 +52,6 @@ export function processValidatorPqRegistrationRequest(
     targetIndex,
     pqData: request.pqData,
     sweepThreshold: request.sweepThreshold,
+    slot: state.slot,
   });
 }

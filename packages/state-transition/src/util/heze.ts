@@ -101,7 +101,7 @@ export function upsertValidatorPqRegistration(
   state: CachedBeaconStateHeze,
   registration: heze.ValidatorPQRegistration
 ): void {
-  const {validatorIndex, targetIndex, pqData, sweepThreshold} = registration;
+  const {validatorIndex, targetIndex, pqData, sweepThreshold, slot} = registration;
   const positions = getMutablePqRegistrationPositions(state);
   // Consolidations have no PQ data
   if (targetIndex === validatorIndex) {
@@ -128,6 +128,7 @@ export function upsertValidatorPqRegistration(
     existing.targetIndex = targetIndex;
     existing.pqData = pqData;
     existing.sweepThreshold = sweepThreshold;
+    existing.slot = slot;
     return;
   }
   const newPosition = registrations.length;

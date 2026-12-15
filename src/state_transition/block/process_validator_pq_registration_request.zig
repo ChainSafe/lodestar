@@ -50,5 +50,6 @@ pub fn processValidatorPqRegistrationRequest(
         .target_index = target_index,
         .pq_data = request.pq_data,
         .sweep_threshold = request.sweep_threshold,
+        .slot = try state.slot(),
     });
 }

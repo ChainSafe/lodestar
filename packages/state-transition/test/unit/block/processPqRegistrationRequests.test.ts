@@ -220,7 +220,8 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       expected: {validatorIndex: number; targetIndex?: number; pqData: Uint8Array}[]
     ): void {
       state.validatorPqRegistrations.commit();
-      expect(state.validatorPqRegistrations.getAllReadonlyValues()).toEqual(
+      const registrations = state.validatorPqRegistrations.getAllReadonlyValues();
+      expect(registrations.map(({slot: _, ...registration}) => registration)).toEqual(
         expected.map(({validatorIndex, targetIndex, pqData}) => ({
           validatorIndex,
           targetIndex: targetIndex ?? validatorIndex,

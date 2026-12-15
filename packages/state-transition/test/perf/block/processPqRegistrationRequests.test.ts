@@ -51,7 +51,7 @@ function pqData(seed: number): Uint8Array {
 }
 
 function registration(validatorIndex: number): heze.ValidatorPQRegistration {
-  return {validatorIndex, targetIndex: validatorIndex, pqData: pqData(validatorIndex), sweepThreshold: 32};
+  return {validatorIndex, targetIndex: validatorIndex, pqData: pqData(validatorIndex), sweepThreshold: 32, slot: 0};
 }
 
 /**
