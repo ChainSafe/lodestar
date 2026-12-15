@@ -1,4 +1,4 @@
-import {describe, expect, it, vi} from "vitest";
+import {Mock, describe, expect, it, vi} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {config} from "@lodestar/config/default";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
@@ -63,7 +63,7 @@ describe("NativeForkChoice fast confirmation balances", () => {
     );
   }
 
-  it("falls back to the observed checkpoints' balances when their states are evicted", () => {
+  function createForkChoice(): {forkChoice: NativeForkChoice; checkpointLookups: string[]; warn: Mock} {
     const fcStore = makeStore();
     fcStore.currentSlot = genesisSlot;
     const checkpointLookups: string[] = [];
@@ -95,6 +95,11 @@ describe("NativeForkChoice fast confirmation balances", () => {
       {fastConfirmation: true},
       logger
     );
+    return {forkChoice, checkpointLookups, warn};
+  }
+
+  it("falls back to the observed checkpoints' balances when their states are evicted", () => {
+    const {forkChoice, checkpointLookups, warn} = createForkChoice();
     const genesisKey = `0:${getBlockRoot(genesisSlot)}`;
 
     // Justification moves past genesis while genesis is still the observed checkpoint this epoch
@@ -120,4 +125,54 @@ describe("NativeForkChoice fast confirmation balances", () => {
     expect(warn).not.toHaveBeenCalled();
     expect(fcr.confirmedRoot).not.toBe(getBlockRoot(genesisSlot));
   });
+
+  it("keeps the current and the last slot's observed checkpoints when justification moves in the last slot", () => {
+    const {forkChoice, checkpointLookups, warn} = createForkChoice();
+    const epochCheckpoints: phase0.Checkpoint[] = [genesisCheckpoint];
+    let justified = genesisCheckpoint;
+    let head = getBlockRoot(genesisSlot);
+    const addBlock = (slot: Slot): void => {
+      head = importBlock(forkChoice, slot, head, justified);
+      const epoch = Math.floor(slot / SLOTS_PER_EPOCH);
+      if (slot % SLOTS_PER_EPOCH === 0) epochCheckpoints[epoch] = {epoch, root: fromHexString(head)};
+      vote(forkChoice, slot, head, epochCheckpoints[epoch]);
+    };
+    const key = (epoch: number): string => `${epoch}:${toRootHex(epochCheckpoints[epoch].root)}`;
+    // The epoch each epoch's second block justifies; epoch 3 justifies nothing new
+    const justifiedByEpoch = new Map([
+      [1, 1],
+      [2, 2],
+      [4, 3],
+      [5, 4],
+    ]);
+    for (let epoch = 1; epoch <= 5; epoch++) {
+      addBlock(epoch * SLOTS_PER_EPOCH);
+      const justifiedEpoch = justifiedByEpoch.get(epoch);
+      if (justifiedEpoch !== undefined) justified = epochCheckpoints[justifiedEpoch];
+      addBlock(epoch * SLOTS_PER_EPOCH + 1);
+    }
+
+    // The last slot of epoch 5 records 4 as the greatest unrealized checkpoint, then a block in
+    // that slot justifies 5: the observed 3, the recorded 4 and the unrealized 5 all differ
+    const lastSlot = 6 * SLOTS_PER_EPOCH - 1;
+    forkChoice.updateTime(lastSlot);
+    const fcr = forkChoice.getFastConfirmationStore();
+    expect(checkpointKey(fcr.previousEpochObservedJustifiedCheckpoint)).toBe(key(2));
+    expect(checkpointKey(fcr.currentEpochObservedJustifiedCheckpoint)).toBe(key(3));
+    expect(checkpointKey(fcr.previousEpochGreatestUnrealizedCheckpoint)).toBe(key(4));
+    justified = epochCheckpoints[5];
+    addBlock(lastSlot);
+    expect(checkpointKey(forkChoice.getUnrealizedJustifiedCheckpoint())).toBe(key(5));
+
+    // The next epoch start reads 3 as the previous source and 4 as the current one
+    checkpointLookups.length = 0;
+    forkChoice.updateTime(6 * SLOTS_PER_EPOCH);
+    expect(checkpointLookups).toContain(key(3));
+    expect(checkpointLookups).toContain(key(4));
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
+
+function checkpointKey(checkpoint: {epoch: number; rootHex: RootHex}): string {
+  return `${checkpoint.epoch}:${checkpoint.rootHex}`;
+}

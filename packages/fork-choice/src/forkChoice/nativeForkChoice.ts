@@ -184,7 +184,9 @@ export class NativeForkChoice implements IForkChoice {
   /**
    * Fast confirmation's fallback when a checkpoint state is not in memory, keyed by checkpoint. The
    * rule observes the unrealized justified checkpoint at each epoch end, so every unrealized
-   * justified checkpoint is kept while the rule can still ask for it.
+   * justified checkpoint is kept while the rule can still ask for it. Pruned on every unrealized
+   * justified change to that checkpoint and the three the FCR store references, so it holds at most
+   * four entries.
    */
   private readonly observedJustifiedBalances = new Map<string, EffectiveBalanceIncrements>();
   private scores: NativeScores | null = null;
