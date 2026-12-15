@@ -116,6 +116,7 @@ pub const STATE_SLOTS_PREFIX_LEN = @import("ssz_bytes.zig").STATE_SLOTS_PREFIX_L
 pub const WithdrawalsResult = @import("./block/process_withdrawals.zig").WithdrawalsResult;
 
 pub const test_utils = @import("test_utils/root.zig");
+pub const attesting_set = @import("./utils/attesting_set.zig");
 
 pub const bls = @import("utils/bls.zig");
 const seed = @import("./utils/seed.zig");
