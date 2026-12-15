@@ -1244,7 +1244,9 @@ pub const Store = struct {
     fn indexPtcMessages(self: *const Store, block: AnyBeaconBlock, post_state: *CachedBeaconState, out: *PtcMessages) !void {
         if (try post_state.state.slot() == 0) return;
         switch (block.forkSeq()) {
-            inline .gloas, .heze, .izar => |fork| {
+            // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+            .izar => return,
+            inline .gloas, .heze => |fork| {
                 const typed = block.castToFork(.full, fork);
                 const state = post_state.state.castToFork(fork);
                 const payload_attestations = typed.body().inner.payload_attestations.items;
