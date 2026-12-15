@@ -3,13 +3,18 @@
 //!
 //! See: "Table Maintenance In Practice" part of the [spec].
 //!
+//! We maintain a fast and a slow list, inspired by [geth]'s design:
 //!
-//! Each list is due at a random
-//! point within its interval and then PINGs one random member, with at most one call in flight per
-//! list. `RoutingTable` records each pass or miss. A PONG that reports a newer ENR sequence is
-//! followed by FINDNODE at distance 0.
+//! The fast list consists of 'nodes we are not sure about'. These can be nodes
+//! that are new, changed their address or missed their last check.
 //!
+//! The slow list consissts of nodes that answered their last check. We trust
+//! them more as a result.
 //!
+//! Each list has its own timer, up to 3 seconds for the fast list, up to 9 seconds for the slow list.
+//! We PING one random node from that list on timeout and reset the timer to a random time.
+//!
+//! [geth]: https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table_reval.go#L33-L39
 //! [spec]: https://github.com/ethereum/network-specs/blob/ba32901fd671d775b18c82efc1cf0ce6a8415fec/discovery/discv5/discv5-theory.md?plain=1#L232-L251
 
 const std = @import("std");
