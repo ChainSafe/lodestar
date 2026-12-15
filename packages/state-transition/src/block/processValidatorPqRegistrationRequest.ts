@@ -25,7 +25,7 @@ export function processValidatorPqRegistrationRequest(
     return;
   }
 
-  const pqPubkey = request.pqData.subarray(0, 36);
+  const pqPubkey = request.pqData.subarray(0, 40);
   const pqPubkeyHex = toHex(pqPubkey);
   if (isPqPubkeyRegisteredByOther(state, validatorIndex, pqPubkey, pqPubkeyHex)) {
     return;
