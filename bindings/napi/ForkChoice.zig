@@ -648,6 +648,11 @@ pub fn onFastConfirmation(self: *ForkChoice) !void {
     try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
 }
 
+pub fn resetConfirmedRoot(self: *ForkChoice) !void {
+    try self.enter();
+    (try self.fastConfirmation()).resetConfirmedRoot(&self.inner.store);
+}
+
 pub fn confirmedRoot(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
     return js.Uint8Array.from(&(try self.fastConfirmation()).confirmed_root);

@@ -51,6 +51,13 @@ pub const FastConfirmation = struct {
         };
     }
 
+    /// Restarts the rule from the finalized root and keeps the observed checkpoints. For the
+    /// slots in which the caller does not run `onFastConfirmation`, such as while paused, so the
+    /// next run does not continue from a root that skipped the epoch start safety check.
+    pub fn resetConfirmedRoot(self: *FastConfirmation, store: *const Store) void {
+        self.confirmed_root = store.finalized_checkpoint.root;
+    }
+
     /// Spec `on_fast_confirmation`.
     /// - Call once per slot, after the attestations of past slots are applied.
     /// - Do not retry a failed call in the same slot: it may already have shifted the slot's

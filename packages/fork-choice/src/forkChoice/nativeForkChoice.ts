@@ -548,13 +548,19 @@ export class NativeForkChoice implements IForkChoice {
     if (!this.fastConfirmation || paused === this.fastConfirmationPaused) return;
     this.fastConfirmationPaused = paused;
     if (paused) {
-      this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+      this.resetConfirmedRoot();
       this.notifyConfirmedRoot();
     }
     this.metrics?.fastConfirmation.paused.set(paused ? 1 : 0);
     this.logger?.info(paused ? "Paused fast confirmation" : "Resumed fast confirmation", {
       slot: this.fcStore.currentSlot,
     });
+  }
+
+  /** As the TypeScript rule does, the next run starts from the finalized root, not the last confirmed one */
+  private resetConfirmedRoot(): void {
+    this.store.resetConfirmedRoot();
+    this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
   }
 
   private notifyConfirmedRoot(): void {
@@ -576,7 +582,7 @@ export class NativeForkChoice implements IForkChoice {
     if (!this.fastConfirmation) return false;
 
     if (this.fastConfirmationPaused) {
-      this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+      this.resetConfirmedRoot();
       this.notifyConfirmedRoot();
       return false;
     }
@@ -597,7 +603,7 @@ export class NativeForkChoice implements IForkChoice {
       } catch (err) {
         const previousConfirmedRoot = this.fcStore.confirmedRoot;
         const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
-        this.fcStore.confirmedRoot = finalizedRoot;
+        this.resetConfirmedRoot();
         if (previousConfirmedRoot !== finalizedRoot) {
           this.metrics?.fastConfirmation.resets.inc();
           this.metrics?.fastConfirmation.fallbacks.inc();
