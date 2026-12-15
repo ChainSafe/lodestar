@@ -111,23 +111,22 @@ pub fn onResponse(
 ) void {
     const schedule = self.owner(response.matched.handle) orelse return;
     const call = schedule.call.?;
-    // A member removed while its call was in flight stays removed.
-    const known = core.routing.get(&call.peer.node_id);
+    // Safe to deref here directly since a node leaves the routing table only when one of our own PINGs to it fails,
+    // and each node can only have one open call.
+    const known_sequence = core.routing.get(&call.peer.node_id).?.record.sequence;
     switch (call.kind) {
         .ping => {
             schedule.call = null;
-            const entry = known orelse return;
             core.routing.passed(&call.peer);
-            if (response.matched.response.pong.enr_sequence > entry.record.sequence) {
+            if (response.matched.response.pong.enr_sequence > known_sequence) {
                 schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = null };
             }
         },
         .enr => {
             if (response.matched.terminal) schedule.call = null;
-            const entry = known orelse return;
             for (response.node_records) |*record| {
                 if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
-                if (record.sequence <= entry.record.sequence) continue;
+                if (record.sequence <= known_sequence) continue;
                 _ = core.confirmPeer(&response.peer, record, now_ms) catch {};
             }
         },

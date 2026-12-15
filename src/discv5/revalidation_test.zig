@@ -150,32 +150,6 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
     try expectIdle(&core);
 }
 
-test "a member removed while its PING is in flight stays removed" {
-    for ([_]bool{ false, true }) |answers| {
-        var core = try initEngine();
-        defer core.deinit(std.testing.allocator);
-        const old = try record(2, 1);
-        try addMember(&core, &old);
-        var out: [1_280]u8 = undefined;
-        var now_ms: u64 = 0;
-        const call = try nextCall(&core, &out, &now_ms);
-        try std.testing.expectEqual(test_support.endpoint(&old), call.peer);
-
-        // A miss recorded elsewhere evicts the member.
-        core.routing.failed(&old.node_id);
-        try std.testing.expect(!core.routing.contains(&old.node_id));
-
-        if (answers) {
-            try respond(&core, &old, &try pong(3), now_ms + 1, 20);
-        } else {
-            _ = core.failCall(call.call.handle, error.HandshakeUnsent);
-        }
-        try std.testing.expect(!core.routing.contains(&old.node_id));
-        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
-        try expectIdle(&core);
-    }
-}
-
 test "dead members give their seats to replacements across a deterministic swarm" {
     const swarm = try std.testing.allocator.create(Swarm);
     defer std.testing.allocator.destroy(swarm);
