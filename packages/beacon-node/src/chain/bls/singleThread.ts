@@ -45,10 +45,10 @@ export class BlsSingleThreadVerifier implements IBlsVerifier {
   }
 
   // Reuse the main-thread timer and record one sample per nonempty call that finished without throwing.
-  private observeVerificationTime(durationSec: number, setCount: number): void {
+  private observeVerificationTime(duration: number, setCount: number): void {
     if (setCount === 0 || !this.metrics) return;
 
-    this.metrics.blsSingleThread.singleThreadDuration.observe(durationSec);
-    this.metrics.blsSingleThread.timePerSigSet.observe(durationSec / setCount);
+    this.metrics.blsSingleThread.singleThreadDuration.observe(duration);
+    this.metrics.blsSingleThread.timePerSigSet.observe(duration / setCount);
   }
 }
