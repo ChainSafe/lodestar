@@ -1,4 +1,5 @@
 import {PayloadStatus} from "@lodestar/fork-choice";
+import {ForkAll} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isErrorAborted} from "@lodestar/utils";
@@ -285,7 +286,7 @@ async function importPayloadEnvelopesOfKnownBlocks(
   return result;
 }
 
-function getBlockOrPayloadError(e: unknown, block: SignedBeaconBlock): BlockError | PayloadError {
+function getBlockOrPayloadError(e: unknown, block: SignedBeaconBlock<ForkAll>): BlockError | PayloadError {
   if (e instanceof BlockError) {
     return e;
   }

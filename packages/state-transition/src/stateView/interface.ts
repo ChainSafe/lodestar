@@ -1,6 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {
+  ForkAll,
   ForkName,
   ForkPostAltair,
   ForkPostBellatrix,
@@ -60,7 +61,7 @@ import {PreVerifyBuilderDepositsResult} from "../util/preVerifyBuilderDeposits.j
 
 /** Signed block to apply in a state transition. */
 export type BlockSTFInput = {
-  block: SignedBeaconBlock | SignedBlindedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock;
   /**
    * Fork-specific SSZ serialization of `block`, using the matching full or blinded block type. Native
    * implementations serialize `block` when omitted.

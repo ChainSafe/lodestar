@@ -24,6 +24,7 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {
+  BeaconBlockBody,
   ProducedBlockSource,
   RootHex,
   SignedBeaconBlock,
@@ -1192,7 +1193,7 @@ export function getBeaconBlockApi(
               const kzgProof = await kzg.asyncComputeBlobKzgProof(blob, kzgCommitment);
               const kzgCommitmentInclusionProof = computePreFuluKzgCommitmentsInclusionProof(
                 fork,
-                block.message.body,
+                block.message.body as BeaconBlockBody,
                 index
               );
               compTimer?.();

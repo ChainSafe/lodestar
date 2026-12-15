@@ -25,9 +25,9 @@ fn address(validator_index: usize) [20]u8 {
     return @splat(@intCast(0x11 * (validator_index + 1)));
 }
 
-fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [72]u8 {
-    var pq_data: [72]u8 = @splat(suffix_byte);
-    @memset(pq_data[0..36], pq_pubkey_byte);
+fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [80]u8 {
+    var pq_data: [80]u8 = @splat(suffix_byte);
+    @memset(pq_data[0..40], pq_pubkey_byte);
     return pq_data;
 }
 
@@ -100,7 +100,7 @@ const Fixture = struct {
         self.pool.deinit();
     }
 
-    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [72]u8) !void {
+    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [80]u8) !void {
         const request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
             .source_address = address(validator_index),
             .validator_pubkey = self.validator_pubkeys[validator_index],
@@ -327,7 +327,7 @@ test "Heze PQ registrants are cleared once overwrites outgrow the registrations"
     // Only the parent keeps key 0xa0
     try fixture.register(child, 1, pqData(0xc0, 1));
     const generation = registrants.generation;
-    var first_key: [72]u8 = undefined;
+    var first_key: [80]u8 = undefined;
     for (0..max_count) |i| {
         var pq_data = pqData(0xb0, 1);
         std.mem.writeInt(u64, pq_data[0..8], i, .little);

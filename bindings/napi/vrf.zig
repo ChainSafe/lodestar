@@ -13,8 +13,9 @@ const vrf = @import("vrf");
 pub const SEED_SIZE: u32 = @sizeOf(vrf.Seed);
 pub const VALUE_SIZE: u32 = c.VRF_VALUE_SIZE;
 pub const TREE_DEPTH: u32 = c.VRF_TREE_DEPTH;
-pub const MAX_POPULATED_DEPTH: u32 = vrf.max_populated_depth;
-pub const INTEROP_POPULATED_DEPTH: u32 = vrf.interop_populated_depth;
+pub const MAX_RANGE_SLOTS: u32 = vrf.max_range_slots;
+pub const INTEROP_FIRST_SLOT: u32 = vrf.interop_slot_range.first;
+pub const INTEROP_LAST_SLOT: u32 = vrf.interop_slot_range.last;
 
 // A tree outlives the task that builds it, and proves on any thread.
 const allocator = std.heap.c_allocator;
@@ -25,10 +26,10 @@ fn fixed(comptime len: usize, bytes: js.Uint8Array, comptime err: anyerror) ![le
     return slice[0..len].*;
 }
 
-fn parsePopulatedDepth(depth: js.Number) !u8 {
-    const value = try depth.toU32Exact();
-    if (value > vrf.max_populated_depth) return error.InvalidDepth;
-    return @intCast(value);
+fn slotRange(first_slot: js.Number, last_slot: js.Number) !vrf.SlotRange {
+    const range: vrf.SlotRange = .{ .first = try first_slot.toU32Exact(), .last = try last_slot.toU32Exact() };
+    if (range.first > range.last or range.last - range.first >= vrf.max_range_slots) return error.InvalidRange;
+    return range;
 }
 
 /// Whether `proof` reveals the secret the leaf at index `slot` of the tree under `root` commits
@@ -55,11 +56,11 @@ pub fn interopSeed(bls_secret_key: js.Uint8Array) !js.Uint8Array {
 
 const BuildTask = struct {
     seed: vrf.Seed,
-    populated_depth: u8,
+    range: vrf.SlotRange,
     tree: ?vrf.Tree = null,
 
     pub fn compute(self: *BuildTask) !void {
-        self.tree = try vrf.Tree.init(allocator, &self.seed, self.populated_depth);
+        self.tree = try vrf.Tree.init(allocator, &self.seed, self.range);
     }
 
     pub fn resolve(self: *BuildTask, env: napi.Env) !napi.Value {
@@ -77,9 +78,8 @@ const BuildTask = struct {
     }
 };
 
-/// A VRF tree with the leaves of its first `2^populatedDepth` slots populated. Instances come
-/// from the static methods: one built with `new` holds no tree, and its methods throw
-/// `TreeNotLoaded`.
+/// A VRF tree pruned to the slots `firstSlot..=lastSlot`, as leanVRF's. Instances come from the
+/// static methods: one built with `new` holds no tree, and its methods throw `TreeNotLoaded`.
 pub const VrfTree = struct {
     pub const js_meta = js.class(.{});
 
@@ -94,22 +94,21 @@ pub const VrfTree = struct {
         self.tree = null;
     }
 
-    /// The tree of `seed`, built on the JS thread: about `2^(populated_depth + 1)` hashes.
-    pub fn fromSeed(seed: js.Uint8Array, populated_depth: js.Number) !VrfTree {
+    /// The tree of `seed`, built while the JS thread waits: about two hashes per slot, spread
+    /// over threads of its own.
+    pub fn fromSeed(seed: js.Uint8Array, first_slot: js.Number, last_slot: js.Number) !VrfTree {
+        const range = try slotRange(first_slot, last_slot);
         var tree_seed = try fixed(SEED_SIZE, seed, error.InvalidSeedLength);
         defer std.crypto.secureZero(u8, &tree_seed);
-        return .{ .tree = try vrf.Tree.init(allocator, &tree_seed, try parsePopulatedDepth(populated_depth)) };
+        return .{ .tree = try vrf.Tree.init(allocator, &tree_seed, range) };
     }
 
-    /// Resolves with the tree of `seed`, built on the libuv pool.
-    pub fn build(seed: js.Uint8Array, populated_depth: js.Number) !js.Value {
-        var task: BuildTask = .{
-            .seed = try fixed(SEED_SIZE, seed, error.InvalidSeedLength),
-            .populated_depth = undefined,
-        };
+    /// Resolves with the tree of `seed`, built on the libuv pool and threads of its own.
+    pub fn build(seed: js.Uint8Array, first_slot: js.Number, last_slot: js.Number) !js.Value {
+        const range = try slotRange(first_slot, last_slot);
+        var task: BuildTask = .{ .seed = try fixed(SEED_SIZE, seed, error.InvalidSeedLength), .range = range };
         // Wipes this copy of the seed: the spawned task holds its own.
         defer std.crypto.secureZero(u8, &task.seed);
-        task.populated_depth = try parsePopulatedDepth(populated_depth);
         return js.spawn(BuildTask, task, "vrf.VrfTree.build");
     }
 
@@ -121,12 +120,16 @@ pub const VrfTree = struct {
         return js.Uint8Array.from(&(try self.loaded()).root);
     }
 
-    pub fn populatedDepth(self: *const VrfTree) !js.Number {
-        return js.Number.from((try self.loaded()).populated_depth);
+    pub fn firstSlot(self: *const VrfTree) !js.Number {
+        return js.Number.from((try self.loaded()).range.first);
+    }
+
+    pub fn lastSlot(self: *const VrfTree) !js.Number {
+        return js.Number.from((try self.loaded()).range.last);
     }
 
     /// The RANDAO reveal for `slot`: its secret, then the Merkle branch of its leaf. Throws
-    /// `SlotNotPopulated` from `2^populatedDepth` on.
+    /// `SlotOutOfRange` outside the tree's slots.
     pub fn proof(self: *const VrfTree, slot: js.Number) !js.Array {
         const values = try (try self.loaded()).proof(try slot.toSafeInteger());
         const out = js.Array.createWithLength(values.len);

@@ -41,7 +41,7 @@ function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegis
   }
   state.validatorPqRegistrations.commit();
   for (const registration of state.validatorPqRegistrations.getAllReadonlyValues()) {
-    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
+    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 40)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
   positions.registrantsGeneration = pqPubkeyRegistrants.generation;
@@ -67,7 +67,7 @@ export function isPqPubkeyRegisteredByOther(
     if (registration.validatorIndex !== candidate) {
       throw Error(`PQ registration positions out of sync validatorIndex=${candidate} position=${position}`);
     }
-    if (byteArrayEquals(registration.pqData.subarray(0, 36), pqPubkey)) {
+    if (byteArrayEquals(registration.pqData.subarray(0, 40), pqPubkey)) {
       return true;
     }
   }

@@ -17,12 +17,12 @@ export async function getParentRootIndex(db: Db, parentRoot: Root): Promise<Uint
 export async function deleteRootIndex(
   db: Db,
   beaconBlockType: SSZTypesFor<ForkAll, "BeaconBlock">,
-  block: SignedBeaconBlock
+  block: SignedBeaconBlock<ForkAll>
 ): Promise<void> {
   return db.delete(getRootIndexKey(beaconBlockType.hashTreeRoot(block.message)), {bucketId: rootIndexBucketId});
 }
 
-export async function deleteParentRootIndex(db: Db, block: SignedBeaconBlock): Promise<void> {
+export async function deleteParentRootIndex(db: Db, block: SignedBeaconBlock<ForkAll>): Promise<void> {
   return db.delete(getParentRootIndexKey(block.message.parentRoot), {bucketId: parentRootIndexBucketId});
 }
 

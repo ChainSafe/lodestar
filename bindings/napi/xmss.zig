@@ -270,3 +270,40 @@ pub fn interopSeed(bls_secret_key: js.Uint8Array) !js.Uint8Array {
     defer std.crypto.secureZero(u8, &seed);
     return js.Uint8Array.from(&seed);
 }
+
+/// ERC-8517's roles: the `role` of `accountSeed`.
+pub const PqRole = enum(u32) {
+    validator = @backingInt(xmss.erc8517.Role.validator),
+    builder = @backingInt(xmss.erc8517.Role.builder),
+};
+
+/// The ERC-8517 account seed at `m/5326/3600/<chain_id>/<role>/<account>` of `root_seed`, usually
+/// the BIP-39 seed of a mnemonic.
+pub fn accountSeed(root_seed: js.Uint8Array, chain_id: js.Number, role: js.Number, account: js.Number) !js.Uint8Array {
+    const pq_role: xmss.erc8517.Role = switch (try role.toU32Exact()) {
+        @backingInt(PqRole.validator) => .validator,
+        @backingInt(PqRole.builder) => .builder,
+        else => return error.InvalidRole,
+    };
+    var seed = try xmss.erc8517.accountSeed(try root_seed.toSlice(), try chain_id.toSafeInteger(), pq_role, try account.toSafeInteger());
+    defer std.crypto.secureZero(u8, &seed);
+    return js.Uint8Array.from(&seed);
+}
+
+/// The seed of the leanXMSS key of the ERC-8517 `account_seed`.
+pub fn xmssSeedOfAccount(account_seed: js.Uint8Array) !js.Uint8Array {
+    var account = try fixed(SEED_SIZE, account_seed, error.InvalidSeedLength);
+    defer std.crypto.secureZero(u8, &account);
+    var seed = xmss.erc8517.xmssSeed(&account);
+    defer std.crypto.secureZero(u8, &seed);
+    return js.Uint8Array.from(&seed);
+}
+
+/// The seed of the VRF tree of the ERC-8517 `account_seed`.
+pub fn vrfSeedOfAccount(account_seed: js.Uint8Array) !js.Uint8Array {
+    var account = try fixed(SEED_SIZE, account_seed, error.InvalidSeedLength);
+    defer std.crypto.secureZero(u8, &account);
+    var seed = xmss.erc8517.vrfSeed(&account);
+    defer std.crypto.secureZero(u8, &seed);
+    return js.Uint8Array.from(&seed);
+}

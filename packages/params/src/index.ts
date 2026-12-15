@@ -383,11 +383,11 @@ export const VALIDATOR_PREREGISTRATION_REQUEST_TYPE = 0x07;
 export const BUILDER_PREREGISTRATION_REQUEST_TYPE = 0x08;
 export const VOLUNTARY_EXIT_REQUEST_TYPE = 0x09;
 // leanXMSS sizes: a public key, the message it signs (a signing root padded with zero bytes) and a signature
-export const XMSS_PUBKEY_SIZE = 36;
-export const XMSS_MESSAGE_SIZE = 36;
-export const XMSS_SIGNATURE_SIZE = 1894;
+export const XMSS_PUBKEY_SIZE = 40;
+export const XMSS_MESSAGE_SIZE = 40;
+export const XMSS_SIGNATURE_SIZE = 2264;
 /** A secret, leaf or node of a VRF tree */
-export const VRF_VALUE_SIZE = 36;
+export const VRF_VALUE_SIZE = 40;
 export const VRF_TREE_DEPTH = 32;
 /** Deposits and execution layer requests name an XMSS key in a 48-byte field after this many zero bytes */
 export const XMSS_DEPOSIT_PREFIX_LENGTH = 48 - XMSS_PUBKEY_SIZE;

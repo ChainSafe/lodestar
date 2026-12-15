@@ -1,5 +1,5 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkAll, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconBlockHeader,
@@ -49,7 +49,7 @@ export function getTemporaryBlockHeader(config: ChainForkConfig, block: BeaconBl
 /**
  * Receives a BeaconBlock, and produces the corresponding BeaconBlockHeader.
  */
-export function blockToHeader(config: ChainForkConfig, block: BeaconBlock): BeaconBlockHeader {
+export function blockToHeader(config: ChainForkConfig, block: BeaconBlock<ForkAll>): BeaconBlockHeader {
   return {
     stateRoot: block.stateRoot,
     proposerIndex: block.proposerIndex,
@@ -61,8 +61,8 @@ export function blockToHeader(config: ChainForkConfig, block: BeaconBlock): Beac
 
 export function signedBlockToSignedHeader(
   config: ChainForkConfig,
-  signedBlock: SignedBeaconBlock
-): SignedBeaconBlockHeader {
+  signedBlock: SignedBeaconBlock<ForkAll>
+): SignedBeaconBlockHeader<ForkAll> {
   const message = blockToHeader(config, signedBlock.message);
   const signature = signedBlock.signature;
   return {

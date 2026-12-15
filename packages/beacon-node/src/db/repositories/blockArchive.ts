@@ -1,5 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {Db, DbBatch, FilterOptions, KeyValue, Repository} from "@lodestar/db";
+import {ForkAll} from "@lodestar/params";
 import {Root, SignedBeaconBlock, Slot, ssz} from "@lodestar/types";
 import {bytesToInt, fromHex, intToBytes} from "@lodestar/utils";
 import {getSignedBlockTypeFromBytes} from "../../util/multifork.js";
@@ -34,7 +35,7 @@ const DELETE_RANGE_CHUNK_SIZE = 1000;
 /**
  * Stores finalized blocks. Block slot is identifier.
  */
-export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> {
+export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock<ForkAll>> {
   constructor(config: ChainForkConfig, db: Db) {
     const bucket = Bucket.allForks_blockArchive;
     const type = ssz.phase0.SignedBeaconBlock; // Pick some type but won't be used
@@ -43,17 +44,17 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
 
   // Overrides for multi-fork
 
-  encodeValue(value: SignedBeaconBlock): Uint8Array {
+  encodeValue(value: SignedBeaconBlock<ForkAll>): Uint8Array {
     return this.config.getForkTypes(value.message.slot).SignedBeaconBlock.serialize(value);
   }
 
-  decodeValue(data: Uint8Array): SignedBeaconBlock {
+  decodeValue(data: Uint8Array): SignedBeaconBlock<ForkAll> {
     return getSignedBlockTypeFromBytes(this.config, data).deserialize(data);
   }
 
   // Handle key as slot
 
-  getId(value: SignedBeaconBlock): Slot {
+  getId(value: SignedBeaconBlock<ForkAll>): Slot {
     return value.message.slot;
   }
 
@@ -63,7 +64,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
 
   // Overrides to index
 
-  async put(key: Slot, value: SignedBeaconBlock): Promise<void> {
+  async put(key: Slot, value: SignedBeaconBlock<ForkAll>): Promise<void> {
     await this.batchPut([{key, value}]);
   }
 
@@ -80,7 +81,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     ]);
   }
 
-  async batchPut(items: KeyValue<Slot, SignedBeaconBlock>[]): Promise<void> {
+  async batchPut(items: KeyValue<Slot, SignedBeaconBlock<ForkAll>>[]): Promise<void> {
     await this.batchPutBinary(
       items.map(({key, value}) => ({
         key,
@@ -151,7 +152,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     }
   }
 
-  async batch(operations: DbBatch<Slot, SignedBeaconBlock>): Promise<void> {
+  async batch(operations: DbBatch<Slot, SignedBeaconBlock<ForkAll>>): Promise<void> {
     await this.batchBinary(
       operations.map((operation) =>
         operation.type === "put" ? {...operation, value: this.encodeValue(operation.value)} : operation
@@ -192,7 +193,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     ];
   }
 
-  async remove(value: SignedBeaconBlock): Promise<void> {
+  async remove(value: SignedBeaconBlock<ForkAll>): Promise<void> {
     await Promise.all([
       super.remove(value),
       deleteRootIndex(this.db, this.config.getForkTypes(value.message.slot).BeaconBlock, value),
@@ -200,7 +201,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     ]);
   }
 
-  async batchRemove(values: SignedBeaconBlock[]): Promise<void> {
+  async batchRemove(values: SignedBeaconBlock<ForkAll>[]): Promise<void> {
     await Promise.all([
       super.batchRemove(values),
       ...values.map((value) =>
@@ -210,7 +211,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     ]);
   }
 
-  async *valuesStream(opts?: BlockFilterOptions): AsyncIterable<SignedBeaconBlock> {
+  async *valuesStream(opts?: BlockFilterOptions): AsyncIterable<SignedBeaconBlock<ForkAll>> {
     const firstSlot = this.getFirstSlot(opts);
     const valuesStream = super.valuesStream(opts);
     const step = opts?.step ?? 1;
@@ -222,13 +223,13 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     }
   }
 
-  async values(opts?: BlockFilterOptions): Promise<SignedBeaconBlock[]> {
+  async values(opts?: BlockFilterOptions): Promise<SignedBeaconBlock<ForkAll>[]> {
     return await Array.fromAsync(this.valuesStream(opts));
   }
 
   // INDEX
 
-  async getByRoot(root: Root): Promise<SignedBeaconBlock | null> {
+  async getByRoot(root: Root): Promise<SignedBeaconBlock<ForkAll> | null> {
     const slot = await this.getSlotByRoot(root);
     return slot !== null ? this.get(slot) : null;
   }
@@ -238,7 +239,7 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
     return slot !== null ? ({key: slot, value: await this.getBinary(slot)} as KeyValue<Slot, Buffer>) : null;
   }
 
-  async getByParentRoot(root: Root): Promise<SignedBeaconBlock | null> {
+  async getByParentRoot(root: Root): Promise<SignedBeaconBlock<ForkAll> | null> {
     const slot = await this.getSlotByParentRoot(root);
     return slot !== null ? this.get(slot) : null;
   }

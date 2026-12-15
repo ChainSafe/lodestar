@@ -12,6 +12,7 @@
 const std = @import("std");
 const c = @import("constants");
 const options = @import("xmss_options");
+pub const erc8517 = @import("erc8517.zig");
 
 comptime {
     if (!options.lean_xmss_available) @compileError("rust/lean_xmss is not built for this target, see build.zig");
@@ -246,5 +247,6 @@ pub fn generateInterop(bls_secret_key: *const [32]u8) Error!SecretKey {
 }
 
 test {
+    _ = @import("erc8517.zig");
     _ = @import("root_test.zig");
 }

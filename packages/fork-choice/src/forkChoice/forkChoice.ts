@@ -1,6 +1,7 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
   MIN_SEED_LOOKAHEAD,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
@@ -747,7 +748,7 @@ export class ForkChoice implements IForkChoice {
    * block: it has no payload of its own and inherits the status of the parent variant it builds on.
    */
   onBlock(
-    block: BeaconBlock,
+    block: BeaconBlock<ForkAll>,
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
@@ -1008,7 +1009,7 @@ export class ForkChoice implements IForkChoice {
    * Does not run `is_valid_indexed_attestation`. The caller must ensure all of its
    * validity requirements except index ordering: `attestingIndices` may be unsorted.
    */
-  onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void {
+  onAttestation(attestation: IndexedAttestation<ForkAll>, attDataRoot: string, forceImport?: boolean): void {
     // Ignore any attestations to the zero hash.
     //
     // This is an edge case that results from the spec aliasing the zero hash to the genesis
@@ -1101,7 +1102,7 @@ export class ForkChoice implements IForkChoice {
    * `is_valid_indexed_attestation` already run in the state transition for slashings in blocks
    * and in gossip / API validation for all others.
    */
-  onAttesterSlashing(attesterSlashing: AttesterSlashing): void {
+  onAttesterSlashing(attesterSlashing: AttesterSlashing<ForkAll>): void {
     // TODO: we already call in in state-transition, find a way not to recompute it again
     const intersectingIndices = getAttesterSlashableIndices(attesterSlashing);
     for (const validatorIndex of intersectingIndices) {
@@ -1833,7 +1834,7 @@ export class ForkChoice implements IForkChoice {
    * Return true if the block is timely for the current slot.
    * Child class can overwrite this for testing purpose.
    */
-  protected isBlockReceivedTimely(block: BeaconBlock, blockDelayMs: number): boolean {
+  protected isBlockReceivedTimely(block: BeaconBlock<ForkAll>, blockDelayMs: number): boolean {
     const fork = this.config.getForkName(block.slot);
     const isBeforeLateBlockCutoff = blockDelayMs < this.config.getAttestationDueMs(fork);
     return this.fcStore.currentSlot === block.slot && isBeforeLateBlockCutoff;
@@ -1849,7 +1850,7 @@ export class ForkChoice implements IForkChoice {
    *
    * Child class can overwrite this for testing purpose.
    */
-  protected isBlockPtcTimely(block: BeaconBlock, blockDelayMs: number): boolean {
+  protected isBlockPtcTimely(block: BeaconBlock<ForkAll>, blockDelayMs: number): boolean {
     const ptcThresholdMs = this.config.getPayloadAttestationDueMs(this.config.getForkName(block.slot));
     return this.fcStore.currentSlot === block.slot && blockDelayMs < ptcThresholdMs;
   }
@@ -1859,7 +1860,7 @@ export class ForkChoice implements IForkChoice {
    * block was imported in a timely manner for its own slot.
    * This is not part of the spec, we use this to determine late canonical blocks.
    */
-  protected isBlockImportedTimely(block: BeaconBlock, importDelayMs: number): boolean {
+  protected isBlockImportedTimely(block: BeaconBlock<ForkAll>, importDelayMs: number): boolean {
     const fork = this.config.getForkName(block.slot);
     const isBeforeLateBlockCutoff = importDelayMs < this.config.getAttestationDueMs(fork);
     return this.fcStore.currentSlot === block.slot && isBeforeLateBlockCutoff;
@@ -2052,7 +2053,7 @@ export class ForkChoice implements IForkChoice {
    * https://github.com/ethereum/consensus-specs/blob/v1.1.10/specs/phase0/fork-choice.md#validate_on_attestation
    */
   private validateOnAttestation(
-    indexedAttestation: IndexedAttestation,
+    indexedAttestation: IndexedAttestation<ForkAll>,
     slot: Slot,
     blockRootHex: string,
     targetEpoch: Epoch,

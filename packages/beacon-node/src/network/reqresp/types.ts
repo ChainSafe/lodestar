@@ -1,6 +1,7 @@
 import {Type} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkName,
   ForkPostAltair,
   ForkPostFulu,
@@ -84,9 +85,9 @@ type ResponseBodyByMethod = {
   [ReqRespMethod.Ping]: phase0.Ping;
   [ReqRespMethod.Metadata]: Metadata;
   // Do not matter
-  [ReqRespMethod.BeaconBlocksByRange]: SignedBeaconBlock;
-  [ReqRespMethod.BeaconBlocksByRoot]: SignedBeaconBlock;
-  [ReqRespMethod.BeaconBlocksByHead]: SignedBeaconBlock;
+  [ReqRespMethod.BeaconBlocksByRange]: SignedBeaconBlock<ForkAll>;
+  [ReqRespMethod.BeaconBlocksByRoot]: SignedBeaconBlock<ForkAll>;
+  [ReqRespMethod.BeaconBlocksByHead]: SignedBeaconBlock<ForkAll>;
   [ReqRespMethod.DataColumnSidecarsByRange]: DataColumnSidecar;
   [ReqRespMethod.DataColumnSidecarsByRoot]: DataColumnSidecar;
   [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: SignedExecutionPayloadEnvelope;
@@ -128,7 +129,7 @@ export const requestSszTypeByMethod: (
 
 export type ResponseTypeGetter<T> = (fork: ForkName, version: number) => Type<T>;
 
-const blocksResponseType: ResponseTypeGetter<SignedBeaconBlock> = (fork, version) => {
+const blocksResponseType: ResponseTypeGetter<SignedBeaconBlock<ForkAll>> = (fork, version) => {
   if (version === Version.V1) {
     return ssz.phase0.SignedBeaconBlock;
   }

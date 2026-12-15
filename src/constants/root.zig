@@ -125,11 +125,11 @@ pub const VOLUNTARY_EXIT_REQUEST_TYPE = 0x09;
 // Izar misc
 
 /// leanXMSS sizes: a public key, the message it signs (a signing root padded with zero bytes) and a signature
-pub const XMSS_PUBKEY_SIZE = 36;
-pub const XMSS_MESSAGE_SIZE = 36;
-pub const XMSS_SIGNATURE_SIZE = 1894;
+pub const XMSS_PUBKEY_SIZE = 40;
+pub const XMSS_MESSAGE_SIZE = 40;
+pub const XMSS_SIGNATURE_SIZE = 2264;
 /// A secret, leaf or node of a VRF tree
-pub const VRF_VALUE_SIZE = 36;
+pub const VRF_VALUE_SIZE = 40;
 pub const VRF_TREE_DEPTH = 32;
 /// Deposits and execution layer requests name an XMSS key in a 48-byte field after this many zero bytes
 pub const XMSS_DEPOSIT_PREFIX_LENGTH = 48 - XMSS_PUBKEY_SIZE;

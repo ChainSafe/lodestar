@@ -10,6 +10,7 @@ import {
   getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {
+  ForkAll,
   ForkPostAltair,
   ForkPostElectra,
   ForkSeq,
@@ -30,9 +31,9 @@ import {
   Attestation,
   BeaconBlock,
   Epoch,
+  IndexedAttestation,
   altair,
   capella,
-  electra,
   isGloasBeaconBlock,
   phase0,
   ssz,
@@ -292,7 +293,7 @@ export async function importBlock(
 
   // 4.5. Import payload attestations to fork choice (Gloas)
   //
-  if (isGloasBeaconBlock(block.message)) {
+  if (isGloasBeaconBlock(block.message) && "payloadAttestations" in block.message.body) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
         // Extract PTC indices from aggregation bits
@@ -541,7 +542,7 @@ export async function importBlock(
           }),
         });
       }
-      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit)) {
+      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit) && "voluntaryExits" in block.message.body) {
         for (const voluntaryExit of block.message.body.voluntaryExits) {
           this.emitter.emit(routes.events.EventType.voluntaryExit, voluntaryExit);
         }
@@ -621,8 +622,8 @@ export function addAttestationPreElectra(
   _: IBeaconStateView,
   target: phase0.Checkpoint,
   attDataRoot: string,
-  attestation: Attestation,
-  indexedAttestation: phase0.IndexedAttestation
+  attestation: Attestation<ForkAll>,
+  indexedAttestation: IndexedAttestation<ForkAll>
 ): void {
   this.seenAggregatedAttestations.add(
     target.epoch,
@@ -639,7 +640,7 @@ export function addAttestationPostElectra(
   target: phase0.Checkpoint,
   attDataRoot: string,
   attestation: Attestation<ForkPostElectra>,
-  indexedAttestation: electra.IndexedAttestation
+  indexedAttestation: IndexedAttestation<ForkAll>
 ): void {
   const committeeIndices = attestation.committeeBits.getTrueBitIndexes();
   if (committeeIndices.length === 1) {

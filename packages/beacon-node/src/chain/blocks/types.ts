@@ -1,4 +1,5 @@
 import type {BlockExecutionStatus, PayloadExecutionStatus} from "@lodestar/fork-choice";
+import {ForkAll} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import type {IndexedAttestation, Slot, fulu} from "@lodestar/types";
 import {IBlockInput} from "./blockInput/types.js";
@@ -79,7 +80,7 @@ export type FullyVerifiedBlock = {
    * Pre-computed indexed attestations from signature verification to avoid duplicate work.
    * Their `attestingIndices` are in committee order, not sorted, so they are not spec-valid `IndexedAttestation`s.
    */
-  indexedAttestations: IndexedAttestation[];
+  indexedAttestations: IndexedAttestation<ForkAll>[];
   /** Seen timestamp seconds */
   seenTimestampSec: number;
   /** If the execution payload couldn't be verified because of EL syncing status, used in optimistic sync */

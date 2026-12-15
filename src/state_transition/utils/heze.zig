@@ -73,7 +73,7 @@ fn addStateRegistrantsUnlocked(
     var it = registrations.iteratorReadonly(0);
     for (0..len) |_| {
         const reg = try it.nextValuePtr();
-        try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
+        try registrants.addUnlocked(reg.pq_data[0..40].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the generation holds for all of them
     positions.registrants_generation = registrants.generation;
@@ -109,7 +109,7 @@ pub fn isPqPubkeyRegisteredByOther(
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
-        if (std.mem.eql(u8, reg.pq_data[0..36], &pq_pubkey)) return true;
+        if (std.mem.eql(u8, reg.pq_data[0..40], &pq_pubkey)) return true;
     }
     return false;
 }
@@ -121,7 +121,7 @@ pub fn upsertValidatorPqRegistration(
     state: *BeaconState(fork),
     pq_registration_positions: *PqRegistrationPositionsCache,
     validator_index: ct.primitive.ValidatorIndex.Type,
-    pq_data: [72]u8,
+    pq_data: [80]u8,
 ) !void {
     const positions_rc = try mutablePositionsRc(fork, pq_registration_positions, state);
     const positions = &positions_rc.instance;
@@ -136,7 +136,7 @@ pub fn upsertValidatorPqRegistration(
             registrants.clearUnlocked();
             try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         }
-        try registrants.addUnlocked(pq_data[0..36].*, validator_index);
+        try registrants.addUnlocked(pq_data[0..40].*, validator_index);
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");
