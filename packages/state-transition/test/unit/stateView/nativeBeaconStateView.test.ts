@@ -173,7 +173,8 @@ describe("NativeBeaconStateView", () => {
   it.each(["toValue", "serialize", "serializeValidators", "getAllValidators", "getAllBalances"] as const)(
     "does not cache one-time method %s",
     (method) => {
-      const fn = vi.fn(() => ({}));
+      // getAllValidators maps the binding's array to deposit form pubkeys
+      const fn = vi.fn(() => (method === "getAllValidators" ? [] : {}));
       const binding = {[method]: fn} as unknown as IBeaconStateViewNative;
       const view = new NativeBeaconStateView(config, binding);
 
