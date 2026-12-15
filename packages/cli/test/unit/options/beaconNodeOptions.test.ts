@@ -298,6 +298,10 @@ describe("options / adversarial", () => {
       "adversarial.reorg.buildOnParentInLastSlot": false,
       "adversarial.bid.blockHashEqualsParentStall": true,
       "adversarial.bid.blockHashEqualsParentMisclassify": false,
+      "adversarial.delay.blockAfterEnvelope": true,
+      "adversarial.delay.blockAfterEnvelopeMs": 250,
+      "adversarial.spam.unknownRootEnvelopes": true,
+      "adversarial.spam.unknownRootEnvelopesCount": 16,
     } as BeaconNodeArgs);
 
     expect(options.chain).toMatchObject({
@@ -308,6 +312,10 @@ describe("options / adversarial", () => {
       adversarialReorgBuildOnParentInLastSlot: false,
       adversarialBidBlockHashEqualsParentStall: true,
       adversarialBidBlockHashEqualsParentMisclassify: false,
+      adversarialDelayBlockAfterEnvelope: true,
+      adversarialDelayBlockAfterEnvelopeMs: 250,
+      adversarialSpamUnknownRootEnvelopes: true,
+      adversarialSpamUnknownRootEnvelopesCount: 16,
     });
   });
 

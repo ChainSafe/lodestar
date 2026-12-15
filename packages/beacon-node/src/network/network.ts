@@ -536,6 +536,26 @@ export class Network implements INetwork {
     );
   }
 
+  async publishSignedExecutionPayloadEnvelopesToPeers(
+    signedEnvelopes: SignedExecutionPayloadEnvelope[],
+    peerIds: string[]
+  ): Promise<number> {
+    if (signedEnvelopes.length === 0) {
+      return 0;
+    }
+    const epoch = computeEpochAtSlot(signedEnvelopes[0].message.payload.slotNumber);
+    const boundary = this.config.getForkBoundaryAtEpoch(epoch);
+    const topic = {type: GossipType.execution_payload, boundary} as const;
+    const topicStr = stringifyGossipTopic(this.config, topic);
+    const sszType = getGossipSSZType(topic);
+    const dataList = signedEnvelopes.map((signedEnvelope) =>
+      (sszType.serialize as (object: GossipTypeMap[GossipType]) => Uint8Array)(signedEnvelope)
+    );
+    const sent = await this.core.publishGossipToPeers(topicStr, dataList, peerIds);
+    this.logger.verbose("Publish to peers", {topic: topicStr, messages: dataList.length, sent, peers: peerIds.length});
+    return sent;
+  }
+
   async publishSignedExecutionPayloadBid(signedBid: gloas.SignedExecutionPayloadBid): Promise<number> {
     const epoch = computeEpochAtSlot(signedBid.message.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);

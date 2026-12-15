@@ -12,6 +12,8 @@ describe("defaultChainOptions", () => {
     expect(defaultChainOptions.adversarialReorgBuildOnParentInLastSlot).toBe(false);
     expect(defaultChainOptions.adversarialBidBlockHashEqualsParentStall).toBe(false);
     expect(defaultChainOptions.adversarialBidBlockHashEqualsParentMisclassify).toBe(false);
+    expect(defaultChainOptions.adversarialDelayBlockAfterEnvelope).toBe(false);
+    expect(defaultChainOptions.adversarialSpamUnknownRootEnvelopes).toBe(false);
     expect(defaultChainOptions.adversarialReorgLastSlotProposalDelayBps).toBe(
       DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS
     );

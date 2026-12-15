@@ -15,6 +15,8 @@ import {ValidatorMonitorOpts} from "./validatorMonitor.js";
 export {ArchiveMode, DEFAULT_ARCHIVE_MODE};
 
 export const DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS = 4_000;
+export const DEFAULT_ADVERSARIAL_DELAY_BLOCK_AFTER_ENVELOPE_MS = 500;
+export const DEFAULT_ADVERSARIAL_SPAM_UNKNOWN_ROOT_ENVELOPES_COUNT = 64;
 
 export type IChainOptions = BlockProcessOpts &
   PoolOpts &
@@ -68,6 +70,14 @@ export type IChainOptions = BlockProcessOpts &
     adversarialBidBlockHashEqualsParentStall?: boolean;
     /** ADVERSARIAL (devnet test only): self-built bid block_hash == parent_block_hash + empty requests root (misclassify) */
     adversarialBidBlockHashEqualsParentMisclassify?: boolean;
+    /** ADVERSARIAL (devnet test only): gossip an own self-built block only after its execution payload envelope */
+    adversarialDelayBlockAfterEnvelope?: boolean;
+    /** Delay between gossiping the own envelope and its block */
+    adversarialDelayBlockAfterEnvelopeMs?: number;
+    /** ADVERSARIAL (devnet test only): before revealing an own envelope, send copies with random block roots to target peers */
+    adversarialSpamUnknownRootEnvelopes?: boolean;
+    /** Number of unknown-root envelope copies sent per reveal, unless set at runtime */
+    adversarialSpamUnknownRootEnvelopesCount?: number;
   };
 
 export type BlockProcessOpts = {
@@ -138,6 +148,12 @@ export const defaultChainOptions: IChainOptions = {
   adversarialBidBlockHashEqualsParentStall: false,
   // ADVERSARIAL (devnet test only): enable with --adversarial.bid.blockHashEqualsParentMisclassify=true
   adversarialBidBlockHashEqualsParentMisclassify: false,
+  // ADVERSARIAL (devnet test only): enable with --adversarial.delay.blockAfterEnvelope=true
+  adversarialDelayBlockAfterEnvelope: false,
+  adversarialDelayBlockAfterEnvelopeMs: DEFAULT_ADVERSARIAL_DELAY_BLOCK_AFTER_ENVELOPE_MS,
+  // ADVERSARIAL (devnet test only): enable with --adversarial.spam.unknownRootEnvelopes=true
+  adversarialSpamUnknownRootEnvelopes: false,
+  adversarialSpamUnknownRootEnvelopesCount: DEFAULT_ADVERSARIAL_SPAM_UNKNOWN_ROOT_ENVELOPES_COUNT,
   suggestedFeeRecipient: defaultValidatorOptions.suggestedFeeRecipient,
   graffitiAppend: true,
   serveHistoricalState: false,

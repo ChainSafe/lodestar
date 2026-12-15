@@ -35,6 +35,19 @@ describe("beacon / lodestar", () => {
       if (server !== undefined) await server.close();
     });
 
+    it("setEnvelopeSpamTargets", async () => {
+      mockApi.setEnvelopeSpamTargets.mockResolvedValue(undefined);
+      const client = getClient(config, new HttpClient({baseUrl}));
+
+      const res = await client.setEnvelopeSpamTargets({peerIds: ["peer-a", "peer-b"], count: 16});
+      expect(res.ok).toBe(true);
+      expect(mockApi.setEnvelopeSpamTargets.mock.calls[0][0]).toStrictEqual({peerIds: ["peer-a", "peer-b"], count: 16});
+
+      const cleared = await client.setEnvelopeSpamTargets({peerIds: []});
+      expect(cleared.ok).toBe(true);
+      expect(mockApi.setEnvelopeSpamTargets.mock.calls[1][0]).toStrictEqual({peerIds: [], count: undefined});
+    });
+
     it("getFastConfirmationInfo", async () => {
       const data = {
         confirmed: {root: root(0xaa), slot: 100},

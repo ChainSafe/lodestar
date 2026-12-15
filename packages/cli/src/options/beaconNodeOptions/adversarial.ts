@@ -24,6 +24,10 @@ export type AdversarialArgs = {
   "adversarial.reorg.buildOnParentInLastSlot"?: boolean;
   "adversarial.bid.blockHashEqualsParentStall"?: boolean;
   "adversarial.bid.blockHashEqualsParentMisclassify"?: boolean;
+  "adversarial.delay.blockAfterEnvelope"?: boolean;
+  "adversarial.delay.blockAfterEnvelopeMs"?: number;
+  "adversarial.spam.unknownRootEnvelopes"?: boolean;
+  "adversarial.spam.unknownRootEnvelopesCount"?: number;
 };
 
 export const options: CliCommandOptions<AdversarialArgs> = {
@@ -97,6 +101,54 @@ export const options: CliCommandOptions<AdversarialArgs> = {
     description:
       "ADVERSARIAL (devnet test only): for self-built Gloas blocks, set the bid's block_hash equal to its parent_block_hash AND commit the empty execution_requests_root. Combined with --adversarial.withhold.executionPayload, the honest child imports but silently misclassifies the withheld parent as FULL, mis-settling its builder payment, availability bit, and withdrawals",
     defaultDescription: String(defaultOptions.chain.adversarialBidBlockHashEqualsParentMisclassify),
+    group: "adversarial",
+  },
+
+  "adversarial.delay.blockAfterEnvelope": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "ADVERSARIAL (devnet test only): for own self-built Gloas proposals, import the block locally but gossip it only after its execution payload envelope, so direct peers receive the envelope before the block",
+    defaultDescription: String(defaultOptions.chain.adversarialDelayBlockAfterEnvelope),
+    group: "adversarial",
+  },
+
+  "adversarial.delay.blockAfterEnvelopeMs": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): delay between gossiping the own envelope and its block, in milliseconds",
+    defaultDescription: String(defaultOptions.chain.adversarialDelayBlockAfterEnvelopeMs),
+    coerce: (value: number): number => {
+      if (!Number.isInteger(value) || value < 0) {
+        throw new YargsError("adversarial.delay.blockAfterEnvelopeMs must be a non-negative integer");
+      }
+      return value;
+    },
+    group: "adversarial",
+  },
+
+  "adversarial.spam.unknownRootEnvelopes": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "ADVERSARIAL (devnet test only): right before gossiping an own execution payload envelope, send copies of it with random beacon_block_root to the target peers set via POST /eth/v1/lodestar/adversarial/envelope_spam, filling their queues of envelopes waiting for an unknown block",
+    defaultDescription: String(defaultOptions.chain.adversarialSpamUnknownRootEnvelopes),
+    group: "adversarial",
+  },
+
+  "adversarial.spam.unknownRootEnvelopesCount": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): number of unknown-root envelope copies sent per reveal, unless overridden at runtime",
+    defaultDescription: String(defaultOptions.chain.adversarialSpamUnknownRootEnvelopesCount),
+    coerce: (value: number): number => {
+      if (!Number.isInteger(value) || value < 0) {
+        throw new YargsError("adversarial.spam.unknownRootEnvelopesCount must be a non-negative integer");
+      }
+      return value;
+    },
     group: "adversarial",
   },
 };

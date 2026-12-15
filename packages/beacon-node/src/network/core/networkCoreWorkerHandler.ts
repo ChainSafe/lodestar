@@ -265,6 +265,9 @@ export class WorkerNetworkCore implements INetworkCore {
   ): Promise<{majorityPeers: number; minorityPeers: number[]}> {
     return this.getApi().publishGossipPartition(topic, majorityData, minorityData, minorityBps);
   }
+  publishGossipToPeers(topic: string, dataList: Uint8Array[], peerIds: string[]): Promise<number> {
+    return this.getApi().publishGossipToPeers(topic, dataList, peerIds);
+  }
 
   // Custody
 

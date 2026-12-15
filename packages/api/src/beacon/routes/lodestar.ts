@@ -458,6 +458,19 @@ export type Endpoints = {
     EmptyResponseData,
     EmptyMeta
   >;
+
+  /**
+   * ADVERSARIAL (devnet test only): set the peers that receive copies of each own execution payload envelope with a
+   * random beacon_block_root right before its reveal (--adversarial.spam.unknownRootEnvelopes), and optionally how
+   * many copies are sent. An empty peer list stops it.
+   */
+  setEnvelopeSpamTargets: Endpoint<
+    "POST",
+    {peerIds: string[]; count?: number},
+    {query: {peer_id?: string[]; count?: number}},
+    EmptyResponseData,
+    EmptyMeta
+  >;
 };
 
 export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoints> {
@@ -800,6 +813,16 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       init: {
         requestWireFormat: WireFormat.ssz,
       },
+    },
+    setEnvelopeSpamTargets: {
+      url: "/eth/v1/lodestar/adversarial/envelope_spam",
+      method: "POST",
+      req: {
+        writeReq: ({peerIds, count}) => ({query: {peer_id: peerIds, count}}),
+        parseReq: ({query}) => ({peerIds: query.peer_id ?? [], count: query.count}),
+        schema: {query: {peer_id: Schema.StringArray, count: Schema.Uint}},
+      },
+      resp: EmptyResponseCodec,
     },
   };
 }

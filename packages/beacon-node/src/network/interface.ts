@@ -119,6 +119,11 @@ export interface INetwork extends INetworkCorePublic {
   publishLightClientFinalityUpdate(update: LightClientFinalityUpdate): Promise<number>;
   publishLightClientOptimisticUpdate(update: LightClientOptimisticUpdate): Promise<number>;
   publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number>;
+  /** ADVERSARIAL (devnet test only): gossip envelopes to the given peers only, never cached or advertised */
+  publishSignedExecutionPayloadEnvelopesToPeers(
+    signedEnvelopes: SignedExecutionPayloadEnvelope[],
+    peerIds: string[]
+  ): Promise<number>;
   publishSignedExecutionPayloadBid(signedBid: gloas.SignedExecutionPayloadBid): Promise<number>;
   publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number>;
   publishProposerPreferences(signedProposerPreferences: gloas.SignedProposerPreferences): Promise<number>;

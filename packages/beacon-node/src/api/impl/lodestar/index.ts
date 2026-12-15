@@ -20,6 +20,7 @@ import {IBeaconDb} from "../../../db/interface.js";
 import {GossipType} from "../../../network/index.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
 import {ProfileThread, profileThread, writeHeapSnapshot} from "../../../util/profile.js";
+import {envelopeSpamTargets} from "../adversarial.js";
 import {getStateResponseWithRegen} from "../beacon/state/utils.js";
 import {ApiError} from "../errors.js";
 import {ApiModules} from "../types.js";
@@ -420,6 +421,17 @@ export function getLodestarApi({
           });
         }
       }
+    },
+
+    // ADVERSARIAL (devnet test only): runtime targets of --adversarial.spam.unknownRootEnvelopes
+    async setEnvelopeSpamTargets({peerIds, count}) {
+      envelopeSpamTargets.peerIds = peerIds;
+      envelopeSpamTargets.count = count;
+      chain.logger.warn("ADVERSARIAL: Set unknown-root envelope spam targets", {
+        enabled: chain.opts.adversarialSpamUnknownRootEnvelopes,
+        peers: peerIds.join(","),
+        count: count ?? chain.opts.adversarialSpamUnknownRootEnvelopesCount,
+      });
     },
   };
 }

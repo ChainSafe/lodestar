@@ -323,6 +323,43 @@ export class Eth2Gossipsub {
     return {majorityPeers, minorityPeers};
   }
 
+  /**
+   * ADVERSARIAL (devnet test only): send each message to the given connected peers only, without adding it to the
+   * message cache, so this node never advertises (IHAVE) or serves (IWANT) it to anyone else. Uses the same
+   * `selectPeersToPublish` seam as `publishPartition`, plus a topic-scoped `mcache.put` hook.
+   * Returns the number of messages sent to at least one peer.
+   */
+  async publishToPeers(topic: TopicStr, dataList: Uint8Array[], peerIds: string[]): Promise<number> {
+    // biome-ignore lint/suspicious/noExplicitAny: reaching into gossipsub-internal methods by design
+    const gossipsub = this.gossipsub as any;
+    const connected = new Set<string>(gossipsub.peers.keys());
+    const targets = peerIds.filter((peerId) => connected.has(peerId));
+    if (targets.length === 0 || dataList.length === 0) {
+      return 0;
+    }
+
+    const selectPeersToPublish = gossipsub.selectPeersToPublish;
+    const mcachePut = gossipsub.mcache.put;
+    gossipsub.selectPeersToPublish = (t: TopicStr) =>
+      t === topic
+        ? {tosend: new Set(targets), tosendCount: {direct: 0, floodsub: 0, mesh: targets.length, fanout: 0}}
+        : selectPeersToPublish.call(gossipsub, t);
+    gossipsub.mcache.put = (messageId: unknown, rawMsg: {topic: string}, validated?: boolean) =>
+      rawMsg.topic === topic ? undefined : mcachePut.call(gossipsub.mcache, messageId, rawMsg, validated);
+
+    let sent = 0;
+    try {
+      for (const data of dataList) {
+        const {recipients} = await this.gossipsub.publish(topic, data, {ignoreDuplicatePublishError: true});
+        if (recipients.length > 0) sent++;
+      }
+    } finally {
+      gossipsub.selectPeersToPublish = selectPeersToPublish;
+      gossipsub.mcache.put = mcachePut;
+    }
+    return sent;
+  }
+
   dumpPeerScoreStats(): PeerScoreStatsDump {
     return this.gossipsub.dumpPeerScoreStats();
   }

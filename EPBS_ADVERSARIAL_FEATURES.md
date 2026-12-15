@@ -400,6 +400,30 @@ per bid) for validation DoS and dropped legitimate bids. Generalize to all four
 new topics: `execution_payload`, `payload_attestation_message`,
 `execution_payload_bid`, `proposer_preferences`.
 
+### 10b. Unknown-root envelopes ahead of an early envelope
+
+Implemented as two beacon node features, usable alone or together:
+
+- `--adversarial.delay.blockAfterEnvelope`: for own self-built proposals, import
+  the block locally but hold back its gossip until the envelope was gossiped,
+  then publish it after `--adversarial.delay.blockAfterEnvelopeMs` (default
+  500). Direct peers receive the envelope before its block, so it waits in their
+  queue of envelopes for an unknown block. The block is published anyway if no
+  envelope is revealed within 2 seconds.
+- `--adversarial.spam.unknownRootEnvelopes`: right before gossiping an own
+  envelope, send copies of it with a random `beacon_block_root` to the target
+  peers only (`--adversarial.spam.unknownRootEnvelopesCount`, default 64). The
+  copies are never added to the message cache, so this node does not advertise
+  or serve them to other peers. Targets are set at runtime, because peer ids
+  are not known at launch:
+  `curl -X POST "$BN/eth/v1/lodestar/adversarial/envelope_spam?peer_id=<id>&count=16"`.
+  An empty `peer_id` list stops it.
+
+- Effect: the copies take the queue capacity, so the real envelope is dropped on
+  arrival and the target misses the payload even though the PTC votes it
+  present. Without blobs no data column triggers a fetch, so only a
+  PTC-triggered lookup can recover it before the target's next proposal.
+
 ### 11. Bid flip-flop
 
 Many bids for the same slot, then reveal a payload for a non-winning bid.

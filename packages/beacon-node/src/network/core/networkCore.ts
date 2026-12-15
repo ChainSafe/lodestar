@@ -400,6 +400,10 @@ export class NetworkCore implements INetworkCore {
     return this.gossip.publishPartition(topic, majorityData, minorityData, minorityBps);
   }
 
+  async publishGossipToPeers(topic: string, dataList: Uint8Array[], peerIds: string[]): Promise<number> {
+    return this.gossip.publishToPeers(topic, dataList, peerIds);
+  }
+
   /**
    * Handler of ChainEvent.updateTargetCustodyGroupCount event
    * Updates the target custody group count in the network config and metadata.
