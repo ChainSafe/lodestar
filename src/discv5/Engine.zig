@@ -293,12 +293,13 @@ pub fn receive(
         if (!self.admitDatagram(&from, now_ms)) return .{ .rejected = .admission_limited };
         return .{ .rejected = .malformed_packet };
     };
+    if (decoded.form == .message) {
+        if (self.channel.openOrdinary(&decoded, from, now_ms, &scratch.channel)) |authenticated|
+            return toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch));
+    }
+    if (!self.admitDatagram(&from, now_ms)) return .{ .rejected = .admission_limited };
     return switch (decoded.form) {
         .message => |ordinary| blk: {
-            if (self.channel.openOrdinary(&decoded, from, now_ms, &scratch.channel)) |authenticated|
-                break :blk try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch));
-            if (!self.admitDatagram(&from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
             const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
             if (try self.channel.resendChallenge(out, peer, now_ms)) |packet_length|
                 break :blk .{ .accepted = .{ .packet_length = packet_length } };
@@ -316,14 +317,8 @@ pub fn receive(
             );
             break :blk .{ .accepted = .{ .packet_length = packet_length } };
         },
-        .whoareyou => |who| blk: {
-            if (!self.admitDatagram(&from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
-            break :blk try toOutcome(self.recoverCall(from, &decoded, who.enr_sequence, now_ms, out));
-        },
+        .whoareyou => |who| try toOutcome(self.recoverCall(from, &decoded, who.enr_sequence, now_ms, out)),
         .handshake => |authdata| blk: {
-            if (!self.admitDatagram(&from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
             const challenge = self.channel.liveChallenge(.{ .node_id = authdata.source_id, .address = from }, now_ms) orelse
                 break :blk .{ .rejected = .unexpected_handshake };
             if (!self.admission.allow(.handshake, &from, now_ms))
