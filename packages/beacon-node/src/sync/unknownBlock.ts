@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {RootHex, Slot, gloas} from "@lodestar/types";
@@ -1136,9 +1136,10 @@ export class BlockInputSync {
 
       for (polls = 0; polls < tickCount; polls++) {
         // Every gossip trigger of an optimistic search can be dropped before its block is known, e.g. when peers
-        // flood the slot with unknown roots, so the payload of the slot's head block is always watched
+        // flood the slot with unknown roots, so the payload of the slot's head block is always watched.
+        // The genesis block has no payload envelope
         const head = this.chain.forkChoice.getHead();
-        if (head.slot === slot && !this.deferredPayloadRoots.has(head.blockRoot)) {
+        if (head.slot === slot && slot !== GENESIS_SLOT && !this.deferredPayloadRoots.has(head.blockRoot)) {
           this.deferredPayloadRoots.set(head.blockRoot, {slot, source: BlockInputSource.gossip});
         }
 

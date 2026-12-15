@@ -3104,7 +3104,7 @@ describe("UnknownBlockSync", () => {
             hasBlockHex: vi.fn().mockReturnValue(false),
             getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
             getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
-            getHead: vi.fn().mockReturnValue({slot: 0, blockRoot: blockRootHex} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: 1, blockRoot: blockRootHex} as ProtoBlock),
           } as unknown as IForkChoice,
         },
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
@@ -3113,7 +3113,7 @@ describe("UnknownBlockSync", () => {
       });
 
       (chain.clock as ClockStopped).setMsIntoSlot(0);
-      (chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 1);
       await sleep(50);
       expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
 
