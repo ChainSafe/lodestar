@@ -1,5 +1,6 @@
 //! A Lookup is one iterative FINDNODE walk toward a target. It holds only candidates and call
-//! handles, while deadlines and response accumulation stay in `ActiveCalls`.
+//! handles, while deadlines and response accumulation stay in `ActiveCalls`. Hosts pass it only
+//! results whose owner is `.lookup`.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
@@ -152,6 +153,7 @@ pub fn startNext(
         .distances = &distances,
     } };
     const started = try core.startCall(
+        .lookup,
         candidate.peer,
         &candidate.record,
         &request,
@@ -168,20 +170,18 @@ pub fn startNext(
 
 /// Adds discovered records as candidates and, on the terminal fragment, confirms the responder
 /// in routing. A responder whose routing entry was removed while the call was in flight stays
-/// out.
+/// out. On the terminal fragment, returns the responder's known record; the authenticated
+/// endpoint stays in the response.
 pub fn onResponse(
     self: *Lookup,
     core: *Engine,
     response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
-) Engine.Consumption {
-    const index = self.waitingIndex(response.matched.handle) orelse return .{};
+) ?enr.Record {
+    const index = self.waitingIndex(response.matched.handle);
     std.debug.assert(response.matched.response == .nodes);
     std.debug.assert(response.peer.eql(&self.candidates[index].peer));
-    const result = Engine.Consumption{
-        .consumed = true,
-        .responder = if (response.matched.terminal) self.candidates[index].record else null,
-    };
+    const result = if (response.matched.terminal) self.candidates[index].record else null;
     const source = response.peer.address;
     for (response.node_records) |*record| self.addDiscovered(record, source);
     if (!response.matched.terminal) return result;
@@ -202,29 +202,23 @@ pub fn onFailure(
     self: *Lookup,
     core: *Engine,
     handle: ActiveCalls.Handle,
-) bool {
-    const index = self.waitingIndex(handle) orelse return false;
-    self.failCandidate(core, index, handle);
-    return true;
+) void {
+    self.failCandidate(core, self.waitingIndex(handle), handle);
 }
 
 /// Requeues a candidate whose request never left this host, once per address family. A second
 /// local failure on that family counts as a failed attempt, so a socket that keeps failing
 /// cannot hold the lookup on one candidate.
-pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: ActiveCalls.Handle) bool {
-    const index = self.waitingIndex(handle) orelse return false;
+pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: ActiveCalls.Handle) void {
+    const index = self.waitingIndex(handle);
     const candidate = &self.candidates[index];
     const family = familyBit(candidate.peer.address);
-    if (candidate.requeued_families & family != 0) {
-        self.failCandidate(core, index, handle);
-        return true;
-    }
+    if (candidate.requeued_families & family != 0) return self.failCandidate(core, index, handle);
     _ = core.calls.cancel(handle);
     candidate.requeued_families |= family;
     candidate.attempted_families &= ~family;
     candidate.state = .unqueried;
     self.waiting_count -= 1;
-    return true;
 }
 
 fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: ActiveCalls.Handle) void {
@@ -388,12 +382,12 @@ fn findCandidate(
     return null;
 }
 
-fn waitingIndex(self: *const Lookup, handle: ActiveCalls.Handle) ?usize {
+fn waitingIndex(self: *const Lookup, handle: ActiveCalls.Handle) usize {
     for (self.activeCandidates(), 0..) |*candidate, index| switch (candidate.state) {
         .waiting => |stored| if (std.meta.eql(stored, handle)) return index,
         else => {},
     };
-    return null;
+    unreachable;
 }
 
 fn activeCandidates(self: *const Lookup) []const Candidate {

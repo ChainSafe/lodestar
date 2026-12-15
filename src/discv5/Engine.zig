@@ -72,15 +72,9 @@ pub const Event = union(enum) {
     failed: Failed,
 };
 
-pub const Consumption = struct {
-    consumed: bool = false,
-    /// Copies the owner's known record before a terminal response releases its state.
-    /// The authenticated endpoint remains in the response.
-    responder: ?enr.Record = null,
-};
-
 pub const Failed = struct {
     handle: ActiveCalls.Handle,
+    owner: ActiveCalls.Owner,
     peer: types.Endpoint,
     reason: Error,
 };
@@ -181,6 +175,7 @@ pub fn nextDeadlineMs(self: *const Engine) u64 {
 /// on failure nothing is registered.
 pub fn startCall(
     self: *Engine,
+    owner: ActiveCalls.Owner,
     peer: types.Endpoint,
     remote_record: *const enr.Record,
     request: *const message.Message,
@@ -191,6 +186,7 @@ pub fn startCall(
         return error.InvalidRemoteRecord;
     const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = self.calls.begin(
+        owner,
         peer,
         &remote_record.public_key,
         request,
@@ -351,17 +347,18 @@ pub fn expire(
     _ = self.channel.sessions.expireChallenges(now_ms);
     _ = self.channel.sessions.expireSessions(now_ms);
     const count = self.calls.expire(now_ms, expired_calls_out);
-    for (expired_calls_out[0..count]) |*call| _ = self.revalidation.onFailure(self, call.handle);
+    for (expired_calls_out[0..count]) |*call| if (call.owner == .revalidation) self.revalidation.onFailure(self, call.handle);
     return count;
 }
 
 /// Cancels a live call that cannot proceed and reports the failure to its owner.
 pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
     const peer = self.calls.endpoint(handle) orelse unreachable;
+    const owner = self.calls.owner(handle).?;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
-    _ = self.revalidation.onFailure(self, handle);
-    return .{ .handle = handle, .peer = peer, .reason = reason };
+    if (owner == .revalidation) self.revalidation.onFailure(self, handle);
+    return .{ .handle = handle, .owner = owner, .peer = peer, .reason = reason };
 }
 
 pub fn confirmPeer(
@@ -392,7 +389,7 @@ fn receiveAuthenticated(
         &authenticated.nonce,
     );
     self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, event == .response);
-    if (event == .response) self.revalidation.onResponse(self, &event.response, now_ms);
+    if (event == .response and event.response.matched.owner == .revalidation) self.revalidation.onResponse(self, &event.response, now_ms);
     return .{ .accepted = .{ .event = event } };
 }
 

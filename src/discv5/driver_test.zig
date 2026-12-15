@@ -46,6 +46,7 @@ test "driver step polls no later than a pending call deadline" {
     } };
     var output: [1_280]u8 = undefined;
     _ = try pair.transport_a.engine.startCall(
+        .host,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,

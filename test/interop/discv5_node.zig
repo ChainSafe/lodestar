@@ -90,17 +90,14 @@ const Node = struct {
 
     fn onResponse(self: *Node, response: *const Engine.AuthenticatedResponse, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.lookup_active and self.lookup.onResponse(engine, response, now_ms).consumed)
-            "lookup"
-        else
-            "revalidation";
+        if (response.matched.owner == .lookup) _ = self.lookup.onResponse(engine, response, now_ms);
         log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
             now_ms,
             response.peer.node_id[0..8],
             @tagName(response.matched.response),
             response.node_records.len,
             response.matched.terminal,
-            owner,
+            @tagName(response.matched.owner),
         });
         if (response.matched.response != .pong) return;
         // Members that only contacted us could all share one operator, so only peers we found vote.
@@ -112,15 +109,13 @@ const Node = struct {
     }
 
     fn onCallFailed(self: *Node, failed: *const Engine.Failed, now_ms: u64) void {
-        const engine = &self.transport.engine;
-        const owner = if (self.lookup_active and self.lookup.onFailure(engine, failed.handle)) "lookup" else "revalidation";
-        log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner });
+        if (failed.owner == .lookup) self.lookup.onFailure(&self.transport.engine, failed.handle);
+        log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), @tagName(failed.owner) });
     }
 
     fn onExpired(self: *Node, call: *const ActiveCalls.Expired, now_ms: u64) void {
-        const engine = &self.transport.engine;
-        const owner = if (self.lookup_active and self.lookup.onFailure(engine, call.handle)) "lookup" else "revalidation";
-        log.info("call_expired now_ms={d} peer={x} owner={s}", .{ now_ms, call.peer.node_id[0..8], owner });
+        if (call.owner == .lookup) self.lookup.onFailure(&self.transport.engine, call.handle);
+        log.info("call_expired now_ms={d} peer={x} owner={s}", .{ now_ms, call.peer.node_id[0..8], @tagName(call.owner) });
     }
 
     fn addBootnode(self: *Node) !void {

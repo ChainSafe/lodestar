@@ -117,6 +117,7 @@ test "transport drops replies its destination refuses and keeps the step's expir
         } };
         var output: [1_280]u8 = undefined;
         const expiring = try pair.transport_a.engine.startCall(
+            .host,
             endpoint(&pair.record_b),
             &pair.record_b,
             &request,
@@ -173,7 +174,7 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     try pair.init(std.testing.io, 1, true);
     defer pair.deinit();
     var output: [1280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
+    const started = try pair.transport_a.engine.startCall(.host, endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{0x55}),
         .enr_sequence = pair.record_a.sequence,
     } }, 0, &output);
@@ -277,11 +278,13 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         if (lookup.isFinished()) break;
         const stepped = try driver.step(origin, io, &expired, .{ .wait_max = .fromMilliseconds(5) });
         try std.testing.expect(stepped.failure == null);
-        for (stepped.expired_calls) |call| _ = lookup.onFailure(&origin.engine, call.handle);
+        for (stepped.expired_calls) |call| if (call.owner == .lookup) lookup.onFailure(&origin.engine, call.handle);
         switch (stepped.datagram) {
             .accepted => |*accepted| switch (accepted.*) {
-                .response => |*response| _ = lookup.onResponse(&origin.engine, response, stepped.now_ms),
-                .call_failed => |failed| _ = lookup.onFailure(&origin.engine, failed.handle),
+                .response => |*response| if (response.matched.owner == .lookup) {
+                    _ = lookup.onResponse(&origin.engine, response, stepped.now_ms);
+                },
+                .call_failed => |failed| if (failed.owner == .lookup) lookup.onFailure(&origin.engine, failed.handle),
                 else => {},
             },
             else => {},

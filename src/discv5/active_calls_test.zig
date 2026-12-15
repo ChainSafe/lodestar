@@ -359,6 +359,7 @@ fn begin(
 ) !ActiveCalls.Handle {
     const remote_public_key = @as([33]u8, @splat(0x02));
     return table.begin(
+        .host,
         peer,
         &remote_public_key,
         request,

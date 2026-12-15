@@ -35,6 +35,8 @@ pub const Handle = struct {
     generation: u64,
 };
 
+pub const Owner = enum { host, lookup, revalidation };
+
 pub const Response = union(enum) {
     pong: message.Pong,
     nodes: message.Nodes,
@@ -43,6 +45,7 @@ pub const Response = union(enum) {
 
 pub const Matched = struct {
     handle: Handle,
+    owner: Owner,
     response: Response,
     terminal: bool,
 };
@@ -56,6 +59,7 @@ pub const MatchResult = struct {
 
 pub const Expired = struct {
     handle: Handle,
+    owner: Owner,
     peer: types.Endpoint,
 };
 
@@ -76,6 +80,7 @@ const Expected = union(enum) {
 
 const Entry = struct {
     generation: u64,
+    owner: Owner,
     peer: types.Endpoint,
     request_id: message.RequestId,
     expected: Expected,
@@ -110,6 +115,7 @@ pub fn deinit(self: *ActiveCalls, allocator: std.mem.Allocator) void {
 /// Encodes and stores the request. The call takes part in matching only after `markSent`.
 pub fn begin(
     self: *ActiveCalls,
+    call_owner: Owner,
     peer: types.Endpoint,
     remote_public_key: *const [33]u8,
     request: *const message.Message,
@@ -126,6 +132,7 @@ pub fn begin(
     std.debug.assert(generation < std.math.maxInt(u64));
     var entry = Entry{
         .generation = generation,
+        .owner = call_owner,
         .peer = peer,
         .request_id = request.requestId(),
         .expected = expected,
@@ -144,6 +151,11 @@ pub fn begin(
 pub fn remotePublicKey(self: *const ActiveCalls, handle: Handle) ?[33]u8 {
     const entry = self.get(handle) orelse return null;
     return entry.remote_public_key;
+}
+
+pub fn owner(self: *const ActiveCalls, handle: Handle) ?Owner {
+    const entry = self.get(handle) orelse return null;
+    return entry.owner;
 }
 
 pub fn requestBytes(self: *const ActiveCalls, handle: Handle) ?[]const u8 {
@@ -328,6 +340,7 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
                 .index = @intCast(index),
                 .generation = entry.generation,
             },
+            .owner = entry.owner,
             .peer = entry.peer,
         };
         expired_count += 1;
@@ -377,6 +390,7 @@ fn acceptNodes(
     const result = MatchResult{
         .matched = .{
             .handle = handle,
+            .owner = entry.owner,
             .response = .{ .nodes = nodes },
             .terminal = terminal,
         },
@@ -390,10 +404,12 @@ fn acceptNodes(
 }
 
 fn complete(self: *ActiveCalls, handle: Handle, response: Response) MatchResult {
+    const call_owner = self.entries[handle.index].?.owner;
     self.entries[handle.index] = null;
     self.refreshDeadline();
     return .{ .matched = .{
         .handle = handle,
+        .owner = call_owner,
         .response = response,
         .terminal = true,
     } };

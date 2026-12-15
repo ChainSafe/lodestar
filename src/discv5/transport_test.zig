@@ -100,7 +100,7 @@ test "transport settles authenticated responses despite spoofed response exhaust
     const limits = @import("Admission.zig");
     const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
     var raw: [1_280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &ping, 1, &raw);
+    const started = try pair.transport_a.engine.startCall(.host, endpoint(&pair.record_b), &pair.record_b, &ping, 1, &raw);
     const pong: message.Message = .{ .pong = .{
         .request_id = ping.ping.request_id,
         .enr_sequence = pair.record_b.sequence,
@@ -149,6 +149,7 @@ test "transport reports truncation alongside already produced expiries" {
     } };
     var output: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
+        .host,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
@@ -180,6 +181,7 @@ test "transport preserves expiry delivery when the host cannot receive" {
     } };
     var output: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
+        .host,
         endpoint(&pair.record_b),
         &pair.record_b,
         &request,
@@ -247,7 +249,7 @@ test "transport advance expires at supplied time without reading the host clock"
     try pair.init(host.io(), 100, true);
     defer pair.deinit();
     var output: [1280]u8 = undefined;
-    const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
+    const started = try pair.transport_a.engine.startCall(.host, endpoint(&pair.record_b), &pair.record_b, &.{ .ping = .{
         .request_id = try .init(&.{1}),
         .enr_sequence = 1,
     } }, 0, &output);
@@ -279,6 +281,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     } };
     var a_to_b: [1_280]u8 = undefined;
     const started = try pair.transport_a.engine.startCall(
+        .host,
         endpoint(&pair.record_b),
         &pair.record_b,
         &talk,
@@ -382,7 +385,7 @@ test "transport handshake send failure releases its call" {
         const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
         var cold: [1_280]u8 = undefined;
         var challenge: [1_280]u8 = undefined;
-        const started = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &request, 0, &cold);
+        const started = try pair.transport_a.engine.startCall(.host, endpoint(&pair.record_b), &pair.record_b, &request, 0, &cold);
         var scratch: Engine.Scratch = .{};
         const received = try pair.transport_b.engine.receive(cold[0..started.packet_length], pair.record_a.endpoint().?, 1, &scratch, &challenge);
         setup_io.now_ms = 2;

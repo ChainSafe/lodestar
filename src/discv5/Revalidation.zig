@@ -109,7 +109,7 @@ pub fn onResponse(
     response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
 ) void {
-    const schedule = self.findSchedule(response.matched.handle) orelse return;
+    const schedule = self.findSchedule(response.matched.handle);
     const call = schedule.call.?;
     // Safe to deref here directly since a node leaves the routing table only when one of our own PINGs to it fails,
     // and each node can only have one open call.
@@ -135,8 +135,8 @@ pub fn onResponse(
 
 /// Releases a call that expired or could not be sent. A failed PING is a miss, while a failed ENR
 /// fetch leaves the member as its PING left it.
-pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
-    const schedule = self.findSchedule(handle) orelse return false;
+pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) void {
+    const schedule = self.findSchedule(handle);
     const call = schedule.call.?;
     schedule.call = null;
     _ = core.calls.cancel(handle);
@@ -145,17 +145,15 @@ pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle)
         // Only count misses if the member is at the same address
         if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id);
     }
-    return true;
 }
 
-/// Returns the schedule waiting on `handle`, or null if the call is not a revalidation call.
-fn findSchedule(self: *Revalidation, handle: ActiveCalls.Handle) ?*Schedule {
+fn findSchedule(self: *Revalidation, handle: ActiveCalls.Handle) *Schedule {
     for (&self.schedules) |*schedule| {
         const call = schedule.call orelse continue;
         const open_handle = call.handle orelse continue;
         if (std.meta.eql(open_handle, handle)) return schedule;
     }
-    return null;
+    unreachable;
 }
 
 /// Chooses one random node to PING from the fast or slow list.
@@ -193,7 +191,7 @@ fn start(
         .ping => .{ .ping = .{ .request_id = request_id, .enr_sequence = core.localRecord().sequence } },
         .enr => .{ .find_node = .{ .request_id = request_id, .distances = &.{0} } },
     };
-    const call = core.startCall(peer.*, &entry.record, &request, now_ms, out) catch |err| switch (err) {
+    const call = core.startCall(.revalidation, peer.*, &entry.record, &request, now_ms, out) catch |err| switch (err) {
         error.PeerBusy, error.TableFull => return null,
         else => return err,
     };
