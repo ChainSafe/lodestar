@@ -1,5 +1,4 @@
 const std = @import("std");
-const Channel = @import("Channel.zig");
 const crypto = @import("identity/crypto.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
@@ -170,7 +169,7 @@ pub fn engineConfig() Engine.Config {
     };
 }
 
-pub fn channelConfig() Channel.Config {
+pub fn channelConfig() SessionStore.Config {
     return .{
         .session_capacity = 4,
         .challenge_capacity = 4,

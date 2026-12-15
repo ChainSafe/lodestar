@@ -174,7 +174,7 @@ pub fn randomRequestId(self: *Engine) message.RequestId {
 pub fn nextDeadlineMs(self: *const Engine) u64 {
     var next = self.revalidation.nextDeadlineMs();
     if (self.calls.nextDeadlineMs()) |value| next = @min(next, value);
-    if (self.channel.nextDeadlineMs()) |value| next = @min(next, value);
+    if (self.channel.sessions.nextDeadlineMs()) |value| next = @min(next, value);
     return next;
 }
 
@@ -349,7 +349,8 @@ pub fn expire(
     now_ms: u64,
     expired_calls_out: []ActiveCalls.Expired,
 ) usize {
-    _ = self.channel.expire(now_ms);
+    _ = self.channel.sessions.expireChallenges(now_ms);
+    _ = self.channel.sessions.expireSessions(now_ms);
     const count = self.calls.expire(now_ms, expired_calls_out);
     for (expired_calls_out[0..count]) |*call| _ = self.revalidation.onFailure(self, call.handle);
     return count;
