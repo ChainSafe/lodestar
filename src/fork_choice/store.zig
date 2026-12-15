@@ -1635,8 +1635,7 @@ pub const Store = struct {
 
     /// A `VALID` verdict on the payload a Gloas root builds on, which has no row of its own.
     fn onRootBaseValid(self: *Store, block_hash: *const Root) VerdictResult {
-        const root_parent_hash = &self.blocks.items(.bid_parent_block_hash)[0];
-        if (std.mem.eql(u8, block_hash, &constants.ZERO_HASH) or !std.mem.eql(u8, block_hash, root_parent_hash)) return .unknown_lvh;
+        if (!self.isRootBaseHash(block_hash)) return .unknown_lvh;
         switch (self.root_base_status) {
             .invalid => return .contradiction,
             .syncing => {},
@@ -1645,6 +1644,13 @@ pub const Store = struct {
         self.root_base_status = .valid;
         self.head_cache.dirty = true;
         return .applied;
+    }
+
+    /// Whether `hash` names the payload a Gloas root builds on. An unfinalized anchor is the
+    /// lowest block with a known bid, above its stand-in ancestors.
+    fn isRootBaseHash(self: *const Store, hash: *const Root) bool {
+        const base = &self.blocks.items(.bid_parent_block_hash)[self.anchor_ancestor_count];
+        return !std.mem.eql(u8, hash, &constants.ZERO_HASH) and std.mem.eql(u8, hash, base);
     }
 
     const ValidWalk = struct { count: usize, validates_root_base: bool };

@@ -2028,6 +2028,29 @@ test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" 
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 }
 
+test "onPayloadValid validates the payload an unfinalized Gloas anchor stands on" {
+    const config = gloasConfig();
+    const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    defer store.deinit();
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(VerdictResult.applied, store.onPayloadValid(tagHash(0x0b)));
+    try testing.expectEqual(ExecutionStatus.valid, try store.executionStatus(pendingOf(&store, 1)));
+
+    // The base stays the anchor's once a prune drops some of its ancestors.
+    var pruned = try Store.initFromUnfinalizedSummary(testing.allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    defer pruned.deinit();
+    try pruned.onTick(pruned.slotStartMs(unfinalized_anchor_slot + 1));
+    var finalizing = unfinalizedSummary(.{ .tag = 0x20, .parent = 1, .slot = unfinalized_anchor_slot + 1, .fork = .gloas, .bid_parent = 0x0b });
+    finalizing.finalized_checkpoint = unfinalized_justified;
+    finalizing.unrealized_finalized_checkpoint = unfinalized_justified;
+    try pruned.onBlockSummary(finalizing);
+    try testing.expectEqual(@as(usize, 1), try pruned.prune());
+    try testing.expectEqual(ExecutionStatus.syncing, try pruned.executionStatus(pendingOf(&pruned, 0x20)));
+    try testing.expectEqual(VerdictResult.applied, pruned.onPayloadValid(tagHash(0x0b)));
+    try testing.expectEqual(ExecutionStatus.valid, try pruned.executionStatus(pendingOf(&pruned, 0x20)));
+}
+
 test "initFromUnfinalizedSummary places the anchor at its block's slot, not its state's" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
