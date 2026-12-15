@@ -11,6 +11,7 @@ import {
   SLOTS_PER_EPOCH,
   isForkPostElectra,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   EpochShuffling,
@@ -57,6 +58,7 @@ import {
   PRE_ELECTRA_SINGLE_ATTESTATION_COMMITTEE_INDEX,
   SeenAttDataKey,
 } from "../seenCache/seenAttestationData.js";
+import {verifyXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 
 export type BatchResult = {
   results: Result<AttestationValidationResult>[];
@@ -140,7 +142,13 @@ export async function validateGossipAttestationsSameAttData(
 
   let signatureValids: boolean[];
   const batchableBls = signatureSets.length >= chain.opts.minSameMessageSignatureSetsToBatch;
-  if (batchableBls) {
+  if (isForkPostIzar(fork)) {
+    // A batch is verified off the main thread, its sets are verified one by one only if one of them is invalid
+    signatureValids =
+      batchableBls && (await verifyXmssSignatureSets(chain.pubkeyCache, signatureSets))
+        ? signatureSets.map(() => true)
+        : signatureSets.map((set) => verifyXmssSignatureSet(chain.pubkeyCache, set));
+  } else if (batchableBls) {
     // all signature sets should have same signing root since we filtered in network processor
     signatureValids = await chain.bls.verifySignatureSetsSameMessage(signatureSets, signatureSets[0].signingRoot);
   } else {
@@ -210,7 +218,9 @@ export async function validateApiAttestation(
   try {
     const step0Result = await validateAttestationNoSignatureCheck(fork, chain, attestationOrBytes, subnet);
     const {attestation, signatureSet, validatorIndex} = step0Result;
-    const isValid = await chain.bls.verifySignatureSets([signatureSet], {batchable: true, priority: prioritizeBls});
+    const isValid = isForkPostIzar(fork)
+      ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+      : await chain.bls.verifySignatureSets([signatureSet], {batchable: true, priority: prioritizeBls});
 
     if (isValid) {
       const targetEpoch = attestation.data.target.epoch;
@@ -381,6 +391,26 @@ async function validateAttestationNoSignatureCheck(
     //   (with a `MAXIMUM_GOSSIP_CLOCK_DISPARITY` allowance)
     // -- i.e. `compute_epoch_at_slot(attestation.data.slot) in (get_previous_epoch(state), get_current_epoch(state))`
     verifyPropagationSlotRange(fork, chain, attestationOrCache.attestation.data.slot);
+
+    // [New in PQ:EIP8558]
+    // [IGNORE] The attestation is for the upgrade epoch or later
+    if (isForkPostIzar(fork) && targetEpoch < chain.config.IZAR_FORK_EPOCH) {
+      throw new AttestationError(GossipAction.IGNORE, {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH, targetEpoch});
+    }
+  }
+
+  if (isForkPostIzar(fork)) {
+    // [Modified in PQ:EIP8558]
+    // [IGNORE] The head state holds the attesting set of the target epoch: the clock disparity admits a target two
+    // epochs before the head state's
+    const headEpoch = computeEpochAtSlot(chain.forkChoice.getHead().slot);
+    if (targetEpoch + 1 < headEpoch) {
+      throw new AttestationError(GossipAction.IGNORE, {
+        code: AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH,
+        targetEpoch,
+        headEpoch,
+      });
+    }
   }
 
   let aggregationBits: BitArray | null = null;
@@ -455,7 +485,12 @@ async function validateAttestationNoSignatureCheck(
     // -- i.e. data.index < get_committee_count_per_slot(state, data.target.epoch)
     committeeValidatorIndices = getCommitteeValidatorIndices(shuffling, attSlot, committeeIndex);
     getSigningRoot = () => getAttestationDataSigningRoot(chain.config, attData);
-    expectedSubnet = computeSubnetForSlot(shuffling, attSlot, committeeIndex);
+    expectedSubnet = computeSubnetForSlot(
+      shuffling,
+      attSlot,
+      committeeIndex,
+      isForkPostIzar(fork) ? chain.config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT
+    );
   }
 
   let validatorIndex: number;
@@ -869,10 +904,15 @@ export function getCommitteeValidatorIndices(
 /**
  * Compute the correct subnet for a slot/committee index
  */
-export function computeSubnetForSlot(shuffling: EpochShuffling, slot: number, committeeIndex: number): SubnetID {
+export function computeSubnetForSlot(
+  shuffling: EpochShuffling,
+  slot: number,
+  committeeIndex: number,
+  subnetCount: number
+): SubnetID {
   const slotsSinceEpochStart = slot % SLOTS_PER_EPOCH;
   const committeesSinceEpochStart = shuffling.committeesPerSlot * slotsSinceEpochStart;
-  return (committeesSinceEpochStart + committeeIndex) % ATTESTATION_SUBNET_COUNT;
+  return (committeesSinceEpochStart + committeeIndex) % subnetCount;
 }
 
 /**
