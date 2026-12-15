@@ -624,8 +624,8 @@ test "authenticated PING and FINDNODE do not spend packet credit after global ex
     try std.testing.expect(replay == .accepted);
     try std.testing.expect(replay.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.expire(1_010).sessions);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.expire(1_011).sessions);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.expireSessions(1_010));
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.expireSessions(1_011));
 }
 
 test "engine admits fragmented expected responses through unsolicited packet exhaustion" {
@@ -720,7 +720,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     try std.testing.expectEqual(types.RejectReason.admission_limited, refused.rejected);
     try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.expire(1_000).sessions);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.expireSessions(1_000));
 }
 
 test "alternate session read key authenticates without spoofable admission credit" {
@@ -846,7 +846,7 @@ test "an existing session does not exempt valid handshakes from admission" {
         var pair: Pair = undefined;
         try pair.init();
         defer pair.deinit();
-        pair.node_b.channel.config.challenge_timeout_ms = 1_000;
+        pair.node_b.channel.sessions.challenge_timeout_ms = 1_000;
         const recovery = try pair.beginRecovery();
         test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
         const burst = if (stage == .packet) Admission.packet_source_quota.burst - 1 else Admission.source_quota.burst;

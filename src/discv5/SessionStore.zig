@@ -14,10 +14,19 @@ sessions: SessionMap,
 session_capacity: u32,
 /// Pending challenges, swap-removed.
 challenges: std.ArrayList(Challenge),
+challenge_timeout_ms: u64,
+session_idle_timeout_ms: u64,
 oldest_challenge_ms: ?u64 = null,
 oldest_session_ms: ?u64 = null,
 
-pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
+pub const InitError = std.mem.Allocator.Error || error{ InvalidCapacity, InvalidTimeout };
+
+pub const Config = struct {
+    session_capacity: usize,
+    challenge_capacity: usize,
+    challenge_timeout_ms: u64,
+    session_idle_timeout_ms: u64,
+};
 
 pub const Session = struct {
     read_key: [16]u8,
@@ -55,24 +64,23 @@ const SessionMap = std.array_hash_map.Auto(types.Endpoint, SessionEntry);
 
 const SessionStore = @This();
 
-pub fn init(
-    self: *SessionStore,
-    allocator: std.mem.Allocator,
-    session_capacity: usize,
-    challenge_capacity: usize,
-) InitError!void {
-    if (session_capacity == 0 or session_capacity > session_capacity_max)
+pub fn init(self: *SessionStore, allocator: std.mem.Allocator, config: Config) InitError!void {
+    if (config.challenge_timeout_ms == 0 or config.session_idle_timeout_ms == 0)
+        return error.InvalidTimeout;
+    if (config.session_capacity == 0 or config.session_capacity > session_capacity_max)
         return error.InvalidCapacity;
-    if (challenge_capacity == 0 or challenge_capacity > challenge_capacity_max)
+    if (config.challenge_capacity == 0 or config.challenge_capacity > challenge_capacity_max)
         return error.InvalidCapacity;
 
     var sessions: SessionMap = .empty;
     errdefer sessions.deinit(allocator);
-    try sessions.ensureTotalCapacity(allocator, session_capacity);
+    try sessions.ensureTotalCapacity(allocator, config.session_capacity);
     self.* = .{
         .sessions = sessions,
-        .session_capacity = @intCast(session_capacity),
-        .challenges = try .initCapacity(allocator, challenge_capacity),
+        .session_capacity = @intCast(config.session_capacity),
+        .challenges = try .initCapacity(allocator, config.challenge_capacity),
+        .challenge_timeout_ms = config.challenge_timeout_ms,
+        .session_idle_timeout_ms = config.session_idle_timeout_ms,
     };
 }
 
@@ -168,15 +176,15 @@ pub fn putChallenge(
     return true;
 }
 
-pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
-    if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, timeout_ms)) return 0;
+pub fn expireChallenges(self: *SessionStore, now_ms: u64) usize {
+    if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, self.challenge_timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_challenge_ms = null;
     var index = self.challenges.items.len;
     while (index > 0) {
         index -= 1;
         const sent_at_ms = self.challenges.items[index].sent_at_ms;
-        if (!expiredAt(sent_at_ms, now_ms, timeout_ms)) {
+        if (!expiredAt(sent_at_ms, now_ms, self.challenge_timeout_ms)) {
             self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse sent_at_ms, sent_at_ms);
             continue;
         }
@@ -186,15 +194,15 @@ pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize
     return expired;
 }
 
-pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
-    if (!expiredAt(self.oldest_session_ms orelse return 0, now_ms, timeout_ms)) return 0;
+pub fn expireSessions(self: *SessionStore, now_ms: u64) usize {
+    if (!expiredAt(self.oldest_session_ms orelse return 0, now_ms, self.session_idle_timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_session_ms = null;
     var index = self.sessions.count();
     while (index > 0) {
         index -= 1;
         const last_used_ms = self.sessions.values()[index].last_used_ms;
-        if (!expiredAt(last_used_ms, now_ms, timeout_ms)) {
+        if (!expiredAt(last_used_ms, now_ms, self.session_idle_timeout_ms)) {
             self.oldest_session_ms = @min(self.oldest_session_ms orelse last_used_ms, last_used_ms);
             continue;
         }
@@ -206,15 +214,11 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
 }
 
 /// Cached lower bounds can wake early after a refresh or removal; expiry recomputes them.
-pub fn nextDeadlineMs(
-    self: *const SessionStore,
-    challenge_timeout_ms: u64,
-    session_idle_timeout_ms: u64,
-) ?u64 {
+pub fn nextDeadlineMs(self: *const SessionStore) ?u64 {
     var next: ?u64 = null;
-    if (self.oldest_challenge_ms) |oldest| next = oldest +| challenge_timeout_ms;
+    if (self.oldest_challenge_ms) |oldest| next = oldest +| self.challenge_timeout_ms;
     if (self.oldest_session_ms) |oldest| {
-        const deadline = oldest +| session_idle_timeout_ms;
+        const deadline = oldest +| self.session_idle_timeout_ms;
         next = @min(next orelse deadline, deadline);
     }
     return next;
@@ -267,7 +271,7 @@ fn clearSession(entry: *SessionEntry) void {
 comptime {
     std.debug.assert(@sizeOf(SessionEntry) <= 128);
     std.debug.assert(@sizeOf(Challenge) <= 208);
-    std.debug.assert(@sizeOf(SessionStore) <= 112);
+    std.debug.assert(@sizeOf(SessionStore) <= 128);
 }
 
 test {

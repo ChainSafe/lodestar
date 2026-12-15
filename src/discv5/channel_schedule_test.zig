@@ -163,19 +163,19 @@ test "forged delayed packets cannot refresh either session generation" {
         try pair.advance(1, 1, 5);
         const current_key = pair.nodes[0].sessions.get(pair.peer(1)).?.value.read_key;
         const alternate_key = pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?;
-        const deadline_before = pair.nodes[0].nextDeadlineMs();
+        const deadline_before = pair.nodes[0].sessions.nextDeadlineMs();
         pair.replies[0].bytes[pair.replies[0].length - 1] ^= 1;
         const decoded_forged = try pair.nodes[0].decode(pair.replies[0].slice(), &pair.scratch);
         try std.testing.expect(pair.nodes[0].openOrdinary(&decoded_forged, pair.peer(1).address, 100, &pair.scratch) == null);
-        try std.testing.expectEqual(deadline_before, pair.nodes[0].nextDeadlineMs());
+        try std.testing.expectEqual(deadline_before, pair.nodes[0].sessions.nextDeadlineMs());
         if (deliver_valid) {
             pair.replies[0].bytes[pair.replies[0].length - 1] ^= 1;
             try pair.advance(0, 2, 100);
         }
         const expires_ms: u64 = if (deliver_valid) 1_100 else 1_005;
-        try std.testing.expectEqual(@as(usize, 0), pair.nodes[0].expire(expires_ms - 1).sessions);
+        try std.testing.expectEqual(@as(usize, 0), pair.nodes[0].sessions.expireSessions(expires_ms - 1));
         try std.testing.expectEqual(current_key, pair.nodes[0].sessions.get(pair.peer(1)).?.value.read_key);
         try std.testing.expectEqual(alternate_key, pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?);
-        try std.testing.expectEqual(@as(usize, 1), pair.nodes[0].expire(expires_ms).sessions);
+        try std.testing.expectEqual(@as(usize, 1), pair.nodes[0].sessions.expireSessions(expires_ms));
     }
 }
