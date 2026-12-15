@@ -17,6 +17,9 @@ export function toForkName(version: string): ForkName {
   // Teku returns fork as UPPERCASE
   version = version.toLowerCase();
 
+  // The consensus specs name the fork after Heze `pq`
+  if (version === "pq") return ForkName.izar;
+
   // Un-safe external data, validate version is known ForkName value
   if (!(version in ForkName)) throw Error(`Invalid version ${version}`);
 
