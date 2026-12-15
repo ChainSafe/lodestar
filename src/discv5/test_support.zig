@@ -144,6 +144,11 @@ pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
     core.channel.sessions.install(peer, &active, 0);
 }
 
+/// Stops new revalidation PINGs so they cannot mix with the traffic a test is about.
+pub fn pauseRevalidation(core: *Engine) void {
+    for (&core.revalidation.lists) |*list| list.due_ms = std.math.maxInt(u64);
+}
+
 pub fn replacementCount(table: *const RoutingTable) usize {
     var count_value: usize = 0;
     for (table.num_replacements) |length| count_value += length;

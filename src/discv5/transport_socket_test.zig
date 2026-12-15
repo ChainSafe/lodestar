@@ -4,7 +4,6 @@ const Transport = @import("Transport.zig");
 const enr = @import("identity/enr.zig");
 const Engine = @import("Engine.zig");
 const Lookup = @import("Lookup.zig");
-const Revalidation = @import("Revalidation.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const message = @import("wire/message.zig");
 const SocketPair = @import("udp").SocketPair;
@@ -23,18 +22,16 @@ test "revalidation passes a member that answers through Transport" {
     try pair.init(std.testing.io, 1_000, true);
     defer pair.deinit();
     _ = try pair.transport_a.engine.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
-    const now_ms = Transport.monotonicMilliseconds(std.testing.io);
-    var controller: Revalidation = undefined;
-    controller.init(now_ms, .ip4);
-    defer controller.cancel(&pair.transport_a.engine);
-    try std.testing.expectEqual(now_ms, controller.nextDeadlineMs());
-    const started = try pair.transport_a.startRevalidation(std.testing.io, &controller, now_ms);
-    try std.testing.expect(started.started and started.failure == null);
     var expired: [4]ActiveCalls.Expired = undefined;
+    pair.transport_a.engine.revalidation = .{};
+    const started = try driver.step(&pair.transport_a, std.testing.io, &expired, .{});
+    try std.testing.expect(started.datagram == .none and started.failure == null);
+    try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.calls.count());
+    test_support.pauseRevalidation(&pair.transport_a.engine);
     const answered = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(controller.onResponse(&pair.transport_a.engine, &completed.datagram.accepted.response, completed.now_ms).consumed);
+    try std.testing.expect(completed.datagram.accepted.response.matched.response == .pong);
     const entry = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
     try std.testing.expectEqual(@as(u32, 2), entry.liveness_checks);
     try std.testing.expectEqual(RoutingTable.List.slow, entry.list);
@@ -147,15 +144,12 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         try pair.init(std.testing.io, 1_000, false);
         defer pair.deinit();
         _ = try pair.transport_a.engine.confirmPeer(&endpoint(&pair.record_b), &pair.record_b, 0);
-        const now_ms = Transport.monotonicMilliseconds(std.testing.io);
-        var controller: Revalidation = undefined;
-        controller.init(now_ms, .ip4);
-        defer controller.cancel(&pair.transport_a.engine);
-        var out: [1_280]u8 = undefined;
-        const started = (try controller.startNext(&pair.transport_a.engine, &out, try .init(&.{1}), now_ms)).?;
-        try std.testing.expectEqual(endpoint(&pair.record_b), started.peer);
-        try pair.transport_a.transmit(std.testing.io, started.peer.address, null, out[0..started.call.packet_length]);
         var expired: [4]ActiveCalls.Expired = undefined;
+        pair.transport_a.engine.revalidation = .{};
+        const started = try driver.step(&pair.transport_a, std.testing.io, &expired, .{});
+        try std.testing.expect(started.datagram == .none and started.failure == null);
+        try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.calls.count());
+        test_support.pauseRevalidation(&pair.transport_a.engine);
         const challenged = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expect(challenged.failure == null and challenged.datagram == .accepted);
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle }, .send_failure = send_failure };
@@ -167,11 +161,10 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         try std.testing.expectEqual(send_failure == error.SystemResources, dropped.bytes[pressure] > 0);
         try std.testing.expectEqual(@as(usize, 1), host.send_calls);
         const failed = unsent.datagram.accepted.call_failed;
-        try std.testing.expectEqual(started.call.handle, failed.handle);
+        try std.testing.expectEqual(endpoint(&pair.record_b), failed.peer);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-        try std.testing.expect(controller.onFailure(&pair.transport_a.engine, failed.handle));
         try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(now_ms + 2_000, &expired));
+        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(unsent.now_ms + 2_000, &expired));
     }
 }
 

@@ -18,7 +18,6 @@ const ActiveCalls = discv5.ActiveCalls;
 const AddressVotes = discv5.AddressVotes;
 const Engine = discv5.Engine;
 const Lookup = discv5.Lookup;
-const Revalidation = discv5.Revalidation;
 const RoutingTable = discv5.RoutingTable;
 const Transport = discv5.Transport;
 const enr = discv5.identity.enr;
@@ -36,7 +35,6 @@ const enr_text_size_max = enr_text_prefix.len +
 
 const Node = struct {
     transport: Transport,
-    revalidation: Revalidation,
     votes: AddressVotes,
     lookup: Lookup,
     lookup_active: bool,
@@ -50,8 +48,6 @@ const Node = struct {
     fn step(self: *Node, io: std.Io, expired: []ActiveCalls.Expired) !void {
         const now_ms = Transport.monotonicMilliseconds(io);
         self.logRouting(now_ms);
-        const probe = try self.transport.startRevalidation(io, &self.revalidation, now_ms);
-        if (probe.failure) |err| log.info("probe_unsent now_ms={d} reason={s}", .{ now_ms, @errorName(err) });
         try self.advanceLookup(io, now_ms);
 
         const result = try discv5.driver.step(&self.transport, io, expired, .{ .deadline = self.deadline() });
@@ -70,7 +66,7 @@ const Node = struct {
         }
         if (result.failure) |failure| {
             log.warn("step_failed now_ms={d} stage={s} cause={s}", .{ result.now_ms, @tagName(failure.stage), @errorName(failure.cause) });
-            if (failure.stage != .process or failure.cause == error.Canceled) return failure.cause;
+            if (failure.stage == .receive or failure.cause == error.Canceled) return failure.cause;
         }
     }
 
@@ -87,21 +83,17 @@ const Node = struct {
     }
 
     fn deadline(self: *const Node) ?std.Io.Clock.Timestamp {
-        var ms = self.revalidation.nextDeadlineMs();
-        if (!self.lookup_active) if (self.lookup_due_ms) |due_ms| {
-            ms = @min(due_ms, ms);
-        };
+        if (self.lookup_active) return null;
+        const ms = self.lookup_due_ms orelse return null;
         return .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, ms) * std.time.ns_per_ms) };
     }
 
     fn onResponse(self: *Node, response: *const Engine.AuthenticatedResponse, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.revalidation.onResponse(engine, response, now_ms).consumed)
-            "revalidation"
-        else if (self.lookup_active and self.lookup.onResponse(engine, response, now_ms).consumed)
+        const owner = if (self.lookup_active and self.lookup.onResponse(engine, response, now_ms).consumed)
             "lookup"
         else
-            "none";
+            "revalidation";
         log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
             now_ms,
             response.peer.node_id[0..8],
@@ -121,23 +113,13 @@ const Node = struct {
 
     fn onCallFailed(self: *Node, failed: *const Engine.Failed, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.revalidation.onFailure(engine, failed.handle))
-            "revalidation"
-        else if (self.lookup_active and self.lookup.onFailure(engine, failed.handle))
-            "lookup"
-        else
-            "none";
+        const owner = if (self.lookup_active and self.lookup.onFailure(engine, failed.handle)) "lookup" else "revalidation";
         log.info("call_failed now_ms={d} peer={x} reason={s} owner={s}", .{ now_ms, failed.peer.node_id[0..8], @errorName(failed.reason), owner });
     }
 
     fn onExpired(self: *Node, call: *const ActiveCalls.Expired, now_ms: u64) void {
         const engine = &self.transport.engine;
-        const owner = if (self.revalidation.onFailure(engine, call.handle))
-            "revalidation"
-        else if (self.lookup_active and self.lookup.onFailure(engine, call.handle))
-            "lookup"
-        else
-            "none";
+        const owner = if (self.lookup_active and self.lookup.onFailure(engine, call.handle)) "lookup" else "revalidation";
         log.info("call_expired now_ms={d} peer={x} owner={s}", .{ now_ms, call.peer.node_id[0..8], owner });
     }
 
@@ -234,7 +216,6 @@ pub fn main(init: std.process.Init) !void {
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
     const now_ms = Transport.monotonicMilliseconds(io);
-    node.revalidation.init(now_ms, node.transport.sockets.mode());
     node.votes.init(.{ .{ .enabled = true }, .{ .enabled = true } });
     node.lookup_active = false;
     node.bootnode = null;

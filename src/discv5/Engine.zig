@@ -1,5 +1,6 @@
-//! The Engine applies protocol policy over the channel, active calls, and routing table. It is
-//! single-threaded, so callers serialize entry and supply time. Randomness comes from its seeded CSPRNG.
+//! The Engine applies protocol policy over the channel, active calls, and routing table, whose
+//! members it revalidates. It is single-threaded, so callers serialize entry and supply time.
+//! Randomness comes from its seeded CSPRNG.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
@@ -8,6 +9,7 @@ const crypto = @import("identity/crypto.zig");
 const enr = @import("identity/enr.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
+const Revalidation = @import("Revalidation.zig");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
@@ -19,6 +21,7 @@ config: Config,
 channel: Channel,
 calls: ActiveCalls,
 routing: RoutingTable,
+revalidation: Revalidation,
 admission: Admission,
 csprng: std.Random.DefaultCsprng,
 
@@ -144,6 +147,7 @@ pub fn init(
     try self.routing.init(allocator, local_record.node_id);
     errdefer self.routing.deinit(allocator);
     self.admission = try Admission.init(allocator);
+    self.revalidation = .{};
     self.config = config;
     self.csprng = .init(seed.*);
 }
@@ -167,10 +171,11 @@ pub fn randomRequestId(self: *Engine) message.RequestId {
     return message.RequestId.init(&bytes) catch unreachable;
 }
 
-pub fn nextDeadlineMs(self: *const Engine) ?u64 {
-    const calls = self.calls.nextDeadlineMs();
-    const channel = self.channel.nextDeadlineMs();
-    return if (calls) |value| @min(value, channel orelse value) else channel;
+pub fn nextDeadlineMs(self: *const Engine) u64 {
+    var next = self.revalidation.nextDeadlineMs();
+    if (self.calls.nextDeadlineMs()) |value| next = @min(next, value);
+    if (self.channel.nextDeadlineMs()) |value| next = @min(next, value);
+    return next;
 }
 
 /// Encodes, seals, and registers one request. The packet in `out` is the caller's to send, and
@@ -345,7 +350,9 @@ pub fn expire(
     expired_calls_out: []ActiveCalls.Expired,
 ) usize {
     _ = self.channel.expire(now_ms);
-    return self.calls.expire(now_ms, expired_calls_out);
+    const count = self.calls.expire(now_ms, expired_calls_out);
+    for (expired_calls_out[0..count]) |*call| _ = self.revalidation.onFailure(self, call.handle);
+    return count;
 }
 
 /// Cancels a live call that cannot proceed and reports the failure to its owner.
@@ -353,6 +360,7 @@ pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed
     const peer = self.calls.endpoint(handle) orelse unreachable;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
+    _ = self.revalidation.onFailure(self, handle);
     return .{ .handle = handle, .peer = peer, .reason = reason };
 }
 
@@ -384,6 +392,7 @@ fn receiveAuthenticated(
         &authenticated.nonce,
     );
     self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, event == .response);
+    if (event == .response) self.revalidation.onResponse(self, &event.response, now_ms);
     return .{ .accepted = .{ .event = event } };
 }
 
@@ -546,7 +555,7 @@ fn deadline(now_ms: u64, timeout_ms: u64) Error!u64 {
 }
 
 comptime {
-    std.debug.assert(@sizeOf(Engine) <= 1_672);
+    std.debug.assert(@sizeOf(Engine) <= 1_880);
 }
 
 test {

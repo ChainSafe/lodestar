@@ -4,9 +4,9 @@ const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
-const Revalidation = @import("Revalidation.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const test_support = @import("test_support.zig");
+const Transport = @import("Transport.zig");
 const Pair = @import("transport_test_support.zig").Pair;
 const types = @import("types.zig");
 const fault_io = @import("fault_io");
@@ -16,22 +16,19 @@ test "a member moves to the slow list when it passes and back to the fast list w
     defer core.deinit(std.testing.allocator);
     const remote = try record(2, 1);
     try addMember(&core, &remote);
-    var controller: Revalidation = undefined;
-    controller.init(0, .ip4);
-    defer controller.cancel(&core);
     var now_ms: u64 = 0;
     try std.testing.expectEqual(RoutingTable.List.fast, core.routing.get(&remote.node_id).?.list);
     for (0..3) |passes| {
-        try pass(&controller, &core, &remote, &now_ms);
+        try pass(&core, &remote, &now_ms);
         const entry = core.routing.get(&remote.node_id).?;
         try std.testing.expectEqual(RoutingTable.List.slow, entry.list);
         try std.testing.expectEqual(@as(u32, @intCast(passes + 2)), entry.liveness_checks);
-        try expectIdle(&controller);
+        try expectIdle(&core);
     }
-    try miss(&controller, &core, &remote, &now_ms);
+    try miss(&core, &remote, &now_ms);
     try std.testing.expectEqual(RoutingTable.List.fast, core.routing.get(&remote.node_id).?.list);
     try std.testing.expectEqual(@as(u32, 1), core.routing.get(&remote.node_id).?.liveness_checks);
-    try pass(&controller, &core, &remote, &now_ms);
+    try pass(&core, &remote, &now_ms);
     try std.testing.expectEqual(RoutingTable.List.slow, core.routing.get(&remote.node_id).?.list);
 }
 
@@ -40,17 +37,14 @@ test "a long-lived member survives misses until its liveness count runs out" {
     defer core.deinit(std.testing.allocator);
     const remote = try record(2, 1);
     try addMember(&core, &remote);
-    var controller: Revalidation = undefined;
-    controller.init(0, .ip4);
-    defer controller.cancel(&core);
     var now_ms: u64 = 0;
-    for (0..8) |_| try pass(&controller, &core, &remote, &now_ms);
+    for (0..8) |_| try pass(&core, &remote, &now_ms);
     try std.testing.expectEqual(@as(u32, 9), core.routing.get(&remote.node_id).?.liveness_checks);
     for ([_]u32{ 3, 1 }) |remaining| {
-        try miss(&controller, &core, &remote, &now_ms);
+        try miss(&core, &remote, &now_ms);
         try std.testing.expectEqual(remaining, core.routing.get(&remote.node_id).?.liveness_checks);
     }
-    try miss(&controller, &core, &remote, &now_ms);
+    try miss(&core, &remote, &now_ms);
     try std.testing.expect(!core.routing.contains(&remote.node_id));
     try std.testing.expectEqual(@as(usize, 0), core.routing.count());
 }
@@ -84,14 +78,11 @@ test "a dead member gives its seat to the newest replacement that fits the subne
     try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
     try std.testing.expectEqual(@as(usize, 2), test_support.replacementCount(&core.routing));
 
-    var controller: Revalidation = undefined;
-    controller.init(0, .ip4);
-    defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
     var now_ms: u64 = 0;
-    const call = try nextCall(&controller, &core, &out, &now_ms);
+    const call = try nextCall(&core, &out, &now_ms);
     try std.testing.expectEqualSlices(u8, &dead, &call.peer.node_id);
-    try std.testing.expect(controller.onFailure(&core, call.call.handle));
+    _ = core.failCall(call.call.handle, error.HandshakeUnsent);
     try std.testing.expect(!core.routing.contains(&dead));
     try std.testing.expect(core.routing.contains(&fitting));
     try std.testing.expect(!core.routing.contains(&crowded));
@@ -106,15 +97,12 @@ test "a bootnode that misses its first PING can be added again" {
     const bootnode = try record(2, 1);
     const peer = test_support.endpoint(&bootnode);
     test_support.installSession(&core, peer, 0x55);
-    var controller: Revalidation = undefined;
-    controller.init(0, .ip4);
-    defer controller.cancel(&core);
     var now_ms: u64 = 0;
     try std.testing.expect(try core.routing.addKnown(&peer, &bootnode));
-    try miss(&controller, &core, &bootnode, &now_ms);
+    try miss(&core, &bootnode, &now_ms);
     try std.testing.expectEqual(@as(usize, 0), core.routing.count());
     try std.testing.expect(try core.routing.addKnown(&peer, &bootnode));
-    try pass(&controller, &core, &bootnode, &now_ms);
+    try pass(&core, &bootnode, &now_ms);
     try std.testing.expectEqual(RoutingTable.List.slow, core.routing.get(&bootnode.node_id).?.list);
 }
 
@@ -125,13 +113,13 @@ test "a PING that cannot be sent counts as a miss" {
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
         _ = try pair.transport_a.engine.confirmPeer(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
-        var controller: Revalidation = undefined;
-        controller.init(0, .ip4);
-        defer controller.cancel(&pair.transport_a.engine);
+        pair.transport_a.engine.revalidation = .{};
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
-        const result = try pair.transport_a.startRevalidation(faults.io(), &controller, 0);
-        try std.testing.expect(result.started);
-        try std.testing.expectEqual(if (send_failure == error.SystemResources) error.SystemResources else error.DestinationUnreachable, result.failure.?);
+        var expired: [1]ActiveCalls.Expired = undefined;
+        const result = try pair.transport_a.advance(faults.io(), 0, &expired, null);
+        // A refused destination fails only the call; local resource pressure also fails the step.
+        const failure: ?Transport.Failure = if (send_failure == error.SystemResources) .{ .stage = .revalidate, .cause = error.SystemResources } else null;
+        try std.testing.expectEqual(failure, result.failure);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
         try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
@@ -144,26 +132,22 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
     const old = try record(2, 1);
     const newer = try record(2, 2);
     try addMember(&core, &old);
-    var controller: Revalidation = undefined;
-    controller.init(0, .ip4);
-    defer controller.cancel(&core);
     var out: [1_280]u8 = undefined;
     var now_ms: u64 = 0;
-    _ = try nextCall(&controller, &core, &out, &now_ms);
-    _ = try respond(&core, &controller, &old, &try pong(2), now_ms + 1, 20);
-    try std.testing.expectEqual(@as(u64, 0), controller.nextDeadlineMs());
+    _ = try nextCall(&core, &out, &now_ms);
+    try respond(&core, &old, &try pong(2), now_ms + 1, 20);
+    try std.testing.expectEqual(@as(u64, 0), core.nextDeadlineMs());
 
-    const fetch = (try controller.startNext(&core, &out, try .init(&.{2}), now_ms + 1)).?;
+    const fetch = (try core.revalidation.startNext(&core, .ip4, &out, try .init(&.{2}), now_ms + 1)).?;
     var decode: message.DecodeScratch = .{};
     const request = try message.Message.decode(core.calls.requestBytes(fetch.call.handle).?, &decode);
     try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
     const raw = [_][]const u8{newer.slice()};
     const nodes = message.Message{ .nodes = .{ .request_id = try .init(&.{2}), .total = 1, .enrs = &raw } };
-    const consumed = try respond(&core, &controller, &newer, &nodes, now_ms + 2, 21);
-    try std.testing.expectEqual(newer.node_id, consumed.responder.?.node_id);
+    try respond(&core, &newer, &nodes, now_ms + 2, 21);
     try std.testing.expectEqual(@as(u64, 2), core.routing.get(&old.node_id).?.record.sequence);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
-    try expectIdle(&controller);
+    try expectIdle(&core);
 }
 
 test "a member removed while its PING is in flight stays removed" {
@@ -172,12 +156,9 @@ test "a member removed while its PING is in flight stays removed" {
         defer core.deinit(std.testing.allocator);
         const old = try record(2, 1);
         try addMember(&core, &old);
-        var controller: Revalidation = undefined;
-        controller.init(0, .ip4);
-        defer controller.cancel(&core);
         var out: [1_280]u8 = undefined;
         var now_ms: u64 = 0;
-        const call = try nextCall(&controller, &core, &out, &now_ms);
+        const call = try nextCall(&core, &out, &now_ms);
         try std.testing.expectEqual(test_support.endpoint(&old), call.peer);
 
         // A miss recorded elsewhere evicts the member.
@@ -185,14 +166,13 @@ test "a member removed while its PING is in flight stays removed" {
         try std.testing.expect(!core.routing.contains(&old.node_id));
 
         if (answers) {
-            const consumed = try respond(&core, &controller, &old, &try pong(3), now_ms + 1, 20);
-            try std.testing.expect(consumed.responder == null);
+            try respond(&core, &old, &try pong(3), now_ms + 1, 20);
         } else {
-            try std.testing.expect(controller.onFailure(&core, call.call.handle));
+            _ = core.failCall(call.call.handle, error.HandshakeUnsent);
         }
         try std.testing.expect(!core.routing.contains(&old.node_id));
         try std.testing.expectEqual(@as(usize, 0), core.calls.count());
-        try expectIdle(&controller);
+        try expectIdle(&core);
     }
 }
 
@@ -239,7 +219,6 @@ const Swarm = struct {
     const Node = struct {
         record: enr.Record,
         core: Engine,
-        revalidation: Revalidation,
         scratch: Engine.Scratch,
         response: OutboundResponse,
     };
@@ -265,7 +244,6 @@ const Swarm = struct {
             try node.core.init(std.testing.allocator, try test_support.keyPair(key_seed), node.record, .{}, &test_support.seed(key_seed));
             key_seed += 1;
             self.initialized += 1;
-            node.revalidation.init(0, .ip4);
             node.scratch = .{};
             node.response = .{};
         }
@@ -292,12 +270,10 @@ const Swarm = struct {
     fn start(self: *Swarm, index: usize) !void {
         const node = &self.nodes[index];
         var expired: [64]ActiveCalls.Expired = undefined;
-        for (expired[0..node.core.expire(self.now_ms, &expired)]) |call| {
-            _ = node.revalidation.onFailure(&node.core, call.handle);
-        }
-        for (0..node.revalidation.lists.len) |_| {
+        _ = node.core.expire(self.now_ms, &expired);
+        for (0..node.core.revalidation.lists.len) |_| {
             std.debug.assert(self.queued < self.queue.len);
-            const call = try node.revalidation.startNext(&node.core, &self.queue[self.queued].bytes, self.requestId(), self.now_ms) orelse break;
+            const call = try node.core.revalidation.startNext(&node.core, .ip4, &self.queue[self.queued].bytes, self.requestId(), self.now_ms) orelse break;
             self.sent(index, call);
         }
     }
@@ -317,7 +293,7 @@ const Swarm = struct {
             };
             if (accepted.packet_length > 0) self.reply(datagram, out[0..accepted.packet_length]);
             switch (accepted.event) {
-                .none => {},
+                .none, .response, .failed => {},
                 .request => |*request| {
                     try node.core.prepareResponse(request, &node.response);
                     for (0..types.findnode_response_packets_max) |_| {
@@ -325,8 +301,6 @@ const Swarm = struct {
                         self.reply(datagram, out[0..length]);
                     }
                 },
-                .response => |*response| _ = node.revalidation.onResponse(&node.core, response, self.now_ms),
-                .failed => |failed| _ = node.revalidation.onFailure(&node.core, failed.handle),
             }
         }
         self.queued = 0;
@@ -385,32 +359,31 @@ fn variant(base: types.NodeId, salt: usize) types.NodeId {
 }
 
 /// Advances `now_ms` in 100 ms steps until a call starts. Every call uses request ID 1.
-fn nextCall(controller: *Revalidation, core: *Engine, out: []u8, now_ms: *u64) !Engine.OutboundCall {
+fn nextCall(core: *Engine, out: []u8, now_ms: *u64) !Engine.OutboundCall {
     for (0..1_000) |_| {
-        if (try controller.startNext(core, out, try .init(&.{1}), now_ms.*)) |call| return call;
+        if (try core.revalidation.startNext(core, .ip4, out, try .init(&.{1}), now_ms.*)) |call| return call;
         now_ms.* += 100;
     }
     return error.TestUnexpectedResult;
 }
 
-fn pass(controller: *Revalidation, core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
+fn pass(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     var out: [1_280]u8 = undefined;
-    const call = try nextCall(controller, core, &out, now_ms);
+    const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
-    const consumed = try respond(core, controller, remote, &try pong(remote.sequence), now_ms.* + 1, 20);
-    try std.testing.expectEqual(remote.node_id, consumed.responder.?.node_id);
+    try respond(core, remote, &try pong(remote.sequence), now_ms.* + 1, 20);
 }
 
-fn miss(controller: *Revalidation, core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
+fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     var out: [1_280]u8 = undefined;
-    const call = try nextCall(controller, core, &out, now_ms);
+    const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
-    try std.testing.expect(controller.onFailure(core, call.call.handle));
+    _ = core.failCall(call.call.handle, error.HandshakeUnsent);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
-fn expectIdle(controller: *const Revalidation) !void {
-    for (&controller.lists) |*list| try std.testing.expect(list.call == null);
+fn expectIdle(core: *const Engine) !void {
+    for (&core.revalidation.lists) |*list| try std.testing.expect(list.call == null);
 }
 
 fn pong(enr_sequence: u64) !message.Message {
@@ -422,15 +395,14 @@ fn pong(enr_sequence: u64) !message.Message {
     } };
 }
 
-/// Delivers `response` from the remote with key 2 and returns what the controller made of it.
+/// Delivers `response` from the remote with key 2.
 fn respond(
     core: *Engine,
-    controller: *Revalidation,
     remote_record: *const enr.Record,
     response: *const message.Message,
     now_ms: u64,
     entropy_seed: u8,
-) !Engine.Consumption {
+) !void {
     var remote: Engine = undefined;
     try remote.init(std.testing.allocator, try test_support.keyPair(2), remote_record.*, test_support.engineConfig(), &test_support.seed(entropy_seed));
     defer remote.deinit(std.testing.allocator);
@@ -441,8 +413,5 @@ fn respond(
     var out: [1_280]u8 = undefined;
     var scratch: Engine.Scratch = .{};
     const outcome = try core.receive(packet[0..length], remote_record.endpoint().?, now_ms, &scratch, &out);
-    try std.testing.expect(outcome == .accepted);
-    const consumed = controller.onResponse(core, &outcome.accepted.event.response, now_ms);
-    try std.testing.expect(consumed.consumed);
-    return consumed;
+    try std.testing.expect(outcome.accepted.event == .response);
 }

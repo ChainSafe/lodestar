@@ -1444,7 +1444,7 @@ test "throttled handshake retains its original deadline and can recover after re
     for ([_]u64{ 200, 220, 230, 249 }) |now_ms| {
         const limited = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, now_ms, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
-        try std.testing.expectEqual(@as(?u64, 300), pair.node_b.nextDeadlineMs());
+        try std.testing.expectEqual(@as(?u64, 300), pair.node_b.channel.nextDeadlineMs());
         try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.sessions.count());
     }
@@ -1467,7 +1467,7 @@ test "throttled challenge expires without a timer tick and cannot regain verific
     const charged = handshakeCharge(&pair);
     const limited = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 100, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
-    try std.testing.expectEqual(@as(?u64, 101), pair.node_b.nextDeadlineMs());
+    try std.testing.expectEqual(@as(?u64, 101), pair.node_b.channel.nextDeadlineMs());
     for ([_]u64{ 101, 250 }) |now_ms| {
         const expired = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, now_ms, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.unexpected_handshake, expired.rejected);

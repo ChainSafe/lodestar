@@ -45,6 +45,9 @@ pub const Pair = struct {
         try self.transport_b.init(std.testing.allocator, io, self.transport_b.sockets, key_b, self.record_b, config);
         errdefer self.transport_b.engine.deinit(std.testing.allocator);
 
+        support.pauseRevalidation(&self.transport_a.engine);
+        support.pauseRevalidation(&self.transport_b.engine);
+
         if (install_session) {
             const peer_a = endpoint(&self.record_a);
             const peer_b = endpoint(&self.record_b);

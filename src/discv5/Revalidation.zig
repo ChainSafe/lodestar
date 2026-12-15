@@ -26,15 +26,14 @@ pub const interval_ms: u64 = 3_000;
 // https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table_reval.go#L31
 pub const slow_factor: u64 = 3;
 
-ip_mode: types.Mode,
 /// A fast list and a slow list.
 ///
 /// Indexed by `RoutingTable.List`.
-lists: [2]List,
+lists: [2]List = @splat(.{}),
 
 /// One revalidation schedule: when it is next due and the call it has in flight.
 const List = struct {
-    due_ms: u64,
+    due_ms: u64 = 0,
     call: ?Call = null,
 };
 
@@ -50,10 +49,6 @@ const Call = struct {
 
 const Revalidation = @This();
 
-pub fn init(self: *Revalidation, now_ms: u64, ip_mode: types.Mode) void {
-    self.* = .{ .ip_mode = ip_mode, .lists = @splat(.{ .due_ms = now_ms }) };
-}
-
 pub fn nextDeadlineMs(self: *const Revalidation) u64 {
     var next: u64 = std.math.maxInt(u64);
     for (&self.lists) |*list| {
@@ -63,11 +58,12 @@ pub fn nextDeadlineMs(self: *const Revalidation) u64 {
     return next;
 }
 
-/// Starts at most one call. The host sends the returned packet and routes the call's response or
-/// failure back here.
+/// Starts at most one call to a member that `ip_mode` supports. `Transport` sends the returned
+/// packet, and `Engine` routes the call's response or failure back here.
 pub fn startNext(
     self: *Revalidation,
     core: *Engine,
+    ip_mode: types.Mode,
     out: []u8,
     request_id: message.RequestId,
     now_ms: u64,
@@ -85,7 +81,7 @@ pub fn startNext(
         const list_interval_ms = if (kind == .fast) interval_ms else interval_ms * slow_factor;
         list.due_ms = now_ms +| core.csprng.random().uintLessThan(u64, list_interval_ms);
         if (list.call != null) continue;
-        const peer = self.pick(core, kind) orelse continue;
+        const peer = pick(core, ip_mode, kind) orelse continue;
         const started = try start(core, &peer, .ping, out, request_id, now_ms) orelse continue;
         list.call = .{ .peer = peer, .kind = .ping, .handle = started.call.handle };
         return started;
@@ -98,19 +94,15 @@ pub fn onResponse(
     core: *Engine,
     response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
-) Engine.Consumption {
-    const list = self.owner(response.matched.handle) orelse return .{};
+) void {
+    const list = self.owner(response.matched.handle) orelse return;
     const call = list.call.?;
     // A member removed while its call was in flight stays removed.
     const known = core.routing.get(&call.peer.node_id);
-    const result = Engine.Consumption{
-        .consumed = true,
-        .responder = if (response.matched.terminal and known != null) known.?.record else null,
-    };
     switch (call.kind) {
         .ping => {
             list.call = null;
-            const entry = known orelse return result;
+            const entry = known orelse return;
             core.routing.passed(&call.peer);
             if (response.matched.response.pong.enr_sequence > entry.record.sequence) {
                 list.call = .{ .peer = call.peer, .kind = .enr, .handle = null };
@@ -118,7 +110,7 @@ pub fn onResponse(
         },
         .enr => {
             if (response.matched.terminal) list.call = null;
-            const entry = known orelse return result;
+            const entry = known orelse return;
             for (response.node_records) |*record| {
                 if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
                 if (record.sequence <= entry.record.sequence) continue;
@@ -126,7 +118,6 @@ pub fn onResponse(
             }
         },
     }
-    return result;
 }
 
 /// Releases a call that expired or could not be sent. A failed PING is a miss, while a failed ENR
@@ -140,15 +131,6 @@ pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle)
     return true;
 }
 
-pub fn cancel(self: *Revalidation, core: *Engine) void {
-    for (&self.lists) |*list| {
-        if (list.call) |call| if (call.handle) |handle| {
-            _ = core.calls.cancel(handle);
-        };
-        list.call = null;
-    }
-}
-
 fn owner(self: *Revalidation, handle: ActiveCalls.Handle) ?*List {
     for (&self.lists) |*list| {
         const call = list.call orelse continue;
@@ -158,24 +140,24 @@ fn owner(self: *Revalidation, handle: ActiveCalls.Handle) ?*List {
     return null;
 }
 
-fn pick(self: *const Revalidation, core: *Engine, kind: RoutingTable.List) ?types.Endpoint {
+fn pick(core: *Engine, ip_mode: types.Mode, kind: RoutingTable.List) ?types.Endpoint {
     var eligible: usize = 0;
     var cursor: usize = 0;
     var entries = core.routing.iterator(&cursor);
-    while (entries.next()) |entry| eligible += @intFromBool(self.isEligible(core, entry, kind));
+    while (entries.next()) |entry| eligible += @intFromBool(isEligible(core, ip_mode, entry, kind));
     if (eligible == 0) return null;
     var chosen = core.csprng.random().uintLessThan(usize, eligible);
     entries = core.routing.iterator(&cursor);
     while (entries.next()) |entry| {
-        if (!self.isEligible(core, entry, kind)) continue;
+        if (!isEligible(core, ip_mode, entry, kind)) continue;
         if (chosen == 0) return entry.peer;
         chosen -= 1;
     }
     unreachable;
 }
 
-fn isEligible(self: *const Revalidation, core: *const Engine, entry: *const RoutingTable.Node, kind: RoutingTable.List) bool {
-    return entry.list == kind and self.ip_mode.supports(entry.peer.address) and !core.calls.isPeerBusy(&entry.peer.node_id);
+fn isEligible(core: *const Engine, ip_mode: types.Mode, entry: *const RoutingTable.Node, kind: RoutingTable.List) bool {
+    return entry.list == kind and ip_mode.supports(entry.peer.address) and !core.calls.isPeerBusy(&entry.peer.node_id);
 }
 
 fn start(
