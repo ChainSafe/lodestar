@@ -271,7 +271,7 @@ const Swarm = struct {
         const node = &self.nodes[index];
         var expired: [64]ActiveCalls.Expired = undefined;
         _ = node.core.expire(self.now_ms, &expired);
-        for (0..node.core.revalidation.lists.len) |_| {
+        for (0..node.core.revalidation.schedules.len) |_| {
             std.debug.assert(self.queued < self.queue.len);
             const call = try node.core.revalidation.startNext(&node.core, .ip4, &self.queue[self.queued].bytes, self.requestId(), self.now_ms) orelse break;
             self.sent(index, call);
@@ -383,7 +383,7 @@ fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
 }
 
 fn expectIdle(core: *const Engine) !void {
-    for (&core.revalidation.lists) |*list| try std.testing.expect(list.call == null);
+    for (&core.revalidation.schedules) |*schedule| try std.testing.expect(schedule.call == null);
 }
 
 fn pong(enr_sequence: u64) !message.Message {

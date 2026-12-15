@@ -145,7 +145,7 @@ pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
 
 /// Stops new revalidation PINGs so they cannot mix with the traffic a test is about.
 pub fn pauseRevalidation(core: *Engine) void {
-    for (&core.revalidation.lists) |*list| list.due_ms = std.math.maxInt(u64);
+    for (&core.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
 }
 
 pub fn replacementCount(table: *const RoutingTable) usize {

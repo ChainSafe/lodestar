@@ -31,13 +31,11 @@ pub const interval_ms: u64 = 3_000;
 // https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table_reval.go#L31
 pub const slow_factor: u64 = 3;
 
-/// A fast list and a slow list.
-///
-/// Indexed by `RoutingTable.List`.
-lists: [2]List = @splat(.{}),
+/// The fast and slow list's schedules, in that order. Indexed by `RoutingTable.List`.
+schedules: [2]Schedule = @splat(.{}),
 
-/// One revalidation schedule: when it is next due and the call it has in flight.
-const List = struct {
+/// The timer due and the call it has in flight.
+const Schedule = struct {
     due_ms: u64 = 0,
     call: ?Call = null,
 };
@@ -56,15 +54,19 @@ const Revalidation = @This();
 
 pub fn nextDeadlineMs(self: *const Revalidation) u64 {
     var next: u64 = std.math.maxInt(u64);
-    for (&self.lists) |*list| {
-        if (list.call) |call| if (call.handle == null) return 0;
-        next = @min(next, list.due_ms);
+    for (&self.schedules) |*schedule| {
+        if (schedule.call) |call| if (call.handle == null) return 0;
+        next = @min(next, schedule.due_ms);
     }
     return next;
 }
 
-/// Starts at most one call to a member that `ip_mode` supports. `Transport` sends the returned
-/// packet, and `Engine` routes the call's response or failure back here.
+/// Starts at most one request, whichever comes next for a liveness check:
+///
+/// 1. PING a node on the fast or slow list, or
+/// 2. fetch a node's newer record, if its PONG reported one.
+///
+/// Returns null if nothing is due.
 pub fn startNext(
     self: *Revalidation,
     core: *Engine,
@@ -73,22 +75,29 @@ pub fn startNext(
     request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
-    for (&self.lists, 0..) |*list, index| {
-        if (list.call) |call| if (call.handle == null) {
-            list.call = null;
+    for (&self.schedules, 0..) |*schedule, index| {
+        // Is there a waiting fetch for a newer ENR? If yes, this passes and we attempt a fetch
+        if (schedule.call) |call| if (call.handle == null) {
+            schedule.call = null;
             if (try start(core, &call.peer, .enr, out, request_id, now_ms)) |started| {
-                list.call = .{ .peer = call.peer, .kind = .enr, .handle = started.call.handle };
+                schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = started.call.handle };
                 return started;
             }
         };
-        if (now_ms < list.due_ms) continue;
+        // Otherwise, we go on to send a PING to a member, only if
+        // the list is due for a PING
+        if (now_ms < schedule.due_ms) continue;
+
         const kind: RoutingTable.List = @fromBackingInt(@intCast(index));
         const list_interval_ms = if (kind == .fast) interval_ms else interval_ms * slow_factor;
-        list.due_ms = now_ms +| core.csprng.random().uintLessThan(u64, list_interval_ms);
-        if (list.call != null) continue;
+        schedule.due_ms = now_ms +| core.csprng.random().uintLessThan(u64, list_interval_ms);
+
+        if (schedule.call != null) continue;
+
         const peer = pick(core, ip_mode, kind) orelse continue;
         const started = try start(core, &peer, .ping, out, request_id, now_ms) orelse continue;
-        list.call = .{ .peer = peer, .kind = .ping, .handle = started.call.handle };
+        schedule.call = .{ .peer = peer, .kind = .ping, .handle = started.call.handle };
+
         return started;
     }
     return null;
@@ -100,21 +109,21 @@ pub fn onResponse(
     response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
 ) void {
-    const list = self.owner(response.matched.handle) orelse return;
-    const call = list.call.?;
+    const schedule = self.owner(response.matched.handle) orelse return;
+    const call = schedule.call.?;
     // A member removed while its call was in flight stays removed.
     const known = core.routing.get(&call.peer.node_id);
     switch (call.kind) {
         .ping => {
-            list.call = null;
+            schedule.call = null;
             const entry = known orelse return;
             core.routing.passed(&call.peer);
             if (response.matched.response.pong.enr_sequence > entry.record.sequence) {
-                list.call = .{ .peer = call.peer, .kind = .enr, .handle = null };
+                schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = null };
             }
         },
         .enr => {
-            if (response.matched.terminal) list.call = null;
+            if (response.matched.terminal) schedule.call = null;
             const entry = known orelse return;
             for (response.node_records) |*record| {
                 if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
@@ -128,19 +137,19 @@ pub fn onResponse(
 /// Releases a call that expired or could not be sent. A failed PING is a miss, while a failed ENR
 /// fetch leaves the member as its PING left it.
 pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
-    const list = self.owner(handle) orelse return false;
-    const call = list.call.?;
-    list.call = null;
+    const schedule = self.owner(handle) orelse return false;
+    const call = schedule.call.?;
+    schedule.call = null;
     _ = core.calls.cancel(handle);
     if (call.kind == .ping) core.routing.failed(&call.peer.node_id);
     return true;
 }
 
-fn owner(self: *Revalidation, handle: ActiveCalls.Handle) ?*List {
-    for (&self.lists) |*list| {
-        const call = list.call orelse continue;
+fn owner(self: *Revalidation, handle: ActiveCalls.Handle) ?*Schedule {
+    for (&self.schedules) |*schedule| {
+        const call = schedule.call orelse continue;
         const owned = call.handle orelse continue;
-        if (std.meta.eql(owned, handle)) return list;
+        if (std.meta.eql(owned, handle)) return schedule;
     }
     return null;
 }
