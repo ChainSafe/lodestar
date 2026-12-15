@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {BitArray, SerializedList} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
-import {ForkName, MAX_COMMITTEES_PER_SLOT} from "@lodestar/params";
+import {ForkName, MAX_COMMITTEES_PER_SLOT, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {
   CommitteeIndex,
@@ -19,6 +19,7 @@ import {
   sszTypesFor,
 } from "@lodestar/types";
 import {fromHex, toHex, toRootHex} from "@lodestar/utils";
+import {getParentRootFromSignedBlock} from "../../../src/chain/archiveStore/utils/archiveBlocks.js";
 import {kzg} from "../../../src/util/kzg.js";
 import {
   getAggregationBitsFromAttestationSerialized,
@@ -31,6 +32,7 @@ import {
   getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized,
   getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized,
   getBlockRootFromAttestationSerialized,
+  getBlockRootFromBeaconAttestationSerialized,
   getBlockRootFromPayloadAttestationMessageSerialized,
   getBlockRootFromSignedAggregateAndProofSerialized,
   getBlockRootFromSingleAttestationSerialized,
@@ -47,6 +49,7 @@ import {
   getSignatureFromAttestationSerialized,
   getSignatureFromSingleAttestationSerialized,
   getSlotFromAttestationSerialized,
+  getSlotFromBeaconAttestationSerialized,
   getSlotFromBeaconStateSerialized,
   getSlotFromDataColumnSidecarSerialized,
   getSlotFromExecutionPayloadEnvelopeSerialized,
@@ -89,18 +92,22 @@ describe("SinlgeAttestation SSZ serialized picking", () => {
         : ssz.phase0.Attestation.serialize(attestation);
 
       if (isElectra) {
-        expect(getSlotFromSingleAttestationSerialized(bytes)).toEqual(attestation.data.slot);
+        expect(getSlotFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(attestation.data.slot);
         expect(getCommitteeIndexFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(
           attestation.committeeIndex
         );
         expect(getDataIndexFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(attestation.data.index);
-        expect(getAttesterIndexFromSingleAttestationSerialized(bytes)).toEqual(attestation.attesterIndex);
-        expect(getBlockRootFromSingleAttestationSerialized(bytes)).toEqual(toRootHex(attestation.data.beaconBlockRoot));
+        expect(getAttesterIndexFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(
+          attestation.attesterIndex
+        );
+        expect(getBlockRootFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(
+          toRootHex(attestation.data.beaconBlockRoot)
+        );
         // base64, not hex
-        expect(getAttDataFromSingleAttestationSerialized(bytes)).toEqual(
+        expect(getAttDataFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(
           Buffer.from(ssz.phase0.AttestationData.serialize(attestation.data)).toString("base64")
         );
-        expect(getSignatureFromSingleAttestationSerialized(bytes)).toEqual(attestation.signature);
+        expect(getSignatureFromSingleAttestationSerialized(ForkName.electra, bytes)).toEqual(attestation.signature);
       } else {
         expect(getSlotFromAttestationSerialized(bytes)).toBe(attestation.data.slot);
         expect(getCommitteeIndexFromSingleAttestationSerialized(ForkName.phase0, bytes)).toEqual(
@@ -160,7 +167,7 @@ describe("SinlgeAttestation SSZ serialized picking", () => {
   it("getSlotFromSingleAttestationSerialized - invalid data", () => {
     const invalidSlotDataSizes = [0, 4, 11];
     for (const size of invalidSlotDataSizes) {
-      expect(getSlotFromSingleAttestationSerialized(Buffer.alloc(size))).toBeNull();
+      expect(getSlotFromSingleAttestationSerialized(ForkName.electra, Buffer.alloc(size))).toBeNull();
     }
   });
 
@@ -181,21 +188,21 @@ describe("SinlgeAttestation SSZ serialized picking", () => {
   it("getBlockRootFromSingleAttestationSerialized - invalid data", () => {
     const invalidBlockRootDataSizes = [0, 4, 20, 49];
     for (const size of invalidBlockRootDataSizes) {
-      expect(getBlockRootFromSingleAttestationSerialized(Buffer.alloc(size))).toBeNull();
+      expect(getBlockRootFromSingleAttestationSerialized(ForkName.electra, Buffer.alloc(size))).toBeNull();
     }
   });
 
   it("getAttDataFromSingleAttestationSerialized - invalid data", () => {
     const invalidAttDataBase64DataSizes = [0, 4, 100, 128, 131];
     for (const size of invalidAttDataBase64DataSizes) {
-      expect(getAttDataFromSingleAttestationSerialized(Buffer.alloc(size))).toBeNull();
+      expect(getAttDataFromSingleAttestationSerialized(ForkName.electra, Buffer.alloc(size))).toBeNull();
     }
   });
 
   it("getSignatureFromSingleAttestationSerialized - invalid data", () => {
     const invalidSignatureDataSizes = [0, 4, 100, 128, 227];
     for (const size of invalidSignatureDataSizes) {
-      expect(getSignatureFromSingleAttestationSerialized(Buffer.alloc(size))).toBeNull();
+      expect(getSignatureFromSingleAttestationSerialized(ForkName.electra, Buffer.alloc(size))).toBeNull();
     }
   });
 });
@@ -807,3 +814,129 @@ function signedExecutionPayloadBidFromValues(slot: Slot): gloas.SignedExecutionP
   bid.message.parentBlockRoot = Buffer.alloc(32, 0xbb);
   return bid;
 }
+
+describe("izar SSZ serialized picking", () => {
+  const xmssSignature = new Uint8Array(XMSS_SIGNATURE_SIZE).fill(0xcc);
+
+  it("SingleAttestation carries a leanXMSS signature", () => {
+    const attestation = ssz.izar.SingleAttestation.defaultValue();
+    attestation.committeeIndex = 3;
+    attestation.attesterIndex = 1_000;
+    attestation.data.slot = 4_000_000;
+    attestation.data.index = 1;
+    attestation.data.beaconBlockRoot = Buffer.alloc(32, 0xaa);
+    attestation.signature = xmssSignature;
+    const bytes = ssz.izar.SingleAttestation.serialize(attestation);
+    const fork = ForkName.izar;
+
+    expect(getSlotFromSingleAttestationSerialized(fork, bytes)).toBe(attestation.data.slot);
+    expect(getCommitteeIndexFromSingleAttestationSerialized(fork, bytes)).toBe(attestation.committeeIndex);
+    expect(getDataIndexFromSingleAttestationSerialized(fork, bytes)).toBe(attestation.data.index);
+    expect(getAttesterIndexFromSingleAttestationSerialized(fork, bytes)).toBe(attestation.attesterIndex);
+    expect(getBlockRootFromSingleAttestationSerialized(fork, bytes)).toBe(toRootHex(attestation.data.beaconBlockRoot));
+    expect(getAttDataFromSingleAttestationSerialized(fork, bytes)).toBe(
+      Buffer.from(ssz.phase0.AttestationData.serialize(attestation.data)).toString("base64")
+    );
+    expect(getSignatureFromSingleAttestationSerialized(fork, bytes)).toEqual(attestation.signature);
+    expect(getSlotFromBeaconAttestationSerialized(fork, bytes)).toBe(attestation.data.slot);
+    expect(getBlockRootFromBeaconAttestationSerialized(fork, bytes)).toBe(toRootHex(attestation.data.beaconBlockRoot));
+
+    // The size of the other fork's SingleAttestation is rejected
+    const electraBytes = ssz.electra.SingleAttestation.serialize(ssz.electra.SingleAttestation.defaultValue());
+    expect(getSlotFromSingleAttestationSerialized(fork, electraBytes)).toBeNull();
+    expect(getSignatureFromSingleAttestationSerialized(fork, electraBytes)).toBeNull();
+    expect(getSlotFromSingleAttestationSerialized(ForkName.heze, bytes)).toBeNull();
+    expect(getSignatureFromSingleAttestationSerialized(ForkName.heze, bytes)).toBeNull();
+  });
+
+  it("SignedBeaconBlock reads the message offset", () => {
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1_000_000;
+    block.message.parentRoot = new Uint8Array(32).fill(0xbb);
+    block.message.body.signedExecutionPayloadBid.message.parentBlockHash = Buffer.alloc(32, 0xaa);
+    block.message.body.proposerSlashings.push(ssz.izar.ProposerSlashing.defaultValue());
+    block.signature = xmssSignature;
+    const bytes = ssz.izar.SignedBeaconBlock.serialize(block);
+
+    expect(getSlotFromSignedBeaconBlockSerialized(bytes)).toBe(block.message.slot);
+    expect(getParentRootFromSignedBeaconBlockSerialized(bytes)).toBe(toRootHex(block.message.parentRoot));
+    expect(getParentBlockHashFromGloasSignedBeaconBlockSerialized(bytes, ForkName.izar)).toBe(
+      toHex(block.message.body.signedExecutionPayloadBid.message.parentBlockHash)
+    );
+    expect(getParentRootFromSignedBlock(bytes)).toEqual(block.message.parentRoot);
+
+    const messageOffset = 4 + XMSS_SIGNATURE_SIZE;
+    expect(getSlotFromSignedBeaconBlockSerialized(bytes.subarray(0, messageOffset + 7))).toBeNull();
+    expect(getParentRootFromSignedBeaconBlockSerialized(bytes.subarray(0, messageOffset + 47))).toBeNull();
+    // An offset that is neither the BLS nor the leanXMSS one is rejected
+    const badOffset = Uint8Array.from(bytes);
+    new DataView(badOffset.buffer).setUint32(0, messageOffset - 8, true);
+    expect(getSlotFromSignedBeaconBlockSerialized(badOffset)).toBeNull();
+  });
+
+  it("SignedBeaconBlock blob count", () => {
+    const config = createChainForkConfig({
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 0,
+    });
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48)];
+    block.signature = xmssSignature;
+
+    expect(
+      getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized(config, ssz.izar.SignedBeaconBlock.serialize(block))
+    ).toBe(2);
+  });
+
+  it("SignedExecutionPayloadBid reads the message offset", () => {
+    const bid = ssz.izar.SignedExecutionPayloadBid.defaultValue();
+    bid.message.slot = 1_000_000;
+    bid.message.parentBlockHash = Buffer.alloc(32, 0xaa);
+    bid.message.parentBlockRoot = Buffer.alloc(32, 0xbb);
+    bid.signature = xmssSignature;
+    const bytes = ssz.izar.SignedExecutionPayloadBid.serialize(bid);
+
+    expect(getSlotFromSignedExecutionPayloadBidSerialized(bytes)).toBe(bid.message.slot);
+    expect(getParentBlockHashFromSignedExecutionPayloadBidSerialized(bytes)).toBe(toHex(bid.message.parentBlockHash));
+    expect(getParentBlockRootFromSignedExecutionPayloadBidSerialized(bytes)).toBe(toHex(bid.message.parentBlockRoot));
+    expect(getSlotFromSignedExecutionPayloadBidSerialized(bytes.subarray(0, 4 + XMSS_SIGNATURE_SIZE + 171))).toBeNull();
+  });
+
+  it("SignedExecutionPayloadEnvelope reads the message offset", () => {
+    const envelope = ssz.izar.SignedExecutionPayloadEnvelope.defaultValue();
+    envelope.message.payload.slotNumber = 1_000_000;
+    envelope.message.beaconBlockRoot = Buffer.alloc(32, 0xaa);
+    envelope.message.payload.extraData = new Uint8Array(5);
+    envelope.message.payload.transactions = SerializedList.fromArray([new Uint8Array(1), new Uint8Array(2)]);
+    envelope.signature = xmssSignature;
+    const bytes = ssz.izar.SignedExecutionPayloadEnvelope.serialize(envelope);
+
+    expect(getSlotFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(envelope.message.payload.slotNumber);
+    expect(getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(
+      toRootHex(envelope.message.beaconBlockRoot)
+    );
+    expect(getTransactionCountFromExecutionPayloadEnvelopeSerialized(bytes)).toBe(2);
+    expect(getSlotFromExecutionPayloadEnvelopeSerialized(bytes.subarray(0, 4 + XMSS_SIGNATURE_SIZE + 619))).toBeNull();
+  });
+
+  it("PayloadAttestationMessage keeps its fields before the signature", () => {
+    const message = ssz.izar.PayloadAttestationMessage.defaultValue();
+    message.data.slot = 1_000_000;
+    message.data.beaconBlockRoot = Buffer.alloc(32, 0xaa);
+    message.data.payloadPresent = true;
+    message.signature = xmssSignature;
+    const bytes = ssz.izar.PayloadAttestationMessage.serialize(message);
+
+    expect(getSlotFromPayloadAttestationMessageSerialized(bytes)).toBe(message.data.slot);
+    expect(getBlockRootFromPayloadAttestationMessageSerialized(bytes)).toBe(toRootHex(message.data.beaconBlockRoot));
+    expect(getPayloadPresentFromPayloadAttestationMessageSerialized(bytes)).toBe(true);
+  });
+});

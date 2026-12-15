@@ -478,7 +478,7 @@ async function validateAttestationNoSignatureCheck(
     if (attestationOrCache.attestation) {
       validatorIndex = (attestationOrCache.attestation as SingleAttestation<ForkPostElectra>).attesterIndex;
     } else {
-      const attesterIndex = getAttesterIndexFromSingleAttestationSerialized(attestationOrCache.serializedData);
+      const attesterIndex = getAttesterIndexFromSingleAttestationSerialized(fork, attestationOrCache.serializedData);
       if (attesterIndex === null) {
         throw new AttestationError(GossipAction.REJECT, {
           code: AttestationErrorCode.INVALID_SERIALIZED_BYTES,
@@ -533,7 +533,7 @@ async function validateAttestationNoSignatureCheck(
     ? attestationOrCache.attestation.signature
     : !isForkPostElectra(fork)
       ? getSignatureFromAttestationSerialized(attestationOrCache.serializedData)
-      : getSignatureFromSingleAttestationSerialized(attestationOrCache.serializedData);
+      : getSignatureFromSingleAttestationSerialized(fork, attestationOrCache.serializedData);
   if (signature === null) {
     throw new AttestationError(GossipAction.REJECT, {
       code: AttestationErrorCode.INVALID_SERIALIZED_BYTES,
@@ -908,7 +908,7 @@ export function getCommitteeIndexFromAttestationOrBytes(
 
   if (isForkPostElectra(fork)) {
     if (isGossipAttestation) {
-      return getCommitteeIndexFromSingleAttestationSerialized(ForkName.electra, attestationOrBytes.serializedData);
+      return getCommitteeIndexFromSingleAttestationSerialized(fork, attestationOrBytes.serializedData);
     }
     return (attestationOrBytes.attestation as SingleAttestation<ForkPostElectra>).committeeIndex;
   }
