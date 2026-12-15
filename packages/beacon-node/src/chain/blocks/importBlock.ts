@@ -26,6 +26,7 @@ import {
   getBeaconCommittees,
   isStatePostAltair,
   isStatePostBellatrix,
+  isStatePostIzar,
 } from "@lodestar/state-transition";
 import {
   Attestation,
@@ -574,7 +575,7 @@ export async function importBlock(
   this.metrics?.parentBlockDistance.observe(blockSlot - parentBlockSlot);
   this.metrics?.proposerBalanceDeltaAny.observe(fullyVerifiedBlock.proposerBalanceDelta);
   this.validatorMonitor?.registerImportedBlock(block.message, fullyVerifiedBlock);
-  if (isStatePostAltair(fullyVerifiedBlock.postState)) {
+  if (isStatePostAltair(fullyVerifiedBlock.postState) && !isStatePostIzar(fullyVerifiedBlock.postState)) {
     this.validatorMonitor?.registerSyncAggregateInBlock(
       blockEpoch,
       (block as altair.SignedBeaconBlock).message.body.syncAggregate,
