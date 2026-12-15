@@ -1,5 +1,5 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkPostGloas, ForkSeq, ZERO_HASH} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkSeq, ZERO_HASH} from "@lodestar/params";
 import {BeaconStateAllForks, IBeaconStateView, computeEpochAtSlot, isStatePostGloas} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {LodestarError, Logger, byteArrayEquals, toRootHex} from "@lodestar/utils";
@@ -43,7 +43,10 @@ export async function persistAnchorState(
   }
 }
 
-export function createGenesisBlock(config: ChainForkConfig, genesisState: IBeaconStateView): SignedBeaconBlock {
+export function createGenesisBlock(
+  config: ChainForkConfig,
+  genesisState: IBeaconStateView
+): SignedBeaconBlock<ForkAll> {
   const types = config.getForkTypes(GENESIS_SLOT);
   const genesisBlock = types.SignedBeaconBlock.defaultValue();
   const stateRoot = genesisState.hashTreeRoot();
@@ -69,7 +72,7 @@ export async function initStateFromDb(
   if (stateBytes == null) {
     throw new Error("No state exists in database");
   }
-  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes);
+  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes) as BeaconStateAllForks;
 
   logger.info("Initializing beacon state from db", {
     slot: state.slot,

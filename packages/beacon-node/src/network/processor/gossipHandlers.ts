@@ -2,6 +2,7 @@ import {routes} from "@lodestar/api";
 import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
 import {PayloadStatus} from "@lodestar/fork-choice";
 import {
+  ForkAll,
   ForkName,
   ForkPostDeneb,
   ForkPostElectra,
@@ -21,6 +22,7 @@ import {
   Root,
   RootHex,
   SignedBeaconBlock,
+  SignedBeaconBlockHeader,
   SingleAttestation,
   Slot,
   SubnetID,
@@ -29,7 +31,6 @@ import {
   gloas,
   isGloasBeaconBlock,
   isGloasDataColumnSidecar,
-  phase0,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -182,7 +183,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
    * Add a gossip block to the seen caches. The proposer signature of the block MUST be verified.
    */
   function cacheSignatureVerifiedBlock(
-    signedBlock: SignedBeaconBlock,
+    signedBlock: SignedBeaconBlock<ForkAll>,
     blockRootHex: RootHex,
     fork: ForkName,
     peerIdStr: string,
@@ -218,7 +219,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
   }
 
   async function validateBeaconBlock(
-    signedBlock: SignedBeaconBlock,
+    signedBlock: SignedBeaconBlock<ForkAll>,
     fork: ForkName,
     peerIdStr: string,
     seenTimestampSec: number
@@ -1682,7 +1683,7 @@ function repeatColumnProposalError(
 
 function observeColumnBlockHeader(
   chain: IBeaconChain,
-  signedBlockHeader: phase0.SignedBeaconBlockHeader,
+  signedBlockHeader: SignedBeaconBlockHeader<ForkAll>,
   blockRootHex: RootHex
 ): void {
   const {slot, proposerIndex} = signedBlockHeader.message;

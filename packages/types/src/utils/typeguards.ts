@@ -1,6 +1,7 @@
 import {
   FINALIZED_ROOT_DEPTH_ELECTRA,
   FINALIZED_ROOT_DEPTH_GLOAS,
+  ForkAll,
   ForkPostBellatrix,
   ForkPostDeneb,
   ForkPostElectra,
@@ -54,7 +55,7 @@ export function isExecutionPayloadAndBlobsBundle<F extends ForkPostDeneb>(
 }
 
 export function isBlindedBeaconBlock<F extends ForkPostBellatrix>(
-  block: BeaconBlock | BlockContents | SignedBeaconBlock | SignedBlockContents
+  block: BeaconBlock<ForkAll> | BlockContents<ForkAll> | SignedBeaconBlock<ForkAll> | SignedBlockContents<ForkAll>
 ): block is BlindedBeaconBlock<F> {
   return (block as BeaconBlock).body !== null && isBlindedBeaconBlockBody((block as BeaconBlock).body);
 }
@@ -72,7 +73,7 @@ export function isBlindedBeaconBlockBody<F extends ForkPostBellatrix>(
 }
 
 export function isDenebBlockContents(
-  data: BeaconBlock | BlockContents | SignedBeaconBlock | SignedBlockContents
+  data: BeaconBlock<ForkAll> | BlockContents<ForkAll> | SignedBeaconBlock<ForkAll> | SignedBlockContents<ForkAll>
 ): data is BlockContents<ForkPostDeneb & ForkPreIzar> {
   return (data as BlockContents<ForkPostDeneb & ForkPreIzar>).kzgProofs !== undefined;
 }
@@ -115,8 +116,10 @@ export function isELectraLightClientFinalityUpdate(
   );
 }
 
-export function isGloasBeaconBlock(block: BeaconBlock): block is BeaconBlock<ForkPostGloas & ForkPreIzar> {
-  return (block.body as BeaconBlockBody<ForkPostGloas & ForkPreIzar>).signedExecutionPayloadBid !== undefined;
+export function isGloasBeaconBlock(block: BeaconBlock): block is BeaconBlock<ForkPostGloas & ForkPreIzar>;
+export function isGloasBeaconBlock(block: BeaconBlock<ForkAll>): block is BeaconBlock<ForkPostGloas>;
+export function isGloasBeaconBlock(block: BeaconBlock<ForkAll>): block is BeaconBlock<ForkPostGloas> {
+  return (block.body as BeaconBlockBody<ForkPostGloas>).signedExecutionPayloadBid !== undefined;
 }
 
 export function isHezeExecutionRequests(
