@@ -476,8 +476,10 @@ export class OpPool {
    * to opPool once gossipsub seen cache TTL passes.
    */
   private pruneBlsToExecutionChanges(headBlock: SignedBeaconBlock<ForkAll>, headState: IBeaconStateView): void {
+    const headFork = this.config.getForkSeq(headBlock.message.slot);
+    // Izar bodies have no BLS changes, so none is recent
     const recentBlsToExecutionChanges =
-      this.config.getForkSeq(headBlock.message.slot) >= ForkSeq.capella
+      headFork >= ForkSeq.capella && headFork < ForkSeq.izar
         ? (headBlock as capella.SignedBeaconBlock).message.body.blsToExecutionChanges
         : [];
 

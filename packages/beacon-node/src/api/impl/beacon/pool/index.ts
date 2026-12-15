@@ -304,12 +304,15 @@ export function getBeaconPoolApi({
             const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
             metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.api}, delaySec);
 
-            const insertOutcome = chain.payloadAttestationPool.add(
-              payloadAttestationMessage,
-              attDataRootHex,
-              validatorCommitteeIndices
-            );
-            metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations, so none is pooled
+            if (!isForkPostIzar(chain.config.getForkName(slot))) {
+              const insertOutcome = chain.payloadAttestationPool.add(
+                payloadAttestationMessage,
+                attDataRootHex,
+                validatorCommitteeIndices
+              );
+              metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            }
 
             if (slot === chain.clock.currentSlot) {
               chain.forkChoice.notifyPtcMessages(

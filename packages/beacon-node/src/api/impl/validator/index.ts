@@ -2,6 +2,7 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ExecutionStatus, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {
+  ATTESTATION_SUBNET_COUNT,
   BUILDER_INDEX_SELF_BUILD,
   ForkName,
   ForkPostBellatrix,
@@ -20,6 +21,7 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -2050,7 +2052,13 @@ export function getValidatorApi(
       await network.prepareBeaconCommitteeSubnets(
         subscriptions.map(({validatorIndex, slot, isAggregator, committeesAtSlot, committeeIndex}) => ({
           validatorIndex: validatorIndex,
-          subnet: computeSubnetForCommitteesAtSlot(slot, committeesAtSlot, committeeIndex),
+          // [Modified in PQ:EIP8558] One attestation subnet from Izar
+          subnet: computeSubnetForCommitteesAtSlot(
+            slot,
+            committeesAtSlot,
+            committeeIndex,
+            isForkPostIzar(config.getForkName(slot)) ? config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT
+          ),
           slot: slot,
           isAggregator: isAggregator,
         }))
