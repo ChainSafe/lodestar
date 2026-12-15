@@ -335,7 +335,7 @@ test "transport send failure releases lookup call ownership" {
         const seed = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
         var candidates: Lookup.Candidates = undefined;
         var lookup: Lookup = undefined;
-        try lookup.init(&candidates, pair.record_a.node_id, pair.record_b.node_id, &.{seed}, .ip4);
+        lookup.init(&candidates, pair.record_a.node_id, pair.record_b.node_id, &.{seed}, .ip4);
         defer lookup.cancel(&pair.transport_a.engine);
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
         const result = try pair.transport_a.startLookup(faults.io(), &lookup, 1);

@@ -91,7 +91,7 @@ const Swarm = struct {
             self.prng.random().bytes(&target);
             var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
             node.lookup = @as(Lookup, undefined);
-            try node.lookup.?.init(&node.candidates, node.record.node_id, target, node.core.routing.closest(&target, &seeds), .ip4);
+            node.lookup.?.init(&node.candidates, node.record.node_id, target, node.core.routing.closest(&target, &seeds), .ip4);
         }
         if (node.lookup) |*lookup| {
             for (0..Lookup.parallelism) |_| {
@@ -297,7 +297,7 @@ test "maintenance probes a quiet partial table on its explicit timer and does no
     var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
     const closest = core.routing.closest(&peer.node_id, &seeds);
     var lookup: Lookup = undefined;
-    try lookup.init(candidates, core.localRecord().node_id, peer.node_id, closest, .dual);
+    lookup.init(candidates, core.localRecord().node_id, peer.node_id, closest, .dual);
     defer lookup.cancel(&core);
     const next = (try lookup.startNext(&core, &out, try .init(&.{4}), 1001)).?;
     try std.testing.expectEqual(peer, next.peer);

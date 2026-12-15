@@ -28,11 +28,6 @@ filter: ?Filter = null,
 ip_mode: types.Mode,
 query_limit: u16 = candidate_capacity,
 
-pub const Error = Engine.Error || error{
-    InvalidSeed,
-    TooManySeeds,
-};
-
 pub const FinishReason = enum {
     converged,
     exhausted,
@@ -73,7 +68,12 @@ pub const Candidates = [candidate_capacity]Candidate;
 
 const Lookup = @This();
 
-/// Borrows `candidates` for the life of the lookup and allocates nothing.
+/// Inits a `Lookup`.
+///
+/// Assumptions:
+/// 1. Each node in `seeds` have a unique node ID,
+/// 2. This node is not included as one of the `seeds`,
+/// 3. Each seed's node ID must equal its ENR's node ID.
 pub fn init(
     self: *Lookup,
     candidates: *Candidates,
@@ -81,8 +81,8 @@ pub fn init(
     target: types.NodeId,
     seeds: []const RoutingTable.Entry,
     ip_mode: types.Mode,
-) Error!void {
-    if (seeds.len > result_max) return error.TooManySeeds;
+) void {
+    std.debug.assert(seeds.len <= result_max);
     self.* = .{
         .local_id = local_id,
         .ip_mode = ip_mode,
@@ -94,7 +94,7 @@ pub fn init(
         .capacity_drops = 0,
         .finish_reason = null,
     };
-    for (seeds) |*seed| try self.addSeed(seed);
+    for (seeds) |*seed| self.addSeed(seed);
 }
 
 pub fn candidateCount(self: *const Lookup) usize {
@@ -127,7 +127,7 @@ pub fn startNext(
     out: []u8,
     request_id: message.RequestId,
     now_ms: u64,
-) Error!?Engine.OutboundCall {
+) Engine.Error!?Engine.OutboundCall {
     if (self.isFinished() or self.waiting_count == parallelism) return null;
     std.debug.assert(self.query_limit > 0 and self.query_limit <= candidate_capacity);
     if (self.queries_started >= self.query_limit) {
@@ -146,6 +146,7 @@ pub fn startNext(
         return null;
     };
     const candidate = &self.candidates[index];
+    std.debug.assert(self.ip_mode.supports(candidate.peer.address));
     const distances = requestDistances(&self.target, &candidate.peer.node_id);
     const request = message.Message{ .find_node = .{
         .request_id = request_id,
@@ -255,11 +256,10 @@ pub fn cancel(self: *Lookup, core: *Engine) void {
     self.finish_reason = .cancelled;
 }
 
-fn addSeed(self: *Lookup, seed: *const RoutingTable.Entry) Error!void {
-    if (!std.mem.eql(u8, &seed.peer.node_id, &seed.record.node_id))
-        return error.InvalidSeed;
-    if (std.mem.eql(u8, &seed.peer.node_id, &self.local_id)) return;
-    if (self.findCandidate(&seed.peer.node_id) != null) return;
+fn addSeed(self: *Lookup, seed: *const RoutingTable.Entry) void {
+    std.debug.assert(std.mem.eql(u8, &seed.peer.node_id, &seed.record.node_id));
+    std.debug.assert(!std.mem.eql(u8, &seed.peer.node_id, &self.local_id));
+    std.debug.assert(self.findCandidate(&seed.peer.node_id) == null);
     var peer = seed.peer;
     if (!self.ip_mode.supports(peer.address)) peer.address = seed.record.endpointFor(self.ip_mode) orelse return;
     self.appendCandidate(peer, &seed.record, self.eligibleFamilies(&seed.record, seed.peer.address, 0));
@@ -333,7 +333,6 @@ fn nextCandidateIndex(self: *const Lookup, core: ?*const Engine) ?usize {
     var selected_preferred = false;
     for (self.activeCandidates(), 0..) |*candidate, index| {
         if (candidate.state != .unqueried) continue;
-        if (!self.ip_mode.supports(candidate.peer.address)) continue;
         if (boundary) |node_id| {
             if (!types.xorCloser(&candidate.peer.node_id, &node_id, &self.target))
                 continue;

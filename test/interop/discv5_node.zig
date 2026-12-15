@@ -142,7 +142,7 @@ const Node = struct {
             var seeds: [Lookup.result_max]RoutingTable.Entry = undefined;
             const closest = engine.routing.closest(&target, &seeds);
             if (closest.len == 0) return;
-            try self.lookup.init(&self.candidates, engine.localRecord().node_id, target, closest, self.transport.sockets.mode());
+            self.lookup.init(&self.candidates, engine.localRecord().node_id, target, closest, self.transport.sockets.mode());
             self.lookup_active = true;
             log.info("lookup_started now_ms={d} target={x} seeds={d}", .{ now_ms, target[0..8], closest.len });
         }

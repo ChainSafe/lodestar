@@ -283,7 +283,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     const origin = &transports[0];
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
-    try lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.routing.get(&records[1].node_id).?}, .ip4);
+    lookup.init(&candidates, records[0].node_id, target, &.{origin.engine.routing.get(&records[1].node_id).?}, .ip4);
     defer lookup.cancel(&origin.engine);
     var expired: [4]ActiveCalls.Expired = undefined;
     for (0..200) |_| {
