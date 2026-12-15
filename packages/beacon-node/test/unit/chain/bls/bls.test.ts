@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it} from "vitest";
+import {beforeEach, describe, expect, it, vi} from "vitest";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {BLS_VERIFIER_MAX_BATCH_SIZE, BLS_VERIFIER_MAX_SAME_MESSAGE_BATCH_SIZE} from "@lodestar/native/bls-verifier";
 import {SecretKey, Signature} from "@lodestar/native/blst";
@@ -6,6 +6,7 @@ import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ISignatureSet, SignatureSetType} from "@lodestar/state-transition";
 import {BlsMultiThreadWorkerPool} from "../../../../src/chain/bls/multithread/index.js";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
+import {Metrics} from "../../../../src/metrics/index.js";
 
 describe("BlsVerifier ", () => {
   // take time for creating thread pool
@@ -19,6 +20,46 @@ describe("BlsVerifier ", () => {
     new BlsSingleThreadVerifier({metrics: null}),
     new BlsMultiThreadWorkerPool({}, {metrics: null, logger: testLogger()}),
   ];
+
+  describe("single-thread timing", () => {
+    const signingRoot = Buffer.alloc(32, 42);
+    const sets = secretKeys.map((key, index) => ({
+      type: SignatureSetType.indexed as const,
+      index,
+      signingRoot,
+      signature: key.sign(signingRoot).toBytes(),
+    }));
+
+    function setup() {
+      const singleThreadDuration = {observe: vi.fn()};
+      const timePerSigSet = {observe: vi.fn()};
+      const metrics = {
+        bls: {aggregatedPubkeys: {inc: vi.fn()}},
+        blsThreadPool: {mainThreadDurationInThreadPool: {startTimer: () => () => 0.006}},
+        blsSingleThread: {singleThreadDuration, timePerSigSet},
+      } as unknown as Metrics;
+      return {verifier: new BlsSingleThreadVerifier({metrics}), singleThreadDuration, timePerSigSet};
+    }
+
+    it("records the call duration and the time per input set for both verification paths", async () => {
+      const {verifier, singleThreadDuration, timePerSigSet} = setup();
+      await verifier.verifySignatureSets(sets);
+      await verifier.verifySignatureSetsSameMessage(sets.slice(0, 2), signingRoot);
+
+      expect(singleThreadDuration.observe.mock.calls).toEqual([[0.006], [0.006]]);
+      expect(timePerSigSet.observe.mock.calls).toEqual([[0.002], [0.003]]);
+    });
+
+    it("skips empty requests and calls that throw", async () => {
+      const {verifier, singleThreadDuration, timePerSigSet} = setup();
+      await verifier.verifySignatureSets([]);
+      await verifier.verifySignatureSetsSameMessage([], signingRoot);
+      await expect(verifier.verifySignatureSets([{...sets[0], index: pubkeyCache.size}])).rejects.toThrow();
+
+      expect(singleThreadDuration.observe).not.toHaveBeenCalled();
+      expect(timePerSigSet.observe).not.toHaveBeenCalled();
+    });
+  });
 
   for (const verifier of verifiers) {
     describe(`${verifier.constructor.name} - verifySignatureSets`, () => {
