@@ -3,9 +3,11 @@ import {
   EFFECTIVE_BALANCE_INCREMENT,
   ForkAll,
   MIN_SEED_LOOKAHEAD,
+  PTC_SIZE_PQ,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -968,6 +970,9 @@ export class ForkChoice implements IForkChoice {
 
       payloadStatus: isGloasBeaconBlock(block) ? PayloadStatus.PENDING : PayloadStatus.FULL,
       parentBlockHash: parentHashHex,
+      ...(isForkPostIzar(this.config.getForkName(slot))
+        ? {ptcSize: PTC_SIZE_PQ, payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
+        : {}),
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
