@@ -154,6 +154,7 @@ fn owner(self: *Revalidation, handle: ActiveCalls.Handle) ?*Schedule {
     return null;
 }
 
+/// Chooses one random node to PING from the fast or slow list.
 fn pick(core: *Engine, ip_mode: types.Mode, kind: RoutingTable.List) ?types.Endpoint {
     var eligible: usize = 0;
     var cursor: usize = 0;
