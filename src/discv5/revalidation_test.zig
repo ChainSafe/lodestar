@@ -106,7 +106,7 @@ test "a bootnode that misses its first PING can be added again" {
     try std.testing.expectEqual(RoutingTable.List.slow, core.routing.get(&bootnode.node_id).?.list);
 }
 
-test "a PING that cannot be sent counts as a miss" {
+test "a PING the destination refuses counts as a miss but a local send fault does not" {
     for ([_]std.Io.net.Socket.SendError{ error.SystemResources, error.AddressFamilyUnsupported }) |send_failure| {
         var setup_io: test_support.ManualIo = .{};
         var pair: Pair = undefined;
@@ -122,7 +122,12 @@ test "a PING that cannot be sent counts as a miss" {
         try std.testing.expectEqual(failure, result.failure);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-        try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
+        const member = pair.transport_a.engine.routing.get(&pair.record_b.node_id);
+        if (send_failure == error.SystemResources) {
+            try std.testing.expectEqual(@as(u32, 1), member.?.liveness_checks);
+        } else {
+            try std.testing.expect(member == null);
+        }
     }
 }
 

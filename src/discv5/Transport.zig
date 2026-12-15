@@ -115,14 +115,17 @@ pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) E
     return .{ .started = true };
 }
 
-/// Sends the next revalidation request if one is due. One that cannot be sent has failed, and only
-/// a local fault is an error.
+/// Sends the next revalidation request if one is due. A request the destination refuses has
+/// failed. A local fault releases the call without counting a miss and is returned.
 fn startRevalidation(self: *Transport, io: std.Io, now_ms: u64) Error!void {
     const engine = &self.engine;
     const started = try engine.revalidation.startNext(engine, self.sockets.mode(), &self.send_buffer, engine.randomRequestId(), now_ms) orelse return;
     self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
-        const failed = engine.revalidation.onFailure(engine, started.call.handle);
-        std.debug.assert(failed);
+        const released = if (err == error.DestinationUnreachable)
+            engine.revalidation.onFailure(engine, started.call.handle)
+        else
+            engine.revalidation.onLocalFailure(engine, started.call.handle);
+        std.debug.assert(released);
         if (err != error.DestinationUnreachable) return err;
     };
 }
