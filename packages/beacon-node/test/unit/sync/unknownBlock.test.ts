@@ -2194,6 +2194,8 @@ describe("UnknownBlockSync", () => {
           hasBlockHex: vi.fn().mockReturnValue(false),
           getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
           getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          // a head from before the polled slots, so the poll only watches roots the test defers
+          getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
         } as unknown as IForkChoice,
         ...chainOverrides,
       } as IBeaconChain;
@@ -2904,6 +2906,7 @@ describe("UnknownBlockSync", () => {
               .fn()
               .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
             getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
           } as unknown as IForkChoice,
         },
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
@@ -3081,6 +3084,39 @@ describe("UnknownBlockSync", () => {
       expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
 
       // the slot's poll loop moves the deferred root into pendingPayloads and searches at PAYLOAD_DUE
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("searches the missing payload of the slot's head block at PAYLOAD_DUE without a gossip trigger", async () => {
+      const peer = await getRandPeerIdStr();
+      const {blockRootHex, envelope} = buildPayloadFixture({blobCount: 1, sampledColumns: [0], slot: 1});
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const {chain} = setupPayloadSyncTest({
+        chainOverrides: {
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockReturnValue(false),
+            getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: 0, blockRoot: blockRootHex} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: peer, custodyColumns: [0]}],
+      });
+
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+
       const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
       (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
       await vi.advanceTimersByTimeAsync(payloadDueMs);

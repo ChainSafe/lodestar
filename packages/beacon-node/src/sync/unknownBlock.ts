@@ -1135,6 +1135,13 @@ export class BlockInputSync {
       await sleep(Math.max(0, this.config.getPayloadDueMs(fork) - this.chain.clock.msFromSlot(slot)), signal);
 
       for (polls = 0; polls < tickCount; polls++) {
+        // Every gossip trigger of an optimistic search can be dropped before its block is known, e.g. when peers
+        // flood the slot with unknown roots, so the payload of the slot's head block is always watched
+        const head = this.chain.forkChoice.getHead();
+        if (head.slot === slot && !this.deferredPayloadRoots.has(head.blockRoot)) {
+          this.deferredPayloadRoots.set(head.blockRoot, {slot, source: BlockInputSource.gossip});
+        }
+
         let importedCount = 0;
         for (const [rootHex, {slot: deferredSlot, source, peer}] of this.deferredPayloadRoots) {
           if (this.chain.forkChoice.hasPayloadHexUnsafe(rootHex)) {
