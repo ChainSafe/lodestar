@@ -49,7 +49,7 @@ test "a long-lived member survives misses until its liveness count runs out" {
     try std.testing.expectEqual(@as(usize, 0), core.routing.count());
 }
 
-test "a dead member gives its seat to the newest replacement that fits the subnet limits" {
+test "a dead member gives its seat to a replacement, which must fit the subnet limits to wait" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const base = (try record(2, 1)).node_id;
@@ -75,8 +75,8 @@ test "a dead member gives its seat to the newest replacement that fits the subne
     const fitting = variant(base, RoutingTable.bucket_size);
     const crowded = variant(base, RoutingTable.bucket_size + 1);
     try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, fitting, test_support.address4(198, 51, 200, 1, 9_000)));
-    try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
-    try std.testing.expectEqual(@as(usize, 2), test_support.replacementCount(&core.routing));
+    try std.testing.expectError(error.AddressLimit, verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
+    try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&core.routing));
 
     var out: [1_280]u8 = undefined;
     var now_ms: u64 = 0;
@@ -87,7 +87,7 @@ test "a dead member gives its seat to the newest replacement that fits the subne
     try std.testing.expect(core.routing.contains(&fitting));
     try std.testing.expect(!core.routing.contains(&crowded));
     try std.testing.expectEqual(RoutingTable.bucket_size, core.routing.count());
-    try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&core.routing));
+    try std.testing.expectEqual(@as(usize, 0), test_support.replacementCount(&core.routing));
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 

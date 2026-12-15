@@ -143,7 +143,7 @@ pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle)
     if (call.kind == .ping) {
         const member = core.routing.get(&call.peer.node_id).?;
         // Only count misses if the member is at the same address
-        if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id);
+        if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id, core.csprng.random());
     }
     return true;
 }
