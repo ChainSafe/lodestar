@@ -2,7 +2,6 @@
 //! handles, while deadlines and response accumulation stay in `ActiveCalls`.
 
 const std = @import("std");
-const address_policy = @import("address_policy.zig");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
@@ -314,7 +313,7 @@ fn eligibleFamilies(self: *const Lookup, record: *const enr.Record, source: type
     var mask: u2 = 0;
     for (record.endpoints()) |endpoint| {
         const address = endpoint orelse continue;
-        if (self.ip_mode.supports(address) and address.port() >= port_min and address_policy.relayAllowed(source, address))
+        if (self.ip_mode.supports(address) and address.port() >= port_min and source.relayAllowed(address))
             mask |= familyBit(address);
     }
     return mask;

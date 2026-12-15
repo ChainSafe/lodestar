@@ -10,7 +10,6 @@
 //! [spec]: https://github.com/ethereum/devp2p/blob/master/discv5/discv5-theory.md#node-table
 
 const std = @import("std");
-const address_policy = @import("address_policy.zig");
 const enr = @import("identity/enr.zig");
 const types = @import("types.zig");
 
@@ -376,7 +375,7 @@ pub fn findNodes(
             if (types.logDistance(&self.local_id, &entry.peer.node_id) != distance)
                 continue;
             if (requester) |source| {
-                if (!address_policy.relayAllowed(source, entry.peer.address)) continue;
+                if (!source.relayAllowed(entry.peer.address)) continue;
             }
             out[result_length] = entry.record;
             result_length += 1;
@@ -461,19 +460,19 @@ fn requireAddressCapacity(
     address: types.Address,
     exclude_id: *const types.NodeId,
 ) Error!void {
-    if (address_policy.isLan(address)) return;
+    if (address.isLan()) return;
     var bucket_matches: usize = 0;
     var table_matches: usize = 0;
     for (0..bucket_count) |index| {
         for (self.bucketEntries(index)) |entry| {
             if (std.mem.eql(u8, &entry.peer.node_id, exclude_id)) continue;
-            if (!address_policy.sameSubnet(entry.peer.address, address)) continue;
+            if (!entry.peer.address.sameRoutedSubnet(address)) continue;
             table_matches += 1;
             if (index == bucket_index) bucket_matches += 1;
         }
         if (self.pending[index]) |candidate| {
             if (std.mem.eql(u8, &candidate.entry.peer.node_id, exclude_id)) continue;
-            if (!address_policy.sameSubnet(candidate.entry.peer.address, address)) continue;
+            if (!candidate.entry.peer.address.sameRoutedSubnet(address)) continue;
             table_matches += 1;
             if (index == bucket_index) bucket_matches += 1;
         }
@@ -562,7 +561,7 @@ fn supersedes(record: *const enr.Record, entry: *const Entry) bool {
 fn recordRelayAllowed(record: *const enr.Record, requester: ?types.Address) bool {
     const source = requester orelse return true;
     for (record.endpoints()) |candidate| if (candidate) |address| {
-        if (address_policy.relayAllowed(source, address)) return true;
+        if (source.relayAllowed(address)) return true;
     };
     return false;
 }

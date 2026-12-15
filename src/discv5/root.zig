@@ -5,7 +5,6 @@
 
 pub const ActiveCalls = @import("ActiveCalls.zig");
 pub const Admission = @import("Admission.zig");
-pub const address_policy = @import("address_policy.zig");
 pub const Channel = @import("Channel.zig");
 pub const driver = @import("driver.zig");
 pub const Transport = @import("Transport.zig");
@@ -22,7 +21,6 @@ pub const wire = @import("wire/root.zig");
 
 test {
     _ = Admission;
-    _ = address_policy;
     _ = ActiveCalls;
     _ = Channel;
     _ = Transport;

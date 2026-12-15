@@ -1,6 +1,5 @@
 const std = @import("std");
 const enr = @import("identity/enr.zig");
-const address_policy = @import("address_policy.zig");
 const crypto = @import("identity/crypto.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
@@ -1260,11 +1259,11 @@ fn expectRoutingInvariants(table: *const RoutingTable) !void {
         slot_count += 1;
     }
     for (slots[0..slot_count]) |slot| {
-        if (address_policy.isLan(slot.address)) continue;
+        if (slot.address.isLan()) continue;
         var bucket_matches: usize = 0;
         var table_matches: usize = 0;
         for (slots[0..slot_count]) |other| {
-            if (!address_policy.sameSubnet(slot.address, other.address)) continue;
+            if (!slot.address.sameRoutedSubnet(other.address)) continue;
             table_matches += 1;
             bucket_matches += @intFromBool(other.bucket == slot.bucket);
         }
