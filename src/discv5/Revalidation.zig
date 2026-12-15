@@ -109,7 +109,7 @@ pub fn onResponse(
     response: *const Engine.AuthenticatedResponse,
     now_ms: u64,
 ) void {
-    const schedule = self.owner(response.matched.handle) orelse return;
+    const schedule = self.findSchedule(response.matched.handle) orelse return;
     const call = schedule.call.?;
     // Safe to deref here directly since a node leaves the routing table only when one of our own PINGs to it fails,
     // and each node can only have one open call.
@@ -136,7 +136,7 @@ pub fn onResponse(
 /// Releases a call that expired or could not be sent. A failed PING is a miss, while a failed ENR
 /// fetch leaves the member as its PING left it.
 pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
-    const schedule = self.owner(handle) orelse return false;
+    const schedule = self.findSchedule(handle) orelse return false;
     const call = schedule.call.?;
     schedule.call = null;
     _ = core.calls.cancel(handle);
@@ -144,11 +144,12 @@ pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle)
     return true;
 }
 
-fn owner(self: *Revalidation, handle: ActiveCalls.Handle) ?*Schedule {
+/// Returns the schedule waiting on `handle`, or null if the call is not a revalidation call.
+fn findSchedule(self: *Revalidation, handle: ActiveCalls.Handle) ?*Schedule {
     for (&self.schedules) |*schedule| {
         const call = schedule.call orelse continue;
-        const owned = call.handle orelse continue;
-        if (std.meta.eql(owned, handle)) return schedule;
+        const open_handle = call.handle orelse continue;
+        if (std.meta.eql(open_handle, handle)) return schedule;
     }
     return null;
 }
