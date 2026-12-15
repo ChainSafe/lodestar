@@ -62,7 +62,12 @@ pub const IzarEpochData = struct {
     ) !IzarEpochData {
         const validator_count = flags.len;
 
-        var prev = try attesting_set.readAttestingSet(allocator, state, prev_epoch);
+        // A state whose epoch processing has already fixed the set of the epoch after next no longer
+        // holds the previous epoch's set: nothing of the previous epoch is left to process then
+        var prev = attesting_set.readAttestingSet(allocator, state, prev_epoch) catch |err| switch (err) {
+            error.AttestingSetNotFound => if (prev_epoch != current_epoch) try emptySet(allocator, prev_epoch) else return err,
+            else => return err,
+        };
         defer prev.deinit(allocator);
         var curr = try attesting_set.readAttestingSet(allocator, state, current_epoch);
         defer curr.deinit(allocator);
@@ -119,6 +124,10 @@ pub const IzarEpochData = struct {
         };
     }
 };
+
+fn emptySet(allocator: Allocator, epoch: u64) !attesting_set.AttestingSet {
+    return .{ .epoch = epoch, .core = try allocator.alloc(u64, 0), .orbit = try allocator.alloc(u64, 0), .orbit_candidate_count = 0 };
+}
 
 fn membership(allocator: Allocator, set: *const attesting_set.AttestingSet, validator_count: usize) !std.DynamicBitSetUnmanaged {
     var bits = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validator_count);

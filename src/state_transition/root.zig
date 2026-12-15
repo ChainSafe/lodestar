@@ -93,6 +93,7 @@ pub const getVoluntaryExitValidity = @import("./block/process_voluntary_exit.zig
 pub const VoluntaryExitValidity = @import("./block/process_voluntary_exit.zig").VoluntaryExitValidity;
 pub const processBlsToExecutionChange = @import("./block/process_bls_to_execution_change.zig").processBlsToExecutionChange;
 pub const processDepositRequest = @import("./block/process_deposit_request.zig").processDepositRequest;
+pub const processDepositRequestIzar = @import("./block/process_deposit_request.zig").processDepositRequestIzar;
 pub const processWithdrawalRequest = @import("./block/process_withdrawal_request.zig").processWithdrawalRequest;
 pub const processConsolidationRequest = @import("./block/process_consolidation_request.zig").processConsolidationRequest;
 

@@ -82,8 +82,12 @@ pub fn processPendingDeposits(
 
         if (is_validator_withdrawn) {
             // Deposited balance will never become active. Increase balance but do not consume churn
-            deposits_to_apply[deposits_to_apply_count] = deposit;
-            deposits_to_apply_count += 1;
+            if (comptime fork.gte(.izar)) {
+                try applyPendingDeposit(fork, io, epoch_cache, state, deposit, true, cache, diag);
+            } else {
+                deposits_to_apply[deposits_to_apply_count] = deposit;
+                deposits_to_apply_count += 1;
+            }
         } else if (is_validator_exited) {
             // Validator is exiting, postpone the deposit until after withdrawable epoch
             try deposits_to_postpone.append(allocator, deposit);
@@ -95,8 +99,14 @@ pub fn processPendingDeposits(
             }
             // Consume churn and apply deposit.
             processed_amount += deposit.amount;
-            deposits_to_apply[deposits_to_apply_count] = deposit;
-            deposits_to_apply_count += 1;
+            // [Modified in PQ:EIP8530] A legacy deposit adds an exited validator, which changes how a
+            // later deposit for it is handled, so Izar applies each deposit in queue order
+            if (comptime fork.gte(.izar)) {
+                try applyPendingDeposit(fork, io, epoch_cache, state, deposit, true, cache, diag);
+            } else {
+                deposits_to_apply[deposits_to_apply_count] = deposit;
+                deposits_to_apply_count += 1;
+            }
         }
 
         // Regardless of how the deposit was handled, we move on in the queue.

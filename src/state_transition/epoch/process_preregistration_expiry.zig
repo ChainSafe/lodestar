@@ -21,7 +21,8 @@ fn removeExpired(
     comptime field: []const u8,
     latest_payload_epoch: u64,
 ) !void {
-    var view = try state.inner.getReadonly(field);
+    var view = try state.inner.get(field);
+    try view.commit();
     const entries = try view.getAllReadonlyValues(allocator);
     defer allocator.free(entries);
 

@@ -33,7 +33,8 @@ pub fn find(
     state: *BeaconState(.izar),
     pubkey: *const pq.XmssPubkey,
 ) !?kind.List().Element.Type {
-    var view = try state.inner.getReadonly(kind.field());
+    var view = try state.inner.get(kind.field());
+    try view.commit();
     const len = try view.length();
     var it = view.iteratorReadonly(0);
     for (0..len) |_| {
@@ -62,7 +63,8 @@ pub fn remove(
     state: *BeaconState(.izar),
     pubkey: *const pq.XmssPubkey,
 ) !void {
-    var view = try state.inner.getReadonly(kind.field());
+    var view = try state.inner.get(kind.field());
+    try view.commit();
     const entries = try view.getAllReadonlyValues(allocator);
     defer allocator.free(entries);
 

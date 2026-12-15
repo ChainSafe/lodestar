@@ -237,7 +237,11 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     try state_transition.processDeposit(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .deposit_request => {
-                    try state_transition.processDepositRequest(fork, state, &self.op);
+                    if (comptime fork.gte(.izar)) {
+                        try state_transition.processDepositRequestIzar(allocator, state, &self.op);
+                    } else {
+                        try state_transition.processDepositRequest(fork, state, &self.op);
+                    }
                 },
                 .execution_payload => {
                     const config = cached_state.config;

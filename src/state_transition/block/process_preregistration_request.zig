@@ -44,7 +44,8 @@ pub fn processBuilderPreregistrationRequest(
     if (try preregistration.count(.builder, state) >= preset.PREREGISTRATIONS_LIMIT) return;
     if (try preregistration.find(.builder, allocator, state, &request.pubkey) != null) return;
 
-    var builders = try state.inner.getReadonly("builders");
+    var builders = try state.inner.get("builders");
+    try builders.commit();
     const len = try builders.length();
     var it = builders.iteratorReadonly(0);
     for (0..len) |_| {
@@ -62,6 +63,7 @@ pub fn processBuilderPreregistrationRequest(
 /// [Modified in PQ:EIP8530] `is_pending_validator` for an XMSS key.
 fn isPendingValidator(state: *BeaconState(.izar), pubkey: *const pq.XmssPubkey) !bool {
     var pending_deposits = try state.pendingDeposits();
+    try pending_deposits.commit();
     const len = try pending_deposits.length();
     var it = pending_deposits.iteratorReadonly(0);
     for (0..len) |_| {

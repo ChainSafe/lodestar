@@ -13,6 +13,7 @@ const supported_forks = [_]ForkSeq{
     .fulu,
     .gloas,
     .heze,
+    .izar,
 };
 
 const supported_test_runners = [_]RunnerKind{

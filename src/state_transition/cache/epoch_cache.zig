@@ -310,8 +310,13 @@ pub const EpochCache = struct {
             total_active_balance_increments = 0;
             inline for (.{ &previous_active_indices_array_list, &current_active_indices_array_list, &next_active_indices_array_list }, .{ previous_epoch, current_epoch, next_epoch }) |list, epoch| {
                 list.clearRetainingCapacity();
-                const indices = try attesting_set.attestingSetIndices(allocator, izar_state, epoch);
-                defer allocator.free(indices);
+                // The previous epoch's set is gone from a state whose epoch processing has fixed
+                // the set of the epoch after next, before its slot advances
+                const indices = attesting_set.attestingSetIndices(allocator, izar_state, epoch) catch |err| switch (err) {
+                    error.AttestingSetNotFound => if (epoch == previous_epoch and epoch != current_epoch) &[_]u32{} else return err,
+                    else => return err,
+                };
+                defer if (indices.len > 0) allocator.free(indices);
                 try list.appendSlice(allocator, indices);
             }
             for (current_active_indices_array_list.items) |index| total_active_balance_increments += effective_balance_increments.items[index];
