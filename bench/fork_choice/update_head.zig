@@ -9,7 +9,7 @@
 //! indices of which about 838k vote, 2 to 3 head updates per slot, one of them after the
 //! slot's ~25.3k new votes and the rest with none, and a full recount per epoch.
 //!
-//! Run with: zig build run:bench_fork_choice_update_head -Doptimize=fast
+//! Run with: zig build run:bench_fork_choice_update_head -Doptimize=safe
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -154,6 +154,13 @@ const cases = [_]Case{
     .{ .name = "mainnet: after block, 0 new votes", .opts = mainnet, .changed_per_run = 0, .shuffled = true },
     .{ .name = "mainnet: epoch, full recount", .opts = mainnet, .changed_per_run = 0, .shuffled = true, .recount = true },
 };
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     var debug_allocator: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
