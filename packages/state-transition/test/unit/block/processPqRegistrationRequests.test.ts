@@ -120,16 +120,16 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     const v0 = state.validators.getReadonly(0);
     const v1 = state.validators.getReadonly(1);
     const v2 = state.validators.getReadonly(2);
-    const pqA = new Uint8Array(72).fill(0xaa);
-    const pqB = new Uint8Array(72).fill(0xbb);
-    const pqASamePrefix = new Uint8Array(72);
-    pqASamePrefix.set(pqA.subarray(0, 36), 0);
-    pqASamePrefix.fill(0xcc, 36);
-    const pqAOtherSuffix = new Uint8Array(72);
-    pqAOtherSuffix.set(pqA.subarray(0, 36), 0);
-    pqAOtherSuffix.fill(0xee, 36);
+    const pqA = new Uint8Array(80).fill(0xaa);
+    const pqB = new Uint8Array(80).fill(0xbb);
+    const pqASamePrefix = new Uint8Array(80);
+    pqASamePrefix.set(pqA.subarray(0, 40), 0);
+    pqASamePrefix.fill(0xcc, 40);
+    const pqAOtherSuffix = new Uint8Array(80);
+    pqAOtherSuffix.set(pqA.subarray(0, 40), 0);
+    pqAOtherSuffix.fill(0xee, 40);
     const pqAOtherKeyTail = pqA.slice();
-    pqAOtherKeyTail.fill(0xdd, 32, 36);
+    pqAOtherKeyTail.fill(0xdd, 36, 40);
 
     const requests = ssz.heze.ExecutionRequests.defaultValue();
     requests.validatorPqRegistrations.push(
@@ -139,9 +139,9 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       {
         sourceAddress: v2.withdrawalCredentials.subarray(12),
         validatorPubkey: v2.pubkey,
-        pqData: new Uint8Array(72).fill(0xdd),
+        pqData: new Uint8Array(80).fill(0xdd),
       },
-      // Rejected: same 36-byte prefix already registered by v0
+      // Rejected: same 40-byte prefix already registered by v0
       {sourceAddress: v1.withdrawalCredentials.subarray(12), validatorPubkey: v1.pubkey, pqData: pqASamePrefix},
       // Overwrite v0 with pqB, releasing pqA's prefix
       {sourceAddress: v0.withdrawalCredentials.subarray(12), validatorPubkey: v0.pubkey, pqData: pqB},
@@ -169,12 +169,12 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     processValidatorPqRegistrationRequest(state, {
       sourceAddress: v0.withdrawalCredentials.subarray(12),
       validatorPubkey: v0.pubkey,
-      pqData: new Uint8Array(72).fill(0x11),
+      pqData: new Uint8Array(80).fill(0x11),
     });
     processValidatorPqRegistrationRequest(state, {
       sourceAddress: v1.withdrawalCredentials.subarray(12),
       validatorPubkey: v1.pubkey,
-      pqData: new Uint8Array(72).fill(0x22),
+      pqData: new Uint8Array(80).fill(0x22),
     });
 
     initiateValidatorExit(ForkSeq.heze, state, state.validators.get(0), 0);
@@ -185,8 +185,8 @@ describe("Heze EIP-8483 PQ registration requests", () => {
 
   describe("validator PQ registration positions", () => {
     function pqData(pqPubkeyByte: number, suffixByte: number): Uint8Array {
-      const data = new Uint8Array(72).fill(suffixByte);
-      data.fill(pqPubkeyByte, 0, 36);
+      const data = new Uint8Array(80).fill(suffixByte);
+      data.fill(pqPubkeyByte, 0, 40);
       return data;
     }
 
@@ -336,8 +336,8 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     const state = buildHezeState();
     const b0 = state.builders.getReadonly(0);
     const b1 = state.builders.getReadonly(1);
-    const pq0 = new Uint8Array(36).fill(0x41);
-    const pq1 = new Uint8Array(36).fill(0x42);
+    const pq0 = new Uint8Array(40).fill(0x41);
+    const pq1 = new Uint8Array(40).fill(0x42);
     const indexed = new IndexedBuilderState(state);
 
     processBuilderPqRegistrationRequest(indexed, {

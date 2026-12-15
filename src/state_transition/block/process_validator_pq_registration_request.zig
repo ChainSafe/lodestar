@@ -28,6 +28,6 @@ pub fn processValidatorPqRegistrationRequest(
     if (!hasExecutionWithdrawalCredential(withdrawal_credentials)) return;
     if (!std.mem.eql(u8, withdrawal_credentials[12..], &request.source_address)) return;
 
-    if (try isPqPubkeyRegisteredByOther(fork, io, epoch_cache, state, pq_registration_positions, validator_index, request.pq_data[0..36].*)) return;
+    if (try isPqPubkeyRegisteredByOther(fork, io, epoch_cache, state, pq_registration_positions, validator_index, request.pq_data[0..40].*)) return;
     try upsertValidatorPqRegistration(fork, io, epoch_cache, state, pq_registration_positions, validator_index, request.pq_data);
 }

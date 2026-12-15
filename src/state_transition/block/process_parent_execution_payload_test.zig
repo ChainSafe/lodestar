@@ -151,14 +151,14 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
     defer pq_registration_positions.deinit();
 
-    const pq_a: [72]u8 = @splat(0xaa);
-    const pq_b: [72]u8 = @splat(0xbb);
-    var pq_a_same_prefix: [72]u8 = @splat(0xcc);
-    @memcpy(pq_a_same_prefix[0..36], pq_a[0..36]);
-    var pq_a_other_suffix: [72]u8 = @splat(0xee);
-    @memcpy(pq_a_other_suffix[0..36], pq_a[0..36]);
+    const pq_a: [80]u8 = @splat(0xaa);
+    const pq_b: [80]u8 = @splat(0xbb);
+    var pq_a_same_prefix: [80]u8 = @splat(0xcc);
+    @memcpy(pq_a_same_prefix[0..40], pq_a[0..40]);
+    var pq_a_other_suffix: [80]u8 = @splat(0xee);
+    @memcpy(pq_a_other_suffix[0..40], pq_a[0..40]);
     var pq_a_other_key_tail = pq_a;
-    @memset(pq_a_other_key_tail[32..36], 0xdd);
+    @memset(pq_a_other_key_tail[36..40], 0xdd);
 
     var requests = ct.heze.ExecutionRequests.default_value;
     defer ct.heze.ExecutionRequests.value.deinit(allocator, &requests);
