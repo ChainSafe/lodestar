@@ -1,5 +1,4 @@
 const std = @import("std");
-const address_policy = @import("address_policy.zig");
 const Engine = @import("Engine.zig");
 const crypto = @import("identity/crypto.zig");
 const enr = @import("identity/enr.zig");
@@ -473,8 +472,8 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     const confirmed = core.routing.get(&record.node_id).?;
     try std.testing.expectEqualDeep(source, confirmed.peer);
     try std.testing.expectEqualSlices(u8, record.slice(), confirmed.record.slice());
-    try std.testing.expect(!address_policy.relayAllowed(confirmed.peer.address, target));
-    try std.testing.expect(address_policy.relayAllowed(confirmed.record.endpoint().?, target));
+    try std.testing.expect(!confirmed.peer.address.relayAllowed(target));
+    try std.testing.expect(confirmed.record.endpoint().?.relayAllowed(target));
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 

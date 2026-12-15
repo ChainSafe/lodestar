@@ -1,7 +1,6 @@
 //! Bounded endpoint observations from authenticated PONGs matched to selected observation probes.
 //! Distinct node IDs and IPv4 /24 or IPv6 /48 sources must agree; neither proves operator independence.
 const std = @import("std");
-const address_policy = @import("address_policy.zig");
 const types = @import("types.zig");
 const message = @import("wire/message.zig");
 const ActiveCalls = @import("ActiveCalls.zig");
@@ -84,8 +83,8 @@ pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, handle: ActiveC
         .ip6 => |ip| .{ .ip6 = .{ .octets = ip, .port = table.policy.fixed_port orelse pong.recipient_port } },
     };
     const observed = reported.normalized();
-    if (index(observed) != index(peer.address) or !observed.isUsable() or !address_policy.relayAllowed(peer.address, observed)) return null;
-    if (observed == .ip6 and observed.ip6.octets[0] == 0xfe and observed.ip6.octets[1] & 0xc0 == 0x80) return null;
+    if (index(observed) != index(peer.address) or !observed.isUsable() or !peer.address.relayAllowed(observed)) return null;
+    if (observed == .ip6 and types.Address.isIp6LinkLocal(observed.ip6.octets)) return null;
     observation.observed = observed;
     observation.expires_ms = now_ms +| lifetime_ms;
     var live: usize = 0;
@@ -121,7 +120,7 @@ fn replace(self: *AddressVotes, peer: *const types.Endpoint, value: Entry, now_m
 
 fn collides(a: *const types.Endpoint, b: *const types.Endpoint) bool {
     if (std.mem.eql(u8, &a.node_id, &b.node_id)) return true;
-    return address_policy.sameSubnet(a.address, b.address);
+    return a.address.sameRoutedSubnet(b.address);
 }
 
 fn index(address: types.Address) usize {
