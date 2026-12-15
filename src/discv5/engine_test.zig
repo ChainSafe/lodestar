@@ -11,6 +11,7 @@ const test_support = @import("test_support.zig");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const Admission = @import("Admission.zig");
+const AddressPrefix = @import("udp").AddressPrefix;
 
 const engineConfig = test_support.engineConfig;
 const keyPair = test_support.keyPair;
@@ -1345,9 +1346,7 @@ test "receive completes recovery inline and resends the same challenge" {
 
 /// When the source's handshake credit next replenishes; a verification attempt advances it.
 fn handshakeCharge(pair: *const Pair) u64 {
-    var group = pair.address_a;
-    group.ip4.port = 0;
-    return pair.node_b.admission.sources.get(group).?.buckets[@backingInt(Admission.Stage.handshake)].charged_until_ms;
+    return pair.node_b.admission.sources.get(AddressPrefix.fromAddress(&pair.address_a)).?.buckets[@backingInt(Admission.Stage.handshake)].charged_until_ms;
 }
 
 test "failed handshake attempts charge handshake credit and exhausted retries do not" {
