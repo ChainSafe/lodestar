@@ -28,8 +28,10 @@ test "revalidation passes a member that answers through Transport" {
     try std.testing.expect(started.datagram == .none and started.failure == null);
     try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.calls.count());
     test_support.pauseRevalidation(&pair.transport_a.engine);
+    try waitForDatagram(pair.transport_b.sockets.primary());
     const answered = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
+    try waitForDatagram(pair.transport_a.sockets.primary());
     const completed = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(completed.datagram.accepted.response.matched.response == .pong);
     const entry = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
@@ -49,10 +51,14 @@ test "transport completes a cold call through challenge and handshake" {
     } };
     const handle = try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
     var expired: [4]ActiveCalls.Expired = undefined;
+    try waitForDatagram(pair.transport_b.sockets.primary());
     try std.testing.expect((try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
+    try waitForDatagram(pair.transport_a.sockets.primary());
     try std.testing.expect((try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
+    try waitForDatagram(pair.transport_b.sockets.primary());
     const request_step = try driver.step(&pair.transport_b, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(@as(u8, 1), request_step.datagram.accepted.answered);
+    try waitForDatagram(pair.transport_a.sockets.primary());
     const response_step = try driver.step(&pair.transport_a, std.testing.io, &expired, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(handle, response_step.datagram.accepted.response.matched.handle);
     try std.testing.expect(response_step.datagram.accepted.response.matched.response == .pong);
