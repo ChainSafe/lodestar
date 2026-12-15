@@ -16,6 +16,7 @@ import {ts as electra} from "./electra/index.js";
 import {ts as fulu} from "./fulu/index.js";
 import {ts as gloas} from "./gloas/index.js";
 import {ts as heze} from "./heze/index.js";
+import {ts as izar} from "./izar/index.js";
 import {ts as phase0} from "./phase0/index.js";
 import {Slot} from "./primitive/types.js";
 
@@ -28,6 +29,7 @@ export {ts as electra} from "./electra/index.js";
 export {ts as fulu} from "./fulu/index.js";
 export {ts as gloas} from "./gloas/index.js";
 export {ts as heze} from "./heze/index.js";
+export {ts as izar} from "./izar/index.js";
 export {ts as phase0} from "./phase0/index.js";
 export * from "./primitive/types.js";
 
@@ -332,6 +334,11 @@ type TypesByFork = {
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
     ExecutionRequests: gloas.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: gloas.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelopeContents: gloas.SignedExecutionPayloadEnvelopeContents;
+    ExecutionPayloadHeaderEnvelope: gloas.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: gloas.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -354,7 +361,7 @@ type TypesByFork = {
     BlindedBeaconBlockBody: electra.BlindedBeaconBlockBody;
     SignedBlindedBeaconBlock: electra.SignedBlindedBeaconBlock;
     ExecutionPayload: gloas.ExecutionPayload;
-    NewPayloadRequest: gloas.NewPayloadRequest;
+    NewPayloadRequest: heze.NewPayloadRequest;
     ExecutionPayloadHeader: deneb.ExecutionPayloadHeader;
     BuilderBid: electra.BuilderBid;
     SignedBuilderBid: electra.SignedBuilderBid;
@@ -372,8 +379,60 @@ type TypesByFork = {
     AttesterSlashing: gloas.AttesterSlashing;
     AggregateAndProof: gloas.AggregateAndProof;
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
-    ExecutionRequests: gloas.ExecutionRequests;
+    ExecutionRequests: heze.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: heze.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: heze.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelopeContents: heze.SignedExecutionPayloadEnvelopeContents;
+    ExecutionPayloadHeaderEnvelope: heze.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: heze.SignedExecutionPayloadHeaderEnvelope;
+    DataColumnSidecar: gloas.DataColumnSidecar;
+    DataColumnSidecars: gloas.DataColumnSidecars;
+  };
+  [ForkName.izar]: {
+    BeaconBlockHeader: phase0.BeaconBlockHeader;
+    SignedBeaconBlockHeader: phase0.SignedBeaconBlockHeader;
+    BeaconBlock: izar.BeaconBlock;
+    BeaconBlockBody: izar.BeaconBlockBody;
+    BeaconState: izar.BeaconState;
+    SignedBeaconBlock: izar.SignedBeaconBlock;
+    Metadata: fulu.Metadata;
+    Status: fulu.Status;
+    LightClientHeader: gloas.LightClientHeader;
+    LightClientBootstrap: gloas.LightClientBootstrap;
+    LightClientUpdate: gloas.LightClientUpdate;
+    LightClientFinalityUpdate: gloas.LightClientFinalityUpdate;
+    LightClientOptimisticUpdate: gloas.LightClientOptimisticUpdate;
+    LightClientStore: gloas.LightClientStore;
+    BlindedBeaconBlock: electra.BlindedBeaconBlock;
+    BlindedBeaconBlockBody: electra.BlindedBeaconBlockBody;
+    SignedBlindedBeaconBlock: electra.SignedBlindedBeaconBlock;
+    ExecutionPayload: gloas.ExecutionPayload;
+    NewPayloadRequest: heze.NewPayloadRequest;
+    ExecutionPayloadHeader: deneb.ExecutionPayloadHeader;
+    BuilderBid: electra.BuilderBid;
+    SignedBuilderBid: electra.SignedBuilderBid;
+    SSEPayloadAttributes: gloas.SSEPayloadAttributes;
+    BlockContents: izar.BlockContents;
+    SignedBlockContents: izar.SignedBlockContents;
+    ExecutionPayloadAndBlobsBundle: fulu.ExecutionPayloadAndBlobsBundle;
+    BlobsBundle: fulu.BlobsBundle;
+    SyncCommittee: altair.SyncCommittee;
+    SyncAggregate: altair.SyncAggregate;
+    SingleAttestation: electra.SingleAttestation;
+    Attestation: gloas.Attestation;
+    IndexedAttestation: gloas.IndexedAttestation;
+    IndexedAttestationBigint: gloas.IndexedAttestationBigint;
+    AttesterSlashing: gloas.AttesterSlashing;
+    AggregateAndProof: gloas.AggregateAndProof;
+    SignedAggregateAndProof: gloas.SignedAggregateAndProof;
+    ExecutionRequests: heze.ExecutionRequests;
+    ExecutionPayloadBid: gloas.ExecutionPayloadBid;
+    ExecutionPayloadEnvelope: heze.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: heze.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelopeContents: heze.SignedExecutionPayloadEnvelopeContents;
+    ExecutionPayloadHeaderEnvelope: heze.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: heze.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -443,3 +502,13 @@ export type AttesterSlashing<F extends ForkName = ForkAll> = TypesByFork[F]["Att
 export type AggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["AggregateAndProof"];
 export type SignedAggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["SignedAggregateAndProof"];
 export type ExecutionPayloadBid<F extends ForkPostGloas = ForkPostGloas> = TypesByFork[F]["ExecutionPayloadBid"];
+export type ExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["ExecutionPayloadEnvelope"];
+export type SignedExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadEnvelope"];
+export type SignedExecutionPayloadEnvelopeContents<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadEnvelopeContents"];
+export type ExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["ExecutionPayloadHeaderEnvelope"];
+export type SignedExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
+  TypesByFork[F]["SignedExecutionPayloadHeaderEnvelope"];

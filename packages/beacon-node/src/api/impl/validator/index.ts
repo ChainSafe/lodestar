@@ -6,6 +6,7 @@ import {
   ForkName,
   ForkPostBellatrix,
   ForkPostDeneb,
+  ForkPostGloas,
   ForkPreDeneb,
   ForkPreGloas,
   ForkSeq,
@@ -41,6 +42,8 @@ import {
   Bytes32,
   CommitteeIndex,
   Epoch,
+  ExecutionPayloadEnvelope,
+  ExecutionRequests,
   ProducedBlockSource,
   Root,
   Slot,
@@ -51,6 +54,7 @@ import {
   gloas,
   phase0,
   ssz,
+  sszTypesFor,
 } from "@lodestar/types";
 import {
   GWEI_TO_WEI,
@@ -1047,9 +1051,9 @@ export function getValidatorApi(
         ? Promise.resolve()
         : sleep(Math.min(chain.builderApiClient.bidDeadline, msToCutoff()));
 
-      let parentExecutionRequestsPromise: Promise<gloas.ExecutionRequests> | null = null;
-      const getParentExecutionRequests = (): Promise<gloas.ExecutionRequests> => {
-        parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex);
+      let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas>> | null = null;
+      const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas>> => {
+        parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex, slot);
         return parentExecutionRequestsPromise;
       };
 
@@ -1165,7 +1169,7 @@ export function getValidatorApi(
         const parentExecutionRequests =
           isBuildingOnFull && isStatePostGloas(parentState)
             ? await getParentExecutionRequests()
-            : ssz.gloas.ExecutionRequests.defaultValue();
+            : sszTypesFor(fork).ExecutionRequests.defaultValue();
         // When building on EMPTY there is nothing to apply, so it stays the same view as parentState
         // (the availability bit for parentSlot stays false, which is correct).
         const parentStateWithPayload =
@@ -1386,8 +1390,8 @@ export function getValidatorApi(
         }
         const {executionPayload, executionRequests, blobsBundle, parentBlockRoot} = produceResult as ProduceFullGloas;
 
-        const blockContents: gloas.BlockContents = {
-          block: block as gloas.BeaconBlock,
+        const blockContents = {
+          block: block as BeaconBlock<ForkPostGloas>,
           executionPayloadEnvelope: {
             payload: executionPayload,
             executionRequests,
@@ -1397,7 +1401,7 @@ export function getValidatorApi(
           },
           kzgProofs: blobsBundle.proofs,
           blobs: blobsBundle.blobs,
-        };
+        } as BlockContents<ForkPostGloas>;
 
         if (chain.opts.persistProducedPayloadEnvelopes) {
           chain.persistExecutionPayloadEnvelope(blockContents.executionPayloadEnvelope);
@@ -2328,7 +2332,7 @@ export function getValidatorApi(
         );
       }
 
-      const envelope: gloas.ExecutionPayloadEnvelope = {
+      const envelope: ExecutionPayloadEnvelope = {
         payload: executionPayload,
         executionRequests: executionRequests,
         builderIndex: BUILDER_INDEX_SELF_BUILD,

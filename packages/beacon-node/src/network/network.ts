@@ -18,6 +18,7 @@ import {
   Root,
   SignedAggregateAndProof,
   SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   SingleAttestation,
   Slot,
   SlotRootHex,
@@ -525,7 +526,7 @@ export class Network implements INetwork {
     );
   }
 
-  async publishSignedExecutionPayloadEnvelope(signedEnvelope: gloas.SignedExecutionPayloadEnvelope): Promise<number> {
+  async publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number> {
     const epoch = computeEpochAtSlot(signedEnvelope.message.payload.slotNumber);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
@@ -823,6 +824,7 @@ export class Network implements INetwork {
       await this.waitForSyncMessageCutoff(finalityUpdate.signatureSlot);
       if (this.closed) return;
       await this.publishLightClientFinalityUpdate(finalityUpdate);
+      this.chain.lightClientServer?.onFinalityUpdateForwarded(finalityUpdate);
     } catch (e) {
       this.logger.debug("Error on BeaconGossipHandler.onLightclientFinalityUpdate", {}, e as Error);
     }
@@ -839,6 +841,7 @@ export class Network implements INetwork {
       await this.waitForSyncMessageCutoff(optimisticUpdate.signatureSlot);
       if (this.closed) return;
       await this.publishLightClientOptimisticUpdate(optimisticUpdate);
+      this.chain.lightClientServer?.onOptimisticUpdateForwarded(optimisticUpdate);
     } catch (e) {
       this.logger.debug("Error on BeaconGossipHandler.onLightclientOptimisticUpdate", {}, e as Error);
     }

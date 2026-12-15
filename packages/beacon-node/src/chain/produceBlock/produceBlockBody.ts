@@ -43,6 +43,7 @@ import {
   Bytes32,
   ExecutionPayload,
   ExecutionPayloadHeader,
+  ExecutionRequests,
   Root,
   RootHex,
   SSEPayloadAttributes,
@@ -56,7 +57,7 @@ import {
   electra,
   fulu,
   gloas,
-  ssz,
+  sszTypesFor,
 } from "@lodestar/types";
 import {
   GWEI_TO_WEI,
@@ -116,7 +117,7 @@ export type BlockAttributes = {
   // parentStateWithPayload is the same as parentState for pre-gloas or if building on EMPTY
   parentStateWithPayload: IBeaconStateView;
   // Parent's execution requests, undefined pre-gloas.
-  parentExecutionRequests?: gloas.ExecutionRequests;
+  parentExecutionRequests?: ExecutionRequests<ForkPostGloas>;
   feeRecipient?: string;
   /** Verify that a locally produced execution payload uses `feeRecipient`. */
   strictFeeRecipientCheck?: boolean;
@@ -137,7 +138,7 @@ export type ProduceFullGloas = {
   type: BlockType.Full;
   fork: ForkPostGloas;
   executionPayload: ExecutionPayload<ForkPostGloas>;
-  executionRequests: gloas.ExecutionRequests;
+  executionRequests: ExecutionRequests<ForkPostGloas>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
   cells: fulu.Cell[][];
   parentBlockRoot: Root;
@@ -242,7 +243,7 @@ export async function produceBlockBody<T extends BlockType>(
     executionPayloadValue = (BigInt(builderBid.message.value) + builderBid.message.executionPayment) * GWEI_TO_WEI;
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as gloas.BeaconBlockBody;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
     gloasBody.signedExecutionPayloadBid = builderBid;
     // ADVERSARIAL (devnet test only): when the bid does NOT extend the parent payload (building on the
     // EMPTY parent variant, i.e. reorging it), withhold the parent slot's PTC attestations, the
@@ -387,8 +388,8 @@ export async function produceBlockBody<T extends BlockType>(
     const bidExecutionRequestsRoot = bidStall
       ? new Uint8Array(32).fill(0xff)
       : bidMisclassify
-        ? ssz.gloas.ExecutionRequests.hashTreeRoot(ssz.gloas.ExecutionRequests.defaultValue())
-        : ssz.gloas.ExecutionRequests.hashTreeRoot(executionRequests as gloas.ExecutionRequests);
+        ? sszTypesFor(fork).ExecutionRequests.hashTreeRoot(sszTypesFor(fork).ExecutionRequests.defaultValue())
+        : sszTypesFor(fork).ExecutionRequests.hashTreeRoot(executionRequests as ExecutionRequests<ForkPostGloas>);
     if (bidBlockHashEqualsParent) {
       this.logger.warn("ADVERSARIAL: Setting bid block_hash equal to parent_block_hash", {
         slot: blockSlot,
@@ -419,7 +420,7 @@ export async function produceBlockBody<T extends BlockType>(
     };
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as gloas.BeaconBlockBody;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
     gloasBody.signedExecutionPayloadBid = signedBid;
     // ADVERSARIAL (devnet test only): withhold the reorged slot's PTC attestations when building on the
     // EMPTY parent variant (see note in the builder-bid branch above).
@@ -434,7 +435,7 @@ export async function produceBlockBody<T extends BlockType>(
     // Store execution payload data required to construct execution payload envelope later
     const gloasResult = produceResult as ProduceFullGloas;
     gloasResult.executionPayload = executionPayload as ExecutionPayload<ForkPostGloas>;
-    gloasResult.executionRequests = executionRequests as gloas.ExecutionRequests;
+    gloasResult.executionRequests = executionRequests as ExecutionRequests<ForkPostGloas>;
     gloasResult.blobsBundle = blobsBundle;
     gloasResult.cells = cells;
     gloasResult.parentBlockRoot = fromHex(parentBlock.blockRoot);

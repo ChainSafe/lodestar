@@ -1,7 +1,7 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {Logger, pruneSetToMax} from "@lodestar/utils";
-import {BLOB_AND_PROOF_V2_RPC_BYTES} from "../execution/engine/types.js";
+import {BLOB_BYTES} from "../execution/engine/types.js";
 import {IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/metrics.js";
 import {DataColumnEngineResult, getDataColumnSidecarsFromExecution} from "../util/execution.js";
@@ -39,7 +39,7 @@ export class GetBlobsTracker {
   pendingTriggers = new Set<string>();
   // Preallocate buffers for getBlobsV2 RPC calls
   // See https://github.com/ChainSafe/lodestar/pull/8282 for context
-  blobsAndProofsBuffers: {buffers: Uint8Array[]; inUse: boolean}[] = [];
+  blobBuffers: {buffers: Uint8Array[]; inUse: boolean}[] = [];
 
   constructor(init: GetBlobsTrackerInit) {
     this.logger = init.logger;
@@ -78,24 +78,24 @@ export class GetBlobsTracker {
       }
     }
 
-    let freeIndex = this.blobsAndProofsBuffers.findIndex(({inUse}) => !inUse);
+    let freeIndex = this.blobBuffers.findIndex(({inUse}) => !inUse);
     if (freeIndex === -1) {
-      freeIndex = this.blobsAndProofsBuffers.length;
-      this.blobsAndProofsBuffers[freeIndex] = {inUse: false, buffers: []};
+      freeIndex = this.blobBuffers.length;
+      this.blobBuffers[freeIndex] = {inUse: false, buffers: []};
     }
 
     const maxBlobs = this.config.getMaxBlobsPerBlock(computeEpochAtSlot(input.slot));
     // double check that there is enough pre-allocated space (blob schedule may have changed since the last use)
     const timer = this.metrics?.peerDas.getBlobsV2PreAllocationTime.startTimer();
     for (let i = 0; i < maxBlobs; i++) {
-      if (this.blobsAndProofsBuffers[freeIndex].buffers[i] === undefined) {
-        this.blobsAndProofsBuffers[freeIndex].buffers[i] = new Uint8Array(BLOB_AND_PROOF_V2_RPC_BYTES);
+      if (this.blobBuffers[freeIndex].buffers[i] === undefined) {
+        this.blobBuffers[freeIndex].buffers[i] = new Uint8Array(BLOB_BYTES);
       }
     }
     timer?.();
 
     this.activeReconstructions.add(input.blockRootHex);
-    this.blobsAndProofsBuffers[freeIndex].inUse = true;
+    this.blobBuffers[freeIndex].inUse = true;
     const logCtx = {slot: input.slot, root: input.blockRootHex};
     this.logger.verbose("Trigger getBlobs for block", logCtx);
     let requestFailed = false;
@@ -108,7 +108,7 @@ export class GetBlobsTracker {
       this.seenDataColumnSidecars,
       input,
       this.metrics,
-      this.blobsAndProofsBuffers[freeIndex].buffers
+      this.blobBuffers[freeIndex].buffers
     )
       .then((result) => {
         this.logger.debug("getBlobs result for block", {...logCtx, result});
@@ -127,7 +127,7 @@ export class GetBlobsTracker {
       .finally(() => {
         this.logger.verbose("Completed getBlobs for block", logCtx);
         this.activeReconstructions.delete(input.blockRootHex);
-        this.blobsAndProofsBuffers[freeIndex].inUse = false;
+        this.blobBuffers[freeIndex].inUse = false;
         this.retryPendingTrigger(input, requestFailed);
       });
   }
