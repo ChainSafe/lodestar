@@ -66,7 +66,6 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       },
       seenBlock: vi.fn().mockReturnValue(false),
       seenPayloadEnvelope: vi.fn().mockReturnValue(false),
-      seenBlockInputCache: {hasVerifiedProposerSignature: vi.fn().mockReturnValue(false)},
       // messages of known blocks go to the validation queue, keep them there
       blsThreadPoolCanAcceptWork: vi.fn().mockReturnValue(false),
     } as unknown as IBeaconChain;
@@ -322,25 +321,23 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       expect(lastEnvelopeSlotSearch()).toMatchObject({slot: clockSlot});
     });
 
-    it("still holds the envelope of a block that is being imported, and expires it with its slot", () => {
+    it("still holds a vote waiting on the payload of an imported block, and expires it with its slot", () => {
       for (let i = 1; i <= MAX_BUFFERED_ROOTS_PER_SLOT; i++) {
         processExecutionPayload(i);
       }
       expect(bufferedBlockCount()).toBe(MAX_BUFFERED_ROOTS_PER_SLOT);
 
-      vi.mocked(chain.seenBlockInputCache.hasVerifiedProposerSignature).mockImplementation(
-        (root) => root === verifiedRootHex(0xdd)
-      );
-      processExecutionPayload(0xdd);
-      expect(bufferedBlockCount()).toBe(MAX_BUFFERED_ROOTS_PER_SLOT + 1);
-      // unverified roots still hit the budget
-      processExecutionPayload(0xde);
-      expect(bufferedBlockCount()).toBe(MAX_BUFFERED_ROOTS_PER_SLOT + 1);
+      vi.mocked(chain.forkChoice.hasBlockHexUnsafe).mockImplementation((root) => root === verifiedRootHex(0xdd));
+      processGloasAggregatePayloadPresent(0xdd);
+      expect(bufferedPayloadCount()).toBe(1);
+      // a root peers can choose still hits the budget
+      processGloasAggregatePayloadPresent(0xde);
+      expect(bufferedPayloadCount()).toBe(1);
 
       (processor as unknown as {onClockSlot: (slot: number) => void}).onClockSlot(
         clockSlot + MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE
       );
-      expect(bufferedBlockCount()).toBe(0);
+      expect(bufferedPayloadCount()).toBe(0);
     });
   });
 

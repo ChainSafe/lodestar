@@ -745,19 +745,6 @@ export class NetworkProcessor {
   }
 
   /**
-   * The per-slot root budgets bound roots chosen by peers. A root of an imported block or of a block whose proposer
-   * signature we verified cannot be chosen by a peer, so messages for it are not subject to these budgets. Otherwise a
-   * flood of random roots in the slot would drop the genuine messages of that block, such as its execution payload
-   * envelope arriving while the block is imported, or a PTC vote that is the last trigger to fetch a missed envelope.
-   * A block that is only cached, e.g. downloaded by root or range, does not count until it is verified.
-   */
-  private isVerifiedBlockRoot(root: RootHex): boolean {
-    return (
-      this.chain.forkChoice.hasBlockHexUnsafe(root) || this.chain.seenBlockInputCache.hasVerifiedProposerSignature(root)
-    );
-  }
-
-  /**
    * Cap distinct roots we emit an unknown-root search for, an already-tracked root (dedup) never counts as "too many".
    */
   private tooManySearchedRoots(slot: Slot, root: RootHex): boolean {
@@ -772,8 +759,9 @@ export class NetworkProcessor {
   tryReserveBufferedRoot(slot: Slot, root: RootHex): boolean {
     const roots = this.bufferedRootsBySlot.get(slot);
     if (roots?.has(root)) return true;
-    // a verified block root is still tracked so its messages expire with the slot, it only skips the budget
-    if ((roots?.size ?? 0) >= MAX_BUFFERED_ROOTS_PER_SLOT && !this.isVerifiedBlockRoot(root)) return false;
+    // an imported block root cannot be chosen by peers, it skips the budget but is still tracked so its messages expire
+    const overBudget = (roots?.size ?? 0) >= MAX_BUFFERED_ROOTS_PER_SLOT;
+    if (overBudget && !this.chain.forkChoice.hasBlockHexUnsafe(root)) return false;
     this.bufferedRootsBySlot.getOrDefault(slot).add(root);
     return true;
   }
@@ -787,7 +775,14 @@ export class NetworkProcessor {
     peerId: PeerIdStr | undefined,
     search: SearchUnknownRootTarget
   ): void {
-    if (!this.isVerifiedBlockRoot(slotRoot.root) && this.tooManySearchedRoots(slotRoot.slot, slotRoot.root)) return;
+    // The budget bounds roots chosen by peers, which an imported block root is not. A flood of random roots in the slot
+    // must not stop a PTC vote from triggering the lookup of the imported block's missing payload
+    if (
+      !this.chain.forkChoice.hasBlockHexUnsafe(slotRoot.root) &&
+      this.tooManySearchedRoots(slotRoot.slot, slotRoot.root)
+    ) {
+      return;
+    }
     switch (search.target) {
       case SearchTarget.Block:
         this.searchUnknownBlock(slotRoot, BlockInputSource.network_processor, peerId);

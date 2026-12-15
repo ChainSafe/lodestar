@@ -343,16 +343,6 @@ export class SeenBlockInput {
   }
 
   /**
-   * Check if a proposer signature has been verified for this block root in any slot still tracked.
-   */
-  hasVerifiedProposerSignature(blockRootHex: RootHex): boolean {
-    for (const seenMap of this.verifiedProposerSignatures.values()) {
-      if (seenMap.has(blockRootHex)) return true;
-    }
-    return false;
-  }
-
-  /**
    * Mark that the proposer signature for this slot and block root has been verified
    * so that we only verify it once per slot
    */
