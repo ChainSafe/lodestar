@@ -6,8 +6,10 @@
 //! 1) unverified contacts (bootnodes, inbound-only, or moved peers),
 //! 2) verified peers from oldest to newest.
 //!
+//! # How nodes are added
+//!
 //! A newcomer to a full bucket waits on that bucket's replacement list, newest first. Each member
-//! keeps a liveness count that revalidation raises on a pass and divides by 3 on a miss. A member
+//! keeps a liveness count that revalidation increases on a pass and divides by 3 on a miss. A member
 //! whose count reaches zero is evicted, and the newest replacement that fits the subnet limits
 //! takes its seat.
 //!
