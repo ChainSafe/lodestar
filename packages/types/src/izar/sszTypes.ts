@@ -16,8 +16,8 @@ import {
   MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_COMMITTEES_PER_SLOT,
   MAX_PROPOSER_SLASHINGS,
-  MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_VALIDATORS_PER_COMMITTEE,
+  MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
   MIN_SEED_LOOKAHEAD,
   PTC_SIZE_PQ,
@@ -36,8 +36,7 @@ import {ssz as primitiveSsz} from "../primitive/index.js";
 
 // biome-ignore lint/suspicious/noShadowRestrictedNames: We explicitly want `Boolean` name to be imported
 const {Boolean} = primitiveSsz;
-const {Bytes32, CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintNum64, ValidatorIndex} =
-  primitiveSsz;
+const {Bytes32, CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintNum64, ValidatorIndex} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));

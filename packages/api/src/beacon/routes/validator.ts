@@ -1,6 +1,7 @@
 import {ByteListType, ContainerType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkPostDeneb,
   ForkPostGloas,
   ForkPreDeneb,
@@ -485,7 +486,7 @@ export type Endpoints = {
         blinded_local?: boolean;
       };
     },
-    BlockContents | BlindedBeaconBlock,
+    BlockContents<ForkAll> | BlindedBeaconBlock,
     ProduceBlockV3Meta
   >;
 
