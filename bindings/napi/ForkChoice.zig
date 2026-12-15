@@ -344,7 +344,6 @@ fn anchorAncestors(array: js.Array, buffer: *[fork_choice.MAX_ANCHOR_ANCESTORS]f
 }
 
 fn bigintToU64(value: napi.Value) !u64 {
-    try js.BigInt.validateArg(value);
     return js_types.wrap(js.BigInt, value).toU64Exact();
 }
 

@@ -276,6 +276,11 @@ describe("ForkChoice", () => {
         Uint32Array.from([3])
       )
     ).toThrow("Overflow");
+
+    const numberSlot = {...data(0n, 0n, 1n), slot: 1 as unknown as bigint};
+    expect(() =>
+      forkChoice.onAttesterSlashing(numberSlot, Uint32Array.from([3]), numberSlot, Uint32Array.from([3]))
+    ).toThrow("BigIntExpected");
   });
 
   it("rejects a provider re-entering the store", () => {
