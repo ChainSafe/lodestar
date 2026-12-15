@@ -61,6 +61,32 @@ describe("simple block provider score tracking", () => {
     expect(store.dumpPeerScoreStats()).toHaveLength(0);
   });
 
+  it.for([
+    {disconnectAt: 1, expiresAt: 240},
+    {disconnectAt: 239, expiresAt: 244},
+  ])(
+    "inbound close at minute $disconnectAt leaves the peer cooling down until minute $expiresAt",
+    ({disconnectAt, expiresAt}, {onTestFinished}) => {
+      vi.useFakeTimers({now: 0});
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      const store = new PeerRpcScoreStore();
+      const peerId = peer.toString();
+      store.applyReconnectionCoolDown(peerId, GoodByeReasonCode.IRRELEVANT_NETWORK);
+
+      vi.setSystemTime(disconnectAt * 60_000);
+      const remainingMinutes = store.applyReconnectionCoolDown(peerId, GoodByeReasonCode.INBOUND_DISCONNECT);
+      vi.setSystemTime(expiresAt * 60_000 - 1);
+      store.update();
+      expect(store.isCoolingDown(peerId)).toBe(true);
+      vi.setSystemTime(expiresAt * 60_000);
+      expect(store.isCoolingDown(peerId)).toBe(false);
+      expect(remainingMinutes).toBe(expiresAt - disconnectAt);
+    }
+  );
+
   const timesToBan: [PeerAction, number][] = [
     [PeerAction.Fatal, 1],
     [PeerAction.LowToleranceError, 5],
@@ -110,6 +136,10 @@ describe("simple block provider score tracking", () => {
     const {scoreStore} = mockStore();
     scoreStore.applyAction(peer, PeerAction.Fatal, actionName);
     scoreStore.applyReconnectionCoolDown(peer.toString(), GoodByeReasonCode.INBOUND_DISCONNECT);
+    expect(scoreStore.dumpPeerScoreStats()[0]).toMatchObject({
+      lastUpdate: 30 * 60_000,
+      reconnectionCoolDownUntil: 5 * 60_000,
+    });
 
     vi.setSystemTime(30 * 60 * 1000);
     scoreStore.update();

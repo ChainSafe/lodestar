@@ -59,7 +59,7 @@ pub fn processWithdrawals(
         .{ @tagName(fork), num_withdrawals },
     );
     var expected_withdrawals_root: [32]u8 = undefined;
-    try types.capella.Withdrawals.hashTreeRoot(&expected_withdrawals_result.withdrawals, &expected_withdrawals_root);
+    try types.capella.Withdrawals.value.hashTreeRoot(&expected_withdrawals_result.withdrawals, &expected_withdrawals_root);
 
     if (!std.mem.eql(u8, &expected_withdrawals_root, &payload_withdrawals_root)) {
         try diagnostics.withdrawalsRootMismatch(
@@ -293,7 +293,7 @@ test "getExpectedWithdrawals counts swept validators without rebuilding validato
         }
 
         var root: Root = undefined;
-        try types.capella.Withdrawals.hashTreeRoot(&withdrawals_result.withdrawals, &root);
+        try types.capella.Withdrawals.value.hashTreeRoot(&withdrawals_result.withdrawals, &root);
         try processWithdrawals(.electra, state, withdrawals_result, root, null);
     }
 }

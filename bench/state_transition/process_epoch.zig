@@ -117,6 +117,7 @@ fn ProcessRegistryUpdatesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 cache,
                 null,
             ) catch unreachable;
@@ -448,6 +449,7 @@ fn ProcessEpochBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 &cache,
                 null,
             ) catch unreachable;
@@ -517,6 +519,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.config,
                 epoch_cache,
                 fork_state,
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 cache,
                 null,
             ) catch unreachable;
@@ -688,6 +691,13 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
 }
 
 var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);

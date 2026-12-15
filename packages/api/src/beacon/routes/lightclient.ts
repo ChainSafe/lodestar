@@ -1,4 +1,3 @@
-import {ListCompositeType, ValueOf} from "@chainsafe/ssz";
 import {BeaconConfig, ChainForkConfig, createBeaconConfig} from "@lodestar/config";
 import {NetworkName, genesisData} from "@lodestar/config/networks";
 import {ForkName, SLOTS_PER_EPOCH, ZERO_HASH} from "@lodestar/params";
@@ -11,20 +10,10 @@ import {
   ssz,
 } from "@lodestar/types";
 import {fromHex} from "@lodestar/utils";
-import {
-  EmptyArgs,
-  EmptyMeta,
-  EmptyMetaCodec,
-  EmptyRequest,
-  EmptyRequestCodec,
-  WithVersion,
-} from "../../utils/codecs.js";
+import {EmptyArgs, EmptyRequest, EmptyRequestCodec, WithVersion} from "../../utils/codecs.js";
 import {getPostAltairForkTypes, toForkName} from "../../utils/fork.js";
 import {Endpoint, RouteDefinitions, Schema} from "../../utils/index.js";
 import {MetaHeader, VersionCodec, VersionMeta} from "../../utils/metadata.js";
-
-export const HashListType = new ListCompositeType(ssz.Root, 10000);
-export type HashList = ValueOf<typeof HashListType>;
 
 export type Endpoints = {
   /**
@@ -75,17 +64,6 @@ export type Endpoints = {
     {params: {block_root: string}},
     LightClientBootstrap,
     VersionMeta
-  >;
-
-  /**
-   * Returns an array of sync committee hashes based on the provided period and count
-   */
-  getLightClientCommitteeRoot: Endpoint<
-    "GET",
-    {startPeriod: SyncPeriod; count: number},
-    {query: {start_period: number; count: number}},
-    HashList,
-    EmptyMeta
   >;
 };
 
@@ -223,19 +201,6 @@ export function getDefinitions(config: ChainForkConfig | BeaconConfig): RouteDef
       resp: {
         data: WithVersion((fork) => getPostAltairForkTypes(fork).LightClientBootstrap),
         meta: VersionCodec,
-      },
-    },
-    getLightClientCommitteeRoot: {
-      url: "/eth/v0/beacon/light_client/committee_root",
-      method: "GET",
-      req: {
-        writeReq: ({startPeriod, count}) => ({query: {start_period: startPeriod, count}}),
-        parseReq: ({query}) => ({startPeriod: query.start_period, count: query.count}),
-        schema: {query: {start_period: Schema.UintRequired, count: Schema.UintRequired}},
-      },
-      resp: {
-        data: HashListType,
-        meta: EmptyMetaCodec,
       },
     },
   };

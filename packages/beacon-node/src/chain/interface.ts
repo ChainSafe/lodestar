@@ -2,15 +2,19 @@ import {Type} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {CheckpointWithHex, IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {ForkPostGloas} from "@lodestar/params";
 import {EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {
   BeaconBlock,
   BlindedBeaconBlock,
   DataColumnSidecar,
   Epoch,
+  ExecutionPayloadEnvelope,
+  ExecutionRequests,
   Root,
   RootHex,
   SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   Slot,
   Status,
   UintNum64,
@@ -19,7 +23,6 @@ import {
   altair,
   capella,
   deneb,
-  gloas,
   phase0,
   rewards,
 } from "@lodestar/types";
@@ -247,11 +250,12 @@ export interface IBeaconChain {
     requests: {blockSlot: Slot; blockRootHex: RootHex}[],
     onMiss?: ReconstructMissPolicy
   ): Promise<(Uint8Array | null)[]>;
-  getExecutionPayloadEnvelope(
-    blockSlot: Slot,
-    blockRootHex: string
-  ): Promise<gloas.SignedExecutionPayloadEnvelope | null>;
-  getParentExecutionRequests(parentBlockSlot: Slot, parentBlockRootHex: RootHex): Promise<gloas.ExecutionRequests>;
+  getExecutionPayloadEnvelope(blockSlot: Slot, blockRootHex: string): Promise<SignedExecutionPayloadEnvelope | null>;
+  getParentExecutionRequests(
+    parentBlockSlot: Slot,
+    parentBlockRootHex: RootHex,
+    childSlot: Slot
+  ): Promise<ExecutionRequests<ForkPostGloas>>;
 
   produceCommonBlockBody(blockAttributes: BlockAttributes): Promise<CommonBlockBody>;
   produceBlock(blockAttributes: BlockAttributes & {commonBlockBodyPromise: Promise<CommonBlockBody>}): Promise<{
@@ -283,7 +287,8 @@ export interface IBeaconChain {
 
   getStatus(): Status;
 
-  recomputeForkChoiceHead(caller: ForkchoiceCaller): ProtoBlock;
+  /** Recompute the canonical head and process its change, `headState` is a candidate state for the new head */
+  recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock;
 
   /** When proposerBoostReorg is enabled, predict (as of the current slot) the head block a proposer would build on next slot */
   predictProposerHead(): ProtoBlock;
@@ -298,7 +303,7 @@ export interface IBeaconChain {
   updateAttachedValidators(epoch: Epoch, validatorIndices: ValidatorIndex[]): Promise<void>;
 
   persistBlock(data: BeaconBlock | BlindedBeaconBlock, suffix?: string): void;
-  persistExecutionPayloadEnvelope(envelope: gloas.ExecutionPayloadEnvelope): void;
+  persistExecutionPayloadEnvelope(envelope: ExecutionPayloadEnvelope): void;
   persistInvalidStateRoot(
     preState: IBeaconStateView,
     postState: IBeaconStateView,

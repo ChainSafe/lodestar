@@ -13,9 +13,6 @@ const BeaconState = @import("fork_types").BeaconState;
 const Slot = types.primitive.Slot.Type;
 const PendingAttestation = types.phase0.PendingAttestation.Type;
 
-pub const MAX_AGGREGATION_BITS =
-    preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT;
-
 pub fn processAttestationPhase0(
     allocator: Allocator,
     io: std.Io,
@@ -55,7 +52,7 @@ pub fn processAttestationPhase0(
         epoch_pending_attestations = try state.previousEpochPendingAttestations();
     }
 
-    if (!types.phase0.Checkpoint.equals(&data.source, &justified_checkpoint)) {
+    if (!types.phase0.Checkpoint.value.equals(&data.source, &justified_checkpoint)) {
         try Diagnostics.fail(
             diag,
             error.InvalidAttestationSourceNotEqualToJustifiedCheckpoint,
@@ -67,7 +64,7 @@ pub fn processAttestationPhase0(
 
     var indexed_attestation: types.phase0.IndexedAttestation.Type = undefined;
     try epoch_cache.computeIndexedAttestationPhase0(allocator, attestation, &indexed_attestation, diag);
-    defer types.phase0.IndexedAttestation.deinit(allocator, &indexed_attestation);
+    defer types.phase0.IndexedAttestation.value.deinit(allocator, &indexed_attestation);
 
     try validateIndexedAttestation(
         .phase0,
@@ -159,14 +156,6 @@ pub fn validateAttestation(
         }
 
         const aggregation_bits = &attestation.aggregation_bits;
-        if (aggregation_bits.bit_len > MAX_AGGREGATION_BITS) {
-            try Diagnostics.fail(
-                diag,
-                error.InvalidAttestationAggregationBitsTooLong,
-                "max={d} actual={d}",
-                .{ MAX_AGGREGATION_BITS, aggregation_bits.bit_len },
-            );
-        }
         // instead of implementing/calling getBeaconCommittees(slot, committee_indices.items), we call getBeaconCommittee(slot, index)
         var committee_offset: usize = 0;
         for (committee_indices) |committee_index| {

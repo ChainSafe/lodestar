@@ -29,6 +29,7 @@ import {
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
+  SignedExecutionPayloadEnvelope,
   WithOptionalBytes,
   deneb,
   fulu,
@@ -600,8 +601,14 @@ export function getBeaconBlockApi(
 
     async getBlockHeader({blockId}) {
       const {block, executionOptimistic, finalized} = await getBlockResponse(chain, blockId);
+      const header = toBeaconHeaderResponse(config, block, true);
+      const blockRoot = toRootHex(header.root);
+      // A block that is no longer in fork choice is served from the archive, which only holds canonical blocks
+      if (chain.forkChoice.hasBlockHex(blockRoot)) {
+        header.canonical = chain.forkChoice.getCanonicalBlockAtSlot(block.message.slot)?.blockRoot === blockRoot;
+      }
       return {
-        data: toBeaconHeaderResponse(config, block, true),
+        data: header,
         meta: {executionOptimistic, finalized},
       };
     },
@@ -703,7 +710,7 @@ export function getBeaconBlockApi(
       const seenTimestampSec = Date.now() / 1000;
 
       const blobDataIncluded = isSignedExecutionPayloadEnvelopeContents(signedEnvelopeOrContents);
-      let signedExecutionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope;
+      let signedExecutionPayloadEnvelope: SignedExecutionPayloadEnvelope;
       // Blobs and KZG proofs submitted alongside the envelope in the stateless flow
       let submittedContents: {kzgProofs: deneb.KZGProofs; blobs: deneb.Blobs} | null = null;
 
@@ -1084,12 +1091,12 @@ export function getBeaconBlockApi(
 
       // A Gloas checkpoint finalizes the payload its block builds on.
       const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-      const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-      if (!payloadFinalized && payload === null) {
+      const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+      if (!payloadFinalized && fullBlock === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
 
-      let data: Uint8Array | gloas.SignedExecutionPayloadEnvelope | null;
+      let data: Uint8Array | SignedExecutionPayloadEnvelope | null;
       try {
         data = context?.returnBytes
           ? await chain.getSerializedExecutionPayloadEnvelope(slot, blockRootHex)
@@ -1113,7 +1120,11 @@ export function getBeaconBlockApi(
 
       return {
         data,
-        meta: {executionOptimistic: payload !== null && isOptimisticBlock(payload), finalized, version: fork},
+        meta: {
+          executionOptimistic: fullBlock !== null && isOptimisticBlock(fullBlock),
+          finalized: payloadFinalized,
+          version: fork,
+        },
       };
     },
 
@@ -1124,6 +1135,13 @@ export function getBeaconBlockApi(
       const fork = config.getForkName(block.message.slot);
       const blockRoot = sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message);
       const blockRootHex = toRootHex(blockRoot);
+
+      if (isForkPostGloas(fork)) {
+        throw new ApiError(
+          400,
+          `Blob sidecars are not available for post-gloas fork=${fork}, slot=${block.message.slot}, use /eth/v1/beacon/blobs instead`
+        );
+      }
 
       let data: deneb.BlobSidecars;
 
@@ -1199,16 +1217,9 @@ export function getBeaconBlockApi(
         data = [];
       }
 
-      let payloadExecutionOptimistic = executionOptimistic;
-      if (isForkPostGloas(fork)) {
-        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
-      }
-
       return {
         data,
-        meta: {executionOptimistic: payloadExecutionOptimistic, finalized, version: fork},
+        meta: {executionOptimistic, finalized, version: fork},
       };
     },
 
@@ -1304,15 +1315,16 @@ export function getBeaconBlockApi(
       }
 
       let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
       if (isForkPostGloas(fork)) {
-        const payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const payload = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (payload === null || isOptimisticBlock(payload));
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {
         data: blobs,
-        meta: {executionOptimistic: payloadExecutionOptimistic, finalized},
+        meta: {executionOptimistic: payloadExecutionOptimistic, finalized: payloadFinalized},
       };
     },
   };

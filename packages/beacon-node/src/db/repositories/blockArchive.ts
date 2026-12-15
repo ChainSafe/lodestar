@@ -25,6 +25,8 @@ export type BlockArchiveBatchPutBinaryItem = KeyValue<Slot, Uint8Array> & {
   parentRoot: Root;
 };
 
+export type BlockArchiveMigrateItem = BlockArchiveBatchPutBinaryItem & {hotKey: Uint8Array};
+
 // The initial prune can span millions of slots. This bounds the slot index reads in flight and keeps each
 // delete batch at a few thousand keys, both tiny next to the block value batches in archiveBlocks
 const DELETE_RANGE_CHUNK_SIZE = 1000;
@@ -95,6 +97,15 @@ export class BlockArchiveRepository extends Repository<Slot, SignedBeaconBlock> 
       items.flatMap((item) => this.indexedBlockEntries(item)),
       this.dbReqOpts
     );
+  }
+
+  async batchArchiveAndDeleteHot(items: BlockArchiveMigrateItem[]): Promise<void> {
+    const batch: DbBatch<Uint8Array, Uint8Array> = [];
+    for (const item of items) {
+      for (const entry of this.indexedBlockEntries(item)) batch.push({type: "put", ...entry});
+      batch.push({type: "del", key: item.hotKey});
+    }
+    await this.db.batch(batch, this.dbReqOpts);
   }
 
   async delete(slot: Slot): Promise<void> {

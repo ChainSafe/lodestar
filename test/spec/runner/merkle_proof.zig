@@ -51,8 +51,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         fn init(allocator: std.mem.Allocator, dir: std.Io.Dir) !Self {
             var body = BeaconBlockBody.default_value;
             errdefer {
-                if (comptime @hasDecl(BeaconBlockBody, "deinit")) {
-                    BeaconBlockBody.deinit(allocator, &body);
+                if (comptime @hasDecl(BeaconBlockBody.value, "deinit")) {
+                    BeaconBlockBody.value.deinit(allocator, &body);
                 }
             }
             try loadSszValue(BeaconBlockBody, allocator, dir, "object.ssz_snappy", &body);
@@ -71,8 +71,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         fn deinit(self: *Self) void {
             self.expect_proof.deinit(self.allocator);
             self.actual_proof.deinit(self.allocator);
-            if (comptime @hasDecl(BeaconBlockBody, "deinit")) {
-                BeaconBlockBody.deinit(self.allocator, &self.body);
+            if (comptime @hasDecl(BeaconBlockBody.value, "deinit")) {
+                BeaconBlockBody.value.deinit(self.allocator, &self.body);
             }
         }
 
@@ -90,9 +90,9 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
             var actual_leaf: [32]u8 = undefined;
             if (is_fulu) {
-                try ct.deneb.BlobKzgCommitments.hashTreeRoot(&self.body.blob_kzg_commitments, &actual_leaf);
+                try ct.deneb.BlobKZGCommitments.value.hashTreeRoot(&self.body.blob_kzg_commitments, &actual_leaf);
             } else {
-                try KzgCommitment.hashTreeRoot(&self.body.blob_kzg_commitments.items[0], &actual_leaf);
+                try KzgCommitment.value.hashTreeRoot(&self.body.blob_kzg_commitments.items[0], &actual_leaf);
             }
 
             var pool = try Node.Pool.init(.{ .page_allocator = self.allocator, .allocator = self.allocator, .pool_size = 40_960 });

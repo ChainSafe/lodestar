@@ -166,7 +166,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             errdefer allocator.destroy(self.anchor_block);
             self.anchor_block.* = ForkTypes.BeaconBlock.default_value;
             try loadSszValue(ForkTypes.BeaconBlock, allocator, dir, "anchor_block.ssz_snappy", self.anchor_block);
-            errdefer ForkTypes.BeaconBlock.deinit(allocator, self.anchor_block);
+            errdefer ForkTypes.BeaconBlock.value.deinit(allocator, self.anchor_block);
 
             const block = @unionInit(AnyBeaconBlock, anyBlockVariant(fork), self.anchor_block);
             var anchor_root: Root = undefined;
@@ -194,7 +194,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             }
             self.checkpoint_states.deinit(self.allocator);
             self.payload_verdicts.deinit(self.allocator);
-            ForkTypes.BeaconBlock.deinit(self.allocator, self.anchor_block);
+            ForkTypes.BeaconBlock.value.deinit(self.allocator, self.anchor_block);
             self.allocator.destroy(self.anchor_block);
             self.anchor.deinit();
         }
@@ -466,13 +466,13 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             defer self.allocator.free(file);
             var sidecar = types.fulu.DataColumnSidecar.default_value;
             try loadSszValue(types.fulu.DataColumnSidecar, self.allocator, self.dir, file, &sidecar);
-            defer types.fulu.DataColumnSidecar.deinit(self.allocator, &sidecar);
+            defer types.fulu.DataColumnSidecar.value.deinit(self.allocator, &sidecar);
             if (sidecar.index >= preset_root.NUMBER_OF_COLUMNS) return error.DataUnavailable;
             const column_len = sidecar.column.items.len;
             if (column_len == 0 or column_len != sidecar.kzg_commitments.items.len or column_len != sidecar.kzg_proofs.items.len) return error.DataUnavailable;
             if (column_len != commitments) return error.DataUnavailable;
             var header_root: Root = undefined;
-            try types.phase0.BeaconBlockHeader.hashTreeRoot(&sidecar.signed_block_header.message, &header_root);
+            try types.phase0.BeaconBlockHeader.value.hashTreeRoot(&sidecar.signed_block_header.message, &header_root);
             if (!std.mem.eql(u8, &header_root, &block_root)) return error.DataUnavailable;
         }
 
@@ -481,7 +481,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             defer self.allocator.free(file);
             var attestation = ForkTypes.Attestation.default_value;
             try loadSszValue(ForkTypes.Attestation, self.allocator, self.dir, file, &attestation);
-            defer ForkTypes.Attestation.deinit(self.allocator, &attestation);
+            defer ForkTypes.Attestation.value.deinit(self.allocator, &attestation);
             try self.processAttestation(&attestation, false);
         }
 
@@ -522,7 +522,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             defer self.allocator.free(file);
             var slashing = ForkTypes.AttesterSlashing.default_value;
             try loadSszValue(ForkTypes.AttesterSlashing, self.allocator, self.dir, file, &slashing);
-            defer ForkTypes.AttesterSlashing.deinit(self.allocator, &slashing);
+            defer ForkTypes.AttesterSlashing.value.deinit(self.allocator, &slashing);
             try self.processAttesterSlashing(&slashing);
         }
 
@@ -580,7 +580,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             defer self.allocator.free(file);
             var signed = ForkTypes.SignedExecutionPayloadEnvelope.default_value;
             try loadSszValue(ForkTypes.SignedExecutionPayloadEnvelope, self.allocator, self.dir, file, &signed);
-            defer ForkTypes.SignedExecutionPayloadEnvelope.deinit(self.allocator, &signed);
+            defer ForkTypes.SignedExecutionPayloadEnvelope.value.deinit(self.allocator, &signed);
             const root = signed.message.beacon_block_root;
             const state = self.block_states.get(root) orelse return error.UnknownBlock;
             try self.verifyExecutionPayloadEnvelope(state, &signed);
@@ -608,7 +608,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 };
                 const domain = try state.config.getDomain(state_transition.computeEpochAtSlot(state_slot), constants.DOMAIN_BEACON_BUILDER, null);
                 var object_root: Root = undefined;
-                try ForkTypes.ExecutionPayloadEnvelope.hashTreeRoot(envelope, &object_root);
+                try ForkTypes.ExecutionPayloadEnvelope.value.hashTreeRoot(envelope, &object_root);
                 var signing_root: Root = undefined;
                 try state_transition.computeSigningRoot(types.primitive.Root, &object_root, domain, &signing_root);
                 const signature = bls.Signature.uncompress(&signed.signature) catch return error.InvalidEnvelopeSignature;
@@ -620,19 +620,19 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             try latest_block_header.toValue(undefined, &header);
             header.state_root = (try state.state.hashTreeRoot()).*;
             var header_root: Root = undefined;
-            try types.phase0.BeaconBlockHeader.hashTreeRoot(&header, &header_root);
+            try types.phase0.BeaconBlockHeader.value.hashTreeRoot(&header, &header_root);
             if (!std.mem.eql(u8, &header_root, &envelope.beacon_block_root)) return error.EnvelopeBlockRootMismatch;
             if (!std.mem.eql(u8, &envelope.parent_beacon_block_root, &header.parent_root)) return error.EnvelopeParentRootMismatch;
 
             var bid = ForkTypes.ExecutionPayloadBid.default_value;
-            defer ForkTypes.ExecutionPayloadBid.deinit(self.allocator, &bid);
+            defer ForkTypes.ExecutionPayloadBid.value.deinit(self.allocator, &bid);
             try typed.inner.getValue(self.allocator, "latest_execution_payload_bid", &bid);
             if (envelope.builder_index != bid.builder_index) return error.EnvelopeBuilderMismatch;
             if (!std.mem.eql(u8, &payload.prev_randao, &bid.prev_randao)) return error.EnvelopePrevRandaoMismatch;
             if (payload.gas_limit != bid.gas_limit) return error.EnvelopeGasLimitMismatch;
             if (!std.mem.eql(u8, &payload.block_hash, &bid.block_hash)) return error.EnvelopeBlockHashMismatch;
             var requests_root: Root = undefined;
-            try ForkTypes.ExecutionRequests.hashTreeRoot(&envelope.execution_requests, &requests_root);
+            try ForkTypes.ExecutionRequests.value.hashTreeRoot(&envelope.execution_requests, &requests_root);
             if (!std.mem.eql(u8, &requests_root, &bid.execution_requests_root)) return error.EnvelopeRequestsMismatch;
 
             if (payload.slot_number != state_slot) return error.EnvelopeSlotMismatch;
@@ -640,7 +640,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             if (!std.mem.eql(u8, &payload.parent_hash, latest_block_hash)) return error.EnvelopeParentHashMismatch;
             if (payload.timestamp != self.store.slotStartMs(state_slot) / 1000) return error.EnvelopeTimestampMismatch;
             var withdrawals_root: Root = undefined;
-            try ForkTypes.Withdrawals.hashTreeRoot(&payload.withdrawals, &withdrawals_root);
+            try ForkTypes.Withdrawals.value.hashTreeRoot(&payload.withdrawals, &withdrawals_root);
             const expected_withdrawals_root = try typed.inner.getFieldRoot("payload_expected_withdrawals");
             if (!std.mem.eql(u8, &withdrawals_root, expected_withdrawals_root)) return error.EnvelopeWithdrawalsMismatch;
         }

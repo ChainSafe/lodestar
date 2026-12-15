@@ -576,7 +576,7 @@ export class EpochCache {
     // warning: pubkey cache is not copied, it is shared, as eth1 is not expected to reorder validators.
     // Shallow copy all data from current epoch context to the next
     // All data is completely replaced, or only-appended
-    return new EpochCache({
+    const epochCache = new EpochCache({
       config: this.config,
       // Common append-only structures shared with all states, no need to clone
       pubkeyCache: this.pubkeyCache,
@@ -617,6 +617,7 @@ export class EpochCache {
       epoch: this.epoch,
       syncPeriod: this.syncPeriod,
     });
+    return epochCache;
   }
 
   /**
