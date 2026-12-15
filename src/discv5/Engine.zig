@@ -169,7 +169,7 @@ pub fn randomRequestId(self: *Engine) message.RequestId {
 
 pub fn nextDeadlineMs(self: *const Engine) ?u64 {
     const calls = self.calls.nextDeadlineMs();
-    const channel = self.channel.nextDeadlineMs();
+    const channel = self.channel.sessions.nextDeadlineMs();
     return if (calls) |value| @min(value, channel orelse value) else channel;
 }
 
@@ -344,7 +344,8 @@ pub fn expire(
     now_ms: u64,
     expired_calls_out: []ActiveCalls.Expired,
 ) usize {
-    _ = self.channel.expire(now_ms);
+    _ = self.channel.sessions.expireChallenges(now_ms);
+    _ = self.channel.sessions.expireSessions(now_ms);
     return self.calls.expire(now_ms, expired_calls_out);
 }
 

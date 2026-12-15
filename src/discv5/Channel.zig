@@ -12,7 +12,6 @@ const packet = @import("wire/packet.zig");
 
 local_key: crypto.KeyPair,
 local_record: enr.Record,
-config: Config,
 sessions: SessionStore,
 
 pub const Error = crypto.Error || packet.Error || error{
@@ -22,7 +21,7 @@ pub const Error = crypto.Error || packet.Error || error{
     StaleLocalRecord,
 };
 
-pub const InitError = SessionStore.InitError || error{ InvalidLocalRecord, InvalidTimeout };
+pub const InitError = SessionStore.InitError || error{InvalidLocalRecord};
 
 const IdentityError = enr.Error || error{
     InvalidRemoteRecord,
@@ -30,13 +29,6 @@ const IdentityError = enr.Error || error{
 };
 
 pub const KnownIdentity = SessionStore.KnownIdentity;
-
-pub const Config = struct {
-    session_capacity: usize,
-    challenge_capacity: usize,
-    challenge_timeout_ms: u64,
-    session_idle_timeout_ms: u64,
-};
 
 const sessionless_message: [28]u8 = @splat(0);
 
@@ -70,11 +62,6 @@ pub const HandshakeArgs = struct {
     now_ms: u64,
 };
 
-pub const Expired = struct {
-    challenges: usize,
-    sessions: usize,
-};
-
 pub const Scratch = struct {
     packet_decode: packet.DecodeScratch = .{},
     packet_decrypt: packet.DecryptScratch = .{},
@@ -92,17 +79,14 @@ pub fn init(
     allocator: std.mem.Allocator,
     local_key: crypto.KeyPair,
     local_record: enr.Record,
-    config: Config,
+    config: SessionStore.Config,
 ) InitError!void {
     const public_key = crypto.compressedPublicKey(&local_key);
     if (!std.mem.eql(u8, &public_key, &local_record.public_key))
         return error.InvalidLocalRecord;
-    if (config.challenge_timeout_ms == 0 or config.session_idle_timeout_ms == 0)
-        return error.InvalidTimeout;
-    try self.sessions.init(allocator, config.session_capacity, config.challenge_capacity);
+    try self.sessions.init(allocator, config);
     self.local_key = local_key;
     self.local_record = local_record;
-    self.config = config;
 }
 
 pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
@@ -333,20 +317,6 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
     return .{ .packet_length = @intCast(encoded.len), .nonce = nonce };
 }
 
-pub fn expire(self: *Channel, now_ms: u64) Expired {
-    return .{
-        .challenges = self.sessions.expireChallenges(now_ms, self.config.challenge_timeout_ms),
-        .sessions = self.sessions.expireSessions(now_ms, self.config.session_idle_timeout_ms),
-    };
-}
-
-pub fn nextDeadlineMs(self: *const Channel) ?u64 {
-    return self.sessions.nextDeadlineMs(
-        self.config.challenge_timeout_ms,
-        self.config.session_idle_timeout_ms,
-    );
-}
-
 /// Verifies a decoded `.handshake` packet against `pending`, the live challenge for its sender,
 /// derives and installs the new session, and decrypts the carried request. Plaintext borrows
 /// `scratch.packet_decrypt` until the next decrypt.
@@ -403,7 +373,7 @@ pub fn receiveHandshake(
 /// Returns the live WHOAREYOU challenge for `peer`, pruning it if expired.
 pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.Challenge {
     const pending = self.sessions.findChallenge(peer) orelse return null;
-    if (now_ms >= pending.sent_at_ms +| self.config.challenge_timeout_ms) {
+    if (now_ms >= pending.sent_at_ms +| self.sessions.challenge_timeout_ms) {
         self.sessions.removeChallenge(pending);
         return null;
     }
