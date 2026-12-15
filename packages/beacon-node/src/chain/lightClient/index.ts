@@ -311,6 +311,14 @@ export class LightClientServer {
   private emittedFinalitySlot: Slot | null = null;
   private emittedFinalitySupermajority = false;
 
+  /**
+   * Highest updates forwarded on gossip, either published by this node or accepted from a peer.
+   * Gossip validation ignores updates that are not newer than these, which is a different check
+   * than comparing against the locally computed updates above.
+   */
+  private forwardedFinality: {finalizedSlot: Slot; supermajority: boolean} | null = null;
+  private forwardedOptimisticSlot: Slot | null = null;
+
   constructor(
     private readonly opts: LightClientServerOpts,
     modules: LightClientServerModules
@@ -548,6 +556,43 @@ export class LightClientServer {
 
   getFinalityUpdate(): LightClientFinalityUpdate | null {
     return this.finalized;
+  }
+
+  /**
+   * Returns true if `update` is newer than all finality updates forwarded on gossip: its finalized slot is
+   * greater, or equal with supermajority sync committee participation while the forwarded one had none
+   */
+  isFinalityUpdateNewerThanForwarded(update: LightClientFinalityUpdate): boolean {
+    if (this.forwardedFinality === null) return true;
+    const finalizedSlot = update.finalizedHeader.beacon.slot;
+    if (finalizedSlot !== this.forwardedFinality.finalizedSlot) {
+      return finalizedSlot > this.forwardedFinality.finalizedSlot;
+    }
+    return !this.forwardedFinality.supermajority && hasSupermajority(update.syncAggregate);
+  }
+
+  onFinalityUpdateForwarded(update: LightClientFinalityUpdate): void {
+    const finalizedSlot = update.finalizedHeader.beacon.slot;
+    const supermajority = hasSupermajority(update.syncAggregate);
+    if (this.forwardedFinality === null || finalizedSlot > this.forwardedFinality.finalizedSlot) {
+      this.forwardedFinality = {finalizedSlot, supermajority};
+    } else if (finalizedSlot === this.forwardedFinality.finalizedSlot && supermajority) {
+      this.forwardedFinality.supermajority = true;
+    }
+  }
+
+  /**
+   * Returns true if `update` is newer than all optimistic updates forwarded on gossip: its attested slot is greater
+   */
+  isOptimisticUpdateNewerThanForwarded(update: LightClientOptimisticUpdate): boolean {
+    return this.forwardedOptimisticSlot === null || update.attestedHeader.beacon.slot > this.forwardedOptimisticSlot;
+  }
+
+  onOptimisticUpdateForwarded(update: LightClientOptimisticUpdate): void {
+    const attestedSlot = update.attestedHeader.beacon.slot;
+    if (this.forwardedOptimisticSlot === null || attestedSlot > this.forwardedOptimisticSlot) {
+      this.forwardedOptimisticSlot = attestedSlot;
+    }
   }
 
   /**
@@ -1077,6 +1122,11 @@ function isSameServedUpdate(
 
 export function sumBits(bits: BitArray): number {
   return bits.getTrueBitIndexes().length;
+}
+
+/** Supermajority (> 2/3) sync committee participation */
+function hasSupermajority(syncAggregate: altair.SyncAggregate): boolean {
+  return sumBits(syncAggregate.syncCommitteeBits) * 3 > SYNC_COMMITTEE_SIZE * 2;
 }
 
 export function blockToLightClientHeader(fork: ForkName, block: BeaconBlock<ForkPostAltair>): LightClientHeader {

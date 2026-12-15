@@ -124,14 +124,6 @@
         payload_status: PayloadStatus  # One of PAYLOAD_STATUS_* values
     </spec>
 
-- name: GetInclusionListResponse#heze
-  sources: []
-  spec: |
-    <spec dataclass="GetInclusionListResponse" fork="heze" hash="2d1de077">
-    class GetInclusionListResponse:
-        inclusion_list_transactions: Sequence[Transaction]
-    </spec>
-
 - name: GetPayloadResponse#bellatrix
   sources:
     - file: packages/beacon-node/src/execution/engine/types.ts
@@ -202,25 +194,6 @@
         # [Modified in Fulu:EIP7594]
         blobs_bundle: BlobsBundle
         execution_requests: Sequence[bytes]
-    </spec>
-
-- name: InclusionListEntry#heze
-  sources: []
-  spec: |
-    <spec dataclass="InclusionListEntry" fork="heze" hash="a9d09dc2">
-    @dataclass(eq=True, frozen=True)
-    class InclusionListEntry:
-        signed_inclusion_list: SignedInclusionList
-        timely: bool
-    </spec>
-
-- name: InclusionListStore#heze
-  sources: []
-  spec: |
-    <spec dataclass="InclusionListStore" fork="heze" hash="bd9d1c07">
-    class InclusionListStore:
-        inclusion_lists: defaultdict[tuple[Slot, Root], dict[ValidatorIndex, InclusionListEntry]]
-        equivocators: defaultdict[tuple[Slot, Root], set[ValidatorIndex]]
     </spec>
 
 - name: LatestMessage#phase0
@@ -368,22 +341,6 @@
         target_gas_limit: Uint64
     </spec>
 
-- name: PayloadAttributes#heze
-  sources: []
-  spec: |
-    <spec dataclass="PayloadAttributes" fork="heze" hash="c1298bc5">
-    class PayloadAttributes:
-        timestamp: Uint64
-        prev_randao: Bytes32
-        suggested_fee_recipient: ExecutionAddress
-        withdrawals: Sequence[Withdrawal]
-        parent_beacon_block_root: Root
-        slot_number: Uint64
-        target_gas_limit: Uint64
-        # [New in Heze:EIP7805]
-        inclusion_list_transactions: Sequence[Transaction]
-    </spec>
-
 - name: Seen#altair
   sources: []
   spec: |
@@ -521,33 +478,6 @@
         proposer_preferences: dict[tuple[Slot, Root], ProposerPreferences]
     </spec>
 
-- name: Seen#heze
-  sources: []
-  spec: |
-    <spec dataclass="Seen" fork="heze" hash="95de7860">
-    class Seen:
-        proposer_slots: set[tuple[Slot, ValidatorIndex]]
-        aggregator_epochs: set[tuple[Epoch, ValidatorIndex]]
-        aggregate_data_roots: dict[tuple[Root, CommitteeIndex], set[tuple[bool, ...]]]
-        voluntary_exit_indices: set[ValidatorIndex]
-        proposer_slashing_indices: set[ValidatorIndex]
-        attester_slashing_indices: set[ValidatorIndex]
-        attestation_validator_epochs: set[tuple[Epoch, ValidatorIndex]]
-        sync_contribution_aggregator_slots: set[tuple[Slot, ValidatorIndex, Uint64]]
-        sync_contribution_data: dict[tuple[Slot, Root, Uint64], set[tuple[bool, ...]]]
-        sync_message_validator_slots: set[tuple[Slot, ValidatorIndex, Uint64]]
-        bls_to_execution_change_indices: set[ValidatorIndex]
-        data_column_sidecar_tuples: set[tuple[Root, ColumnIndex]]
-        execution_payloads: dict[Hash32, ExecutionPayload]
-        execution_payload_envelopes: set[tuple[Root, BuilderIndex]]
-        payload_attestation_validators: set[tuple[Slot, ValidatorIndex]]
-        execution_payload_bid_counts: Counter[tuple[Slot, Hash32, Root, BuilderIndex]]
-        best_execution_payload_bid: dict[tuple[Slot, Hash32, Root], Gwei]
-        proposer_preferences: dict[tuple[Slot, Root], ProposerPreferences]
-        # [New in Heze:EIP7805]
-        inclusion_list_counts: Counter[tuple[Slot, Root, ValidatorIndex]]
-    </spec>
-
 - name: Store#phase0
   sources:
     - file: packages/fork-choice/src/forkChoice/store.ts
@@ -603,30 +533,4 @@
         payload_timeliness_vote: dict[Root, list[Boolean | None]]
         # [New in Gloas:EIP7732]
         payload_data_availability_vote: dict[Root, list[Boolean | None]]
-    </spec>
-
-- name: Store#heze
-  sources: []
-  spec: |
-    <spec dataclass="Store" fork="heze" hash="4e71d490">
-    class Store:
-        time_ms: Uint64
-        genesis_time_ms: Uint64
-        justified_checkpoint: Checkpoint
-        finalized_checkpoint: Checkpoint
-        unrealized_justified_checkpoint: Checkpoint
-        unrealized_finalized_checkpoint: Checkpoint
-        proposer_boost_root: Root
-        equivocating_indices: set[ValidatorIndex]
-        blocks: dict[Root, BeaconBlock]
-        block_states: dict[Root, BeaconState]
-        block_timeliness: dict[Root, list[bool]]
-        checkpoint_states: dict[Checkpoint, BeaconState]
-        latest_messages: dict[ValidatorIndex, LatestMessage]
-        unrealized_justifications: dict[Root, Checkpoint]
-        payloads: dict[Root, ExecutionPayloadEnvelope]
-        payload_timeliness_vote: dict[Root, list[Boolean | None]]
-        payload_data_availability_vote: dict[Root, list[Boolean | None]]
-        # [New in Heze:EIP7805]
-        payload_inclusion_list_satisfaction: dict[Root, bool]
     </spec>

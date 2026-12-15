@@ -110,8 +110,8 @@ export class ForkChoiceExecutionEngine {
     return this.engine.getPayload(...args);
   }
 
-  getPayloadBodiesByHashV2(blockHashes: DATA[]): Promise<(ExecutionPayloadBodyV2 | null)[]> {
-    return this.engine.getPayloadBodiesByHashV2(blockHashes);
+  getPayloadBodiesByHashV2(blockHashes: DATA[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]> {
+    return this.engine.getPayloadBodiesByHashV2(blockHashes, fork);
   }
 
   getBlobs(
