@@ -207,3 +207,18 @@ test "reading a session key does not protect it from eviction" {
     try std.testing.expect(table.hasSession(fakeEndpoint(2, 9_002)));
     try std.testing.expect(table.hasSession(fakeEndpoint(3, 9_003)));
 }
+
+test "removing a challenge that is not last keeps the other pending challenges" {
+    var table: SessionStore = undefined;
+    try table.init(std.testing.allocator, 1, 3);
+    defer table.deinit(std.testing.allocator);
+    for ([_]u8{ 1, 2, 3 }) |id| {
+        try std.testing.expect(table.putChallenge(fakeEndpoint(id, 9_000 + @as(u16, id)), &@as([63]u8, @splat(id)), null, @as(u64, id) * 10));
+    }
+    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(15, 5));
+    try std.testing.expect(table.findChallenge(fakeEndpoint(1, 9_001)) == null);
+    try std.testing.expectEqual(@as([63]u8, @splat(3)), table.findChallenge(fakeEndpoint(3, 9_003)).?.data);
+    table.removeChallenge(table.findChallenge(fakeEndpoint(3, 9_003)).?);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(3, 9_003)) == null);
+    try std.testing.expectEqual(@as([63]u8, @splat(2)), table.findChallenge(fakeEndpoint(2, 9_002)).?.data);
+}
