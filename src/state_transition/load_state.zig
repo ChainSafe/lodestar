@@ -117,7 +117,7 @@ fn loadStateForFork(
     if (!canReuseField(seed_state, StateST, "validators")) {
         const migrated_view = try StateST.TreeView.fromBytes(allocator, pool, state_bytes);
         errdefer migrated_view.deinit();
-        const modified = try findModifiedAndAppendedValidators(allocator, seed_state, new_validators_bytes, seed_validators_bytes, diag);
+        const modified = try findModifiedAndAppendedValidators(allocator, seed_state, StateST.getFieldType("validators").Element.fixed_size, new_validators_bytes, seed_validators_bytes, diag);
         return .{ .state = @unionInit(AnyBeaconState, @tagName(out_fork), migrated_view), .modified_validators = modified };
     }
 
@@ -223,34 +223,35 @@ fn loadValidators(
     seed_state_validators_bytes: ?[]const u8,
     diag: ?*Diagnostics,
 ) ![]ValidatorIndex {
-    if (new_validators_bytes.len % types.phase0.Validator.fixed_size != 0) try Diagnostics.fail(
+    const Validators = StateST.getFieldType("validators");
+    const validator_size = Validators.Element.fixed_size;
+    if (new_validators_bytes.len % validator_size != 0) try Diagnostics.fail(
         diag,
         error.InvalidSize,
         "field=validators element_size={d} bytes={d}",
-        .{ types.phase0.Validator.fixed_size, new_validators_bytes.len },
+        .{ validator_size, new_validators_bytes.len },
     );
     if (seed_state_validators_bytes) |bytes| {
-        if (bytes.len % types.phase0.Validator.fixed_size != 0) try Diagnostics.fail(
+        if (bytes.len % validator_size != 0) try Diagnostics.fail(
             diag,
             error.InvalidSize,
             "field=seed_validators element_size={d} bytes={d}",
-            .{ types.phase0.Validator.fixed_size, bytes.len },
+            .{ validator_size, bytes.len },
         );
     }
 
-    const Validators = StateST.getFieldType("validators");
     const seed_validators = try Validators.TreeView.init(allocator, pool, seed_validators_node);
     defer seed_validators.deinit();
 
     const seed_count = try seed_validators.length();
-    const new_count = new_validators_bytes.len / types.phase0.Validator.fixed_size;
+    const new_count = new_validators_bytes.len / validator_size;
     const min_count = @min(seed_count, new_count);
     if (seed_state_validators_bytes) |bytes| {
-        if (bytes.len / types.phase0.Validator.fixed_size < min_count) try Diagnostics.fail(
+        if (bytes.len / validator_size < min_count) try Diagnostics.fail(
             diag,
             error.InvalidSize,
             "field=seed_validators required_count={d} actual_count={d}",
-            .{ min_count, bytes.len / types.phase0.Validator.fixed_size },
+            .{ min_count, bytes.len / validator_size },
         );
     }
 
@@ -275,10 +276,10 @@ fn loadValidators(
     var modified_validators: std.ArrayList(ValidatorIndex) = .empty;
     errdefer modified_validators.deinit(allocator);
 
-    const old_validators_slice = seed_bytes[0 .. min_count * types.phase0.Validator.fixed_size];
-    const new_validators_slice = new_validators_bytes[0 .. min_count * types.phase0.Validator.fixed_size];
+    const old_validators_slice = seed_bytes[0 .. min_count * validator_size];
+    const new_validators_slice = new_validators_bytes[0 .. min_count * validator_size];
     try findModifiedIndices(
-        types.phase0.Validator.fixed_size,
+        validator_size,
         allocator,
         old_validators_slice,
         new_validators_slice,
@@ -315,17 +316,23 @@ fn loadValidators(
 fn findModifiedAndAppendedValidators(
     allocator: Allocator,
     seed_state: *AnyBeaconState,
+    comptime element_size: usize,
     new_bytes: []const u8,
     seed_bytes_opt: ?[]const u8,
     diag: ?*Diagnostics,
 ) ![]ValidatorIndex {
-    const element_size = types.phase0.Validator.fixed_size;
     if (new_bytes.len % element_size != 0) try Diagnostics.fail(
         diag,
         error.InvalidSize,
         "field=validators element_size={d} bytes={d}",
         .{ element_size, new_bytes.len },
     );
+    // Validators of another record layout share no bytes with the seed's: all are new
+    if (seed_state.forkSeq() == .izar or element_size != types.phase0.Validator.fixed_size) {
+        const all = try allocator.alloc(ValidatorIndex, new_bytes.len / element_size);
+        for (all, 0..) |*index, i| index.* = @intCast(i);
+        return all;
+    }
     var validators = try seed_state.validators();
     const old_count = try validators.length();
     const new_count = new_bytes.len / element_size;
@@ -450,10 +457,10 @@ fn applyModifiedValidators(
 ) !void {
     for (modified_validators) |validator_index| {
         const i: usize = @intCast(validator_index);
-        const start = i * types.phase0.Validator.fixed_size;
-        const new_bytes = new_validators_bytes[start .. start + types.phase0.Validator.fixed_size];
+        const start = i * Validators.Element.fixed_size;
+        const new_bytes = new_validators_bytes[start .. start + Validators.Element.fixed_size];
 
-        const new_validator = try types.phase0.Validator.TreeView.fromBytes(allocator, pool, new_bytes);
+        const new_validator = try Validators.Element.TreeView.fromBytes(allocator, pool, new_bytes);
         errdefer new_validator.deinit();
 
         try migrated_validators.set(i, new_validator);
@@ -474,10 +481,10 @@ fn appendNewValidators(
 ) !void {
     var idx: usize = start_index;
     while (idx < end_index) : (idx += 1) {
-        const start = idx * types.phase0.Validator.fixed_size;
-        const new_bytes = new_validators_bytes[start .. start + types.phase0.Validator.fixed_size];
+        const start = idx * Validators.Element.fixed_size;
+        const new_bytes = new_validators_bytes[start .. start + Validators.Element.fixed_size];
 
-        const validator = try types.phase0.Validator.TreeView.fromBytes(allocator, pool, new_bytes);
+        const validator = try Validators.Element.TreeView.fromBytes(allocator, pool, new_bytes);
         errdefer validator.deinit();
 
         try migrated_validators.push(validator);

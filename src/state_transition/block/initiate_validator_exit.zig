@@ -36,7 +36,7 @@ pub fn initiateValidatorExit(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     pq_registration_positions: *PqRegistrationPositionsCache,
-    validator: *types.phase0.Validator.TreeView,
+    validator: anytype,
     validator_index: types.primitive.ValidatorIndex.Type,
     diag: ?*Diagnostics,
 ) !void {
@@ -75,5 +75,6 @@ pub fn initiateValidatorExit(
         try Diagnostics.fail(diag, error.Overflow, "validator_index={d} exit_epoch={d} min_validator_withdrawability_delay={d}", .{ validator_index, exit_epoch, delay });
     try validator.set("withdrawable_epoch", withdrawable_epoch);
 
-    try removeValidatorPqRegistration(fork, state, pq_registration_positions, validator_index);
+    // [Modified in PQ:EIP8530] an exit no longer removes the PQ registration
+    if (comptime fork.lt(.izar)) try removeValidatorPqRegistration(fork, state, pq_registration_positions, validator_index);
 }

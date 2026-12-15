@@ -24,7 +24,11 @@ pub fn processSlashings(
         return empty_penalties;
     }
     std.debug.assert(slashing_penalties.len == cache.indices_to_slash.items.len);
-    const total_balance_by_increment = cache.total_active_stake_by_increment;
+    // From Izar the total active balance is the stake of the current epoch's attesting set
+    const total_balance_by_increment = if (comptime fork.gte(.izar))
+        (cache.izar orelse return error.MissingAttestingSets).curr_attesting_balance
+    else
+        cache.total_active_stake_by_increment;
     const proportional_slashing_multiplier: u64 =
         if (comptime fork == .phase0)
             PROPORTIONAL_SLASHING_MULTIPLIER

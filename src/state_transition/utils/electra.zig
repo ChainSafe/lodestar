@@ -5,6 +5,7 @@ const GENESIS_SLOT = c.GENESIS_SLOT;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
 const ct = @import("consensus_types");
+const pq = @import("pq.zig");
 
 pub const WithdrawalCredentials = ct.primitive.Root.Type;
 const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
@@ -32,7 +33,13 @@ pub fn switchToCompoundingValidator(comptime fork: ForkSeq, state: *BeaconState(
     try validator.setValue("withdrawal_credentials", &new_withdrawal_credentials);
 
     var pubkey: ct.primitive.BLSPubkey.Type = undefined;
-    try validator.getValue(undefined, "pubkey", &pubkey);
+    if (comptime fork.gte(.izar)) {
+        var xmss_pubkey: pq.XmssPubkey = undefined;
+        try validator.getValue(undefined, "pubkey", &xmss_pubkey);
+        pubkey = pq.requestPubkey(&xmss_pubkey);
+    } else {
+        try validator.getValue(undefined, "pubkey", &pubkey);
+    }
 
     try queueExcessActiveBalance(
         fork,
@@ -60,8 +67,8 @@ pub fn queueExcessActiveBalance(
             .pubkey = pubkey,
             .withdrawal_credentials = withdrawal_credentials.*,
             .amount = excess_balance,
-            // Use bls.G2_POINT_AT_INFINITY as a signature field placeholder
-            .signature = G2_POINT_AT_INFINITY,
+            // Use bls.G2_POINT_AT_INFINITY as a signature field placeholder, zero bytes from Izar
+            .signature = if (comptime fork.gte(.izar)) @splat(0) else G2_POINT_AT_INFINITY,
             //  Use GENESIS_SLOT to distinguish from a pending deposit request
             .slot = GENESIS_SLOT,
         };

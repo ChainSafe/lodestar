@@ -3,6 +3,7 @@ const diagnostics = @import("../diagnostics.zig");
 const Diagnostics = diagnostics.Diagnostics;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const BeaconState = @import("fork_types").BeaconState;
+const ForkTypes = @import("fork_types").ForkTypes;
 const types = @import("consensus_types");
 const Root = types.primitive.Root.Type;
 const preset = @import("preset").preset;
@@ -153,7 +154,7 @@ pub fn getExpectedWithdrawals(
                 break;
             }
 
-            var validator: types.phase0.Validator.Type = undefined;
+            var validator: ForkTypes(fork).Validator.Type = undefined;
             try validators.getValue(undefined, withdrawal.validator_index, &validator);
 
             const total_withdrawn = try withdrawnSoFar(withdrawals_result.withdrawals.items, withdrawal.validator_index);

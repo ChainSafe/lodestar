@@ -163,7 +163,8 @@ pub fn removeValidatorPqRegistration(
     pq_registration_positions: *PqRegistrationPositionsCache,
     validator_index: ct.primitive.ValidatorIndex.Type,
 ) !void {
-    if (comptime fork.lt(.heze)) return;
+    // [Modified in PQ:EIP8530] Izar holds no PQ registrations
+    if (comptime fork.lt(.heze) or fork.gte(.izar)) return;
     const position = (try positionsRc(fork, pq_registration_positions, state)).instance.get(validator_index) orelse return;
 
     const positions_rc = try mutablePositionsRc(fork, pq_registration_positions, state);
@@ -193,9 +194,9 @@ pub fn removeValidatorPqRegistration(
 pub fn removeBuilderPqRegistration(
     comptime fork: ForkSeq,
     state: *BeaconState(fork),
-    builder_pubkey: *const ct.primitive.BLSPubkey.Type,
+    builder_pubkey: anytype,
 ) !void {
-    if (comptime fork.lt(.heze)) return;
+    if (comptime fork.lt(.heze) or fork.gte(.izar)) return;
 
     var registrations = try state.inner.get("builder_pq_registrations");
     try registrations.commit();

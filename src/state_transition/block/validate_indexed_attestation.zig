@@ -7,6 +7,11 @@ const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getIndexedAttestationSignatureSet = @import("../signature_sets/indexed_attestation.zig").getIndexedAttestationSignatureSet;
+const c = @import("constants");
+const types = @import("consensus_types");
+const pq = @import("../utils/pq.zig");
+const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
+const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 
 pub fn validateIndexedAttestation(
     comptime fork: ForkSeq,
@@ -43,6 +48,26 @@ pub fn validateIndexedAttestation(
     const highest = indices[indices.len - 1];
     if (highest >= validators_count) {
         try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices validator_index={d} validator_count={d}", .{ highest, validators_count });
+    }
+    if (comptime fork.gte(.izar)) {
+        // [Modified in PQ:EIP8530:EIP8558] One XMSS signature for each index, in the same order.
+        // The count is checked even when signatures are not verified.
+        const signatures = indexed_attestation.signature.items;
+        if (signatures.len != indices.len) {
+            try Diagnostics.fail(diag, invalid, field ++ ".signature indices={d} signatures={d}", .{ indices.len, signatures.len });
+        }
+        if (!verify_signature) return;
+        const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_ATTESTER, computeStartSlotAtEpoch(indexed_attestation.data.target.epoch));
+        var signing_root: [32]u8 = undefined;
+        try computeSigningRoot(types.phase0.AttestationData, &indexed_attestation.data, domain, &signing_root);
+        for (indices, signatures) |index, *signature| {
+            const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, index) orelse
+                try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices unknown validator_index={d}", .{index});
+            if (!pq.xmssVerify(&pubkey, &signing_root, signature)) {
+                try Diagnostics.fail(diag, invalid, field ++ ".signature validator_index={d}", .{index});
+            }
+        }
+        return;
     }
     if (!verify_signature) return;
 

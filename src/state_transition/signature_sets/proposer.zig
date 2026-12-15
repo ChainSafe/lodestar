@@ -10,6 +10,7 @@ const computeBlockSigningRoot = @import("../utils/signing_root.zig").computeBloc
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const verifySignatureSet = @import("../utils/signature_sets.zig").verifySingleSignatureSet;
 const AnySignedBeaconBlock = @import("fork_types").AnySignedBeaconBlock;
+const pq = @import("../utils/pq.zig");
 
 pub fn verifyProposerSignature(
     io: std.Io,
@@ -18,6 +19,16 @@ pub fn verifyProposerSignature(
     signed_block: AnySignedBeaconBlock,
     diag: ?*Diagnostics,
 ) !bool {
+    // [Modified in PQ:EIP8530] Izar blocks are signed with the proposer's XMSS key
+    if (signed_block == .full_izar) {
+        const block = signed_block.beaconBlock();
+        const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, block.slot());
+        var signing_root: [32]u8 = undefined;
+        try computeBlockSigningRoot(block, domain, &signing_root);
+        const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, block.proposerIndex()) orelse
+            try Diagnostics.fail(diag, error.InvalidProposerIndex, "slot={d} proposer_index={d}", .{ block.slot(), block.proposerIndex() });
+        return pq.xmssVerify(&pubkey, &signing_root, &signed_block.full_izar.signature);
+    }
     const signature_set = try getBlockProposerSignatureSet(
         io,
         config,
@@ -52,7 +63,7 @@ pub fn getBlockProposerSignatureSet(
     return .{
         .pubkey = pubkey,
         .signing_root = signing_root_buf,
-        .signature = signed_block.signature().*,
+        .signature = (try signed_block.signature()).*,
     };
 }
 

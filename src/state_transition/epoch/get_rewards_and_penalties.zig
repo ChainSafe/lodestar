@@ -185,3 +185,69 @@ fn rewardsChunk(scan_ptr: *const RewardsScan, chunk: validator_chunks.Chunk) voi
     }
     scan.non_target_counts[chunk.index] = non_target_count;
 }
+
+/// [Modified in PQ:EIP8558] `get_flag_index_deltas` and `get_inactivity_penalty_deltas` from
+/// Izar. Participation is weighed against the stake of the previous epoch's attesting set, with
+/// the PQ flag weights. The flag rewards and penalties of an orbit validator are each multiplied
+/// by the orbit's candidate count over its size; inactivity penalties are not.
+pub fn getRewardsAndPenaltiesIzar(
+    comptime fork: ForkSeq,
+    config: *const BeaconConfig,
+    epoch_cache: *const EpochCache,
+    state: *BeaconState(fork),
+    cache: *const EpochTransitionCache,
+    rewards: []u64,
+    penalties: []u64,
+    diag: ?*Diagnostics,
+) !void {
+    const validator_count = try state.validatorsCount();
+    if (rewards.len != validator_count or penalties.len != validator_count) {
+        try Diagnostics.fail(diag, error.InvalidArrayLength, "expected={d} rewards={d} penalties={d}", .{ validator_count, rewards.len, penalties.len });
+    }
+    const izar = cache.izar orelse return error.MissingAttestingSets;
+    const effective_balance_increments = epoch_cache.getEffectiveBalanceIncrements().items[0..validator_count];
+    const is_in_inactivity_leak = isInInactivityLeak(epoch_cache.epoch, try state.finalizedEpoch());
+    const penalty_denominator = inactivityPenaltyDenominator(config, fork);
+    const reward_denominator = izar.prev_attesting_balance * WEIGHT_DENOMINATOR;
+    const orbit_size: u64 = izar.prev_orbit.len;
+
+    const unslashed_stakes = [_]u64{
+        cache.prev_epoch_unslashed_stake_source_by_increment,
+        cache.prev_epoch_unslashed_stake_target_by_increment,
+        cache.prev_epoch_unslashed_stake_head_by_increment,
+    };
+    const participation_markers = [_]u8{
+        FLAG_PREV_SOURCE_ATTESTER_UNSLASHED,
+        FLAG_PREV_TARGET_ATTESTER_UNSLASHED,
+        FLAG_PREV_HEAD_ATTESTER_UNSLASHED,
+    };
+
+    var inactivity_scores = try state.inactivityScores();
+    for (cache.flags, effective_balance_increments, rewards, penalties, 0..) |flag, increment, *reward_out, *penalty_out, i| {
+        reward_out.* = 0;
+        penalty_out.* = 0;
+        if (!hasMarkers(flag, FLAG_ELIGIBLE_ATTESTER)) continue;
+
+        const base_reward = @as(u64, increment) * cache.base_reward_per_increment;
+        const is_orbit = orbit_size > 0 and izar.isInPrevOrbit(i);
+        for (c.PARTICIPATION_FLAG_WEIGHTS_PQ, participation_markers, unslashed_stakes, 0..) |weight, marker, stake, flag_index| {
+            var reward: u64 = 0;
+            var penalty: u64 = 0;
+            if (hasMarkers(flag, marker)) {
+                if (!is_in_inactivity_leak) reward = @divFloor(base_reward * weight * stake, reward_denominator);
+            } else if (flag_index != TIMELY_HEAD_FLAG_INDEX) {
+                penalty = @divFloor(base_reward * weight, WEIGHT_DENOMINATOR);
+            }
+            if (is_orbit) {
+                reward = @divFloor(reward * izar.prev_orbit_candidate_count, orbit_size);
+                penalty = @divFloor(penalty * izar.prev_orbit_candidate_count, orbit_size);
+            }
+            reward_out.* += reward;
+            penalty_out.* += penalty;
+        }
+
+        if (!hasMarkers(flag, FLAG_PREV_TARGET_ATTESTER_UNSLASHED)) {
+            penalty_out.* += computeInactivityPenalty(increment, try inactivity_scores.get(i), penalty_denominator);
+        }
+    }
+}
