@@ -42,8 +42,9 @@ pub fn count(self: *const AddressVotes, family: usize, now_ms: u64) usize {
     return live;
 }
 
-/// Records the address `peer` saw us at and returns the address with the most live votes once
-/// at least `quorum` votes are live. A tie returns null.
+/// Records the address `peer` saw us at and returns the address with the most live votes once it
+/// holds at least `quorum` of them, as geth's IPTracker does. A tie returns null.
+/// https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/netutil/iptrack.go#L77-L95
 pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, pong: *const message.Pong, now_ms: u64) ?types.Address {
     const table = &self.tables[index(peer.address)];
     if (!table.policy.enabled or pong.recipient_port == 0) return null;
@@ -56,13 +57,11 @@ pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, pong: *const me
     if (observed == .ip6 and types.Address.isIp6LinkLocal(observed.ip6.octets)) return null;
     replace(table, &.{ .peer = peer.*, .observed = observed, .expires_ms = now_ms +| lifetime_ms }, now_ms);
 
-    var live: usize = 0;
     var best: ?types.Address = null;
     var best_votes: usize = 0;
     var tied = false;
     for (&table.votes) |*slot| if (slot.*) |vote| {
         if (vote.expires_ms <= now_ms) continue;
-        live += 1;
         var votes: usize = 0;
         for (&table.votes) |*other| if (other.*) |counted| {
             votes += @intFromBool(counted.expires_ms > now_ms and counted.observed.eql(vote.observed));
@@ -75,7 +74,7 @@ pub fn observe(self: *AddressVotes, peer: *const types.Endpoint, pong: *const me
             tied = true;
         }
     };
-    return if (live >= quorum and !tied) best else null;
+    return if (best_votes >= quorum and !tied) best else null;
 }
 
 fn replace(table: *Table, vote: *const Vote, now_ms: u64) void {

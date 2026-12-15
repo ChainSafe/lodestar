@@ -15,11 +15,12 @@ fn vote(votes: *Votes, id: u16, port: u16, now_ms: u64) ?types.Address {
     return votes.observe(&peer(id), &pong(port), now_ms);
 }
 
-test "the address with the most live votes wins once ten votes are live" {
+test "the address with the most live votes wins once it holds ten of them" {
     var votes: Votes = .{};
     votes.init(.{ .{ .enabled = true }, .{} });
     for (0..Votes.quorum - 1) |i| try std.testing.expect(vote(&votes, @intCast(i), 443, 0) == null);
-    try std.testing.expectEqual(@as(u16, 443), vote(&votes, Votes.quorum - 1, 80, 0).?.port());
+    // Ten votes are live, but the leader holds only nine.
+    try std.testing.expect(vote(&votes, Votes.quorum - 1, 80, 0) == null);
     var winner: ?types.Address = null;
     for (Votes.quorum..2 * Votes.quorum) |i| winner = vote(&votes, @intCast(i), 80, 1);
     try std.testing.expectEqual(@as(u16, 80), winner.?.port());
@@ -32,9 +33,18 @@ test "the address with the most live votes wins once ten votes are live" {
 test "a tie between the leading addresses returns no address" {
     var votes: Votes = .{};
     votes.init(.{ .{ .enabled = true }, .{} });
-    for (0..Votes.quorum) |i| _ = vote(&votes, @intCast(i), if (i % 2 == 0) 443 else 80, 0);
-    try std.testing.expect(vote(&votes, Votes.quorum - 1, 80, 0) == null);
-    try std.testing.expectEqual(@as(u16, 80), vote(&votes, Votes.quorum, 80, 0).?.port());
+    for (0..2 * Votes.quorum) |i| _ = vote(&votes, @intCast(i), if (i % 2 == 0) 443 else 80, 0);
+    try std.testing.expect(vote(&votes, 2 * Votes.quorum - 1, 80, 0) == null);
+    try std.testing.expectEqual(@as(u16, 80), vote(&votes, 2 * Votes.quorum, 80, 0).?.port());
+}
+
+test "a plurality short of ten votes returns no address" {
+    var votes: Votes = .{};
+    votes.init(.{ .{ .enabled = true }, .{} });
+    for (0..3 * Votes.quorum) |i| {
+        const port: u16 = if (i < 2) 443 else @intCast(1_000 + i);
+        try std.testing.expect(vote(&votes, @intCast(i), port, 0) == null);
+    }
 }
 
 test "each node and each /24 holds one vote and its newest PONG replaces it" {
