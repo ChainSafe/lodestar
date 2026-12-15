@@ -1,4 +1,4 @@
-//! Kademlia routing table aka 'node table', implementation.
+//! Kademlia routing table implementation.
 //!
 //! Every node keeps a k-bucket for nodes of 'logdistance(self, n) == i'.
 //!
