@@ -320,12 +320,11 @@ pub fn receive(
         .handshake => |authdata| blk: {
             if (!self.admitDatagram(&from, now_ms))
                 break :blk .{ .rejected = .admission_limited };
-            const peer: types.Endpoint = .{ .node_id = authdata.source_id, .address = from };
-            if (!self.channel.hasLiveChallenge(peer, now_ms))
+            const challenge = self.channel.liveChallenge(.{ .node_id = authdata.source_id, .address = from }, now_ms) orelse
                 break :blk .{ .rejected = .unexpected_handshake };
             if (!self.admission.allow(.handshake, &from, now_ms))
                 break :blk .{ .rejected = .admission_limited };
-            break :blk switch (self.channel.receiveHandshake(&decoded, from, now_ms, &scratch.channel)) {
+            break :blk switch (self.channel.receiveHandshake(&decoded, challenge, now_ms, &scratch.channel)) {
                 .authenticated => |authenticated| try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch)),
                 .rejected => |reason| .{ .rejected = reason },
             };

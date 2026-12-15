@@ -12,8 +12,8 @@ pub const first_nonce_counter: u32 = 1;
 
 sessions: SessionMap,
 session_capacity: u32,
-challenges: []?ChallengeEntry,
-challenge_count: usize = 0,
+/// Pending challenges, swap-removed.
+challenges: std.ArrayList(Challenge),
 oldest_challenge_ms: ?u64 = null,
 oldest_session_ms: ?u64 = null,
 
@@ -36,6 +36,7 @@ pub const KnownIdentity = struct {
 };
 
 pub const Challenge = struct {
+    peer: types.Endpoint,
     data: [constants.whoareyou_packet_size]u8,
     attempts_remaining: u8 = 3,
     sent_at_ms: u64,
@@ -51,11 +52,6 @@ pub const SessionEntry = struct {
 };
 
 const SessionMap = std.array_hash_map.Auto(types.Endpoint, SessionEntry);
-
-const ChallengeEntry = struct {
-    peer: types.Endpoint,
-    value: Challenge,
-};
 
 const SessionStore = @This();
 
@@ -73,20 +69,17 @@ pub fn init(
     var sessions: SessionMap = .empty;
     errdefer sessions.deinit(allocator);
     try sessions.ensureTotalCapacity(allocator, session_capacity);
-    const challenges = try allocator.alloc(?ChallengeEntry, challenge_capacity);
-
-    @memset(challenges, null);
     self.* = .{
         .sessions = sessions,
         .session_capacity = @intCast(session_capacity),
-        .challenges = challenges,
+        .challenges = try .initCapacity(allocator, challenge_capacity),
     };
 }
 
 pub fn deinit(self: *SessionStore, allocator: std.mem.Allocator) void {
     for (self.sessions.values()) |*entry| clearSession(entry);
     self.sessions.deinit(allocator);
-    allocator.free(self.challenges);
+    self.challenges.deinit(allocator);
     self.* = undefined;
 }
 
@@ -163,53 +156,33 @@ pub fn putChallenge(
     now_ms: u64,
 ) bool {
     if (self.findChallenge(peer) != null) return false;
-    var oldest: usize = 0;
-    for (self.challenges, 0..) |entry, index| {
-        const stored = entry orelse {
-            oldest = index;
-            break;
-        };
-        if (stored.value.sent_at_ms < self.challenges[oldest].?.value.sent_at_ms)
-            oldest = index;
-    }
-    if (self.challenges[oldest] == null) self.challenge_count += 1;
-    self.challenges[oldest] = .{
-        .peer = peer,
-        .value = .{ .data = data.*, .sent_at_ms = now_ms, .known = known },
+    const challenge: Challenge = .{ .peer = peer, .data = data.*, .sent_at_ms = now_ms, .known = known };
+    self.challenges.appendBounded(challenge) catch {
+        var oldest = &self.challenges.items[0];
+        for (self.challenges.items[1..]) |*stored| {
+            if (stored.sent_at_ms < oldest.sent_at_ms) oldest = stored;
+        }
+        oldest.* = challenge;
     };
     self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse now_ms, now_ms);
     return true;
-}
-
-pub fn getChallenge(self: *const SessionStore, peer: types.Endpoint) ?Challenge {
-    const index = self.findChallenge(peer) orelse return null;
-    return self.challenges[index].?.value;
-}
-
-/// Charges a pending challenge before verification, without refreshing its lifetime.
-/// The caller must have checked that the challenge is live.
-pub fn useChallengeAttempt(self: *SessionStore, peer: types.Endpoint) void {
-    const index = self.findChallenge(peer) orelse unreachable;
-    const stored = &self.challenges[index].?.value;
-    std.debug.assert(stored.attempts_remaining > 0);
-    stored.attempts_remaining -= 1;
-    if (stored.attempts_remaining == 0) self.removeChallenge(peer);
 }
 
 pub fn expireChallenges(self: *SessionStore, now_ms: u64, timeout_ms: u64) usize {
     if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, timeout_ms)) return 0;
     var expired: usize = 0;
     self.oldest_challenge_ms = null;
-    for (self.challenges) |*slot| {
-        const stored = slot.* orelse continue;
-        if (!expiredAt(stored.value.sent_at_ms, now_ms, timeout_ms)) {
-            self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse stored.value.sent_at_ms, stored.value.sent_at_ms);
+    var index = self.challenges.items.len;
+    while (index > 0) {
+        index -= 1;
+        const sent_at_ms = self.challenges.items[index].sent_at_ms;
+        if (!expiredAt(sent_at_ms, now_ms, timeout_ms)) {
+            self.oldest_challenge_ms = @min(self.oldest_challenge_ms orelse sent_at_ms, sent_at_ms);
             continue;
         }
-        slot.* = null;
+        self.removeChallenge(&self.challenges.items[index]);
         expired += 1;
     }
-    self.challenge_count -= expired;
     return expired;
 }
 
@@ -247,18 +220,18 @@ pub fn nextDeadlineMs(
     return next;
 }
 
-fn findChallenge(self: *const SessionStore, peer: types.Endpoint) ?usize {
-    for (self.challenges, 0..) |entry, index| {
-        if (entry) |stored| if (stored.peer.eql(&peer)) return index;
+pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*Challenge {
+    for (self.challenges.items) |*entry| {
+        if (entry.peer.eql(&peer)) return entry;
     }
     return null;
 }
 
-pub fn removeChallenge(self: *SessionStore, peer: types.Endpoint) void {
-    const index = self.findChallenge(peer) orelse return;
-    self.challenges[index] = null;
-    self.challenge_count -= 1;
-    if (self.challenge_count == 0) self.oldest_challenge_ms = null;
+/// Moves the last pending challenge into `entry`, so pointers from `findChallenge` are invalid
+/// after any removal.
+pub fn removeChallenge(self: *SessionStore, entry: *Challenge) void {
+    _ = self.challenges.swapRemove(@as([*]Challenge, @ptrCast(entry)) - self.challenges.items.ptr);
+    if (self.challenges.items.len == 0) self.oldest_challenge_ms = null;
 }
 
 fn evictOldestSession(self: *SessionStore) void {
@@ -293,8 +266,8 @@ fn clearSession(entry: *SessionEntry) void {
 
 comptime {
     std.debug.assert(@sizeOf(SessionEntry) <= 128);
-    std.debug.assert(@sizeOf(ChallengeEntry) <= 208);
-    std.debug.assert(@sizeOf(SessionStore) <= 104);
+    std.debug.assert(@sizeOf(Challenge) <= 208);
+    std.debug.assert(@sizeOf(SessionStore) <= 112);
 }
 
 test {

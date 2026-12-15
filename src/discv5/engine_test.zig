@@ -104,7 +104,7 @@ const Pair = struct {
         );
         try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
         try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessions.count());
-        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenge_count);
+        try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenges.items.len);
         return authenticated.accepted.event.request;
     }
 
@@ -719,7 +719,7 @@ test "wrong tags from an established peer stay capped without refreshing the ses
     const refused = try pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 24, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, refused.rejected);
     try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenge_count);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.expire(1_000).sessions);
 }
 
@@ -744,7 +744,7 @@ test "alternate session read key authenticates without spoofable admission credi
     try std.testing.expect(received == .accepted);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenges.items.len);
 }
 
 test "engine derives challenge storage from quotas and lifetime within the configured ceiling" {
@@ -758,7 +758,7 @@ test "engine derives challenge storage from quotas and lifetime within the confi
         var engine: Engine = undefined;
         try engine.init(std.testing.allocator, key, record, case.config, &test_support.seed(1));
         defer engine.deinit(std.testing.allocator);
-        try std.testing.expectEqual(case.expected, engine.channel.sessions.challenges.len);
+        try std.testing.expectEqual(case.expected, engine.channel.sessions.challenges.capacity);
     }
 }
 
@@ -852,11 +852,11 @@ test "an existing session does not exempt valid handshakes from admission" {
         const burst = if (stage == .packet) Admission.packet_source_quota.burst - 1 else Admission.source_quota.burst;
         for (0..burst) |_| try std.testing.expect(pair.node_b.admission.allow(stage, &pair.address_a, 5));
         const credit = pair.node_b.admission.global;
-        const challenge = pair.node_b.channel.sessions.getChallenge(pair.peerA()).?;
+        const challenge = pair.node_b.channel.sessions.findChallenge(pair.peerA()).?.*;
         try std.testing.expectEqual(@as(u8, 3), challenge.attempts_remaining);
         const denied = try pair.node_b.receive(pair.a_to_b[0..recovery.handshake_length], pair.address_a, 5, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.admission_limited, denied.rejected);
-        try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.getChallenge(pair.peerA()).?);
+        try std.testing.expectEqualDeep(challenge, pair.node_b.channel.sessions.findChallenge(pair.peerA()).?.*);
         try std.testing.expectEqual(@as([16]u8, @splat(0x55)), pair.node_b.channel.sessions.get(pair.peerA()).?.value.read_key);
         try std.testing.expectEqual(credit[@backingInt(Admission.Stage.handshake)].charged_until_ms, pair.node_b.admission.global[@backingInt(Admission.Stage.handshake)].charged_until_ms);
         if (stage == .packet) try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
@@ -865,7 +865,7 @@ test "an existing session does not exempt valid handshakes from admission" {
         try std.testing.expect(received == .accepted);
         try std.testing.expect(received.accepted.event == .request);
         try std.testing.expect(received.accepted.event.request.record != null);
-        try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
+        try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenges.items.len);
     }
 }
 
@@ -925,7 +925,7 @@ test "a cold packet during a pending challenge receives the same WHOAREYOU" {
     const second = try pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 4, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqualSlices(u8, &first_challenge, pair.b_to_a[0..second.accepted.packet_length]);
     try std.testing.expectEqual(charged_until_ms, pair.node_b.admission.global[challenge_stage].charged_until_ms);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenge_count);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
 }
 
 test "a session does not authenticate packets from another source address" {
@@ -1238,7 +1238,7 @@ test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
     const challenge = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 2, &pair.scratch_b, &pair.b_to_a);
     const decoded = try packet.decode(pair.b_to_a[0..challenge.accepted.packet_length], &pair.record_a.node_id, &pair.scratch_a.channel.packet_decode);
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
-    try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.getChallenge(peer_a).?.known.?.sequence);
+    try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.findChallenge(peer_a).?.known.?.sequence);
 }
 
 test "an authenticated request from a peer's other listed address keeps its entry verified and relayed" {
@@ -1427,7 +1427,7 @@ test "challenge admission shares source credit across ports and node identities"
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
     const refilled = try pair.node_b.receive(extra, source, 250, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), refilled.accepted.packet_length);
-    try std.testing.expectEqual(@as(usize, engineConfig().challenge_capacity), pair.node_b.channel.sessions.challenge_count);
+    try std.testing.expectEqual(@as(usize, engineConfig().challenge_capacity), pair.node_b.channel.sessions.challenges.items.len);
 }
 
 test "throttled handshake retains its original deadline and can recover after refill" {
@@ -1445,7 +1445,7 @@ test "throttled handshake retains its original deadline and can recover after re
         const limited = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, now_ms, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
         try std.testing.expectEqual(@as(?u64, 300), pair.node_b.nextDeadlineMs());
-        try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenge_count);
+        try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
         try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.sessions.count());
     }
     const recovered = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 250, &pair.scratch_b, &pair.b_to_a);
@@ -1472,7 +1472,7 @@ test "throttled challenge expires without a timer tick and cannot regain verific
         const expired = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, now_ms, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(types.RejectReason.unexpected_handshake, expired.rejected);
     }
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenges.items.len);
     try std.testing.expectEqual(charged, handshakeCharge(&pair));
 }
 
@@ -1517,7 +1517,7 @@ test "a challenge removed by an expiry tick leaves handshake credit untouched" {
     const charged = pair.node_b.admission.global[handshake_stage].charged_until_ms;
     var expired: [1]ActiveCalls.Expired = undefined;
     _ = pair.node_b.expire(102, &expired);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenge_count);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenges.items.len);
     const late = try pair.node_b.receive(pair.a_to_b[0..recovery.handshake_length], pair.address_a, 102, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.unexpected_handshake, late.rejected);
     try std.testing.expectEqual(charged, pair.node_b.admission.global[handshake_stage].charged_until_ms);
