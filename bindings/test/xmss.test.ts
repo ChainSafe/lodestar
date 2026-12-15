@@ -22,18 +22,20 @@ const filled = (length: number, byte: number): Uint8Array => new Uint8Array(leng
 const INTEROP_SECRET_KEY_0 = fromHex("25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866");
 
 describe("xmss", () => {
-  // A vector of `py-lean-pq` 0.23.0b3, the pyspec's leanXMSS library, as Lighthouse's `matches_the_pyspec_library`
+  // A vector of `py-lean-pq` 0.24.0b1, the pyspec's leanXMSS library
   it("generates the keys and signatures of the pyspec's library", async () => {
     const key = await XmssSecretKey.generate(filled(32, 0x34), 0, 15);
-    expect(toHex(key.publicKey())).toBe("8b04689f0e1d4281460bf4a8c20d4b4ed9bdb954ca5386edc7a4d40c21d35a6d688fe50a");
+    expect(toHex(key.publicKey())).toBe(
+      "6852db0526b7f3fe67601bc02cf56bb642ccd43e13bb80d0acbf1419e2bc24cc8770229036f262b0"
+    );
     expect([key.firstLeaf(), key.lastLeaf()]).toEqual([0, 15]);
 
     const message = filled(XMSS_MESSAGE_SIZE, 0xf2);
     const signature = await key.sign(message, 3);
     expect(signature.length).toBe(XMSS_SIGNATURE_SIZE);
-    expect(sha256(signature)).toBe("fecb7e2a7e8374879b6a75b4336a7b544db97a93621ad72e59b3bb91e1a06449");
+    expect(sha256(signature)).toBe("ba4c074d78642eb5beb6b95af144ac81fb7db6c0e69e4af3142d534c0279895b");
     expect(key.signSync(message, 3)).toEqual(signature);
-    expect(sha256(key.toCache())).toBe("ba5afe1c1d2a6ca2cd78ea5b35d10f1a77fe315913e9094f2694c13a4656853c");
+    expect(sha256(key.toCache())).toBe("68a3779a9e4117f550d06fe3fa4dc8a819291da7afe90916ae8156b774904a36");
 
     expect(xmssVerify(key.publicKey(), message, signature)).toBe(true);
     expect(xmssVerify(key.publicKey(), filled(XMSS_MESSAGE_SIZE, 0xf3), signature)).toBe(false);
@@ -99,6 +101,9 @@ describe("xmss", () => {
     );
     const key = await XmssSecretKey.generateInterop(INTEROP_SECRET_KEY_0);
     expect([key.firstLeaf(), key.lastLeaf()]).toEqual([XMSS_INTEROP_FIRST_LEAF, XMSS_INTEROP_LAST_LEAF]);
-    expect(toHex(key.publicKey())).toBe("a7653c13ffc9b7f3590946c8f9dd458c0b321cbae2d20c590c638b63ece47b283265f266");
+    expect(toHex(key.publicKey())).toBe(
+      "83771dd0212963fba206cffa6c08de5816b97d923d2084440bfe6ff8765883c73f0660539291185b"
+    );
   });
+
 });

@@ -10,10 +10,10 @@ fn hex(comptime s: []const u8) [s.len / 2]u8 {
 
 // Reference values computed with Python's hashlib.shake_256 from the spec formulas: a tree with
 // leaves 0 to 3 of seed 0x00..0x1f populated and zero leaves elsewhere.
-const root = hex("19d316bc3aa0f54d53990a4039144a200b3c1a7008f01dff956270f143a1fd3f10b80139");
-const secret_2 = hex("748c7279e68d078c47212274c5ffbb655bcea0525b00aa1e372f55e1f8bc85291881b29f");
-const leaf_3 = hex("e80c1fcfa1d7d2aededfd376bcb416f2a1b764f41be8328c767777461fbb4c47df4e989e");
-const node_1_0 = hex("f7bcd6ba66455756d894118aadcfff2031436fd32c5cf0ff3889ae989a6fad17c7603fec");
+const root = hex("01fa74333b88c3a5ec0d7d7c28000dfe3d4add9b62bcdbf47fe0dfc6c649f05636ab6a5a08380f4b");
+const secret_2 = hex("47212274c5ffbb655bcea0525b00aa1e372f55e1f8bc85291881b29f3a533842a58a3cb0cdb0a156");
+const leaf_3 = hex("52a123829e5b72ff28470d99fbc5d7d3662c490c2e17d3247840aba2e68fed80fb5b05f2e11dc3ac");
+const node_1_0 = hex("0456dde48c593440beeec432154f914ae2d5d82f69bad5961cdcfbdcafb6a2bd8f3d6cb23766a04a");
 
 fn proofOfSlot2() pq.VrfProof {
     var proof: pq.VrfProof = undefined;
@@ -48,9 +48,9 @@ test "legacy keys are derived with SHAKE256" {
     for (withdrawal_credentials[12..], 0..) |*b, i| b.* = @intCast(i);
 
     try std.testing.expect(pq.isLegacyPubkey(&bls_pubkey));
-    try std.testing.expectEqualSlices(u8, &hex("b252831b81777106bf80818c04f7a210c93cc2102ef1eeef9716e0ab8a15e7e6c44eefee"), &pq.computeDepositPubkey(&bls_pubkey));
-    try std.testing.expectEqualSlices(u8, &hex("b4173b0d987704d7d6c3fa0b66c37c57e93fd68eddfa6e15d219ca2458823df5a57e5630"), &pq.computeLegacyVrfRoot(&bls_pubkey));
-    try std.testing.expectEqualSlices(u8, &hex("1ebca8ca2b756376e0e44dadcfc25fecdc6847f48988c41bc64c22188423a65b17405a02"), &pq.computeValidatorDepositPubkey(&bls_pubkey, &withdrawal_credentials));
+    try std.testing.expectEqualSlices(u8, &hex("b252831b81777106bf80818c04f7a210c93cc2102ef1eeef9716e0ab8a15e7e6c44eefeee9830f12"), &pq.computeDepositPubkey(&bls_pubkey));
+    try std.testing.expectEqualSlices(u8, &hex("b4173b0d987704d7d6c3fa0b66c37c57e93fd68eddfa6e15d219ca2458823df5a57e5630435ae6e1"), &pq.computeLegacyVrfRoot(&bls_pubkey));
+    try std.testing.expectEqualSlices(u8, &hex("1ebca8ca2b756376e0e44dadcfc25fecdc6847f48988c41bc64c22188423a65b17405a0273293a87"), &pq.computeValidatorDepositPubkey(&bls_pubkey, &withdrawal_credentials));
 
     const xmss_pubkey: pq.XmssPubkey = @splat(7);
     const request = pq.requestPubkey(&xmss_pubkey);

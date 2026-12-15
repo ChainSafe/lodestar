@@ -3,25 +3,27 @@ export declare const VRF_SEED_SIZE: number;
 /** Bytes of a secret, leaf or node. */
 export declare const VRF_VALUE_SIZE: number;
 export declare const VRF_TREE_DEPTH: number;
-/** The deepest populated part a `VrfTree` builds. */
-export declare const VRF_MAX_POPULATED_DEPTH: number;
-/** The populated depth of the VRF tree of an interop validator, as Lighthouse's. */
-export declare const VRF_INTEROP_POPULATED_DEPTH: number;
+/** The most slots a `VrfTree` spans. */
+export declare const VRF_MAX_RANGE_SLOTS: number;
+/** The slots of the VRF tree of an interop validator. */
+export declare const VRF_INTEROP_FIRST_SLOT: number;
+export declare const VRF_INTEROP_LAST_SLOT: number;
 
 /**
- * The VRF tree of a seed with the leaves of its first `2^populatedDepth()` slots populated and the others zero, as
- * Lighthouse's `VrfTree`. Its root is the spec's `compute_vrf_root` only if all `2^VRF_TREE_DEPTH` are populated.
+ * The VRF tree of a seed pruned to the slots `firstSlot()..=lastSlot()`, as leanVRF's `VrfKey.from_seed_pruned`: the
+ * root depends on the range too, so every party that builds or checks a validator's root uses the same range.
  */
 export declare class VrfTree {
-  /** The tree of `seed`, built on the JS thread: about `2^(populatedDepth + 1)` hashes. */
-  static fromSeed(seed: Uint8Array, populatedDepth: number): VrfTree;
+  /** The tree of `seed`, built while the JS thread waits: about two hashes per slot, on threads of its own. */
+  static fromSeed(seed: Uint8Array, firstSlot: number, lastSlot: number): VrfTree;
   /** Resolves with the tree of `seed`, built off the JS thread. */
-  static build(seed: Uint8Array, populatedDepth: number): Promise<VrfTree>;
+  static build(seed: Uint8Array, firstSlot: number, lastSlot: number): Promise<VrfTree>;
   root(): Uint8Array;
-  populatedDepth(): number;
+  firstSlot(): number;
+  lastSlot(): number;
   /**
    * The RANDAO reveal for `slot`, the value of the SSZ `VRFProof`: its secret, then the Merkle branch of its leaf from
-   * the bottom up. Throws from slot `2^populatedDepth()` on.
+   * the bottom up. Throws outside the tree's slots.
    */
   proof(slot: number): Uint8Array[];
 }
