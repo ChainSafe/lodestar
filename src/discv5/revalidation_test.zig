@@ -150,6 +150,25 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
     try expectIdle(&core);
 }
 
+test "a PING missed at a member's old address does not count against its new one" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const old = try record(2, 1);
+    try addMember(&core, &old);
+    var out: [1_280]u8 = undefined;
+    var now_ms: u64 = 0;
+    const call = try nextCall(&core, &out, &now_ms);
+
+    const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 2, 9_002));
+    _ = try core.routing.upsertContact(&test_support.endpoint(&moved), &moved);
+    _ = core.failCall(call.call.handle, error.HandshakeUnsent);
+
+    const member = core.routing.get(&old.node_id) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(test_support.endpoint(&moved), member.peer);
+    try std.testing.expectEqual(@as(u32, 1), member.liveness_checks);
+    try std.testing.expectEqual(RoutingTable.List.fast, member.list);
+}
+
 test "dead members give their seats to replacements across a deterministic swarm" {
     const swarm = try std.testing.allocator.create(Swarm);
     defer std.testing.allocator.destroy(swarm);

@@ -140,7 +140,11 @@ pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle)
     const call = schedule.call.?;
     schedule.call = null;
     _ = core.calls.cancel(handle);
-    if (call.kind == .ping) core.routing.failed(&call.peer.node_id);
+    if (call.kind == .ping) {
+        // A miss at an address the member has since left says nothing about its new one.
+        const member = core.routing.get(&call.peer.node_id).?;
+        if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id);
+    }
     return true;
 }
 
