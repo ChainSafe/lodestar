@@ -1,6 +1,5 @@
-//! The Engine applies protocol policy over the channel, active calls, and routing table, whose
-//! members it revalidates. It is single-threaded, so callers serialize entry and supply time.
-//! Randomness comes from its seeded CSPRNG.
+//! A single-threaded Engine that applies protocol policy over the channel, active calls, and routing table,
+//! and revalidates routing table members.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
