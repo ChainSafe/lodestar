@@ -10,7 +10,6 @@ pub const ConnectionHandle = struct {
     index: u16,
     generation: u32,
 };
-pub const Handle = ConnectionHandle;
 
 /// Captured with the observed work, never reconstructed from a later identity lookup.
 /// A null endpoint means the transport cannot attribute the work to one source path.

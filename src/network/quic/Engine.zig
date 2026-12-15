@@ -46,7 +46,6 @@ pub const DialError = error{
 };
 
 pub const ConnectionHandle = types.ConnectionHandle;
-pub const Handle = ConnectionHandle;
 pub const StreamHandle = types.StreamHandle;
 
 pub const Event = Connection.Event;
