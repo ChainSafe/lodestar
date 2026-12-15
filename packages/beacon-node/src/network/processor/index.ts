@@ -745,13 +745,16 @@ export class NetworkProcessor {
   }
 
   /**
-   * The per-slot root budgets bound roots chosen by peers. A root of a block whose proposer signature we verified
-   * cannot be chosen by a peer, so messages for it are not subject to these budgets. Otherwise a flood of
-   * random roots in the slot would drop the genuine messages of that block, such as its execution payload envelope
-   * arriving while the block is imported, or a PTC vote that is the last trigger to fetch a missed envelope.
+   * The per-slot root budgets bound roots chosen by peers. A root of an imported block or of a block whose proposer
+   * signature we verified cannot be chosen by a peer, so messages for it are not subject to these budgets. Otherwise a
+   * flood of random roots in the slot would drop the genuine messages of that block, such as its execution payload
+   * envelope arriving while the block is imported, or a PTC vote that is the last trigger to fetch a missed envelope.
+   * A block that is only cached, e.g. downloaded by root or range, does not count until it is verified.
    */
   private isVerifiedBlockRoot(root: RootHex): boolean {
-    return this.chain.forkChoice.hasBlockHexUnsafe(root) || this.chain.seenBlockInputCache.hasBlock(root);
+    return (
+      this.chain.forkChoice.hasBlockHexUnsafe(root) || this.chain.seenBlockInputCache.hasVerifiedProposerSignature(root)
+    );
   }
 
   /**

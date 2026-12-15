@@ -66,7 +66,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       },
       seenBlock: vi.fn().mockReturnValue(false),
       seenPayloadEnvelope: vi.fn().mockReturnValue(false),
-      seenBlockInputCache: {hasBlock: vi.fn().mockReturnValue(false)},
+      seenBlockInputCache: {hasVerifiedProposerSignature: vi.fn().mockReturnValue(false)},
       // messages of known blocks go to the validation queue, keep them there
       blsThreadPoolCanAcceptWork: vi.fn().mockReturnValue(false),
     } as unknown as IBeaconChain;
@@ -328,7 +328,9 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       }
       expect(bufferedBlockCount()).toBe(MAX_BUFFERED_ROOTS_PER_SLOT);
 
-      vi.mocked(chain.seenBlockInputCache.hasBlock).mockImplementation((root) => root === verifiedRootHex(0xdd));
+      vi.mocked(chain.seenBlockInputCache.hasVerifiedProposerSignature).mockImplementation(
+        (root) => root === verifiedRootHex(0xdd)
+      );
       processExecutionPayload(0xdd);
       expect(bufferedBlockCount()).toBe(MAX_BUFFERED_ROOTS_PER_SLOT + 1);
       // unverified roots still hit the budget
