@@ -6,6 +6,7 @@ import {IForkChoice} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {XmssSecretKey} from "@lodestar/native/xmss";
 import {
+  BUILDER_INDEX_SELF_BUILD,
   DOMAIN_BEACON_ATTESTER,
   DOMAIN_BEACON_PROPOSER,
   FAR_FUTURE_EPOCH,
@@ -14,21 +15,26 @@ import {
   MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
   XMSS_DEPOSIT_PREFIX_LENGTH,
+  XMSS_PUBKEY_SIZE,
   XMSS_SIGNATURE_SIZE,
   ZERO_HASH,
 } from "@lodestar/params";
 import {
   EpochShuffling,
   IBeaconStateView,
+  IBeaconStateViewGloas,
   SignatureSetType,
   computeSigningRoot,
   computeStartSlotAtEpoch,
   createIndexedSignatureSetFromComponents,
   createSingleSignatureSetFromComponents,
+  getExecutionPayloadEnvelopeSigningRoot,
   getPayloadAttestationDataSigningRoot,
 } from "@lodestar/state-transition";
 import {Root, Slot, ValidatorIndex, izar, phase0, ssz} from "@lodestar/types";
 import {LodestarError, toRootHex} from "@lodestar/utils";
+import {verifyExecutionPayloadEnvelopeSignature} from "../../../../src/chain/blocks/verifyExecutionPayloadEnvelope.js";
+import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {AttestationErrorCode} from "../../../../src/chain/errors/attestationError.js";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
 import {PayloadAttestationErrorCode} from "../../../../src/chain/errors/payloadAttestation.js";
@@ -466,6 +472,41 @@ describe("izar gossip validation", () => {
         validateGossipPayloadAttestationMessage(chain, await getMessage(chain, 10)),
         PayloadAttestationErrorCode.PRE_IZAR_SLOT
       );
+    });
+  });
+
+  describe("execution payload envelope import", () => {
+    const slot = computeStartSlotAtEpoch(3) + 1;
+    const config = getIzarConfig();
+    const bls = {verifySignatureSets: async () => true} as Partial<IBlsVerifier> as IBlsVerifier;
+
+    async function getEnvelope(builderIndex: number): Promise<izar.SignedExecutionPayloadEnvelope> {
+      const envelope = ssz.izar.SignedExecutionPayloadEnvelope.defaultValue();
+      envelope.message.payload.slotNumber = slot;
+      envelope.message.builderIndex = builderIndex;
+      envelope.signature = await sign(10, getExecutionPayloadEnvelopeSigningRoot(config, envelope.message));
+      return envelope;
+    }
+
+    function getState(builderPubkey: Uint8Array): IBeaconStateViewGloas {
+      return {
+        forkName: ForkName.izar,
+        getBuilder: () => ({...ssz.izar.Builder.defaultValue(), pubkey: builderPubkey}),
+      } as Partial<IBeaconStateViewGloas> as IBeaconStateViewGloas;
+    }
+
+    it("verifies the leanXMSS signature of a self-building proposer and of a builder", async () => {
+      const publicKey = keys.get(10)?.publicKey() ?? new Uint8Array();
+      const selfBuild = await getEnvelope(BUILDER_INDEX_SELF_BUILD);
+      const state = getState(new Uint8Array(XMSS_PUBKEY_SIZE));
+      expect(await verifyExecutionPayloadEnvelopeSignature(config, state, selfBuild, 10, bls, pubkeyCache)).toBe(true);
+      expect(await verifyExecutionPayloadEnvelopeSignature(config, state, selfBuild, 11, bls, pubkeyCache)).toBe(false);
+
+      const built = await getEnvelope(0);
+      expect(
+        await verifyExecutionPayloadEnvelopeSignature(config, getState(publicKey), built, 11, bls, pubkeyCache)
+      ).toBe(true);
+      expect(await verifyExecutionPayloadEnvelopeSignature(config, state, built, 10, bls, pubkeyCache)).toBe(false);
     });
   });
 });

@@ -214,7 +214,8 @@ export async function importExecutionPayload(
           blockState,
           signedEnvelope,
           payloadInput.proposerIndex,
-          this.bls
+          this.bls,
+          this.pubkeyCache
         ),
   ]);
   this.logger.debug("Receive engine api newPayload result", {...logCtx, status: execResult.status});
