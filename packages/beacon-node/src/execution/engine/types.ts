@@ -3,6 +3,7 @@ import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
   BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
+  BUILDER_PREREGISTRATION_REQUEST_TYPE,
   BYTES_PER_CELL,
   BYTES_PER_FIELD_ELEMENT,
   BYTES_PER_LOGS_BLOOM,
@@ -14,6 +15,8 @@ import {
   ForkPostElectra,
   ForkSeq,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
+  VALIDATOR_PREREGISTRATION_REQUEST_TYPE,
+  VOLUNTARY_EXIT_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -27,6 +30,7 @@ import {
   deneb,
   gloas,
   heze,
+  izar,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -597,6 +601,37 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
     }
   }
 
+  if (ForkSeq[fork] >= ForkSeq.izar) {
+    const {validatorPreregistrations, builderPreregistrations, voluntaryExits} =
+      executionRequests as izar.ExecutionRequests;
+
+    if (validatorPreregistrations.length !== 0) {
+      result.push(
+        serializePrefixedRequests(
+          ssz.izar.ValidatorPreregistrationRequests,
+          validatorPreregistrations,
+          VALIDATOR_PREREGISTRATION_REQUEST_TYPE
+        )
+      );
+    }
+
+    if (builderPreregistrations.length !== 0) {
+      result.push(
+        serializePrefixedRequests(
+          ssz.izar.BuilderPreregistrationRequests,
+          builderPreregistrations,
+          BUILDER_PREREGISTRATION_REQUEST_TYPE
+        )
+      );
+    }
+
+    if (voluntaryExits.length !== 0) {
+      result.push(
+        serializePrefixedRequests(ssz.izar.VoluntaryExitRequests, voluntaryExits, VOLUNTARY_EXIT_REQUEST_TYPE)
+      );
+    }
+  }
+
   return result;
 }
 
@@ -606,7 +641,7 @@ export function serializeExecutionRequests(fork: ForkName, executionRequests: Ex
 
 export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized: Uint8Array[]): ExecutionRequests {
   const result: ExecutionRequests =
-    ForkSeq[fork] >= ForkSeq.heze
+    ForkSeq[fork] >= ForkSeq.izar
       ? {
           deposits: [],
           withdrawals: [],
@@ -615,10 +650,23 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
           builderExits: [],
           validatorPqRegistrations: [],
           builderPqRegistrations: [],
+          validatorPreregistrations: [],
+          builderPreregistrations: [],
+          voluntaryExits: [],
         }
-      : ForkSeq[fork] >= ForkSeq.gloas
-        ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
-        : {deposits: [], withdrawals: [], consolidations: []};
+      : ForkSeq[fork] >= ForkSeq.heze
+        ? {
+            deposits: [],
+            withdrawals: [],
+            consolidations: [],
+            builderDeposits: [],
+            builderExits: [],
+            validatorPqRegistrations: [],
+            builderPqRegistrations: [],
+          }
+        : ForkSeq[fork] >= ForkSeq.gloas
+          ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
+          : {deposits: [], withdrawals: [], consolidations: []};
 
   let prevRequestType: ExecutionRequestType | undefined;
 
@@ -688,6 +736,29 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
         }
         (result as heze.ExecutionRequests).builderPqRegistrations =
           ssz.heze.BuilderPQRegistrationRequests.deserialize(requests);
+        break;
+      }
+      case VALIDATOR_PREREGISTRATION_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.izar) {
+          throw Error(`Validator preregistration request is not supported pre-izar fork=${fork}`);
+        }
+        (result as izar.ExecutionRequests).validatorPreregistrations =
+          ssz.izar.ValidatorPreregistrationRequests.deserialize(requests);
+        break;
+      }
+      case BUILDER_PREREGISTRATION_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.izar) {
+          throw Error(`Builder preregistration request is not supported pre-izar fork=${fork}`);
+        }
+        (result as izar.ExecutionRequests).builderPreregistrations =
+          ssz.izar.BuilderPreregistrationRequests.deserialize(requests);
+        break;
+      }
+      case VOLUNTARY_EXIT_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.izar) {
+          throw Error(`Voluntary exit request is not supported pre-izar fork=${fork}`);
+        }
+        (result as izar.ExecutionRequests).voluntaryExits = ssz.izar.VoluntaryExitRequests.deserialize(requests);
         break;
       }
     }

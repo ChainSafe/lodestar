@@ -1331,11 +1331,11 @@ export function getValidatorApi(
       if (bestResult === null || bestResult.status !== "fulfilled") {
         const engineReason = engineResult.status === "rejected" ? engineResult.reason : engineResult.status;
         const bidReason = bidBlockResult.status === "rejected" ? bidBlockResult.reason : bidBlockResult.status;
-        logger.error("Block production failed", {
-          ...logCtx,
-          engineReason: String(engineReason),
-          bidReason: String(bidReason),
-        });
+        logger.error(
+          "Block production failed",
+          {...logCtx, engineReason: String(engineReason), bidReason: String(bidReason)},
+          engineReason instanceof Error ? engineReason : undefined
+        );
         throw Error(`Block production failed: engine=${String(engineReason)} builder=${String(bidReason)}`);
       }
 
