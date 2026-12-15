@@ -230,7 +230,7 @@ pub fn findChallenge(self: *SessionStore, peer: types.Endpoint) ?*Challenge {
 /// Moves the last pending challenge into `entry`, so pointers from `findChallenge` are invalid
 /// after any removal.
 pub fn removeChallenge(self: *SessionStore, entry: *Challenge) void {
-    entry.* = self.challenges.pop().?;
+    _ = self.challenges.swapRemove(@as([*]Challenge, @ptrCast(entry)) - self.challenges.items.ptr);
     if (self.challenges.items.len == 0) self.oldest_challenge_ms = null;
 }
 
