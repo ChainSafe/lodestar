@@ -1691,8 +1691,8 @@ pub const Store = struct {
     /// - The walk starts at the node of `from_root` whose payload chain starts at
     ///   `from_block_hash`, or fails with `error.UnknownBlock`, for example for a Gloas `.full`
     ///   node whose payload has not arrived.
-    /// - It marks payloads invalid from there down to `latest_valid_hash`, exclusive. A zero hash
-    ///   reaches down through the merge block.
+    /// - It marks payloads invalid from there down to `latest_valid_hash`, exclusive, which may be
+    ///   the payload a Gloas root builds on. A zero hash reaches down through the merge block.
     /// - With a null or unknown `latest_valid_hash`, `.from_block` invalidates only the start
     ///   node's own payload and `.child_payload` changes nothing.
     pub fn onPayloadInvalid(self: *Store, from_root: Root, from_block_hash: Root, latest_valid_hash: ?Root, judged: InvalidJudged) Error!VerdictResult {
@@ -1710,7 +1710,7 @@ pub const Store = struct {
         const lvh_found = if (latest_valid_hash) |lvh| while (chain.next()) |block| {
             if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) break true;
             count += 1;
-        } else false else false;
+        } else self.isRootBaseHash(&lvh) else false;
         if (!lvh_found) {
             if (judged == .child_payload) return .unusable_lvh;
             count = 1;
