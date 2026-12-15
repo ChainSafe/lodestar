@@ -329,6 +329,8 @@ async function validateAttestationNoSignatureCheck(
   // The payload status can change after the attestation data was cached, so this runs for cached data too
   if (isForkPostGloas(fork) && attData.index === 1) {
     const beaconBlockRoot = toRootHex(attData.beaconBlockRoot);
+    // A pre-Gloas block embeds its payload, so its single FULL node satisfies the index = 1 lookup.
+    // https://github.com/ethereum/consensus-specs/issues/5800
     const fullBlock = chain.forkChoice.getBlockHex(beaconBlockRoot, PayloadStatus.FULL);
     // [IGNORE] The corresponding execution payload envelope has been seen and verified
     //   (a client MAY queue attestations for processing until the payload is imported and

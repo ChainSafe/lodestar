@@ -103,6 +103,8 @@ async function validateAggregateAndProof(
     //   `aggregate.data.beacon_block_root`).
     if (block !== null && attData.index === 1) {
       const beaconBlockRoot = toRootHex(attData.beaconBlockRoot);
+      // A pre-Gloas block embeds its payload, so its single FULL node satisfies the index = 1 lookup.
+      // https://github.com/ethereum/consensus-specs/issues/5800
       const fullBlock = chain.forkChoice.getBlockHex(beaconBlockRoot, PayloadStatus.FULL);
       if (fullBlock === null) {
         throw new AttestationError(GossipAction.IGNORE, {

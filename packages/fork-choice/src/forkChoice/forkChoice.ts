@@ -2190,18 +2190,23 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
-    if (isGloasBlock(block)) {
-      // For Gloas blocks, attestation index must be 0 or 1
-      if (attestationData.index !== 0 && attestationData.index !== 1) {
-        throw new ForkChoiceError({
-          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
-          err: {
-            code: InvalidAttestationCode.INVALID_DATA_INDEX,
-            index: attestationData.index,
-          },
-        });
-      }
+    // A Gloas attestation can still point to a pre-Gloas block.
+    const gloasBlock = isGloasBlock(block);
+    if (
+      attestationData.index !== 0 &&
+      attestationData.index !== 1 &&
+      (gloasBlock || isForkPostGloas(this.config.getForkName(slot)))
+    ) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {
+          code: InvalidAttestationCode.INVALID_DATA_INDEX,
+          index: attestationData.index,
+        },
+      });
+    }
 
+    if (gloasBlock) {
       // Same-slot attestations can only vote for the PENDING variant
       if (block.slot === slot && attestationData.index !== 0) {
         throw new ForkChoiceError({
