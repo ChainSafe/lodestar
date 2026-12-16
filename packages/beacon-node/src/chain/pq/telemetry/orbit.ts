@@ -7,10 +7,10 @@ import {
   isForkPostIzar,
 } from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {RootHex, Slot} from "@lodestar/types";
+import {RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
-import type {IzarAttestationPool} from "../../opPools/izarAttestationPool.js";
+import type {IzarPackingBudget} from "../../opPools/izarAttestationPool.js";
 import type {ClTelemetry, ClTelemetryOpts} from "./cl.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
@@ -18,8 +18,60 @@ import {NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, OrbitEvent, RecordData, Teleme
 
 const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
 
+// These native failures precede the first ordinary XMSS check in process_block.zig and
+// process_operations.zig. Errors shared with later operations or individual attestations are ambiguous.
+const BEFORE_ATTESTATION_VERIFICATION = new Set([
+  "outdatedSlot",
+  "InvalidProposerIndex",
+  "InvalidBlockSignature",
+  "InvalidBlockForkForState",
+  "InvalidBlockTypeForFork",
+  "ParentExecutionRequestsNotEmpty",
+  "PreIzarParentRequestsNotEmpty",
+  "ParentExecutionRequestsRootMismatch",
+  "InvalidBuilderPendingPaymentIndex",
+  "BuilderNotAdded",
+  "BlockSlotMismatch",
+  "BlockNotNewerThanLatestHeader",
+  "BlockProposerIndexMismatch",
+  "BlockParentRootMismatch",
+  "BlockProposerSlashed",
+  "InvalidNextWithdrawalBuilderIndex",
+  "InvalidNextWithdrawalValidatorIndex",
+  "TooManyBlobCommitments",
+  "SelfBuildNonZeroAmount",
+  "SelfBuildNonZeroSignature",
+  "BuilderNotActive",
+  "InvalidBuilderVersion",
+  "BuilderInsufficientBalance",
+  "InvalidBidSignature",
+  "BidSlotMismatch",
+  "ExecutionPayloadBidAtGenesis",
+  "BidParentBlockHashMismatch",
+  "BidBlockHashEqualsParent",
+  "BidParentBlockRootMismatch",
+  "BidPrevRandaoMismatch",
+  "EpochTooFar",
+  "InvalidVrfProof",
+  "InvalidSignatureCounts",
+  "InvalidProposerSlashingSlotMismatch",
+  "InvalidProposerSlashingProposerIndexMismatch",
+  "InvalidProposerSlashingProposerIndexOutOfRange",
+  "InvalidProposerSlashingHeadersEqual",
+  "InvalidProposerSlashingProposerNotSlashable",
+  "InvalidProposerSlashingSignature",
+  "InvalidAttesterSlashingNotSlashable",
+  "InvalidAttesterSlashingAttestationInvalid",
+  "InvalidAttesterSlashingNoSlashableValidators",
+  "SlashingsCacheUninitialized",
+  "PreviousTargetUnslashedBalanceUnderflow",
+  "CurrentTargetUnslashedBalanceUnderflow",
+  "AttestingSetNotFound",
+]);
+
 export type OrbitProposal = {
-  startPacking(pool: IzarAttestationPool): Disposable & {finish(): void};
+  setProposer(state: IBeaconStateView): void;
+  startPacking(): {budget: IzarPackingBudget; finish(completed: boolean): void};
   close(root?: RootHex): void;
 };
 
@@ -82,7 +134,7 @@ export class OrbitTelemetry {
             packing: {
               status: "available",
               description:
-                "One produceBlockV4 common body per proposal state, shared across engine and bid. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Only candidates passing the final committee check count as eligible. Caps can stop examination early. Closes at candidate selection, failure or two slots.",
+                "One produceBlockV4 attempt shared across engine and bid. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Only candidates passing the final committee check count as eligible. Caps can stop examination early. Closes at candidate selection, failure or two slots.",
             },
             verification: {
               status: "available",
@@ -104,16 +156,17 @@ export class OrbitTelemetry {
     return id;
   }
 
-  proposal(slot: Slot, parentRoot: RootHex, state: IBeaconStateView): OrbitProposal | undefined {
+  proposal(slot: Slot, parentRoot: RootHex, getHeadProposer: () => ValidatorIndex): OrbitProposal | undefined {
     const session = this.session;
     return session.guard("orbit.proposal", () => {
       const context = this.context(slot);
       const attempt = session.newRef("orbit-proposal");
-      const proposerIndex = state.getBeaconProposer(slot);
       if (!session.takeSummarySlot()) {
         session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "capacity"});
         return undefined;
       }
+      // After an epoch boundary the head can no longer look up the previous slot's proposer.
+      let proposerIndex = session.guard("orbit.proposal.headProposer", getHeadProposer);
       let packing: RecordData = {
         started: NOT_REACHED,
         finished: NOT_REACHED,
@@ -129,6 +182,10 @@ export class OrbitTelemetry {
           if (!this.open.delete(interrupt)) return;
           clearTimeout(timeout);
           session.releaseSummarySlot();
+          if (proposerIndex === undefined) {
+            session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "other"});
+            return;
+          }
           const at = session.now();
           const outcome = cause !== "resolved" ? "unknown" : root === undefined ? "failed" : "built";
           session.emit(
@@ -156,14 +213,14 @@ export class OrbitTelemetry {
       this.open.add(interrupt);
       return {
         close: (root) => finish("resolved", root),
-        startPacking(pool) {
+        setProposer(state) {
+          proposerIndex =
+            session.guard("orbit.proposal.proposer", () => state.getBeaconProposer(slot)) ?? proposerIndex;
+        },
+        startPacking() {
           const started = session.guard("orbit.packing.start", () => session.now()) ?? NOT_EXPOSED;
           const budget = {slashingSignatures: 0, signatureBudget: 0, orbitBudget: 0};
-          // The pool call is synchronous. Keep counters local to this invocation, including on throw.
-          pool.packing = budget;
           const finish = (completed: boolean): void => {
-            if (pool.packing !== budget) return;
-            pool.packing = undefined;
             session.guard("orbit.packing.finish", () => {
               const finished = session.now();
               const ordinaryLimit = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - budget.slashingSignatures);
@@ -184,7 +241,7 @@ export class OrbitTelemetry {
               };
             });
           };
-          return {finish: () => finish(true), [Symbol.dispose]: () => finish(false)};
+          return {budget, finish};
         },
       };
     });
@@ -216,10 +273,8 @@ export class OrbitTelemetry {
               const valid = outcome === "valid" || code === "TooManyOrbitAttestationSignatures";
               const skipped =
                 outcome === "not_reached" ||
-                code === "InvalidSignatureCounts" ||
-                code === "InvalidBlockSignature" ||
-                code === "InvalidBidSignature" ||
-                code === "InvalidVrfProof";
+                (typeof code === "string" && BEFORE_ATTESTATION_VERIFICATION.has(code)) ||
+                (code === "PubkeyNotFound" && error instanceof Error && error.message.includes("proposer_index="));
               const invalid =
                 code === "InvalidSignature" &&
                 error instanceof Error &&

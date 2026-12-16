@@ -1,5 +1,7 @@
 import {BeaconConfig} from "@lodestar/config";
-import {Slot, phase0} from "@lodestar/types";
+import {ForkPostElectra, isForkPostElectra} from "@lodestar/params";
+import {computeEpochAtSlot} from "@lodestar/state-transition";
+import {SingleAttestation, Slot, phase0, sszTypesFor} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
@@ -110,7 +112,7 @@ export class VoteTelemetry {
   private readonly subscriptionSeqs = new Map<string, number>();
 
   constructor(
-    config: BeaconConfig,
+    private readonly config: BeaconConfig,
     private readonly kind: VoteKind,
     private readonly sampling: VoteSamplingPolicy,
     opts: VoteTelemetryOpts,
@@ -130,7 +132,7 @@ export class VoteTelemetry {
     ];
     session.registerEvents(events);
     for (const event of events) {
-      for (const reason of LOSS_REASONS) session.metrics?.observationLosses.inc({event, reason}, 0);
+      for (const reason of LOSS_REASONS) this.countLoss(event, reason, 0);
     }
 
     const samplingPolicy: RecordData = {
@@ -196,7 +198,7 @@ export class VoteTelemetry {
 
   /** A sampled delivery was observed and nothing could be made of it: an unreadable slot or route */
   countReceiptLoss(): void {
-    this.session.metrics?.observationLosses.inc({event: ClEvent.objectReceived, reason: "other"});
+    this.countLoss(ClEvent.objectReceived, "other");
   }
 
   /**
@@ -237,6 +239,26 @@ export class VoteTelemetry {
     });
   }
 
+  attestationPublication(attestation: SingleAttestation, subnet: number): PqPublishObserver | undefined {
+    return this.session.guard("votes.publication", () => {
+      const slot = attestation.data.slot;
+      const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
+      const {fork} = boundary;
+      if (!isForkPostElectra(fork)) return undefined;
+      const single = attestation as SingleAttestation<ForkPostElectra>;
+      return this.votePublication(
+        slot,
+        this.config.forkBoundary2ForkDigestHex(boundary),
+        () => ({
+          kind: "single_attestation",
+          value: single,
+          signedVoteRoot: sszTypesFor(fork).SingleAttestation.hashTreeRoot(single),
+        }),
+        subnet
+      );
+    });
+  }
+
   /**
    * The API is about to publish a vote of this kind, handed to it by a validator client. The
    * observer rides into the network's publish, which stamps the invocation and the result;
@@ -249,29 +271,21 @@ export class VoteTelemetry {
     decode: () => DecodedVote,
     subnet?: number
   ): PqPublishObserver | undefined {
-    if (!this.isSampled(slot)) return undefined;
-    if (!this.session.takeSummarySlot()) {
-      this.countLoss(ClEvent.objectPublication, "capacity");
-      return undefined;
-    }
     const hook = "votes.publication";
-    const observer = this.session.guard(hook, () => this.publication(`0x${forkDigestHex}`, decode, subnet ?? null));
-    if (observer === undefined) {
-      this.session.releaseSummarySlot();
-      this.countLoss(ClEvent.objectPublication, "other");
-      return undefined;
-    }
-    return {
-      requested: (topic, data) => {
-        this.session.guard(hook, () => observer.requested(topic, data));
-      },
-      returned: (recipients) => {
-        this.session.guard(hook, () => observer.returned(recipients));
-      },
-      failed: (e) => {
-        this.session.guard(hook, () => observer.failed(e));
-      },
-    };
+    return this.session.guard(hook, () => {
+      if (!this.isSampled(slot)) return undefined;
+      if (!this.session.takeSummarySlot()) {
+        this.countLoss(ClEvent.objectPublication, "capacity");
+        return undefined;
+      }
+      const observer = this.session.guard(hook, () => this.publication(`0x${forkDigestHex}`, decode, subnet ?? null));
+      if (observer === undefined) {
+        this.session.releaseSummarySlot();
+        this.countLoss(ClEvent.objectPublication, "other");
+        return undefined;
+      }
+      return this.session.publishObserver(hook, () => observer);
+    });
   }
 
   /** An effective attestation subnet subscription change or snapshot, observed on the network thread */
@@ -299,7 +313,7 @@ export class VoteTelemetry {
   };
 
   private countLoss(event: ClEvent, reason: LossReason, count = 1): void {
-    this.session.metrics?.observationLosses.inc({event, reason}, count);
+    this.session.guard("votes.countLoss", () => this.session.metrics?.observationLosses.inc({event, reason}, count));
   }
 
   /** Expiry is in insertion order. After capacity loss we cannot prove a new key is a first delivery. */
@@ -360,7 +374,6 @@ export class VoteTelemetry {
     const interrupt = (): void => {
       close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "interrupted");
     };
-    this.openPublications.add(interrupt);
     const expiry = setTimeout(
       () =>
         this.session.guard("votes.publicationExpiry", () =>
@@ -369,6 +382,7 @@ export class VoteTelemetry {
       Number(this.summaryTimeoutNs / 1_000_000n)
     );
     expiry.unref();
+    this.openPublications.add(interrupt);
 
     return {
       requested: () => {

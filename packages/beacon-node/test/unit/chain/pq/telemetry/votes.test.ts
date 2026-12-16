@@ -182,6 +182,20 @@ describe("VoteTelemetry", () => {
       expect(result.reason).toBe("encode_error");
     });
 
+    it("releases capacity and isolates a throwing loss counter after failed setup or malformed gossip", () => {
+      const release = vi.spyOn(session, "releaseSummarySlot");
+      const loss = vi.spyOn(counters.observationLosses, "inc").mockImplementation(() => {
+        throw Error("counter failed");
+      });
+      const observer = votes.votePublication(10, "01020304", () => {
+        throw Error("hash failed");
+      });
+      expect(observer).toBeUndefined();
+      expect(release).toHaveBeenCalledOnce();
+      votes.countReceiptLoss();
+      expect(loss).toHaveBeenCalledTimes(2);
+    });
+
     it("tells no peers from another network failure", () => {
       const noPeers = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
       noPeers?.requested(ATTESTATION_TOPIC, new Uint8Array());

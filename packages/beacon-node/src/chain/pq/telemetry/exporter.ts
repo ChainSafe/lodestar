@@ -169,15 +169,22 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     }
     this.pending++;
 
-    const unixNs = BigInt(record.timestamp_unix_ns);
-    this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
-      eventName: record.event_name,
-      // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
-      body: record.event_name,
-      timestamp: [Number(unixNs / 1_000_000_000n), Number(unixNs % 1_000_000_000n)],
-      severityNumber: SeverityNumber.INFO,
-      attributes: toLogAttributes(record),
-    });
+    try {
+      const unixNs = BigInt(record.timestamp_unix_ns);
+      this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
+        eventName: record.event_name,
+        // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
+        body: record.event_name,
+        timestamp: [Number(unixNs / 1_000_000_000n), Number(unixNs % 1_000_000_000n)],
+        severityNumber: SeverityNumber.INFO,
+        attributes: toLogAttributes(record),
+      });
+    } catch (e) {
+      this.pending--;
+      this.metrics?.exportErrors.inc();
+      this.drop(record.event_name, "export_failed");
+      this.logger.debug("Failed to emit pq telemetry", {event: record.event_name}, e as Error);
+    }
   }
 
   async close(): Promise<void> {
@@ -205,16 +212,24 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private counting(exporter: LogRecordExporter): LogRecordExporter {
     return {
       export: (logs: ReadableLogRecord[], resultCallback) => {
-        exporter.export(logs, (result) => {
+        let settled = false;
+        const finish: typeof resultCallback = (result) => {
+          if (settled) return;
+          settled = true;
           this.pending -= logs.length;
+          resultCallback(result);
           // 0 is success
           if (result.code !== 0) {
             this.metrics?.exportErrors.inc();
             for (const log of logs) this.drop(log.eventName as TelemetryEvent, "export_failed");
             this.logger.debug("Failed to export pq telemetry", {records: logs.length}, result.error);
           }
-          resultCallback(result);
-        });
+        };
+        try {
+          exporter.export(logs, finish);
+        } catch (e) {
+          finish({code: 1, error: e as Error});
+        }
       },
       shutdown: () => exporter.shutdown(),
       forceFlush: () => exporter.forceFlush(),

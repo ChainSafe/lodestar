@@ -60,6 +60,7 @@ import {
   electra,
   fulu,
   gloas,
+  izar,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -1083,11 +1084,15 @@ export async function produceCommonBlockBody<T extends BlockType>(
   // }
   if (isForkPostIzar(fork)) {
     // [Modified in PQ:EIP8558] Attestations are packed from single attestations, slashings are not pooled yet
-    using packing = orbitProposal?.startPacking(this.izarAttestationPool);
-    const endIzarAttestations = stepsMetrics?.startTimer();
-    const izarAttestations = this.izarAttestationPool.getAttestationsForBlock(parentStateWithPayload, []);
-    endIzarAttestations?.({step: BlockProductionStep.attestations});
-    packing?.finish();
+    const packing = orbitProposal?.startPacking();
+    let izarAttestations: izar.Attestation[] | undefined;
+    try {
+      const endIzarAttestations = stepsMetrics?.startTimer();
+      izarAttestations = this.izarAttestationPool.getAttestationsForBlock(parentStateWithPayload, [], packing?.budget);
+      endIzarAttestations?.({step: BlockProductionStep.attestations});
+    } finally {
+      packing?.finish(izarAttestations !== undefined);
+    }
     if (randaoReveal.length !== ssz.izar.VRFProof.fixedSize) {
       throw Error(`Izar randao reveal must be a serialized VRF proof of ${ssz.izar.VRFProof.fixedSize} bytes`);
     }

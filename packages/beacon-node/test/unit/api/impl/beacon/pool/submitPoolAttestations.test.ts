@@ -1,6 +1,6 @@
 import {Mocked, beforeEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
-import {createChainForkConfig} from "@lodestar/config";
+import {createBeaconConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {ForkName, MAX_COMMITTEES_PER_SLOT} from "@lodestar/params";
@@ -9,6 +9,7 @@ import {toRootHex} from "@lodestar/utils";
 import {getBeaconPoolApi} from "../../../../../../src/api/impl/beacon/pool/index.js";
 import {AttestationPool} from "../../../../../../src/chain/opPools/attestationPool.js";
 import {InsertOutcome, OpPoolError, OpPoolErrorCode} from "../../../../../../src/chain/opPools/types.js";
+import {ClEvent, TelemetrySession, VoteTelemetry} from "../../../../../../src/chain/pq/telemetry/index.js";
 import {AttestationValidationResult} from "../../../../../../src/chain/validation/attestation.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
 
@@ -20,14 +21,17 @@ vi.mock("../../../../../../src/network/processor/gossipHandlers.js", async (impo
 const {validateGossipFnRetryUnknownRoot} = await import("../../../../../../src/network/processor/gossipHandlers.js");
 
 describe("api - beacon - submitPoolAttestationsV2", () => {
-  const config = createChainForkConfig({
-    ...configDef,
-    ALTAIR_FORK_EPOCH: 0,
-    BELLATRIX_FORK_EPOCH: 0,
-    CAPELLA_FORK_EPOCH: 0,
-    DENEB_FORK_EPOCH: 0,
-    ELECTRA_FORK_EPOCH: 0,
-  });
+  const config = createBeaconConfig(
+    {
+      ...configDef,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+    },
+    Buffer.alloc(32)
+  );
   const subnet = 7;
 
   let modules: ApiTestModules;
@@ -84,6 +88,38 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
     await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
 
     expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
+  });
+
+  it("publishes when the telemetry loss counter throws at summary capacity", async () => {
+    const attestation = ssz.electra.SingleAttestation.defaultValue();
+    const observationLosses = {inc: vi.fn()};
+    const session = new TelemetrySession(
+      {nodeId: "bn", serviceName: "lodestar-bn"},
+      () => ({export: vi.fn(), close: async () => {}}),
+      {generated: {inc: vi.fn()}, dropped: {inc: vi.fn()}, exportErrors: {inc: vi.fn()}, observationLosses},
+      modules.logger
+    );
+    try {
+      const votes = new VoteTelemetry(
+        config,
+        "single_attestation",
+        {slotsPerEpoch: 8, slotPositions: [0]},
+        {nodeId: "bn", clientCommit: "test", genesisTime: 0, slotDurationMs: 12000, getCurrentSlot: () => 0},
+        session
+      );
+      Object.defineProperty(modules.chain, "attestationTelemetry", {value: votes});
+      vi.spyOn(session, "takeSummarySlot").mockReturnValue(false);
+      observationLosses.inc.mockImplementation(() => {
+        throw Error("counter failed");
+      });
+
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+      expect(observationLosses.inc).toHaveBeenCalledWith({event: ClEvent.objectPublication, reason: "capacity"}, 1);
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
+    } finally {
+      await session.close();
+    }
   });
 
   it("exposes a submitted single attestation through the filtered pool endpoint", async () => {

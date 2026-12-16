@@ -27,6 +27,7 @@ export enum SubnetSource {
 
 // map of subnet to time to form stable mesh as seconds, null if not yet formed
 type AggregatorDutyInfo = Map<SubnetID, number | null>;
+type AttnetSubscriptionStream = {seq: number; subnets: Set<number>; snapshotEpoch: Epoch};
 
 /**
  * This value means node is not able to form stable mesh.
@@ -64,9 +65,10 @@ export class AttnetsService implements IAttnetsService {
    * The effective subscriptions per fork digest as the `cl-attestation` telemetry sees them, with
    * the sequence its records of a stream are numbered in and the last epoch a snapshot was sent
    */
-  private attnetSubscriptionStreams = new Map<string, {seq: number; subnets: Set<number>; snapshotEpoch: Epoch}>();
-  /** Keeps a throw in the subscription recorder from reaching the subscribe calls it observes */
-  private readonly subscriptionGuard: TelemetryGuard;
+  private readonly subscriptionTelemetry?: {
+    guard: TelemetryGuard;
+    streams: Map<string, AttnetSubscriptionStream>;
+  };
 
   constructor(
     private readonly config: BeaconConfig,
@@ -79,7 +81,9 @@ export class AttnetsService implements IAttnetsService {
     private readonly opts: SubnetsServiceOpts,
     private readonly events?: INetworkEventBus
   ) {
-    this.subscriptionGuard = new TelemetryGuard(logger);
+    if (events && opts.clAttnetSubscriptions) {
+      this.subscriptionTelemetry = {guard: new TelemetryGuard(logger), streams: new Map()};
+    }
     // if subscribeAllSubnets, we act like we have >= ATTESTATION_SUBNET_COUNT validators connecting to this node
     // so that we have enough subnet topic peers, see https://github.com/ChainSafe/lodestar/issues/4921
     if (this.opts.subscribeAllSubnets) {
@@ -356,11 +360,12 @@ export class AttnetsService implements IAttnetsService {
   };
 
   recordAttnetSubscription(boundary: ForkBoundary, operation: "subscribe" | "unsubscribe", subnet: number): void {
-    if (this.events === undefined || !this.opts.clAttnetSubscriptions) return;
-    this.subscriptionGuard.run("attnets.recordSubscription", () => {
+    if (!this.subscriptionTelemetry) return;
+    const {guard, streams} = this.subscriptionTelemetry;
+    guard.run("attnets.recordSubscription", () => {
       const forkDigest = `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`;
-      if (operation === "unsubscribe" && !this.attnetSubscriptionStreams.has(forkDigest)) return;
-      const stream = this.getAttnetSubscriptionStream(forkDigest);
+      if (operation === "unsubscribe" && !streams.has(forkDigest)) return;
+      const stream = this.getAttnetSubscriptionStream(streams, forkDigest);
       const changed = operation === "subscribe" ? !stream.subnets.has(subnet) : stream.subnets.has(subnet);
       if (!changed) return;
       if (operation === "subscribe") {
@@ -372,11 +377,14 @@ export class AttnetsService implements IAttnetsService {
     });
   }
 
-  private getAttnetSubscriptionStream(forkDigest: string): {seq: number; subnets: Set<number>; snapshotEpoch: Epoch} {
-    let stream = this.attnetSubscriptionStreams.get(forkDigest);
+  private getAttnetSubscriptionStream(
+    streams: Map<string, AttnetSubscriptionStream>,
+    forkDigest: string
+  ): AttnetSubscriptionStream {
+    let stream = streams.get(forkDigest);
     if (stream === undefined) {
       stream = {seq: 0, subnets: this.transportAttnetSubnets(forkDigest), snapshotEpoch: this.clock.currentEpoch};
-      this.attnetSubscriptionStreams.set(forkDigest, stream);
+      streams.set(forkDigest, stream);
       this.emitAttnetSubscription(
         forkDigest,
         stream,
@@ -400,16 +408,17 @@ export class AttnetsService implements IAttnetsService {
   }
 
   private snapshotAttnetSubscriptions(epoch: Epoch): void {
-    if (this.events === undefined || !this.opts.clAttnetSubscriptions) return;
-    this.subscriptionGuard.run("attnets.snapshotSubscriptions", () => {
+    if (!this.subscriptionTelemetry) return;
+    const {guard, streams} = this.subscriptionTelemetry;
+    guard.run("attnets.snapshotSubscriptions", () => {
       const activeDigests = new Set(
         getActiveForkBoundaries(this.config, epoch).map(
           (boundary) => `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`
         )
       );
-      for (const [forkDigest, stream] of this.attnetSubscriptionStreams) {
+      for (const [forkDigest, stream] of streams) {
         if (!activeDigests.has(forkDigest) && stream.subnets.size === 0) {
-          this.attnetSubscriptionStreams.delete(forkDigest);
+          streams.delete(forkDigest);
           continue;
         }
         if (stream.snapshotEpoch === epoch) continue;

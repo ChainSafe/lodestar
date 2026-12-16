@@ -106,10 +106,12 @@ describe("Orbit beacon node events", () => {
     const slashing = ssz.izar.AttesterSlashing.defaultValue();
     slashing.attestation1.attestingIndices = [3, 4];
     slashing.attestation2.attestingIndices = [4];
-    const proposal = orbit.proposal(1, parentRoot, state);
-    using packing = proposal?.startPacking(pool);
-    const packed = pool.getAttestationsForBlock(state, [slashing]);
-    packing?.finish();
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.setProposer(state);
+    const packing = proposal?.startPacking();
+    const packed = pool.getAttestationsForBlock(state, [slashing], packing?.budget);
+    expect(pool.getAttestationsForBlock(state, [])).toEqual(packed);
+    packing?.finish(true);
     expect(packed[0].signature).toHaveLength(2);
     proposal?.close();
     proposal?.close(root);
@@ -148,7 +150,7 @@ describe("Orbit beacon node events", () => {
     const chain = getMockedBeaconChain({config});
     Object.defineProperty(chain, "izarAttestationPool", {value: pool});
     const build = async () => {
-      const proposal = orbit.proposal(1, parentRoot, state);
+      const proposal = orbit.proposal(1, parentRoot, () => 6);
       try {
         await produceCommonBlockBody.call(chain, BlockType.Full, {
           slot: 1,
@@ -174,7 +176,6 @@ describe("Orbit beacon node events", () => {
       throw Error("packing failed");
     });
     await expect(build()).rejects.toThrow("packing failed");
-    expect(pool.packing).toBeUndefined();
     expect(records[2].data).toMatchObject({
       outcome: "failed",
       packing: {
@@ -183,7 +184,7 @@ describe("Orbit beacon node events", () => {
         selected: {core: {missing: "not_reached"}},
       },
     });
-    orbit.proposal(1, parentRoot, state);
+    orbit.proposal(1, parentRoot, () => 6);
     await session.close();
     expect(records[3].data).toMatchObject({
       outcome: "unknown",
@@ -261,11 +262,43 @@ describe("Orbit beacon node events", () => {
     });
     await expect(run()).rejects.toThrow();
     expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
+    for (const code of [
+      "BidSlotMismatch",
+      "BlockProposerSlashed",
+      "InvalidProposerIndex",
+      "ParentExecutionRequestsRootMismatch",
+      "InvalidNextWithdrawalBuilderIndex",
+      "SelfBuildNonZeroSignature",
+      "InvalidVrfProof",
+      "InvalidSignatureCounts",
+      "InvalidProposerSlashingSignature",
+      "InvalidAttesterSlashingAttestationInvalid",
+      "AttestingSetNotFound",
+    ]) {
+      transition.mockImplementationOnce(() => {
+        throw Object.assign(Error(code), {code});
+      });
+      await expect(run(), code).rejects.toThrow();
+      expect(records.at(-1)?.data, code).toMatchObject({
+        outcome: "not_reached",
+        reason: "early_gate",
+        closed: {cause: "resolved"},
+        input_signatures: 2,
+        counts_coverage: "not_reached",
+        fresh_verifications: {missing: "not_reached"},
+        cache_hits: {missing: "not_reached"},
+      });
+    }
     transition.mockImplementationOnce(() => {
-      throw Object.assign(Error("combined cap"), {code: "InvalidSignatureCounts"});
+      throw Object.assign(Error("proposer_index=2"), {code: "PubkeyNotFound"});
     });
     await expect(run()).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", input_signatures: 2});
+    expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", reason: "early_gate"});
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("validator_index=2"), {code: "PubkeyNotFound"});
+    });
+    await expect(run()).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
     transition.mockImplementationOnce(() => {
       throw Object.assign(Error("orbit cap"), {code: "TooManyOrbitAttestationSignatures"});
     });

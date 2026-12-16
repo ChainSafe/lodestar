@@ -18,6 +18,8 @@ const SLOTS_RETAINED = 2 * SLOTS_PER_EPOCH;
 const MAX_ATTESTERS_PER_DATA = 2 ** 14;
 const TIMELY_SOURCE_INCLUSION_DELAY = Math.floor(Math.sqrt(SLOTS_PER_EPOCH));
 
+export type IzarPackingBudget = {slashingSignatures: number; signatureBudget: number; orbitBudget: number};
+
 type Attester = {committeeIndex: number; signature: Uint8Array};
 type DataGroup = {data: phase0.AttestationData; attesters: Map<ValidatorIndex, Attester>};
 
@@ -29,7 +31,6 @@ type DataGroup = {data: phase0.AttestationData; attesters: Map<ValidatorIndex, A
  */
 export class IzarAttestationPool {
   private readonly bySlot = new Map<Slot, Map<RootHex, DataGroup>>();
-  packing?: {slashingSignatures: number; signatureBudget: number; orbitBudget: number};
   private lowestPermissibleSlot = 0;
 
   add(attestation: SingleAttestation<ForkPostIzar>, attDataRootHex: RootHex): InsertOutcome {
@@ -88,14 +89,15 @@ export class IzarAttestationPool {
    */
   getAttestationsForBlock(
     state: IBeaconStateView,
-    attesterSlashings: AttesterSlashing<ForkPostIzar>[]
+    attesterSlashings: AttesterSlashing<ForkPostIzar>[],
+    packing?: IzarPackingBudget
   ): Attestation<ForkPostIzar>[] {
     let slashingSignatures = 0;
     for (const slashing of attesterSlashings) {
       slashingSignatures +=
         slashing.attestation1.attestingIndices.length + slashing.attestation2.attestingIndices.length;
     }
-    if (this.packing) this.packing.slashingSignatures = slashingSignatures;
+    if (packing) packing.slashingSignatures = slashingSignatures;
     let signatureBudget = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - slashingSignatures);
     let orbitBudget = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK;
 
@@ -135,9 +137,9 @@ export class IzarAttestationPool {
       attestations.push(computeAttestationFromGroup(shuffling, data, included));
     }
 
-    if (this.packing) {
-      this.packing.signatureBudget = signatureBudget;
-      this.packing.orbitBudget = orbitBudget;
+    if (packing) {
+      packing.signatureBudget = signatureBudget;
+      packing.orbitBudget = orbitBudget;
     }
     return attestations;
   }
