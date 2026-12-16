@@ -831,7 +831,7 @@ export class NativeForkChoice implements IForkChoice {
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
-    currentSlot: Slot,
+    _currentSlot: Slot,
     executionStatus: BlockExecutionStatus,
     dataAvailabilityStatus: DataAvailabilityStatus
   ): ProtoBlock {
@@ -942,7 +942,7 @@ export class NativeForkChoice implements IForkChoice {
       stateRoot: toRootHex(block.stateRoot),
       timeliness,
       ptcTimeliness,
-      importedTimely: currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
+      importedTimely: this.fcStore.currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
       proposerIndex: block.proposerIndex,
 
       justifiedEpoch: justifiedCheckpoint.epoch,
