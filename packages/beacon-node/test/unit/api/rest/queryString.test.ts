@@ -1,4 +1,6 @@
 import {describe, expect, it} from "vitest";
+import {NUMBER_OF_COLUMNS} from "@lodestar/params";
+import {ApiError} from "../../../../src/api/impl/errors.js";
 import {splitEncodedCommasInArrayParams} from "../../../../src/api/rest/base.js";
 
 describe("api / rest / splitEncodedCommasInArrayParams", () => {
@@ -20,4 +22,17 @@ describe("api / rest / splitEncodedCommasInArrayParams", () => {
       expect(query).toEqual(expected);
     });
   }
+
+  // The array limit is NUMBER_OF_COLUMNS, the same `qs` applies to literal commas
+  it("accepts encoded commas up to the array limit", () => {
+    const ids = Array.from({length: NUMBER_OF_COLUMNS}, (_, i) => String(i));
+    const query: Record<string, unknown> = {id: ids.join(",")};
+    splitEncodedCommasInArrayParams(query, schema);
+    expect(query.id).toEqual(ids);
+  });
+
+  it("rejects encoded commas over the array limit", () => {
+    const query = {id: Array.from({length: NUMBER_OF_COLUMNS + 1}, (_, i) => i).join(",")};
+    expect(() => splitEncodedCommasInArrayParams(query, schema)).toThrow(ApiError);
+  });
 });

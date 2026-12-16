@@ -77,7 +77,12 @@ export function splitEncodedCommasInArrayParams(query: Record<string, unknown>, 
     if (def.type !== "array" || value === undefined) continue;
     const values = Array.isArray(value) ? value : [value];
     if (values.some((v) => typeof v === "string" && v.includes(","))) {
-      query[key] = values.flatMap((v) => (typeof v === "string" ? v.split(",") : [v]));
+      const split = values.flatMap((v) => (typeof v === "string" ? v.split(",") : [v]));
+      // `qs` only enforces `arrayLimit` on literal commas
+      if (split.length > QUERY_STRING_ARRAY_LIMIT) {
+        throw new ApiError(400, `${key} must NOT have more than ${QUERY_STRING_ARRAY_LIMIT} items`);
+      }
+      query[key] = split;
     }
   }
 }
