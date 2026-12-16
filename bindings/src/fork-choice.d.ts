@@ -146,8 +146,8 @@ export declare class ForkChoice {
    *   (spec `get_forkchoice_store`), at the first epoch starting at or after `anchor.stateSlot`.
    * - With them, the anchor is not finalized and the store starts from the anchor's checkpoints.
    *   Its unrealized checkpoints must then equal its realized ones.
-   * - Ancestors run oldest first from the finalized block to the anchor: at most seven, with
-   *   distinct non-zero roots and ascending slots.
+   * - Ancestors run oldest first from the finalized block to the anchor: at most
+   *   `6 * SLOTS_PER_EPOCH + 2`, with distinct non-zero roots and ascending slots.
    * - They must include the justified and finalized checkpoint blocks, unless the anchor is that block.
    * - They should also include the checkpoint blocks of the anchor's epoch and the previous epoch;
    *   otherwise the head cannot be computed once the chain justifies a block the store lacks.

@@ -126,9 +126,8 @@ describe("ForkChoice", () => {
     expect(() => new ForkChoice(config, 0, anchor, provider, ancestors.slice(1))).toThrow(
       "AnchorCheckpointNotAncestor"
     );
-    expect(() => new ForkChoice(config, 0, anchor, provider, [...ancestors, ...ancestors, ...ancestors])).toThrow(
-      "TooManyAnchorAncestors"
-    );
+    const tooMany = Array.from({length: 6 * SLOTS_PER_EPOCH + 3}, () => ancestors[0]);
+    expect(() => new ForkChoice(config, 0, anchor, provider, tooMany)).toThrow("TooManyAnchorAncestors");
     const unrealizedAhead = {...anchor, unrealizedJustifiedCheckpoint: {epoch: 3, root: root(0x0b)}};
     expect(() => new ForkChoice(config, 0, unrealizedAhead, provider, ancestors)).toThrow(
       "AnchorUnrealizedCheckpointMismatch"

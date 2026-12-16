@@ -1939,7 +1939,7 @@ test "initFromUnfinalizedSummary rejects ancestors that are too many, unordered,
     ancestors[2].slot = unfinalized_anchor_slot;
     try testing.expectError(error.InvalidAnchorAncestor, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &ancestors, provider));
 
-    const too_many = unfinalized_ancestors ++ unfinalized_ancestors ++ unfinalized_ancestors;
+    const too_many: [store_mod.MAX_ANCHOR_ANCESTORS + 1]store_mod.AnchorAncestor = @splat(unfinalized_ancestors[0]);
     try testing.expectError(error.TooManyAnchorAncestors, Store.initFromUnfinalizedSummary(allocator, config, 0, anchor, anchor.slot, &too_many, provider));
 }
 
