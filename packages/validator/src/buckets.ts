@@ -11,10 +11,12 @@ export enum Bucket {
   slashingProtectionMinSpanDistance = 23,
   slashingProtectionMaxSpanDistance = 24,
   // allForks_pendingBlock = 25, // Root -> SignedBeaconBlock // DEPRECATED on v0.30.0
-  xmssLastUsedLeaf = 26,
-  xmssKeyCache = 27,
+  // xmssLastUsedLeaf = 26, // Moved to 43: the beacon node uses 26
+  // xmssKeyCache = 27, // Moved to 44: the beacon node uses 27
 
   validator_metaData = 41,
+  xmssLastUsedLeaf = 43,
+  xmssKeyCache = 44,
 }
 
 export function getBucketNameByValue<T extends Bucket>(enumValue: T): keyof typeof Bucket {

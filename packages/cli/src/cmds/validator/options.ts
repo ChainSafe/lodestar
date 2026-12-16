@@ -538,7 +538,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "pq.mnemonicFile": {
     description:
-      "Izar only. File with the mnemonic the XMSS keys and VRF trees of the validators are derived from (ERC-8517). Requires pq.accounts, pq.xmssLeaves and pq.vrfSlots",
+      "Izar only. File with the mnemonic the XMSS keys and VRF trees of the validators are derived from (ERC-8517). Requires `--pq.accounts`, `--pq.xmssLeaves` and `--pq.vrfSlots`",
     type: "string",
     group: "pq",
   },
@@ -552,13 +552,14 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "pq.keystoresDir": {
     description:
-      "Izar only. Directory of ERC-8519 keystores named 0x<xmss pubkey>.json, in place of pq.mnemonicFile. Requires pq.secretsDir, pq.xmssLeaves and pq.vrfSlots",
+      "Izar only. Directory of ERC-8519 keystores named `0x<xmss pubkey>.json`, in place of `--pq.mnemonicFile`. Requires `--pq.secretsDir`, `--pq.xmssLeaves` and `--pq.vrfSlots`",
     type: "string",
     group: "pq",
   },
 
   "pq.secretsDir": {
-    description: "Izar only. Directory of the passwords of the keystores of pq.keystoresDir, named 0x<xmss pubkey>.txt",
+    description:
+      "Izar only. Directory of the passwords of the keystores of `--pq.keystoresDir`, named `0x<xmss pubkey>.txt`",
     type: "string",
     group: "pq",
   },

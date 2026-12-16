@@ -44,7 +44,7 @@ function address(validatorIndex: number): Uint8Array {
 }
 
 function pqData(seed: number): Uint8Array {
-  const bytes = new Uint8Array(72);
+  const bytes = new Uint8Array(80);
   new DataView(bytes.buffer).setUint32(0, seed + 1);
   return bytes;
 }

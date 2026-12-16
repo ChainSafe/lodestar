@@ -622,7 +622,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 recordSegment(.participation_flags, @as(u64, @intCast(time.since(io, participation_flag_start).nanoseconds)));
             }
 
-            if (comptime fork.gte(.altair)) {
+            if (comptime fork.gte(.altair) and fork.lt(.izar)) {
                 const sync_updates_start = time.start(io);
                 state_transition.processSyncCommitteeUpdates(
                     fork,
@@ -865,7 +865,7 @@ fn runBenchmark(
         }, .{ .hooks = hooks });
     }
 
-    if (comptime fork.gte(.altair)) {
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         try bench.addParam("participation_flags", &ProcessParticipationFlagUpdatesBench(fork){}, .{ .hooks = hooks });
 
         try bench.addParam("sync_committee_updates", &ProcessSyncCommitteeUpdatesBench(fork){
