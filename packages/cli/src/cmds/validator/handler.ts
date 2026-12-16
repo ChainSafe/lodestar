@@ -43,7 +43,7 @@ import {KeymanagerRestApiServer} from "./keymanager/server.js";
 import {IValidatorCliArgs, validatorMetricsDefaultOptions, validatorMonitoringDefaultOptions} from "./options.js";
 import {getAccountPaths, getValidatorPaths} from "./paths.js";
 import {getSignersFromArgs} from "./signers/index.js";
-import {logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
+import {logActiveSigners, logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
 
 /**
  * Runs a validator client.
@@ -216,6 +216,11 @@ export async function validatorHandler(
   );
 
   onGracefulShutdownCbs.push(() => validator.close());
+  logActiveSigners(
+    logger,
+    validator.validatorStore,
+    args["externalSigner.fetch"] ? args["externalSigner.urls"] : undefined
+  );
 
   // Start keymanager API backend
   // Only if keymanagerEnabled flag is set to true

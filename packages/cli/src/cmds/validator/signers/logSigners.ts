@@ -1,11 +1,35 @@
 import {LogLevel, Logger, toPrintableUrl} from "@lodestar/utils";
-import {Signer, SignerLocal, SignerRemote, SignerType} from "@lodestar/validator";
+import {Signer, SignerLocal, SignerRemote, SignerType, ValidatorStore} from "@lodestar/validator";
 import {YargsError} from "../../../util/errors.js";
 import {IValidatorCliArgs} from "../options.js";
 
-/**
- * Log each pubkeys for auditing out keys are loaded from the logs
- */
+/** Count registered signers once per pubkey, even when multiple definitions were loaded. */
+export function logActiveSigners(
+  logger: Pick<Logger, LogLevel.info>,
+  store: Pick<ValidatorStore, "votingPubkeys" | "getSigner">,
+  fetchUrls?: string[]
+): void {
+  let local = 0;
+  let remote = 0;
+  const urls = new Set(fetchUrls);
+  for (const pubkey of store.votingPubkeys()) {
+    const signer = store.getSigner(pubkey);
+    if (signer?.type === SignerType.Local) {
+      local++;
+    } else if (signer?.type === SignerType.Remote) {
+      remote++;
+      urls.add(signer.url);
+    }
+  }
+
+  logger.info("Active validator signers", {
+    local,
+    remote,
+    remoteUrls: Array.from(urls, toPrintableUrl).join(",") || "none",
+  });
+}
+
+/** Log the public keys loaded from each source for auditing. */
 export function logSigners(logger: Pick<Logger, LogLevel.info>, signers: Signer[]): void {
   const localSigners: SignerLocal[] = [];
   const remoteSigners: SignerRemote[] = [];
