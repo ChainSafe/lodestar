@@ -21,10 +21,13 @@ export type BeaconStateFulu = CompositeViewDU<SSZTypesFor<ForkName.fulu, "Beacon
 export type BeaconStateGloas = CompositeViewDU<SSZTypesFor<ForkName.gloas, "BeaconState">>;
 export type BeaconStateHeze = CompositeViewDU<SSZTypesFor<ForkName.heze, "BeaconState">>;
 
-export type BeaconStateAllForks = CompositeViewDU<SSZTypesFor<ForkAll, "BeaconState">>;
+/** Izar only has the native state transition */
+type ForkJs = Exclude<ForkAll, ForkName.izar>;
+
+export type BeaconStateAllForks = CompositeViewDU<SSZTypesFor<ForkJs, "BeaconState">>;
 export type BeaconStateExecutions = CompositeViewDU<SSZTypesFor<ForkPostBellatrix & ForkPreGloas, "BeaconState">>;
-export type BeaconStatePostElectra = CompositeViewDU<SSZTypesFor<ForkPostElectra, "BeaconState">>;
-export type BeaconStatePostGloas = CompositeViewDU<SSZTypesFor<ForkPostGloas, "BeaconState">>;
+export type BeaconStatePostElectra = CompositeViewDU<SSZTypesFor<ForkPostElectra & ForkJs, "BeaconState">>;
+export type BeaconStatePostGloas = CompositeViewDU<SSZTypesFor<ForkPostGloas & ForkJs, "BeaconState">>;
 export type BeaconStatePreHeze = CompositeViewDU<SSZTypesFor<ForkPreHeze, "BeaconState">>;
 
 export type ShufflingGetter = (shufflingEpoch: Epoch, dependentRoot: RootHex) => EpochShuffling | null;
