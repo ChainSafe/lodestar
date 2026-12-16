@@ -1954,16 +1954,11 @@ pub fn secondsToMilliseconds(seconds: u64) u64 {
     return seconds * 1000;
 }
 
-pub fn computeEpochAtSlot(slot: Slot) Epoch {
-    return slot / preset.SLOTS_PER_EPOCH;
-}
-
-pub fn computeStartSlotAtEpoch(epoch: Epoch) Slot {
-    return epoch * preset.SLOTS_PER_EPOCH;
-}
+pub const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+pub const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 
 pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
+    return slot % preset.SLOTS_PER_EPOCH;
 }
 
 /// Spec `compute_shuffling_dependent_slot`.
