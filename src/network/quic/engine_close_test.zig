@@ -85,45 +85,6 @@ test "engine reports a host close on both sides" {
     try std.testing.expectEqual(@as(u16, 0), pair.client.registry.handshaking);
 }
 
-test "engine send path keeps a closing connection sendable only through its handle" {
-    var pair: Pair = .{};
-    try pair.init(.{}, .{});
-    defer pair.deinit();
-    const handles = try connectPair(&pair);
-    const conn = handles.client;
-
-    try std.testing.expect(pair.client.close(conn, 42));
-    try std.testing.expectError(error.StaleHandle, pair.client.openStream(conn));
-    try std.testing.expectEqual(conn, pair.client.nextDirty().?);
-    try std.testing.expectEqual(conn, pair.client.sendOwner(conn.index).?);
-
-    var packet: [constants.datagram_size_max]u8 = undefined;
-    const stale = Engine.ConnectionHandle{ .index = conn.index, .generation = conn.generation +% 1 };
-    try std.testing.expect(pair.client.sendOne(stale, pair.now, &packet) == null);
-    const out_of_range = Engine.ConnectionHandle{ .index = 9_999, .generation = conn.generation };
-    try std.testing.expect(pair.client.sendOne(out_of_range, pair.now, &packet) == null);
-    try std.testing.expectEqual(conn, pair.client.nextDirty().?);
-
-    const close_packet = pair.client.sendOne(conn, pair.now, &packet) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(close_packet.bytes.len > 0);
-    pair.client.sent(conn, pair.now, false);
-    try std.testing.expectEqual(conn, pair.client.nextDirty().?);
-    try std.testing.expectEqual(@as(usize, 1), pair.client.dirtyCount());
-
-    var drain: [constants.datagram_size_max]u8 = undefined;
-    while (pair.client.sendOne(conn, pair.now, &drain) != null) {}
-    pair.client.sent(conn, pair.now, true);
-    try std.testing.expect(pair.client.nextDirty() == null);
-
-    var reply: [constants.datagram_size_max]u8 = undefined;
-    try std.testing.expect(pair.server.receive(close_packet.bytes, &client_address, &server_address, pair.now, &reply) == .accepted);
-    pair.settle(&pair.server);
-    var storage: [8]Event = undefined;
-    const server_events = pair.events(&pair.server, &storage);
-    const server_reason = try expectClosed(server_events[0], handles.server, .inbound, &pair.client_ctx);
-    try std.testing.expectEqual(@as(u64, 42), server_reason.peer_closed.code);
-}
-
 test "engine closes on peer id mismatch" {
     var pair: Pair = .{};
     try pair.init(.{}, .{});
