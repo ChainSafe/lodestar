@@ -45,7 +45,7 @@ pub const DialError = error{
     OpenFailed,
 };
 
-pub const Handle = types.Handle;
+pub const ConnectionHandle = types.ConnectionHandle;
 pub const StreamHandle = types.StreamHandle;
 
 pub const Event = Connection.Event;
@@ -107,7 +107,7 @@ pub const Visits = struct {
 };
 
 pub const ReceiveOutcome = union(enum) {
-    accepted: Handle,
+    accepted: ConnectionHandle,
     version_negotiation: []u8,
     retry: []u8,
     dropped,
@@ -224,13 +224,12 @@ pub fn deinit(self: *Engine) void {
     self.* = undefined;
 }
 
-pub fn sendOwner(self: *const Engine, index: u16) ?Handle {
+pub fn sendOwner(self: *const Engine, index: u16) ?ConnectionHandle {
     return self.registry.sendOwner(index);
 }
 
-pub fn failSend(self: *Engine, conn: Handle) bool {
-    const slot = self.registry.liveView(conn) orelse return false;
-    if (slot.state == .closed) return false;
+pub fn failSend(self: *Engine, conn: ConnectionHandle) bool {
+    const slot = self.registry.getSendable(conn) orelse return false;
     self.markClosed(slot, .send_failed);
     return true;
 }
@@ -257,7 +256,7 @@ pub fn dial(
     local: *const Address,
     expected: peer_id.PeerId,
     now: Now,
-) DialError!Handle {
+) DialError!ConnectionHandle {
     if (!self.admission_open) return error.Stopped;
     if (!self.registry.canDial()) return error.DialLimit;
     if (std.meta.activeTag(local.*) != std.meta.activeTag(peer.*)) return error.AddressFamilyUnsupported;
@@ -280,11 +279,11 @@ fn connectionId(self: *Engine) [bounds.local_cid_length]u8 {
     return bytes;
 }
 
-pub fn close(self: *Engine, conn: Handle, code: u64) bool {
+pub fn close(self: *Engine, conn: ConnectionHandle, code: u64) bool {
     return self.registry.close(conn, code);
 }
 
-pub fn abandon(self: *Engine, conn: Handle) bool {
+pub fn abandon(self: *Engine, conn: ConnectionHandle) bool {
     return self.registry.abandon(conn);
 }
 
@@ -299,7 +298,7 @@ pub fn closeAll(self: *Engine) void {
     self.registry.closeAll();
 }
 
-pub fn peerId(self: *const Engine, conn: Handle) ?peer_id.PeerId {
+pub fn peerId(self: *const Engine, conn: ConnectionHandle) ?peer_id.PeerId {
     const slot = self.registry.liveView(conn) orelse return null;
     assert(slot.state != .free);
     assert(slot.generation == conn.generation);
@@ -307,7 +306,7 @@ pub fn peerId(self: *const Engine, conn: Handle) ?peer_id.PeerId {
 }
 
 /// True once an outbound handshake processed any packet from the server, including a Retry.
-pub fn dialAnswered(self: *const Engine, conn: Handle) bool {
+pub fn dialAnswered(self: *const Engine, conn: ConnectionHandle) bool {
     const slot = self.registry.liveView(conn) orelse return false;
     return slot.direction == .outbound and slot.answered;
 }
@@ -320,26 +319,26 @@ fn handshakeLimitMs(self: *const Engine, slot: *const Connection) u64 {
 
 /// QUIC may accept stream data from a path before validating it. Once received traffic
 /// mixes endpoints, stream reads cannot recover which path supplied their bytes.
-pub fn receiveEndpoint(self: *const Engine, conn: Handle) ?Address {
+pub fn receiveEndpoint(self: *const Engine, conn: ConnectionHandle) ?Address {
     const slot = self.registry.liveView(conn) orelse return null;
     if (slot.peer_id == null or !slot.receive_endpoint_known) return null;
     return slot.peer;
 }
 
 /// Fixed for the connection's lifetime.
-pub fn localAddress(self: *const Engine, conn: Handle) ?Address {
+pub fn localAddress(self: *const Engine, conn: ConnectionHandle) ?Address {
     const slot = self.registry.liveView(conn) orelse return null;
     return slot.local;
 }
 
-pub fn peerAddress(self: *const Engine, conn: Handle) ?Address {
+pub fn peerAddress(self: *const Engine, conn: ConnectionHandle) ?Address {
     const slot = self.registry.liveView(conn) orelse return null;
     assert(slot.state != .free);
     assert(slot.generation == conn.generation);
     return slot.peer;
 }
 
-pub fn direction(self: *const Engine, conn: Handle) ?Direction {
+pub fn direction(self: *const Engine, conn: ConnectionHandle) ?Direction {
     const slot = self.registry.liveView(conn) orelse return null;
     assert(slot.state != .free);
     assert(slot.generation == conn.generation);
@@ -347,7 +346,7 @@ pub fn direction(self: *const Engine, conn: Handle) ?Direction {
 }
 
 /// Opening a stream queues no frame, so it marks nothing.
-pub fn openStream(self: *Engine, conn: Handle) StreamError!StreamHandle {
+pub fn openStream(self: *Engine, conn: ConnectionHandle) StreamError!StreamHandle {
     const slot = self.registry.liveSlot(conn) orelse return error.StaleHandle;
     const opened = slot.openStream() catch |err| {
         if (err != error.StreamLimit and err != error.StreamTableFull and err != error.NotEstablished) self.registry.markDirty(slot);
@@ -475,7 +474,7 @@ pub fn eventsPending(self: *const Engine) bool {
 }
 
 /// First connection that may have output. O(1).
-pub fn nextDirty(self: *const Engine) ?u16 {
+pub fn nextDirty(self: *const Engine) ?ConnectionHandle {
     return self.registry.nextDirty();
 }
 
@@ -622,8 +621,8 @@ pub fn advance(self: *Engine, now: Now) void {
 }
 
 /// Sends one datagram from the connection, or returns null when quiche has nothing to send.
-pub fn sendOne(self: *Engine, index: u16, now: Now, out: []u8) ?Sent {
-    const slot = self.registry.getSendable(index) orelse return null;
+pub fn sendOne(self: *Engine, conn: ConnectionHandle, now: Now, out: []u8) ?Sent {
+    const slot = self.registry.getSendable(conn) orelse return null;
     const datagram = slot.send(now.millis(), out) catch {
         self.refresh(slot);
         return null;
@@ -641,9 +640,9 @@ pub fn sendOne(self: *Engine, index: u16, now: Now, out: []u8) ?Sent {
 /// Ends one burst of sendOne calls: refreshes the timer key, then removes a drained
 /// connection from dirty or moves an undrained one to its tail. The key adds quiche's
 /// remaining time to `now`, so a live clock is read after the burst.
-pub fn sent(self: *Engine, index: u16, now: Now, drained: bool) void {
+pub fn sent(self: *Engine, conn: ConnectionHandle, now: Now, drained: bool) void {
     self.visits.flush +|= 1;
-    const slot = self.registry.requeueDirty(index, drained);
+    const slot = self.registry.requeueDirty(conn, drained);
     self.rekey(slot, now);
     self.registry.noteEvents(slot);
 }

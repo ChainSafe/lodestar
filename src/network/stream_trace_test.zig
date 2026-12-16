@@ -3,7 +3,7 @@ const trace = @import("stream_trace.zig");
 const t = @import("types.zig");
 const PeerId = @import("wire/peer_id.zig").PeerId;
 const a = std.testing.allocator;
-const conn: t.Handle = .{ .index = 0, .generation = 1 };
+const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
 const stream: t.StreamHandle = .{ .conn = conn, .id = 0, .slot = 0 };
 const peer: PeerId = .{ .bytes = @splat(1) };
 const address: t.Address = .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } };
@@ -58,7 +58,7 @@ test "stream capture disconnect and reuse cannot attribute old handles to new st
     capture.selected(stream, .identify, .inbound, "");
     const first = capture.drain().events[1].payload.stream.id;
     capture.disconnected(conn);
-    const next: t.Handle = .{ .index = 0, .generation = 2 };
+    const next: t.ConnectionHandle = .{ .index = 0, .generation = 2 };
     const next_stream: t.StreamHandle = .{ .conn = next, .id = 0, .slot = 0 };
     capture.connected(next, &peer, address, address, .outbound);
     capture.selected(next_stream, .identify, .outbound, "");
@@ -95,7 +95,7 @@ test "stream capture wraps byte storage and recovers from metadata overflow" {
 test "stream capture shares peer aliases and closes streams before their connection" {
     var capture = try trace.Capture.init(a, std.testing.io, 2);
     defer capture.deinit(a);
-    const other: t.Handle = .{ .index = 1, .generation = 1 };
+    const other: t.ConnectionHandle = .{ .index = 1, .generation = 1 };
     capture.connected(conn, &peer, address, address, .inbound);
     capture.connected(other, &peer, address, address, .outbound);
     capture.selected(stream, .identify, .inbound, "");

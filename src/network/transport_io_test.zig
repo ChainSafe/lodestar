@@ -44,7 +44,7 @@ test "transport reports stream events for the connections with stream data" {
     const handle = try client.transport.dialPeer(std.testing.io, server.transport.sockets.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
-    var server_handle: ?Engine.Handle = null;
+    var server_handle: ?Engine.ConnectionHandle = null;
     var client_connected = false;
     for (0..200) |_| {
         const counts = try stepBoth(&client, &server, &client_events, &server_events);
@@ -237,7 +237,7 @@ test "transport completes a libp2p ping over loopback sockets" {
 
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
-    var server_handle: ?Engine.Handle = null;
+    var server_handle: ?Engine.ConnectionHandle = null;
     var client_connected = false;
     var rounds: usize = 0;
     while (rounds < 200 and (server_handle == null or !client_connected)) : (rounds += 1) {
@@ -333,7 +333,7 @@ test "transport rotates dirty connections under one aggregate send allowance" {
     var events: [8]Engine.Event = undefined;
     var served: [3]u16 = undefined;
     for (&served) |*index| {
-        index.* = node.transport.engine.nextDirty().?;
+        index.* = node.transport.engine.nextDirty().?.index;
         const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
         try std.testing.expectEqual(@as(u32, 1), result.datagrams_sent);
         try std.testing.expect(result.backlog);
@@ -422,7 +422,7 @@ test "transport isolates a failing destination in a mixed-owner batch" {
     );
     var events: [4]Engine.Event = undefined;
     const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
-    try std.testing.expectEqual(@as(?Engine.Handle, healthy), node.transport.engine.sendOwner(healthy.index));
+    try std.testing.expectEqual(@as(?Engine.ConnectionHandle, healthy), node.transport.engine.sendOwner(healthy.index));
     try std.testing.expectEqual(@as(u32, 1), result.send_failures);
     try std.testing.expectEqual(@as(u32, 1), result.datagrams_sent);
     try std.testing.expectEqual(@as(u32, 2), result.send_calls);
@@ -501,7 +501,7 @@ test "transport fails only the connection whose destination the host refuses and
                 for (remotes) |*remote| _ = try support.step(&remote.transport, io, &remote_events, turn);
                 const progress = try support.step(node, io, &events, turn);
                 for (events[0..progress.events]) |event| if (event == .connected) {
-                    for ([_]Engine.Handle{ first, second }, &connected) |handle, *done| {
+                    for ([_]Engine.ConnectionHandle{ first, second }, &connected) |handle, *done| {
                         if (std.meta.eql(event.connected.conn, handle)) done.* = true;
                     }
                 };
@@ -724,7 +724,7 @@ test "transport bursts one busy connection among many idle ones in one flush vis
     var spoke: Transport = .{};
     try spoke.init(std.testing.allocator, std.testing.io, .{ .host = &spoke_key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
     defer spoke.deinit(std.testing.io);
-    var handles: [connections]Engine.Handle = undefined;
+    var handles: [connections]Engine.ConnectionHandle = undefined;
     var events: [256]Engine.Event = undefined;
     var dialed: usize = 0;
     var established: usize = 0;
@@ -820,7 +820,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try node.init(122);
         defer node.deinit();
         const now = try Now.read(std.testing.io);
-        var handles: [3]Engine.Handle = undefined;
+        var handles: [3]Engine.ConnectionHandle = undefined;
         for (&handles) |*handle| handle.* = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
         Prefix.count = prefix;
         Prefix.calls = 0;
@@ -838,7 +838,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try std.testing.expectEqual(@as(u64, 3 - prefix), node.transport.send_drops.datagrams[reason]);
         try std.testing.expectEqual(@as(u64, Prefix.dropped_bytes), node.transport.send_drops.bytes[reason]);
         try std.testing.expect(Prefix.dropped_bytes > 0);
-        for (handles) |handle| try std.testing.expectEqual(@as(?Engine.Handle, handle), node.transport.engine.sendOwner(handle.index));
+        for (handles) |handle| try std.testing.expectEqual(@as(?Engine.ConnectionHandle, handle), node.transport.engine.sendOwner(handle.index));
         try std.testing.expect(node.transport.nextDeadlineNs().? > now.nanos());
         try std.testing.expect(!result.backlog);
         var idle: Transport.Progress = .{ .now = now };
@@ -899,7 +899,7 @@ test "transport pressure drops later families with exact cumulative accounting" 
     try support.singlePacketInitial(&node);
     const now = try Now.read(std.testing.io);
     const local = node.sockets.localAddresses();
-    var owners: [3]Engine.Handle = undefined;
+    var owners: [3]Engine.ConnectionHandle = undefined;
     for (&owners, [_]usize{ 0, 1, 0 }) |*owner, family| owner.* = try node.engine.dial(&local[family].?, &local[family].?, node.peerId(), now);
     var faults: FaultIo = .{ .send = .{ .socket = node.sockets.values[1].?.handle }, .send_failure = error.SystemResources };
     var result: Transport.Progress = .{ .now = now };
@@ -914,7 +914,7 @@ test "transport pressure drops later families with exact cumulative accounting" 
     try std.testing.expectEqual(@as(u64, 2), node.send_drops.datagrams[reason]);
     try std.testing.expectEqual(node.batch.outgoing[1].bytes.len + node.batch.outgoing[2].bytes.len, node.send_drops.bytes[reason]);
     for (owners) |owner| {
-        try std.testing.expectEqual(@as(?Engine.Handle, owner), node.engine.sendOwner(owner.index));
+        try std.testing.expectEqual(@as(?Engine.ConnectionHandle, owner), node.engine.sendOwner(owner.index));
         try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
     }
     var idle: Transport.Progress = .{ .now = now };
@@ -939,7 +939,7 @@ test "transport cancellation stops final and capacity flushes without failing ow
         try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
         defer node.deinit(std.testing.io);
         const now = try Now.read(std.testing.io);
-        var owners: [17]Engine.Handle = undefined;
+        var owners: [17]Engine.ConnectionHandle = undefined;
         for (owners[0..count]) |*owner| owner.* = try node.engine.dial(&node.localAddress(), &node.localAddress(), node.peerId(), now);
         var vtable = std.testing.io.vtable.*;
         vtable.operate = Canceled.send;
@@ -954,7 +954,7 @@ test "transport cancellation stops final and capacity flushes without failing ow
         try std.testing.expectEqual(@as(u8, 0), node.batch_len);
         try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, node.send_drops);
         for (owners[0..count]) |owner| {
-            try std.testing.expectEqual(@as(?Engine.Handle, owner), node.engine.sendOwner(owner.index));
+            try std.testing.expectEqual(@as(?Engine.ConnectionHandle, owner), node.engine.sendOwner(owner.index));
             try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
         }
         try std.testing.expectEqual(count > constants.send_batch_max, result.backlog);
@@ -1019,7 +1019,7 @@ test "established transport survives canceled output and recovers its lost paylo
     try std.testing.expectEqual(error.Canceled, stopped.failure.?);
     try std.testing.expectEqual(@as(usize, 1), fault.send_calls);
     try std.testing.expectEqual(@as(u32, 0), stopped.progress.send_failures);
-    try std.testing.expectEqual(@as(?Engine.Handle, handle), client.transport.engine.sendOwner(handle.index));
+    try std.testing.expectEqual(@as(?Engine.ConnectionHandle, handle), client.transport.engine.sendOwner(handle.index));
     try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, client.transport.send_drops);
     var incoming: ?Engine.StreamHandle = null;
     var recovered: [payload.len]u8 = undefined;

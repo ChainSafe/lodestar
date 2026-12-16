@@ -207,11 +207,11 @@ fn indexOf(self: *const Registry, slot: *const Connection) u16 {
     return slot.index;
 }
 
-pub fn toHandle(self: *const Registry, slot: *const Connection) types.Handle {
+pub fn toHandle(self: *const Registry, slot: *const Connection) types.ConnectionHandle {
     return .{ .index = self.indexOf(slot), .generation = slot.generation };
 }
 
-fn getConnection(self: *const Registry, conn: types.Handle) ?*Connection {
+fn getConnection(self: *const Registry, conn: types.ConnectionHandle) ?*Connection {
     if (conn.index >= self.slots.len) return null;
     const slot = &self.slots[conn.index];
     if (slot.generation != conn.generation) return null;
@@ -219,35 +219,35 @@ fn getConnection(self: *const Registry, conn: types.Handle) ?*Connection {
 }
 
 /// The occupied connection a handle names, closed or not.
-pub fn liveView(self: *const Registry, conn: types.Handle) ?*Connection {
+pub fn liveView(self: *const Registry, conn: types.ConnectionHandle) ?*Connection {
     const slot = self.getConnection(conn) orelse return null;
     return if (slot.state == .free) null else slot;
 }
 
 /// The connection a handle names while it still holds a quiche connection.
-pub fn readableSlot(self: *const Registry, conn: types.Handle) ?*Connection {
+pub fn readableSlot(self: *const Registry, conn: types.ConnectionHandle) ?*Connection {
     const slot = self.getConnection(conn) orelse return null;
     return if (slot.conn == null) null else slot;
 }
 
 /// The connection a handle names while it is open and not closing.
-pub fn liveSlot(self: *const Registry, conn: types.Handle) ?*Connection {
+pub fn liveSlot(self: *const Registry, conn: types.ConnectionHandle) ?*Connection {
     const slot = self.readableSlot(conn) orelse return null;
     if (slot.state == .free or slot.state == .closed or slot.closing != .none) return null;
     return slot;
 }
 
-/// The open connection in a row that may have output, or null for an unknown, free or closed row.
-pub fn getSendable(self: *const Registry, index: u16) ?*Connection {
-    if (index >= self.slots.len) return null;
-    const slot = &self.slots[index];
-    if (slot.state == .free or slot.state == .closed) return null;
-    return slot;
+/// The connection a handle names while it may have output, or null for a stale, free or closed
+/// handle. A closing connection stays sendable: it still has to send its close packet.
+pub fn getSendable(self: *const Registry, conn: types.ConnectionHandle) ?*Connection {
+    const slot = self.liveView(conn) orelse return null;
+    return if (slot.state == .closed) null else slot;
 }
 
-pub fn sendOwner(self: *const Registry, index: u16) ?types.Handle {
-    const slot = self.getSendable(index) orelse return null;
-    return self.toHandle(slot);
+pub fn sendOwner(self: *const Registry, index: u16) ?types.ConnectionHandle {
+    if (index >= self.slots.len) return null;
+    const conn = self.toHandle(&self.slots[index]);
+    return if (self.getSendable(conn) == null) null else conn;
 }
 
 /// The only open connection with this peer address, or null when none or several match.
@@ -374,7 +374,7 @@ pub fn markClosed(self: *Registry, slot: *Connection, reason: types.CloseReason)
 
 /// An outbound connection whose final handshake flight may be unsent closes on the turn after
 /// a flush drains its output.
-pub fn close(self: *Registry, conn: types.Handle, code: u64) bool {
+pub fn close(self: *Registry, conn: types.ConnectionHandle, code: u64) bool {
     const slot = self.liveSlot(conn) orelse return false;
     assert(slot.conn != null);
     assert(slot.closing == .none);
@@ -392,7 +392,7 @@ pub fn closeAll(self: *Registry) void {
 }
 
 /// Retires a handshaking or closed connection. Established connections must close first.
-pub fn abandon(self: *Registry, conn: types.Handle) bool {
+pub fn abandon(self: *Registry, conn: types.ConnectionHandle) bool {
     const slot = self.readableSlot(conn) orelse return false;
     if (slot.state != .handshaking and slot.state != .closed) return false;
     self.retire(conn.index);
@@ -476,9 +476,12 @@ pub fn finishPending(self: *Registry, slot: *Connection) void {
     if (slot.pending_link.linked) self.pending.remove(self.slots, "pending_link", index);
 }
 
-pub fn nextDirty(self: *const Registry) ?u16 {
+pub fn nextDirty(self: *const Registry) ?types.ConnectionHandle {
     const head = self.dirty.head;
-    return if (head == index_list.none) null else @intCast(head);
+    if (head == index_list.none) return null;
+    const slot = &self.slots[head];
+    assert(slot.state == .handshaking or slot.state == .established);
+    return self.toHandle(slot);
 }
 
 pub fn dirtyCount(self: *const Registry) usize {
@@ -486,9 +489,12 @@ pub fn dirtyCount(self: *const Registry) usize {
 }
 
 /// Removes a flushed connection from dirty, or moves it to the tail when output remains.
-pub fn requeueDirty(self: *Registry, index: u16, drained: bool) *Connection {
+/// The connection may have closed during its burst.
+pub fn requeueDirty(self: *Registry, conn: types.ConnectionHandle, drained: bool) *Connection {
+    const index = conn.index;
     assert(index < self.slots.len);
     const slot = &self.slots[index];
+    assert(slot.generation == conn.generation);
     if (slot.dirty_link.linked) {
         self.dirty.remove(self.slots, "dirty_link", index);
         const live = slot.state == .handshaking or slot.state == .established;

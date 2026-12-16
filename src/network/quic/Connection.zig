@@ -19,9 +19,9 @@ pub const Error = binding.Error || tls.Error || error{
 };
 
 pub const Event = union(enum) {
-    connected: struct { conn: types.Handle, peer_id: PeerId, direction: types.Direction },
+    connected: struct { conn: types.ConnectionHandle, peer_id: PeerId, direction: types.Direction },
     closed: struct {
-        conn: types.Handle,
+        conn: types.ConnectionHandle,
         peer_id: ?PeerId,
         direction: types.Direction,
         reason: types.CloseReason,
@@ -34,7 +34,7 @@ pub const Event = union(enum) {
     stream_ready: struct { stream: types.StreamHandle, ready: types.Readiness },
     /// Only unrouted streams emit a close event. Routed owners consume terminal I/O results.
     stream_closed: struct { stream: types.StreamHandle, reset_code: ?u64 },
-    path_changed: struct { conn: types.Handle, peer: types.Address },
+    path_changed: struct { conn: types.ConnectionHandle, peer: types.Address },
 };
 
 const State = enum { free, handshaking, established, closed };
@@ -332,7 +332,7 @@ pub fn checkStreamInvariants(self: *const Connection) void {
     }
 }
 
-pub fn drainEvents(self: *Connection, conn: types.Handle, events: []Event) usize {
+pub fn drainEvents(self: *Connection, conn: types.ConnectionHandle, events: []Event) usize {
     assert(conn.generation == self.generation and self.state != .free);
     var count: usize = 0;
     if (self.connected_pending) {

@@ -6,7 +6,7 @@ pub const ForkEntry = struct {
 
 pub const Address = @import("udp").Address;
 pub const Schedule = @import("schedule.zig").Schedule;
-pub const Handle = struct {
+pub const ConnectionHandle = struct {
     index: u16,
     generation: u32,
 };
@@ -14,12 +14,12 @@ pub const Handle = struct {
 /// Captured with the observed work, never reconstructed from a later identity lookup.
 /// A null endpoint means the transport cannot attribute the work to one source path.
 pub const PeerOrigin = struct {
-    connection: Handle,
+    connection: ConnectionHandle,
     endpoint: ?Address,
 };
 
 pub const StreamHandle = struct {
-    conn: Handle,
+    conn: ConnectionHandle,
     id: u64,
     slot: u8,
 };

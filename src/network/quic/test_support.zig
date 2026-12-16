@@ -79,11 +79,11 @@ pub const Pair = struct {
         self.client.deinit();
     }
 
-    pub fn sendOne(self: *Pair, engine: *Engine, index: u16, out: []u8) ?[]u8 {
-        return (engine.sendOne(index, self.now, out) orelse return null).bytes;
+    pub fn sendOne(self: *Pair, engine: *Engine, conn: Engine.ConnectionHandle, out: []u8) ?[]u8 {
+        return (engine.sendOne(conn, self.now, out) orelse return null).bytes;
     }
 
-    pub fn dial(self: *Pair) !Engine.Handle {
+    pub fn dial(self: *Pair) !Engine.ConnectionHandle {
         return self.client.dial(
             &self.server_local,
             &client_address,
@@ -136,13 +136,13 @@ pub const Pair = struct {
         const from_local = if (from == &self.client) client_address else self.server_local;
         var remaining = from.dirtyCount();
         while (remaining > 0) : (remaining -= 1) {
-            const index = from.nextDirty() orelse break;
+            const conn = from.nextDirty() orelse break;
             var replies: [send_burst_max]struct { bytes: [constants.datagram_size_max]u8, len: usize, from: types.Address } = undefined;
             var reply_count: usize = 0;
             var budget: u32 = 0;
             var drained = false;
             while (budget < send_burst_max) {
-                const count = self.batch.fill(from, index, self.now);
+                const count = self.batch.fill(from, conn, self.now);
                 budget += count;
                 moved = moved or count > 0;
                 for (self.batch.outgoing[0..count]) |sent| {
@@ -178,7 +178,7 @@ pub const Pair = struct {
                     break;
                 }
             }
-            from.sent(index, self.now, drained);
+            from.sent(conn, self.now, drained);
             // Replies re-dirty the sender after its burst ended, as a later turn would.
             for (replies[0..reply_count]) |*reply| {
                 var out: [constants.datagram_size_max]u8 = undefined;
@@ -244,7 +244,7 @@ const Stash = struct {
     }
 };
 
-pub fn expectConnected(event: Event, direction: Engine.Direction, expected: *const tls.Context) !Engine.Handle {
+pub fn expectConnected(event: Event, direction: Engine.Direction, expected: *const tls.Context) !Engine.ConnectionHandle {
     switch (event) {
         .connected => |connected| {
             try std.testing.expectEqual(direction, connected.direction);
@@ -255,7 +255,7 @@ pub fn expectConnected(event: Event, direction: Engine.Direction, expected: *con
     }
 }
 
-pub fn connectPair(pair: *Pair) !struct { client: Engine.Handle, server: Engine.Handle } {
+pub fn connectPair(pair: *Pair) !struct { client: Engine.ConnectionHandle, server: Engine.ConnectionHandle } {
     _ = try pair.dial();
     try pair.pump();
     var storage: [8]Event = undefined;
@@ -264,7 +264,7 @@ pub fn connectPair(pair: *Pair) !struct { client: Engine.Handle, server: Engine.
     return .{ .client = client_handle, .server = server_handle };
 }
 
-pub fn expectStreamOpened(event: Event, conn: Engine.Handle) !Engine.StreamHandle {
+pub fn expectStreamOpened(event: Event, conn: Engine.ConnectionHandle) !Engine.StreamHandle {
     switch (event) {
         .stream_opened => |stream| {
             try std.testing.expectEqual(conn, stream.conn);
@@ -276,7 +276,7 @@ pub fn expectStreamOpened(event: Event, conn: Engine.Handle) !Engine.StreamHandl
 
 pub fn expectClosed(
     event: Event,
-    conn: Engine.Handle,
+    conn: Engine.ConnectionHandle,
     direction: Engine.Direction,
     peer: ?*const tls.Context,
 ) !Engine.CloseReason {
@@ -310,10 +310,10 @@ pub const Batch = struct {
     buffers: [constants.send_batch_max][constants.datagram_size_max]u8 = undefined,
     outgoing: [constants.send_batch_max]Engine.Sent = undefined,
 
-    pub fn fill(self: *Batch, engine: *Engine, index: u16, now: Now) u8 {
+    pub fn fill(self: *Batch, engine: *Engine, conn: Engine.ConnectionHandle, now: Now) u8 {
         var count: u8 = 0;
         while (count < self.outgoing.len) : (count += 1) {
-            self.outgoing[count] = engine.sendOne(index, now, &self.buffers[count]) orelse break;
+            self.outgoing[count] = engine.sendOne(conn, now, &self.buffers[count]) orelse break;
         }
         return count;
     }

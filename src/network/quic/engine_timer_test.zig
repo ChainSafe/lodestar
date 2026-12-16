@@ -157,7 +157,7 @@ test "engine native path validation timeout preserves the original path and conn
     try std.testing.expect(pair.server.peerId(handles.server) != null);
 }
 
-fn pathValidation(engine: *const Engine, handle: Engine.Handle, address: Engine.Address) !?isize {
+fn pathValidation(engine: *const Engine, handle: Engine.ConnectionHandle, address: Engine.Address) !?isize {
     const binding = @import("binding.zig");
     const conn = engine.registry.slots[handle.index].conn.?;
     for (0..2) |index| {

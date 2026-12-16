@@ -35,7 +35,7 @@ test "a wildcard listener handshakes on the address it was dialed at and both en
     try std.testing.expectEqualDeep(@as(?types.Address, source), dialer.engine.localAddress(handle));
 
     var events: [8]Engine.Event = undefined;
-    var accepted: ?Engine.Handle = null;
+    var accepted: ?Engine.ConnectionHandle = null;
     var connected = false;
     for (0..200) |_| {
         const listened = try support.step(&listener, io, &events, step_options);

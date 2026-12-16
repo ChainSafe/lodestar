@@ -47,7 +47,7 @@ pub const protocol = @import("protocol.zig");
 
 pub const Transport = @import("transport.zig").Transport;
 pub const Engine = quic.Engine;
-pub const Handle = types.Handle;
+pub const ConnectionHandle = types.ConnectionHandle;
 pub const StreamHandle = types.StreamHandle;
 pub const Event = quic.Engine.Event;
 pub const Limits = quic.Engine.Limits;
