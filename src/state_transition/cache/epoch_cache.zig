@@ -699,11 +699,15 @@ pub const EpochCache = struct {
             if (isActiveValidator(validator, next_epoch)) try next_active_indices.append(allocator, @intCast(i));
         }
         const active_count = current_active_indices.items.len;
+        var previous_epoch_participation = try state.previousEpochParticipation();
+        const participation = try previous_epoch_participation.getAll(allocator);
+        defer allocator.free(participation);
 
         const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
         const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
 
+        // Nothing may fail from here on, `self` takes over the shufflings
         self.current_shuffling.unref();
         self.current_shuffling = current_shuffling;
         self.next_shuffling.unref();
@@ -719,9 +723,6 @@ pub const EpochCache = struct {
         self.base_reward_per_increment = computeBaseRewardPerIncrement(self.total_active_balance_increments);
 
         // Nobody has attested in the current epoch yet
-        var previous_epoch_participation = try state.previousEpochParticipation();
-        const participation = try previous_epoch_participation.getAll(allocator);
-        defer allocator.free(participation);
         self.previous_target_unslashed_balance_increments = sumTargetUnslashedBalanceIncrements(participation, self.epoch - 1, validators);
     }
 
