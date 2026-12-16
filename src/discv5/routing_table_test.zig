@@ -449,7 +449,7 @@ test "routing table refreshes authenticated resident and waiting endpoints indep
         const current = table.get(&id).?;
         try std.testing.expectEqualDeep(ip6, current.peer.address);
         try std.testing.expectEqualDeep(newer, current.record);
-        try std.testing.expectEqual(@as(u64, 6), current.last_verified_ms);
+        try std.testing.expectEqual(@as(u64, 4), current.last_verified_ms);
         var closest: [1]RoutingTable.Node = undefined;
         try std.testing.expectEqualDeep(ip6, table.closest(&id, &closest)[0].peer.address);
     }
@@ -518,6 +518,28 @@ test "a request from another listed address leaves a verified entry at its endpo
         _ = try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &newer, 2);
         try std.testing.expectEqualDeep(ip6, table.get(&id).?.peer.address);
         try std.testing.expectEqual(@as(?u64, 2), table.get(&id).?.last_verified_ms);
+    }
+}
+
+test "a late response from an endpoint a signed move dropped leaves the entry unverified" {
+    for ([_]bool{ false, true }) |full_bucket| {
+        var table: RoutingTable = undefined;
+        try table.init(std.testing.allocator, @splat(0));
+        defer table.deinit(std.testing.allocator);
+        if (full_bucket) for (0..RoutingTable.bucket_size) |index| {
+            const filler = fakeRecord(nodeAtDistance(256, @intCast(index + 1)), address4(10, @intCast(index + 1), 0, 1, 9000), 1);
+            _ = try table.upsertVerified(&test_support.endpoint(&filler), &filler, 0);
+        };
+        const id = nodeAtDistance(256, 17);
+        const old = fakeRecord(id, address4(192, 0, 2, 1, 9000), 1);
+        const moved = fakeRecord(id, address4(198, 51, 100, 1, 9000), 2);
+        _ = try table.upsertVerified(&test_support.endpoint(&old), &old, 1);
+        _ = try table.upsertContact(&test_support.endpoint(&moved), &moved);
+
+        _ = try table.upsertVerified(&test_support.endpoint(&old), &old, 2);
+        const kept = if (full_bucket) waiting(&table, &id).? else table.get(&id).?;
+        try std.testing.expectEqualDeep(test_support.endpoint(&moved), kept.peer);
+        try std.testing.expectEqual(@as(?u64, null), kept.last_verified_ms);
     }
 }
 

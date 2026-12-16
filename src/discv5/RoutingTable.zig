@@ -214,7 +214,7 @@ fn upsert(
         const responsive = node.last_verified_ms != null;
         const updated = try self.refreshNode(index, node, peer, record, verified_ms != null);
         if (verified_ms) |now_ms| {
-            self.touch(index, position, now_ms);
+            if (node.peer.eql(peer)) self.touch(index, position, now_ms);
         } else if (responsive and node.last_verified_ms == null) {
             self.moveToFront(index, position);
         }
@@ -225,7 +225,9 @@ fn upsert(
         if (waiting) |position| {
             const node = &self.bucketReplacements(index)[position];
             _ = try self.refreshNode(index, node, peer, record, verified_ms != null);
-            if (verified_ms) |now_ms| node.last_verified_ms = now_ms;
+            if (verified_ms) |now_ms| {
+                if (node.peer.eql(peer)) node.last_verified_ms = now_ms;
+            }
         } else {
             try self.requireAddressCapacity(index, peer.address, &peer.node_id);
             self.pushReplacement(index, &makeNode(peer, record, verified_ms, direction));
