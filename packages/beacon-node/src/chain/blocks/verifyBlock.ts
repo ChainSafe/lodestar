@@ -14,6 +14,7 @@ import {callInNextEventLoop} from "../../util/eventLoop.js";
 import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
 import {BlockProcessOpts} from "../options.js";
+import type {OrbitVerification} from "../pq/telemetry/index.js";
 import {RegenCaller} from "../regen/index.js";
 import {DAType, IBlockInput} from "./blockInput/index.js";
 import {PayloadEnvelopeInput} from "./payloadEnvelopeInput/payloadEnvelopeInput.js";
@@ -45,7 +46,8 @@ export async function verifyBlocksInEpoch(
   parentBlock: ProtoBlock,
   blockInputs: IBlockInput[],
   payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
-  opts: BlockProcessOpts & ImportBlockOpts
+  opts: BlockProcessOpts & ImportBlockOpts,
+  verifications?: Map<IBlockInput, OrbitVerification>
 ): Promise<{
   postStates: IBeaconStateView[];
   proposerBalanceDeltas: number[];
@@ -114,7 +116,10 @@ export async function verifyBlocksInEpoch(
     const indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][] = [];
     const attestationShufflingsByBlock: EpochShuffling[][] = [];
     for (const [i, block] of blocks.entries()) {
+      const verification = verifications?.get(blockInputs[i]);
+      let inputSignatures = 0;
       attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
+        if (verification) inputSignatures += attestation.signature.length;
         const attEpoch = computeEpochAtSlot(attestation.data.slot);
         // calling getShufflingAtEpoch may take some time for NativeBeaconStateView
         // we should have the shuffling inside ShufflingCache most of the time
@@ -123,6 +128,7 @@ export async function verifyBlocksInEpoch(
           preState0.getShufflingAtEpoch(attEpoch)
         );
       });
+      if (verification) verification.inputSignatures = inputSignatures;
       // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
       // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
       indexedAttestationsByBlock[i] = block.message.body.attestations.map(
@@ -221,7 +227,8 @@ export async function verifyBlocksInEpoch(
         this.metrics,
         this.validatorMonitor,
         abortController.signal,
-        opts
+        opts,
+        verifications
       ),
 
       // TODO GLOAS: can verify payload signatures in batch too

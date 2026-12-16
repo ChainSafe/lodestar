@@ -1,0 +1,259 @@
+import {BeaconConfig} from "@lodestar/config";
+import {
+  MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+  MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
+  XMSS_SIGNATURE_SIZE,
+  isForkPostIzar,
+} from "@lodestar/params";
+import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {RootHex, Slot} from "@lodestar/types";
+import {toHex} from "@lodestar/utils";
+import type {IBlockInput} from "../../blocks/blockInput/index.js";
+import type {IzarAttestationPool} from "../../opPools/izarAttestationPool.js";
+import type {ClTelemetry, ClTelemetryOpts} from "./cl.js";
+import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
+import {TelemetrySession} from "./session.js";
+import {NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, OrbitEvent, RecordData, TelemetryRecord} from "./types.js";
+
+const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
+
+export type OrbitProposal = {
+  startPacking(pool: IzarAttestationPool): Disposable & {finish(): void};
+  close(root?: RootHex): void;
+};
+
+export type OrbitVerification = {
+  inputSignatures?: number;
+  close(outcome: "valid" | "not_reached" | "error", error?: unknown): void;
+};
+
+/** Beacon-node hooks of https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887/spec/orbit.md */
+export class OrbitTelemetry {
+  private readonly contexts = new Map<string, TelemetryRecord>();
+  private readonly open = new Set<() => void>();
+
+  constructor(
+    private readonly config: BeaconConfig,
+    private readonly opts: ClTelemetryOpts,
+    private readonly session: TelemetrySession
+  ) {
+    session.registerEvents(Object.values(OrbitEvent));
+    this.context(computeStartSlotAtEpoch(config.IZAR_FORK_EPOCH));
+    const announce = setInterval(() => {
+      for (const context of this.contexts.values()) session.reannounce(context);
+    }, CONTEXT_ANNOUNCE_INTERVAL_MS);
+    announce.unref();
+    session.onClose(() => {
+      clearInterval(announce);
+      for (const close of this.open) close();
+    });
+  }
+
+  private context(slot: Slot): string {
+    const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
+    const digest = toHex(this.config.forkBoundary2ForkDigest(boundary));
+    const id = `orbit-context-${digest}`;
+    if (!this.contexts.has(id)) {
+      const context = this.session.emit(
+        OrbitEvent.context,
+        id,
+        {
+          chain: {
+            genesis_validators_root: toHex(this.config.genesisValidatorsRoot),
+            genesis_time_unix_seconds: this.opts.genesisTime,
+            slot_duration_ns: String(BigInt(this.config.getSlotDurationMs(boundary.fork)) * 1_000_000n),
+          },
+          fork_digest: digest,
+          client_revision: this.opts.clientCommit,
+          instrumentation_revision: `${INSTRUMENTATION_SCOPE}/${INSTRUMENTATION_VERSION}`,
+          deployment_ref: `deployment:${this.opts.nodeId}`,
+          clock: {
+            source_process_id: this.session.processId,
+            wall_resolution_ns: "1000000",
+            monotonic_resolution_ns: "1",
+            monotonic_origin: "process.hrtime.bigint() at telemetry session start",
+          },
+          hooks: {
+            duty: {
+              status: "not_applicable",
+              description: "The validator client owns proposal duties. The BN receives no duty reference.",
+            },
+            packing: {
+              status: "available",
+              description:
+                "One produceBlockV4 common body per proposal state, shared across engine and bid. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Only candidates passing the final committee check count as eligible. Caps can stop examination early. Closes at candidate selection, failure or two slots.",
+            },
+            verification: {
+              status: "available",
+              description:
+                "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline without a result cache. No phase clocks or partial fresh count exposed. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result.",
+            },
+          },
+          signature_limits: {
+            total: MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+            orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
+            attester_slashing: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+            xmss_signature_bytes: XMSS_SIGNATURE_SIZE,
+          },
+        },
+        this.session.now()
+      );
+      this.contexts.set(id, context);
+    }
+    return id;
+  }
+
+  proposal(slot: Slot, parentRoot: RootHex, state: IBeaconStateView): OrbitProposal | undefined {
+    const session = this.session;
+    return session.guard("orbit.proposal", () => {
+      const context = this.context(slot);
+      const attempt = session.newRef("orbit-proposal");
+      const proposerIndex = state.getBeaconProposer(slot);
+      if (!session.takeSummarySlot()) {
+        session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "capacity"});
+        return undefined;
+      }
+      let packing: RecordData = {
+        started: NOT_REACHED,
+        finished: NOT_REACHED,
+        selection_cut: NOT_REACHED,
+        outcome: "not_reached",
+        eligible: {scope: "not_reached", core: NOT_REACHED, orbit: NOT_REACHED},
+        selected: {core: NOT_REACHED, orbit: NOT_REACHED},
+        attester_slashing: {selected: NOT_REACHED, reserved: NOT_REACHED},
+        ordinary_limit: NOT_REACHED,
+      };
+      const finish = (cause: "resolved" | "expired" | "interrupted", root?: RootHex): void => {
+        session.guard("orbit.proposal.close", () => {
+          if (!this.open.delete(interrupt)) return;
+          clearTimeout(timeout);
+          session.releaseSummarySlot();
+          const at = session.now();
+          const outcome = cause !== "resolved" ? "unknown" : root === undefined ? "failed" : "built";
+          session.emit(
+            OrbitEvent.proposalAttempt,
+            context,
+            {
+              attempt,
+              slot,
+              proposer_index: proposerIndex,
+              parent_root: parentRoot,
+              duty: NOT_EXPOSED,
+              closed: {at, cause},
+              outcome,
+              reason: outcome === "failed" ? "construction" : "none",
+              candidate_root: root ?? (cause === "resolved" ? NOT_REACHED : NOT_EXPOSED),
+              packing,
+            },
+            at
+          );
+        });
+      };
+      const interrupt = (): void => finish("interrupted");
+      const timeout = setTimeout(() => finish("expired"), 2 * this.opts.slotDurationMs);
+      timeout.unref();
+      this.open.add(interrupt);
+      return {
+        close: (root) => finish("resolved", root),
+        startPacking(pool) {
+          const started = session.guard("orbit.packing.start", () => session.now()) ?? NOT_EXPOSED;
+          const budget = {slashingSignatures: 0, signatureBudget: 0, orbitBudget: 0};
+          // The pool call is synchronous. Keep counters local to this invocation, including on throw.
+          pool.packing = budget;
+          const finish = (completed: boolean): void => {
+            if (pool.packing !== budget) return;
+            pool.packing = undefined;
+            session.guard("orbit.packing.finish", () => {
+              const finished = session.now();
+              const ordinaryLimit = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - budget.slashingSignatures);
+              const orbit = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK - budget.orbitBudget;
+              const core = ordinaryLimit - budget.signatureBudget - orbit;
+              packing = {
+                ...packing,
+                started,
+                selection_cut: started,
+                finished,
+                outcome: completed ? "completed" : "failed",
+                eligible: completed
+                  ? {scope: "examined", core, orbit}
+                  : {scope: "not_exposed", core: NOT_EXPOSED, orbit: NOT_EXPOSED},
+                selected: completed ? {core, orbit} : {core: NOT_REACHED, orbit: NOT_REACHED},
+                attester_slashing: {selected: budget.slashingSignatures, reserved: budget.slashingSignatures},
+                ordinary_limit: ordinaryLimit,
+              };
+            });
+          };
+          return {finish: () => finish(true), [Symbol.dispose]: () => finish(false)};
+        },
+      };
+    });
+  }
+
+  verifications(inputs: IBlockInput[], cl: ClTelemetry | null): Map<IBlockInput, OrbitVerification> {
+    const attempts = new Map<IBlockInput, OrbitVerification>();
+    const session = this.session;
+    for (const input of inputs) {
+      session.guard("orbit.verification", () => {
+        if (!isForkPostIzar(input.forkName) || !input.hasBlock() || attempts.has(input)) return;
+        const context = this.context(input.slot);
+        const attempt = session.newRef("orbit-verification");
+        const clProcessing = cl?.relatedAttempt(input.getBlock()) ?? NOT_APPLICABLE;
+        if (!session.takeSummarySlot()) {
+          session.metrics?.observationLosses.inc({event: OrbitEvent.blockVerification, reason: "capacity"});
+          return;
+        }
+        const interrupt = (): void => verification.close("not_reached");
+        const verification: OrbitVerification = {
+          close: (outcome, error) => {
+            session.guard("orbit.verification.close", () => {
+              if (!attempts.delete(input)) return;
+              this.open.delete(interrupt);
+              session.releaseSummarySlot();
+              const at = session.now();
+              const code = outcome === "error" && error instanceof Error && "code" in error ? error.code : undefined;
+              // The combined cap is checked before operations. The orbit cap is checked after all XMSS calls.
+              const valid = outcome === "valid" || code === "TooManyOrbitAttestationSignatures";
+              const skipped =
+                outcome === "not_reached" ||
+                code === "InvalidSignatureCounts" ||
+                code === "InvalidBlockSignature" ||
+                code === "InvalidBidSignature" ||
+                code === "InvalidVrfProof";
+              const invalid =
+                code === "InvalidSignature" &&
+                error instanceof Error &&
+                error.message.includes("attestation.signature slot=");
+              const result = valid ? "valid" : skipped ? "not_reached" : invalid ? "invalid" : "unknown";
+              const count = verification.inputSignatures;
+              const point = skipped ? NOT_REACHED : valid && count === 0 ? NOT_APPLICABLE : NOT_EXPOSED;
+              session.emit(
+                OrbitEvent.blockVerification,
+                context,
+                {
+                  attempt,
+                  slot: input.slot,
+                  block_root: input.blockRootHex,
+                  cl_processing: clProcessing,
+                  closed: {at, cause: result === "unknown" ? "interrupted" : "resolved"},
+                  outcome: result,
+                  reason: skipped ? "early_gate" : invalid ? "invalid_signature" : "none",
+                  started: point,
+                  finished: point,
+                  input_signatures: count ?? NOT_EXPOSED,
+                  counts_coverage: skipped ? "not_reached" : valid && count !== undefined ? "complete" : "partial",
+                  fresh_verifications: skipped ? NOT_REACHED : valid && count !== undefined ? count : NOT_EXPOSED,
+                  cache_hits: skipped ? NOT_REACHED : 0,
+                },
+                at
+              );
+            });
+          },
+        };
+        this.open.add(interrupt);
+        attempts.set(input, verification);
+      });
+    }
+    return attempts;
+  }
+}

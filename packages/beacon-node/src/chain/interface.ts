@@ -62,7 +62,7 @@ import {
 } from "./opPools/index.js";
 import {IzarAttestationPool} from "./opPools/izarAttestationPool.js";
 import {IChainOptions} from "./options.js";
-import {ClTelemetry, TelemetrySession, VoteTelemetry} from "./pq/telemetry/index.js";
+import {ClTelemetry, OrbitTelemetry, TelemetrySession, VoteTelemetry} from "./pq/telemetry/index.js";
 import {AssembledBlockType, BlockAttributes, BlockType, ProduceResult} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
 import {IStateRegenerator, RegenCaller} from "./regen/index.js";
@@ -142,6 +142,7 @@ export interface IBeaconChain {
   readonly telemetry: TelemetrySession | null;
   readonly clTelemetry: ClTelemetry | null;
   readonly attestationTelemetry: VoteTelemetry | null;
+  readonly orbitTelemetry: OrbitTelemetry | null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool: SyncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;

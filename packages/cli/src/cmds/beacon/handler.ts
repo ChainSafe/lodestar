@@ -201,10 +201,10 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     if (Array.isArray(args.telemetryEvents)) {
       throw new YargsError("--telemetry-events may be given once");
     }
-    const families = new Set<"cl" | "cl-attestation">();
+    const families = new Set<"cl" | "cl-attestation" | "orbit">();
     for (const family of args.telemetryEvents.split(",")) {
-      if (family !== "cl" && family !== "cl-attestation") {
-        throw new YargsError(`Unknown telemetry event family '${family}': cl and cl-attestation are supported`);
+      if (family !== "cl" && family !== "cl-attestation" && family !== "orbit") {
+        throw new YargsError(`Unknown telemetry event family '${family}': cl, cl-attestation and orbit are supported`);
       }
       families.add(family);
     }

@@ -86,6 +86,7 @@ import {
 } from "../../../chain/errors/index.js";
 import {ChainEvent, CommonBlockBody} from "../../../chain/index.js";
 import {PooledExecutionPayloadBid} from "../../../chain/opPools/index.js";
+import type {OrbitProposal} from "../../../chain/pq/telemetry/index.js";
 import {PREPARE_NEXT_SLOT_BPS} from "../../../chain/prepareNextSlot.js";
 import {BlockType, ProduceFullDeneb, ProduceFullGloas} from "../../../chain/produceBlock/index.js";
 import {RegenCaller} from "../../../chain/regen/index.js";
@@ -1141,6 +1142,7 @@ export function getValidatorApi(
       // downstream consumers share a single state: the un-applied `parentState` (for `computeNewStateRoot`)
       // and the applied `parentStateWithPayload` (for attestation scoring and execution-payload prep).
       // Not awaited, the race below covers it and both blocks are produced from it
+      let orbitProposal: OrbitProposal | undefined;
       const baseAttrsPromise = (async () => {
         const parentState = await chain.regen.getBlockSlotState(
           parentBlock,
@@ -1148,6 +1150,9 @@ export function getValidatorApi(
           {dontTransferCache: true},
           RegenCaller.produceBlock
         );
+        if (isForkPostIzar(fork)) {
+          orbitProposal = chain.orbitTelemetry?.proposal(slot, parentBlockRootHex, parentState);
+        }
         // Fetch the parent's execution requests once here and thread them via blockAttributes: they are
         // used both to apply the parent payload below and as the block's `parentExecutionRequests` field
         // (so both are guaranteed consistent). Only needed when building on FULL; empty parent has none.
@@ -1163,6 +1168,7 @@ export function getValidatorApi(
             : parentState;
 
         const commonBlockBodyPromise = chain.produceCommonBlockBody({
+          orbitProposal,
           slot,
           parentBlock,
           randaoReveal,
@@ -1338,6 +1344,7 @@ export function getValidatorApi(
           {...logCtx, engineReason: String(engineReason), bidReason: String(bidReason)},
           engineReason instanceof Error ? engineReason : undefined
         );
+        orbitProposal?.close();
         throw Error(`Block production failed: engine=${String(engineReason)} builder=${String(bidReason)}`);
       }
 
@@ -1349,6 +1356,7 @@ export function getValidatorApi(
       metrics?.blockProductionExecutionPayloadValue.observe({source}, Number(formatWeiToEth(executionPayloadValue)));
 
       const blockRoot = toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block));
+      orbitProposal?.close(blockRoot);
       logger.verbose("Produced block", {
         ...logCtx,
         executionPayloadValue: prettyWeiToEth(executionPayloadValue),

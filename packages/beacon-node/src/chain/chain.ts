@@ -123,6 +123,7 @@ import {
 import {IChainOptions} from "./options.js";
 import {
   ClTelemetry,
+  OrbitTelemetry,
   OtlpPqTelemetryExporter,
   TelemetrySession,
   VoteTelemetry,
@@ -228,6 +229,7 @@ export class BeaconChain implements IBeaconChain {
   readonly telemetry: TelemetrySession | null = null;
   readonly clTelemetry: ClTelemetry | null = null;
   readonly attestationTelemetry: VoteTelemetry | null = null;
+  readonly orbitTelemetry: OrbitTelemetry | null = null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
@@ -367,7 +369,9 @@ export class BeaconChain implements IBeaconChain {
     this.metrics = metrics;
     this.validatorMonitor = validatorMonitor;
     this.genesisTime = anchorState.genesisTime;
-    const telemetryFamilies = opts.telemetry?.families ?? [];
+    const telemetryFamilies = (opts.telemetry?.families ?? []).filter(
+      (family) => family !== "orbit" || config.IZAR_FORK_EPOCH !== Infinity
+    );
     if (opts.telemetry && telemetryFamilies.length > 0) {
       const otlpEnv = readOtlpEnv();
       const telemetryMetrics = metrics?.pqTelemetry ?? null;
@@ -386,6 +390,9 @@ export class BeaconChain implements IBeaconChain {
       };
       if (telemetryFamilies.includes("cl")) {
         this.clTelemetry = new ClTelemetry(config, telemetryOpts, this.telemetry);
+      }
+      if (telemetryFamilies.includes("orbit")) {
+        this.orbitTelemetry = new OrbitTelemetry(config, telemetryOpts, this.telemetry);
       }
       if (telemetryFamilies.includes("cl-attestation")) {
         this.attestationTelemetry = new VoteTelemetry(

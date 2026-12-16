@@ -124,26 +124,26 @@ describe("cmds / beacon / args handler", () => {
     expect(options.network.advertiseVersion).toBe(true);
   });
 
-  it.each(["cl", "cl-attestation"])("keeps %s independent", async (telemetryEvents) => {
+  it.each(["orbit", "cl,orbit", "cl-attestation"])("keeps %s independent", async (telemetryEvents) => {
     const {options} = await runBeaconHandlerInit({telemetryEvents, discv5: false});
     expect(options.chain.telemetry?.families).toEqual(telemetryEvents.split(","));
   });
 
   it("enables only the requested measurement profiles and deduplicates selectors", async () => {
     const {options, version} = await runBeaconHandlerInit({
-      telemetryEvents: "cl-attestation,cl,cl-attestation",
+      telemetryEvents: "orbit,cl-attestation,cl,orbit",
       telemetryAttestationSlots: "4,0",
       discv5: false,
     });
     expect(options.chain.telemetry).toEqual({
       version,
-      families: ["cl-attestation", "cl"],
+      families: ["orbit", "cl-attestation", "cl"],
       attestationSlotPositions: [0, 4],
     });
     expect(options.network.subscribeAllSubnets).toBeFalsy();
   });
 
-  it.each(["", "pq", "cl-ptc", "ORBIT", "cl, cl", "cl,", "*"])(
+  it.each(["", "pq", "cl-ptc", "ORBIT", "orbit, cl", "orbit,", "*"])(
     "rejects invalid selectors '%s'",
     async (telemetryEvents) => {
       await expect(runBeaconHandlerInit({telemetryEvents})).rejects.toThrow("Unknown telemetry event family");
@@ -151,9 +151,9 @@ describe("cmds / beacon / args handler", () => {
   );
 
   it("rejects repeated event flags", async () => {
-    await expect(
-      runBeaconHandlerInit({telemetryEvents: ["cl", "cl-attestation"] as unknown as string})
-    ).rejects.toThrow("--telemetry-events may be given once");
+    await expect(runBeaconHandlerInit({telemetryEvents: ["orbit", "cl"] as unknown as string})).rejects.toThrow(
+      "--telemetry-events may be given once"
+    );
   });
 
   it("uses the native state transition by default", async () => {

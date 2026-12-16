@@ -29,6 +29,7 @@ type DataGroup = {data: phase0.AttestationData; attesters: Map<ValidatorIndex, A
  */
 export class IzarAttestationPool {
   private readonly bySlot = new Map<Slot, Map<RootHex, DataGroup>>();
+  packing?: {slashingSignatures: number; signatureBudget: number; orbitBudget: number};
   private lowestPermissibleSlot = 0;
 
   add(attestation: SingleAttestation<ForkPostIzar>, attDataRootHex: RootHex): InsertOutcome {
@@ -94,6 +95,7 @@ export class IzarAttestationPool {
       slashingSignatures +=
         slashing.attestation1.attestingIndices.length + slashing.attestation2.attestingIndices.length;
     }
+    if (this.packing) this.packing.slashingSignatures = slashingSignatures;
     let signatureBudget = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - slashingSignatures);
     let orbitBudget = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK;
 
@@ -133,6 +135,10 @@ export class IzarAttestationPool {
       attestations.push(computeAttestationFromGroup(shuffling, data, included));
     }
 
+    if (this.packing) {
+      this.packing.signatureBudget = signatureBudget;
+      this.packing.orbitBudget = orbitBudget;
+    }
     return attestations;
   }
 
