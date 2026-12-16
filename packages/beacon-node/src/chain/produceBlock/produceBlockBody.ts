@@ -1082,7 +1082,11 @@ export async function produceCommonBlockBody<T extends BlockType>(
   if (isForkPostIzar(fork)) {
     // [Modified in PQ:EIP8558] Attestations are packed from single attestations, slashings are not pooled yet
     const endIzarAttestations = stepsMetrics?.startTimer();
-    const izarAttestations = this.izarAttestationPool.getAttestationsForBlock(parentStateWithPayload, []);
+    const izarAttestations = this.izarAttestationPool.getAttestationsForBlock(
+      this.forkChoice,
+      parentStateWithPayload,
+      []
+    );
     endIzarAttestations?.({step: BlockProductionStep.attestations});
     if (randaoReveal.length !== ssz.izar.VRFProof.fixedSize) {
       throw Error(`Izar randao reveal must be a serialized VRF proof of ${ssz.izar.VRFProof.fixedSize} bytes`);
