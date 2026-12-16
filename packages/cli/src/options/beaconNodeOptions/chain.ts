@@ -278,7 +278,7 @@ Will double processing times. Use only for debugging purposes.",
     hidden: true,
     type: "boolean",
     description:
-      "From Gloas, ignore attester slashings with more than one index in either attestation on gossip, refuse them over the API, and skip them in proposals. Reject blocks containing them on gossip and refuse to import them. Nodes using this flag can diverge from other nodes.",
+      "From Gloas, ignore attester slashings with more than one index in either attestation on gossip, refuse them over the API, and skip them in proposals. Reject blocks containing them on gossip and refuse to import them. A node that disables this accepts blocks that other nodes reject.",
     defaultDescription: String(defaultOptions.chain.limitAttesterSlashingIndices),
     group: "chain",
   },
