@@ -185,7 +185,7 @@ fn computeSyncAggregateReward(
     pre_state: *CachedBeaconState,
     body: *const fork_types.BeaconBlockBody(block_type, fork),
 ) !u64 {
-    if (comptime !fork.gte(.altair)) return 0;
+    if (comptime !fork.gte(.altair) or fork.gte(.izar)) return 0;
 
     const bits = body.syncAggregate().sync_committee_bits;
     var participants: u64 = 0;
