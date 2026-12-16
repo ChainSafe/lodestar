@@ -35,7 +35,7 @@ describe("NativeForkChoice fast confirmation config", () => {
   }
 
   it.each([0, 101])("rejects CONFIRMATION_BYZANTINE_THRESHOLD %i", (threshold) => {
-    expect(() => newForkChoice(threshold)).toThrow("CONFIRMATION_BYZANTINE_THRESHOLD");
+    expect(() => newForkChoice(threshold)).toThrow("InvalidConfirmationByzantineThreshold");
   });
 
   it.each([1, 100])("accepts CONFIRMATION_BYZANTINE_THRESHOLD %i", (threshold) => {

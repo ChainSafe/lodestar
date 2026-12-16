@@ -175,7 +175,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             try self.block_states.put(allocator, anchor_root, self.anchor.cached_state);
 
             self.store = try Store.init(allocator, self.io, self.anchor.config, self.anchor.cached_state, block, .valid, self.stateProvider());
-            self.fast_confirmation = .init(&self.store);
+            errdefer self.store.deinit();
+            self.fast_confirmation = try fork_choice.FastConfirmation.init(&self.store);
         }
 
         fn deinit(self: *Self) void {

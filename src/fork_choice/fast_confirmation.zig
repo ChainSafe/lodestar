@@ -38,8 +38,11 @@ pub const FastConfirmation = struct {
     previous_slot_head: Root,
     current_slot_head: Root,
 
-    /// Spec `get_fast_confirmation_store`.
-    pub fn init(store: *const Store) FastConfirmation {
+    /// Spec `get_fast_confirmation_store`. The rule takes the threshold as a percentage it
+    /// subtracts from 100, and a threshold of 0 would leave no margin for adversarial stake.
+    pub fn init(store: *const Store) !FastConfirmation {
+        const threshold = store.config.chain.CONFIRMATION_BYZANTINE_THRESHOLD;
+        if (threshold < 1 or threshold > 100) return error.InvalidConfirmationByzantineThreshold;
         const finalized = store.finalized_checkpoint;
         return .{
             .confirmed_root = finalized.root,

@@ -196,11 +196,6 @@ export class NativeForkChoice implements IForkChoice {
     if (opts?.proposerBoost === false) {
       throw Error("The native fork choice always applies proposer boost");
     }
-    // The rule computes `100 - threshold` as an unsigned integer
-    const confirmationByzantineThreshold = config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (opts?.fastConfirmation && !(confirmationByzantineThreshold >= 1 && confirmationByzantineThreshold <= 100)) {
-      throw Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
-    }
 
     const {block} = anchor;
     const anchorHasPayload = anchor.payloadBlockHash !== null && !ssz.Root.equals(anchor.payloadBlockHash, ZERO_HASH);
