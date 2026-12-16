@@ -145,8 +145,7 @@ pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle)
     return true;
 }
 
-/// Releases a call whose request never left this host. A local fault says nothing about the
-/// member, so it counts no miss.
+/// Releases an unsent call. A local fault should not count as a miss.
 pub fn onLocalFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
     return self.release(core, handle) != null;
 }
