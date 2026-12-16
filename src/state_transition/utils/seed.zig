@@ -142,7 +142,6 @@ const PtcSlots = struct {
     out: *[preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex,
     errors: *[preset.SLOTS_PER_EPOCH]?CommitteeIndicesError,
 
-    // Runs on several threads at once and writes only slot `i` of `out` and `errors`.
     fn computeSlot(self: *const PtcSlots, i: usize) void {
         var seed_input: [40]u8 = undefined;
         @memcpy(seed_input[0..32], &self.epoch_seed);
