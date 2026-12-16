@@ -371,58 +371,6 @@ fn ProcessProposerLookaheadBench(comptime fork: ForkSeq) type {
     };
 }
 
-fn ProcessBuilderPendingPaymentsBench(comptime fork: ForkSeq) type {
-    return struct {
-        pub fn run(_: *@This(), allocator: std.mem.Allocator) void {
-            state_transition.processBuilderPendingPayments(
-                fork,
-                allocator,
-                BenchState.cloned_cached_state.state.castToFork(fork),
-                BenchState.cloned_cached_state.epoch_cache,
-            ) catch unreachable;
-        }
-    };
-}
-
-/// processPtcWindow reuses the next shuffling that processProposerLookahead leaves in the cache, so
-/// each run gets one from an untimed lookahead.
-fn ProcessPtcWindowBench(comptime fork: ForkSeq) type {
-    return struct {
-        var epoch_transition_cache: *EpochTransitionCache = undefined;
-        var io: std.Io = undefined;
-
-        pub fn beforeEach() void {
-            BenchState.beforeEach();
-            state_transition.processProposerLookahead(
-                fork,
-                io,
-                BenchState.cloned_cached_state.epoch_cache,
-                BenchState.cloned_cached_state.state.castToFork(fork),
-                epoch_transition_cache,
-                null,
-            ) catch unreachable;
-        }
-
-        pub fn afterEach() void {
-            const shuffling = epoch_transition_cache.next_shuffling orelse unreachable;
-            epoch_transition_cache.next_shuffling = null;
-            shuffling.unref();
-            BenchState.afterEach();
-        }
-
-        pub fn run(_: *@This(), allocator: std.mem.Allocator) void {
-            state_transition.processPtcWindow(
-                fork,
-                allocator,
-                io,
-                BenchState.cloned_cached_state.epoch_cache,
-                BenchState.cloned_cached_state.state.castToFork(fork),
-                epoch_transition_cache,
-            ) catch unreachable;
-        }
-    };
-}
-
 const Step = enum {
     epoch_total,
     before_process_epoch,
@@ -972,17 +920,6 @@ fn runBenchmark(
         }, .{ .hooks = .{
             .before_each = BenchState.beforeEach,
             .after_each = ProcessProposerLookaheadBench(fork).afterEach,
-        } });
-    }
-
-    if (comptime fork.gte(.gloas)) {
-        try bench.addParam("builder_pending_payments", &ProcessBuilderPendingPaymentsBench(fork){}, .{ .hooks = hooks });
-
-        ProcessPtcWindowBench(fork).epoch_transition_cache = &epoch_transition_cache;
-        ProcessPtcWindowBench(fork).io = io;
-        try bench.addParam("ptc_window", &ProcessPtcWindowBench(fork){}, .{ .hooks = .{
-            .before_each = ProcessPtcWindowBench(fork).beforeEach,
-            .after_each = ProcessPtcWindowBench(fork).afterEach,
         } });
     }
 
