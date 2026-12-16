@@ -1,23 +1,23 @@
 import {describe, expect, it} from "vitest";
-import {parseRestQueryString} from "../../../../src/api/rest/base.js";
+import {splitEncodedCommasInArrayParams} from "../../../../src/api/rest/base.js";
 
-describe("api / rest / parseRestQueryString", () => {
-  const testCases: {query: string; expected: Record<string, unknown>}[] = [
-    {query: "id=1", expected: {id: "1"}},
-    {query: "id=1,2", expected: {id: ["1", "2"]}},
-    {query: "id=1&id=2", expected: {id: ["1", "2"]}},
-    // Percent-encoded commas, as sent by proxies that re-encode the query string
-    {query: "id=1%2C2", expected: {id: ["1", "2"]}},
-    {query: "id=1%2c2", expected: {id: ["1", "2"]}},
-    {query: "id=1%2C2,3&id=4", expected: {id: ["1", "2", "3", "4"]}},
-    {query: "topics=head%2Cblock", expected: {topics: ["head", "block"]}},
-    // A double-encoded comma decodes once and stays a single value
-    {query: "id=1%252C2", expected: {id: "1%2C2"}},
+describe("api / rest / splitEncodedCommasInArrayParams", () => {
+  const schema = {properties: {id: {type: "array"}, dirpath: {type: "string"}}};
+
+  // Values as `qs` leaves them: literal commas are already split, a decoded `%2C` stays inside a value
+  const testCases: {name: string; query: Record<string, unknown>; expected: Record<string, unknown>}[] = [
+    {name: "single id", query: {id: "1"}, expected: {id: "1"}},
+    {name: "already split ids", query: {id: ["1", "2"]}, expected: {id: ["1", "2"]}},
+    {name: "id=1%2C2", query: {id: "1,2"}, expected: {id: ["1", "2"]}},
+    {name: "id=1%2C2,3&id=4", query: {id: ["1,2", "3", "4"]}, expected: {id: ["1", "2", "3", "4"]}},
+    {name: "scalar keeps its comma", query: {dirpath: "/tmp/a,b"}, expected: {dirpath: "/tmp/a,b"}},
+    {name: "param not in schema", query: {other: "a,b"}, expected: {other: "a,b"}},
   ];
 
-  for (const {query, expected} of testCases) {
-    it(query, () => {
-      expect(parseRestQueryString(query)).toEqual(expected);
+  for (const {name, query, expected} of testCases) {
+    it(name, () => {
+      splitEncodedCommasInArrayParams(query, schema);
+      expect(query).toEqual(expected);
     });
   }
 });

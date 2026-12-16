@@ -64,18 +64,22 @@ const SCHEMA_VALIDATION_ERROR_CODE = errorCodes.FST_ERR_VALIDATION().code;
  */
 const QUERY_STRING_ARRAY_LIMIT = NUMBER_OF_COLUMNS;
 
-export function parseRestQueryString(str: string): Record<string, unknown> {
-  // `qs` splits on literal commas before decoding, so `%2C` (as sent by proxies that re-encode the
-  // query) would otherwise yield one invalid value, see https://github.com/ChainSafe/lodestar/issues/11205
-  return parseQueryString(str.replace(/%2C/gi, ","), {
-    // Array as comma-separated values must be supported to be OpenAPI spec compliant
-    comma: true,
-    // Drop support for array query strings like `id[0]=1&id[1]=2&id[2]=3` as those are not required to
-    // be OpenAPI spec compliant and results are inconsistent, see https://github.com/ljharb/qs/issues/331.
-    // The schema validation will catch this and throw an error as parsed query string results in an object.
-    parseArrays: false,
-    arrayLimit: QUERY_STRING_ARRAY_LIMIT,
-  });
+type QuerystringSchema = {properties?: Record<string, {type?: unknown}>};
+
+/**
+ * `qs` splits on literal commas before decoding, so a percent-encoded comma (`%2C`, as sent by proxies that
+ * re-encode the query) remains inside a value. Split those in array params only, scalars may contain a comma.
+ * See https://github.com/ChainSafe/lodestar/issues/11205
+ */
+export function splitEncodedCommasInArrayParams(query: Record<string, unknown>, schema: QuerystringSchema): void {
+  for (const [key, def] of Object.entries(schema.properties ?? {})) {
+    const value = query[key];
+    if (def.type !== "array" || value === undefined) continue;
+    const values = Array.isArray(value) ? value : [value];
+    if (values.some((v) => typeof v === "string" && v.includes(","))) {
+      query[key] = values.flatMap((v) => (typeof v === "string" ? v.split(",") : [v]));
+    }
+  }
 }
 
 /**
@@ -97,7 +101,16 @@ export class RestApiServer {
       logger: false,
       ajv: {customOptions: {coerceTypes: "array"}},
       routerOptions: {
-        querystringParser: parseRestQueryString,
+        querystringParser: (str) =>
+          parseQueryString(str, {
+            // Array as comma-separated values must be supported to be OpenAPI spec compliant
+            comma: true,
+            // Drop support for array query strings like `id[0]=1&id[1]=2&id[2]=3` as those are not required to
+            // be OpenAPI spec compliant and results are inconsistent, see https://github.com/ljharb/qs/issues/331.
+            // The schema validation will catch this and throw an error as parsed query string results in an object.
+            parseArrays: false,
+            arrayLimit: QUERY_STRING_ARRAY_LIMIT,
+          }),
       },
       bodyLimit: opts.bodyLimit,
       http: {maxHeaderSize: opts.headerLimit},
@@ -162,6 +175,13 @@ export class RestApiServer {
       const operationId = getOperationId(req);
       this.logger.debug(`Req ${req.id} ${req.ip} ${operationId}`);
       metrics?.requests.inc({operationId});
+    });
+
+    server.addHook("preValidation", async (req, _res) => {
+      const schema = req.routeOptions.schema?.querystring as QuerystringSchema | undefined;
+      if (schema && req.query && typeof req.query === "object") {
+        splitEncodedCommasInArrayParams(req.query as Record<string, unknown>, schema);
+      }
     });
 
     server.addHook("preHandler", async (req, _res) => {
