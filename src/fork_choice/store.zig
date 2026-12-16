@@ -1228,12 +1228,12 @@ pub const Store = struct {
         const epoch = self.currentEpoch();
         const head_dependent_root = self.getShufflingDependentRoot(head, epoch);
         const block_dependent_root = self.getShufflingDependentRoot(index, epoch);
-        // Both are null when the dependent slot is older than the store's first block,
-        // and then both chains share the dependent block.
+        // A root is null when the dependent slot is older than the store's first block. The boost
+        // is withheld then, as the TypeScript fork choice does on a failed lookup.
         const is_same_dependent_root = if (head_dependent_root) |head_root|
             if (block_dependent_root) |block_root| std.mem.eql(u8, &head_root, &block_root) else false
         else
-            block_dependent_root == null;
+            false;
         if (is_timely and is_first_block and is_same_dependent_root) {
             self.proposer_boost_root = self.blockRoot(index);
             self.head_cache.dirty = true;

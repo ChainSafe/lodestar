@@ -208,14 +208,16 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     try chain.tickToSlot(anchor_slot + 1);
     const a = try chain.addBlock(anchor, chain.anchor_root, 1);
     const a_index = store.blockIndex(a.root).?;
-    // Timely first block of the slot: proposer boost and head.
-    try testing.expectEqualSlices(u8, &a.root, &store.proposer_boost_root);
+    // The dependent slot is older than the anchor, so the timely first block gets no boost.
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0)), &store.proposer_boost_root);
     try testing.expectEqual(a_index, (try store.getHead()).block);
 
     const a2 = try chain.addBlock(anchor, chain.anchor_root, 2);
     const a2_index = store.blockIndex(a2.root).?;
-    try testing.expectEqual(a_index, (try store.getHead()).block);
-    try testing.expectEqual(store.proposerScore(), try store.getWeight(Store.pendingNode(a_index)));
+    // No boost, no votes: ties break on the lexicographically higher root.
+    const higher = if (std.mem.order(u8, &a.root, &a2.root) == .gt) a_index else a2_index;
+    try testing.expectEqual(higher, (try store.getHead()).block);
+    try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(a_index)));
     try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(a2_index)));
 
     const vote_slot = anchor_slot + 1;
@@ -224,8 +226,6 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     var vote = indexedAttestation(&indices, vote_slot, a2.root, target);
 
     try chain.tickToSlot(anchor_slot + 2);
-    // Boost gone, no votes: ties break on the lexicographically higher root.
-    const higher = if (std.mem.order(u8, &a.root, &a2.root) == .gt) a_index else a2_index;
     try testing.expectEqual(higher, (try store.getHead()).block);
 
     const b = try chain.addBlock(a.state, a.root, 3);
@@ -1274,8 +1274,15 @@ test "getAncestor returns the anchor from its block's slot on and null before it
     try testing.expectEqual(@as(?store_mod.ForkChoiceNode, null), store.getAncestor(child, block_slot - 1));
     try testing.expectEqual(@as(?u32, 0), store.getCheckpointBlock(child.block, 2));
     try testing.expectEqual(@as(?u32, null), store.getCheckpointBlock(child.block, 1));
-    // Both dependent roots are older than the store, so every chain shares that block.
-    try testing.expectEqualSlices(u8, &tagRoot(2), &store.proposer_boost_root);
+    // Both dependent roots are older than the store, so the timely first block gets no boost.
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0)), &store.proposer_boost_root);
+
+    // An epoch on, the dependent slot is the anchor block's, which both chains resolve.
+    const boosted_slot = 3 * preset.SLOTS_PER_EPOCH + 1;
+    try store.onTick(store.slotStartMs(boosted_slot));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 3, .parent = 2, .slot = boosted_slot, .status = .pre_merge }));
+    try testing.expectEqualSlices(u8, &tagRoot(3), &store.proposer_boost_root);
+    try testing.expectEqual(store.proposerScore(), try store.getWeight(pendingOf(&store, 3)));
 }
 
 test "onBlockSummary and onExecutionPayloadEnvelope validate the payloads below a valid one" {
