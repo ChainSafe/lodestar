@@ -15,13 +15,16 @@ describe("Izar native state view", () => {
     } = createGloasState();
     const value = {
       ...heze,
+      builders: heze.builders.map((builder, index) => ({...builder, pubkey: new Uint8Array(40).fill(0x80 + index)})),
       fork: {
         currentVersion: gloasConfig.IZAR_FORK_VERSION,
         epoch: 0,
         previousVersion: gloasConfig.HEZE_FORK_VERSION,
       },
-      validators: heze.validators.map((validator, index) => ({...validator, pubkey: new Uint8Array(40).fill(index + 1)})),
-      builders: heze.builders.map((builder, index) => ({...builder, pubkey: new Uint8Array(40).fill(0x80 + index)})),
+      validators: heze.validators.map((validator, index) => ({
+        ...validator,
+        pubkey: new Uint8Array(40).fill(index + 1),
+      })),
       vrfRoots: heze.validators.map((_, index) => new Uint8Array(40).fill(index + 1)),
     };
     const bytes = ssz.izar.BeaconState.serialize(value);

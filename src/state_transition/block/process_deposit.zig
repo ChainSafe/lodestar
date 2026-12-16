@@ -219,7 +219,6 @@ pub fn addValidatorToRegistry(
     try balances.push(amount);
 }
 
-/// refer to https://github.com/ethereum/consensus-specs/blob/v1.5.0/specs/electra/beacon-chain.md#new-is_valid_deposit_signature
 /// Deposits from Izar carry the VRF root in place of a signature.
 pub fn addIzarValidatorToRegistry(
     io: std.Io,
@@ -267,6 +266,7 @@ pub fn addIzarValidatorToRegistry(
     try balances.push(deposit.amount);
 }
 
+/// refer to https://github.com/ethereum/consensus-specs/blob/v1.5.0/specs/electra/beacon-chain.md#new-is_valid_deposit_signature
 pub fn validateDepositSignature(
     config: *const BeaconConfig,
     pubkey: *const BLSPubkey,

@@ -1,4 +1,9 @@
-import {ContainerNodeStructType, ContainerType, ProgressiveContainerType, ProgressiveListCompositeType} from "@chainsafe/ssz";
+import {
+  ContainerNodeStructType,
+  ContainerType,
+  ProgressiveContainerType,
+  ProgressiveListCompositeType,
+} from "@chainsafe/ssz";
 import {ssz as gloasSsz} from "../gloas/index.js";
 import {ssz as hezeSsz} from "../heze/index.js";
 import {ssz as phase0Ssz} from "../phase0/index.js";
