@@ -7,18 +7,21 @@ import {toHex} from "@lodestar/utils";
 import {IzarAttestationPool} from "../../../../src/chain/opPools/izarAttestationPool.js";
 
 describe("chain / opPools / IzarAttestationPool", () => {
-  // Epoch 1: the shuffling check of getValidateAttestationDataFn() is skipped before epoch 2, so only the source is checked
-  const stateSlot = SLOTS_PER_EPOCH + 8;
+  // Epoch 1 in both presets: the shuffling check of getValidateAttestationDataFn() is skipped before epoch 2, so
+  // only the source is checked
+  const stateSlot = SLOTS_PER_EPOCH + 2;
   const attSlot = stateSlot - 1;
   const committee = Uint32Array.from([0, 1, 2, 3]);
-  const justified: phase0.Checkpoint = {epoch: 0, root: new Uint8Array(32)};
+  // Distinct, so that data targeting the current epoch must match the current justified checkpoint
+  const justified: phase0.Checkpoint = {epoch: 0, root: new Uint8Array(32).fill(2)};
+  const previousJustified: phase0.Checkpoint = {epoch: 0, root: new Uint8Array(32)};
 
   const state = {
     forkName: ForkName.izar,
     slot: stateSlot,
     epoch: 1,
     currentJustifiedCheckpoint: justified,
-    previousJustifiedCheckpoint: justified,
+    previousJustifiedCheckpoint: previousJustified,
     getAttestingSet: () => ({core: committee, orbit: new Uint32Array(0)}),
     getShufflingAtEpoch: () => ({
       committeesPerSlot: 1,
@@ -59,7 +62,8 @@ describe("chain / opPools / IzarAttestationPool", () => {
 
   it("skips data whose source is not the state's justified checkpoint", () => {
     const pool = new IzarAttestationPool();
-    const otherSource: phase0.Checkpoint = {epoch: 0, root: new Uint8Array(32).fill(1)};
+    // the previous justified checkpoint, but the target is the current epoch
+    const otherSource = previousJustified;
     // more attesters, so this data would be ranked first
     add(pool, getData(otherSource), 0);
     add(pool, getData(otherSource), 1);
