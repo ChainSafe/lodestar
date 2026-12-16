@@ -45,6 +45,28 @@ describe("vrf", () => {
     expect(proofDigest(tree.proof(777777))).toBe("1468addcec78d4e938895ab17da8e6aa17f3814ad7819e41bed580839a47b9c4");
   });
 
+  // The cache of leanVRF's `VrfKey::pruned(seed, 0..=2^20 - 1)`, as the `.vrf` files of the genesis tool hold it
+  it("loads a tree from leanVRF's cache of it", async () => {
+    const seed = new Uint8Array(32).fill(11);
+    const tree = await VrfTree.build(seed, 0, 2 ** 20 - 1);
+    const cache = tree.toCache();
+    expect(createHash("sha256").update(cache).digest("hex")).toBe(
+      "296866fc990355ff51cc6f5abc729945acf11cecf2860c731db319c28397ac78"
+    );
+
+    const loaded = VrfTree.fromCache(seed, tree.root(), cache);
+    expect([loaded.firstSlot(), loaded.lastSlot()]).toEqual([0, 2 ** 20 - 1]);
+    expect(loaded.root()).toEqual(tree.root());
+    expect(proofDigest(loaded.proof(777777))).toBe(proofDigest(tree.proof(777777)));
+
+    expect(() => VrfTree.fromCache(new Uint8Array(32).fill(12), tree.root(), cache)).toThrow("InvalidCache");
+    expect(() => VrfTree.fromCache(seed, new Uint8Array(VRF_VALUE_SIZE), cache)).toThrow("InvalidCache");
+    expect(() => VrfTree.fromCache(seed, tree.root(), cache.subarray(1))).toThrow("InvalidCache");
+    expect(() => VrfTree.fromCache(seed, tree.root().subarray(1), cache)).toThrow("InvalidRootLength");
+    expect(() => VrfTree.fromCache(seed.subarray(1), tree.root(), cache)).toThrow("InvalidSeedLength");
+    expect(() => VrfTree.fromSeed(seed, 0, 4095).toCache()).toThrow("UnsupportedCacheHeight");
+  });
+
   it("refuses inputs of the wrong length", () => {
     const tree = VrfTree.fromSeed(new Uint8Array(32), 0, 3);
     const proof = tree.proof(3);

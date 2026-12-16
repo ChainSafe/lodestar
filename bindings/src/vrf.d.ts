@@ -18,9 +18,17 @@ export declare class VrfTree {
   static fromSeed(seed: Uint8Array, firstSlot: number, lastSlot: number): VrfTree;
   /** Resolves with the tree of `seed`, built off the JS thread. */
   static build(seed: Uint8Array, firstSlot: number, lastSlot: number): Promise<VrfTree>;
+  /**
+   * The tree of `seed` with `root` from leanVRF's cache of it, the bytes of `toCache()`, without hashing its slots.
+   * Throws unless the cache leads to `root` and opens its first and last slot, as leanVRF's `from_cache_bytes`. Only
+   * the cache of a range of `2^18 + 1` to `2^20` slots loads.
+   */
+  static fromCache(seed: Uint8Array, root: Uint8Array, cache: Uint8Array): VrfTree;
   root(): Uint8Array;
   firstSlot(): number;
   lastSlot(): number;
+  /** leanVRF's cache of the tree: its range, then its nodes at one height. It holds no secret. */
+  toCache(): Uint8Array;
   /**
    * The RANDAO reveal for `slot`, the value of the SSZ `VRFProof`: its secret, then the Merkle branch of its leaf from
    * the bottom up. Throws outside the tree's slots.

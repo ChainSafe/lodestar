@@ -84,6 +84,8 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "pq.secretsDir"?: string;
     "pq.xmssLeaves"?: string;
     "pq.vrfSlots"?: string;
+    "pq.xmssCacheUrl"?: string;
+    "pq.vrfStateUrl"?: string;
     "pq.initLeafRecords"?: boolean;
     "pq.insecureInteropKeys"?: boolean;
 
@@ -574,6 +576,20 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
   "pq.vrfSlots": {
     description:
       "Izar only. Slots the VRF trees of the network are built over, as first:last. A tree over other slots has another root, so it must match the genesis tool",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.xmssCacheUrl": {
+    description:
+      "Izar only. URL or path of the XMSS key cache file of the genesis tool (`<id>.xmss`), to load the keys of `--pq.keystoresDir` from instead of generating them. An http(s) URL must serve range requests",
+    type: "string",
+    group: "pq",
+  },
+
+  "pq.vrfStateUrl": {
+    description:
+      "Izar only. URL or path of the VRF state file of the genesis tool (`<id>.vrf`), to load the VRF trees of `--pq.keystoresDir` or `--pq.mnemonicFile` from instead of building them. An http(s) URL must serve range requests",
     type: "string",
     group: "pq",
   },

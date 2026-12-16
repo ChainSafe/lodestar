@@ -157,6 +157,63 @@ test "a pruned tree has the root and proofs of leanVRF" {
     }
 }
 
+test "a tree loads from leanVRF's cache of it" {
+    const seed: vrf.Seed = @splat(3);
+    // Ends inside subtrees, and the fewest slots whose cache holds the subtree roots.
+    const range: vrf.SlotRange = .{ .first = 1000, .last = 1000 + (1 << 18) };
+    const subtrees = (range.last >> 10) - (range.first >> 10) + 1;
+    var built = try vrf.Tree.init(std.testing.allocator, &seed, range);
+    defer built.deinit();
+
+    // leanVRF's `VrfKey::pruned(seed, range).cache_to_bytes()`, by its SHA-256, and its root.
+    var cache: [8 + subtrees * @sizeOf(vrf.Value)]u8 = undefined;
+    try std.testing.expectEqual(cache.len, built.cacheLen());
+    try built.writeCache(&cache);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(&cache, &digest, .{});
+    try std.testing.expectEqualStrings("b90397f696adc053d6a92dd3e85b678789582b9169a82e4d094698ef0d337136", &std.fmt.bytesToHex(digest, .lower));
+    const root = hex(40, "25580db2077eba08be24e9c343136afb36c842421ec08220d9137c790f7aa19131a30d82245ff995");
+    try std.testing.expectEqual(root, built.root);
+
+    var loaded = try vrf.Tree.fromCache(std.testing.allocator, &seed, &root, &cache);
+    defer loaded.deinit();
+    try std.testing.expectEqual(range, loaded.range);
+    try std.testing.expectEqual(root, loaded.root);
+    for ([_]u64{ range.first, 5000, 131072, range.last }) |slot| {
+        try std.testing.expectEqual(try built.proof(slot), try loaded.proof(slot));
+    }
+
+    const other_seed: vrf.Seed = @splat(4);
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &other_seed, &root, &cache));
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &@as(vrf.Value, @splat(0)), &cache));
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, cache[0 .. cache.len - 1]));
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, cache[0..7]));
+
+    var tampered = cache;
+    tampered[8 + 100 * @sizeOf(vrf.Value)] ^= 1;
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, &tampered));
+    // One more slot in the first subtree: the nodes still lead to the root, the first slot does not open.
+    tampered = cache;
+    std.mem.writeInt(u32, tampered[0..4], range.first - 1, .little);
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, &tampered));
+    tampered = cache;
+    std.mem.writeInt(u32, tampered[4..8], range.last + 1, .little);
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, &tampered));
+    tampered = cache;
+    std.mem.writeInt(u32, tampered[0..4], range.last + 1, .little);
+    try std.testing.expectError(error.InvalidCache, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, &tampered));
+
+    // A range of 2^18 slots has its cache at height 9.
+    tampered = cache;
+    std.mem.writeInt(u32, tampered[4..8], range.last - 1, .little);
+    try std.testing.expectError(error.UnsupportedCacheHeight, vrf.Tree.fromCache(std.testing.allocator, &seed, &root, &tampered));
+    var small = try vrf.Tree.init(std.testing.allocator, &seed, .{ .first = 0, .last = 4095 });
+    defer small.deinit();
+    const small_cache = try std.testing.allocator.alloc(u8, small.cacheLen());
+    defer std.testing.allocator.free(small_cache);
+    try std.testing.expectError(error.UnsupportedCacheHeight, small.writeCache(small_cache));
+}
+
 test "a tree does not depend on the threads that build it" {
     const seed: vrf.Seed = @splat(3);
     const range: vrf.SlotRange = .{ .first = 700, .last = 9000 };

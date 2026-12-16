@@ -21,7 +21,8 @@ export {
   externalSignerPostSignature,
   externalSignerUpCheck,
 } from "./util/externalSignerClient.js";
+export {type PqKeyFile, openPqKeyFile} from "./util/pqKeyFiles.js";
 export {getVoluntaryExitDomainSlot} from "./util/voluntaryExit.js";
 export {type XmssKeyRange, toValidatorPubkey} from "./util/xmss.js";
-export {type XmssKeyRanges, type XmssKeySource, buildXmssSigners} from "./util/xmssKeys.js";
+export {type XmssKeyFiles, type XmssKeyRanges, type XmssKeySource, buildXmssSigners} from "./util/xmssKeys.js";
 export {Validator, type ValidatorOptions} from "./validator.js";

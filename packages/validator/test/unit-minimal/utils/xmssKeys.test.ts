@@ -3,12 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import {afterEach, beforeEach, describe, expect, it} from "vitest";
 import {LevelDbController} from "@lodestar/db/controller/level";
-import {vrfVerify} from "@lodestar/native/vrf";
+import {VrfTree, vrfVerify} from "@lodestar/native/vrf";
 import {XmssSecretKey} from "@lodestar/native/xmss";
 import {XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {Bucket} from "../../../src/buckets.js";
 import {XmssKeyCacheRepository} from "../../../src/repositories/xmssKeyCacheRepository.js";
-import {XmssKeyRanges, buildXmssSigners} from "../../../src/util/xmssKeys.js";
+import {PqKeyFile, vrfStateRecordSize, xmssCacheRecordSize} from "../../../src/util/pqKeyFiles.js";
+import {XmssKeyRanges, XmssKeySource, buildXmssSigners} from "../../../src/util/xmssKeys.js";
 import {getMockedLogger, testLogger} from "../../utils/logger.js";
 
 describe("XMSS keys", () => {
@@ -86,5 +87,71 @@ describe("XMSS keys", () => {
     expect(signer.vrfTree.firstSlot()).toBe(100);
     expect(vrfVerify(signer.vrfTree.root(), 1000, signer.vrfTree.proof(1000))).toBe(true);
     expect(() => signer.vrfTree.proof(99)).toThrow();
+  });
+
+  describe("key files of the genesis tool", () => {
+    // The fewest slots whose VRF trees load from a VRF state file
+    const fileRanges: XmssKeyRanges = {...ranges, vrfSlots: {first: 0, last: 2 ** 18}};
+
+    const memoryFile = (records: Record<number, Uint8Array>): PqKeyFile => ({
+      read: async (account, size) => {
+        expect(records[account]?.length ?? size, `size of record ${account}`).toBe(size);
+        return records[account] ?? null;
+      },
+      close: async () => {},
+    });
+
+    async function genesisToolRecords(source: XmssKeySource): Promise<{xmss: Uint8Array; vrf: Uint8Array}> {
+      const key = await XmssSecretKey.generate(source.xmssSeed, 0, 63);
+      const tree = await VrfTree.build(source.vrfSeed, fileRanges.vrfSlots.first, fileRanges.vrfSlots.last);
+      return {xmss: key.toCache(), vrf: Buffer.concat([tree.root(), tree.toCache()])};
+    }
+
+    it("loads the keys of an account from them, then the XMSS key from the cache", async () => {
+      const expected = await XmssSecretKey.generate(sources[0].xmssSeed, 0, 63);
+      const source = {...sources[0], xmssPubkey: expected.publicKey(), account: 2};
+      const {xmss, vrf} = await genesisToolRecords(source);
+      expect(xmss.length).toBe(xmssCacheRecordSize(fileRanges.xmssLeaves));
+      expect(vrf.length).toBe(vrfStateRecordSize(fileRanges.vrfSlots));
+      const files = {xmssCache: memoryFile({2: xmss}), vrfState: memoryFile({2: vrf})};
+
+      const logger = getMockedLogger();
+      const [loaded] = await buildXmssSigners([source], fileRanges, {db, logger, files});
+      const [reloaded] = await buildXmssSigners([source], fileRanges, {db, logger, files});
+
+      expect(logger.info.mock.calls.map(([, ctx]) => ctx)).toEqual([
+        expect.objectContaining({cached: 0, xmssFromFile: 1, vrfFromFile: 1}),
+        expect.objectContaining({cached: 1, xmssFromFile: 0, vrfFromFile: 1}),
+      ]);
+      const tree = await VrfTree.build(source.vrfSeed, fileRanges.vrfSlots.first, fileRanges.vrfSlots.last);
+      for (const signer of [loaded, reloaded]) {
+        expect(signer.xmssKey.publicKey()).toEqual(expected.publicKey());
+        expect(signer.vrfTree.root()).toEqual(tree.root());
+        expect(signer.vrfTree.proof(2 ** 18)).toEqual(tree.proof(2 ** 18));
+      }
+    });
+
+    it("refuses an account without records or with those of another account", async () => {
+      const source = {...sources[0], account: 2};
+      const ownRecords = await genesisToolRecords(source);
+      const otherRecords = await genesisToolRecords(sources[1]);
+      const xmssPubkey = (await XmssSecretKey.generate(source.xmssSeed, 0, 63)).publicKey();
+      const build = (xmss: Uint8Array | undefined, vrf: Uint8Array | undefined) =>
+        buildXmssSigners([{...source, xmssPubkey}], fileRanges, {
+          db,
+          logger: getMockedLogger(),
+          files: {
+            xmssCache: memoryFile(xmss ? {2: xmss} : {}),
+            vrfState: memoryFile(vrf ? {2: vrf} : {}),
+          },
+        });
+
+      await expect(build(undefined, ownRecords.vrf)).rejects.toThrow(
+        "the XMSS key cache file has no record of account 2"
+      );
+      await expect(build(otherRecords.xmss, ownRecords.vrf)).rejects.toThrow("is not of its key");
+      await expect(build(ownRecords.xmss, undefined)).rejects.toThrow("the VRF state file has no record of account 2");
+      await expect(build(ownRecords.xmss, otherRecords.vrf)).rejects.toThrow("is not of its tree");
+    });
   });
 });

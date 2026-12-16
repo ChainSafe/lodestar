@@ -19,6 +19,7 @@ import {
   LodestarValidatorDatabaseController,
   Signer,
   SignerType,
+  XmssKeyFiles,
   XmssKeyRange,
   XmssKeyRanges,
   XmssKeySource,
@@ -26,6 +27,7 @@ import {
   XmssLeafErrorCode,
   XmssLeafStore,
   buildXmssSigners,
+  openPqKeyFile,
   prepareXmssLeafRecords,
 } from "@lodestar/validator";
 import {YargsError} from "../../../util/index.js";
@@ -75,6 +77,17 @@ export async function getXmssSignersFromArgs(
     throw new YargsError("Set only one of --pq.mnemonicFile, --pq.keystoresDir and --pq.insecureInteropKeys");
   }
 
+  const xmssCacheUrl = args["pq.xmssCacheUrl"];
+  const vrfStateUrl = args["pq.vrfStateUrl"];
+  if (xmssCacheUrl !== undefined && keystoresDir === undefined) {
+    throw new YargsError(
+      "--pq.xmssCacheUrl requires --pq.keystoresDir, whose public keys the XMSS keys are checked against"
+    );
+  }
+  if (vrfStateUrl !== undefined && interop) {
+    throw new YargsError("--pq.vrfStateUrl is not for --pq.insecureInteropKeys");
+  }
+
   if (interop) {
     logger.warn(
       "Deriving INSECURE interop XMSS keys and VRF trees from the BLS keys of the validators, only for interop testing"
@@ -106,7 +119,15 @@ export async function getXmssSignersFromArgs(
     mnemonicFile !== undefined
       ? getMnemonicSources(mnemonicFile, args["pq.accounts"], config.DEPOSIT_CHAIN_ID)
       : await getKeystoreSources(keystoresDir ?? "", args["pq.secretsDir"], config.DEPOSIT_CHAIN_ID);
-  return buildXmssSigners(sources, ranges, {db, logger, signal});
+  const files: XmssKeyFiles = {
+    xmssCache: xmssCacheUrl !== undefined ? openPqKeyFile(xmssCacheUrl) : undefined,
+    vrfState: vrfStateUrl !== undefined ? openPqKeyFile(vrfStateUrl) : undefined,
+  };
+  try {
+    return await buildXmssSigners(sources, ranges, {db, logger, signal, files});
+  } finally {
+    await Promise.all([files.xmssCache?.close(), files.vrfState?.close()]);
+  }
 }
 
 function getMnemonicSources(mnemonicFile: string, accounts: number[] | undefined, chainId: number): XmssKeySource[] {
@@ -120,7 +141,7 @@ function getMnemonicSources(mnemonicFile: string, accounts: number[] | undefined
   const seed = mnemonicToSeedSync(mnemonic);
   return Array.from(new Set(accounts)).map((account): XmssKeySource => {
     const accountSeed = pqAccountSeed(seed, chainId, PQ_ROLE.validator, account);
-    return {name: `account ${account}`, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed)};
+    return {name: `account ${account}`, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed), account};
   });
 }
 
@@ -157,7 +178,7 @@ async function getKeystoreSources(
     if (keystore.path !== "" && (account === null || !/^\d+$/.test(account) || Number(account) >= 2 ** 31)) {
       throw new YargsError(`Keystore ${file} has path ${keystore.path}, not ${accountPathPrefix}<account>`);
     }
-    return {name, keystore, xmssPubkey};
+    return {name, keystore, xmssPubkey, account: account === null ? undefined : Number(account)};
   });
 
   const sources: XmssKeySource[] = new Array(keystores.length);
@@ -165,12 +186,12 @@ async function getKeystoreSources(
   const worker = async (): Promise<void> => {
     while (next < keystores.length) {
       const index = next++;
-      const {name, keystore, xmssPubkey} = keystores[index];
+      const {name, keystore, xmssPubkey, account} = keystores[index];
       const password = fs.readFileSync(path.join(secretsDir, `${name}.txt`), "utf8").replace(/[\r\n]+$/, "");
       const accountSeed = await decryptErc8519Keystore(keystore, password).catch((e: Error) => {
         throw new YargsError(`Keystore ${name}.json: ${e.message}`);
       });
-      sources[index] = {name, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed), xmssPubkey};
+      sources[index] = {name, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed), xmssPubkey, account};
     }
   };
   await Promise.all(Array.from({length: Math.min(MAX_CONCURRENT_KEYSTORE_DECRYPTIONS, keystores.length)}, worker));
