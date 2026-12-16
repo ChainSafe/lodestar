@@ -1088,7 +1088,12 @@ export async function produceCommonBlockBody<T extends BlockType>(
     let izarAttestations: izar.Attestation[] | undefined;
     try {
       const endIzarAttestations = stepsMetrics?.startTimer();
-      izarAttestations = this.izarAttestationPool.getAttestationsForBlock(parentStateWithPayload, [], packing?.budget);
+      izarAttestations = this.izarAttestationPool.getAttestationsForBlock(
+        this.forkChoice,
+        parentStateWithPayload,
+        [],
+        packing?.budget
+      );
       endIzarAttestations?.({step: BlockProductionStep.attestations});
     } finally {
       packing?.finish(izarAttestations !== undefined);
