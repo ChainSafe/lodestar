@@ -72,7 +72,7 @@ export class OpPool {
 
   constructor(
     private readonly config: BeaconConfig,
-    private readonly limitAttesterSlashingIndices = false
+    private readonly limitAttesterSlashingIndices = true
   ) {}
 
   // Getters for metrics

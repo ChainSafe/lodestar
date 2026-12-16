@@ -282,7 +282,7 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
     attesterSlashing.attestation2.signature = aggregateSignatures(
       secretKeys.map((sk) => sk.sign(sets[1].signingRoot))
     ).toBytes();
-    const pool = new OpPool(beaconConfig);
+    const pool = new OpPool(beaconConfig, false);
     pool.insertProposerSlashing(proposerSlashing, await validateGossipProposerSlashing(chain, proposerSlashing));
     pool.insertAttesterSlashing(
       beaconConfig.getForkName(afterSlot),
@@ -352,9 +352,12 @@ describe("slashing limits in block production", () => {
   });
 
   it("can propose an oversized attestation when the policy is disabled", () => {
-    const pool = new OpPool(config);
-    const large = insertAttesterSlashing(pool, oversized, indices);
-    expect(pool.getSlashingsAndExits(makeState(beforeSlot), BlockType.Full, null)[0]).toEqual([large]);
+    const beaconConfig = forkTransitions[1].beaconConfig;
+    const state = makeState(afterSlot, beaconConfig);
+    vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
+    const pool = new OpPool(beaconConfig, false);
+    const large = insertAttesterSlashing(pool, oversized, indices, beaconConfig, afterSlot);
+    expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([large]);
   });
 });
 

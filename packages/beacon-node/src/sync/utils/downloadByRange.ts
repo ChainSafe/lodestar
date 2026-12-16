@@ -657,7 +657,7 @@ export function validateBlockByRangeResponse(
   config: ChainForkConfig,
   blocksRequest: phase0.BeaconBlocksByRangeRequest,
   blocks: SignedBeaconBlock[],
-  limitAttesterSlashingIndices = false
+  limitAttesterSlashingIndices = true
 ): WarnResult<ValidatedBlock[], DownloadByRangeError> {
   const {startSlot, count} = blocksRequest;
 
@@ -1115,7 +1115,11 @@ export type DownloadByRangeErrorType =
       limit: number;
     }
   | {
-      code: DownloadByRangeErrorCode.OUT_OF_RANGE_BLOCKS | DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED;
+      code: DownloadByRangeErrorCode.OUT_OF_RANGE_BLOCKS;
+      slot: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED;
       slot: number;
     }
   | {

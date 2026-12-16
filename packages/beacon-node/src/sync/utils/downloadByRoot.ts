@@ -527,7 +527,13 @@ export type DownloadByRootErrorType =
       proposerIndex: ValidatorIndex;
     }
   | {
-      code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID | DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED;
+      code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+    }
+  | {
+      code: DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED;
       peer: string;
       slot: Slot;
       blockRoot: string;
