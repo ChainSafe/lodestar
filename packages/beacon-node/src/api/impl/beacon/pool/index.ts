@@ -9,7 +9,7 @@ import {
   isForkPostGloas,
   isForkPostIzar,
 } from "@lodestar/params";
-import {isStatePostAltair} from "@lodestar/state-transition";
+import {computeEpochAtSlot, isStatePostAltair} from "@lodestar/state-transition";
 import {Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
@@ -176,7 +176,26 @@ export function getBeaconPoolApi({
               );
             }
 
-            const sentPeers = await network.publishBeaconAttestation(attestation, subnet);
+            const boundary = chain.attestationTelemetry
+              ? chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))
+              : null;
+            const voteObserver =
+              boundary && isForkPostElectra(boundary.fork)
+                ? chain.attestationTelemetry?.votePublication(
+                    slot,
+                    chain.config.forkBoundary2ForkDigestHex(boundary),
+                    () => {
+                      const single = attestation as SingleAttestation<ForkPostElectra>;
+                      return {
+                        kind: "single_attestation",
+                        value: single,
+                        signedVoteRoot: sszTypesFor(boundary.fork).SingleAttestation.hashTreeRoot(single),
+                      };
+                    },
+                    subnet
+                  )
+                : undefined;
+            const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
               indexedAttestation,

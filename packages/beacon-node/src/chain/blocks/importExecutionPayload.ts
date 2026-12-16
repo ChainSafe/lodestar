@@ -198,15 +198,16 @@ export async function importExecutionPayload(
   const logCtx = {slot, root: blockRootHex, executionBlock: envelope.payload.blockNumber};
   this.logger.debug("Call engine api newPayload", logCtx);
   const verifyStartSec = Date.now() / 1000;
+  const newPayload = this.executionEngine.notifyNewPayload(
+    fork,
+    envelope.payload,
+    payloadInput.getVersionedHashes(),
+    envelope.parentBeaconBlockRoot,
+    envelope.executionRequests
+  );
+  this.clTelemetry?.envelopeExecution(signedEnvelope, newPayload);
   const [execResult, signatureValid] = await Promise.all([
-    this.executionEngine.notifyNewPayload(
-      fork,
-      envelope.payload,
-      payloadInput.getVersionedHashes(),
-      envelope.parentBeaconBlockRoot,
-      envelope.executionRequests
-    ),
-
+    newPayload,
     opts.validSignature === true
       ? Promise.resolve(true)
       : verifyExecutionPayloadEnvelopeSignature(
@@ -302,6 +303,7 @@ export async function importExecutionPayload(
       execStatus,
       dataAvailabilityStatus
     );
+    this.clTelemetry?.envelopeImported(signedEnvelope);
   } catch (e) {
     // The payload chain can be invalidated by a forkchoiceUpdated verdict while the engine was awaited, and the
     // payload itself may already be invalidated through another block delivering it

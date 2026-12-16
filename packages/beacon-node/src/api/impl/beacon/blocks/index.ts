@@ -353,6 +353,7 @@ export function getBeaconBlockApi(
       }
     }
 
+    chain.clTelemetry?.noteSubmission(signedBlock, blockRoot, blockLocallyProduced);
     const publishPromises = [
       // Send the block, regardless of whether or not it is valid. The API
       // specification is very clear that this is the desired behavior.
@@ -961,6 +962,7 @@ export function getBeaconBlockApi(
         dataColumns: dataColumnSidecars.length,
       });
 
+      chain.clTelemetry?.noteSubmission(signedExecutionPayloadEnvelope, null, cachedGloasResult !== undefined);
       const publishPromises = [
         // Gossip the signed execution payload envelope first
         () => network.publishSignedExecutionPayloadEnvelope(signedExecutionPayloadEnvelope),

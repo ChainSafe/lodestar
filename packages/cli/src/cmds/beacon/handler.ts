@@ -12,14 +12,16 @@ import {ChainForkConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {LoggerNode, getNodeLogger} from "@lodestar/logger/node";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ACTIVE_PRESET, PresetName, isForkPostGloas} from "@lodestar/params";
+import {ACTIVE_PRESET, PresetName, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {ErrorAborted, bytesToInt, formatBytes} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconNodeOptions, getBeaconConfigFromArgs} from "../../config/index.js";
 import {getNetworkBootnodes, isKnownNetworkName, readBootnodes} from "../../networks/index.js";
+import {parseVoteSlotsArg} from "../../options/beaconNodeOptions/chain.js";
 import {GlobalArgs, parseBeaconNodeArgs} from "../../options/index.js";
 import {LogArgs} from "../../options/logOptions.js";
 import {
+  YargsError,
   cleanOldLogFiles,
   mkdir,
   onGracefulShutdown,
@@ -195,6 +197,34 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
       persistOrphanedBlocksDir: beaconPaths.persistOrphanedBlocksDir,
     },
   });
+  if (args.telemetryEvents !== undefined) {
+    if (Array.isArray(args.telemetryEvents)) {
+      throw new YargsError("--telemetry-events may be given once");
+    }
+    const families = new Set<"cl" | "cl-attestation">();
+    for (const family of args.telemetryEvents.split(",")) {
+      if (family !== "cl" && family !== "cl-attestation") {
+        throw new YargsError(`Unknown telemetry event family '${family}': cl and cl-attestation are supported`);
+      }
+      families.add(family);
+    }
+    beaconNodeOptions.set({
+      chain: {
+        telemetry: {
+          version,
+          families: Array.from(families),
+          attestationSlotPositions: parseVoteSlotsArg(
+            args.telemetryAttestationSlots,
+            "telemetry-attestation-slots",
+            families.has("cl-attestation"),
+            SLOTS_PER_EPOCH
+          ),
+        },
+      },
+    });
+  } else if (args.telemetryAttestationSlots !== undefined) {
+    throw new YargsError("--telemetry-attestation-slots needs its event family in --telemetry-events");
+  }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});
   // Add detailed version string for API node/version endpoint

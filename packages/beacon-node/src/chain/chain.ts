@@ -121,6 +121,14 @@ import {
   SyncContributionAndProofPool,
 } from "./opPools/index.js";
 import {IChainOptions} from "./options.js";
+import {
+  ClTelemetry,
+  OtlpPqTelemetryExporter,
+  TelemetrySession,
+  VoteTelemetry,
+  allVoteSlotPositions,
+  readOtlpEnv,
+} from "./pq/telemetry/index.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
 import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
 import {AssembledBlockType, BlockType, ProduceResult} from "./produceBlock/index.js";
@@ -217,6 +225,9 @@ export class BeaconChain implements IBeaconChain {
    * alone is not enough: a reorg onto a branch without blocks in a whole epoch keeps the root but moves the epoch
    */
   private localProposalsKey: string | null = null;
+  readonly telemetry: TelemetrySession | null = null;
+  readonly clTelemetry: ClTelemetry | null = null;
+  readonly attestationTelemetry: VoteTelemetry | null = null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
@@ -356,6 +367,44 @@ export class BeaconChain implements IBeaconChain {
     this.metrics = metrics;
     this.validatorMonitor = validatorMonitor;
     this.genesisTime = anchorState.genesisTime;
+    const telemetryFamilies = opts.telemetry?.families ?? [];
+    if (opts.telemetry && telemetryFamilies.length > 0) {
+      const otlpEnv = readOtlpEnv();
+      const telemetryMetrics = metrics?.pqTelemetry ?? null;
+      this.telemetry = new TelemetrySession(
+        otlpEnv,
+        (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
+        telemetryMetrics,
+        logger
+      );
+      const telemetryOpts = {
+        nodeId: otlpEnv.nodeId,
+        clientCommit: opts.telemetry.version,
+        genesisTime: this.genesisTime,
+        slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
+        getCurrentSlot: () => this.clock.currentSlot,
+      };
+      if (telemetryFamilies.includes("cl")) {
+        this.clTelemetry = new ClTelemetry(config, telemetryOpts, this.telemetry);
+      }
+      if (telemetryFamilies.includes("cl-attestation")) {
+        this.attestationTelemetry = new VoteTelemetry(
+          config,
+          "single_attestation",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          telemetryOpts,
+          this.telemetry
+        );
+      }
+      logger.info("Exporting telemetry events", {
+        families: telemetryFamilies.join(","),
+        nodeId: otlpEnv.nodeId,
+        protocol: otlpEnv.protocol,
+      });
+    }
     this.anchorStateLatestBlockSlot = anchorState.latestBlockHeader.slot;
     this.genesisValidatorsRoot = anchorState.genesisValidatorsRoot;
     this.executionBuilder = executionBuilder;

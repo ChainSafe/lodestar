@@ -3,7 +3,7 @@ import {Metrics} from "../../metrics/metrics.js";
 import {JobItemQueue} from "../../util/queue/index.js";
 import type {BeaconChain} from "../chain.js";
 import {PayloadEnvelopeInput} from "../seenCache/seenPayloadEnvelopeInput.js";
-import {importExecutionPayload} from "./importExecutionPayload.js";
+import {PayloadError, PayloadErrorCode, importExecutionPayload} from "./importExecutionPayload.js";
 import {ImportPayloadOpts} from "./types.js";
 import {verifyPayloadsDataAvailability} from "./verifyPayloadsDataAvailability.js";
 
@@ -58,11 +58,28 @@ export class PayloadEnvelopeProcessor {
   }
 
   private async waitForDataAndImport(payloadInput: PayloadEnvelopeInput, opts: ImportPayloadOpts): Promise<void> {
-    const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
-      this.chain.config,
-      [payloadInput],
-      this.signal
-    );
+    const cl = this.chain.clTelemetry;
+    let dataAvailabilityStatuses: DataAvailabilityStatus[];
+    try {
+      ({dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
+        this.chain.config,
+        [payloadInput],
+        this.signal
+      ));
+    } catch (e) {
+      if (
+        cl &&
+        e instanceof PayloadError &&
+        e.type.code === PayloadErrorCode.DATA_UNAVAILABLE &&
+        payloadInput.hasPayloadEnvelope()
+      ) {
+        cl.envelopeDataAvailability(payloadInput.getPayloadEnvelope(), false);
+      }
+      throw e;
+    }
+    if (cl && payloadInput.hasPayloadEnvelope()) {
+      cl.envelopeDataAvailability(payloadInput.getPayloadEnvelope(), true);
+    }
 
     while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
       await this.jobQueue.waitForSpace();

@@ -105,6 +105,14 @@ describe("data serialization through worker boundary", () => {
       propagationSource: peerId,
       acceptance: TopicValidatorResult.Accept,
     },
+    [NetworkEvent.clAttnetSubscription]: {
+      forkDigest: "0x6a95a1a9",
+      subscriptionSeq: 0,
+      operation: "snapshot",
+      subnets: [1, 5],
+      wallNs: "1600000000000000000",
+      hrtimeNs: "1000000000",
+    },
   });
 
   const committeeSubscription: CommitteeSubscription = {

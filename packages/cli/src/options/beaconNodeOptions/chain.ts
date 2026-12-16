@@ -1,6 +1,13 @@
-import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
+import {
+  ArchiveMode,
+  DEFAULT_ARCHIVE_MODE,
+  IBeaconNodeOptions,
+  defaultOptions,
+  parseVoteSlotPositions,
+} from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
+import {YargsError} from "../../util/index.js";
 import {CircuitBreakerArgs} from "./builder.js";
 
 export type ChainArgs = {
@@ -29,6 +36,8 @@ export type ChainArgs = {
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
   emitPayloadAttributes?: boolean;
+  telemetryEvents?: string;
+  telemetryAttestationSlots?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -98,6 +107,20 @@ export const options: CliCommandOptions<ChainArgs> = {
     description:
       "Specify fee recipient default for collecting the EL block fees and rewards (a hex string representing 20 bytes address: ^0x[a-fA-F0-9]{40}$) in case validator fails to update for a validator index before calling `produceBlock`.",
     default: defaultOptions.chain.suggestedFeeRecipient,
+    group: "chain",
+  },
+
+  telemetryEvents: {
+    type: "string",
+    description:
+      "Export a comma-separated list of measurement profiles over OTLP logs. Use cl for blocks and payload envelopes and cl-attestation for individual attestations and subnet subscriptions. Requires eth.node.id in OTEL_RESOURCE_ATTRIBUTES",
+    group: "chain",
+  },
+
+  telemetryAttestationSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-attestation` telemetry measures, comma-separated. Without it, every slot is measured",
     group: "chain",
   },
 
@@ -372,3 +395,26 @@ An existing large database is pruned gradually, up to 4096 slots of blocks on st
     group: "chain",
   },
 };
+
+/**
+ * Parses the selected vote positions, reporting invalid values as startup configuration errors.
+ */
+export function parseVoteSlotsArg(
+  value: string | undefined,
+  flag: string,
+  familySelected: boolean,
+  slotsPerEpoch: number
+): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!familySelected) {
+    throw new YargsError(`--${flag} needs its event family in --telemetry-events`);
+  }
+  if (Array.isArray(value)) {
+    throw new YargsError(`--${flag} may be given once`);
+  }
+  try {
+    return parseVoteSlotPositions(value, slotsPerEpoch);
+  } catch (e) {
+    throw new YargsError(`Invalid --${flag}: ${(e as Error).message}`);
+  }
+}
