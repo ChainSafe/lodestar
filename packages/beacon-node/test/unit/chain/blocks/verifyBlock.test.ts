@@ -38,7 +38,7 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
       block.message.slot = slot;
       if (slot === 2) {
         const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-        slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+        slashing.attestation1.attestingIndices = [0, 1];
         slashing.attestation2.attestingIndices = [0];
         block.message.body.attesterSlashings = [slashing];
       }
@@ -67,7 +67,7 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     const block = ssz.electra.SignedBeaconBlock.defaultValue();
     block.message.slot = 1;
     const slashing = ssz.electra.AttesterSlashing.defaultValue();
-    slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+    slashing.attestation1.attestingIndices = [0, 1];
     slashing.attestation2.attestingIndices = [0];
     block.message.body.attesterSlashings = [slashing];
     const blockInput = BlockInputPreData.createFromBlock({

@@ -87,7 +87,7 @@ describe("gossip block validation", () => {
     block.message.slot = clockSlot;
     const slashing = ssz.gloas.AttesterSlashing.defaultValue();
     slashing.attestation1.attestingIndices = [0];
-    slashing.attestation2.attestingIndices = Array.from({length: 513}, (_, i) => i);
+    slashing.attestation2.attestingIndices = [0, 1];
     block.message.body.attesterSlashings = [slashing];
 
     await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({

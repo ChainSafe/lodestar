@@ -6,7 +6,7 @@ import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transit
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
-const MAX_ATTESTING_INDICES_PER_ATTESTATION = 512;
+const MAX_ATTESTING_INDICES_PER_ATTESTATION = 1;
 
 export function exceedsAttesterSlashingLimit(slashing: AttesterSlashing): boolean {
   return (

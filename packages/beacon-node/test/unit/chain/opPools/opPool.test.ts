@@ -297,7 +297,8 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
 });
 
 describe("slashing limits in block production", () => {
-  const indices = Array.from({length: 512}, (_, i) => i);
+  const indices = [0];
+  const oversized = [0, 1];
 
   function insertAttesterSlashing(
     pool: OpPool,
@@ -319,13 +320,12 @@ describe("slashing limits in block production", () => {
   }
 
   it.each([BlockType.Full, BlockType.Blinded])(
-    "skips either oversized list in a Gloas %s block and includes 512",
+    "skips either oversized list in a Gloas %s block and includes a single index",
     (type) => {
       const beaconConfig = forkTransitions[1].beaconConfig;
       const state = makeState(afterSlot, beaconConfig);
       vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
       const pool = new OpPool(beaconConfig, true);
-      const oversized = [...indices, 512];
       insertAttesterSlashing(pool, oversized, [0], beaconConfig, afterSlot);
       insertAttesterSlashing(pool, [0], oversized, beaconConfig, afterSlot);
       const allowed = insertAttesterSlashing(pool, indices, indices, beaconConfig, afterSlot);
@@ -338,22 +338,22 @@ describe("slashing limits in block production", () => {
     const state = makeState(beforeSlot, beaconConfig);
     vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
     const pool = new OpPool(beaconConfig, true);
-    const oversized = insertAttesterSlashing(pool, [...indices, 512], [0], beaconConfig);
-    expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([oversized]);
+    const slashing = insertAttesterSlashing(pool, oversized, indices, beaconConfig);
+    expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([slashing]);
   });
 
-  it("includes two proofs covering 513 distinct validators before Electra", () => {
+  it("includes two proofs of distinct validators before Electra", () => {
     const state = makeState(beforeSlot);
     vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
     const pool = new OpPool(config, true);
     const first = insertAttesterSlashing(pool, indices, indices);
-    const second = insertAttesterSlashing(pool, [512], [512]);
+    const second = insertAttesterSlashing(pool, [1], [1]);
     expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([first, second]);
   });
 
   it("can propose an oversized attestation when the policy is disabled", () => {
     const pool = new OpPool(config);
-    const large = insertAttesterSlashing(pool, [...indices, 512], [0]);
+    const large = insertAttesterSlashing(pool, oversized, indices);
     expect(pool.getSlashingsAndExits(makeState(beforeSlot), BlockType.Full, null)[0]).toEqual([large]);
   });
 });

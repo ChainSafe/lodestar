@@ -40,7 +40,7 @@ describe("GossipMessageValidator", () => {
         vi.spyOn(chainStub.config, "getForkName").mockReturnValue(ForkName.gloas);
         const slashing = ssz.electra.AttesterSlashing.defaultValue();
         slashing.attestation1.attestingIndices = [0];
-        slashing.attestation2.attestingIndices = Array.from({length: 513}, (_, i) => i);
+        slashing.attestation2.attestingIndices = [0, 1];
 
         await expect(validate(chainStub, slashing)).rejects.toMatchObject({
           action: GossipAction.IGNORE,

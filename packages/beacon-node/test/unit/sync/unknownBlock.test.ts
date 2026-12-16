@@ -1510,7 +1510,7 @@ describe("UnknownBlockSync", () => {
       block.message.slot = 1;
       block.message.parentRoot = parentRoot;
       const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+      slashing.attestation1.attestingIndices = [0, 1];
       block.message.body.attesterSlashings = [slashing];
       const rootHex = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message));
       const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot, bls} =

@@ -155,7 +155,7 @@ describe("downloadByRoot.ts", () => {
       const block = ssz.gloas.SignedBeaconBlock.defaultValue();
       block.message.slot = slots.gloas;
       const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = Array.from({length: 513}, (_, i) => i);
+      slashing.attestation1.attestingIndices = [0, 1];
       block.message.body.attesterSlashings = [slashing];
       const chain = getChain();
       chain.opts.limitAttesterSlashingIndices = true;

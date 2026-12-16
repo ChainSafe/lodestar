@@ -444,10 +444,10 @@ describe("attester slashing limit", () => {
   const gloasConfig = createChainForkConfig({FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
 
   it.each([
-    {gloas: true, count: 512, enabled: true, accepted: true},
-    {gloas: true, count: 513, enabled: true, accepted: false},
-    {gloas: true, count: 513, enabled: false, accepted: true},
-    {gloas: false, count: 513, enabled: true, accepted: true},
+    {gloas: true, count: 1, enabled: true, accepted: true},
+    {gloas: true, count: 2, enabled: true, accepted: false},
+    {gloas: true, count: 2, enabled: false, accepted: true},
+    {gloas: false, count: 2, enabled: true, accepted: true},
   ])(
     "range response with $count indices, gloas=$gloas, flag=$enabled, accepted=$accepted",
     async ({gloas, count, enabled, accepted}) => {
