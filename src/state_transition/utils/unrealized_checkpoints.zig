@@ -110,7 +110,7 @@ pub fn computeUnrealizedCheckpoints(allocator: std.mem.Allocator, io: std.Io, ca
 /// The balances `processJustificationAndFinalization` weighs from Izar, in effective balance increments,
 /// each at least 1: the current epoch's core and its unslashed target voters, and the unslashed target
 /// voters of the previous epoch's core.
-pub const CoreBalances = struct {
+const CoreBalances = struct {
     current_core: u64,
     previous_core_target: u64,
     current_core_target: u64,
@@ -154,7 +154,7 @@ fn computeIzarCoreBalances(
 }
 
 /// `is_slashed` is anything with `isSlashed(index) bool`, e.g. the `SlashingsCache`.
-pub fn sumCoreBalances(
+fn sumCoreBalances(
     previous_core: []const u64,
     current_core: []const u64,
     previous_participation: []const u8,
@@ -186,6 +186,42 @@ pub fn sumCoreBalances(
     };
 }
 
-test {
-    _ = @import("unrealized_checkpoints_test.zig");
+const TestSlashed = struct {
+    slashed: []const u64,
+    pub fn isSlashed(self: TestSlashed, index: u64) bool {
+        return std.mem.indexOfScalar(u64, self.slashed, index) != null;
+    }
+};
+
+test "sumCoreBalances weighs only the core, like epoch processing at Izar" {
+    const target: u8 = TIMELY_TARGET;
+    const no_slashed = TestSlashed{ .slashed = &.{} };
+
+    // Validators 0-3 are the core of both epochs, 4-5 the orbit (not passed in): their target votes must not count
+    const increments = [_]u16{ 32, 32, 32, 32, 32, 32 };
+    // previous epoch: core 0 and 1 voted target, orbit 4 and 5 too
+    const previous_participation = [_]u8{ target, target, 0, 0, target, target };
+    // current epoch: core 0, 1, 2 voted target, but 2 is slashed; orbit 4 and 5 voted
+    const current_participation = [_]u8{ target, target, target, 0, target, target };
+    const core = [_]u64{ 0, 1, 2, 3 };
+
+    const balances = try sumCoreBalances(&core, &core, &previous_participation, &current_participation, &increments, TestSlashed{ .slashed = &.{2} });
+    try std.testing.expectEqual(@as(u64, 4 * 32), balances.current_core);
+    try std.testing.expectEqual(@as(u64, 2 * 32), balances.previous_core_target);
+    try std.testing.expectEqual(@as(u64, 2 * 32), balances.current_core_target);
+    // 2/4 of the core is below 2/3, although 4/6 of the attesting set voted target in both epochs
+    try std.testing.expect(balances.current_core_target * 3 < balances.current_core * 2);
+
+    // Each balance is at least 1
+    const empty = [_]u64{};
+    const zeros = [_]u8{ 0, 0 };
+    const two = [_]u16{ 32, 32 };
+    try std.testing.expectEqual(
+        CoreBalances{ .current_core = 1, .previous_core_target = 1, .current_core_target = 1 },
+        try sumCoreBalances(&empty, &empty, &zeros, &zeros, &two, no_slashed),
+    );
+
+    // An index outside the registry is rejected
+    const out_of_range = [_]u64{2};
+    try std.testing.expectError(error.InvalidAttestingSetIndex, sumCoreBalances(&empty, &out_of_range, &zeros, &zeros, &two, no_slashed));
 }
