@@ -17,6 +17,7 @@ describe("beacon / lightclient / getLightClientUpdatesByRange", () => {
     GLOAS_FORK_EPOCH: Infinity,
     HEZE_FORK_EPOCH: Infinity,
     BLOB_SCHEDULE: [],
+    GAS_LIMIT_SCHEDULE: [],
   });
   const beaconConfig = createBeaconConfig(chainConfig, new Uint8Array(32).fill(1));
   const updates = [ssz.electra.LightClientUpdate.defaultValue()];

@@ -404,6 +404,7 @@ describe("fulu data column sidecar gossip", () => {
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: Infinity,
+      GAS_LIMIT_SCHEDULE: [],
     },
     Buffer.alloc(32, 0)
   );
@@ -620,6 +621,7 @@ describe("getGossipHandlers", () => {
       ELECTRA_FORK_EPOCH: Infinity,
       FULU_FORK_EPOCH: Infinity,
       GLOAS_FORK_EPOCH: Infinity,
+      GAS_LIMIT_SCHEDULE: [],
     },
     Buffer.alloc(32, 0)
   );
