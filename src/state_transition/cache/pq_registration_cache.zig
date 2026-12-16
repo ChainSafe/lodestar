@@ -12,11 +12,11 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const RefCount = @import("../utils/ref_count.zig").RefCount;
 
-const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
+pub const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 
 pub const PqPubkey = [40]u8;
 
-const PqPubkeyContext = struct {
+pub const PqPubkeyContext = struct {
     hash_key: HashKey,
 
     pub fn hash(self: PqPubkeyContext, pq_pubkey: PqPubkey) u64 {

@@ -668,14 +668,18 @@ pub const EpochCache = struct {
         self.sync_period = computeSyncPeriodAtEpoch(self.epoch);
     }
 
-    /// Computes again what depends on the active validators of the current and the next epoch. An epoch transition
-    /// never changes those validators, an upgrade that exits validators at once does
+    /// Computes again what depends on the active validators of the current and the next epoch and on their effective
+    /// balances. The epoch transition never exits a validator at once or moves its balance, the Izar upgrade does both
     pub fn resetActiveValidators(self: *EpochCache, comptime fork: ForkSeq, io: std.Io, state: *BeaconState(fork)) !void {
         const allocator = self.allocator;
         const next_epoch = self.epoch + 1;
         const validators = try state.validatorsPtrSlice(allocator);
         defer allocator.free(validators);
+        // The epoch transition cloned the increments, so no other state reads them
         const effective_balance_increments = self.effective_balance_increments.get().items;
+        for (validators, effective_balance_increments[0..validators.len]) |validator, *increments| {
+            increments.* = @intCast(@divFloor(validator.effective_balance, preset.EFFECTIVE_BALANCE_INCREMENT));
+        }
 
         var current_active_indices: std.ArrayList(u32) = .empty;
         defer current_active_indices.deinit(allocator);
@@ -708,6 +712,12 @@ pub const EpochCache = struct {
         const sync_participant_reward_f64: f64 = @floatFromInt(self.sync_participant_reward);
         self.sync_proposer_reward = @intFromFloat(std.math.floor(sync_participant_reward_f64 * proposer_weight_factor));
         self.base_reward_per_increment = computeBaseRewardPerIncrement(self.total_active_balance_increments);
+
+        // Nobody has attested in the current epoch yet
+        var previous_epoch_participation = try state.previousEpochParticipation();
+        const participation = try previous_epoch_participation.getAll(allocator);
+        defer allocator.free(participation);
+        self.previous_target_unslashed_balance_increments = sumTargetUnslashedBalanceIncrements(participation, self.epoch - 1, validators);
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.

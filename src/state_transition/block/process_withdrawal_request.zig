@@ -16,6 +16,7 @@ const isActiveValidatorView = @import("../utils/validator.zig").isActiveValidato
 const getPendingBalanceToWithdraw = @import("../utils/validator.zig").getPendingBalanceToWithdraw;
 const initiateValidatorExit = @import("./initiate_validator_exit.zig").initiateValidatorExit;
 const computeExitEpochAndUpdateChurn = @import("../utils/epoch.zig").computeExitEpochAndUpdateChurn;
+const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 
 pub fn processWithdrawalRequest(
     comptime fork: ForkSeq,
@@ -41,10 +42,9 @@ pub fn processWithdrawalRequest(
 
     // bail out if validator is not in beacon state
     // note that we don't need to check for 6110 unfinalized vals as they won't be eligible for withdraw/exit anyway
-    const validator_index = epoch_cache.pubkey_cache.get(io, withdrawal_request.validator_pubkey) orelse return;
+    const validator_index = try findValidatorIndex(fork, io, epoch_cache, state, &withdrawal_request.validator_pubkey) orelse return;
 
     var validators = try state.validators();
-    if (validator_index >= try validators.length()) return;
     const validator = try validators.get(@intCast(validator_index));
     if (!(try isValidatorEligibleForWithdrawOrExit(
         config,

@@ -16,6 +16,7 @@ const hasExecutionWithdrawalCredential = electra_utils.hasExecutionWithdrawalCre
 const switchToCompoundingValidator = electra_utils.switchToCompoundingValidator;
 const computeConsolidationEpochAndUpdateChurn = @import("../utils/epoch.zig").computeConsolidationEpochAndUpdateChurn;
 const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
+const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
 const getPendingBalanceToWithdraw = validator_utils.getPendingBalanceToWithdraw;
@@ -35,10 +36,8 @@ pub fn processConsolidationRequest(
     const target_pubkey = consolidation.target_pubkey;
     const source_address = consolidation.source_address;
 
-    const source_index = epoch_cache.pubkey_cache.get(io, source_pubkey) orelse return;
-    const target_index = epoch_cache.pubkey_cache.get(io, target_pubkey) orelse return;
-    const validator_count = try state.validatorsCount();
-    if (source_index >= validator_count or target_index >= validator_count) return;
+    const source_index = try findValidatorIndex(fork, io, epoch_cache, state, &source_pubkey) orelse return;
+    const target_index = try findValidatorIndex(fork, io, epoch_cache, state, &target_pubkey) orelse return;
 
     if (try isValidSwitchToCompoundRequest(fork, epoch_cache, state, consolidation, source_index, target_index)) {
         try switchToCompoundingValidator(fork, state, source_index);

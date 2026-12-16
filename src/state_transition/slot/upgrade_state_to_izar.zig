@@ -2,11 +2,17 @@
 //!
 //! 1. Only a registration written at or before the finalized slot counts, so that branches that agree on
 //!    finality give each validator the same key.
-//! 2. A validator or builder with a counted registration gets its PQ public key in place of its BLS public key.
-//! 3. A validator or builder without one cannot sign anymore and is exited at the upgrade epoch.
-//! 4. The registration lists are not part of the Izar state.
-//! 5. The exits take effect at once, unlike any exit before Izar, so the committees, the proposers and the
+//! 2. A validator that registered a consolidation moves its whole balance to its target, without churn.
+//! 3. A validator or builder registered for itself gets its XMSS public key in place of its BLS public key. The
+//!    validator gets compounding credentials that hold its sweep threshold.
+//! 4. Every other validator or builder cannot sign anymore. It gets a key derived from its BLS public key and is
+//!    exited at the upgrade epoch.
+//! 5. Pending deposits and builder payments follow their validator or builder.
+//! 6. The exits take effect at once, unlike any exit before Izar, so the committees, the proposers and the
 //!    payload timeliness committees of the upgrade epoch and the next are computed again.
+//!
+//! The validator and builder records keep their layout until signatures move to XMSS: the 40-byte key is stored as
+//! deposits and requests name it, after 8 zero bytes, and the VRF roots are in a list of their own.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
@@ -17,25 +23,36 @@ const c = @import("constants");
 const preset = @import("preset").preset;
 const Epoch = ct.primitive.Epoch.Type;
 const Slot = ct.primitive.Slot.Type;
+const Validator = ct.phase0.Validator.Type;
+const ValidatorPQRegistration = ct.heze.ValidatorPQRegistration.Type;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
+const pq_registration_cache = @import("../cache/pq_registration_cache.zig");
+const PqRegistrationPositionsCache = pq_registration_cache.PqRegistrationPositionsCache;
 const IndexedBuilderState = @import("../block/indexed_builder_state.zig").IndexedBuilderState;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const initializePtcWindow = @import("../utils/gloas.zig").initializePtcWindow;
+const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const validator_utils = @import("../utils/validator.zig");
+const getMaxEffectiveBalance = validator_utils.getMaxEffectiveBalance;
+const isActiveValidator = validator_utils.isActiveValidator;
+const isSweepThresholdInRange = validator_utils.isSweepThresholdInRange;
+const setSweepThreshold = validator_utils.setSweepThreshold;
+const izar = @import("../utils/izar.zig");
 const seed_utils = @import("../utils/seed.zig");
 const getSeed = seed_utils.getSeed;
 const computeProposers = seed_utils.computeProposers;
 
-/// A PQ public key in the 48 bytes of a BLS public key. A compressed BLS public key has the top bit of its first
-/// byte set, so it never equals a padded PQ public key
-fn padPqPubkey(pq_pubkey: *const [36]u8) [48]u8 {
-    var pubkey: [48]u8 = @splat(0);
-    @memcpy(pubkey[12..], pq_pubkey);
-    return pubkey;
-}
-
+const increment = preset.EFFECTIVE_BALANCE_INCREMENT;
 const no_registration = std.math.maxInt(u32);
+
+const PositionByPubkey = std.HashMapUnmanaged(izar.XmssPubkey, u32, pq_registration_cache.PqPubkeyContext, std.hash_map.default_max_load_percentage);
+
+fn newPubkeyContext(io: std.Io) pq_registration_cache.PqPubkeyContext {
+    var hash_key: pq_registration_cache.HashKey = undefined;
+    io.random(&hash_key);
+    return .{ .hash_key = hash_key };
+}
 
 /// Consumes heze_state only on success. Compatible field roots remain shared. On an error the caches may already
 /// describe the upgraded validators.
@@ -60,14 +77,23 @@ pub fn upgradeStateToIzar(
     });
 
     const finalized_slot = computeStartSlotAtEpoch(try heze_state.finalizedEpoch());
-    try applyValidatorPqRegistrations(allocator, config, heze_state, &state, epoch, finalized_slot);
-    try applyBuilderPqRegistrations(allocator, io, config, heze_state, &state, epoch, finalized_slot);
+    var validators = try ValidatorUpgrade.init(allocator, io, heze_state, epoch, finalized_slot);
+    defer validators.deinit();
+    validators.applyConsolidations();
+    validators.applySweepThresholds();
+    const builder_payment_quorum = validators.builderPaymentQuorum();
+    const pubkeys = try validators.writeTo(&state, config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY);
+    defer allocator.free(pubkeys);
+
+    try upgradeBuilders(allocator, io, heze_state, &state, epoch, finalized_slot, builder_payment_quorum);
+    try upgradePendingDeposits(allocator, io, epoch_cache, heze_state, &state, pubkeys);
     try state.commit();
 
     try epoch_cache.resetActiveValidators(.izar, io, &state);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
     try resetPtcWindow(allocator, io, epoch_cache, heze_state, &state, diag);
     try state.commit();
+    try epoch_cache.pubkey_cache.addXmssPubkeys(io, pubkeys);
 
     const positions_allocator = pq_registration_positions.allocator;
     pq_registration_positions.deinit();
@@ -78,103 +104,296 @@ pub fn upgradeStateToIzar(
     return state;
 }
 
-fn applyValidatorPqRegistrations(
+const ValidatorUpgrade = struct {
     allocator: Allocator,
-    config: *const BeaconConfig,
-    heze_state: *BeaconState(.heze),
-    state: *BeaconState(.izar),
     epoch: Epoch,
+    /// Records of the Heze state
+    validators: []*const Validator,
+    registrations: []ValidatorPQRegistration,
+    /// Position of the counted registration of each validator for itself, `no_registration` when it has none
+    registration_of: []u32,
     finalized_slot: Slot,
-) !void {
-    const pre_validators = try heze_state.validatorsPtrSlice(allocator);
-    defer allocator.free(pre_validators);
+    balances: []u64,
+    effective_balances: []u64,
+    sweep_thresholds: []u64,
+    /// Validators that were consolidated into their target
+    consolidated: std.DynamicBitSetUnmanaged,
+    /// Targets of an applied consolidation
+    targets: std.DynamicBitSetUnmanaged,
 
-    var registrations = try heze_state.inner.get("validator_pq_registrations");
-    const pq_registrations = try registrations.getAllReadonlyValues(allocator);
-    defer allocator.free(pq_registrations);
+    fn init(
+        allocator: Allocator,
+        io: std.Io,
+        heze_state: *BeaconState(.heze),
+        epoch: Epoch,
+        finalized_slot: Slot,
+    ) !ValidatorUpgrade {
+        const validators = try heze_state.validatorsPtrSlice(allocator);
+        errdefer allocator.free(validators);
+        var registrations_view = try heze_state.inner.get("validator_pq_registrations");
+        const registrations = try registrations_view.getAllReadonlyValues(allocator);
+        errdefer allocator.free(registrations);
+        const registration_of = try countedRegistrations(allocator, io, validators, registrations, finalized_slot);
+        errdefer allocator.free(registration_of);
+        const balances = try heze_state.balancesSlice(allocator);
+        errdefer allocator.free(balances);
+        const effective_balances = try allocator.alloc(u64, validators.len);
+        errdefer allocator.free(effective_balances);
+        for (validators, effective_balances) |validator, *effective_balance| effective_balance.* = validator.effective_balance;
+        const sweep_thresholds = try allocator.alloc(u64, validators.len);
+        errdefer allocator.free(sweep_thresholds);
+        for (validators, sweep_thresholds) |validator, *threshold| threshold.* = getMaxEffectiveBalance(&validator.withdrawal_credentials);
+        var consolidated = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
+        errdefer consolidated.deinit(allocator);
+        const targets = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
 
-    const registration_of = try allocator.alloc(u32, pre_validators.len);
-    defer allocator.free(registration_of);
-    @memset(registration_of, no_registration);
-    for (pq_registrations, 0..) |*registration, position| {
-        if (registration.slot > finalized_slot) continue;
-        if (registration.validator_index >= pre_validators.len) return error.PqRegistrationOfUnknownValidator;
-        const index: usize = @intCast(registration.validator_index);
-        if (registration_of[index] != no_registration) return error.PqRegistrationDuplicate;
-        if (position >= no_registration) return error.PqRegistrationPositionOverflow;
-        registration_of[index] = @intCast(position);
+        return .{
+            .allocator = allocator,
+            .epoch = epoch,
+            .validators = validators,
+            .registrations = registrations,
+            .registration_of = registration_of,
+            .finalized_slot = finalized_slot,
+            .balances = balances,
+            .effective_balances = effective_balances,
+            .sweep_thresholds = sweep_thresholds,
+            .consolidated = consolidated,
+            .targets = targets,
+        };
     }
 
-    var vrf_roots: ct.izar.ValidatorVrfRoots.Type = .empty;
-    defer vrf_roots.deinit(allocator);
-    try vrf_roots.appendNTimes(allocator, @splat(0), pre_validators.len);
+    fn deinit(self: *ValidatorUpgrade) void {
+        self.allocator.free(self.validators);
+        self.allocator.free(self.registrations);
+        self.allocator.free(self.registration_of);
+        self.allocator.free(self.balances);
+        self.allocator.free(self.effective_balances);
+        self.allocator.free(self.sweep_thresholds);
+        self.consolidated.deinit(self.allocator);
+        self.targets.deinit(self.allocator);
+    }
 
-    var validators = try state.validators();
-    const unregistered_withdrawable_epoch = epoch + config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;
-    for (pre_validators, 0..) |pre, index| {
-        var validator = pre.*;
-        if (registration_of[index] != no_registration) {
-            const pq_data = &pq_registrations[registration_of[index]].pq_data;
-            validator.pubkey = padPqPubkey(pq_data[0..36]);
-            vrf_roots.items[index] = pq_data[36..72].*;
-        } else {
-            // No churn is consumed, the validator could not attest while it waits in the exit queue
-            validator.exit_epoch = @min(pre.exit_epoch, epoch);
-            // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
-            if (!pre.slashed) {
-                validator.withdrawable_epoch = @min(pre.withdrawable_epoch, unregistered_withdrawable_epoch);
-            }
-            if (validator.exit_epoch == pre.exit_epoch and validator.withdrawable_epoch == pre.withdrawable_epoch) continue;
+    fn isRegistered(self: *const ValidatorUpgrade, index: usize) bool {
+        return self.registration_of[index] != no_registration;
+    }
+
+    fn applyConsolidations(self: *ValidatorUpgrade) void {
+        for (self.registrations) |*registration| {
+            if (registration.slot > self.finalized_slot) continue;
+            if (registration.target_index == registration.validator_index) continue;
+            const source: usize = @intCast(registration.validator_index);
+            const target: usize = @intCast(registration.target_index);
+            if (target >= self.validators.len or !self.isRegistered(target)) continue;
+
+            const balance = self.balances[source] + self.balances[target];
+            // The sweep would withdraw a larger excess at once, without churn
+            if (balance > preset.MAX_EFFECTIVE_BALANCE_IZAR + increment) continue;
+            self.balances[target] = balance;
+            self.balances[source] = 0;
+            self.effective_balances[source] = 0;
+            self.consolidated.set(source);
+            self.targets.set(target);
         }
-        try validators.setValue(index, &validator);
     }
-    try state.inner.setValue("validator_vrf_roots", &vrf_roots);
-}
 
-fn applyBuilderPqRegistrations(
+    fn applySweepThresholds(self: *ValidatorUpgrade) void {
+        for (self.registration_of, 0..) |position, index| {
+            if (position == no_registration) continue;
+            const balance = self.balances[index];
+            const registered_threshold = @as(u64, self.registrations[position].sweep_threshold) * increment;
+            if (isSweepThresholdInRange(registered_threshold)) self.sweep_thresholds[index] = registered_threshold;
+            // A threshold below the balance would withdraw the difference without churn
+            if (self.sweep_thresholds[index] + increment < balance) {
+                self.sweep_thresholds[index] = @min(balance - balance % increment, preset.MAX_EFFECTIVE_BALANCE_IZAR);
+            }
+            if (self.targets.isSet(index)) self.effective_balances[index] = balance - balance % increment;
+            self.effective_balances[index] = @min(self.effective_balances[index], self.sweep_thresholds[index]);
+        }
+    }
+
+    /// The quorum of the Heze state once the consolidations are applied, when validators without a registration
+    /// still count as active
+    fn builderPaymentQuorum(self: *const ValidatorUpgrade) u64 {
+        var total_active_balance: u64 = 0;
+        for (self.validators, self.effective_balances, 0..) |validator, effective_balance, index| {
+            if (self.consolidated.isSet(index) or !isActiveValidator(validator, self.epoch)) continue;
+            total_active_balance += effective_balance;
+        }
+        const per_slot = @max(increment, total_active_balance) / preset.SLOTS_PER_EPOCH;
+        return per_slot * c.BUILDER_PAYMENT_THRESHOLD_NUMERATOR / c.BUILDER_PAYMENT_THRESHOLD_DENOMINATOR;
+    }
+
+    /// Returns the public key of every validator, owned by the caller
+    fn writeTo(self: *const ValidatorUpgrade, state: *BeaconState(.izar), withdrawability_delay: Epoch) ![][48]u8 {
+        const pubkeys = try self.allocator.alloc([48]u8, self.validators.len);
+        errdefer self.allocator.free(pubkeys);
+        var vrf_roots: ct.izar.ValidatorVrfRoots.Type = .empty;
+        defer vrf_roots.deinit(self.allocator);
+        try vrf_roots.resize(self.allocator, self.validators.len);
+
+        var validators = try state.validators();
+        var balances = try state.balances();
+        for (self.validators, pubkeys, vrf_roots.items, 0..) |pre, *pubkey, *vrf_root, index| {
+            var validator = pre.*;
+            if (self.isRegistered(index)) {
+                const pq_data = &self.registrations[self.registration_of[index]].pq_data;
+                pubkey.* = izar.padXmssPubkey(pq_data[0..40]);
+                vrf_root.* = pq_data[40..80].*;
+                validator.withdrawal_credentials[0] = c.COMPOUNDING_WITHDRAWAL_PREFIX;
+            } else {
+                pubkey.* = izar.padXmssPubkey(&izar.computeLegacyXmssPubkey(&pre.pubkey));
+                vrf_root.* = izar.computeLegacyVrfRoot(&pre.pubkey);
+                if (self.consolidated.isSet(index)) {
+                    validator.exit_epoch = self.epoch;
+                    validator.withdrawable_epoch = self.epoch;
+                } else {
+                    // No churn is consumed, the validator could not attest while it waits in the exit queue
+                    validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
+                    // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
+                    if (!pre.slashed) {
+                        validator.withdrawable_epoch = @min(pre.withdrawable_epoch, self.epoch + withdrawability_delay);
+                    }
+                }
+            }
+            validator.pubkey = pubkey.*;
+            validator.effective_balance = self.effective_balances[index];
+            if (hasCompoundingWithdrawalCredential(&validator.withdrawal_credentials)) {
+                setSweepThreshold(&validator.withdrawal_credentials, self.sweep_thresholds[index]);
+            }
+            try validators.setValue(index, &validator);
+            if (self.consolidated.isSet(index) or self.targets.isSet(index)) try balances.set(index, self.balances[index]);
+        }
+        try state.inner.setValue("validator_vrf_roots", &vrf_roots);
+        return pubkeys;
+    }
+};
+
+/// Position of the registration of each validator for itself that the upgrade uses, `no_registration` without one.
+/// Owned by the caller
+fn countedRegistrations(
     allocator: Allocator,
     io: std.Io,
-    config: *const BeaconConfig,
+    validators: []const *const Validator,
+    registrations: []const ValidatorPQRegistration,
+    finalized_slot: Slot,
+) ![]u32 {
+    const registration_of = try allocator.alloc(u32, validators.len);
+    errdefer allocator.free(registration_of);
+    @memset(registration_of, no_registration);
+
+    const context = newPubkeyContext(io);
+    var position_by_pubkey: PositionByPubkey = .empty;
+    defer position_by_pubkey.deinit(allocator);
+    if (registrations.len >= no_registration) return error.PqRegistrationPositionOverflow;
+    try position_by_pubkey.ensureTotalCapacityContext(allocator, @intCast(registrations.len), context);
+    for (registrations, 0..) |*registration, position| {
+        if (registration.validator_index >= validators.len) return error.PqRegistrationOfUnknownValidator;
+        if (registration.slot > finalized_slot) continue;
+        if (registration.target_index != registration.validator_index) continue;
+        const index: usize = @intCast(registration.validator_index);
+        if (registration_of[index] != no_registration) return error.PqRegistrationDuplicate;
+        registration_of[index] = @intCast(position);
+        position_by_pubkey.putAssumeCapacityContext(registration.pq_data[0..40].*, @intCast(position), context);
+    }
+
+    // Anyone can derive the key of an unregistered validator, two validators must not end up with the same one
+    for (validators) |validator| {
+        const legacy_pubkey = izar.computeLegacyXmssPubkey(&validator.pubkey);
+        const position = position_by_pubkey.getContext(legacy_pubkey, context) orelse continue;
+        registration_of[@intCast(registrations[position].validator_index)] = no_registration;
+    }
+    return registration_of;
+}
+
+fn upgradeBuilders(
+    allocator: Allocator,
+    io: std.Io,
     heze_state: *BeaconState(.heze),
     state: *BeaconState(.izar),
     epoch: Epoch,
     finalized_slot: Slot,
+    payment_quorum: u64,
 ) !void {
     var pre_builders_view = try heze_state.inner.get("builders");
     const pre_builders = try pre_builders_view.getAllReadonlyValues(allocator);
     defer allocator.free(pre_builders);
 
-    const pq_pubkey_of = try allocator.alloc(?[36]u8, pre_builders.len);
-    defer allocator.free(pq_pubkey_of);
-    @memset(pq_pubkey_of, null);
+    const xmss_pubkey_of = try allocator.alloc(?izar.XmssPubkey, pre_builders.len);
+    defer allocator.free(xmss_pubkey_of);
+    @memset(xmss_pubkey_of, null);
 
-    var registrations = try heze_state.inner.get("builder_pq_registrations");
-    const pq_registrations = try registrations.getAllReadonlyValues(allocator);
-    defer allocator.free(pq_registrations);
-    if (pq_registrations.len > 0) {
+    var registrations_view = try heze_state.inner.get("builder_pq_registrations");
+    const registrations = try registrations_view.getAllReadonlyValues(allocator);
+    defer allocator.free(registrations);
+    if (registrations.len > 0) {
+        const context = newPubkeyContext(io);
+        var builder_by_pubkey: PositionByPubkey = .empty;
+        defer builder_by_pubkey.deinit(allocator);
         var indexed = try IndexedBuilderState(.heze).init(allocator, io, heze_state);
         defer indexed.deinit();
-        for (pq_registrations) |*registration| {
+        for (registrations) |*registration| {
             if (registration.slot > finalized_slot) continue;
             const index = indexed.find(&registration.builder_pubkey) orelse return error.PqRegistrationOfUnknownBuilder;
-            if (pq_pubkey_of[index] != null) return error.PqRegistrationDuplicate;
-            pq_pubkey_of[index] = registration.pq_data;
+            if (xmss_pubkey_of[index] != null) return error.PqRegistrationDuplicate;
+            xmss_pubkey_of[index] = registration.pq_data;
+            try builder_by_pubkey.putContext(allocator, registration.pq_data, @intCast(index), context);
+        }
+        for (pre_builders) |*builder| {
+            const index = builder_by_pubkey.getContext(izar.computeLegacyXmssPubkey(&builder.pubkey), context) orelse continue;
+            xmss_pubkey_of[index] = null;
         }
     }
 
     var builders = try state.inner.get("builders");
-    // The delay of a builder exit, so that its pending payments are settled before it can withdraw
-    const unregistered_withdrawable_epoch = epoch + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
-    for (pre_builders, 0..) |*pre, index| {
+    for (pre_builders, xmss_pubkey_of, 0..) |*pre, xmss_pubkey, index| {
         var builder = pre.*;
-        if (pq_pubkey_of[index]) |*pq_pubkey| {
-            builder.pubkey = padPqPubkey(pq_pubkey);
-        } else {
-            builder.withdrawable_epoch = @min(pre.withdrawable_epoch, unregistered_withdrawable_epoch);
-            if (builder.withdrawable_epoch == pre.withdrawable_epoch) continue;
-        }
+        if (xmss_pubkey == null) builder.withdrawable_epoch = @min(pre.withdrawable_epoch, epoch);
+        builder.pubkey = izar.padXmssPubkey(&(xmss_pubkey orelse izar.computeLegacyXmssPubkey(&pre.pubkey)));
         try builders.setValue(index, &builder);
     }
+
+    // An unregistered builder can withdraw at once, so its pending payments are settled now
+    var payments = try state.inner.get("builder_pending_payments");
+    var withdrawals = try state.inner.get("builder_pending_withdrawals");
+    for (0..ct.izar.BuilderPendingPayments.length) |slot_index| {
+        var payment: ct.izar.BuilderPendingPayment.Type = undefined;
+        try payments.getValue(allocator, slot_index, &payment);
+        if (payment.withdrawal.amount == 0) continue;
+        const builder_index = payment.withdrawal.builder_index;
+        if (builder_index >= pre_builders.len) return error.PendingPaymentOfUnknownBuilder;
+        if (xmss_pubkey_of[@intCast(builder_index)] != null) continue;
+        if (payment.weight >= payment_quorum) try withdrawals.pushValue(&payment.withdrawal);
+        try payments.setValue(slot_index, &ct.izar.BuilderPendingPayment.default_value);
+    }
+}
+
+/// `pubkeys` are the upgraded public keys of the validators
+fn upgradePendingDeposits(
+    allocator: Allocator,
+    io: std.Io,
+    epoch_cache: *const EpochCache,
+    heze_state: *BeaconState(.heze),
+    state: *BeaconState(.izar),
+    pubkeys: []const [48]u8,
+) !void {
+    var pre_deposits_view = try heze_state.pendingDeposits();
+    const pre_deposits = try pre_deposits_view.getAllReadonlyValues(allocator);
+    defer allocator.free(pre_deposits);
+
+    var deposits: ct.izar.PendingDeposits.Type = try .initCapacity(allocator, pre_deposits.len);
+    defer deposits.deinit(allocator);
+    for (pre_deposits) |pre| {
+        var deposit = pre;
+        const validator_index = epoch_cache.pubkey_cache.get(io, pre.pubkey);
+        if (validator_index != null and validator_index.? < pubkeys.len) {
+            deposit.pubkey = pubkeys[@intCast(validator_index.?)];
+        } else if (!izar.isLegacyPubkey(&pre.pubkey)) {
+            // Not a valid deposit in Heze. It could create the validator that a deposit behind it is refunded through
+            continue;
+        }
+        deposits.appendAssumeCapacity(deposit);
+    }
+    try state.inner.setValue("pending_deposits", &deposits);
 }
 
 fn resetProposerLookahead(

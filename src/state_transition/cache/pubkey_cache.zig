@@ -46,6 +46,9 @@ fn uncompressBatch(
     }
 }
 
+/// XMSS public key, as a deposit or an execution layer request names it, to validator index.
+const XmssPubkeyMap = std.array_hash_map.Custom([48]u8, u32, PubkeyHashContext, true);
+
 /// Keyed hashing prevents an untrusted set of compressed pubkeys from forcing
 /// pathological probe chains in the reverse lookup.
 pub const PubkeyHashContext = struct {
@@ -99,6 +102,9 @@ pub const PubkeyCache = struct {
     lock: std.Io.RwLock,
     /// Validators that registered each PQ public key, shared by all states like `entries`
     pq_registrants: PqPubkeyRegistrants,
+    /// Every XMSS public key an Izar upgrade gave a validator. Upgrades of different branches can give one validator
+    /// different keys, so a result must be confirmed against the record of the state
+    xmss_indices: XmssPubkeyMap,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
         var hash_key: HashKey = undefined;
@@ -109,6 +115,7 @@ pub const PubkeyCache = struct {
             .hash_key = hash_key,
             .lock = .init,
             .pq_registrants = .init(allocator, io),
+            .xmss_indices = .empty,
         };
     }
 
@@ -129,6 +136,7 @@ pub const PubkeyCache = struct {
     pub fn deinit(self: *PubkeyCache) void {
         self.entries.deinit(self.allocator);
         self.pq_registrants.deinit();
+        self.xmss_indices.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -156,6 +164,7 @@ pub const PubkeyCache = struct {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         self.entries.clearRetainingCapacity();
+        self.xmss_indices.clearRetainingCapacity();
         try self.pq_registrants.clear(io);
     }
 
@@ -178,6 +187,23 @@ pub const PubkeyCache = struct {
         const index = self.entries.getIndexContext(pubkey, self.hashContext()) orelse
             return null;
         return @intCast(index);
+    }
+
+    /// Add the XMSS public key of every validator of an upgraded state, in the order of their indices.
+    pub fn addXmssPubkeys(self: *PubkeyCache, io: std.Io, pubkeys: []const [48]u8) !void {
+        try validateCapacity(pubkeys.len);
+        try self.lock.lock(io);
+        defer self.lock.unlock(io);
+
+        const context = self.hashContext();
+        try self.xmss_indices.ensureUnusedCapacityContext(self.allocator, pubkeys.len, context);
+        for (pubkeys, 0..) |pubkey, index| self.xmss_indices.putAssumeCapacityContext(pubkey, @intCast(index), context);
+    }
+
+    pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: [48]u8) ?u64 {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+        return self.xmss_indices.getContext(pubkey, self.hashContext()) orelse return null;
     }
 
     /// Get the affine pubkey for a validator index. A value is returned so no

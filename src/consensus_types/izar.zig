@@ -140,7 +140,7 @@ pub const BeaconBlockBody = heze.BeaconBlockBody;
 pub const BeaconBlock = heze.BeaconBlock;
 pub const SignedBeaconBlock = heze.SignedBeaconBlock;
 /// One VRF root per validator, taken from its PQ registration at the upgrade
-pub const ValidatorVrfRoots = ssz.FixedProgressiveListType(p.Bytes36, .{});
+pub const ValidatorVrfRoots = ssz.FixedProgressiveListType(p.Bytes40, .{});
 
 /// The PQ registrations of Heze are consumed by the upgrade, so their lists leave gaps
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {

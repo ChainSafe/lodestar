@@ -20,7 +20,7 @@ describe("Izar native state view", () => {
         epoch: 0,
         previousVersion: gloasConfig.HEZE_FORK_VERSION,
       },
-      validatorVrfRoots: heze.validators.map((_, index) => new Uint8Array(36).fill(index + 1)),
+      validatorVrfRoots: heze.validators.map((_, index) => new Uint8Array(40).fill(index + 1)),
     };
     const bytes = ssz.izar.BeaconState.serialize(value);
     pubkeyCache.ensureCapacity(value.validators.length);

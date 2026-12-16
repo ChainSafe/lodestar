@@ -12,15 +12,16 @@ const preset = @import("preset").preset;
 const isValidatorKnown = @import("../utils/electra.zig").isValidatorKnown;
 const validateDepositSignature = @import("../block/process_deposit.zig").validateDepositSignature;
 const addValidatorToRegistry = @import("../block/process_deposit.zig").addValidatorToRegistry;
-const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
+const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 const PendingDeposit = types.electra.PendingDeposit.Type;
 const c = @import("constants");
 const GENESIS_SLOT = c.GENESIS_SLOT;
 const getActivationBalanceChurnLimit = @import("../utils/validator.zig").getActivationBalanceChurnLimit;
 
-/// Records compounding flags for validators added during this flow.
+/// Records effective balance limits for validators added during this flow.
 pub fn processPendingDeposits(
     comptime fork: ForkSeq,
     allocator: Allocator,
@@ -69,11 +70,9 @@ pub fn processPendingDeposits(
         // Read validator state
         var is_validator_exited = false;
         var is_validator_withdrawn = false;
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
-
-        if (try isValidatorKnown(fork, state, validator_index)) {
+        if (try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey)) |validator_index| {
             var validators = try state.validators();
-            var validator = try validators.getReadonly(validator_index.?);
+            var validator = try validators.getReadonly(validator_index);
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
             is_validator_withdrawn = try validator.get("withdrawable_epoch") < next_epoch;
         }
@@ -144,7 +143,7 @@ pub fn processPendingDeposits(
         0);
 }
 
-/// Records the compounding flag when this flow adds a validator.
+/// Records the effective balance limit when this flow adds a validator.
 /// `signature_valid` is the deposit's result from `checkNewValidatorSignatures`.
 fn applyPendingDeposit(
     comptime fork: ForkSeq,
@@ -156,7 +155,7 @@ fn applyPendingDeposit(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
-    const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+    const validator_index = try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
     const pubkey = &deposit.pubkey;
 
     const withdrawal_credentials = &deposit.withdrawal_credentials;
@@ -167,10 +166,12 @@ fn applyPendingDeposit(
         if (comptime fork.gte(.heze)) {
             if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) return;
         }
+        // TODO Izar: create the validator. The pubkey cache cannot hold one without a BLS public key yet
+        if (comptime fork.gte(.izar)) return;
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
         if (signature_valid orelse return error.MissingDepositSignatureCheck) {
             try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
-            cache.appendCompoundingValidatorFlag(hasCompoundingWithdrawalCredential(withdrawal_credentials));
+            cache.appendEffectiveBalanceLimit(getEffectiveBalanceLimit(fork, withdrawal_credentials));
             // set balance, so that the next deposit of same pubkey will increase the balance correctly
             // this is to fix the double deposit issue found in mekong
             // see https://github.com/ChainSafe/lodestar/pull/7255
@@ -228,6 +229,7 @@ fn checkNewValidatorSignatures(
 ) !void {
     std.debug.assert(deposits.len == valid.len);
     std.debug.assert(deposits.len <= preset.MAX_PENDING_DEPOSITS_PER_EPOCH);
+    if (comptime fork.gte(.izar)) return;
     const checks: SignatureChecks = .{ .config = config, .deposits = deposits, .valid = valid };
 
     var to_check: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]usize = undefined;

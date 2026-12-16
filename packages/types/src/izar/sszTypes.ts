@@ -2,14 +2,14 @@ import {ProgressiveContainerType, ProgressiveListCompositeType} from "@chainsafe
 import {ssz as hezeSsz} from "../heze/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
-const {Bytes36} = primitiveSsz;
+const {Bytes40} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
 }
 
 /** One VRF root per validator, taken from its PQ registration at the upgrade */
-export const ValidatorVrfRoots = new ProgressiveListCompositeType(Bytes36, {typeName: "ValidatorVrfRoots"});
+export const ValidatorVrfRoots = new ProgressiveListCompositeType(Bytes40, {typeName: "ValidatorVrfRoots"});
 
 const {
   validatorPqRegistrations: _validatorPqRegistrations,
