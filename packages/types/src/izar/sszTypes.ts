@@ -1,5 +1,7 @@
-import {ProgressiveContainerType, ProgressiveListCompositeType} from "@chainsafe/ssz";
+import {ContainerNodeStructType, ContainerType, ProgressiveContainerType, ProgressiveListCompositeType} from "@chainsafe/ssz";
+import {ssz as gloasSsz} from "../gloas/index.js";
 import {ssz as hezeSsz} from "../heze/index.js";
+import {ssz as phase0Ssz} from "../phase0/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
 const {Bytes40} = primitiveSsz;
@@ -8,8 +10,21 @@ function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
 }
 
-/** One VRF root per validator, taken from its PQ registration at the upgrade */
-export const ValidatorVrfRoots = new ProgressiveListCompositeType(Bytes40, {typeName: "ValidatorVrfRoots"});
+/** The fields of every earlier fork in the same order, only the type of `pubkey` changes */
+export const Validator = new ContainerNodeStructType(
+  {...phase0Ssz.Validator.fields, pubkey: Bytes40},
+  {typeName: "Validator", jsonCase: "eth2"}
+);
+export const Validators = new ProgressiveListCompositeType(Validator, {typeName: "Validators"});
+
+export const Builder = new ContainerType(
+  {...gloasSsz.Builder.fields, pubkey: Bytes40},
+  {typeName: "Builder", jsonCase: "eth2"}
+);
+export const Builders = new ProgressiveListCompositeType(Builder, {typeName: "Builders"});
+
+/** The VRF root of each validator, at its index. Kept out of `Validator`, which keeps its fields and their positions */
+export const VrfRoots = new ProgressiveListCompositeType(Bytes40, {typeName: "VrfRoots"});
 
 const {
   validatorPqRegistrations: _validatorPqRegistrations,
@@ -20,7 +35,9 @@ const {
 export const BeaconState = new ProgressiveContainerType(
   {
     ...hezeBeaconStateFields,
-    validatorVrfRoots: ValidatorVrfRoots,
+    validators: Validators,
+    builders: Builders,
+    vrfRoots: VrfRoots,
   },
   // The PQ registrations (46, 47) are consumed by the upgrade, gaps keep the surviving generalized indices stable
   activeFields(49, [8, 9, 10, 28, 46, 47]),
