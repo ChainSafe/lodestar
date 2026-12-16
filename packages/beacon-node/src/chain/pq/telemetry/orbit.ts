@@ -134,7 +134,7 @@ export class OrbitTelemetry {
             packing: {
               status: "available",
               description:
-                "One produceBlockV4 attempt shared across engine and bid. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Only candidates passing the final committee check count as eligible. Caps can stop examination early. Closes at candidate selection, failure or two slots.",
+                "One produceBlockV4 attempt shared across engine and bid. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The signature cap stops examination early. Closes at candidate selection, failure or two slots.",
             },
             verification: {
               status: "available",
@@ -219,7 +219,7 @@ export class OrbitTelemetry {
         },
         startPacking() {
           const started = session.guard("orbit.packing.start", () => session.now()) ?? NOT_EXPOSED;
-          const budget = {slashingSignatures: 0, signatureBudget: 0, orbitBudget: 0};
+          const budget = {slashingSignatures: 0, signatureBudget: 0, orbitBudget: 0, eligibleCore: 0, eligibleOrbit: 0};
           const finish = (completed: boolean): void => {
             session.guard("orbit.packing.finish", () => {
               const finished = session.now();
@@ -233,7 +233,7 @@ export class OrbitTelemetry {
                 finished,
                 outcome: completed ? "completed" : "failed",
                 eligible: completed
-                  ? {scope: "examined", core, orbit}
+                  ? {scope: "examined", core: budget.eligibleCore, orbit: budget.eligibleOrbit}
                   : {scope: "not_exposed", core: NOT_EXPOSED, orbit: NOT_EXPOSED},
                 selected: completed ? {core, orbit} : {core: NOT_REACHED, orbit: NOT_REACHED},
                 attester_slashing: {selected: budget.slashingSignatures, reserved: budget.slashingSignatures},

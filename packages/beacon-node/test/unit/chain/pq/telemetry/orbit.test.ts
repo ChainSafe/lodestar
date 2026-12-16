@@ -3,6 +3,7 @@ import Ajv2020Pkg from "ajv/dist/2020.js";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
+import {IForkChoice} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {
   ForkName,
@@ -60,8 +61,13 @@ const opts = {
 };
 const parentRoot = `0x${"11".repeat(32)}`;
 const root = `0x${"22".repeat(32)}`;
+const justified = {epoch: 0, root: new Uint8Array(32)};
+const forkChoice = {} as IForkChoice;
 const state = {
   slot: 1,
+  epoch: 0,
+  currentJustifiedCheckpoint: justified,
+  previousJustifiedCheckpoint: justified,
   forkName: ForkName.izar,
   getBeaconProposer: () => 7,
   getAttestingSet: () => ({orbit: [2]}),
@@ -96,6 +102,38 @@ describe("Orbit beacon node events", () => {
     }
   });
 
+  it("counts orbit attesters the orbit cap excludes as eligible", () => {
+    // Core 0..99, orbit 100..(100 + cap + 71): more orbit attesters than the orbit cap allows
+    const orbitCount = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK + 72;
+    const committee = Uint32Array.from({length: 100 + orbitCount}, (_, i) => i);
+    const orbitMembers = Array.from({length: orbitCount}, (_, i) => 100 + i);
+    const capState = {
+      ...state,
+      getAttestingSet: () => ({orbit: orbitMembers}),
+      getCurrentEpochParticipation: () => 0,
+      getShufflingAtEpoch: () => ({committeesPerSlot: 1, committees: [[committee]]}),
+    } as unknown as IBeaconStateView;
+    const pool = new IzarAttestationPool();
+    for (const attesterIndex of committee) {
+      const vote = ssz.izar.SingleAttestation.defaultValue();
+      vote.attesterIndex = attesterIndex;
+      pool.add(vote, root);
+    }
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.setProposer(capState);
+    const packing = proposal?.startPacking();
+    pool.getAttestationsForBlock(forkChoice, capState, [], packing?.budget);
+    packing?.finish(true);
+    proposal?.close(root);
+    const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
+    expect(attempt?.data).toMatchObject({
+      packing: {
+        eligible: {scope: "examined", core: 100, orbit: orbitCount},
+        selected: {core: 100, orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK},
+      },
+    });
+  });
+
   it("counts examined and packed signatures by epoch role and preserves the parent and budget on build failure", () => {
     const pool = new IzarAttestationPool();
     for (const attesterIndex of [1, 2, 3, 4]) {
@@ -109,8 +147,8 @@ describe("Orbit beacon node events", () => {
     const proposal = orbit.proposal(1, parentRoot, () => 6);
     proposal?.setProposer(state);
     const packing = proposal?.startPacking();
-    const packed = pool.getAttestationsForBlock(state, [slashing], packing?.budget);
-    expect(pool.getAttestationsForBlock(state, [])).toEqual(packed);
+    const packed = pool.getAttestationsForBlock(forkChoice, state, [slashing], packing?.budget);
+    expect(pool.getAttestationsForBlock(forkChoice, state, [])).toEqual(packed);
     packing?.finish(true);
     expect(packed[0].signature).toHaveLength(2);
     proposal?.close();
