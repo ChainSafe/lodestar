@@ -136,16 +136,26 @@ pub fn onResponse(
 /// Releases a call that expired or could not be sent. A failed PING is a miss, while a failed ENR
 /// fetch leaves the member as its PING left it.
 pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
-    const schedule = self.findSchedule(handle) orelse return false;
-    const call = schedule.call.?;
-    schedule.call = null;
-    _ = core.calls.cancel(handle);
+    const call = self.release(core, handle) orelse return false;
     if (call.kind == .ping) {
         const member = core.routing.get(&call.peer.node_id).?;
         // Only count misses if the member is at the same address
-        if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id);
+        if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id, core.csprng.random());
     }
     return true;
+}
+
+/// Releases an unsent call. A local fault should not count as a miss.
+pub fn onLocalFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
+    return self.release(core, handle) != null;
+}
+
+fn release(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) ?Call {
+    const schedule = self.findSchedule(handle) orelse return null;
+    const call = schedule.call.?;
+    schedule.call = null;
+    _ = core.calls.cancel(handle);
+    return call;
 }
 
 /// Returns the schedule waiting on `handle`, or null if the call is not a revalidation call.

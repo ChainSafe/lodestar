@@ -818,7 +818,7 @@ test "a lookup response does not bring back an entry removed while the call was 
     const id = try message.RequestId.init(&.{1});
     const started = (try lookup.startNext(&core, &out, id, 1)).?;
 
-    core.routing.failed(&seed.peer.node_id);
+    core.routing.failed(&seed.peer.node_id, core.csprng.random());
     try std.testing.expect(!core.routing.contains(&seed.peer.node_id));
 
     try completeNodes(&core, &lookup, started, id, &.{}, 2);

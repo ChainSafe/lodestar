@@ -49,7 +49,7 @@ test "a long-lived member survives misses until its liveness count runs out" {
     try std.testing.expectEqual(@as(usize, 0), core.routing.count());
 }
 
-test "a dead member gives its seat to the newest replacement that fits the subnet limits" {
+test "a dead member gives its seat to a replacement, which must fit the subnet limits to wait" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const base = (try record(2, 1)).node_id;
@@ -75,8 +75,8 @@ test "a dead member gives its seat to the newest replacement that fits the subne
     const fitting = variant(base, RoutingTable.bucket_size);
     const crowded = variant(base, RoutingTable.bucket_size + 1);
     try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, fitting, test_support.address4(198, 51, 200, 1, 9_000)));
-    try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
-    try std.testing.expectEqual(@as(usize, 2), test_support.replacementCount(&core.routing));
+    try std.testing.expectError(error.AddressLimit, verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
+    try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&core.routing));
 
     var out: [1_280]u8 = undefined;
     var now_ms: u64 = 0;
@@ -87,7 +87,7 @@ test "a dead member gives its seat to the newest replacement that fits the subne
     try std.testing.expect(core.routing.contains(&fitting));
     try std.testing.expect(!core.routing.contains(&crowded));
     try std.testing.expectEqual(RoutingTable.bucket_size, core.routing.count());
-    try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&core.routing));
+    try std.testing.expectEqual(@as(usize, 0), test_support.replacementCount(&core.routing));
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -106,7 +106,7 @@ test "a bootnode that misses its first PING can be added again" {
     try std.testing.expectEqual(RoutingTable.List.slow, core.routing.get(&bootnode.node_id).?.list);
 }
 
-test "a PING that cannot be sent counts as a miss" {
+test "a PING the destination refuses counts as a miss but a local send fault does not" {
     for ([_]std.Io.net.Socket.SendError{ error.SystemResources, error.AddressFamilyUnsupported }) |send_failure| {
         var setup_io: test_support.ManualIo = .{};
         var pair: Pair = undefined;
@@ -122,7 +122,12 @@ test "a PING that cannot be sent counts as a miss" {
         try std.testing.expectEqual(failure, result.failure);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-        try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
+        const member = pair.transport_a.engine.routing.get(&pair.record_b.node_id);
+        if (send_failure == error.SystemResources) {
+            try std.testing.expectEqual(@as(u32, 1), member.?.liveness_checks);
+        } else {
+            try std.testing.expect(member == null);
+        }
     }
 }
 

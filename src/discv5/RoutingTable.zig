@@ -8,10 +8,13 @@
 //!
 //! # How nodes are added
 //!
-//! A newcomer to a full bucket waits on that bucket's replacement list, newest first. Each member
-//! keeps a liveness count that revalidation increases on a pass and divides by 3 on a miss. A member
-//! whose count reaches zero is evicted, and the newest replacement that fits the subnet limits
-//! takes its seat.
+//! A newcomer to a full bucket waits on that bucket's replacement list, newest first. Replacements
+//! count toward the subnet limits like members, and one seen again keeps its place, so a single
+//! public subnet cannot fill the list. Each member keeps a liveness count that revalidation
+//! increases on a pass and divides by 3 on a miss. A member whose count reaches zero is evicted,
+//! and a random replacement within the incoming limit takes its seat. Replacement admission and
+//! the random seat follow geth:
+//! https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table.go#L598-L665
 //!
 //! [spec]: https://github.com/ethereum/devp2p/blob/master/discv5/discv5-theory.md#node-table
 
@@ -151,13 +154,13 @@ pub fn passed(self: *RoutingTable, peer: *const types.Endpoint) void {
 
 // https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table_reval.go#L160-L182
 /// Counts a revalidation miss and evicts the member once its liveness count reaches zero.
-pub fn failed(self: *RoutingTable, node_id: *const types.NodeId) void {
+pub fn failed(self: *RoutingTable, node_id: *const types.NodeId, random: std.Random) void {
     const index = bucketIndex(types.logDistance(&self.local_id, node_id));
     const position = self.findInBucket(index, node_id) orelse return;
     const node = &self.bucketnodesMut(index)[position];
     node.liveness_checks /= 3;
     node.list = .fast;
-    if (node.liveness_checks == 0) self.evict(index, position);
+    if (node.liveness_checks == 0) self.evict(index, position, random);
 }
 
 /// Adds an operator-supplied contact for lookups. Existing nodes retain their state and record.
@@ -219,16 +222,16 @@ fn upsert(
     }
     const waiting = self.findReplacement(index, &peer.node_id);
     if (self.num_nodes[index] == bucket_size) {
-        var node = makeNode(peer, record, verified_ms, direction);
         if (waiting) |position| {
-            node = self.bucketReplacements(index)[position];
-            _ = try self.refreshNode(index, &node, peer, record, verified_ms != null);
+            const node = &self.bucketReplacements(index)[position];
+            _ = try self.refreshNode(index, node, peer, record, verified_ms != null);
             if (verified_ms) |now_ms| {
                 if (node.peer.eql(peer)) node.last_verified_ms = now_ms;
             }
-            self.removeReplacement(index, position);
+        } else {
+            try self.requireAddressCapacity(index, peer.address, &peer.node_id);
+            self.pushReplacement(index, &makeNode(peer, record, verified_ms, direction));
         }
-        self.pushReplacement(index, &node);
         return .replacement;
     }
     try self.requireCapacity(index, peer, direction);
@@ -237,17 +240,31 @@ fn upsert(
     return .inserted;
 }
 
-/// Removes a member and adds the newest replacement from the replacement cache, if any.
-fn evict(self: *RoutingTable, index: usize, position: usize) void {
+/// Removes a member and seats a random replacement that fits, if any.
+fn evict(self: *RoutingTable, index: usize, position: usize, random: std.Random) void {
     self.removeAt(index, position);
+    var eligible: usize = 0;
+    for (self.bucketReplacements(index)) |*candidate| eligible += @intFromBool(self.fits(index, candidate));
+    if (eligible == 0) return;
+    var chosen = random.uintLessThan(usize, eligible);
     for (self.bucketReplacements(index), 0..) |*candidate, waiting| {
-        self.requireCapacity(index, &candidate.peer, candidate.direction) catch continue;
+        if (!self.fits(index, candidate)) continue;
+        if (chosen > 0) {
+            chosen -= 1;
+            continue;
+        }
         var seated = candidate.*;
         seated.list = .fast;
         self.removeReplacement(index, waiting);
         self.insert(index, &seated);
         return;
     }
+    unreachable;
+}
+
+fn fits(self: *const RoutingTable, index: usize, candidate: *const Node) bool {
+    self.requireCapacity(index, &candidate.peer, candidate.direction) catch return false;
+    return true;
 }
 
 fn pushReplacement(self: *RoutingTable, index: usize, node: *const Node) void {
@@ -435,12 +452,12 @@ fn requireAddressCapacity(
     var bucket_matches: usize = 0;
     var table_matches: usize = 0;
     for (0..bucket_count) |index| {
-        for (self.bucketnodes(index)) |node| {
+        for ([_][]const Node{ self.bucketnodes(index), self.bucketReplacements(index) }) |nodes| for (nodes) |node| {
             if (std.mem.eql(u8, &node.peer.node_id, exclude_id)) continue;
             if (!node.peer.address.sameRoutedSubnet(address)) continue;
             table_matches += 1;
             if (index == bucket_index) bucket_matches += 1;
-        }
+        };
     }
     if (bucket_matches >= bucket_subnet_limit or table_matches >= table_subnet_limit)
         return error.AddressLimit;
