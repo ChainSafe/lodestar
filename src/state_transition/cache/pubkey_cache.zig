@@ -106,7 +106,9 @@ pub const PubkeyCache = struct {
     /// Validators that registered each PQ public key, shared by all states like `entries`
     pq_registrants: PqPubkeyRegistrants,
     /// Every XMSS public key a validator holds in an Izar state. Upgrades of different branches can give one
-    /// validator different keys, so a result must be confirmed against the record of the state
+    /// validator different keys, so a result must be confirmed against the record of the state. A key moves to another
+    /// index only by a registration that is finalized in the state, which rules out the branch with the old index, so
+    /// the last insert wins
     xmss_indices: XmssPubkeyMap,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
