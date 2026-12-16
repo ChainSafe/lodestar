@@ -23,15 +23,28 @@ import {
 const PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR = 2;
 const DATA_AVAILABILITY_THRESHOLD_DENOMINATOR = 2;
 /**
- * Threshold for payload timeliness (>50% of PTC must vote)
- * Spec: gloas/fork-choice.md (PTC_SIZE // PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR)
+ * Threshold for payload timeliness (>50% of PTC must vote), of the size of the block's PTC
+ * Spec: gloas/fork-choice.md (ptc_size // PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR)
  */
-const PAYLOAD_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR);
+function payloadTimelyThreshold(votes: BitArray): number {
+  return Math.floor(votes.bitLen / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR);
+}
 /**
- * Threshold for blob data availability via PTC vote
- * Spec: gloas/fork-choice.md (PTC_SIZE // DATA_AVAILABILITY_THRESHOLD_DENOMINATOR)
+ * Threshold for blob data availability via PTC vote, of the size of the block's PTC
+ * Spec: gloas/fork-choice.md (ptc_size // DATA_AVAILABILITY_THRESHOLD_DENOMINATOR)
  */
-const DATA_AVAILABILITY_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR);
+function dataAvailabilityTimelyThreshold(votes: BitArray): number {
+  return Math.floor(votes.bitLen / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR);
+}
+
+/**
+ * [New in PQ:EIP8558] has_payload_vote_margin: the votes in favor exceed those against by more than
+ * `marginPercent` percent of the PTC
+ */
+function hasPayloadVoteMargin(attended: BitArray, yes: BitArray, marginPercent: number): boolean {
+  const score = bitCount(yes.uint8Array) - countNoVotes(attended, yes);
+  return score > Math.floor((yes.bitLen * marginPercent) / 100);
+}
 
 /**
  * Proposer boost deltas, back-propagated to the boosted node's ancestors in applyScoreChanges().
@@ -590,9 +603,10 @@ export class ProtoArray {
 
       // Initialize PTC vote bitvectors for this block.
       // Spec: gloas/fork-choice.md#modified-on_block
-      this.payloadTimelinessVotes.set(block.blockRoot, BitArray.fromBitLen(PTC_SIZE));
-      this.ptcAttested.set(block.blockRoot, BitArray.fromBitLen(PTC_SIZE));
-      this.payloadDataAvailabilityVotes.set(block.blockRoot, BitArray.fromBitLen(PTC_SIZE));
+      const ptcSize = block.ptcSize ?? PTC_SIZE;
+      this.payloadTimelinessVotes.set(block.blockRoot, BitArray.fromBitLen(ptcSize));
+      this.ptcAttested.set(block.blockRoot, BitArray.fromBitLen(ptcSize));
+      this.payloadDataAvailabilityVotes.set(block.blockRoot, BitArray.fromBitLen(ptcSize));
     } else {
       // Pre-Gloas: Only create FULL node (payload embedded in block)
       const node: ProtoNode = {
@@ -783,8 +797,8 @@ export class ProtoArray {
     }
 
     for (const ptcIndex of ptcIndices) {
-      if (ptcIndex < 0 || ptcIndex >= PTC_SIZE) {
-        throw new Error(`Invalid PTC index: ${ptcIndex}, must be 0..${PTC_SIZE - 1}`);
+      if (ptcIndex < 0 || ptcIndex >= votes.bitLen) {
+        throw new Error(`Invalid PTC index: ${ptcIndex}, must be 0..${votes.bitLen - 1}`);
       }
       votes.set(ptcIndex, payloadPresent);
       daVotes.set(ptcIndex, blobDataAvailable);
@@ -837,8 +851,8 @@ export class ProtoArray {
       return null;
     }
     return {
-      payloadPresent: majorityVote(attended, timelinessVotes, PAYLOAD_TIMELY_THRESHOLD),
-      blobDataAvailable: majorityVote(attended, daVotes, DATA_AVAILABILITY_TIMELY_THRESHOLD),
+      payloadPresent: majorityVote(attended, timelinessVotes, payloadTimelyThreshold(timelinessVotes)),
+      blobDataAvailable: majorityVote(attended, daVotes, dataAvailabilityTimelyThreshold(daVotes)),
     };
   }
 
@@ -868,7 +882,7 @@ export class ProtoArray {
       return null;
     }
 
-    return Array.from({length: PTC_SIZE}, (_, i) => (attended.get(i) ? votes.get(i) : null));
+    return Array.from({length: votes.bitLen}, (_, i) => (attended.get(i) ? votes.get(i) : null));
   }
 
   /**
@@ -878,7 +892,7 @@ export class ProtoArray {
     const votes = this.payloadTimelinessVotes.get(blockRoot);
     if (votes === undefined) return false;
     if (!this.hasPayload(blockRoot)) return false;
-    return bitCount(votes.uint8Array) > PAYLOAD_TIMELY_THRESHOLD;
+    return bitCount(votes.uint8Array) > payloadTimelyThreshold(votes);
   }
 
   /**
@@ -890,7 +904,7 @@ export class ProtoArray {
     if (votes === undefined || attended === undefined) return false;
     // Spec: not verified locally → returns `not False = True`
     if (!this.hasPayload(blockRoot)) return true;
-    return countNoVotes(attended, votes) > PAYLOAD_TIMELY_THRESHOLD;
+    return countNoVotes(attended, votes) > payloadTimelyThreshold(votes);
   }
 
   /**
@@ -900,7 +914,7 @@ export class ProtoArray {
     const daVotes = this.payloadDataAvailabilityVotes.get(blockRoot);
     if (daVotes === undefined) return false;
     if (!this.hasPayload(blockRoot)) return false;
-    return bitCount(daVotes.uint8Array) > DATA_AVAILABILITY_TIMELY_THRESHOLD;
+    return bitCount(daVotes.uint8Array) > dataAvailabilityTimelyThreshold(daVotes);
   }
 
   /**
@@ -912,7 +926,25 @@ export class ProtoArray {
     if (daVotes === undefined || attended === undefined) return false;
     // Spec: not verified locally → returns `not False = True`
     if (!this.hasPayload(blockRoot)) return true;
-    return countNoVotes(attended, daVotes) > DATA_AVAILABILITY_TIMELY_THRESHOLD;
+    return countNoVotes(attended, daVotes) > dataAvailabilityTimelyThreshold(daVotes);
+  }
+
+  /**
+   * [New in PQ:EIP8558] From Izar, the PTC view overrules the proposer only when both its timeliness and its data
+   * availability votes lean by `has_payload_vote_margin`
+   */
+  private hasPayloadVoteMargins(blockRoot: RootHex): boolean {
+    const nodeIndex = this.getDefaultNodeIndex(blockRoot);
+    const marginPercent =
+      nodeIndex !== undefined ? this.getNodeByIndex(nodeIndex)?.payloadVoteMarginPercent : undefined;
+    if (marginPercent === undefined) return true;
+    const attended = this.ptcAttested.get(blockRoot);
+    const votes = this.payloadTimelinessVotes.get(blockRoot);
+    const daVotes = this.payloadDataAvailabilityVotes.get(blockRoot);
+    if (attended === undefined || votes === undefined || daVotes === undefined) return false;
+    return (
+      hasPayloadVoteMargin(attended, votes, marginPercent) && hasPayloadVoteMargin(attended, daVotes, marginPercent)
+    );
   }
 
   /**
@@ -967,7 +999,11 @@ export class ProtoArray {
     }
 
     // Condition 1: Payload is timely AND data is available
-    if (this.isPayloadTimely(blockRoot) && this.isPayloadDataAvailable(blockRoot)) {
+    if (
+      this.isPayloadTimely(blockRoot) &&
+      this.isPayloadDataAvailable(blockRoot) &&
+      this.hasPayloadVoteMargins(blockRoot)
+    ) {
       return true;
     }
 

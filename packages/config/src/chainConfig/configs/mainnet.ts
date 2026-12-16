@@ -80,6 +80,13 @@ export const chainConfig: ChainConfig = {
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: 256,
   // 2**6 (= 64) epochs ~6.8 hours
   MIN_BUILDER_WITHDRAWABILITY_DELAY: 64,
+  // Izar
+  // 2**14 (= 16,384) epochs
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
+  // 7 * 2**10 (= 7,168) validators in the core
+  CORE_SIZE: 7168,
+  // 2**10 (= 1,024) validators in the orbit
+  ORBIT_SIZE: 1024,
   // 2**8 (= 256) epochs ~27 hours
   SHARD_COMMITTEE_PERIOD: 256,
   // 2**11 (= 2,048) Eth1 blocks ~8 hours
@@ -159,6 +166,8 @@ export const chainConfig: ChainConfig = {
   MESSAGE_DOMAIN_VALID_SNAPPY: b("0x01000000"),
   // 2 subnets per node
   SUBNETS_PER_NODE: 2,
+  ATTESTATION_SUBNET_COUNT_PQ: 1,
+  SUBNETS_PER_NODE_PQ: 1,
 
   // Deneb
   // 2**7 (= 128)

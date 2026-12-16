@@ -1,8 +1,7 @@
 import {afterEach, assert, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
-import {SLOTS_PER_EPOCH, forkAll, isForkPostHeze} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH, forkAll, isForkPostHeze} from "@lodestar/params";
 import {ssz, sszTypesFor} from "@lodestar/types";
-import {BeaconStatePreHeze} from "../../../src/types.js";
 import {
   getValidatorCountFromStateBytes,
   getValidatorFromStateBytes,
@@ -21,14 +20,24 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** An Izar validator has a leanXMSS public key and a VRF root, so the scans must also find its fields */
+function validatorTypeOf(fork: ForkName): typeof ssz.phase0.Validator {
+  return stateTypeOf(fork).fields.validators.elementType as unknown as typeof ssz.phase0.Validator;
+}
+
+/** The scans only touch fields every fork shares, so all forks including Izar are typed as the Gloas state */
+function stateTypeOf(fork: ForkName): typeof ssz.gloas.BeaconState {
+  return sszTypesFor(fork).BeaconState as unknown as typeof ssz.gloas.BeaconState;
+}
+
 describe("scanActiveValidatorsFromStateBytes", () => {
   it.each(forkAll)("scans the registry with populated surrounding fields for %s", (fork) => {
-    const stateType = sszTypesFor(fork).BeaconState;
+    const stateType = stateTypeOf(fork);
     const state = stateType.defaultViewDU();
     const largeEpoch = 2 ** 32 + 3;
     state.historicalRoots.push(new Uint8Array(32).fill(0xa5));
     if (!isForkPostHeze(fork)) {
-      (state as BeaconStatePreHeze).eth1DataVotes.push(ssz.phase0.Eth1Data.defaultViewDU());
+      state.eth1DataVotes.push(ssz.phase0.Eth1Data.defaultViewDU());
     }
     for (const [activationEpoch, exitEpoch, effectiveBalance, slashed] of [
       [0, Infinity, 32_000_000_000, false],
@@ -41,8 +50,8 @@ describe("scanActiveValidatorsFromStateBytes", () => {
       [3, 3, 50_000_000_000, false],
     ] as const) {
       state.validators.push(
-        ssz.phase0.Validator.toViewDU({
-          ...ssz.phase0.Validator.defaultValue(),
+        validatorTypeOf(fork).toViewDU({
+          ...validatorTypeOf(fork).defaultValue(),
           activationEpoch,
           exitEpoch,
           effectiveBalance,
@@ -107,9 +116,9 @@ describe("scanActiveValidatorsFromStateBytes", () => {
   });
 
   it.each(forkAll)("returns null for malformed registry ranges in %s", (fork) => {
-    const stateType = ssz[fork].BeaconState;
+    const stateType = stateTypeOf(fork);
     const state = stateType.defaultViewDU();
-    state.validators.push(ssz.phase0.Validator.defaultViewDU());
+    state.validators.push(validatorTypeOf(fork).defaultViewDU());
     state.balances.push(32_000_000_000);
     const bytes = state.serialize();
     const fieldOffsets: Record<string, number> = {};
@@ -151,7 +160,7 @@ describe("state bytes weak subjectivity", () => {
   it.each(forkAll)("matches state-based calculations for %s", (fork) => {
     const config = createBeaconConfig({}, new Uint8Array(32));
     vi.spyOn(config, "getForkName").mockReturnValue(fork);
-    const stateType = sszTypesFor(fork).BeaconState;
+    const stateType = stateTypeOf(fork);
     const state = stateType.defaultViewDU();
     state.slot = 3 * SLOTS_PER_EPOCH + 1;
     state.genesisTime = 2 ** 32 + 100;
@@ -165,8 +174,8 @@ describe("state bytes weak subjectivity", () => {
       [Infinity, Infinity, 32_000_000_000],
     ]) {
       state.validators.push(
-        ssz.phase0.Validator.toViewDU({
-          ...ssz.phase0.Validator.defaultValue(),
+        validatorTypeOf(fork).toViewDU({
+          ...validatorTypeOf(fork).defaultValue(),
           activationEpoch,
           exitEpoch,
           effectiveBalance,
@@ -212,7 +221,7 @@ describe("state bytes weak subjectivity", () => {
   it.each(forkAll)("preserves zero-active-validator behavior for %s", (fork) => {
     const config = createChainForkConfig({});
     vi.spyOn(config, "getForkName").mockReturnValue(fork);
-    const stateType = sszTypesFor(fork).BeaconState;
+    const stateType = stateTypeOf(fork);
     const state = stateType.defaultViewDU();
     const bytes = state.serialize();
     const metadata = readBeaconStateBytesMetadata(bytes);

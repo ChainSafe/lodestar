@@ -9,6 +9,8 @@ const BeaconBlockBody = @import("fork_types").BeaconBlockBody;
 const getRandaoMix = @import("../utils/seed.zig").getRandaoMix;
 const verifyRandaoSignature = @import("../signature_sets/randao.zig").verifyRandaoSignature;
 const Sha256 = std.crypto.hash.sha2.Sha256;
+const c = @import("constants");
+const pq = @import("../utils/pq.zig");
 
 pub fn processRandao(
     comptime fork: ForkSeq,
@@ -24,6 +26,7 @@ pub fn processRandao(
 ) !void {
     const epoch = epoch_cache.epoch;
     const randao_reveal = body.randaoReveal();
+    if (comptime fork.gte(.izar)) return processVrfRandao(epoch, state, randao_reveal, proposer_idx, diag);
 
     errdefer Diagnostics.fallback(diag, "operation=process_randao proposer_index={d} epoch={d}", .{ proposer_idx, epoch });
     // verify RANDAO reveal
@@ -55,6 +58,38 @@ pub fn processRandao(
     const current_mix = try getRandaoMix(fork, state, epoch);
     xor(current_mix, &randao_reveal_digest, &randao_mix);
     try state.setRandaoMix(epoch, &randao_mix);
+}
+
+/// [Modified in PQ:EIP8530] The RANDAO reveal is the proposer's VRF proof for the slot: the secret
+/// that the leaf at the slot of the tree under its VRF root commits to. It is checked whatever the
+/// signature verification options, since it is no signature.
+fn processVrfRandao(
+    epoch: u64,
+    state: *BeaconState(.izar),
+    proof: *const pq.VrfProof,
+    proposer_idx: u64,
+    diag: ?*Diagnostics,
+) !void {
+    var validators = try state.validators();
+    var proposer = try validators.getReadonly(@intCast(proposer_idx));
+    var vrf_root: pq.VrfValue = undefined;
+    try proposer.getValue(undefined, "vrf_root", &vrf_root);
+    const slot = try state.slot();
+    if (!pq.isValidVrfProof(&vrf_root, slot, proof)) try Diagnostics.fail(
+        diag,
+        error.InvalidVrfProof,
+        "proposer_index={d} slot={d}",
+        .{ proposer_idx, slot },
+    );
+
+    const prev_randao = try getRandaoMix(.izar, state, epoch);
+    var mix: [32]u8 = undefined;
+    var hasher = Sha256.init(.{});
+    hasher.update(prev_randao);
+    hasher.update(&proof[0]);
+    hasher.update(&c.DOMAIN_RANDAO);
+    hasher.final(&mix);
+    try state.setRandaoMix(epoch, &mix);
 }
 
 fn xor(a: *const [32]u8, b: *const [32]u8, out: *[32]u8) void {

@@ -1,0 +1,320 @@
+//! A validator's VRF tree (the PQ consensus spec): a Merkle tree of depth `VRF_TREE_DEPTH`,
+//! hashed with SHAKE256, with one leaf per slot that commits to the validator's secret for that
+//! slot. The validator registers the root, and its RANDAO reveal for a slot is the slot's secret
+//! followed by the Merkle branch of the slot's leaf.
+//!
+//! `isValidProof` and the hashes are the spec's. `Tree` derives a tree pruned to a range of slots
+//! as leanVM's leanVRF does, which is not the spec's `compute_vrf_root`: see there.
+
+const std = @import("std");
+const c = @import("constants");
+const Shake256 = std.crypto.hash.sha3.Shake256;
+
+pub const Value = [c.VRF_VALUE_SIZE]u8;
+pub const Seed = [32]u8;
+/// A secret, then the Merkle branch of the leaf that commits to it, from the bottom up.
+pub const Proof = [c.VRF_TREE_DEPTH + 1]Value;
+
+pub const secret_domain = "VRF_SECRET";
+/// The secrets of this many consecutive indices come from one SHAKE256 output stream.
+pub const secret_batch_size = 1024;
+
+/// The first `out.len` bytes of the SHAKE256 output of the concatenation of `parts`. The spec's
+/// `shake256` with `out.len == VRF_VALUE_SIZE`.
+pub fn shake256(out: []u8, parts: []const []const u8) void {
+    var hasher = Shake256.init(.{});
+    for (parts) |part| hasher.update(part);
+    hasher.squeeze(out);
+}
+
+/// The parent of two nodes.
+pub fn hashNodes(left: *const Value, right: *const Value) Value {
+    var out: Value = undefined;
+    shake256(&out, &.{ left, right });
+    return out;
+}
+
+/// The leaf at `index`, which commits to `secret` (the spec's `compute_vrf_leaf`).
+pub fn computeLeaf(secret: *const Value, index: u64) Value {
+    var index_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &index_bytes, index, .little);
+    var out: Value = undefined;
+    shake256(&out, &.{ c.VRF_LEAF_DOMAIN, secret, &index_bytes });
+    return out;
+}
+
+/// The output stream that holds the secrets of `batch`, one after the other.
+fn secretStream(seed: *const Seed, batch: u64) Shake256 {
+    var batch_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &batch_bytes, batch, .little);
+    var hasher = Shake256.init(.{});
+    hasher.update(secret_domain);
+    hasher.update(seed);
+    hasher.update(&batch_bytes);
+    return hasher;
+}
+
+/// The secret for `index` of the tree of `seed` (the spec's `compute_vrf_secret`).
+pub fn computeSecret(seed: *const Seed, index: u64) Value {
+    var stream = secretStream(seed, index / secret_batch_size);
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&stream));
+    // The secrets before this one in its batch.
+    var skipped: [Shake256.block_length]u8 = undefined;
+    defer std.crypto.secureZero(u8, &skipped);
+    var skip: usize = (index % secret_batch_size) * @sizeOf(Value);
+    while (skip > 0) {
+        const n = @min(skip, skipped.len);
+        stream.squeeze(skipped[0..n]);
+        skip -= n;
+    }
+    var out: Value = undefined;
+    stream.squeeze(&out);
+    return out;
+}
+
+/// The first `out.len` secrets of `batch`: those of the indices from
+/// `batch * secret_batch_size` on. `out.len` is at most `secret_batch_size`.
+pub fn computeSecretBatch(seed: *const Seed, batch: u64, out: []Value) void {
+    std.debug.assert(out.len <= secret_batch_size);
+    var stream = secretStream(seed, batch);
+    defer std.crypto.secureZero(u8, std.mem.asBytes(&stream));
+    stream.squeeze(std.mem.sliceAsBytes(out));
+}
+
+/// The root that `proof` gives for the leaf at index `slot`.
+pub fn computeProofRoot(slot: u64, proof: *const Proof) Value {
+    var value = computeLeaf(&proof[0], slot);
+    for (proof[1..], 0..) |*sibling, height| {
+        const parent = if ((slot >> @intCast(height)) & 1 == 1) hashNodes(sibling, &value) else hashNodes(&value, sibling);
+        value = parent;
+    }
+    return value;
+}
+
+/// Whether `proof` reveals the secret that the leaf at index `slot` of the tree under `root`
+/// commits to (the spec's `is_valid_vrf_proof`, given the validator's VRF root).
+pub fn isValidProof(root: *const [c.VRF_VALUE_SIZE]u8, slot: u64, proof: *const [c.VRF_TREE_DEPTH + 1][c.VRF_VALUE_SIZE]u8) bool {
+    return std.mem.eql(u8, &computeProofRoot(slot, proof), root);
+}
+
+pub const surrogate_domain = "VRF_SURROGATE";
+
+/// The node at `height` and `index` of a pruned tree when no slot of its range is below it:
+/// leanVRF's surrogate, which nobody can open.
+pub fn computeSurrogate(seed: *const Seed, height: u8, index: u64) Value {
+    var index_bytes: [8]u8 = undefined;
+    std.mem.writeInt(u64, &index_bytes, index, .little);
+    var out: Value = undefined;
+    shake256(&out, &.{ surrogate_domain, seed, &index_bytes, &.{height} });
+    return out;
+}
+
+/// The slots `first..=last` a pruned tree has leaves for.
+pub const SlotRange = struct {
+    first: u32,
+    last: u32,
+
+    pub fn contains(self: SlotRange, slot: u64) bool {
+        return self.first <= slot and slot <= self.last;
+    }
+
+    /// Whether a slot of the range is below the node at `height` and `index`.
+    fn covers(self: SlotRange, height: usize, index: u64) bool {
+        const shift: u6 = @intCast(height);
+        return @as(u64, self.first) >> shift <= index and index <= @as(u64, self.last) >> shift;
+    }
+
+    /// The number of nodes at `height` that cover a slot of the range.
+    fn width(self: SlotRange, height: usize) usize {
+        const shift: u6 = @intCast(height);
+        return @intCast((@as(u64, self.last) >> shift) - (@as(u64, self.first) >> shift) + 1);
+    }
+};
+
+/// The most slots `Tree.init` builds a tree over: years of them. Building one hashes about twice
+/// as many times.
+pub const max_range_slots = 1 << 24;
+/// The subtrees whose roots a `Tree` keeps have one batch of secrets each.
+const subtree_height = std.math.log2_int(u64, secret_batch_size);
+const kept_heights = c.VRF_TREE_DEPTH - subtree_height + 1;
+
+/// The VRF tree of `seed` pruned to a range of slots, as leanVRF's `VrfKey::pruned` (leanVM
+/// bindings-v0.24.0-beta.1): a node with a slot of the range below it is the spec's, any other
+/// node is its surrogate. The root depends on the range, and is the spec's `compute_vrf_root`
+/// only for the range of every slot, which takes billions of hashes to build.
+///
+/// The tree keeps the nodes over the range from its subtrees of `secret_batch_size` leaves up,
+/// and rebuilds one subtree for each proof.
+pub const Tree = struct {
+    allocator: std.mem.Allocator,
+    seed: Seed,
+    range: SlotRange,
+    /// The nodes that cover a slot of the range, height by height from `subtree_height` up, each
+    /// height's left to right.
+    nodes: []Value,
+    /// Where each height's nodes start in `nodes`.
+    offsets: [kept_heights]usize,
+    root: Value,
+
+    pub const Error = std.mem.Allocator.Error || error{InvalidRange};
+
+    /// Builds the tree on up to one thread per CPU.
+    pub fn init(allocator: std.mem.Allocator, seed: *const Seed, range: SlotRange) Error!Tree {
+        return initOnThreads(allocator, seed, range, std.Thread.getCpuCount() catch 1);
+    }
+
+    /// Builds the tree on up to `threads` threads, the calling one included. Builds on the calling
+    /// thread alone if no thread can be spawned.
+    pub fn initOnThreads(allocator: std.mem.Allocator, seed: *const Seed, range: SlotRange, threads: usize) Error!Tree {
+        if (range.first > range.last or @as(u64, range.last) - range.first >= max_range_slots) return error.InvalidRange;
+
+        var offsets: [kept_heights]usize = undefined;
+        var total: usize = 0;
+        for (&offsets, subtree_height..) |*offset, height| {
+            offset.* = total;
+            total += range.width(height);
+        }
+        const nodes = try allocator.alloc(Value, total);
+        errdefer allocator.free(nodes);
+
+        var build: Build = .{ .seed = seed, .range = range, .roots = nodes[0..range.width(subtree_height)] };
+        const thread_count = @min(@max(threads, 1), max_build_threads, build.roots.len);
+        const scratch = try allocator.alloc([secret_batch_size]Value, thread_count);
+        defer {
+            std.crypto.secureZero(u8, std.mem.sliceAsBytes(scratch));
+            allocator.free(scratch);
+        }
+        var workers: [max_build_threads - 1]std.Thread = undefined;
+        var spawned: usize = 0;
+        while (spawned + 1 < thread_count) : (spawned += 1) {
+            workers[spawned] = std.Thread.spawn(.{ .stack_size = 1 << 20 }, Build.run, .{ &build, &scratch[spawned + 1] }) catch break;
+        }
+        build.run(&scratch[0]);
+        for (workers[0..spawned]) |worker| worker.join();
+
+        var tree: Tree = .{
+            .allocator = allocator,
+            .seed = seed.*,
+            .range = range,
+            .nodes = nodes,
+            .offsets = offsets,
+            .root = undefined,
+        };
+        for (subtree_height + 1..c.VRF_TREE_DEPTH + 1) |height| {
+            const first: u64 = @as(u64, range.first) >> @intCast(height);
+            for (nodes[offsets[height - subtree_height]..][0..range.width(height)], first..) |*parent, index| {
+                parent.* = hashNodes(&tree.node(height - 1, 2 * index), &tree.node(height - 1, 2 * index + 1));
+            }
+        }
+        tree.root = nodes[offsets[kept_heights - 1]];
+        return tree;
+    }
+
+    pub fn deinit(self: *Tree) void {
+        std.crypto.secureZero(u8, &self.seed);
+        self.allocator.free(self.nodes);
+        self.* = undefined;
+    }
+
+    /// The VRF proof for `slot`: its secret, then the Merkle branch of its leaf. May run on several
+    /// threads at once.
+    pub fn proof(self: *const Tree, slot: u64) (std.mem.Allocator.Error || error{SlotOutOfRange})!Proof {
+        if (!self.range.contains(slot)) return error.SlotOutOfRange;
+        const scratch = try self.allocator.create([secret_batch_size]Value);
+        defer {
+            std.crypto.secureZero(u8, std.mem.asBytes(scratch));
+            self.allocator.destroy(scratch);
+        }
+
+        var out: Proof = undefined;
+        _ = buildSubtree(&self.seed, self.range, scratch, slot >> subtree_height, .{
+            .leaf = @intCast(slot % secret_batch_size),
+            .secret = &out[0],
+            .branch = out[1..][0..subtree_height],
+        });
+        for (out[1 + subtree_height ..], subtree_height..) |*sibling, height| {
+            sibling.* = self.node(height, (slot >> @intCast(height)) ^ 1);
+        }
+        return out;
+    }
+
+    /// The node at `height` and `index`, `height` at least `subtree_height`.
+    fn node(self: *const Tree, height: usize, index: u64) Value {
+        if (!self.range.covers(height, index)) return computeSurrogate(&self.seed, @intCast(height), index);
+        const first: u64 = @as(u64, self.range.first) >> @intCast(height);
+        return self.nodes[self.offsets[height - subtree_height] + @as(usize, @intCast(index - first))];
+    }
+
+    /// Threads `initOnThreads` builds on at most.
+    pub const max_build_threads = 16;
+
+    const Build = struct {
+        seed: *const Seed,
+        range: SlotRange,
+        /// The roots of the subtrees that cover the range, left to right.
+        roots: []Value,
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn run(self: *Build, scratch: *[secret_batch_size]Value) void {
+            const first: u64 = @as(u64, self.range.first) >> subtree_height;
+            while (true) {
+                const i = self.next.fetchAdd(1, .monotonic);
+                if (i >= self.roots.len) return;
+                self.roots[i] = buildSubtree(self.seed, self.range, scratch, first + i, null);
+            }
+        }
+    };
+
+    const Path = struct {
+        /// The leaf's position in the subtree.
+        leaf: usize,
+        secret: *Value,
+        /// One sibling per height of the subtree.
+        branch: []Value,
+    };
+
+    /// The root of subtree `index`, with `scratch` for its leaves. Writes the secret and the branch
+    /// of `path.leaf` if given.
+    fn buildSubtree(seed: *const Seed, range: SlotRange, scratch: *[secret_batch_size]Value, index: u64, path: ?Path) Value {
+        computeSecretBatch(seed, index, scratch);
+        if (path) |p| p.secret.* = scratch[p.leaf];
+        const first = index << subtree_height;
+        for (scratch, first..) |*value, slot| {
+            const leaf = if (range.contains(slot)) computeLeaf(value, slot) else computeSurrogate(seed, 0, slot);
+            value.* = leaf;
+        }
+
+        var width: usize = secret_batch_size;
+        var height: usize = 0;
+        while (width > 1) : (height += 1) {
+            if (path) |p| p.branch[height] = scratch[(p.leaf >> @intCast(height)) ^ 1];
+            const parents = index << @intCast(subtree_height - height - 1);
+            for (0..width / 2) |i| {
+                const parent = if (range.covers(height + 1, parents + i))
+                    hashNodes(&scratch[2 * i], &scratch[2 * i + 1])
+                else
+                    computeSurrogate(seed, @intCast(height + 1), parents + i);
+                scratch[i] = parent;
+            }
+            width /= 2;
+        }
+        return scratch[0];
+    }
+};
+
+/// The slots of the VRF tree of an interop validator: those Lighthouse's interop tree of depth
+/// `genesis::INTEROP_VRF_TREE_DEPTH` populates.
+pub const interop_slot_range: SlotRange = .{ .first = 0, .last = (1 << 14) - 1 };
+
+/// The VRF seed of an interop validator, `sha256("vrf-seed" || bls_secret_key)`, with the secret
+/// key in its 32-byte big-endian encoding.
+pub fn interopSeed(bls_secret_key: *const [32]u8) Seed {
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    hasher.update("vrf-seed");
+    hasher.update(bls_secret_key);
+    return hasher.finalResult();
+}
+
+test {
+    _ = @import("root_test.zig");
+}

@@ -6,6 +6,7 @@ import {
   ForkPreGloas,
   isForkPostBellatrix,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {
@@ -21,6 +22,7 @@ import {
   Slot,
   bellatrix,
   isBlindedSignedBeaconBlock,
+  ssz,
 } from "@lodestar/types";
 import {
   LodestarError,
@@ -212,7 +214,10 @@ export class BlockProposingService {
     const logCtx = {slot, validator: prettyBytes(pubkeyHex)};
     const debugLogCtx = {slot, validator: pubkeyHex};
 
-    const randaoReveal = await this.validatorStore.signRandao(pubkey, slot);
+    const isPostIzar = isForkPostIzar(this.config.getForkName(slot));
+    const randaoReveal = isPostIzar
+      ? ssz.izar.VRFProof.serialize(this.validatorStore.getVrfProof(pubkey, slot))
+      : await this.validatorStore.signRandao(pubkey, slot);
     const graffiti = this.validatorStore.getGraffiti(pubkeyHex);
     const feeRecipient = this.validatorStore.getFeeRecipient(pubkeyHex);
     const strictFeeRecipientCheck = this.validatorStore.strictFeeRecipientCheck(pubkeyHex);
@@ -223,9 +228,9 @@ export class BlockProposingService {
     // `executiononly` never uses a builder bid, neither from builder APIs nor received over p2p
     const isExecutionOnly = builderSelection === routes.validator.BuilderSelection.ExecutionOnly;
     const builderMinBid = isExecutionOnly ? EXECUTION_ONLY_MIN_BID : this.validatorStore.getBuilderMinBid(pubkeyHex);
-    const builderEntries = isExecutionOnly
-      ? []
-      : this.validatorStore.getResolvedBuilderEntries(pubkeyHex, builderBoostFactor);
+    // Builder request auths are BLS signatures, which an XMSS key can not make
+    const builderEntries =
+      isExecutionOnly || isPostIzar ? [] : this.validatorStore.getResolvedBuilderEntries(pubkeyHex, builderBoostFactor);
 
     this.logger.debug("Producing block", {
       ...debugLogCtx,
@@ -491,7 +496,9 @@ export class BlockProposingService {
       api: "produceBlockV3",
     };
 
-    const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    // produceBlockV3 is only called before Gloas
+    const data = res.value() as BlockContents<ForkPreGloas> | BlindedBeaconBlock;
+    const result = parseProduceBlockResponse({data, ...meta}, debugLogCtx, builderSelection);
     if (checkFeeRecipient && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
       if (!result.executionPayloadBlinded) {
         const block = result.blockContents.block as bellatrix.BeaconBlock;

@@ -1,4 +1,6 @@
 const std = @import("std");
+const preset = @import("preset").preset;
+const getBit = @import("bit_array").getBit;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const metrics = @import("../metrics.zig");
 const time = @import("time");
@@ -52,6 +54,9 @@ pub fn processOperations(
     }
 
     const current_epoch = epoch_cache.epoch;
+
+    // [New in PQ:EIP8558] No SSZ type bounds the signatures of a block
+    if (comptime fork.gte(.izar)) try assertValidSignatureCounts(&body.inner, opts.diagnostics);
 
     {
         const timer = time.start(io);
@@ -112,7 +117,8 @@ pub fn processOperations(
         );
     }
 
-    {
+    // [Modified in PQ:EIP8531] Izar takes voluntary exits as execution layer requests
+    if (comptime fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=voluntary_exits index={d}", .{i});
@@ -124,7 +130,8 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.gte(.capella)) {
+    // [Modified in PQ:EIP8530] Izar removes BLS to execution changes
+    if (comptime fork.gte(.capella) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=bls_to_execution_changes index={d}", .{i});
@@ -136,7 +143,8 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.gte(.gloas)) {
+    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+    if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
         for (body.inner.payload_attestations.items, 0..) |*attestation, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=payload_attestations index={d}", .{i});
             try processPayloadAttestation(fork, io, config, epoch_cache, state, attestation, opts.verify_signature, opts.diagnostics);
@@ -182,4 +190,40 @@ pub fn processOperations(
             );
         }
     }
+}
+
+/// [New in PQ:EIP8558] `has_valid_signature_counts`: a block carries no more attestation signatures,
+/// counting those of its attester slashings, and no more attester slashing signatures than a
+/// block can. Block processing and the `beacon_block` gossip topic both check it.
+pub fn hasValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type) bool {
+    const slashing_count = attesterSlashingSignatureCount(body);
+    var attestation_count: u64 = slashing_count;
+    for (body.attestations.items) |*attestation| {
+        attestation_count += setBitCount(&attestation.aggregation_bits);
+    }
+    return attestation_count <= preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK and
+        slashing_count <= preset.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK;
+}
+
+fn attesterSlashingSignatureCount(body: *const ForkTypes(.izar).BeaconBlockBody.Type) u64 {
+    var count: u64 = 0;
+    for (body.attester_slashings.items) |*slashing| {
+        count += slashing.attestation_1.attesting_indices.items.len + slashing.attestation_2.attesting_indices.items.len;
+    }
+    return count;
+}
+
+fn assertValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type, diag: ?*Diagnostics) !void {
+    if (!hasValidSignatureCounts(body)) try Diagnostics.fail(
+        diag,
+        error.InvalidSignatureCounts,
+        "attester_slashing_signatures={d} max_attestation_signatures={d} max_attester_slashing_signatures={d}",
+        .{ attesterSlashingSignatureCount(body), preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK, preset.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK },
+    );
+}
+
+fn setBitCount(bits: anytype) u64 {
+    var count: u64 = 0;
+    for (0..bits.bit_len) |i| count += @intFromBool(getBit(bits.data.items, i));
+    return count;
 }

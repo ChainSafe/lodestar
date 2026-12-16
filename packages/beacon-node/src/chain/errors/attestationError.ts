@@ -159,6 +159,14 @@ export enum AttestationErrorCode {
    * Gloas: index-1 attestation to a block whose execution payload was invalidated
    */
   EXECUTION_PAYLOAD_INVALID = "ATTESTATION_ERROR_EXECUTION_PAYLOAD_INVALID",
+  /**
+   * Izar: the attestation's target epoch is before the Izar fork
+   */
+  PRE_IZAR_TARGET_EPOCH = "ATTESTATION_ERROR_PRE_IZAR_TARGET_EPOCH",
+  /**
+   * Izar: the head state no longer holds the attesting set of the attestation's target epoch
+   */
+  TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH = "ATTESTATION_ERROR_TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH",
 }
 
 export type AttestationErrorType =
@@ -200,7 +208,9 @@ export type AttestationErrorType =
   | {code: AttestationErrorCode.PREMATURELY_INDICATED_PAYLOAD_PRESENT}
   | {code: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN; beaconBlockRoot: RootHex}
   | {code: AttestationErrorCode.EXECUTION_PAYLOAD_OPTIMISTIC; beaconBlockRoot: RootHex}
-  | {code: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID; beaconBlockRoot: RootHex};
+  | {code: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID; beaconBlockRoot: RootHex}
+  | {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH; targetEpoch: Epoch}
+  | {code: AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH; targetEpoch: Epoch; headEpoch: Epoch};
 
 export class AttestationError extends GossipActionError<AttestationErrorType> {
   getMetadata(): Record<string, string | number | null> {

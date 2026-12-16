@@ -52,7 +52,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
             "operation=pending_partial_withdrawal position={d} validator_index={d}",
             .{ i, partial.validator_index },
         );
-        var validator: ct.phase0.Validator.Type = undefined;
+        var validator: ForkTypes(fork).Validator.Type = undefined;
         try validators.getValue(undefined, partial.validator_index, &validator);
         const balance = (try balances.get(partial.validator_index)) -| try withdrawnSoFar(out.withdrawals.items, partial.validator_index);
         if (validator.exit_epoch == c.FAR_FUTURE_EPOCH and validator.effective_balance >= preset.MIN_ACTIVATION_BALANCE and balance > preset.MIN_ACTIVATION_BALANCE) {
@@ -115,7 +115,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
             "operation=validator_withdrawal_sweep validator_index={d} validator_count={d}",
             .{ index, validator_count },
         );
-        var validator: ct.phase0.Validator.Type = undefined;
+        var validator: ForkTypes(fork).Validator.Type = undefined;
         try validators.getValue(undefined, index, &validator);
         const balance = (try balances.get(index)) -| try withdrawnSoFar(out.withdrawals.items, index);
         out.sampled_validators += 1;

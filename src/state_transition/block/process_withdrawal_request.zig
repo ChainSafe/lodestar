@@ -96,7 +96,7 @@ pub fn processWithdrawalRequest(
 fn isValidatorEligibleForWithdrawOrExit(
     config: *const BeaconConfig,
     current_epoch: u64,
-    validator: *types.phase0.Validator.TreeView,
+    validator: anytype,
     source_address: []const u8,
 ) !bool {
     const withdrawal_credentials = try validator.getFieldRoot("withdrawal_credentials");

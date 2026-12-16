@@ -135,7 +135,7 @@ pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, 
     try removeBuilderPqRegistration(fork, state, &builder.pubkey);
 }
 
-pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), pubkey: *const BLSPubkey) !?usize {
+pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), pubkey: *const [@typeInfo(@FieldType(ForkTypes(fork).Builder.Type, "pubkey")).array.len]u8) !?usize {
     var builders = try state.inner.getReadonly("builders");
     const len = try builders.length();
     for (0..len) |i| {
@@ -150,7 +150,7 @@ pub fn addBuilderToRegistry(
     comptime fork: ForkSeq,
     allocator: Allocator,
     state: *BeaconState(fork),
-    pubkey: *const BLSPubkey,
+    pubkey: *const [@typeInfo(@FieldType(ForkTypes(fork).Builder.Type, "pubkey")).array.len]u8,
     version: u8,
     execution_address: *const ExecutionAddress,
     amount: u64,

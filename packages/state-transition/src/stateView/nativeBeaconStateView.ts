@@ -1,7 +1,14 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import type {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostElectra, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkName,
+  ForkPostElectra,
+  ForkPostGloas,
+  ForkSeq,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -325,6 +332,10 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return cached;
   }
 
+  getAttestingSet(epoch: Epoch): {core: Uint32Array; orbit: Uint32Array} {
+    return this.binding.getAttestingSet(epoch);
+  }
+
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
     const key = `${slot}:${index}`;
     let cached = this.cachedBeaconCommittee.get(key);
@@ -455,14 +466,14 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   getValidator(index: ValidatorIndex): phase0.Validator {
     let cached = this.cachedValidator.get(index);
     if (cached === undefined) {
-      cached = this.binding.getValidator(index);
+      cached = toDepositFormValidator(this.binding.getValidator(index));
       this.cachedValidator.set(index, cached);
     }
     return cached;
   }
 
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {
-    return this.binding.getValidatorsByStatus(statuses, currentEpoch);
+    return this.binding.getValidatorsByStatus(statuses, currentEpoch).map(toDepositFormValidator);
   }
 
   get validatorCount(): number {
@@ -480,7 +491,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   getAllValidators(): phase0.Validator[] {
-    return this.binding.getAllValidators();
+    return this.binding.getAllValidators().map(toDepositFormValidator);
   }
 
   getAllBalances(): number[] {
@@ -966,4 +977,17 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     }
     return state;
   }
+}
+
+const BLS_PUBKEY_LENGTH = 48;
+
+/**
+ * [New in PQ:EIP8530] An Izar validator has a leanXMSS public key, which consumers of `phase0.Validator` get in its
+ * 48-byte deposit form behind `XMSS_DEPOSIT_PREFIX`, the form the pubkey cache keeps
+ */
+function toDepositFormValidator(validator: phase0.Validator): phase0.Validator {
+  if (validator.pubkey.length === BLS_PUBKEY_LENGTH) return validator;
+  const pubkey = new Uint8Array(BLS_PUBKEY_LENGTH);
+  pubkey.set(validator.pubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
+  return {...validator, pubkey};
 }

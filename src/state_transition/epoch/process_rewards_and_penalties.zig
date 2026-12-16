@@ -8,6 +8,7 @@ const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").Epoc
 const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const getAttestationDeltas = @import("./get_attestation_deltas.zig").getAttestationDeltas;
 const getRewardsAndPenaltiesAltair = @import("./get_rewards_and_penalties.zig").getRewardsAndPenaltiesAltair;
+const getRewardsAndPenaltiesIzar = @import("./get_rewards_and_penalties.zig").getRewardsAndPenaltiesIzar;
 
 pub fn processRewardsAndPenalties(
     comptime fork: ForkSeq,
@@ -65,6 +66,9 @@ pub fn getRewardsAndPenalties(
 ) !void {
     if (comptime fork == .phase0) {
         return try getAttestationDeltas(epoch_cache, cache, try state.finalizedEpoch(), rewards, penalties, diag);
+    }
+    if (comptime fork.gte(.izar)) {
+        return try getRewardsAndPenaltiesIzar(fork, config, epoch_cache, state, cache, rewards, penalties, diag);
     }
     return try getRewardsAndPenaltiesAltair(fork, io, config, epoch_cache, state, cache, rewards, penalties, diag);
 }

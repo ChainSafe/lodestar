@@ -1,23 +1,13 @@
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
-const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 
-/// Consumes heze_state only on success. Compatible field roots remain shared.
+/// The orb devnets start at Izar genesis. The upgrade from Heze (`upgrade_to_pq`), which swaps in
+/// the registered XMSS keys and exits validators without one, is not implemented: fail rather than
+/// reinterpret a Heze state as an Izar one.
 pub fn upgradeStateToIzar(config: *const BeaconConfig, heze_state: *BeaconState(.heze)) !BeaconState(.izar) {
-    try heze_state.commit();
-    var state = try heze_state.upgradeUnsafe();
-    errdefer state.deinit();
-
-    try state.setFork(&.{
-        .previous_version = try heze_state.forkCurrentVersion(),
-        .current_version = config.chain.IZAR_FORK_VERSION,
-        .epoch = computeEpochAtSlot(try state.slot()),
-    });
-
-    try state.commit();
-
-    heze_state.deinit();
-    return state;
+    _ = config;
+    _ = heze_state;
+    return error.IzarUpgradeNotSupported;
 }
 
 test {

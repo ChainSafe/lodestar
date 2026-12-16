@@ -192,7 +192,7 @@ function verifyBlocksSanityChecks(
     opts
   );
   return {
-    relevantBlocks: relevantBlocks.map((blockInput) => blockInput.getBlock()),
+    relevantBlocks: relevantBlocks.map((blockInput) => blockInput.getBlock() as SignedBeaconBlock),
     parentSlots,
     parentBlock,
   };

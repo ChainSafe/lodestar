@@ -1,6 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {
+  ForkAll,
   ForkName,
   ForkPostAltair,
   ForkPostBellatrix,
@@ -60,7 +61,7 @@ import {PreVerifyBuilderDepositsResult} from "../util/preVerifyBuilderDeposits.j
 
 /** Signed block to apply in a state transition. */
 export type BlockSTFInput = {
-  block: SignedBeaconBlock | SignedBlindedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock;
   /**
    * Fork-specific SSZ serialization of `block`, using the matching full or blinded block type. Native
    * implementations serialize `block` when omitted.
@@ -104,6 +105,8 @@ export interface IBeaconStateView {
   getShufflingAtEpoch(epoch: Epoch): EpochShuffling;
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array;
   getBeaconCommitteeCountPerSlot(epoch: Epoch): number;
+  /** [New in PQ:EIP8558] The attesting set of an epoch from Izar: its core in rank order and its sorted orbit */
+  getAttestingSet(epoch: Epoch): {core: Uint32Array; orbit: Uint32Array};
   // Decision roots
   previousDecisionRoot: RootHex;
   currentDecisionRoot: RootHex;

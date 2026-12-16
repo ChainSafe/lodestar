@@ -178,6 +178,17 @@ pub fn processEffectiveBalanceUpdates(
         }
     }
 
+    // From Izar the total active balance is the stake of the attesting set, and the base reward
+    // follows the stake of all active validators
+    if (comptime fork.gte(.izar)) {
+        const izar = cache.izar orelse return error.MissingAttestingSets;
+        cache.next_epoch_total_active_stake_by_increment = @max(1, next_epoch_total_active_balance_by_increment);
+        var attesting_total: u64 = 0;
+        var members = izar.attesting_next.iterator(.{});
+        while (members.next()) |i| attesting_total += effective_balance_increments[i];
+        next_epoch_total_active_balance_by_increment = attesting_total;
+    }
+
     cache.next_epoch_total_active_balance_by_increment = next_epoch_total_active_balance_by_increment;
     return num_update;
 }

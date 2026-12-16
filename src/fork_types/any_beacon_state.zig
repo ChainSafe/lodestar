@@ -384,6 +384,8 @@ pub const AnyBeaconState = union(ForkSeq) {
     /// Caller owns the returned slice and must free it with the same allocator.
     pub fn validatorsSlice(self: *AnyBeaconState, allocator: Allocator) ![]ct.phase0.Validator.Type {
         return switch (self.*) {
+            // Izar validators have XMSS keys: read them through the fork-typed state
+            .izar => error.InvalidAtFork,
             inline else => |state| {
                 var validators_view = try state.getReadonly("validators");
                 try validators_view.commit();
@@ -398,6 +400,8 @@ pub const AnyBeaconState = union(ForkSeq) {
     /// mutated; copy out values that must survive a `tree.set`.
     pub fn validatorsPtrSlice(self: *AnyBeaconState, allocator: Allocator) ![]*const ct.phase0.Validator.Type {
         return switch (self.*) {
+            // Izar validators have XMSS keys: read them through the fork-typed state
+            .izar => error.InvalidAtFork,
             inline else => |state| {
                 var validators_view = try state.getReadonly("validators");
                 try validators_view.commit();
@@ -503,28 +507,28 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn currentSyncCommittee(self: *AnyBeaconState) !*ct.altair.SyncCommittee.TreeView {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.get("current_sync_committee"),
         };
     }
 
     pub fn setCurrentSyncCommittee(self: *AnyBeaconState, sync_committee: *const ct.altair.SyncCommittee.Type) !void {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.setValue("current_sync_committee", sync_committee),
         };
     }
 
     pub fn nextSyncCommittee(self: *AnyBeaconState) !*ct.altair.SyncCommittee.TreeView {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.get("next_sync_committee"),
         };
     }
 
     pub fn setNextSyncCommittee(self: *AnyBeaconState, sync_committee: *const ct.altair.SyncCommittee.Type) !void {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.setValue("next_sync_committee", sync_committee),
         };
     }

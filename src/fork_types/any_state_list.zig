@@ -39,13 +39,13 @@ pub fn AnyStateList(comptime field: []const u8) type {
         const Self = @This();
         pub const Element = List.TreeView.Element;
 
-        comptime {
-            for (@typeInfo(Payload).@"union".field_types) |VariantType| {
-                const Variant = @typeInfo(VariantType).pointer.child.SszType;
-                if (Variant.Element != List.Element or Variant.Type != List.Type or Variant.TreeView.Element != Element) {
-                    @compileError("state list views must have identical element and value types across forks");
-                }
-            }
+        /// Whether the list of the fork behind `tag` has the element type of the first fork. Izar
+        /// gives validators and builders their own element type: element access fails with
+        /// `error.InvalidAtFork` there, reach the elements through the fork-typed state instead.
+        fn common(comptime tag: std.meta.Tag(Payload)) bool {
+            const fork: ForkSeq = @fromBackingInt(@intCast(@backingInt(tag)));
+            const Variant = ForkTypes(fork).BeaconState.getFieldType(field);
+            return Variant.Element == List.Element and Variant.Type == List.Type and Variant.TreeView.Element == Element;
         }
 
         pub fn fromView(comptime fork: ForkSeq, view: *ForkTypes(fork).BeaconState.getFieldType(field).TreeView) Self {
@@ -66,49 +66,49 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
         pub fn get(self: Self, index: usize) !Element {
             return switch (self.inner) {
-                inline else => |view| view.get(index),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.get(index),
             };
         }
 
         pub fn getReadonly(self: Self, index: usize) !Element {
             return switch (self.inner) {
-                inline else => |view| view.getReadonly(index),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.getReadonly(index),
             };
         }
 
         pub fn set(self: Self, index: usize, value: Element) !void {
             return switch (self.inner) {
-                inline else => |view| view.set(index, value),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.set(index, value),
             };
         }
 
         pub fn getValue(self: Self, allocator: Allocator, index: usize, out: *List.Element.Type) !void {
             return switch (self.inner) {
-                inline else => |view| view.getValue(allocator, index, out),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.getValue(allocator, index, out),
             };
         }
 
         pub fn getAll(self: Self, allocator: ?Allocator) ![]Element {
             return switch (self.inner) {
-                inline else => |view| view.getAll(allocator),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.getAll(allocator),
             };
         }
 
         pub fn getAllInto(self: Self, out: []Element) ![]Element {
             return switch (self.inner) {
-                inline else => |view| view.getAllInto(out),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.getAllInto(out),
             };
         }
 
         pub fn push(self: Self, value: Element) !void {
             return switch (self.inner) {
-                inline else => |view| view.push(value),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.push(value),
             };
         }
 
         pub fn pushValue(self: Self, value: *const List.Element.Type) !void {
             return switch (self.inner) {
-                inline else => |view| view.pushValue(value),
+                inline else => |view, tag| if (comptime !common(tag)) error.InvalidAtFork else view.pushValue(value),
             };
         }
 
@@ -137,7 +137,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
             pub fn nextValuePtr(self: *ReadonlyIterator) !*const List.Element.Type {
                 return switch (self.inner) {
-                    inline else => |*iterator| iterator.nextValuePtr(),
+                    inline else => |*iterator, tag| if (comptime !common(tag)) error.InvalidAtFork else iterator.nextValuePtr(),
                 };
             }
         };

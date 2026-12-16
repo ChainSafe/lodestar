@@ -183,7 +183,8 @@ pub fn processBlock(
         .{ .step = .processOperations },
         time.durationSeconds(time.since(io, timer)),
     );
-    if (comptime fork.gte(.altair)) {
+    // [Modified in PQ:EIP8390] Izar removes the sync committees
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         timer = time.start(io);
         step = "processSyncAggregate";
         try processSyncAggregate(

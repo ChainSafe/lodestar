@@ -134,19 +134,24 @@ pub fn getSeed(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, 
     Sha256.hash(buffer[0..], out, .{});
 }
 
+/// [Modified in PQ:EIP8530] Izar draws `PTC_SIZE_PQ` members.
+pub fn ptcSize(comptime fork: ForkSeq) usize {
+    return if (comptime fork.gte(.izar)) preset.PTC_SIZE_PQ else preset.PTC_SIZE;
+}
+
 pub fn computePayloadTimelinessCommitteesForEpoch(
     comptime fork: ForkSeq,
     state: *BeaconState(fork),
     epoch: Epoch,
     shuffling: *const EpochShuffling,
     effective_balance_increments: []const u16,
-) ![preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex {
+) ![preset.SLOTS_PER_EPOCH][ptcSize(fork)]ValidatorIndex {
     var epoch_seed: [32]u8 = undefined;
     try getSeed(fork, state, epoch, c.DOMAIN_PTC_ATTESTER, &epoch_seed);
     const start_slot = computeStartSlotAtEpoch(epoch);
     var seed_input: [40]u8 = undefined;
     @memcpy(seed_input[0..32], &epoch_seed);
-    var result: [preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex = undefined;
+    var result: [preset.SLOTS_PER_EPOCH][ptcSize(fork)]ValidatorIndex = undefined;
     for (0..preset.SLOTS_PER_EPOCH) |slot_offset| {
         std.mem.writeInt(u64, seed_input[32..][0..8], start_slot + slot_offset, .little);
         var seed: [32]u8 = undefined;
@@ -154,7 +159,7 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
         // EpochShuffling partitions one contiguous array, so the slot slice needs no copy.
         const start = shuffling.shuffling.len * slot_offset / preset.SLOTS_PER_EPOCH;
         const end = shuffling.shuffling.len * (slot_offset + 1) / preset.SLOTS_PER_EPOCH;
-        var committee: [preset.PTC_SIZE]u32 = undefined;
+        var committee: [ptcSize(fork)]u32 = undefined;
         try computePtcIndicesInto(
             &seed,
             shuffling.shuffling[start..end],

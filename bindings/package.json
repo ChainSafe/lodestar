@@ -50,6 +50,14 @@
     "./execution-block-hash": {
       "types": "./src/execution-block-hash.d.ts",
       "import": "./src/execution-block-hash.js"
+    },
+    "./xmss": {
+      "types": "./src/xmss.d.ts",
+      "import": "./src/xmss.js"
+    },
+    "./vrf": {
+      "types": "./src/vrf.d.ts",
+      "import": "./src/vrf.js"
     }
   },
   "scripts": {

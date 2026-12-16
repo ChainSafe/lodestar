@@ -1,12 +1,14 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
+import {XmssSecretKey} from "@lodestar/native/xmss";
 import {FAR_FUTURE_EPOCH, ForkName, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
-import {ETH_TO_GWEI, IBeaconStateView} from "@lodestar/state-transition";
+import {ETH_TO_GWEI, IBeaconStateView, getExecutionPayloadBidSigningRoot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadBidErrorCode} from "../../../../src/chain/errors/index.js";
 import {validateGossipExecutionPayloadBid} from "../../../../src/chain/validation/executionPayloadBid.js";
+import {xmssMessage} from "../../../../src/chain/xmss.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
@@ -241,6 +243,28 @@ describe("validateGossipExecutionPayloadBid", () => {
       type: {code: ExecutionPayloadBidErrorCode.INVALID_SIGNATURE},
     });
   });
+
+  for (const valid of [true, false]) {
+    it(`${valid ? "accepts" : "rejects"} an izar bid ${valid ? "signed" : "not signed"} with the builder's leanXMSS key`, async () => {
+      const key = await XmssSecretKey.generate(new Uint8Array(32).fill(7), 0, 0);
+      const builder = {...activeBuilder(ETH_TO_GWEI), pubkey: key.publicKey()};
+      chain.regen.getBlockSlotState.mockResolvedValue({
+        ...mockState({builder}),
+        forkName: ForkName.izar,
+      } as IBeaconStateView);
+      const signingRoot = getExecutionPayloadBidSigningRoot(config, signedBid.message);
+      signedBid.signature = await key.sign(xmssMessage(valid ? signingRoot : Buffer.alloc(32, 1)), 0);
+
+      if (valid) {
+        expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
+      } else {
+        await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
+          type: {code: ExecutionPayloadBidErrorCode.INVALID_SIGNATURE},
+        });
+      }
+      expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+    });
+  }
 
   it("rejects a bid with too many blob KZG commitments", async () => {
     const commitmentLimit = config.getMaxBlobsPerBlock(0);

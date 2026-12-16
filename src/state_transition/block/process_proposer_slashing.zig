@@ -14,6 +14,9 @@ const isSlashableValidator = @import("../utils/validator.zig").isSlashableValida
 const getProposerSlashingSignatureSets = @import("../signature_sets/proposer_slashings.zig").getProposerSlashingSignatureSets;
 const verifySignature = @import("../utils/signature_sets.zig").verifySingleSignatureSet;
 const slashValidator = @import("./slash_validator.zig").slashValidator;
+const c = @import("constants");
+const pq = @import("../utils/pq.zig");
+const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 
 pub fn processProposerSlashing(
     comptime fork: ForkSeq,
@@ -101,7 +104,7 @@ pub fn assertValidProposerSlashing(
 
     // verify the proposer is slashable
     var proposer_view = try validators_view.get(header_1.proposer_index);
-    var proposer: types.phase0.Validator.Type = undefined;
+    var proposer: ForkTypes(fork).Validator.Type = undefined;
     try proposer_view.toValue(undefined, &proposer);
     if (!isSlashableValidator(&proposer, epoch_cache.epoch)) {
         try Diagnostics.fail(
@@ -113,7 +116,24 @@ pub fn assertValidProposerSlashing(
     }
 
     // verify signatures
-    if (verify_signature) {
+    if (comptime fork.gte(.izar)) {
+        // [Modified in PQ:EIP8530] Both headers are signed with the proposer's XMSS key
+        if (verify_signature) {
+            const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, header_1.proposer_index) orelse
+                try Diagnostics.fail(diag, error.PubkeyNotFound, "proposer_index={d}", .{header_1.proposer_index});
+            for ([_]*const ForkTypes(fork).SignedBeaconBlockHeader.Type{ &proposer_slashing.signed_header_1, &proposer_slashing.signed_header_2 }, 0..) |signed_header, index| {
+                const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, signed_header.message.slot);
+                var signing_root: [32]u8 = undefined;
+                try computeSigningRoot(types.phase0.BeaconBlockHeader, &signed_header.message, domain, &signing_root);
+                if (!pq.xmssVerify(&pubkey, &signing_root, &signed_header.signature)) try Diagnostics.fail(
+                    diag,
+                    error.InvalidProposerSlashingSignature,
+                    "header={d} slot={d} proposer_index={d}",
+                    .{ index + 1, header_1.slot, header_1.proposer_index },
+                );
+            }
+        }
+    } else if (verify_signature) {
         const signature_sets = try getProposerSlashingSignatureSets(
             io,
             config,

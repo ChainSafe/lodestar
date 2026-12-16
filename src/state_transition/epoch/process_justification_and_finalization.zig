@@ -25,6 +25,12 @@ pub fn processJustificationAndFinalization(
     if (cache.current_epoch <= GENESIS_EPOCH + 1) {
         return;
     }
+    // [Modified in PQ:EIP8558] Only target votes of the core count, against the stake of the
+    // current epoch's core
+    if (comptime fork.gte(.izar)) {
+        const izar = cache.izar orelse return error.MissingAttestingSets;
+        return weighJustificationAndFinalization(fork, state, izar.curr_core_balance, izar.prev_core_target, izar.curr_core_target, diag);
+    }
     try weighJustificationAndFinalization(
         fork,
         state,

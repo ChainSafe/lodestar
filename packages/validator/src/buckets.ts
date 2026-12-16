@@ -11,6 +11,8 @@ export enum Bucket {
   slashingProtectionMinSpanDistance = 23,
   slashingProtectionMaxSpanDistance = 24,
   // allForks_pendingBlock = 25, // Root -> SignedBeaconBlock // DEPRECATED on v0.30.0
+  xmssLastUsedLeaf = 26,
+  xmssKeyCache = 27,
 
   validator_metaData = 41,
 }

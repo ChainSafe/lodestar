@@ -5,12 +5,20 @@ const BeaconState = @import("fork_types").BeaconState;
 const c = @import("constants");
 const PubkeyHashContext = @import("../cache/pubkey_cache.zig").PubkeyHashContext;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
+const pq = @import("../utils/pq.zig");
 
 /// Valid only within one block while registry mutations go through addBuilder.
 /// Top-ups may invalidate reuse candidates, so candidates are checked again before reuse.
 pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
     return struct {
         const Self = @This();
+        pub const Pubkey = @FieldType(ForkTypes(fork).Builder.Type, "pubkey");
+
+        /// From Izar a builder key is an XMSS key, indexed as requests name it
+        fn key(pubkey: *const Pubkey) [48]u8 {
+            if (comptime fork.gte(.izar)) return pq.requestPubkey(pubkey);
+            return pubkey.*;
+        }
 
         allocator: std.mem.Allocator,
         state: *BeaconState(fork),
@@ -36,7 +44,7 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
             var it = builders.iteratorReadonly(0);
             for (0..len) |index| {
                 const builder = try it.nextValue();
-                self.index_by_pubkey.putAssumeCapacityContext(builder.pubkey, index, self.context);
+                self.index_by_pubkey.putAssumeCapacityContext(key(&builder.pubkey), index, self.context);
                 if (canReuse(&builder, self.epoch)) try self.reuse_candidates.append(allocator, index);
             }
             return self;
@@ -47,11 +55,11 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
             self.reuse_candidates.deinit(self.allocator);
         }
 
-        pub fn find(self: *const Self, pubkey: *const [48]u8) ?usize {
-            return self.index_by_pubkey.getContext(pubkey.*, self.context);
+        pub fn find(self: *const Self, pubkey: *const Pubkey) ?usize {
+            return self.index_by_pubkey.getContext(key(pubkey), self.context);
         }
 
-        pub fn addBuilder(self: *Self, pubkey: *const [48]u8, address: *const [20]u8, amount: u64) !void {
+        pub fn addBuilder(self: *Self, pubkey: *const Pubkey, address: *const [20]u8, amount: u64) !void {
             const builder = ForkTypes(fork).Builder.Type{
                 .pubkey = pubkey.*,
                 .version = c.PAYLOAD_BUILDER_VERSION,
@@ -69,13 +77,13 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
                 try builders.getValue(undefined, index, &old);
                 if (!canReuse(&old, self.epoch)) continue;
                 try builders.setValue(index, &builder);
-                _ = self.index_by_pubkey.swapRemoveContext(old.pubkey, self.context);
-                self.index_by_pubkey.putAssumeCapacityContext(pubkey.*, index, self.context);
+                _ = self.index_by_pubkey.swapRemoveContext(key(&old.pubkey), self.context);
+                self.index_by_pubkey.putAssumeCapacityContext(key(pubkey), index, self.context);
                 return;
             }
             const index = try builders.length();
             try builders.pushValue(&builder);
-            self.index_by_pubkey.putAssumeCapacityContext(pubkey.*, index, self.context);
+            self.index_by_pubkey.putAssumeCapacityContext(key(pubkey), index, self.context);
         }
 
         fn canReuse(builder: *const ForkTypes(fork).Builder.Type, epoch: u64) bool {

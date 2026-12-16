@@ -116,6 +116,48 @@ describe("computeGossipPeerScoreParams", () => {
     expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD + 1)?.[oldTopic]).toBeUndefined();
   });
 
+  it("scores the izar topics", () => {
+    const config = createBeaconConfig(
+      {
+        ...mainnetChainConfig,
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 0,
+        DENEB_FORK_EPOCH: 0,
+        ELECTRA_FORK_EPOCH: 0,
+        FULU_FORK_EPOCH: 0,
+        GLOAS_FORK_EPOCH: 0,
+        HEZE_FORK_EPOCH: 0,
+        IZAR_FORK_EPOCH: 0,
+      },
+      ZERO_HASH
+    );
+    const currentEpoch = 10;
+    const topics =
+      computeGossipPeerScoreParams({
+        config,
+        eth2Context: {activeValidatorCount: 64, currentEpoch, currentSlot: currentEpoch * SLOTS_PER_EPOCH},
+      }).topics ?? {};
+    const boundary = config.getForkBoundaryAtEpoch(currentEpoch);
+    expect(boundary.fork).toBe(ForkName.izar);
+
+    for (const type of [
+      GossipType.voluntary_exit,
+      GossipType.bls_to_execution_change,
+      GossipType.beacon_aggregate_and_proof,
+    ] as const) {
+      expect(topics[stringifyGossipTopic(config, {type, boundary})], type).toBeUndefined();
+    }
+    expect(
+      topics[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet: 1, boundary})]
+    ).toBeUndefined();
+
+    const params = topics[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet: 0, boundary})];
+    expect(params.topicWeight).toBe(1);
+    expect(params.meshMessageDeliveriesWeight).toBeLessThan(0);
+    expect(params.firstMessageDeliveriesCap).toBeGreaterThan(0);
+  });
+
   function validateVoluntaryExitTopicParams(topics: Record<string, TopicScoreParams>): void {
     const topicString = stringifyGossipTopic(config, {
       type: GossipType.voluntary_exit,

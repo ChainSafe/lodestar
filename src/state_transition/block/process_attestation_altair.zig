@@ -23,6 +23,10 @@ const Checkpoint = types.phase0.Checkpoint.Type;
 const isTimelyTarget = @import("./process_attestation_phase0.zig").isTimelyTarget;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const isAttestationSameSlotRootCache = @import("../utils/gloas.zig").isAttestationSameSlotRootCache;
+const attesting_set = @import("../utils/attesting_set.zig");
+const pq = @import("../utils/pq.zig");
+const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
+const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 
 const PROPOSER_REWARD_DOMINATOR = ((c.WEIGHT_DENOMINATOR - c.PROPOSER_WEIGHT) * c.WEIGHT_DENOMINATOR) / c.PROPOSER_WEIGHT;
 
@@ -77,6 +81,16 @@ pub fn processAttestationsAltair(
     const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, max_bit_len);
     defer allocator.free(attesting_indices_buffer);
 
+    // [New in PQ:EIP8558] The orbits of the current and previous epochs, whose attesters are
+    // rewarded more for attesting less often
+    var orbits: [2]?attesting_set.AttestingSet = .{ null, null };
+    defer for (&orbits) |*orbit| if (orbit.*) |*set| set.deinit(allocator);
+    var orbit_signature_count: usize = 0;
+    if (comptime fork.gte(.izar)) {
+        orbits[0] = try attesting_set.readAttestingSet(allocator, state, current_epoch);
+        orbits[1] = try attesting_set.readAttestingSet(allocator, state, if (current_epoch == 0) 0 else current_epoch - 1);
+    }
+
     var current_participation = try (try state.currentEpochParticipation()).editor();
     defer current_participation.deinit();
     var previous_participation = try (try state.previousEpochParticipation()).editor();
@@ -94,7 +108,9 @@ pub fn processAttestationsAltair(
         // this check is done last because its the most expensive (if signature verification is toggled on)
         // Unlike phase0 which calls validateIndexedAttestation, altair+ only verifies the signature
         // since the other checks (sorting, bounds) are already done in validateAttestation above.
-        if (verify_signature) {
+        if (comptime fork.gte(.izar)) {
+            try verifyXmssAttestation(allocator, io, config, epoch_cache, attestation, attesting_indices, verify_signature, diag);
+        } else if (verify_signature) {
             const sig_set = try getAttestationWithIndicesSignatureSet(
                 allocator,
                 io,
@@ -118,7 +134,15 @@ pub fn processAttestationsAltair(
         // For each participant, update their participation
         // In epoch processing, this participation info is used to calculate balance updates
         var total_balance_increments_with_weight: u64 = 0;
+        var proposer_reward_numerator_pq: u64 = 0;
+        const orbit: ?*const attesting_set.AttestingSet = if (comptime fork.gte(.izar))
+            (if (in_current_epoch) &orbits[0].? else &orbits[1].?)
+        else
+            null;
         for (attesting_indices) |validator_index| {
+            if (orbit) |set| {
+                if (set.isInOrbit(validator_index)) orbit_signature_count += 1;
+            }
             const flags = try epoch_participation.get(validator_index);
             // Returns flags that are NOT set before (~ bitwise NOT) AND are set after
             const flags_new_set = ~flags & flags_attestation;
@@ -143,12 +167,18 @@ pub fn processAttestationsAltair(
             // Spec:
             // baseReward = state.validators[index].effectiveBalance / EFFECTIVE_BALANCE_INCREMENT * baseRewardPerIncrement;
             // proposerRewardNumerator += baseReward * totalWeight
+            const weights = if (comptime fork.gte(.izar)) c.PARTICIPATION_FLAG_WEIGHTS_PQ else c.PARTICIPATION_FLAG_WEIGHTS;
             var total_weight: u64 = 0;
-            if ((flags_new_set & TIMELY_SOURCE) == TIMELY_SOURCE) total_weight += c.TIMELY_SOURCE_WEIGHT;
-            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) total_weight += c.TIMELY_TARGET_WEIGHT;
-            if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += c.TIMELY_HEAD_WEIGHT;
+            if ((flags_new_set & TIMELY_SOURCE) == TIMELY_SOURCE) total_weight += weights[c.TIMELY_SOURCE_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) total_weight += weights[c.TIMELY_TARGET_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += weights[c.TIMELY_HEAD_FLAG_INDEX];
 
-            if (total_weight > 0) {
+            if (orbit) |set| {
+                // [Modified in PQ:EIP8558] `get_attester_base_reward`
+                var base_reward = @as(u64, effective_balance_increments[validator_index]) * epoch_cache.base_reward_per_increment;
+                if (set.isInOrbit(validator_index)) base_reward = @divFloor(base_reward * set.orbit_candidate_count, set.orbit.len);
+                proposer_reward_numerator_pq += base_reward * total_weight;
+            } else if (total_weight > 0) {
                 total_balance_increments_with_weight += effective_balance_increments[validator_index] * total_weight;
             }
 
@@ -166,8 +196,22 @@ pub fn processAttestationsAltair(
         }
         // Do the discrete math inside the loop to ensure a deterministic result
         const total_increments = total_balance_increments_with_weight;
-        const proposer_reward_numerator = total_increments * epoch_cache.base_reward_per_increment;
+        const proposer_reward_numerator = if (comptime fork.gte(.izar))
+            proposer_reward_numerator_pq
+        else
+            total_increments * epoch_cache.base_reward_per_increment;
         proposer_reward += @divFloor(proposer_reward_numerator, PROPOSER_REWARD_DOMINATOR);
+    }
+
+    // [New in PQ:EIP8558] Orbit signatures are bounded so that after missed slots the rest is left
+    // to the core, whose votes count toward justification
+    if (comptime fork.gte(.izar)) {
+        if (orbit_signature_count > preset.MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK) try Diagnostics.fail(
+            diag,
+            error.TooManyOrbitAttestationSignatures,
+            "count={d} max={d}",
+            .{ orbit_signature_count, preset.MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK },
+        );
     }
 
     if (comptime fork.gte(.gloas)) {
@@ -189,6 +233,47 @@ pub fn processAttestationsAltair(
 
     try increaseBalance(fork, state, try getBeaconProposer(fork, epoch_cache, state, state_slot, diag), proposer_reward);
     proposer_rewards.attestations = proposer_reward;
+}
+
+/// [Modified in PQ:EIP8530:EIP8558] `is_valid_indexed_attestation`: one XMSS signature for each
+/// attester, in the order of their validator indices. The count is checked even when signatures
+/// are not verified.
+fn verifyXmssAttestation(
+    allocator: Allocator,
+    io: std.Io,
+    config: *const BeaconConfig,
+    epoch_cache: *const EpochCache,
+    attestation: *const ForkTypes(.izar).Attestation.Type,
+    attesting_indices: []const ValidatorIndex,
+    verify_signature: bool,
+    diag: ?*Diagnostics,
+) !void {
+    const signatures = attestation.signature.items;
+    if (signatures.len != attesting_indices.len) try Diagnostics.fail(
+        diag,
+        error.InvalidAttestationSignatureCount,
+        "slot={d} attesters={d} signatures={d}",
+        .{ attestation.data.slot, attesting_indices.len, signatures.len },
+    );
+    if (!verify_signature) return;
+
+    const sorted = try allocator.dupe(ValidatorIndex, attesting_indices);
+    defer allocator.free(sorted);
+    std.mem.sortUnstable(ValidatorIndex, sorted, {}, std.sort.asc(ValidatorIndex));
+
+    const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_ATTESTER, computeStartSlotAtEpoch(attestation.data.target.epoch));
+    var signing_root: [32]u8 = undefined;
+    try computeSigningRoot(types.phase0.AttestationData, &attestation.data, domain, &signing_root);
+    for (sorted, signatures) |index, *signature| {
+        const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, index) orelse
+            try Diagnostics.fail(diag, error.PubkeyNotFound, "validator_index={d}", .{index});
+        if (!pq.xmssVerify(&pubkey, &signing_root, signature)) try Diagnostics.fail(
+            diag,
+            error.InvalidSignature,
+            "attestation.signature slot={d} validator_index={d}",
+            .{ attestation.data.slot, index },
+        );
+    }
 }
 
 pub fn getAttestationParticipationStatus(

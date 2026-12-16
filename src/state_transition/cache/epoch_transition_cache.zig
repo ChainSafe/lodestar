@@ -83,6 +83,8 @@ const CompoundingValidatorFlags = struct {
     }
 };
 
+const IzarEpochData = @import("izar_epoch_data.zig").IzarEpochData;
+
 const ValidatorActivation = struct {
     validator_index: ValidatorIndex,
     activation_eligibility_epoch: Epoch,
@@ -500,6 +502,11 @@ pub const EpochTransitionCache = struct {
     is_active_prev_epoch: []const bool,
     is_active_curr_epoch: []const bool,
     is_active_next_epoch: []const bool,
+    /// The attesting sets from Izar, which take the place of the active validators
+    izar: ?IzarEpochData,
+    /// From Izar: the total active stake of the next epoch, all active validators, which the base
+    /// reward follows. Updated in processEffectiveBalanceUpdates.
+    next_epoch_total_active_stake_by_increment: u64,
 
     pub fn appendCompoundingValidatorFlag(self: *EpochTransitionCache, value: bool) void {
         self.compounding_validator_flags.append(value);
@@ -646,6 +653,28 @@ pub const EpochTransitionCache = struct {
                     }),
                     .eject => try indices_to_eject.append(allocator, index),
                 }
+            }
+        }
+
+        var izar: ?IzarEpochData = null;
+        errdefer if (izar) |*data| data.deinit(allocator);
+        if (fork_seq == .izar) {
+            izar = try IzarEpochData.init(
+                allocator,
+                try state.tryCastToFork(.izar),
+                cached_fields,
+                effective_balances_by_increments[0..validator_count],
+                scan.previous_epoch_participation.?,
+                scan.current_epoch_participation.?,
+                prev_epoch,
+                current_epoch,
+                scan.flags,
+                scan.is_active_prev,
+                scan.is_active_curr,
+            );
+            scan_unslashed_stakes = .{};
+            for (scan.flags, effective_balances_by_increments[0..validator_count]) |flag, increment| {
+                scan_unslashed_stakes.add(flag, increment);
             }
         }
 
@@ -804,6 +833,8 @@ pub const EpochTransitionCache = struct {
             .balances_buffer = reused_cache.balances_buffer.items,
             // Will be assigned in processRewardsAndPenalties()
             .balances = null,
+            .izar = izar,
+            .next_epoch_total_active_stake_by_increment = 0,
         };
     }
 
@@ -826,6 +857,7 @@ pub const EpochTransitionCache = struct {
     }
 
     pub fn deinit(self: *EpochTransitionCache) void {
+        if (self.izar) |*data| data.deinit(self.allocator);
         if (self.next_shuffling) |next_shuffling| next_shuffling.unref();
         if (self.shuffling_job) |*job| job.cancel();
         // no need to deinit proposer_indices and inclusion_delays as they are from reused_cache

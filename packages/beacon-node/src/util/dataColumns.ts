@@ -355,7 +355,10 @@ export function getDataColumnSidecarsFromBlock(
   }
 
   const signedBlockHeader = signedBlockToSignedHeader(config, signedBlock);
-  const kzgCommitmentsInclusionProof = computePostFuluKzgCommitmentsInclusionProof(fork, signedBlock.message.body);
+  const kzgCommitmentsInclusionProof = computePostFuluKzgCommitmentsInclusionProof(
+    fork,
+    signedBlock.message.body as BeaconBlockBody
+  );
 
   return getFuluDataColumnSidecars(
     signedBlockHeader,

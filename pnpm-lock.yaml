@@ -507,6 +507,9 @@ importers:
       deepmerge:
         specifier: ^4.3.1
         version: 4.3.1
+      ethereum-cryptography:
+        specifier: ^2.2.1
+        version: 2.2.1
       ethers:
         specifier: ^6.7.0
         version: 6.7.0
@@ -562,9 +565,6 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3
-      ethereum-cryptography:
-        specifier: ^2.2.1
-        version: 2.2.1
       fastify:
         specifier: ^5.8.1
         version: 5.12.6

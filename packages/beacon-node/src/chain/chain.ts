@@ -19,6 +19,7 @@ import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
   type ForkPostFulu,
   type ForkPostGloas,
   GENESIS_SLOT,
@@ -26,6 +27,7 @@ import {
   isForkPostFulu,
   isForkPostGloas,
   isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   EffectiveBalanceIncrements,
@@ -110,6 +112,7 @@ import {
   AttestationPool,
   DeferredVoluntaryExitPool,
   ExecutionPayloadBidPool,
+  IzarAttestationPool,
   OpPool,
   PayloadAttestationPool,
   ProposerPreferencesPool,
@@ -207,6 +210,7 @@ export class BeaconChain implements IBeaconChain {
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
+  readonly izarAttestationPool = new IzarAttestationPool();
   readonly proposerTracker: ProposerTracker;
   /**
    * Head state epoch and decision root of its next epoch proposers when local proposals were last refreshed. The root
@@ -892,7 +896,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getCanonicalBlockAtSlot(
     slot: Slot
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const finalizedBlock = this.forkChoice.getFinalizedBlock();
     if (slot > finalizedBlock.slot) {
       // Unfinalized slot, attempt to find in fork-choice
@@ -923,7 +927,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getBlockByRoot(
     root: string
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const block = this.forkChoice.getBlockHexDefaultStatus(root);
     if (block) {
       // The finalized block stays in fork-choice and the hot db until the archiver has migrated it
@@ -1681,7 +1685,7 @@ export class BeaconChain implements IBeaconChain {
   async persistInvalidStateRoot(
     preState: IBeaconStateView,
     postState: IBeaconStateView,
-    block: SignedBeaconBlock
+    block: SignedBeaconBlock<ForkAll>
   ): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
@@ -1721,7 +1725,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock): Promise<void> {
+  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock<ForkAll>): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
     }
@@ -1974,6 +1978,7 @@ export class BeaconChain implements IBeaconChain {
 
     this.attestationPool.prune(slot);
     this.aggregatedAttestationPool.prune(slot);
+    this.izarAttestationPool.prune(slot);
     this.proposerTracker.prune(slot);
     this.singleAttestationPool.prune(this.proposerTracker);
     this.syncCommitteeMessagePool.prune(slot);
@@ -2281,7 +2286,10 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async getBlockRewards(block: BeaconBlock | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
+  async getBlockRewards(block: BeaconBlock<ForkAll> | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
+    if (isForkPostIzar(this.config.getForkName(block.slot))) {
+      throw Error("Block rewards are not computed for Izar blocks");
+    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2292,7 +2300,7 @@ export class BeaconChain implements IBeaconChain {
 
     const proposerRewards = this.regen.getStateSync(toRootHex(block.stateRoot))?.proposerRewards ?? undefined;
 
-    return preState.computeBlockRewards(block, proposerRewards);
+    return preState.computeBlockRewards(block as BeaconBlock | BlindedBeaconBlock, proposerRewards);
   }
 
   async getAttestationsRewards(
@@ -2322,9 +2330,12 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async getSyncCommitteeRewards(
-    block: BeaconBlock | BlindedBeaconBlock,
+    block: BeaconBlock<ForkAll> | BlindedBeaconBlock,
     validatorIds?: (ValidatorIndex | string)[]
   ): Promise<rewards.SyncCommitteeRewards> {
+    if (isForkPostIzar(this.config.getForkName(block.slot))) {
+      throw Error("Izar has no sync committee");
+    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2336,6 +2347,6 @@ export class BeaconChain implements IBeaconChain {
       throw new Error("Sync committee rewards are not supported before Altair");
     }
 
-    return preState.computeSyncCommitteeRewards(block, validatorIds ?? []);
+    return preState.computeSyncCommitteeRewards(block as BeaconBlock | BlindedBeaconBlock, validatorIds ?? []);
   }
 }

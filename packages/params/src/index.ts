@@ -123,6 +123,20 @@ export const {
 
   MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+
+  PTC_SIZE_PQ,
+  ATTESTING_SET_EPOCHS,
+  ATTESTING_SET_LIMIT,
+  MAX_ATTESTATIONS_PQ,
+  MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+  MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
+  MAX_ATTESTER_SLASHINGS_PQ,
+  MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
+  MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
+  PREREGISTRATIONS_LIMIT,
+  PREREGISTRATION_EXPIRY_EPOCHS,
+  MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
 } = activePreset;
 
 ////////////
@@ -168,6 +182,7 @@ export const DOMAIN_BLS_TO_EXECUTION_CHANGE = Uint8Array.from([10, 0, 0, 0]);
 export const DOMAIN_BEACON_BUILDER = Uint8Array.from([11, 0, 0, 0]);
 export const DOMAIN_PTC_ATTESTER = Uint8Array.from([12, 0, 0, 0]);
 export const DOMAIN_PROPOSER_PREFERENCES = Uint8Array.from([13, 0, 0, 0]);
+export const DOMAIN_ORBIT = Uint8Array.from([18, 0, 0, 0]);
 export const DOMAIN_BUILDER_DEPOSIT = Uint8Array.from([14, 0, 0, 0]);
 
 // Application specific domains
@@ -362,6 +377,22 @@ export const BUILDER_EXIT_REQUEST_TYPE = 0x04;
 // Heze Misc
 export const VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE = 0x05;
 export const BUILDER_PQ_REGISTRATION_REQUEST_TYPE = 0x06;
+
+// Izar Misc
+export const VALIDATOR_PREREGISTRATION_REQUEST_TYPE = 0x07;
+export const BUILDER_PREREGISTRATION_REQUEST_TYPE = 0x08;
+export const VOLUNTARY_EXIT_REQUEST_TYPE = 0x09;
+// leanXMSS sizes: a public key, the message it signs (a signing root padded with zero bytes) and a signature
+export const XMSS_PUBKEY_SIZE = 40;
+export const XMSS_MESSAGE_SIZE = 40;
+export const XMSS_SIGNATURE_SIZE = 2264;
+/** A secret, leaf or node of a VRF tree */
+export const VRF_VALUE_SIZE = 40;
+export const VRF_TREE_DEPTH = 32;
+/** Deposits and execution layer requests name an XMSS key in a 48-byte field after this many zero bytes */
+export const XMSS_DEPOSIT_PREFIX_LENGTH = 48 - XMSS_PUBKEY_SIZE;
+export const TIMELY_SOURCE_WEIGHT_PQ = 15;
+export const TIMELY_HEAD_WEIGHT_PQ = 15;
 
 // Gloas builder specs
 export const MAX_BUILDER_AUTH_DATA_SIZE = 4096;

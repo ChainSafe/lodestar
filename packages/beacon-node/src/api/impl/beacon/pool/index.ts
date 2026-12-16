@@ -2,10 +2,12 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {
   ForkPostElectra,
+  ForkPostIzar,
   ForkPreElectra,
   SYNC_COMMITTEE_SUBNET_SIZE,
   isForkPostElectra,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {isStatePostAltair} from "@lodestar/state-transition";
 import {Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
@@ -105,26 +107,35 @@ export function getBeaconPoolApi({
             const {indexedAttestation, subnet, attDataRootHex, committeeIndex, validatorCommitteeIndex, committeeSize} =
               await validateGossipFnRetryUnknownRoot(validateFn, network, chain, slot, beaconBlockRoot);
 
-            try {
-              // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
-              // a validator client hands us directly, see https://github.com/ChainSafe/lodestar/issues/7548
-              const insertOutcome = chain.attestationPool.add(
-                committeeIndex,
-                attestation,
-                attDataRootHex,
-                validatorCommitteeIndex,
-                committeeSize,
-                priority
+            if (isForkPostIzar(fork)) {
+              // [Modified in PQ:EIP8558] Izar attestations are not aggregated, the pool keeps each signature
+              const insertOutcome = chain.izarAttestationPool.add(
+                attestation as SingleAttestation<ForkPostIzar>,
+                attDataRootHex
               );
               metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
-            } catch (e) {
-              // The pool is a local optimization, failing to insert must not stop us from publishing a
-              // validated attestation, which the route requires us to do. Same handling as the gossip path
-              logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
+            } else {
+              try {
+                // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
+                // a validator client hands us directly, see https://github.com/ChainSafe/lodestar/issues/7548
+                const insertOutcome = chain.attestationPool.add(
+                  committeeIndex,
+                  attestation,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize,
+                  priority
+                );
+                metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                // The pool is a local optimization, failing to insert must not stop us from publishing a
+                // validated attestation, which the route requires us to do. Same handling as the gossip path
+                logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
+              }
             }
 
             // Collected only for vote slots that an upcoming block of a connected validator can include
-            if (isForkPostElectra(fork) && chain.proposerTracker.shouldCollect(slot)) {
+            if (isForkPostElectra(fork) && !isForkPostIzar(fork) && chain.proposerTracker.shouldCollect(slot)) {
               try {
                 const insertOutcome = chain.singleAttestationPool.add(
                   attestation as SingleAttestation<ForkPostElectra>,
@@ -293,12 +304,15 @@ export function getBeaconPoolApi({
             const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
             metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.api}, delaySec);
 
-            const insertOutcome = chain.payloadAttestationPool.add(
-              payloadAttestationMessage,
-              attDataRootHex,
-              validatorCommitteeIndices
-            );
-            metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations, so none is pooled
+            if (!isForkPostIzar(chain.config.getForkName(slot))) {
+              const insertOutcome = chain.payloadAttestationPool.add(
+                payloadAttestationMessage,
+                attDataRootHex,
+                validatorCommitteeIndices
+              );
+              metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            }
 
             if (slot === chain.clock.currentSlot) {
               chain.forkChoice.notifyPtcMessages(

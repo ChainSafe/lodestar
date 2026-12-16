@@ -1,8 +1,10 @@
+import {XMSS_SIGNATURE_SIZE} from "@lodestar/params";
 import {assertValidProposerSlashing, getProposerSlashingSignatureSets} from "@lodestar/state-transition";
 import {Domain, phase0} from "@lodestar/types";
 import {GossipAction, ProposerSlashingError, ProposerSlashingErrorCode} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {getProposerSlashingSignatureDomain} from "../opPools/utils.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 export async function validateApiProposerSlashing(
   chain: IBeaconChain,
@@ -54,7 +56,12 @@ async function validateProposerSlashing(
   const currentSlot = chain.clock.currentSlot;
   const signatureSets = getProposerSlashingSignatureSets(chain.config, currentSlot, proposerSlashing);
   const verifiedDomain = getProposerSlashingSignatureDomain(chain.config, currentSlot, proposerSlashing);
-  if (!(await chain.bls.verifySignatureSets(signatureSets, {batchable: true, priority: prioritizeBls}))) {
+  // [Modified in PQ:EIP8530] the headers of an Izar proposer slashing carry leanXMSS signatures
+  const isValid =
+    proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE
+      ? signatureSets.every((set) => verifyXmssSignatureSet(chain.pubkeyCache, set))
+      : await chain.bls.verifySignatureSets(signatureSets, {batchable: true, priority: prioritizeBls});
+  if (!isValid) {
     throw new ProposerSlashingError(GossipAction.REJECT, {
       code: ProposerSlashingErrorCode.INVALID_SIGNATURE,
     });

@@ -18,6 +18,7 @@ const ZERO_HASH = @import("constants").ZERO_HASH;
 const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const bls = @import("bls");
+const pq = @import("../utils/pq.zig");
 const verify = @import("../utils/bls.zig").verify;
 const SignatureSetBatch = @import("../signature_sets/verifier.zig").SignatureSetBatch;
 const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
@@ -111,6 +112,8 @@ pub fn applyDeposit(
     deposit: *const DepositData,
     diag: ?*Diagnostics,
 ) !void {
+    // Izar processes deposit requests in `processDepositRequest` only
+    if (comptime fork.gte(.izar)) return error.InvalidAtFork;
     const pubkey = deposit.pubkey();
     const withdrawal_credentials = deposit.withdrawalCredentials();
     const amount = deposit.amount();
@@ -166,6 +169,7 @@ pub fn addValidatorToRegistry(
     amount: u64,
     diag: ?*Diagnostics,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.InvalidAtFork;
     errdefer Diagnostics.fallback(diag, "operation=add_validator pubkey=0x{x} amount={d}", .{ pubkey, amount });
     var validators = try state.validators();
     // add validator and balance entries
@@ -210,6 +214,49 @@ pub fn addValidatorToRegistry(
     }
     var balances = try state.balances();
     try balances.push(amount);
+}
+
+/// [Modified in PQ:EIP8530] `add_validator_to_registry` with the XMSS key and VRF root of the new
+/// validator. Returns its index.
+pub fn addValidatorToRegistryIzar(
+    io: std.Io,
+    epoch_cache: *EpochCache,
+    state: *BeaconState(.izar),
+    pubkey: *const pq.XmssPubkey,
+    vrf_root: *const pq.VrfValue,
+    withdrawal_credentials: *const WithdrawalCredentials,
+    amount: u64,
+    diag: ?*Diagnostics,
+) !u64 {
+    errdefer Diagnostics.fallback(diag, "operation=add_validator pubkey=0x{x} amount={d}", .{ pubkey, amount });
+    var validators = try state.validators();
+    const effective_balance = @min(amount - (amount % preset.EFFECTIVE_BALANCE_INCREMENT), getMaxEffectiveBalance(withdrawal_credentials));
+    const validator: types.izar.Validator.Type = .{
+        .pubkey = pubkey.*,
+        .vrf_root = vrf_root.*,
+        .withdrawal_credentials = withdrawal_credentials.*,
+        .activation_eligibility_epoch = c.FAR_FUTURE_EPOCH,
+        .activation_epoch = c.FAR_FUTURE_EPOCH,
+        .exit_epoch = c.FAR_FUTURE_EPOCH,
+        .withdrawable_epoch = c.FAR_FUTURE_EPOCH,
+        .effective_balance = effective_balance,
+        .slashed = false,
+    };
+    try validators.pushValue(&validator);
+
+    const validator_index = (try validators.length()) - 1;
+    try epoch_cache.effectiveBalanceIncrementsAppend(validator_index, effective_balance);
+    try epoch_cache.pubkey_cache.appendXmss(io, pubkey, validator_index);
+
+    var inactivity_scores = try state.inactivityScores();
+    try inactivity_scores.push(0);
+    var previous_epoch_participation = try state.previousEpochParticipation();
+    try previous_epoch_participation.push(0);
+    var current_epoch_participation = try state.currentEpochParticipation();
+    try current_epoch_participation.push(0);
+    var balances = try state.balances();
+    try balances.push(amount);
+    return validator_index;
 }
 
 /// refer to https://github.com/ethereum/consensus-specs/blob/v1.5.0/specs/electra/beacon-chain.md#new-is_valid_deposit_signature

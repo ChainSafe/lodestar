@@ -1,6 +1,12 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {EFFECTIVE_BALANCE_INCREMENT, ForkAll, ForkSeq} from "@lodestar/params";
-import {Epoch, SSZTypesFor, Slot, phase0, ssz} from "@lodestar/types";
+import {
+  EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
+  ForkSeq,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+  XMSS_PUBKEY_SIZE,
+} from "@lodestar/params";
+import {Epoch, SSZTypesFor, Slot, izar, phase0, ssz} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
 
 const UINT64_SIZE = 8;
@@ -24,6 +30,19 @@ const VALIDATOR_EFFECTIVE_BALANCE_OFFSET = PUBKEY_SIZE + ROOT_SIZE;
 const VALIDATOR_ACTIVATION_EPOCH_OFFSET = VALIDATOR_EFFECTIVE_BALANCE_OFFSET + UINT64_SIZE + 1 + UINT64_SIZE;
 const VALIDATOR_EXIT_EPOCH_OFFSET = VALIDATOR_ACTIVATION_EPOCH_OFFSET + UINT64_SIZE;
 export const VALIDATOR_BYTES_SIZE = VALIDATOR_EXIT_EPOCH_OFFSET + UINT64_SIZE + UINT64_SIZE;
+
+/**
+ * An Izar validator starts with a leanXMSS public key and a VRF root where earlier validators have a BLS public key,
+ * and its other fields follow in the same order, so they sit `keysSize - PUBKEY_SIZE` bytes further.
+ */
+type ValidatorLayout = {size: number; keysSize: number; shift: number};
+
+function getValidatorLayout(stateType: SSZTypesFor<ForkAll, "BeaconState">): ValidatorLayout {
+  const size =
+    (stateType as typeof ssz.phase0.BeaconState).fields.validators.elementType.fixedSize ?? VALIDATOR_BYTES_SIZE;
+  const keysSize = PUBKEY_SIZE + size - VALIDATOR_BYTES_SIZE;
+  return {size, keysSize, shift: keysSize - PUBKEY_SIZE};
+}
 
 /**
  * ```
@@ -82,6 +101,7 @@ export function scanActiveValidatorsFromStateBytes(
   if (range === null) {
     return null;
   }
+  const {size, shift} = range.layout;
 
   const data = {
     uint8Array: stateBytes,
@@ -89,7 +109,8 @@ export function scanActiveValidatorsFromStateBytes(
   };
   let activeValidatorCount = 0;
   let totalActiveBalanceIncrements = 0;
-  for (let offset = range.start; offset < range.end; offset += VALIDATOR_BYTES_SIZE) {
+  for (let start = range.start; start < range.end; start += size) {
+    const offset = start + shift;
     const activationEpoch = ssz.EpochInf.value_deserializeFromBytes(
       data,
       offset + VALIDATOR_ACTIVATION_EPOCH_OFFSET,
@@ -116,10 +137,13 @@ export function scanActiveValidatorsFromStateBytes(
 export function getValidatorCountFromStateBytes(config: ChainForkConfig, stateBytes: Uint8Array): number | null {
   const range = getValidatorsRangeFromStateBytes(stateBytes, getStateTypeFromBytes(config, stateBytes));
   // A non-null range always holds a whole number of validator records, so the division is exact
-  return range === null ? null : (range.end - range.start) / VALIDATOR_BYTES_SIZE;
+  return range === null ? null : (range.end - range.start) / range.layout.size;
 }
 
-/** Returns a view into `stateBytes`, or null if the index is not in the registry. */
+/**
+ * The public key in the form the pubkey cache keeps: a view into `stateBytes` for a BLS key, a copy behind
+ * `XMSS_DEPOSIT_PREFIX` for a leanXMSS key. Null if the index is not in the registry.
+ */
 export function getValidatorPubkeyFromStateBytes(
   config: ChainForkConfig,
   stateBytes: Uint8Array,
@@ -129,11 +153,17 @@ export function getValidatorPubkeyFromStateBytes(
   if (range === null) {
     return null;
   }
-  const start = range.start + index * VALIDATOR_BYTES_SIZE;
+  const {size, shift} = range.layout;
+  const start = range.start + index * size;
   if (index < 0 || start >= range.end) {
     return null;
   }
-  return stateBytes.subarray(start, start + PUBKEY_SIZE);
+  if (shift === 0) {
+    return stateBytes.subarray(start, start + PUBKEY_SIZE);
+  }
+  const pubkey = new Uint8Array(PUBKEY_SIZE);
+  pubkey.set(stateBytes.subarray(start, start + XMSS_PUBKEY_SIZE), XMSS_DEPOSIT_PREFIX_LENGTH);
+  return pubkey;
 }
 
 /** Returns null if the index is not in the registry. */
@@ -141,22 +171,26 @@ export function getValidatorFromStateBytes(
   config: ChainForkConfig,
   stateBytes: Uint8Array,
   index: number
-): phase0.Validator | null {
-  const range = getValidatorsRangeFromStateBytes(stateBytes, getStateTypeFromBytes(config, stateBytes));
+): phase0.Validator | izar.Validator | null {
+  const stateType = getStateTypeFromBytes(config, stateBytes);
+  const range = getValidatorsRangeFromStateBytes(stateBytes, stateType);
   if (range === null) {
     return null;
   }
-  const start = range.start + index * VALIDATOR_BYTES_SIZE;
+  const {size} = range.layout;
+  const start = range.start + index * size;
   if (index < 0 || start >= range.end) {
     return null;
   }
-  return ssz.phase0.Validator.deserialize(stateBytes.subarray(start, start + VALIDATOR_BYTES_SIZE));
+  const validatorType = (stateType as typeof ssz.phase0.BeaconState | typeof ssz.izar.BeaconState).fields.validators
+    .elementType;
+  return validatorType.deserialize(stateBytes.subarray(start, start + size));
 }
 
 function getValidatorsRangeFromStateBytes(
   stateBytes: Uint8Array,
   stateType: SSZTypesFor<ForkAll, "BeaconState">
-): {start: number; end: number} | null {
+): {start: number; end: number; layout: ValidatorLayout} | null {
   let range: {start: number; end: number};
   try {
     const containerType = stateType as (typeof ssz)[ForkAll]["BeaconState"];
@@ -169,8 +203,9 @@ function getValidatorsRangeFromStateBytes(
   if (!range || range.start < 0 || range.end > stateBytes.length || range.end < range.start) {
     return null;
   }
-  if ((range.end - range.start) % VALIDATOR_BYTES_SIZE !== 0) {
+  const layout = getValidatorLayout(stateType);
+  if ((range.end - range.start) % layout.size !== 0) {
     return null;
   }
-  return range;
+  return {...range, layout};
 }

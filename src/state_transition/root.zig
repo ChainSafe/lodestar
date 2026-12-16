@@ -93,6 +93,7 @@ pub const getVoluntaryExitValidity = @import("./block/process_voluntary_exit.zig
 pub const VoluntaryExitValidity = @import("./block/process_voluntary_exit.zig").VoluntaryExitValidity;
 pub const processBlsToExecutionChange = @import("./block/process_bls_to_execution_change.zig").processBlsToExecutionChange;
 pub const processDepositRequest = @import("./block/process_deposit_request.zig").processDepositRequest;
+pub const processDepositRequestIzar = @import("./block/process_deposit_request.zig").processDepositRequestIzar;
 pub const processWithdrawalRequest = @import("./block/process_withdrawal_request.zig").processWithdrawalRequest;
 pub const processConsolidationRequest = @import("./block/process_consolidation_request.zig").processConsolidationRequest;
 
@@ -116,6 +117,7 @@ pub const STATE_SLOTS_PREFIX_LEN = @import("ssz_bytes.zig").STATE_SLOTS_PREFIX_L
 pub const WithdrawalsResult = @import("./block/process_withdrawals.zig").WithdrawalsResult;
 
 pub const test_utils = @import("test_utils/root.zig");
+pub const attesting_set = @import("./utils/attesting_set.zig");
 
 pub const bls = @import("utils/bls.zig");
 const seed = @import("./utils/seed.zig");

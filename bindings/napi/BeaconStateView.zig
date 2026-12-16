@@ -12,6 +12,7 @@ const AnySignedBeaconBlock = fork_types.AnySignedBeaconBlock;
 const BlockType = fork_types.BlockType;
 const preset = @import("preset").preset;
 const ct = @import("consensus_types");
+const constants = @import("constants");
 const pool = @import("./pool.zig");
 const BeaconConfig = @import("./BeaconConfig.zig");
 const OwnedConfigRc = BeaconConfig.OwnedConfigRc;
@@ -785,12 +786,33 @@ pub fn getValidator(self: *BeaconStateView, index_arg: js.Number) !js_types.Vali
     const allocator = cached_state.allocator;
     const index_value: u64 = try index_arg.toSafeInteger();
 
+    if (cached_state.state.* == .izar) {
+        const validator = try readIzarValidator(cached_state, index_value);
+        return js_types.wrap(js_types.Validator, try sszValueToNapiValue(env, ct.izar.Validator, &validator));
+    }
+
     var validators = try cached_state.state.validators();
     var validator_view = try validators.get(index_value);
     var validator: ct.phase0.Validator.Type = undefined;
     try validator_view.toValue(allocator, &validator);
 
     return js_types.wrap(js_types.Validator, try sszValueToNapiValue(env, ct.phase0.Validator, &validator));
+}
+
+/// An Izar validator has an XMSS public key and a VRF root, which the accessors shared by the
+/// other forks do not read.
+fn readIzarValidator(cached_state: *CachedBeaconState, index: u64) !ct.izar.Validator.Type {
+    var validators = try cached_state.state.castToFork(.izar).validators();
+    var validator_view = try validators.getReadonly(index);
+    var validator: ct.izar.Validator.Type = undefined;
+    try validator_view.toValue(cached_state.allocator, &validator);
+    return validator;
+}
+
+fn izarValidatorsSlice(cached_state: *CachedBeaconState, allocator: std.mem.Allocator) ![]ct.izar.Validator.Type {
+    var validators = try cached_state.state.castToFork(.izar).inner.getReadonly("validators");
+    try validators.commit();
+    return validators.getAllReadonlyValues(allocator);
 }
 
 /// Get the status of a validator by index.
@@ -802,12 +824,17 @@ pub fn getValidatorStatus(self: *BeaconStateView, index_arg: js.Number) !js.Stri
     const index_value: u64 = try index_arg.toSafeInteger();
     const current_epoch = cached_state.epoch_cache.epoch;
 
+    var balances = try cached_state.state.balances();
+    const balance = try balances.get(index_value);
+    if (cached_state.state.* == .izar) {
+        const validator = try readIzarValidator(cached_state, index_value);
+        return js.String.from(st.getValidatorStatus(&validator, balance, current_epoch).toString());
+    }
+
     var validators = try cached_state.state.validators();
     var validator_view = try validators.get(index_value);
     var validator: ct.phase0.Validator.Type = undefined;
     try validator_view.toValue(allocator, &validator);
-    var balances = try cached_state.state.balances();
-    const balance = try balances.get(index_value);
 
     const status = st.getValidatorStatus(&validator, balance, current_epoch);
     return js.String.from(status.toString());
@@ -820,10 +847,19 @@ pub fn getAllValidators(self: *BeaconStateView) !js.Array {
     defer self.finishState();
     const allocator = cached_state.allocator;
 
+    const result = try env.createArray();
+    if (cached_state.state.* == .izar) {
+        const validators = try izarValidatorsSlice(cached_state, allocator);
+        defer allocator.free(validators);
+        for (validators, 0..) |*validator, i| {
+            try result.setElement(@intCast(i), try sszValueToNapiValue(env, ct.izar.Validator, validator));
+        }
+        return js_types.wrap(js.Array, result);
+    }
+
     const validators = try cached_state.state.validatorsSlice(allocator);
     defer allocator.free(validators);
 
-    const result = try env.createArray();
     for (validators, 0..) |*validator, i| {
         const v_napi = try sszValueToNapiValue(env, ct.phase0.Validator, validator);
         try result.setElement(@intCast(i), v_napi);
@@ -878,14 +914,28 @@ pub fn getValidatorsByStatus(self: *BeaconStateView, statuses_set: js.Value, cur
         }
     }
 
-    const validators = try cached_state.state.validatorsSlice(allocator);
-    defer allocator.free(validators);
     const balances = try cached_state.state.balancesSlice(allocator);
     defer allocator.free(balances);
-    std.debug.assert(balances.len == validators.len);
 
     const result = try env.createArray();
     var out_idx: u32 = 0;
+    if (cached_state.state.* == .izar) {
+        const validators = try izarValidatorsSlice(cached_state, allocator);
+        defer allocator.free(validators);
+        std.debug.assert(balances.len == validators.len);
+        for (validators, balances) |*validator, balance| {
+            if (wanted.contains(st.getValidatorStatus(validator, balance, current_epoch))) {
+                try result.setElement(out_idx, try sszValueToNapiValue(env, ct.izar.Validator, validator));
+                out_idx += 1;
+            }
+        }
+        return js_types.wrap(js.Array, result);
+    }
+
+    const validators = try cached_state.state.validatorsSlice(allocator);
+    defer allocator.free(validators);
+    std.debug.assert(balances.len == validators.len);
+
     for (validators, balances) |*validator, balance| {
         if (wanted.contains(st.getValidatorStatus(validator, balance, current_epoch))) {
             const v_napi = try sszValueToNapiValue(env, ct.phase0.Validator, validator);
@@ -1531,28 +1581,38 @@ pub fn stateTransition(
 
     const bytes = try signed_block_bytes.toSlice();
 
-    // SignedBeaconBlock has a four-byte message offset followed by a 96-byte signature.
-    if (bytes.len < 108) {
-        return throwStfValidationError(
-            &diagnostics,
-            error.InvalidSignedBlockBytes,
-            "minimum_length=108 actual={d}",
-            .{bytes.len},
-        );
+    // SignedBeaconBlock has a four-byte message offset followed by its signature: 96 bytes of BLS,
+    // or an XMSS signature from Izar. The slot that gives the fork is behind the offset.
+    const bls_message_offset = 4 + 96;
+    const xmss_message_offset = 4 + constants.XMSS_SIGNATURE_SIZE;
+    if (bytes.len < 4) {
+        return throwStfValidationError(&diagnostics, error.InvalidSignedBlockBytes, "minimum_length=4 actual={d}", .{bytes.len});
     }
     const offset = std.mem.readInt(u32, bytes[0..4], .little);
-    if (offset != 100) {
+    if (offset != bls_message_offset and offset != xmss_message_offset) {
         return throwStfValidationError(
             &diagnostics,
             error.InvalidSignedBlockBytes,
-            "expected_message_offset=100 actual={d}",
-            .{offset},
+            "expected_message_offset={d}|{d} actual={d}",
+            .{ bls_message_offset, xmss_message_offset, offset },
         );
+    }
+    if (bytes.len < offset + 8) {
+        return throwStfValidationError(&diagnostics, error.InvalidSignedBlockBytes, "minimum_length={d} actual={d}", .{ offset + 8, bytes.len });
     }
     const block_slot = std.mem.readInt(u64, bytes[offset..][0..8], .little);
     const block_epoch = st.computeEpochAtSlot(block_slot);
 
     const fork_seq = cached_state.config.forkSeqAtEpoch(block_epoch);
+    const fork_message_offset: u32 = if (fork_seq.gte(.izar)) xmss_message_offset else bls_message_offset;
+    if (offset != fork_message_offset) {
+        return throwStfValidationError(
+            &diagnostics,
+            error.InvalidSignedBlockBytes,
+            "fork={s} expected_message_offset={d} actual={d}",
+            .{ @tagName(fork_seq), fork_message_offset, offset },
+        );
+    }
 
     const block_type: BlockType = if (try is_blinded.toBool()) .blinded else .full;
     const signed_block = AnySignedBeaconBlock.deserialize(allocator, block_type, fork_seq, bytes) catch |err| {
@@ -1726,14 +1786,17 @@ pub fn getBuilder(self: *BeaconStateView, index_arg: js.Number) !js.Value {
     const cached_state = try self.acquireState();
     defer self.finishState();
     const index = index_arg.toSafeInteger() catch return error.InvalidBuilderIndex;
-    var builders = switch (cached_state.state.*) {
-        inline .gloas, .heze, .izar => |state| try state.getReadonly("builders"),
+    switch (cached_state.state.*) {
+        inline .gloas, .heze, .izar => |state, f| {
+            const Builder = fork_types.ForkTypes(f).Builder;
+            var builders = try state.getReadonly("builders");
+            var view = try builders.getReadonly(index);
+            var value: Builder.Type = undefined;
+            try view.toValue(cached_state.allocator, &value);
+            return js_types.wrap(js.Value, try sszValueToNapiValue(js.env(), Builder, &value));
+        },
         else => return error.InvalidAtFork,
-    };
-    var view = try builders.getReadonly(index);
-    var value: ct.gloas.Builder.Type = undefined;
-    try view.toValue(cached_state.allocator, &value);
-    return js_types.wrap(js.Value, try sszValueToNapiValue(js.env(), ct.gloas.Builder, &value));
+    }
 }
 
 pub fn canBuilderCoverBid(self: *BeaconStateView, builder_index: js.Number, bid_amount: js.Number) !js.Boolean {
@@ -1757,18 +1820,25 @@ pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.
     };
 }
 
-fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: u64, out: *[preset.PTC_SIZE]u64) !void {
+/// Reads the payload timeliness committee of a slot into `out` and returns its members: `PTC_SIZE`
+/// of them, or `PTC_SIZE_PQ` from Izar.
+fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: u64, out: *[preset.PTC_SIZE]u64) ![]const u64 {
     const epoch_value = st.computeEpochAtSlot(slot_value);
     const current_epoch = cached_state.epoch_cache.epoch;
     if (epoch_value < cached_state.config.chain.GLOAS_FORK_EPOCH) return error.EpochBeforeGloas;
     if (epoch_value + 1 < current_epoch or epoch_value > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.EpochOutOfRange;
     const epoch_offset = epoch_value + 1 - current_epoch;
-    var window = switch (cached_state.state.*) {
-        inline .gloas, .heze, .izar => |state| try state.getReadonly("ptc_window"),
+    switch (cached_state.state.*) {
+        inline .gloas, .heze, .izar => |state, f| {
+            const Committee = fork_types.ForkTypes(f).PayloadTimelinessCommittee;
+            var window = try state.getReadonly("ptc_window");
+            var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
+            const members = out[0..Committee.length];
+            try committee.toValue(cached_state.allocator, members);
+            return members;
+        },
         else => return error.InvalidAtFork,
-    };
-    var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
-    try committee.toValue(cached_state.allocator, out);
+    }
 }
 
 pub fn getPayloadTimelinessCommittee(self: *BeaconStateView, slot_arg: js.Number) !js.Uint32Array {
@@ -1776,8 +1846,8 @@ pub fn getPayloadTimelinessCommittee(self: *BeaconStateView, slot_arg: js.Number
     defer self.finishState();
     const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
     var committee: [preset.PTC_SIZE]u64 = undefined;
-    try readPayloadTimelinessCommittee(cached_state, slot_value, &committee);
-    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, &committee, .{ .typed_array = .uint32 }));
+    const members = try readPayloadTimelinessCommittee(cached_state, slot_value, &committee);
+    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, members, .{ .typed_array = .uint32 }));
 }
 
 pub fn getEpochPTCs(self: *BeaconStateView, epoch_arg: js.Number) !js.Array {
@@ -1790,8 +1860,8 @@ pub fn getEpochPTCs(self: *BeaconStateView, epoch_arg: js.Number) !js.Array {
     const result = try js.env().createArrayWithLength(preset.SLOTS_PER_EPOCH);
     var committee: [preset.PTC_SIZE]u64 = undefined;
     for (0..preset.SLOTS_PER_EPOCH) |i| {
-        try readPayloadTimelinessCommittee(cached_state, start_slot + i, &committee);
-        const value = try numberSliceToNapiValue(js.env(), u64, &committee, .{ .typed_array = .uint32 });
+        const members = try readPayloadTimelinessCommittee(cached_state, start_slot + i, &committee);
+        const value = try numberSliceToNapiValue(js.env(), u64, members, .{ .typed_array = .uint32 });
         try result.setElement(@intCast(i), value);
     }
     return js_types.wrap(js.Array, result);
@@ -1804,15 +1874,33 @@ pub fn getIndicesInPayloadTimelinessCommittee(self: *BeaconStateView, validator_
     const index = validator_index.toSafeInteger() catch return error.InvalidValidatorIndex;
     const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
     var committee: [preset.PTC_SIZE]u64 = undefined;
-    try readPayloadTimelinessCommittee(cached_state, slot_value, &committee);
+    const members = try readPayloadTimelinessCommittee(cached_state, slot_value, &committee);
     const result = try js.env().createArray();
     var matches: u32 = 0;
-    for (committee, 0..) |member, position| {
+    for (members, 0..) |member, position| {
         if (member != index) continue;
         try result.setElement(matches, try js.env().createUint32(@intCast(position)));
         matches += 1;
     }
     return js_types.wrap(js.Array, result);
+}
+
+/// [New in PQ:EIP8558] The attesting set of an epoch from Izar: its core in rank order, its orbit
+/// sorted by index, and how many candidates the orbit was drawn from.
+pub fn getAttestingSet(self: *BeaconStateView, epoch_arg: js.Number) !js.Value {
+    const env = js.env();
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+    if (cached_state.state.* != .izar) return error.InvalidAtFork;
+    const epoch_value = epoch_arg.toSafeInteger() catch return error.InvalidEpoch;
+    var set = try st.attesting_set.readAttestingSet(cached_state.allocator, cached_state.state.castToFork(.izar), epoch_value);
+    defer set.deinit(cached_state.allocator);
+
+    const obj = try env.createObject();
+    try obj.setNamedProperty("core", try numberSliceToNapiValue(env, u64, set.core, .{ .typed_array = .uint32 }));
+    try obj.setNamedProperty("orbit", try numberSliceToNapiValue(env, u64, set.orbit, .{ .typed_array = .uint32 }));
+    try obj.setNamedProperty("orbitCandidateCount", try env.createInt64(@intCast(set.orbit_candidate_count)));
+    return js_types.wrap(js.Value, obj);
 }
 
 /// Return an owned state for production after applying the full parent's requests.
