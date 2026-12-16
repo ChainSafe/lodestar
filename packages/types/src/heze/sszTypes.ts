@@ -21,7 +21,6 @@ export const ValidatorPQRegistrationRequest = new ContainerType(
     sourceAddress: ExecutionAddress,
     validatorPubkey: BLSPubkey,
     pqData: Bytes80,
-    targetPubkey: BLSPubkey,
     sweepThreshold: Uint16,
   },
   {typeName: "ValidatorPQRegistrationRequest", jsonCase: "eth2"}

@@ -4,7 +4,6 @@ import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
 import {computeEpochAtSlot} from "../util/epoch.js";
 import {IndexedBuilderState} from "./indexedBuilderState.js";
-import {PendingConsolidationTargets} from "./pendingConsolidationTargets.js";
 import {processBuilderDepositRequest} from "./processBuilderDepositRequest.js";
 import {processBuilderExitRequest} from "./processBuilderExitRequest.js";
 import {processBuilderPqRegistrationRequest} from "./processBuilderPqRegistrationRequest.js";
@@ -123,9 +122,8 @@ export function applyParentExecutionPayload(
 
   if (isHezeExecutionRequests(requests)) {
     const hezeState = state as CachedBeaconStateHeze;
-    const pendingConsolidationTargets = new PendingConsolidationTargets(hezeState);
     for (const request of requests.validatorPqRegistrations) {
-      processValidatorPqRegistrationRequest(hezeState, request, pendingConsolidationTargets);
+      processValidatorPqRegistrationRequest(hezeState, request);
     }
     for (const request of requests.builderPqRegistrations) {
       processBuilderPqRegistrationRequest(indexedBuilderState, request);

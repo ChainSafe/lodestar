@@ -8,7 +8,6 @@ const bls = @import("bls");
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
 const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
-const PendingConsolidationTargets = @import("../block/pending_consolidation_targets.zig").PendingConsolidationTargets;
 const removeValidatorPqRegistration = @import("heze.zig").removeValidatorPqRegistration;
 const processValidatorPqRegistrationRequest = @import("../block/process_validator_pq_registration_request.zig").processValidatorPqRegistrationRequest;
 
@@ -102,32 +101,26 @@ const Fixture = struct {
     }
 
     fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [80]u8) !void {
-        try self.request(cached, validator_index, validator_index, pq_data);
-    }
-
-    fn consolidate(self: *Fixture, cached: *CachedBeaconState, source_index: usize, target_index: usize) !void {
-        try self.request(cached, source_index, target_index, @splat(0));
-    }
-
-    fn request(self: *Fixture, cached: *CachedBeaconState, source_index: usize, target_index: usize, pq_data: [80]u8) !void {
         const registration_request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
-            .source_address = address(source_index),
-            .validator_pubkey = self.validator_pubkeys[source_index],
-            .target_pubkey = self.validator_pubkeys[target_index],
+            .source_address = address(validator_index),
+            .validator_pubkey = self.validator_pubkeys[validator_index],
             .pq_data = pq_data,
             .sweep_threshold = 0,
         };
-        var pending_consolidation_targets: PendingConsolidationTargets = .{ .allocator = self.allocator };
-        defer pending_consolidation_targets.deinit();
         try processValidatorPqRegistrationRequest(
             .heze,
             io,
             cached.epoch_cache,
             cached.state.castToFork(.heze),
             &cached.pq_registration_positions,
-            &pending_consolidation_targets,
             &registration_request,
         );
+    }
+
+    fn consolidate(self: *Fixture, cached: *CachedBeaconState, source_index: usize, target_index: usize) !void {
+        var pq_data: [80]u8 = @splat(0);
+        @memcpy(pq_data[32..80], &self.validator_pubkeys[target_index]);
+        try self.register(cached, source_index, pq_data);
     }
 };
 
@@ -222,13 +215,10 @@ test "Heze PQ registration positions grow with the allocator that owns them" {
     const request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
         .source_address = source_address,
         .validator_pubkey = pubkey,
-        .target_pubkey = pubkey,
         .pq_data = pqData(0xa4, 1),
         .sweep_threshold = 0,
     };
-    var pending_consolidation_targets: PendingConsolidationTargets = .{ .allocator = std.testing.allocator };
-    defer pending_consolidation_targets.deinit();
-    try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &child.pq_registration_positions, &pending_consolidation_targets, &request);
+    try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &child.pq_registration_positions, &request);
     try expectRegistrations(child, &.{
         .{ .validator_index = 0, .pq_data = pqData(0xa0, 1) },
         .{ .validator_index = new_index, .pq_data = pqData(0xa4, 1) },
@@ -383,7 +373,7 @@ test "Heze PQ registrants are cleared once overwrites outgrow the registrations"
     });
 }
 
-test "Heze PQ consolidations do not hold the zeroed PQ public key" {
+test "Heze PQ consolidations hold no PQ public key" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
     defer fixture.deinit();
@@ -395,38 +385,19 @@ test "Heze PQ consolidations do not hold the zeroed PQ public key" {
     try fixture.consolidate(cached, 2, 1);
     try std.testing.expectEqual(@as(usize, 1), registrants.countUnlocked());
 
-    // Validator 0 registers the zeroed key for itself and then a consolidation, which releases the key
-    try fixture.register(cached, 0, zeroed);
+    // Validator 0 replaces its registration with a consolidation, which releases its key
+    try fixture.register(cached, 0, pqData(0xa0, 1));
     try fixture.consolidate(cached, 0, 1);
-    try fixture.register(cached, 3, zeroed);
+    try fixture.register(cached, 3, pqData(0xa0, 2));
     try expectRegistrations(cached, &.{
         .{ .validator_index = 1, .pq_data = pqData(0xa1, 1) },
         .{ .validator_index = 2, .target_index = 1, .pq_data = zeroed },
         .{ .validator_index = 0, .target_index = 1, .pq_data = zeroed },
-        .{ .validator_index = 3, .pq_data = zeroed },
+        .{ .validator_index = 3, .pq_data = pqData(0xa0, 2) },
     });
 
     // The state adds validators 1 and 3 to the cleared registrants but not the consolidations
     try registrants.clear(io);
     try fixture.register(cached, 1, pqData(0xa1, 2));
     try std.testing.expectEqual(@as(usize, 2), registrants.countUnlocked());
-}
-
-test "Heze PQ consolidation is ignored for the target of a pending consolidation" {
-    var fixture: Fixture = undefined;
-    try fixture.init(std.testing.allocator);
-    defer fixture.deinit();
-    const cached = fixture.cached;
-
-    try fixture.register(cached, 1, pqData(0xa1, 1));
-    // Not committed, like a consolidation request earlier in the same payload
-    var pending_consolidations = try cached.state.castToFork(.heze).pendingConsolidations();
-    try pending_consolidations.pushValue(&.{ .source_index = 3, .target_index = 0 });
-
-    try fixture.consolidate(cached, 0, 1);
-    try fixture.consolidate(cached, 2, 1);
-    try expectRegistrations(cached, &.{
-        .{ .validator_index = 1, .pq_data = pqData(0xa1, 1) },
-        .{ .validator_index = 2, .target_index = 1, .pq_data = @splat(0) },
-    });
 }

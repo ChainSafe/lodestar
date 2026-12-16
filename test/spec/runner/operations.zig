@@ -300,11 +300,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .validator_pq_registration_request => {
-                    var pending_consolidation_targets: state_transition.PendingConsolidationTargets = .{ .allocator = allocator };
-                    defer pending_consolidation_targets.deinit();
-                    try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &pending_consolidation_targets, &self.op);
-                },
+                .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

@@ -10,7 +10,7 @@ import {
   switchToCompoundingValidator,
 } from "../util/electra.js";
 import {computeConsolidationEpochAndUpdateChurn} from "../util/epoch.js";
-import {getValidatorPqRegistration, removeValidatorPqRegistration} from "../util/heze.js";
+import {removeValidatorPqRegistration} from "../util/heze.js";
 import {getConsolidationChurnLimit, getPendingBalanceToWithdraw, isActiveValidator} from "../util/validator.js";
 
 // TODO Electra: Clean up necessary as there is a lot of overlap with isValidSwitchToCompoundRequest
@@ -87,14 +87,6 @@ export function processConsolidationRequest(
   // Verify the source has no pending withdrawals in the queue
   if (getPendingBalanceToWithdraw(state, sourceIndex) > 0) {
     return;
-  }
-
-  if (fork >= ForkSeq.heze) {
-    // Verify the target has not registered to consolidate into another validator
-    const targetRegistration = getValidatorPqRegistration(state as CachedBeaconStateHeze, targetIndex);
-    if (targetRegistration !== null && targetRegistration.targetIndex !== targetIndex) {
-      return;
-    }
   }
 
   // Initiate source validator exit and append pending consolidation

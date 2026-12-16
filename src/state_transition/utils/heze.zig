@@ -125,8 +125,6 @@ pub fn isPqPubkeyRegisteredByOther(
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
-        // Consolidations have no PQ data
-        if (reg.target_index != candidate) continue;
         if (std.mem.eql(u8, reg.pq_data[0..40], &pq_pubkey)) return true;
     }
     return false;

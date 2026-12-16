@@ -86,10 +86,6 @@ export function isPqPubkeyRegisteredByOther(
     if (registration.validatorIndex !== candidate) {
       throw Error(`PQ registration positions out of sync validatorIndex=${candidate} position=${position}`);
     }
-    // Consolidations have no PQ data
-    if (registration.targetIndex !== candidate) {
-      continue;
-    }
     if (byteArrayEquals(registration.pqData.subarray(0, 40), pqPubkey)) {
       return true;
     }

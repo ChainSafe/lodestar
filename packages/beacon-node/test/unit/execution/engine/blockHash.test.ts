@@ -167,7 +167,7 @@ describe.each(implementations)("execution / engine / blockHash / $id", ({compute
     [ForkName.deneb, "0xe4719330bc2498bf325ca88bd3a80baa9c250a9bbff7390c54d4cb68ffec3d68"],
     [ForkName.electra, "0x1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45"],
     [ForkName.gloas, "0x0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f"],
-    [ForkName.heze, "0xcc3cf2324a87fce583aa0b5a392d53579fe8b6334b10e2dee0375d65cf8828d2"],
+    [ForkName.heze, "0x7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e"],
   ];
 
   for (const [fork, expectedHash] of expectedHashes) {

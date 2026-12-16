@@ -69,7 +69,6 @@ pub const ValidatorPQRegistrationRequest = ssz.FixedContainerType(struct {
     source_address: p.ExecutionAddress,
     validator_pubkey: p.BLSPubkey,
     pq_data: p.Bytes80,
-    target_pubkey: p.BLSPubkey,
     sweep_threshold: p.Uint16,
 });
 pub const ValidatorPQRegistrationRequests = ssz.FixedProgressiveListType(ValidatorPQRegistrationRequest, .{ .limit = preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD });
