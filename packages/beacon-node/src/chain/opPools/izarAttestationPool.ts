@@ -1,4 +1,5 @@
 import {BitArray} from "@chainsafe/ssz";
+import {IForkChoice} from "@lodestar/fork-choice";
 import {
   ForkPostIzar,
   MAX_ATTESTATIONS_PQ,
@@ -10,6 +11,7 @@ import {
 } from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot, getBeaconCommittee, isStatePostAltair} from "@lodestar/state-transition";
 import {Attestation, AttesterSlashing, RootHex, SingleAttestation, Slot, ValidatorIndex, phase0} from "@lodestar/types";
+import {getValidateAttestationDataFn} from "./aggregatedAttestationPool.js";
 import {InsertOutcome} from "./types.js";
 
 /** Slots of single attestations kept: those of the current and previous epoch can still be included */
@@ -84,8 +86,13 @@ export class IzarAttestationPool {
    * Data are taken in the order of the reward they bring: the previous slot's, then those still timely for the
    * source flag, then the rest with a target in the previous epoch first, and within a slot the data with more
    * attesters first. An attester is left out once the state credits it with any flag of the target epoch.
+   *
+   * Gossip validation does not check `data.source`, so data whose source is not the state's justified checkpoint
+   * for its target epoch (or whose shuffling differs from the state's) are skipped: `process_attestation` would
+   * reject the block.
    */
   getAttestationsForBlock(
+    forkChoice: IForkChoice,
     state: IBeaconStateView,
     attesterSlashings: AttesterSlashing<ForkPostIzar>[]
   ): Attestation<ForkPostIzar>[] {
@@ -100,6 +107,7 @@ export class IzarAttestationPool {
     const stateSlot = state.slot;
     const stateEpoch = computeEpochAtSlot(stateSlot);
     const groups = this.getCandidateGroups(stateSlot, stateEpoch);
+    const validateAttestationDataFn = getValidateAttestationDataFn(forkChoice, state);
     const orbitByEpoch = new Map<number, Set<ValidatorIndex>>();
     const attestations: Attestation<ForkPostIzar>[] = [];
 
@@ -107,6 +115,7 @@ export class IzarAttestationPool {
       if (signatureBudget === 0 || attestations.length === MAX_ATTESTATIONS_PQ) break;
 
       const {data} = group;
+      if (validateAttestationDataFn(data) !== null) continue;
       const epoch = data.target.epoch;
       let orbit = orbitByEpoch.get(epoch);
       if (orbit === undefined) {
