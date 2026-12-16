@@ -16,45 +16,41 @@ import {importKeystoreDefinitionsFromExternalDir, readPassphraseOrPrompt} from "
 const KEYSTORE_IMPORT_PROGRESS_MS = 10000;
 
 /**
- * Options processing hierarchy
- * --interopIndexes
- * --fromMnemonic, then requires --mnemonicIndexes
- * --importKeystores, then requires --importKeystoresPassword
- * --externalSigner.fetch, then requires --externalSigner.urls
- * --externalSigner.pubkeys, then requires --externalSigner.urls
- * else load from persisted
- * - both remote keys and local keystores
- *
- * @returns Signers =  an item capable of producing signatures. Two types exist:
- * - Local: a secret key capable of signing
- * - Remote: a URL that supports EIP-3030 (BLS Remote Signer HTTP API)
- *
- *  Local secret keys can be gathered from:
- * - Local keystores existent on disk
- * - Local keystores imported via keymanager api
- * - Derived from a mnemonic (TESTING ONLY)
- * - Derived from interop keys (TESTING ONLY)
- *
- * Remote signers need to pre-declare the list of pubkeys to validate with
- * - Via CLI argument
- * - Fetched directly from remote signer API
- * - Remote signer definition imported from keymanager api
+ * Select one explicit key source. On testnets an external signer overrides interop indexes.
+ * With no explicit source, load both local keystores and remote keys persisted by keymanager.
  */
 export async function getSignersFromArgs(
   args: IValidatorCliArgs & GlobalArgs,
   network: string,
   {logger, signal}: {logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.debug>; signal: AbortSignal}
 ): Promise<Signer[]> {
-  const accountPaths = getAccountPaths(args, network);
+  const useRemote = Boolean(args["externalSigner.pubkeys"] || args["externalSigner.fetch"]);
+  const sources = [
+    args.importKeystores && "--importKeystores",
+    args.fromMnemonic && "--fromMnemonic",
+    args.interopIndexes && !useRemote && "--interopIndexes",
+    args["externalSigner.pubkeys"] && "--externalSigner.pubkeys",
+    args["externalSigner.fetch"] && "--externalSigner.fetch",
+  ].filter(Boolean);
+
+  if (sources.length > 1) {
+    throw new YargsError(`Cannot combine ${sources.join(" and ")}. Choose one validator key source.`);
+  }
+
+  if (useRemote) {
+    if (args.interopIndexes) {
+      logger.warn("Ignoring --interopIndexes because an external signer is configured");
+    }
+    return getRemoteSigners(args, logger);
+  }
+
+  if (args["externalSigner.urls"]?.length) {
+    logger.warn("Ignoring --externalSigner.urls without --externalSigner.pubkeys or --externalSigner.fetch");
+  }
 
   // ONLY USE FOR TESTNETS - Derive interop keys
   if (args.interopIndexes) {
-    const indexes = args.interopIndexes;
-    // Using a remote signer with TESTNETS
-    if (args["externalSigner.pubkeys"] || args["externalSigner.fetch"]) {
-      return getRemoteSigners(args, logger);
-    }
-    return indexes.map((index) => ({type: SignerType.Local, secretKey: interopSecretKey(index)}));
+    return args.interopIndexes.map((index) => ({type: SignerType.Local, secretKey: interopSecretKey(index)}));
   }
 
   // UNSAFE, ONLY USE FOR TESTNETS - Derive keys directly from a mnemonic
@@ -73,6 +69,8 @@ export async function getSignersFromArgs(
       secretKey: SecretKey.fromBytes(deriveEth2ValidatorKeys(masterSK, index).signing),
     }));
   }
+
+  const accountPaths = getAccountPaths(args, network);
 
   // Import JSON keystores and run
   if (args.importKeystores) {
@@ -101,11 +99,6 @@ export async function getSignersFromArgs(
       logger,
       signal,
     });
-  }
-
-  // Remote keys are declared manually or will be fetched from external signer
-  if (args["externalSigner.pubkeys"] || args["externalSigner.fetch"]) {
-    return getRemoteSigners(args, logger);
   }
 
   // Read keys from local account manager

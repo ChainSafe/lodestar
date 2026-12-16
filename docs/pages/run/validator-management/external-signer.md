@@ -8,7 +8,9 @@ Internet and appropriate firewall rules should be in place to restrict access on
 
 ## Configuration
 
-Lodestar provides [CLI options](./validator-cli.md#--externalsignerurl) to connect an external signer.
+To use an external signer, set `--externalSigner.urls` (alias `--externalSigner.url`) and choose either
+`--externalSigner.fetch` or `--externalSigner.pubkeys`. If you supply only the URL, Lodestar warns and ignores it.
+The validator continues with the selected local source or, by default, the keys persisted on disk.
 
 ```sh
 ./lodestar validator --externalSigner.url "http://localhost:9000" --externalSigner.fetch
@@ -21,3 +23,12 @@ By default, the list of public keys will be fetched from the external signer onc
 
 Alternatively, if it is not desired to use all public keys imported on the external signer, it is also possible to explicitly specify a list of public keys to use
 by setting the [`--externalSigner.pubkeys`](./validator-cli.md#--externalsignerpubkeys) flag instead of [`--externalSigner.fetch`](./validator-cli.md#--externalsignerfetch).
+
+## Switching key sources
+
+Remove `--importKeystores` and `--fromMnemonic` from your command and configuration before enabling either external signer mode.
+The validator refuses to start if you combine these local sources with each other or with an external signer.
+On testnets, `--interopIndexes` also conflicts with both local sources. With an external signer, Lodestar warns and ignores the interop indexes.
+
+To run local and remote keys together, import them through keymanager and omit all key source flags.
+Lodestar loads both the persisted keystores and the remote key definitions, using the URL stored with each remote key.

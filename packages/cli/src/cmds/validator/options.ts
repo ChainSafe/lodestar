@@ -388,7 +388,8 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "externalSigner.urls": {
     alias: "externalSigner.url",
-    description: "URL(s) to connect to external signing server(s)",
+    description:
+      "External signer URL(s). Ignored with a warning unless --externalSigner.pubkeys or --externalSigner.fetch is set",
     type: "array",
     string: true,
     // Support backward compatibility: allow string in config files, convert to array
