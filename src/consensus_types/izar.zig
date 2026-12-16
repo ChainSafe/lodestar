@@ -159,7 +159,7 @@ pub const SignedBeaconBlock = heze.SignedBeaconBlock;
 /// The VRF root of each validator, at its index. Kept out of `Validator`, which keeps its fields and their positions
 pub const VrfRoots = ssz.FixedProgressiveListType(p.Bytes40, .{});
 
-/// The PQ registrations of Heze are consumed by the upgrade, so their lists leave gaps
+/// Izar has no sync committees, and the PQ registrations of Heze are consumed by the upgrade
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     genesis_time: p.Uint64,
     genesis_validators_root: p.Root,
@@ -180,8 +180,6 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     current_justified_checkpoint: Checkpoint,
     finalized_checkpoint: Checkpoint,
     inactivity_scores: InactivityScores,
-    current_sync_committee: SyncCommittee,
-    next_sync_committee: SyncCommittee,
     latest_block_hash: p.Bytes32,
     next_withdrawal_index: p.WithdrawalIndex,
     next_withdrawal_validator_index: p.ValidatorIndex,
@@ -204,4 +202,4 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     payload_expected_withdrawals: Withdrawals,
     ptc_window: PtcWindow,
     vrf_roots: VrfRoots,
-}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1 });
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1 });

@@ -93,6 +93,7 @@ pub fn upgradeStateToIzar(
         try epoch_cache.pubkey_cache.addXmssPubkeys(io, records);
     }
 
+    try epoch_cache.dropSyncCommittees();
     try epoch_cache.resetActiveValidators(.izar, io, &state);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
     try resetPtcWindow(allocator, io, epoch_cache, heze_state, &state, diag);

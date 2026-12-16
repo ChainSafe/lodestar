@@ -436,7 +436,8 @@ pub const EpochCache = struct {
         const sync_participant_reward_f64: f64 = @floatFromInt(sync_participant_reward);
         const sync_proposer_reward: u64 = @intFromFloat(std.math.floor(sync_participant_reward_f64 * proposer_weight_factor));
         const base_reward_pre_increment = computeBaseRewardPerIncrement(total_active_balance_increments);
-        const skip_sync_committee_cache = if (option) |opt| opt.skip_sync_committee_cache else !after_altair_fork;
+        const has_sync_committees = after_altair_fork and state.forkSeq().lt(.izar);
+        const skip_sync_committee_cache = if (option) |opt| opt.skip_sync_committee_cache or state.forkSeq().gte(.izar) else !has_sync_committees;
         const current_sync_committee_indexed = try initCurrentSyncCommitteeCacheRc(
             allocator,
             state,
@@ -1048,6 +1049,14 @@ pub const EpochCache = struct {
                 .{ epoch, sync_period, self.sync_period },
             );
         }
+    }
+
+    pub fn dropSyncCommittees(self: *EpochCache) !void {
+        const empty = try SyncCommitteeCacheRc.create(self.allocator, .initEmpty());
+        self.current_sync_committee_indexed.unref();
+        self.next_sync_committee_indexed.unref();
+        self.current_sync_committee_indexed = empty;
+        self.next_sync_committee_indexed = empty.ref();
     }
 
     pub fn rotateSyncCommitteeIndexed(self: *EpochCache, next_sync_committee_indices: *const SyncCommitteeValidatorIndices) !void {
