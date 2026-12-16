@@ -1,4 +1,4 @@
-import {PeerId} from "@libp2p/interface";
+import type {PeerId, Stream} from "@libp2p/interface";
 import type {Libp2p} from "libp2p";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {getEmptyLogger} from "@lodestar/logger/empty";
@@ -217,6 +217,38 @@ describe("request / sendRequest", () => {
       new RequestError({code: RequestErrorCode.RESP_TIMEOUT})
     );
     expect(getStreamStatus()).toBe("aborted");
+  });
+
+  it("aborts a stream that libp2p opens after the dial timeout", async () => {
+    let resolveDial: (stream: Stream) => void = () => {};
+    libp2p = {
+      dialProtocol: vi.fn().mockImplementation(
+        () =>
+          new Promise<Stream>((resolve) => {
+            resolveDial = resolve;
+          })
+      ),
+    } as unknown as Libp2p;
+
+    await expectRejectedWithLodestarError(
+      Array.fromAsync(
+        sendRequest(
+          {logger, libp2p, metrics: null},
+          peerId,
+          [emptyProtocol],
+          [emptyProtocol.method],
+          EMPTY_REQUEST,
+          controller.signal,
+          {dialTimeoutMs: 1}
+        )
+      ),
+      new RequestError({code: RequestErrorCode.DIAL_TIMEOUT})
+    );
+
+    const {stream} = await createMockStream({protocol: emptyProtocol.method});
+    resolveDial(stream);
+    await sleep(0);
+    expect(stream.status).toBe("aborted");
   });
 
   describe("timeout cases", () => {

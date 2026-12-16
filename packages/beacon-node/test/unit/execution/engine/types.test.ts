@@ -2,15 +2,26 @@ import {describe, expect, it} from "vitest";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
+  CELLS_PER_EXT_BLOB,
   CONSOLIDATION_REQUEST_TYPE,
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   MAX_DEPOSIT_REQUESTS_PER_PAYLOAD,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
-import {ExecutionRequests, gloas, ssz} from "@lodestar/types";
-import {fromHex, strip0xPrefix} from "@lodestar/utils";
-import {deserializeExecutionRequests, serializeExecutionRequests} from "../../../../src/execution/engine/types.js";
+import {ExecutionRequests, gloas, heze, ssz} from "@lodestar/types";
+import {fromHex, strip0xPrefix, toHex} from "@lodestar/utils";
+import {
+  BLOB_BYTES,
+  BlobAndProofV2Rpc,
+  PROOF_BYTES,
+  deserializeBlobAndProofsV2,
+  deserializeBlobAndProofsV2IntoBytes,
+  deserializeExecutionRequests,
+  serializeExecutionRequests,
+} from "../../../../src/execution/engine/types.js";
 
 describe("execution / engine / types", () => {
   describe("serializeExecutionRequests", () => {
@@ -105,6 +116,32 @@ describe("execution / engine / types", () => {
       const serialized = serializeExecutionRequests(ForkName.electra, executionRequests);
 
       expect(serialized.length).toBe(0);
+    });
+
+    it("should serialize PQ registration requests post-heze and skip them pre-heze", () => {
+      const executionRequests: heze.ExecutionRequests = {
+        deposits: [],
+        withdrawals: [],
+        consolidations: [],
+        builderDeposits: [],
+        builderExits: [],
+        validatorPqRegistrations: [ssz.heze.ValidatorPQRegistrationRequest.defaultValue()],
+        builderPqRegistrations: [ssz.heze.BuilderPQRegistrationRequest.defaultValue()],
+      };
+
+      const serialized = serializeExecutionRequests(ForkName.heze, executionRequests).map(strip0xPrefix);
+
+      expect(serialized.length).toBe(2);
+      expect(Number(serialized[0].substring(0, 2))).toBe(VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE);
+      expect(Number(serialized[1].substring(0, 2))).toBe(BUILDER_PQ_REGISTRATION_REQUEST_TYPE);
+      expect(ssz.heze.ValidatorPQRegistrationRequests.deserialize(fromHex(serialized[0].slice(2)))).toEqual(
+        executionRequests.validatorPqRegistrations
+      );
+      expect(ssz.heze.BuilderPQRegistrationRequests.deserialize(fromHex(serialized[1].slice(2)))).toEqual(
+        executionRequests.builderPqRegistrations
+      );
+
+      expect(serializeExecutionRequests(ForkName.gloas, executionRequests).length).toBe(0);
     });
   });
 
@@ -223,6 +260,135 @@ describe("execution / engine / types", () => {
       expect(deserialized.deposits).toEqual(electraRequests.deposits);
       expect(deserialized.builderDeposits).toEqual([]);
       expect(deserialized.builderExits).toEqual([]);
+    });
+
+    it("should reject PQ registration requests pre-heze and deserialize them post-heze", () => {
+      const hezeRequests: heze.ExecutionRequests = {
+        deposits: [],
+        withdrawals: [],
+        consolidations: [],
+        builderDeposits: [],
+        builderExits: [],
+        validatorPqRegistrations: [
+          {
+            sourceAddress: new Uint8Array(20).fill(0x11),
+            validatorPubkey: new Uint8Array(48).fill(0x22),
+            pqData: new Uint8Array(72).fill(0x33),
+          },
+        ],
+        builderPqRegistrations: [
+          {
+            sourceAddress: new Uint8Array(20).fill(0x44),
+            builderPubkey: new Uint8Array(48).fill(0x55),
+            pqData: new Uint8Array(36).fill(0x66),
+          },
+        ],
+      };
+      const serialized = serializeExecutionRequests(ForkName.heze, hezeRequests);
+
+      const deserialized = deserializeExecutionRequests(ForkName.heze, serialized) as heze.ExecutionRequests;
+      expect(deserialized.validatorPqRegistrations).toEqual(hezeRequests.validatorPqRegistrations);
+      expect(deserialized.builderPqRegistrations).toEqual(hezeRequests.builderPqRegistrations);
+      expect(serializeExecutionRequests(ForkName.heze, deserialized)).toEqual(serialized);
+
+      expect(() => deserializeExecutionRequests(ForkName.gloas, serialized)).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
+    });
+
+    it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {
+      const electraRequests: ExecutionRequests = {
+        deposits: [ssz.electra.DepositRequest.defaultValue()],
+        withdrawals: [],
+        consolidations: [],
+      };
+      const serialized = serializeExecutionRequests(ForkName.electra, electraRequests);
+
+      const deserialized = deserializeExecutionRequests(ForkName.heze, serialized) as heze.ExecutionRequests;
+      expect(deserialized.deposits).toEqual(electraRequests.deposits);
+      expect(deserialized.builderDeposits).toEqual([]);
+      expect(deserialized.builderExits).toEqual([]);
+      expect(deserialized.validatorPqRegistrations).toEqual([]);
+      expect(deserialized.builderPqRegistrations).toEqual([]);
+    });
+  });
+
+  describe("deserializeBlobAndProofsV2IntoBytes", () => {
+    function blobAndProofsRpc(fill: number): BlobAndProofV2Rpc {
+      return {
+        blob: toHex(new Uint8Array(BLOB_BYTES).fill(fill)),
+        proofs: Array.from({length: CELLS_PER_EXT_BLOB}, (_, i) =>
+          toHex(new Uint8Array(PROOF_BYTES).fill((fill + i) % 256))
+        ),
+      };
+    }
+
+    it("should decode the same values as deserializeBlobAndProofsV2", () => {
+      const data = blobAndProofsRpc(0x11);
+      const res = deserializeBlobAndProofsV2IntoBytes(data, new Uint8Array(BLOB_BYTES));
+      const expected = deserializeBlobAndProofsV2(data);
+
+      expect(res.blob).toEqual(expected.blob);
+      expect(res.proofs).toEqual(expected.proofs);
+    });
+
+    it("should keep proofs of a previous response when the buffer is reused", () => {
+      const buffer = new Uint8Array(BLOB_BYTES);
+      const first = deserializeBlobAndProofsV2IntoBytes(blobAndProofsRpc(0x11), buffer);
+      const firstProofsCopy = first.proofs.map((proof) => Uint8Array.from(proof));
+
+      const second = deserializeBlobAndProofsV2IntoBytes(blobAndProofsRpc(0xaa), buffer);
+
+      expect(first.blob.buffer).toBe(buffer.buffer);
+      expect(second.blob.buffer).toBe(buffer.buffer);
+      expect(second.blob[0]).toBe(0xaa);
+      expect(first.proofs.length).toBe(CELLS_PER_EXT_BLOB);
+      for (let i = 0; i < CELLS_PER_EXT_BLOB; i++) {
+        expect(first.proofs[i].length, `proof ${i} length`).toBe(PROOF_BYTES);
+        expect(first.proofs[i].buffer, `proof ${i} aliases the pooled buffer`).not.toBe(buffer.buffer);
+        expect(first.proofs[i], `proof ${i} changed after buffer reuse`).toEqual(firstProofsCopy[i]);
+      }
+    });
+
+    it("should throw if the buffer is not exactly one blob", () => {
+      const data = blobAndProofsRpc(0x11);
+      for (const length of [BLOB_BYTES - 1, BLOB_BYTES + 1, BLOB_BYTES + PROOF_BYTES * CELLS_PER_EXT_BLOB]) {
+        expect(
+          () => deserializeBlobAndProofsV2IntoBytes(data, new Uint8Array(length)),
+          `buffer length ${length}`
+        ).toThrow("Invalid buffer length");
+      }
+    });
+
+    it("should throw if proofs count is not CELLS_PER_EXT_BLOB", () => {
+      const data = blobAndProofsRpc(0x11);
+      for (const proofs of [data.proofs.slice(1), [...data.proofs, data.proofs[0]], []]) {
+        expect(
+          () => deserializeBlobAndProofsV2IntoBytes({blob: data.blob, proofs}, new Uint8Array(BLOB_BYTES)),
+          `proofs length ${proofs.length}`
+        ).toThrow("Invalid proofs length");
+      }
+    });
+
+    it("should throw if a proof is not PROOF_BYTES long", () => {
+      const data = blobAndProofsRpc(0x11);
+      for (const badProof of [toHex(new Uint8Array(PROOF_BYTES - 1)), toHex(new Uint8Array(PROOF_BYTES + 1))]) {
+        const proofs = [...data.proofs];
+        proofs[CELLS_PER_EXT_BLOB - 1] = badProof;
+        expect(
+          () => deserializeBlobAndProofsV2IntoBytes({blob: data.blob, proofs}, new Uint8Array(BLOB_BYTES)),
+          `proof hex ${badProof.length}`
+        ).toThrow();
+      }
+    });
+
+    it("should throw if the blob is not BLOB_BYTES long", () => {
+      const data = blobAndProofsRpc(0x11);
+      for (const blob of [toHex(new Uint8Array(BLOB_BYTES - 1)), toHex(new Uint8Array(BLOB_BYTES + 1))]) {
+        expect(
+          () => deserializeBlobAndProofsV2IntoBytes({blob, proofs: data.proofs}, new Uint8Array(BLOB_BYTES)),
+          `blob hex ${blob.length}`
+        ).toThrow();
+      }
     });
   });
 });
