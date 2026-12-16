@@ -213,3 +213,7 @@ pub fn processWithdrawals(comptime fork: ForkSeq, state: *BeaconState(fork), res
         (try state.nextWithdrawalValidatorIndex()) + preset.MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP;
     try state.setNextWithdrawalValidatorIndex(next_validator % validator_count);
 }
+
+test {
+    _ = @import("process_withdrawals_gloas_test.zig");
+}
