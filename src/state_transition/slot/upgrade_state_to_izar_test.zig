@@ -415,7 +415,7 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     var signature: [96]u8 = @splat(0);
     signature[0..40].* = new_pq_data[40..80].*;
     const credentials = [_]u8{ c.COMPOUNDING_WITHDRAWAL_PREFIX, 64, 0 } ++ @as([29]u8, @splat(0x55));
-    const pubkeys = [_][48]u8{ izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey, izar.padXmssPubkey(new_pq_data[0..40]) };
+    const pubkeys = [_][48]u8{ izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey, izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey };
     var pending_deposits = try state.pendingDeposits();
     for (pubkeys) |pubkey| {
         try pending_deposits.pushValue(&.{ .pubkey = pubkey, .withdrawal_credentials = credentials, .amount = 40 * eth, .signature = signature, .slot = finalized_slot });
@@ -448,6 +448,10 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     try std.testing.expectEqualSlices(u8, &izar.computeLegacyVrfRoot(&unknown_bls_pubkey), &vrf_roots[validator_count + 1]);
     try std.testing.expectEqual(upgrade_epoch, refunded.exit_epoch);
     try std.testing.expectEqual(upgrade_epoch + fixture.config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY, refunded.withdrawable_epoch);
+    // The second deposit waits until the validator of the first is withdrawable
+    try std.testing.expectEqual(40 * eth, balances[validator_count + 1]);
+    var postponed = try state.pendingDeposits();
+    try std.testing.expectEqual(1, try postponed.length());
 
     try processSlots(fixture.allocator, io, fixture.cached, next_slot + preset.SLOTS_PER_EPOCH, null, null);
 }

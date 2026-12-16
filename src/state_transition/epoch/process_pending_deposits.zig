@@ -60,7 +60,8 @@ pub fn processPendingDeposits(
     // The queue is walked before any deposit is applied, so that signatures are checked together
     // and only for deposits this epoch applies. Applying a deposit cannot change how a later one
     // is handled: at most it tops up a balance or adds a validator that is neither exited nor
-    // withdrawn, which consumes churn just like the unknown pubkey it was.
+    // withdrawn, which consumes churn just like the unknown pubkey it was. The exception is an Izar
+    // deposit for a BLS public key: the validator it adds is already exited.
     var deposits_to_apply: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]PendingDeposit = undefined;
     var deposits_to_apply_count: usize = 0;
     while (next_deposit_index < @min(pending_deposits_len, preset.MAX_PENDING_DEPOSITS_PER_EPOCH)) {
@@ -77,6 +78,13 @@ pub fn processPendingDeposits(
             var validator = try validators.getReadonly(validator_index);
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
             is_validator_withdrawn = try validator.get("withdrawable_epoch") < next_epoch;
+        } else if (comptime fork.gte(.izar)) {
+            is_validator_exited = izar.isLegacyPubkey(&deposit.pubkey) and
+                deposit.withdrawal_credentials[0] != c.BLS_WITHDRAWAL_PREFIX and
+                for (deposits_to_apply[0..deposits_to_apply_count]) |*other| {
+                    if (std.mem.eql(u8, &other.pubkey, &deposit.pubkey) and
+                        std.mem.eql(u8, &other.withdrawal_credentials, &deposit.withdrawal_credentials)) break true;
+                } else false;
         }
 
         if (is_validator_withdrawn) {
