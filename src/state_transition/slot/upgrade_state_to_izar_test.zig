@@ -382,6 +382,28 @@ test "Izar upgrade applies pending consolidations into registered validators" {
     try std.testing.expectEqual(exiting_index, pending[1].source_index);
 }
 
+test "resetActiveValidators leaves a usable epoch cache when an allocation fails" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    const epoch_cache = fixture.cached.epoch_cache;
+    const active_count = epoch_cache.current_shuffling.get().active_indices.len;
+    const allocator = epoch_cache.allocator;
+    defer epoch_cache.allocator = allocator;
+
+    var failures: usize = 0;
+    while (true) : (failures += 1) {
+        var failing: std.testing.FailingAllocator = .init(allocator, .{ .fail_index = failures });
+        epoch_cache.allocator = failing.allocator();
+        const result = epoch_cache.resetActiveValidators(.izar, io, fixture.cached.state.castToFork(.izar));
+        epoch_cache.allocator = allocator;
+        try std.testing.expectEqual(active_count, epoch_cache.current_shuffling.get().active_indices.len);
+        if (result) |_| break else |err| try std.testing.expectEqual(error.OutOfMemory, err);
+    }
+    try std.testing.expect(failures > 0);
+}
+
 test "Izar upgrade renames pending deposits and settles the payments of unregistered builders" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
