@@ -28,6 +28,16 @@ describe("readOtlpEnv", () => {
     });
   });
 
+  it("keeps the service name of the resource attributes unless OTEL_SERVICE_NAME overrides it", () => {
+    expect(readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=bn-1,service.name=orb-lodestar"}).serviceName).toBe(
+      "orb-lodestar"
+    );
+    expect(
+      readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=bn-1,service.name=orb-lodestar", OTEL_SERVICE_NAME: "bn"})
+        .serviceName
+    ).toBe("bn");
+  });
+
   it("refuses a configuration it cannot export with", () => {
     expect(() => readOtlpEnv({})).toThrow("eth.node.id");
     expect(() =>

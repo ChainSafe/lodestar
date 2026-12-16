@@ -71,7 +71,9 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
     throw Error("Telemetry events need eth.node.id in OTEL_RESOURCE_ATTRIBUTES");
   }
 
-  return {nodeId, serviceName: env.OTEL_SERVICE_NAME?.trim() || "lodestar-bn", protocol, resourceAttributes};
+  // As the OpenTelemetry SDKs resolve it: OTEL_SERVICE_NAME wins over a service.name resource attribute
+  const serviceName = env.OTEL_SERVICE_NAME?.trim() || resourceAttributes["service.name"]?.trim() || "lodestar-bn";
+  return {nodeId, serviceName, protocol, resourceAttributes};
 }
 
 const PROCESSING_FAILURES = ["rejected", "error", "dropped", "decode_error"];
