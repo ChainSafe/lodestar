@@ -20,6 +20,18 @@ const SLOTS_RETAINED = 2 * SLOTS_PER_EPOCH;
 const MAX_ATTESTERS_PER_DATA = 2 ** 14;
 const TIMELY_SOURCE_INCLUSION_DELAY = Math.floor(Math.sqrt(SLOTS_PER_EPOCH));
 
+/**
+ * What a packing attempt reports for the `orbit` measurement profile. `eligibleCore` and `eligibleOrbit` count the
+ * examined attesters that pass every check but the signature and orbit limits, before those limits exclude them.
+ */
+export type IzarPackingBudget = {
+  slashingSignatures: number;
+  signatureBudget: number;
+  orbitBudget: number;
+  eligibleCore: number;
+  eligibleOrbit: number;
+};
+
 type Attester = {committeeIndex: number; signature: Uint8Array};
 type DataGroup = {data: phase0.AttestationData; attesters: Map<ValidatorIndex, Attester>};
 
@@ -94,13 +106,15 @@ export class IzarAttestationPool {
   getAttestationsForBlock(
     forkChoice: IForkChoice,
     state: IBeaconStateView,
-    attesterSlashings: AttesterSlashing<ForkPostIzar>[]
+    attesterSlashings: AttesterSlashing<ForkPostIzar>[],
+    packing?: IzarPackingBudget
   ): Attestation<ForkPostIzar>[] {
     let slashingSignatures = 0;
     for (const slashing of attesterSlashings) {
       slashingSignatures +=
         slashing.attestation1.attestingIndices.length + slashing.attestation2.attestingIndices.length;
     }
+    if (packing) packing.slashingSignatures = slashingSignatures;
     let signatureBudget = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - slashingSignatures);
     let orbitBudget = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK;
 
@@ -130,9 +144,13 @@ export class IzarAttestationPool {
         if (signatureBudget === 0) break;
         if (attester.committeeIndex >= committeesPerSlot) continue;
         if (this.isCredited(state, stateEpoch, epoch, attesterIndex)) continue;
-        const isOrbit = orbit.has(attesterIndex);
-        if (isOrbit && orbitBudget === 0) continue;
         if (!getBeaconCommittee(shuffling, data.slot, attester.committeeIndex).includes(attesterIndex)) continue;
+        const isOrbit = orbit.has(attesterIndex);
+        if (packing) {
+          if (isOrbit) packing.eligibleOrbit++;
+          else packing.eligibleCore++;
+        }
+        if (isOrbit && orbitBudget === 0) continue;
         included.set(attesterIndex, attester);
         signatureBudget--;
         if (isOrbit) orbitBudget--;
@@ -142,6 +160,10 @@ export class IzarAttestationPool {
       attestations.push(computeAttestationFromGroup(shuffling, data, included));
     }
 
+    if (packing) {
+      packing.signatureBudget = signatureBudget;
+      packing.orbitBudget = orbitBudget;
+    }
     return attestations;
   }
 

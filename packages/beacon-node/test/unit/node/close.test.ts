@@ -8,6 +8,7 @@ function fixture() {
     sync: vi.fn<() => void>(),
     restApi: vi.fn(async () => {}),
     network: vi.fn(async () => {}),
+    telemetry: vi.fn(async () => {}),
     metrics: vi.fn(async () => {}),
     monitoring: vi.fn(async () => {}),
     persist: vi.fn(async () => {}),
@@ -23,7 +24,7 @@ function fixture() {
     network: {close: steps.network},
     metricsServer: {close: steps.metrics},
     monitoring: {close: steps.monitoring},
-    chain: {persistToDisk: steps.persist, close: steps.chain},
+    chain: {persistToDisk: steps.persist, close: steps.chain, telemetry: {close: steps.telemetry}},
     controller,
     db: {close: steps.db},
   });

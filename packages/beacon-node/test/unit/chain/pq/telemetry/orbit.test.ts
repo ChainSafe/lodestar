@@ -1,0 +1,358 @@
+import fs from "node:fs";
+import Ajv2020Pkg from "ajv/dist/2020.js";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
+import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
+import {IForkChoice} from "@lodestar/fork-choice";
+import {testLogger} from "@lodestar/logger/test-utils";
+import {
+  ForkName,
+  MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+  MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
+  XMSS_SIGNATURE_SIZE,
+} from "@lodestar/params";
+import {IBeaconStateView} from "@lodestar/state-transition";
+import {ssz} from "@lodestar/types";
+import {BlockInputNoData, BlockInputSource} from "../../../../../src/chain/blocks/blockInput/index.js";
+import {verifyBlocksInEpoch} from "../../../../../src/chain/blocks/verifyBlock.js";
+import {BlockErrorCode} from "../../../../../src/chain/errors/index.js";
+import {IzarAttestationPool} from "../../../../../src/chain/opPools/izarAttestationPool.js";
+import {
+  ClEvent,
+  ClTelemetry,
+  OrbitEvent,
+  OrbitTelemetry,
+  TelemetryRecord,
+  TelemetrySession,
+  getBlockObject,
+  toLogAttributes,
+} from "../../../../../src/chain/pq/telemetry/index.js";
+import {BlockType, produceCommonBlockBody} from "../../../../../src/chain/produceBlock/produceBlockBody.js";
+import {SerializedCache} from "../../../../../src/util/serializedCache.js";
+import {getMockedBeaconChain} from "../../../../mocks/mockedBeaconChain.js";
+import {generateProtoBlock} from "../../../../utils/typeGenerator.js";
+
+const ajv = new Ajv2020Pkg.default({allErrors: true, strict: false});
+ajv.addFormat("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+const validate = ajv.compile(
+  JSON.parse(fs.readFileSync(new URL("../../../../fixtures/pqTelemetry/orbit.schema.json", import.meta.url), "utf8"))
+);
+const config = createBeaconConfig(
+  {
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  },
+  Buffer.alloc(32, 1)
+);
+const opts = {
+  nodeId: "bn-1",
+  clientCommit: "test",
+  genesisTime: 1800000000,
+  slotDurationMs: 12000,
+  getCurrentSlot: () => 1,
+};
+const parentRoot = `0x${"11".repeat(32)}`;
+const root = `0x${"22".repeat(32)}`;
+const justified = {epoch: 0, root: new Uint8Array(32)};
+const forkChoice = {} as IForkChoice;
+const state = {
+  slot: 1,
+  epoch: 0,
+  currentJustifiedCheckpoint: justified,
+  previousJustifiedCheckpoint: justified,
+  forkName: ForkName.izar,
+  getBeaconProposer: () => 7,
+  getAttestingSet: () => ({orbit: [2]}),
+  getCurrentEpochParticipation: (index: number) => (index === 3 ? 1 : 0),
+  getShufflingAtEpoch: () => ({committeesPerSlot: 1, committees: [[Uint32Array.from([1, 2, 3])]]}),
+  isStateValidatorsNodesPopulated: () => true,
+  getShufflingDecisionRoot: () => parentRoot,
+} as unknown as IBeaconStateView;
+
+describe("Orbit beacon node events", () => {
+  let session: TelemetrySession;
+  let orbit: OrbitTelemetry;
+  let records: TelemetryRecord[];
+  beforeEach(() => {
+    records = [];
+    session = new TelemetrySession(
+      {nodeId: opts.nodeId, serviceName: "lodestar-bn"},
+      () => ({export: (record) => records.push(record), close: async () => {}}),
+      null,
+      testLogger()
+    );
+    orbit = new OrbitTelemetry(config, opts, session);
+  });
+  afterEach(async () => {
+    await session.close();
+    for (const record of records.filter((r) => r.event_name.startsWith("eth.orbit."))) {
+      expect(validate(record), JSON.stringify(validate.errors)).toBe(true);
+      if (record.event_name !== OrbitEvent.context)
+        expect(record.data.closed, record.event_name).toMatchObject({
+          at: {unix_ns: record.timestamp_unix_ns, process_id: session.processId},
+        });
+    }
+  });
+
+  it("counts orbit attesters the orbit cap excludes as eligible", () => {
+    // Core 0..99, orbit 100..(100 + cap + 71): more orbit attesters than the orbit cap allows
+    const orbitCount = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK + 72;
+    const committee = Uint32Array.from({length: 100 + orbitCount}, (_, i) => i);
+    const orbitMembers = Array.from({length: orbitCount}, (_, i) => 100 + i);
+    const capState = {
+      ...state,
+      getAttestingSet: () => ({orbit: orbitMembers}),
+      getCurrentEpochParticipation: () => 0,
+      getShufflingAtEpoch: () => ({committeesPerSlot: 1, committees: [[committee]]}),
+    } as unknown as IBeaconStateView;
+    const pool = new IzarAttestationPool();
+    for (const attesterIndex of committee) {
+      const vote = ssz.izar.SingleAttestation.defaultValue();
+      vote.attesterIndex = attesterIndex;
+      pool.add(vote, root);
+    }
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.setProposer(capState);
+    const packing = proposal?.startPacking();
+    pool.getAttestationsForBlock(forkChoice, capState, [], packing?.budget);
+    packing?.finish(true);
+    proposal?.close(root);
+    const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
+    expect(attempt?.data).toMatchObject({
+      packing: {
+        eligible: {scope: "examined", core: 100, orbit: orbitCount},
+        selected: {core: 100, orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK},
+      },
+    });
+  });
+
+  it("counts examined and packed signatures by epoch role and preserves the parent and budget on build failure", () => {
+    const pool = new IzarAttestationPool();
+    for (const attesterIndex of [1, 2, 3, 4]) {
+      const vote = ssz.izar.SingleAttestation.defaultValue();
+      vote.attesterIndex = attesterIndex;
+      pool.add(vote, root);
+    }
+    const slashing = ssz.izar.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = [3, 4];
+    slashing.attestation2.attestingIndices = [4];
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.setProposer(state);
+    const packing = proposal?.startPacking();
+    const packed = pool.getAttestationsForBlock(forkChoice, state, [slashing], packing?.budget);
+    expect(pool.getAttestationsForBlock(forkChoice, state, [])).toEqual(packed);
+    packing?.finish(true);
+    expect(packed[0].signature).toHaveLength(2);
+    proposal?.close();
+    proposal?.close(root);
+    expect(records.map((r) => r.event_name)).toEqual([OrbitEvent.context, OrbitEvent.proposalAttempt]);
+    expect(records[0].data).toMatchObject({
+      fork_digest: `0x${config.forkBoundary2ForkDigestHex(config.getForkBoundaryAtEpoch(0))}`,
+      signature_limits: {
+        total: MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+        orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
+        xmss_signature_bytes: XMSS_SIGNATURE_SIZE,
+      },
+      hooks: {duty: {status: "not_applicable"}},
+    });
+    expect(records[1].data).toMatchObject({
+      slot: 1,
+      proposer_index: 7,
+      parent_root: parentRoot,
+      candidate_root: {missing: "not_reached"},
+      outcome: "failed",
+      packing: {
+        outcome: "completed",
+        eligible: {scope: "examined", core: 1, orbit: 1},
+        selected: {core: 1, orbit: 1},
+        ordinary_limit: MAX_ATTESTATION_SIGNATURES_PER_BLOCK - 3,
+        attester_slashing: {selected: 3, reserved: 3},
+      },
+    });
+    expect(toLogAttributes(records[1])).toMatchObject({
+      "eth.orbit.parent_root": parentRoot,
+      "error.type": "construction",
+    });
+  });
+
+  it("distinguishes empty packing from a packer throw and closes a pending build at shutdown", async () => {
+    const pool = new IzarAttestationPool();
+    const chain = getMockedBeaconChain({config});
+    Object.defineProperty(chain, "izarAttestationPool", {value: pool});
+    const build = async () => {
+      const proposal = orbit.proposal(1, parentRoot, () => 6);
+      try {
+        await produceCommonBlockBody.call(chain, BlockType.Full, {
+          slot: 1,
+          parentBlock: generateProtoBlock({slot: 0, blockRoot: parentRoot}),
+          parentState: state,
+          parentStateWithPayload: state,
+          graffiti: Buffer.alloc(32),
+          randaoReveal: ssz.izar.VRFProof.serialize(ssz.izar.VRFProof.defaultValue()),
+          orbitProposal: proposal,
+        });
+        proposal?.close(root);
+      } finally {
+        proposal?.close();
+      }
+    };
+    await build();
+    expect(records[1].data).toMatchObject({
+      outcome: "built",
+      candidate_root: root,
+      packing: {selected: {core: 0, orbit: 0}, outcome: "completed"},
+    });
+    vi.spyOn(pool, "getAttestationsForBlock").mockImplementationOnce(() => {
+      throw Error("packing failed");
+    });
+    await expect(build()).rejects.toThrow("packing failed");
+    expect(records[2].data).toMatchObject({
+      outcome: "failed",
+      packing: {
+        outcome: "failed",
+        finished: {process_id: session.processId},
+        selected: {core: {missing: "not_reached"}},
+      },
+    });
+    orbit.proposal(1, parentRoot, () => 6);
+    await session.close();
+    expect(records[3].data).toMatchObject({
+      outcome: "unknown",
+      closed: {cause: "interrupted"},
+      packing: {outcome: "not_reached"},
+    });
+  });
+
+  it("links only the causal CL attempt and counts ordinary XMSS before a later state root failure", async () => {
+    const chain = getMockedBeaconChain({config});
+    Object.defineProperty(chain, "serializedCache", {value: new SerializedCache()});
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const att = ssz.izar.Attestation.defaultValue();
+    att.committeeBits.set(0, true);
+    att.aggregationBits = BitArray.fromBoolArray([true, true, false]);
+    att.signature = [Buffer.alloc(XMSS_SIGNATURE_SIZE), Buffer.alloc(XMSS_SIGNATURE_SIZE)];
+    block.message.body.attestations = [att];
+    const input = BlockInputNoData.createFromBlock({
+      block,
+      blockRootHex: root,
+      forkName: ForkName.izar,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+    });
+    const cl = new ClTelemetry(config, opts, session);
+    const bytes = new Uint8Array(4);
+    cl.received("beacon_block", "/eth2/01020304/beacon_block/ssz_snappy", `0x${"aa".repeat(20)}`, bytes);
+    const attempt = cl.attempt(bytes);
+    attempt?.onAdmitted();
+    attempt?.onDecodeStart();
+    attempt?.onDecoded(() => getBlockObject(block.message, null));
+    attempt?.onValidationStart();
+    attempt?.onAccepted(block, () => getBlockObject(block.message, root));
+    const transition = vi.fn(() => ({hashTreeRoot: () => Buffer.alloc(32, 8)}));
+    chain.regen.getPreState.mockResolvedValue({...state, stateTransition: transition} as unknown as IBeaconStateView);
+    const run = (validSignatures = false) =>
+      verifyBlocksInEpoch.call(
+        chain,
+        generateProtoBlock({slot: 0}),
+        [input],
+        null,
+        {skipVerifyExecutionPayload: true, validSignatures},
+        orbit.verifications([input], cl)
+      );
+    await expect(run()).rejects.toMatchObject({type: {code: BlockErrorCode.INVALID_STATE_ROOT}});
+    const first = records.at(-1);
+    expect(first?.data).toMatchObject({
+      outcome: "valid",
+      block_root: root,
+      cl_processing: records.find((r) => r.event_name === ClEvent.objectProcessed)?.data.attempt,
+      input_signatures: 2,
+      fresh_verifications: 2,
+      cache_hits: 0,
+      counts_coverage: "complete",
+      started: {missing: "not_exposed"},
+    });
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("attestation.signature slot=0 validator_index=2"), {code: "InvalidSignature"});
+    });
+    await expect(run()).rejects.toMatchObject({type: {code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR}});
+    const retry = records.at(-1);
+    if (!retry) throw Error("Missing retry");
+    expect(retry.data).toMatchObject({
+      outcome: "invalid",
+      counts_coverage: "partial",
+      fresh_verifications: {missing: "not_exposed"},
+      cache_hits: 0,
+    });
+    expect(retry.data.attempt).not.toEqual(first?.data.attempt);
+    expect(toLogAttributes(retry)["error.type"]).toBe("invalid_signature");
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("proposer.signature"), {code: "InvalidSignature"});
+    });
+    await expect(run()).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
+    for (const code of [
+      "BidSlotMismatch",
+      "BlockProposerSlashed",
+      "InvalidProposerIndex",
+      "ParentExecutionRequestsRootMismatch",
+      "InvalidNextWithdrawalBuilderIndex",
+      "SelfBuildNonZeroSignature",
+      "InvalidVrfProof",
+      "InvalidSignatureCounts",
+      "InvalidProposerSlashingSignature",
+      "InvalidAttesterSlashingAttestationInvalid",
+      "AttestingSetNotFound",
+    ]) {
+      transition.mockImplementationOnce(() => {
+        throw Object.assign(Error(code), {code});
+      });
+      await expect(run(), code).rejects.toThrow();
+      expect(records.at(-1)?.data, code).toMatchObject({
+        outcome: "not_reached",
+        reason: "early_gate",
+        closed: {cause: "resolved"},
+        input_signatures: 2,
+        counts_coverage: "not_reached",
+        fresh_verifications: {missing: "not_reached"},
+        cache_hits: {missing: "not_reached"},
+      });
+    }
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("proposer_index=2"), {code: "PubkeyNotFound"});
+    });
+    await expect(run()).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", reason: "early_gate"});
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("validator_index=2"), {code: "PubkeyNotFound"});
+    });
+    await expect(run()).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("orbit cap"), {code: "TooManyOrbitAttestationSignatures"});
+    });
+    await expect(run()).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({outcome: "valid", fresh_verifications: 2});
+    transition.mockImplementationOnce(() => {
+      throw Object.assign(Error("orbit cap on trusted block"), {code: "TooManyOrbitAttestationSignatures"});
+    });
+    await expect(run(true)).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", counts_coverage: "not_reached"});
+    block.message.body.attestations = [];
+    await expect(run()).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({
+      outcome: "valid",
+      fresh_verifications: 0,
+      started: {missing: "not_applicable"},
+    });
+  });
+});
