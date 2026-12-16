@@ -415,7 +415,7 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     var signature: [96]u8 = @splat(0);
     signature[0..40].* = new_pq_data[40..80].*;
     const credentials = [_]u8{ c.COMPOUNDING_WITHDRAWAL_PREFIX, 64, 0 } ++ @as([29]u8, @splat(0x55));
-    const pubkeys = [_][48]u8{ izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey, izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey };
+    const pubkeys = [_][48]u8{ izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey, unknown_bls_pubkey, izar.padXmssPubkey(new_pq_data[0..40]) };
     var pending_deposits = try state.pendingDeposits();
     for (pubkeys) |pubkey| {
         try pending_deposits.pushValue(&.{ .pubkey = pubkey, .withdrawal_credentials = credentials, .amount = 40 * eth, .signature = signature, .slot = finalized_slot });
