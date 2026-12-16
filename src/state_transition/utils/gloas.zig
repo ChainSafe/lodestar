@@ -283,6 +283,7 @@ pub fn initializePtcWindow(
         };
         const committees = try computePayloadTimelinessCommitteesForEpoch(
             fork,
+            io,
             state,
             epoch,
             shuffling,
