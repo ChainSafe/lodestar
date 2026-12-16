@@ -1,10 +1,26 @@
+const ssz = @import("ssz");
+const p = @import("primitive.zig");
+const c = @import("constants");
+const preset = @import("preset").preset;
 const heze = @import("heze.zig");
 
 pub const Fork = heze.Fork;
 pub const ForkData = heze.ForkData;
 pub const Checkpoint = heze.Checkpoint;
-pub const Validator = heze.Validator;
-pub const Validators = heze.Validators;
+pub const Validator = ssz.StructProgressiveContainerType(struct {
+    version: p.Uint8,
+    pubkey: p.Bytes40,
+    vrf_root: p.Bytes40,
+    execution_address: p.ExecutionAddress,
+    sweep_threshold: p.Gwei,
+    effective_balance: p.Gwei,
+    slashed: p.Boolean,
+    activation_eligibility_epoch: p.Epoch,
+    activation_epoch: p.Epoch,
+    exit_epoch: p.Epoch,
+    withdrawable_epoch: p.Epoch,
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
+pub const Validators = ssz.FixedProgressiveListType(Validator, .{});
 pub const AttestationData = heze.AttestationData;
 pub const PendingAttestation = heze.PendingAttestation;
 pub const Eth1Data = heze.Eth1Data;
@@ -110,7 +126,14 @@ pub const LightClientUpdate = heze.LightClientUpdate;
 pub const LightClientFinalityUpdate = heze.LightClientFinalityUpdate;
 pub const LightClientOptimisticUpdate = heze.LightClientOptimisticUpdate;
 pub const BuilderIndex = heze.BuilderIndex;
-pub const Builder = heze.Builder;
+pub const Builder = ssz.FixedContainerType(struct {
+    pubkey: p.Bytes40,
+    version: p.Uint8,
+    execution_address: p.ExecutionAddress,
+    balance: p.Uint64,
+    deposit_epoch: p.Uint64,
+    withdrawable_epoch: p.Uint64,
+});
 pub const BuilderPendingWithdrawal = heze.BuilderPendingWithdrawal;
 pub const BuilderPendingPayment = heze.BuilderPendingPayment;
 pub const PayloadAttestationData = heze.PayloadAttestationData;
@@ -123,7 +146,7 @@ pub const ExecutionPayloadEnvelope = heze.ExecutionPayloadEnvelope;
 pub const SignedExecutionPayloadEnvelope = heze.SignedExecutionPayloadEnvelope;
 pub const DataColumnSidecar = heze.DataColumnSidecar;
 pub const BlobSidecar = heze.BlobSidecar;
-pub const Builders = heze.Builders;
+pub const Builders = ssz.FixedProgressiveListType(Builder, .{});
 pub const BuilderPendingPayments = heze.BuilderPendingPayments;
 pub const BuilderPendingWithdrawals = heze.BuilderPendingWithdrawals;
 pub const PayloadAttestations = heze.PayloadAttestations;
@@ -135,4 +158,46 @@ pub const SignedExecutionPayloadBid = heze.SignedExecutionPayloadBid;
 pub const BeaconBlockBody = heze.BeaconBlockBody;
 pub const BeaconBlock = heze.BeaconBlock;
 pub const SignedBeaconBlock = heze.SignedBeaconBlock;
-pub const BeaconState = heze.BeaconState;
+/// Izar has no sync committees, and the PQ registrations of Heze are consumed by the upgrade
+pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
+    genesis_time: p.Uint64,
+    genesis_validators_root: p.Root,
+    slot: p.Slot,
+    fork: Fork,
+    latest_block_header: BeaconBlockHeader,
+    block_roots: HistoricalBlockRoots,
+    state_roots: HistoricalStateRoots,
+    historical_roots: ssz.FixedListType(p.Root, preset.HISTORICAL_ROOTS_LIMIT, .{}),
+    validators: Validators,
+    balances: Balances,
+    randao_mixes: ssz.FixedVectorType(p.Bytes32, preset.EPOCHS_PER_HISTORICAL_VECTOR, .{}),
+    slashings: ssz.FixedVectorType(p.Gwei, preset.EPOCHS_PER_SLASHINGS_VECTOR, .{}),
+    previous_epoch_participation: EpochParticipation,
+    current_epoch_participation: EpochParticipation,
+    justification_bits: ssz.BitVectorType(c.JUSTIFICATION_BITS_LENGTH),
+    previous_justified_checkpoint: Checkpoint,
+    current_justified_checkpoint: Checkpoint,
+    finalized_checkpoint: Checkpoint,
+    inactivity_scores: InactivityScores,
+    latest_block_hash: p.Bytes32,
+    next_withdrawal_index: p.WithdrawalIndex,
+    next_withdrawal_validator_index: p.ValidatorIndex,
+    historical_summaries: ssz.FixedListType(HistoricalSummary, preset.HISTORICAL_ROOTS_LIMIT, .{}),
+    deposit_balance_to_consume: p.Gwei,
+    exit_balance_to_consume: p.Gwei,
+    earliest_exit_epoch: p.Epoch,
+    consolidation_balance_to_consume: p.Gwei,
+    earliest_consolidation_epoch: p.Epoch,
+    pending_deposits: PendingDeposits,
+    pending_partial_withdrawals: PendingPartialWithdrawals,
+    pending_consolidations: PendingConsolidations,
+    proposer_lookahead: ProposerLookahead,
+    builders: Builders,
+    next_withdrawal_builder_index: BuilderIndex,
+    execution_payload_availability: ssz.BitVectorType(preset.SLOTS_PER_HISTORICAL_ROOT),
+    builder_pending_payments: BuilderPendingPayments,
+    builder_pending_withdrawals: BuilderPendingWithdrawals,
+    latest_execution_payload_bid: ExecutionPayloadBid,
+    payload_expected_withdrawals: Withdrawals,
+    ptc_window: PtcWindow,
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });

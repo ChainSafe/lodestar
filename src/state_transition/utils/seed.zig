@@ -21,6 +21,7 @@ const CommitteeIndicesError = committee_indices.CommitteeIndicesError;
 const computeProposerIndex = committee_indices.computeProposerIndex;
 const computePtcIndicesInto = committee_indices.computePtcIndicesInto;
 const computeSyncCommitteeIndicesInto = committee_indices.computeSyncCommitteeIndicesInto;
+const maxEffectiveBalanceAtFork = @import("./validator.zig").maxEffectiveBalanceAtFork;
 
 fn ProposerSlots(comptime fork_seq: ForkSeq) type {
     return struct {
@@ -46,7 +47,7 @@ fn ProposerSlots(comptime fork_seq: ForkSeq) type {
                 self.active_indices,
                 self.effective_balance_increments,
                 if (comptime fork_seq.gte(.electra)) .two else .one,
-                if (comptime fork_seq.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE,
+                comptime maxEffectiveBalanceAtFork(fork_seq),
                 preset.EFFECTIVE_BALANCE_INCREMENT,
                 preset.SHUFFLE_ROUND_COUNT,
             ) catch |err| {
@@ -110,7 +111,7 @@ pub fn getNextSyncCommitteeIndices(comptime fork: ForkSeq, allocator: Allocator,
         active_indices,
         effective_balance_increments.items,
         if (comptime fork.gte(.electra)) .two else .one,
-        if (comptime fork.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE,
+        comptime maxEffectiveBalanceAtFork(fork),
         preset.EFFECTIVE_BALANCE_INCREMENT,
         preset.SHUFFLE_ROUND_COUNT,
         &indices,
@@ -139,6 +140,7 @@ const PtcSlots = struct {
     start_slot: u64,
     shuffling: []const u32,
     effective_balance_increments: []const u16,
+    max_effective_balance: i64,
     out: *[preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex,
     errors: *[preset.SLOTS_PER_EPOCH]?CommitteeIndicesError,
 
@@ -156,7 +158,7 @@ const PtcSlots = struct {
             &seed,
             self.shuffling[start..end],
             self.effective_balance_increments,
-            preset.MAX_EFFECTIVE_BALANCE_ELECTRA,
+            self.max_effective_balance,
             preset.EFFECTIVE_BALANCE_INCREMENT,
             &committee,
         ) catch |err| {
@@ -185,6 +187,7 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
         .start_slot = computeStartSlotAtEpoch(epoch),
         .shuffling = shuffling.shuffling,
         .effective_balance_increments = effective_balance_increments,
+        .max_effective_balance = comptime maxEffectiveBalanceAtFork(fork),
         .out = &result,
         .errors = &errors,
     };

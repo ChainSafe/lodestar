@@ -131,7 +131,7 @@ pub fn processEpoch(
         try observeEpochTransitionStep(.{ .step = .process_participation_flag_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
-    if (comptime fork.gte(.altair)) {
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         timer = time.start(io);
         step = "process_sync_committee_updates";
         try processSyncCommitteeUpdates(fork, allocator, io, epoch_cache, state, diag);

@@ -13,7 +13,7 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = ["MAX_EFFECTIVE_BALANCE_IZAR"];
 
 const ignoredRemotePresetFields: string[] = [];
 

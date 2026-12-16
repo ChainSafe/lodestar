@@ -80,6 +80,8 @@ export const chainConfig: ChainConfig = {
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: 256,
   // 2**6 (= 64) epochs ~6.8 hours
   MIN_BUILDER_WITHDRAWABILITY_DELAY: 64,
+  // 2**14 (= 16,384) epochs ~73 days
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
   // 2**8 (= 256) epochs ~27 hours
   SHARD_COMMITTEE_PERIOD: 256,
   // 2**11 (= 2,048) Eth1 blocks ~8 hours
