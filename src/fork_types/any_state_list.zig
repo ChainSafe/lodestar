@@ -28,8 +28,7 @@ fn StateListUnion(comptime field: []const u8, comptime iterator: bool) type {
     return @Union(.auto, Tag, names[0..count], payloads[0..count], attributes[0..count]);
 }
 
-/// Borrows a list view owned by its parent `AnyBeaconState`. Functions that take or return an element use the type of
-/// the first fork with the list and return `error.InvalidAtFork` at a fork with another one, such as Izar validators.
+/// Borrows a list view owned by its parent `AnyBeaconState`.
 pub fn AnyStateList(comptime field: []const u8) type {
     const Payload = StateListUnion(field, false);
     const FirstView = @typeInfo(Payload).@"union".field_types[0];
@@ -40,8 +39,13 @@ pub fn AnyStateList(comptime field: []const u8) type {
         const Self = @This();
         pub const Element = List.TreeView.Element;
 
-        fn hasSameElement(comptime OtherList: type) bool {
-            return OtherList.Element == List.Element;
+        comptime {
+            for (@typeInfo(Payload).@"union".field_types) |VariantType| {
+                const Variant = @typeInfo(VariantType).pointer.child.SszType;
+                if (Variant.Element != List.Element or Variant.Type != List.Type or Variant.TreeView.Element != Element) {
+                    @compileError("state list views must have identical element and value types across forks");
+                }
+            }
         }
 
         pub fn fromView(comptime fork: ForkSeq, view: *ForkTypes(fork).BeaconState.getFieldType(field).TreeView) Self {
@@ -62,49 +66,49 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
         pub fn get(self: Self, index: usize) !Element {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.get(index) else error.InvalidAtFork,
+                inline else => |view| view.get(index),
             };
         }
 
         pub fn getReadonly(self: Self, index: usize) !Element {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.getReadonly(index) else error.InvalidAtFork,
+                inline else => |view| view.getReadonly(index),
             };
         }
 
         pub fn set(self: Self, index: usize, value: Element) !void {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.set(index, value) else error.InvalidAtFork,
+                inline else => |view| view.set(index, value),
             };
         }
 
         pub fn getValue(self: Self, allocator: Allocator, index: usize, out: *List.Element.Type) !void {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.getValue(allocator, index, out) else error.InvalidAtFork,
+                inline else => |view| view.getValue(allocator, index, out),
             };
         }
 
         pub fn getAll(self: Self, allocator: ?Allocator) ![]Element {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.getAll(allocator) else error.InvalidAtFork,
+                inline else => |view| view.getAll(allocator),
             };
         }
 
         pub fn getAllInto(self: Self, out: []Element) ![]Element {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.getAllInto(out) else error.InvalidAtFork,
+                inline else => |view| view.getAllInto(out),
             };
         }
 
         pub fn push(self: Self, value: Element) !void {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.push(value) else error.InvalidAtFork,
+                inline else => |view| view.push(value),
             };
         }
 
         pub fn pushValue(self: Self, value: *const List.Element.Type) !void {
             return switch (self.inner) {
-                inline else => |view| if (comptime hasSameElement(@TypeOf(view.*).SszType)) view.pushValue(value) else error.InvalidAtFork,
+                inline else => |view| view.pushValue(value),
             };
         }
 
@@ -133,7 +137,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
             pub fn nextValuePtr(self: *ReadonlyIterator) !*const List.Element.Type {
                 return switch (self.inner) {
-                    inline else => |*iterator, tag| if (comptime hasSameElement(ForkTypes(@field(ForkSeq, @tagName(tag))).BeaconState.getFieldType(field))) iterator.nextValuePtr() else error.InvalidAtFork,
+                    inline else => |*iterator| iterator.nextValuePtr(),
                 };
             }
         };

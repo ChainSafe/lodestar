@@ -35,7 +35,7 @@ pub fn processBuilderDepositRequestWithIndex(
     if (!gloas_utils.isBuilderWithdrawalCredential(&request.withdrawal_credentials)) return;
 
     const pubkey = if (comptime fork.gte(.izar))
-        izar.padXmssPubkey(&izar.computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials))
+        izar.computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials)
     else
         request.pubkey;
     const builder_index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, allocator, state, &pubkey);

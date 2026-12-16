@@ -101,7 +101,7 @@ pub fn assertValidProposerSlashing(
 
     // verify the proposer is slashable
     var proposer_view = try validators_view.get(header_1.proposer_index);
-    var proposer: ForkTypes(fork).Validator.Type = undefined;
+    var proposer: types.phase0.Validator.Type = undefined;
     try proposer_view.toValue(undefined, &proposer);
     if (!isSlashableValidator(&proposer, epoch_cache.epoch)) {
         try Diagnostics.fail(

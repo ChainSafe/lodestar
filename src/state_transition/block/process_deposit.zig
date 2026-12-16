@@ -23,7 +23,6 @@ const SignatureSetBatch = @import("../signature_sets/verifier.zig").SignatureSet
 const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const validator_utils = @import("../utils/validator.zig");
-const getEffectiveBalanceLimit = validator_utils.getEffectiveBalanceLimit;
 const getSweepThreshold = validator_utils.getSweepThreshold;
 const isSweepThresholdInRange = validator_utils.isSweepThresholdInRange;
 const setSweepThreshold = validator_utils.setSweepThreshold;
@@ -241,7 +240,7 @@ pub fn addIzarValidatorToRegistry(
         .exit_epoch = c.FAR_FUTURE_EPOCH,
         .withdrawable_epoch = c.FAR_FUTURE_EPOCH,
     };
-    validator.effective_balance = @min(deposit.amount - deposit.amount % preset.EFFECTIVE_BALANCE_INCREMENT, getEffectiveBalanceLimit(.izar, &validator));
+    validator.effective_balance = @min(deposit.amount - deposit.amount % preset.EFFECTIVE_BALANCE_INCREMENT, getSweepThreshold(&credentials));
     if (izar.isLegacyPubkey(&deposit.pubkey)) {
         validator.exit_epoch = epoch_cache.epoch;
         validator.withdrawable_epoch = epoch_cache.epoch + config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;

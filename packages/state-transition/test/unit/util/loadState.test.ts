@@ -19,7 +19,7 @@ describe("loadStateAndValidators", () => {
 
   for (const {name, slot} of testCases) {
     it(`fork: ${name}, slot: ${slot}`, () => {
-      const state = config.getForkTypes(slot).BeaconState.defaultViewDU() as BeaconStateAllForks;
+      const state = config.getForkTypes(slot).BeaconState.defaultViewDU();
       state.slot = slot;
       for (let i = 0; i < numValidator; i++) {
         const validator = ssz.phase0.Validator.defaultViewDU();

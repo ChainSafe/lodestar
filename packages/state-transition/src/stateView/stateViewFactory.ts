@@ -2,7 +2,6 @@ import {BeaconConfig} from "@lodestar/config";
 import bindings from "@lodestar/native";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {createCachedBeaconState} from "../cache/stateCache.js";
-import {BeaconStateAllForks} from "../cache/types.js";
 import {getStateTypeFromBytes} from "../util/sszBytes.js";
 import {BeaconStateView} from "./beaconStateView.js";
 import {IBeaconStateView, IBeaconStateViewNative} from "./interface.js";
@@ -28,7 +27,7 @@ export function createBeaconStateView(opts: CreateBeaconStateViewOpts): IBeaconS
     return createNativeBeaconStateView(opts.config, opts.stateBytes);
   }
   const {config, stateBytes} = opts;
-  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes) as BeaconStateAllForks;
+  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes);
   const cachedState = createCachedBeaconState(state, {config, pubkeyCache}, {skipSyncPubkeys: false});
   return new BeaconStateView(cachedState);
 }
@@ -57,7 +56,7 @@ export function createBeaconStateViewForHistoricalRegen(opts: RegenNodeJSOpts | 
     return createNativeBeaconStateView(opts.config, opts.stateBytes);
   }
   const {config, stateBytes} = opts;
-  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes) as BeaconStateAllForks;
+  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes);
   const cachedState = createCachedBeaconState(state, {config, pubkeyCache}, {skipSyncPubkeys: true});
   return new BeaconStateView(cachedState);
 }

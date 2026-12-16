@@ -29,7 +29,7 @@ const validatorCount = 16;
 const TIMELY_ALL_FLAGS = 0b111;
 
 type StateOpts = {
-  fork: Exclude<ForkPostAltair, ForkName.izar>;
+  fork: ForkPostAltair;
   /** Epoch whose end slot the state is at, the transition out of it pays the previous epoch */
   epoch: number;
   /** Validators with index below this count attest with all flags, the rest miss every flag */

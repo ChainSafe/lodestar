@@ -2,7 +2,6 @@ const std = @import("std");
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
-const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const types = @import("consensus_types");
@@ -12,6 +11,8 @@ const ConsolidationRequest = types.electra.ConsolidationRequest.Type;
 const PendingConsolidation = types.electra.PendingConsolidation.Type;
 const hasEth1WithdrawalCredential = @import("../utils/capella.zig").hasEth1WithdrawalCredential;
 const electra_utils = @import("../utils/electra.zig");
+const hasCompoundingWithdrawalCredential = electra_utils.hasCompoundingWithdrawalCredential;
+const hasExecutionWithdrawalCredential = electra_utils.hasExecutionWithdrawalCredential;
 const switchToCompoundingValidator = electra_utils.switchToCompoundingValidator;
 const computeConsolidationEpochAndUpdateChurn = @import("../utils/epoch.zig").computeConsolidationEpochAndUpdateChurn;
 const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
@@ -19,11 +20,7 @@ const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
 const getPendingBalanceToWithdraw = validator_utils.getPendingBalanceToWithdraw;
-const getEffectiveBalanceLimit = validator_utils.getEffectiveBalanceLimit;
-const getWithdrawalAddress = validator_utils.getWithdrawalAddress;
-const hasWithdrawalAddress = validator_utils.hasWithdrawalAddress;
 const isActiveValidatorView = validator_utils.isActiveValidatorView;
-const isCompoundingValidator = validator_utils.isCompoundingValidator;
 
 // TODO Electra: Clean up necessary as there is a lot of overlap with isValidSwitchToCompoundRequest
 pub fn processConsolidationRequest(
@@ -67,19 +64,20 @@ pub fn processConsolidationRequest(
     var validators = try state.validators();
     var source_validator = try validators.get(@intCast(source_index));
     var target_validator = try validators.get(@intCast(target_index));
-    var source: ForkTypes(fork).Validator.Type = undefined;
-    try source_validator.toValue(undefined, &source);
-    var target: ForkTypes(fork).Validator.Type = undefined;
-    try target_validator.toValue(undefined, &target);
+    const source_withdrawal_credentials = try source_validator.getFieldRoot("withdrawal_credentials");
+    const target_withdrawal_credentials = try target_validator.getFieldRoot("withdrawal_credentials");
+    const source_withdrawal_address = source_withdrawal_credentials[12..];
     const current_epoch = epoch_cache.epoch;
 
     // Verify source withdrawal credentials
-    if (!hasWithdrawalAddress(&source) or !std.mem.eql(u8, &getWithdrawalAddress(&source), &source_address)) {
+    const has_correct_credential = hasExecutionWithdrawalCredential(source_withdrawal_credentials);
+    const is_correct_source_address = std.mem.eql(u8, source_withdrawal_address, &source_address);
+    if (!(has_correct_credential and is_correct_source_address)) {
         return;
     }
 
     // Verify that target has compounding withdrawal credentials
-    if (!isCompoundingValidator(&target)) {
+    if (!hasCompoundingWithdrawalCredential(target_withdrawal_credentials)) {
         return;
     }
 
@@ -87,7 +85,7 @@ pub fn processConsolidationRequest(
         // The sweep would withdraw a larger excess at once
         var balances = try state.balances();
         const consolidated_balance = try balances.get(@intCast(source_index)) + try balances.get(@intCast(target_index));
-        if (consolidated_balance > getEffectiveBalanceLimit(fork, &target) + preset.EFFECTIVE_BALANCE_INCREMENT) return;
+        if (consolidated_balance > validator_utils.getSweepThreshold(target_withdrawal_credentials) + preset.EFFECTIVE_BALANCE_INCREMENT) return;
     }
 
     // Verify the source and the target are active

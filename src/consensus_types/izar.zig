@@ -7,18 +7,9 @@ const heze = @import("heze.zig");
 pub const Fork = heze.Fork;
 pub const ForkData = heze.ForkData;
 pub const Checkpoint = heze.Checkpoint;
-/// The fields of every earlier fork in the same order, only the type of `pubkey` changes
-pub const Validator = ssz.StructContainerType(struct {
-    pubkey: p.Bytes40,
-    withdrawal_credentials: p.Root,
-    effective_balance: p.Gwei,
-    slashed: p.Boolean,
-    activation_eligibility_epoch: p.Epoch,
-    activation_epoch: p.Epoch,
-    exit_epoch: p.Epoch,
-    withdrawable_epoch: p.Epoch,
-});
-pub const Validators = ssz.FixedProgressiveListType(Validator, .{});
+/// `pubkey` holds an XMSS public key after 8 zero bytes, as requests name it
+pub const Validator = heze.Validator;
+pub const Validators = heze.Validators;
 pub const AttestationData = heze.AttestationData;
 pub const PendingAttestation = heze.PendingAttestation;
 pub const Eth1Data = heze.Eth1Data;
@@ -124,14 +115,7 @@ pub const LightClientUpdate = heze.LightClientUpdate;
 pub const LightClientFinalityUpdate = heze.LightClientFinalityUpdate;
 pub const LightClientOptimisticUpdate = heze.LightClientOptimisticUpdate;
 pub const BuilderIndex = heze.BuilderIndex;
-pub const Builder = ssz.FixedContainerType(struct {
-    pubkey: p.Bytes40,
-    version: p.Uint8,
-    execution_address: p.ExecutionAddress,
-    balance: p.Uint64,
-    deposit_epoch: p.Uint64,
-    withdrawable_epoch: p.Uint64,
-});
+pub const Builder = heze.Builder;
 pub const BuilderPendingWithdrawal = heze.BuilderPendingWithdrawal;
 pub const BuilderPendingPayment = heze.BuilderPendingPayment;
 pub const PayloadAttestationData = heze.PayloadAttestationData;
@@ -144,7 +128,7 @@ pub const ExecutionPayloadEnvelope = heze.ExecutionPayloadEnvelope;
 pub const SignedExecutionPayloadEnvelope = heze.SignedExecutionPayloadEnvelope;
 pub const DataColumnSidecar = heze.DataColumnSidecar;
 pub const BlobSidecar = heze.BlobSidecar;
-pub const Builders = ssz.FixedProgressiveListType(Builder, .{});
+pub const Builders = heze.Builders;
 pub const BuilderPendingPayments = heze.BuilderPendingPayments;
 pub const BuilderPendingWithdrawals = heze.BuilderPendingWithdrawals;
 pub const PayloadAttestations = heze.PayloadAttestations;
@@ -156,7 +140,7 @@ pub const SignedExecutionPayloadBid = heze.SignedExecutionPayloadBid;
 pub const BeaconBlockBody = heze.BeaconBlockBody;
 pub const BeaconBlock = heze.BeaconBlock;
 pub const SignedBeaconBlock = heze.SignedBeaconBlock;
-/// The VRF root of each validator, at its index. Kept out of `Validator`, which keeps its fields and their positions
+/// The VRF root of each validator, at its index. Kept out of `Validator`, whose type does not change
 pub const VrfRoots = ssz.FixedProgressiveListType(p.Bytes40, .{});
 
 /// Izar has no sync committees, and the PQ registrations of Heze are consumed by the upgrade

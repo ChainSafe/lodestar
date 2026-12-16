@@ -221,28 +221,6 @@ pub const EpochCache = struct {
         immutable_data: EpochCacheImmutableData,
         option: ?EpochCacheOpts,
     ) !*EpochCache {
-        switch (state.*) {
-            .izar => {
-                const validators = try state.castToFork(.izar).validatorsPtrSlice(allocator);
-                defer allocator.free(validators);
-                return createFromValidators(allocator, io, state, validators, immutable_data, option);
-            },
-            else => {
-                const validators = try state.validatorsPtrSlice(allocator);
-                defer allocator.free(validators);
-                return createFromValidators(allocator, io, state, validators, immutable_data, option);
-            },
-        }
-    }
-
-    fn createFromValidators(
-        allocator: Allocator,
-        io: std.Io,
-        state: *AnyBeaconState,
-        validators: anytype,
-        immutable_data: EpochCacheImmutableData,
-        option: ?EpochCacheOpts,
-    ) !*EpochCache {
         const diag = if (option) |opts| opts.diagnostics else null;
         const config = immutable_data.config;
         const pubkey_cache = immutable_data.pubkey_cache;
@@ -269,11 +247,14 @@ pub const EpochCache = struct {
             .{ current_epoch, std.math.maxInt(u32), validator_count },
         );
 
+        const validators = try state.validatorsPtrSlice(allocator);
+        defer allocator.free(validators);
+
         // Sync before computing the remaining caches: sync committee indexing
         // needs a fully populated pubkey cache.
         const skip_sync_pubkeys = if (option) |opt| opt.skip_sync_pubkeys else false;
         if (!skip_sync_pubkeys) {
-            if (@TypeOf(validators) == []*const types.izar.Validator.Type) {
+            if (state.forkSeq().gte(.izar)) {
                 try pubkey_cache.addXmssPubkeys(io, validators);
             } else {
                 try pubkey_cache.syncPubkeys(allocator, io, validators);

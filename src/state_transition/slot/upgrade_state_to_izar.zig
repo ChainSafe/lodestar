@@ -76,7 +76,7 @@ pub fn upgradeStateToIzar(
     const finalized_slot = computeStartSlotAtEpoch(try heze_state.finalizedEpoch());
     var validators = try ValidatorUpgrade.init(allocator, io, heze_state, epoch, finalized_slot);
     defer validators.deinit();
-    validators.applyConsolidations();
+    try validators.applyConsolidations(&state);
     const builder_payment_quorum = validators.builderPaymentQuorum();
     validators.applySweepThresholds();
     const upgraded_validators = try validators.upgraded(config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY);
@@ -181,47 +181,61 @@ const ValidatorUpgrade = struct {
         return self.registration_of[index] != no_registration;
     }
 
-    fn applyConsolidations(self: *ValidatorUpgrade) void {
+    /// Applies registered consolidations, then pending ones, which leave the queue of `state`
+    fn applyConsolidations(self: *ValidatorUpgrade, state: *BeaconState(.izar)) !void {
         for (self.registrations) |*registration| {
             if (registration.slot > self.finalized_slot) continue;
             if (registration.target_index == registration.validator_index) continue;
-            const source: usize = @intCast(registration.validator_index);
-            const target: usize = @intCast(registration.target_index);
-            if (target >= self.validators.len or !self.isRegistered(target)) continue;
-
-            const balance = self.balances[source] + self.balances[target];
-            // The sweep would withdraw a larger excess at once, without churn
-            if (balance > preset.MAX_EFFECTIVE_BALANCE_IZAR + increment) continue;
-            self.balances[target] = balance;
-            self.balances[source] = 0;
-            self.effective_balances[source] = 0;
-            self.consolidated.set(source);
-            self.targets.set(target);
+            self.consolidate(@intCast(registration.validator_index), @intCast(registration.target_index));
         }
+
+        // The upgrade exits the source of a pending consolidation, its stake would be idle until it is withdrawable
+        var pending_view = try state.pendingConsolidations();
+        const pending = try pending_view.getAllReadonlyValues(self.allocator);
+        defer self.allocator.free(pending);
+        for (pending) |consolidation| {
+            const source: usize = @intCast(consolidation.source_index);
+            if (!self.validators[source].slashed) self.consolidate(source, @intCast(consolidation.target_index));
+        }
+        var remaining: ct.izar.PendingConsolidations.Type = try .initCapacity(self.allocator, pending.len);
+        defer remaining.deinit(self.allocator);
+        for (pending) |consolidation| {
+            if (!self.consolidated.isSet(@intCast(consolidation.source_index))) remaining.appendAssumeCapacity(consolidation);
+        }
+        if (remaining.items.len < pending.len) try state.inner.setValue("pending_consolidations", &remaining);
 
         // A target counts its consolidated balance at once
         var targets = self.targets.iterator(.{});
         while (targets.next()) |target| {
-            self.effective_balances[target] = self.balances[target] - self.balances[target] % increment;
+            const balance = self.balances[target];
+            self.effective_balances[target] = @min(balance - balance % increment, preset.MAX_EFFECTIVE_BALANCE_IZAR);
         }
+    }
+
+    fn consolidate(self: *ValidatorUpgrade, source: usize, target: usize) void {
+        if (target >= self.validators.len or !self.isRegistered(target)) return;
+        const balance = self.balances[source] + self.balances[target];
+        // The sweep would withdraw a larger excess at once, without churn
+        if (balance > preset.MAX_EFFECTIVE_BALANCE_IZAR + increment) return;
+        self.balances[target] = balance;
+        self.balances[source] = 0;
+        self.effective_balances[source] = 0;
+        self.consolidated.set(source);
+        self.targets.set(target);
     }
 
     fn applySweepThresholds(self: *ValidatorUpgrade) void {
         for (self.registration_of, 0..) |position, index| {
             if (position == no_registration) continue;
-            const balance = self.balances[index];
             const registered_threshold = @as(u64, self.registrations[position].sweep_threshold) * increment;
             if (isSweepThresholdInRange(registered_threshold)) self.sweep_thresholds[index] = registered_threshold;
-            // A threshold below the balance would withdraw the difference without churn
-            if (self.sweep_thresholds[index] + increment < balance) {
-                self.sweep_thresholds[index] = @min(balance - balance % increment, preset.MAX_EFFECTIVE_BALANCE_IZAR);
-            }
-            self.effective_balances[index] = @min(self.effective_balances[index], self.sweep_thresholds[index]);
+            // A threshold below the effective balance would withdraw counted stake without churn
+            self.sweep_thresholds[index] = @max(self.sweep_thresholds[index], self.effective_balances[index]);
         }
     }
 
     /// The quorum of the Heze state once the consolidations are applied: validators without a registration still
-    /// count as active, and no effective balance is limited by a sweep threshold yet
+    /// count as active
     fn builderPaymentQuorum(self: *const ValidatorUpgrade) u64 {
         var total_active_balance: u64 = 0;
         for (self.validators, self.effective_balances, 0..) |validator, effective_balance, index| {
@@ -247,20 +261,20 @@ const ValidatorUpgrade = struct {
                 .withdrawable_epoch = pre.withdrawable_epoch,
             };
             if (self.isRegistered(index)) {
-                validator.pubkey = self.registrations[self.registration_of[index]].pq_data[0..40].*;
+                validator.pubkey = izar.padXmssPubkey(self.registrations[self.registration_of[index]].pq_data[0..40]);
                 validator.withdrawal_credentials[0] = c.COMPOUNDING_WITHDRAWAL_PREFIX;
             } else {
-                validator.pubkey = izar.computeLegacyXmssPubkey(&pre.pubkey);
-                if (self.consolidated.isSet(index)) {
-                    validator.exit_epoch = self.epoch;
-                    validator.withdrawable_epoch = self.epoch;
-                } else {
-                    // No churn is consumed, the validator could not attest while it waits in the exit queue
-                    validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
-                    // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
-                    if (!pre.slashed) {
-                        validator.withdrawable_epoch = @min(pre.withdrawable_epoch, self.epoch + withdrawability_delay);
-                    }
+                validator.pubkey = izar.padXmssPubkey(&izar.computeLegacyXmssPubkey(&pre.pubkey));
+            }
+            if (self.consolidated.isSet(index)) {
+                validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
+                validator.withdrawable_epoch = self.epoch;
+            } else if (!self.isRegistered(index)) {
+                // No churn is consumed, the validator could not attest while it waits in the exit queue
+                validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
+                // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
+                if (!pre.slashed) {
+                    validator.withdrawable_epoch = @min(pre.withdrawable_epoch, self.epoch + withdrawability_delay);
                 }
             }
             if (hasCompoundingWithdrawalCredential(&validator.withdrawal_credentials)) {
@@ -372,7 +386,7 @@ fn upgradeBuilders(
     defer builders.deinit(allocator);
     for (pre_builders, xmss_pubkey_of) |*pre, xmss_pubkey| {
         builders.appendAssumeCapacity(.{
-            .pubkey = xmss_pubkey orelse izar.computeLegacyXmssPubkey(&pre.pubkey),
+            .pubkey = izar.padXmssPubkey(&(xmss_pubkey orelse izar.computeLegacyXmssPubkey(&pre.pubkey))),
             .version = pre.version,
             .execution_address = pre.execution_address,
             .balance = pre.balance,
@@ -415,7 +429,7 @@ fn upgradePendingDeposits(
         var deposit = pre;
         const validator_index = epoch_cache.pubkey_cache.get(io, pre.pubkey);
         if (validator_index != null and validator_index.? < validators.len) {
-            deposit.pubkey = izar.padXmssPubkey(&validators[@intCast(validator_index.?)].pubkey);
+            deposit.pubkey = validators[@intCast(validator_index.?)].pubkey;
         } else if (!izar.isLegacyPubkey(&pre.pubkey)) {
             // Not a valid deposit in Heze. It could create the validator that a deposit behind it is refunded through
             continue;

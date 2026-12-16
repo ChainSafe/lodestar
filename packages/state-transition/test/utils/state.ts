@@ -97,7 +97,7 @@ export function generateState(
     stateElectra.latestExecutionPayloadHeader = ssz.electra.ExecutionPayloadHeader.defaultValue();
   }
 
-  return config.getForkTypes(stateSlot).BeaconState.toViewDU(state) as BeaconStateAllForks;
+  return config.getForkTypes(stateSlot).BeaconState.toViewDU(state);
 }
 
 /**

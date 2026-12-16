@@ -5,6 +5,7 @@ const DynamicBitSet = std.bit_set.Dynamic;
 const types = @import("consensus_types");
 const Slot = types.primitive.Slot.Type;
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
+const Validator = types.phase0.Validator.Type;
 
 /// Cache of slashed validator indices with an initialization slot.
 pub const SlashingsCache = struct {
@@ -23,7 +24,7 @@ pub const SlashingsCache = struct {
     pub fn initFromValidators(
         allocator: Allocator,
         latest_block_slot: Slot,
-        validators: anytype,
+        validators: []const *const Validator,
     ) !SlashingsCache {
         var slashed_validators = try DynamicBitSet.initEmpty(allocator, validators.len);
         errdefer slashed_validators.deinit(allocator);

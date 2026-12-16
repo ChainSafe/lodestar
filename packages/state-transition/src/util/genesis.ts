@@ -71,7 +71,7 @@ export function getGenesisBeaconState(
   const randaoMixes = newFilledArray(EPOCHS_PER_HISTORICAL_VECTOR, genesisEth1Data.blockHash);
 
   const beaconStateType = config.getForkTypes(GENESIS_SLOT).BeaconState;
-  const state = beaconStateType.defaultViewDU() as BeaconStateAllForks;
+  const state = beaconStateType.defaultViewDU();
 
   // MISC
   state.slot = GENESIS_SLOT;

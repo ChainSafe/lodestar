@@ -17,7 +17,6 @@ const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const izar = @import("../utils/izar.zig");
 const addIzarValidatorToRegistry = @import("../block/process_deposit.zig").addIzarValidatorToRegistry;
-const ForkTypes = @import("fork_types").ForkTypes;
 const PendingDeposit = types.electra.PendingDeposit.Type;
 const c = @import("constants");
 const GENESIS_SLOT = c.GENESIS_SLOT;
@@ -186,9 +185,8 @@ fn applyPendingDeposit(
                 try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
             }
             var validators = try state.validators();
-            var added: ForkTypes(fork).Validator.Type = undefined;
-            try validators.getValue(undefined, (try validators.length()) - 1, &added);
-            cache.appendEffectiveBalanceLimit(getEffectiveBalanceLimit(fork, &added));
+            var added = try validators.getReadonly((try validators.length()) - 1);
+            cache.appendEffectiveBalanceLimit(getEffectiveBalanceLimit(fork, try added.getFieldRoot("withdrawal_credentials")));
             // set balance, so that the next deposit of same pubkey will increase the balance correctly
             // this is to fix the double deposit issue found in mekong
             // see https://github.com/ChainSafe/lodestar/pull/7255
@@ -222,7 +220,7 @@ fn findDepositValidatorIndex(
 ) !?types.primitive.ValidatorIndex.Type {
     if (comptime fork.lt(.izar)) return izar.findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
     const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
-    return izar.findXmssValidatorIndex(io, epoch_cache, state, &pubkey);
+    return izar.findValidatorIndex(fork, io, epoch_cache, state, &pubkey);
 }
 
 const SignatureChecks = struct {
