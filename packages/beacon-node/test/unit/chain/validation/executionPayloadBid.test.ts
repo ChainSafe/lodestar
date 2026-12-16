@@ -306,4 +306,31 @@ describe("validateGossipExecutionPayloadBid", () => {
       type: {code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH_WITH_PARENT_PAYMENT},
     });
   });
+
+  it("does not count the payment of an older parent from another builder", async () => {
+    chain.regen.getBlockSlotState.mockResolvedValue(
+      mockState({
+        builder: activeBuilder(ETH_TO_GWEI),
+        latestExecutionPayloadBid: {blockHash: parentBlockHash, builderIndex: 1, value: 1},
+        canBuilderCoverBid: (_, amount) => amount <= signedBid.message.value,
+      })
+    );
+    vi.mocked(chain.getParentExecutionRequests).mockResolvedValue(ssz.gloas.ExecutionRequests.defaultValue());
+
+    signedBid.message.slot = 2 * SLOTS_PER_EPOCH;
+    expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
+  });
+
+  it("does not count the payment of an older parent that is empty", async () => {
+    chain.regen.getBlockSlotState.mockResolvedValue(
+      mockState({
+        builder: activeBuilder(ETH_TO_GWEI),
+        latestExecutionPayloadBid: {blockHash: Buffer.alloc(32, 0), builderIndex: 0, value: 1},
+        canBuilderCoverBid: (_, amount) => amount <= signedBid.message.value,
+      })
+    );
+
+    signedBid.message.slot = 2 * SLOTS_PER_EPOCH;
+    expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
+  });
 });
