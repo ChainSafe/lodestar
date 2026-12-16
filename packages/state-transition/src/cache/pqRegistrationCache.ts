@@ -4,6 +4,7 @@ import {ValidatorIndex} from "@lodestar/types";
  * Validators that registered each PQ public key in a state processed since the last clear. It is shared by
  * all states and each state adds all of its registrations once per generation before using it, so it is a
  * superset of that state's registrations and every candidate must be confirmed against the state's entry.
+ * Consolidations have no PQ public key and are not added.
  */
 export class PqPubkeyRegistrants {
   /** Bumped by `clear`, so each state adds its registrations again */
@@ -44,7 +45,7 @@ export const pqPubkeyRegistrants = new PqPubkeyRegistrants();
 export class PqRegistrationPositions {
   /** Set once a clone holds this instance, so the next change copies it first */
   shared = false;
-  /** Generation of `pqPubkeyRegistrants` that holds every registration of the state, null until they are added */
+  /** Generation of `pqPubkeyRegistrants` that holds every PQ public key of the state, null until they are added */
   registrantsGeneration: number | null = null;
   /** Length of the registrations these positions describe; a state with another length rebuilds them */
   registrationsLen: number;

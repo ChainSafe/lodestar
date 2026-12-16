@@ -6,14 +6,15 @@
 //! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
 //! registered each PQ public key in a state processed since the last clear. Each state adds all of its
 //! registrations once per generation before using it, so it is a superset of that state's registrations
-//! and a uniqueness check confirms each candidate against the state's entry.
+//! and a uniqueness check confirms each candidate against the state's entry. Consolidations have no PQ
+//! public key and are not added.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const RefCount = @import("../utils/ref_count.zig").RefCount;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 
-pub const PqPubkey = [36]u8;
+pub const PqPubkey = [40]u8;
 
 const PqPubkeyContext = struct {
     hash_key: HashKey,
@@ -112,38 +113,41 @@ pub const PqPubkeyRegistrants = struct {
 
 pub const PqRegistrationPositions = struct {
     /// Position plus one of each validator's registration in `validator_pq_registrations`, 0 when it has none
-    positions: std.ArrayListUnmanaged(u32) = .empty,
-    /// Generation of `PqPubkeyRegistrants` that holds every registration of this state, null until they are added
+    positions: []u32,
+    /// Generation of `PqPubkeyRegistrants` that holds every PQ public key of this state, null until they are added
     registrants_generation: ?u64 = null,
     /// Length of the registrations these positions describe; a state with another length rebuilds them
     registrations_len: usize = 0,
 
-    pub fn deinit(self: *PqRegistrationPositions, allocator: Allocator) void {
-        self.positions.deinit(allocator);
+    pub fn init(allocator: Allocator, validator_count: usize, registrations_len: usize) !PqRegistrationPositions {
+        const positions = try allocator.alloc(u32, validator_count);
+        @memset(positions, 0);
+        return .{ .positions = positions, .registrations_len = registrations_len };
     }
 
-    pub fn clone(self: *const PqRegistrationPositions, allocator: Allocator) !PqRegistrationPositions {
-        return .{
-            .positions = try self.positions.clone(allocator),
-            .registrants_generation = self.registrants_generation,
-            .registrations_len = self.registrations_len,
-        };
+    pub fn deinit(self: *PqRegistrationPositions, allocator: Allocator) void {
+        allocator.free(self.positions);
+    }
+
+    pub fn clone(self: *const PqRegistrationPositions, allocator: Allocator, validator_count: usize) !PqRegistrationPositions {
+        // The validator registry is append-only
+        std.debug.assert(validator_count >= self.positions.len);
+        var copy = try init(allocator, validator_count, self.registrations_len);
+        @memcpy(copy.positions[0..self.positions.len], self.positions);
+        copy.registrants_generation = self.registrants_generation;
+        return copy;
     }
 
     pub fn get(self: *const PqRegistrationPositions, validator_index: u64) ?usize {
-        if (validator_index >= self.positions.items.len) return null;
-        const position = self.positions.items[@intCast(validator_index)];
+        if (validator_index >= self.positions.len) return null;
+        const position = self.positions[@intCast(validator_index)];
         return if (position == 0) null else position - 1;
     }
 
-    pub fn set(self: *PqRegistrationPositions, allocator: Allocator, validator_index: u64, position: ?usize) !void {
+    pub fn set(self: *PqRegistrationPositions, validator_index: u64, position: ?usize) !void {
         const value: u32 = if (position) |p| std.math.cast(u32, p + 1) orelse return error.PqRegistrationPositionOverflow else 0;
-        const index = std.math.cast(usize, validator_index) orelse return error.PqRegistrationPositionOverflow;
-        if (index >= self.positions.items.len) {
-            if (value == 0) return;
-            try self.positions.appendNTimes(allocator, 0, index + 1 - self.positions.items.len);
-        }
-        self.positions.items[index] = value;
+        if (validator_index >= self.positions.len) return error.PqRegistrationPositionOverflow;
+        self.positions[@intCast(validator_index)] = value;
     }
 };
 

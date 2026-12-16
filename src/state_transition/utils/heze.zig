@@ -25,15 +25,14 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
 
     try registrations.commit();
     const allocator = cache.allocator;
-    var positions: PqRegistrationPositions = .{ .registrations_len = len };
+    var positions = try PqRegistrationPositions.init(allocator, try state.validatorsCount(), len);
     errdefer positions.deinit(allocator);
-    try positions.positions.appendNTimes(allocator, 0, try state.validatorsCount());
 
     var it = registrations.iteratorReadonly(0);
     for (0..len) |position| {
         const reg = try it.nextValuePtr();
         if (positions.get(reg.validator_index) == null) {
-            try positions.set(allocator, reg.validator_index, position);
+            try positions.set(reg.validator_index, position);
         }
     }
 
@@ -42,13 +41,15 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
     return rc;
 }
 
-/// Another state may have allocated the returned positions, so grow them with the allocator of the returned `rc`
 fn mutablePositionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     const rc = try positionsRc(fork, cache, state);
-    if (rc.getMutIfUnique() != null) return rc;
+    const validator_count = try state.validatorsCount();
+    if (rc.getMutIfUnique()) |positions| {
+        if (positions.positions.len == validator_count) return rc;
+    }
 
     const allocator = cache.allocator;
-    var copy = try rc.instance.clone(allocator);
+    var copy = try rc.instance.clone(allocator, validator_count);
     errdefer copy.deinit(allocator);
     const copy_rc = try PqRegistrationPositionsRc.create(allocator, copy);
     rc.unref();
@@ -73,10 +74,26 @@ fn addStateRegistrantsUnlocked(
     var it = registrations.iteratorReadonly(0);
     for (0..len) |_| {
         const reg = try it.nextValuePtr();
-        try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
+        // Consolidations have no PQ data
+        if (reg.target_index != reg.validator_index) continue;
+        try registrants.addUnlocked(reg.pq_data[0..40].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the generation holds for all of them
     positions.registrants_generation = registrants.generation;
+}
+
+pub fn getValidatorPqRegistration(
+    comptime fork: ForkSeq,
+    state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
+    validator_index: ct.primitive.ValidatorIndex.Type,
+) !?ForkTypes(fork).ValidatorPQRegistration.Type {
+    const position = (try positionsRc(fork, pq_registration_positions, state)).instance.get(validator_index) orelse return null;
+    var registrations = try state.inner.get("validator_pq_registrations");
+    var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
+    try registrations.getValue(undefined, position, &reg);
+    if (reg.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
+    return reg;
 }
 
 pub fn isPqPubkeyRegisteredByOther(
@@ -109,7 +126,7 @@ pub fn isPqPubkeyRegisteredByOther(
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
-        if (std.mem.eql(u8, reg.pq_data[0..36], &pq_pubkey)) return true;
+        if (std.mem.eql(u8, reg.pq_data[0..40], &pq_pubkey)) return true;
     }
     return false;
 }
@@ -120,12 +137,13 @@ pub fn upsertValidatorPqRegistration(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     pq_registration_positions: *PqRegistrationPositionsCache,
-    validator_index: ct.primitive.ValidatorIndex.Type,
-    pq_data: [72]u8,
+    registration: *const ForkTypes(fork).ValidatorPQRegistration.Type,
 ) !void {
+    const validator_index = registration.validator_index;
     const positions_rc = try mutablePositionsRc(fork, pq_registration_positions, state);
     const positions = &positions_rc.instance;
-    {
+    // Consolidations have no PQ data
+    if (registration.target_index == validator_index) {
         const registrants = &epoch_cache.pubkey_cache.pq_registrants;
         try registrants.lock.lock(io);
         defer registrants.lock.unlock(io);
@@ -136,25 +154,20 @@ pub fn upsertValidatorPqRegistration(
             registrants.clearUnlocked();
             try addStateRegistrantsUnlocked(fork, registrants, positions, state);
         }
-        try registrants.addUnlocked(pq_data[0..36].*, validator_index);
+        try registrants.addUnlocked(registration.pq_data[0..40].*, validator_index);
     }
 
     var registrations = try state.inner.get("validator_pq_registrations");
-    const reg: ForkTypes(fork).ValidatorPQRegistration.Type = .{
-        .validator_index = validator_index,
-        .pq_data = pq_data,
-        .slot = try state.slot(),
-    };
     if (positions.get(validator_index)) |position| {
         var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
         try registrations.getValue(undefined, position, &existing);
         if (existing.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
-        try registrations.setValue(position, &reg);
+        try registrations.setValue(position, registration);
         return;
     }
     const position = try registrations.length();
-    try registrations.pushValue(&reg);
-    try positions.set(positions_rc.allocator, validator_index, position);
+    try registrations.pushValue(registration);
+    try positions.set(validator_index, position);
     positions.registrations_len = position + 1;
 }
 
@@ -178,9 +191,9 @@ pub fn removeValidatorPqRegistration(
     if (position != last_position) {
         try registrations.getValue(undefined, last_position, &reg);
         try registrations.setValue(position, &reg);
-        try positions.set(positions_rc.allocator, reg.validator_index, position);
+        try positions.set(reg.validator_index, position);
     }
-    try positions.set(positions_rc.allocator, validator_index, null);
+    try positions.set(validator_index, null);
     positions.registrations_len = last_position;
 
     if (last_position == 0) {
