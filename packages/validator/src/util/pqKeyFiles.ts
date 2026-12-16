@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import {fileURLToPath} from "node:url";
 import {VRF_VALUE_SIZE} from "@lodestar/native/vrf";
-import {fetch, isFetchError, sleep, toPrintableUrl} from "@lodestar/utils";
+import {fetch, sleep, toPrintableUrl} from "@lodestar/utils";
 import {XmssKeyRange} from "./xmss.js";
 
 /** leanVM's cache of an XMSS key or a VRF tree starts with the first and the last index of its range */
@@ -74,7 +74,8 @@ class HttpPqKeyFile implements PqKeyFile {
       try {
         return await this.readRange(account * size, size, signal);
       } catch (e) {
-        const retryable = isFetchError(e) || (e instanceof HttpStatusError && e.status >= 500);
+        // Network failures and timeouts throw before and while the body is read, an answer of the server only before
+        const retryable = !(e instanceof HttpStatusError) || e.status >= 500;
         if (!retryable || attempt >= FETCH_ATTEMPTS || signal?.aborted) {
           throw e;
         }

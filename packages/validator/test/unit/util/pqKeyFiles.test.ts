@@ -24,6 +24,13 @@ describe("PQ key files", () => {
         res.writeHead(503).end();
         return;
       }
+      // Drops the connection after the headers, while the body is read
+      if (req.url === "/drop-once" && requests === 1) {
+        res.writeHead(206, {"content-length": 5});
+        res.write(records.subarray(5, 7));
+        setTimeout(() => res.socket?.destroy(), 50);
+        return;
+      }
       const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
       if (req.url === "/no-ranges" || range === null) {
         res.writeHead(200).end(records);
@@ -74,6 +81,12 @@ describe("PQ key files", () => {
     requests = 0;
     await expect(openPqKeyFile(`${baseUrl}/error`).read(1, 5)).rejects.toThrow("with status 503");
     expect(requests).toBe(3);
+  });
+
+  it("retries a connection that drops in the body", {timeout: 10_000}, async () => {
+    requests = 0;
+    expect(await openPqKeyFile(`${baseUrl}/drop-once`).read(1, 5)).toEqual(new Uint8Array([5, 6, 7, 8, 9]));
+    expect(requests).toBe(2);
   });
 
   it("refuses a missing local file", async () => {
