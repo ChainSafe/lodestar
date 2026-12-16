@@ -21,6 +21,9 @@ export class XmssLeafError extends LodestarError<XmssLeafErrorType> {}
  *
  * Leaf 0 signs the proof of possession of the key's registration, so a new record holds 0.
  */
+/** Bucket of the leaf records of `orb-devnet-0` builds before `Bucket.xmssLastUsedLeaf` moved */
+const LEGACY_XMSS_LAST_USED_LEAF_BUCKET = 26;
+
 export class XmssLeafStore {
   private readonly bucket = Bucket.xmssLastUsedLeaf;
   private readonly dbReqOpts: DbReqOpts = {bucketId: getBucketNameByValue(this.bucket)};
@@ -78,7 +81,10 @@ export class XmssLeafStore {
   }
 
   private async readLastUsedLeaf(xmssPubkey: Uint8Array): Promise<number | null> {
-    const value = await this.db.get(encodeKey(this.bucket, xmssPubkey), this.dbReqOpts);
+    // A record left in the legacy bucket must still count, or `--pq.initLeafRecords` would restart the key at leaf 0
+    const value =
+      (await this.db.get(encodeKey(this.bucket, xmssPubkey), this.dbReqOpts)) ??
+      (await this.db.get(encodeKey(LEGACY_XMSS_LAST_USED_LEAF_BUCKET, xmssPubkey), this.dbReqOpts));
     return value ? ssz.UintNum64.deserialize(value) : null;
   }
 

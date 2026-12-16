@@ -1,28 +1,47 @@
+import {ATTESTING_SET_EPOCHS} from "@lodestar/params";
+import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
 import {createGloasState, gloasConfig} from "./gloasFixture.js";
 
+function createIzarState() {
+  const gloas = createGloasState();
+  const value = ssz.izar.BeaconState.defaultValue();
+  const fields = value as unknown as Record<string, unknown>;
+  const gloasFields = gloas as unknown as Record<string, unknown>;
+  for (const key of Object.keys(fields)) {
+    if (key !== "validators" && key !== "builders" && key !== "ptcWindow" && key in gloasFields) {
+      fields[key] = gloasFields[key];
+    }
+  }
+  value.fork = {
+    currentVersion: gloasConfig.IZAR_FORK_VERSION,
+    epoch: 0,
+    previousVersion: gloasConfig.HEZE_FORK_VERSION,
+  };
+  value.validators = gloas.validators.map(({pubkey: _pubkey, ...validator}, i) => ({
+    ...validator,
+    pubkey: new Uint8Array(ssz.izar.Validator.fields.pubkey.lengthBytes).fill(i + 1),
+    vrfRoot: new Uint8Array(ssz.izar.Validator.fields.vrfRoot.lengthBytes),
+  }));
+  const indices = value.validators.map((_, i) => i);
+  const epoch = computeEpochAtSlot(value.slot);
+  for (let setEpoch = epoch - 1; setEpoch < epoch - 1 + ATTESTING_SET_EPOCHS; setEpoch++) {
+    value.attestingSets[setEpoch % ATTESTING_SET_EPOCHS] = {
+      core: indices,
+      epoch: setEpoch,
+      orbit: [],
+      orbitCandidateCount: 0,
+    };
+  }
+  return value;
+}
+
 describe("Izar native state view", () => {
   it("preserves SSZ bytes and roots", () => {
-    const {
-      eth1Data: _eth1Data,
-      eth1DataVotes: _eth1DataVotes,
-      eth1DepositIndex: _eth1DepositIndex,
-      depositRequestsStartIndex: _depositRequestsStartIndex,
-      ...heze
-    } = createGloasState();
-    const value = {
-      ...heze,
-      builderPqRegistrations: [],
-      fork: {
-        currentVersion: gloasConfig.IZAR_FORK_VERSION,
-        epoch: 0,
-        previousVersion: gloasConfig.HEZE_FORK_VERSION,
-      },
-      validatorPqRegistrations: [],
-    };
+    const value = createIzarState();
     const bytes = ssz.izar.BeaconState.serialize(value);
     pubkeyCache.ensureCapacity(value.validators.length);
     const config = new bindings.BeaconConfig(

@@ -36,7 +36,11 @@ const operations = {
   "negative slot": () => state.processSlots(-1),
   "negative validator index": () => state.getValidator(-1),
   "noncanonical signed block offset": () => state.stateTransition(new Uint8Array(108), false),
-  "truncated block": () => state.stateTransition(new Uint8Array(107), false),
+  "truncated block": () =>
+    state.stateTransition(
+      Uint8Array.from({length: 107}, (_, i) => (i === 0 ? 100 : 0)),
+      false
+    ),
   "truncated loaded state": () => state.loadOtherState(new Uint8Array(47)),
   "truncated state": () => bindings.BeaconStateView.createFromBytes(new Uint8Array(47), config),
   "unsafe validator index": () => state.getValidator(Number.MAX_SAFE_INTEGER + 1),

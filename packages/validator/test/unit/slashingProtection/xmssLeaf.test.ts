@@ -2,8 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {encodeKey} from "@lodestar/db";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {ssz} from "@lodestar/types";
 import {XmssLeafErrorCode, XmssLeafStore, prepareXmssLeafRecords} from "../../../src/slashingProtection/xmssLeaf.js";
 import {testLogger} from "../../utils/logger.js";
 
@@ -48,6 +50,14 @@ describe("XmssLeafStore", () => {
     const restarted = new XmssLeafStore(db);
     await restarted.initialize(pubkeyA);
     expect(await restarted.nextLeaf(pubkeyA, 0, 10)).toBe(3);
+  });
+
+  it("continues from a record in the legacy bucket, even when initializing", async () => {
+    await db.put(encodeKey(26, pubkeyA), ssz.UintNum64.serialize(7));
+
+    expect(await prepareXmssLeafRecords(store, [pubkeyA], true)).toEqual({initialized: 0});
+    expect(await store.nextLeaf(pubkeyA, 0, 10)).toBe(8);
+    expect(await new XmssLeafStore(db).nextLeaf(pubkeyA, 0, 10)).toBe(9);
   });
 
   it("hands out each leaf once to concurrent requests", async () => {

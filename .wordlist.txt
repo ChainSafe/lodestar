@@ -28,6 +28,7 @@ EIPs
 EL
 ENR
 ENRs
+ERC
 ETH
 Edgington
 Erigon
@@ -62,6 +63,7 @@ Hyperledger
 IPFS
 IPv
 Infura
+Izar
 JSON
 JSObjects
 JWT
@@ -116,9 +118,11 @@ UID
 UPnP
 UTF
 VM
+VRF
 Vitalik
 Vitest
 Wagyu
+XMSS
 Zig
 addon
 addons
@@ -227,6 +231,7 @@ pid
 plaintext
 plataberget
 pnpm
+pq
 pre
 premined
 produceBlockV

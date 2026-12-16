@@ -112,9 +112,6 @@ export async function validatorHandler(
 
   onGracefulShutdownCbs.push(async () => abortController.abort());
 
-  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
-  onGracefulShutdownCbs.push(() => db.close());
-
   /**
    * For rationale and documentation of how signers are loaded from args and disk,
    * see {@link PersistedKeysBackend} and {@link getSignersFromArgs}
@@ -125,6 +122,9 @@ export async function validatorHandler(
     isXmssKeySourceSet(args) && !args["pq.insecureInteropKeys"]
       ? []
       : await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+
+  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
+  onGracefulShutdownCbs.push(() => db.close());
 
   if (isXmssKeySourceSet(args)) {
     signers = await getXmssSignersFromArgs(args, config, signers, {db, logger, signal: abortController.signal});
