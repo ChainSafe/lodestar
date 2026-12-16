@@ -2,9 +2,7 @@
 //! input to advance; the standalone driver owns waiting and clock reads.
 
 const std = @import("std");
-const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
-const Lookup = @import("Lookup.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
 const enr = @import("identity/enr.zig");
 const SocketPair = @import("udp").SocketPair;
@@ -21,26 +19,42 @@ response: OutboundResponse = .{},
 send_buffer: [constants.packet_size_max]u8 = undefined,
 receive_buffer: [constants.packet_size_max]u8 = undefined,
 
+const outbound_poll_max: usize = 300;
+
 pub const InitError = Engine.InitError || std.Io.RandomSecureError;
 pub const Error = Engine.Error || SocketPair.DatagramError ||
     SocketPair.SendError || error{
     DestinationUnreachable,
-    MissingExpiryStorage,
 };
 
-pub const StartResult = struct { started: bool = false, failure: ?Error = null };
-
-pub const FailureStage = enum { receive, process, revalidate };
+pub const FailureStage = enum { receive, process, outbound };
 pub const Failure = struct { stage: FailureStage, cause: Error };
+
+pub const Response = struct {
+    peer: types.Endpoint,
+    owner: Engine.CallOwner,
+    response: Engine.Response,
+    terminal: bool,
+    record: ?enr.Record,
+    /// The validated records at requested distances, in NODES order. They borrow scratch.
+    node_records: []const enr.Record,
+    external_address: ?types.Address = null,
+};
+
+pub const Failed = struct {
+    peer: types.Endpoint,
+    owner: Engine.CallOwner,
+    reason: Error,
+};
 
 pub const Accepted = union(enum) {
     /// This node challenged the sender or answered its challenge.
     handshake,
     /// A request, answered with this many packets.
     answered: u8,
-    response: Engine.AuthenticatedResponse,
+    response: Response,
     /// The sender's challenge was valid but could not be answered, which ends the call it was for.
-    call_failed: Engine.Failed,
+    call_failed: Failed,
 };
 
 pub const DatagramResult = union(enum) {
@@ -52,8 +66,9 @@ pub const DatagramResult = union(enum) {
 
 pub const AdvanceResult = struct {
     now_ms: u64 = 0,
-    expired_calls: []const ActiveCalls.Expired = &.{},
+    expired_calls: usize = 0,
     datagram: DatagramResult = .none,
+    lookup_finished: ?Engine.LookupResult = null,
     /// A local fault that cut the step short. The other fields hold what happened before it.
     failure: ?Failure = null,
 };
@@ -67,8 +82,11 @@ pub fn init(self: *Transport, allocator: std.mem.Allocator, io: std.Io, sockets:
     var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
     defer std.crypto.secureZero(u8, &seed);
     try std.Io.randomSecure(io, &seed);
+    var engine_config = config;
+    if (config.ip_mode) |mode| std.debug.assert(sockets.mode() == .dual or sockets.mode() == mode);
+    engine_config.ip_mode = config.ip_mode orelse sockets.mode();
     self.* = .{ .engine = undefined, .sockets = sockets };
-    try self.engine.init(allocator, key, record, config, &seed);
+    try self.engine.init(allocator, key, record, engine_config, &seed);
 }
 
 pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
@@ -77,7 +95,7 @@ pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
     self.* = undefined;
 }
 
-/// Encodes and sends one request immediately. A failed send cancels the call, so no unsent
+/// Encodes and sends one direct request immediately. A failed send cancels the call, so no unsent
 /// request lingers.
 pub fn startCall(
     self: *Transport,
@@ -86,7 +104,7 @@ pub fn startCall(
     record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
-) Error!ActiveCalls.Handle {
+) Error!void {
     const started = try self.engine.startCall(
         peer,
         record,
@@ -95,39 +113,43 @@ pub fn startCall(
         &self.send_buffer,
     );
     self.transmit(io, peer.address, null, self.send_buffer[0..started.packet_length]) catch |err| {
-        const cancelled = self.engine.calls.cancel(started.handle);
-        std.debug.assert(cancelled);
+        self.engine.onSendFailure(started.handle, err != error.DestinationUnreachable);
         return err;
     };
-    return started.handle;
 }
 
-pub fn startLookup(self: *Transport, io: std.Io, lookup: *Lookup, now_ms: u64) Error!StartResult {
-    const started = try lookup.startNext(&self.engine, &self.send_buffer, self.engine.randomRequestId(), now_ms) orelse return .{};
-    self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
-        const released = if (err == error.DestinationUnreachable)
-            lookup.onFailure(&self.engine, started.call.handle)
-        else
-            lookup.onLocalFailure(&self.engine, started.call.handle);
-        std.debug.assert(released);
-        return .{ .started = true, .failure = err };
-    };
-    return .{ .started = true };
+pub fn startLookup(
+    self: *Transport,
+    target: types.NodeId,
+    filter: ?Engine.LookupFilter,
+    query_limit: ?u16,
+) Engine.Error!usize {
+    return self.engine.startLookup(target, filter, query_limit);
 }
 
-/// Sends the next revalidation request if one is due. A request the destination refuses has
-/// failed. A local fault releases the call without counting a miss and is returned.
-fn startRevalidation(self: *Transport, io: std.Io, now_ms: u64) Error!void {
-    const engine = &self.engine;
-    const started = try engine.revalidation.startNext(engine, self.sockets.mode(), &self.send_buffer, engine.randomRequestId(), now_ms) orelse return;
-    self.transmit(io, started.peer.address, null, self.send_buffer[0..started.call.packet_length]) catch |err| {
-        const released = if (err == error.DestinationUnreachable)
-            engine.revalidation.onFailure(engine, started.call.handle)
-        else
-            engine.revalidation.onLocalFailure(engine, started.call.handle);
-        std.debug.assert(released);
-        if (err != error.DestinationUnreachable) return err;
-    };
+pub fn cancelLookup(self: *Transport) ?Engine.LookupResult {
+    return self.engine.cancelLookup();
+}
+
+/// Sends all outbound calls currently due from Engine.
+fn drainOutbound(self: *Transport, io: std.Io, now_ms: u64, result: *AdvanceResult) Error!void {
+    for (0..outbound_poll_max) |_| {
+        const item = (try self.engine.pollOutbound(now_ms, &self.send_buffer)) orelse return;
+        switch (item) {
+            .call => |call| {
+                self.transmit(io, call.peer.address, null, self.send_buffer[0..call.packet_length]) catch |err| {
+                    const local_fault = err != error.DestinationUnreachable;
+                    self.engine.onSendFailure(call.handle, local_fault);
+                    if (local_fault) return err;
+                };
+            },
+            .lookup_finished => |finished| {
+                std.debug.assert(result.lookup_finished == null);
+                result.lookup_finished = finished;
+            },
+        }
+    }
+    unreachable;
 }
 
 /// Failures tied to the destination collapse into `DestinationUnreachable`. A reply passes the
@@ -154,12 +176,11 @@ pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
 
 /// Steps the protocol once: the owner calls this each loop turn with the current time and at most
 /// one received datagram. Expires timed-out requests, processes the datagram, sends its replies and
-/// starts the revalidation request that is due.
-pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []ActiveCalls.Expired, input: Input) Error!AdvanceResult {
-    if (expired_calls_out.len == 0) return error.MissingExpiryStorage;
+/// drains outbound revalidation and lookup packets.
+pub fn advance(self: *Transport, io: std.Io, now_ms: u64, input: Input) Error!AdvanceResult {
     var result: AdvanceResult = .{
         .now_ms = now_ms,
-        .expired_calls = expired_calls_out[0..self.engine.expire(now_ms, expired_calls_out)],
+        .expired_calls = self.engine.expire(now_ms),
     };
     const datagram = input catch |err| switch (err) {
         error.Timeout => null,
@@ -180,8 +201,8 @@ pub fn advance(self: *Transport, io: std.Io, now_ms: u64, expired_calls_out: []A
         result.failure = .{ .stage = .process, .cause = err };
         return result;
     };
-    self.startRevalidation(io, now_ms) catch |err| {
-        result.failure = .{ .stage = .revalidate, .cause = err };
+    self.drainOutbound(io, now_ms, &result) catch |err| {
+        result.failure = .{ .stage = .outbound, .cause = err };
     };
     return result;
 }
@@ -206,10 +227,10 @@ fn processDatagram(
         // An unsent handshake fails its call now, so the owner records a local failure rather
         // than a remote timeout later. A local fault still fails the step.
         const sent = self.reply(io, datagram.from, datagram.to, packet) catch |err| {
-            result.datagram = .{ .accepted = .{ .call_failed = self.engine.failCall(handle, error.HandshakeUnsent) } };
+            result.datagram = .{ .accepted = .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent)) } };
             return err;
         };
-        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = self.engine.failCall(handle, error.HandshakeUnsent) } };
+        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent)) } };
         return;
     }
     std.debug.assert((packet.len > 0) == (accepted.event == .none));
@@ -222,9 +243,29 @@ fn processDatagram(
             result.datagram = .{ .accepted = .{ .answered = 0 } };
             try self.sendResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
         },
-        .response => |response| result.datagram = .{ .accepted = .{ .response = response } },
-        .failed => |failed| result.datagram = .{ .accepted = .{ .call_failed = failed } },
+        .response => |response| result.datagram = .{ .accepted = .{ .response = toResponse(response) } },
+        .failed => |failed| result.datagram = .{ .accepted = .{ .call_failed = toFailed(failed) } },
     }
+}
+
+fn toResponse(response: Engine.AuthenticatedResponse) Response {
+    return .{
+        .peer = response.peer,
+        .owner = response.owner,
+        .response = response.matched.response,
+        .terminal = response.matched.terminal,
+        .record = response.record,
+        .node_records = response.node_records,
+        .external_address = response.external_address,
+    };
+}
+
+fn toFailed(failed: Engine.Failed) Failed {
+    return .{
+        .peer = failed.peer,
+        .owner = failed.owner,
+        .reason = failed.reason,
+    };
 }
 
 fn sendResponse(

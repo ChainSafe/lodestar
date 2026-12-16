@@ -158,9 +158,8 @@ const Pair = struct {
         try std.testing.expectEqual(self.record_b.sequence, pong.enr_sequence);
         try std.testing.expectEqual(self.address_a.ip4.octets, pong.recipient_ip.ip4);
         try std.testing.expectEqual(self.address_a.ip4.port, pong.recipient_port);
-        const peer_b = self.peerB();
-        _ = try self.node_a.confirmPeer(&peer_b, &self.record_b, 7);
         try std.testing.expect(self.node_a.routing.contains(&self.record_b.node_id));
+        try std.testing.expectEqual(@as(?u64, 7), self.node_a.routing.get(&self.record_b.node_id).?.last_verified_ms);
 
         var records: [2]enr.Record = undefined;
         const distance = types.logDistance(&self.record_a.node_id, &self.record_b.node_id);
@@ -502,10 +501,8 @@ test "paired engines expire an unanswered call over an established session" {
     try std.testing.expectEqual(@as(u16, 0), received.accepted.packet_length);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(received.accepted.event.request.record == null);
-    var expired: [1]ActiveCalls.Expired = undefined;
-    const tick = pair.node_a.expire(116, &expired);
-    try std.testing.expectEqual(@as(usize, 1), tick);
-    try std.testing.expectEqual(started.handle, expired[0].handle);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_a.expire(116));
+    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
 }
 
 test "engine reports source admission pressure without a local failure" {
@@ -1072,8 +1069,7 @@ test "stale session recovery delivers the failed call handle" {
     try std.testing.expect(result.accepted.event == .failed);
     try std.testing.expectEqual(started.handle, result.accepted.event.failed.handle);
     try std.testing.expectEqual(error.RequestTooLargeForHandshake, result.accepted.event.failed.reason);
-    var expired: [4]ActiveCalls.Expired = undefined;
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200, &expired));
+    try std.testing.expectEqual(@as(usize, 0), pair.node_a.expire(200));
     try std.testing.expect(!pair.node_a.calls.cancel(started.handle));
 }
 
@@ -1203,8 +1199,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     const recovery = try pair.beginRecovery();
     const first = try pair.authenticate(recovery.handshake_length);
     try pair.completePong(recovery.started, &first);
-    var expired: [4]ActiveCalls.Expired = undefined;
-    _ = pair.node_b.expire(1_006, &expired);
+    _ = pair.node_b.expire(1_006);
     try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
     try std.testing.expect(pair.node_a.channel.sessions.hasSession(pair.peerB()));
 
@@ -1266,7 +1261,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     pair.scratch_a = .{};
     pair.scratch_b = .{};
 
-    _ = try pair.node_b.confirmPeer(&pair.peerA(), &pair.record_a, 1);
+    _ = try pair.node_b.routing.upsertVerified(&pair.peerA(), &pair.record_a, 1);
     const distance = types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id);
     var records: [2]enr.Record = undefined;
     const requester = loopback(3, 9_009);
@@ -1514,8 +1509,7 @@ test "a challenge removed by an expiry tick leaves handshake credit untouched" {
     const recovery = try pair.beginRecovery();
     const handshake_stage = @backingInt(Admission.Stage.handshake);
     const charged = pair.node_b.admission.global[handshake_stage].charged_until_ms;
-    var expired: [1]ActiveCalls.Expired = undefined;
-    _ = pair.node_b.expire(102, &expired);
+    _ = pair.node_b.expire(102);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenges.items.len);
     const late = try pair.node_b.receive(pair.a_to_b[0..recovery.handshake_length], pair.address_a, 102, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.unexpected_handshake, late.rejected);
@@ -1583,4 +1577,166 @@ test "WHOAREYOU clock overflow leaves the handshake attempt pending" {
     pair.node_a.config.call_timeout_ms = 1;
     const recovered = try pair.node_a.receive(whoareyou, pair.address_b, maximum - 98, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), recovered.accepted.call);
+}
+
+test "a late response from an endpoint dropped by a newer signed ENR does not verify the moved endpoint" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const key_b = try keyPair(0x22);
+    const moved_address = loopback(9, 9_009);
+    const moved_record = try enr.Record.initTrusted(&key_b, 2, moved_address);
+    const moved_peer = types.Endpoint{ .node_id = moved_record.node_id, .address = moved_address };
+    _ = try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 1);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    const request = pair.ping(1);
+    const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 2, &pair.a_to_b);
+
+    // Peer B moves to a new address with a higher ENR sequence and contacts A over a fresh handshake.
+    var remote_moved: Engine = undefined;
+    try remote_moved.init(std.testing.allocator, key_b, moved_record, engineConfig(), &test_support.seed(3));
+    defer remote_moved.deinit(std.testing.allocator);
+    var scratch_moved: Engine.Scratch = .{};
+    var to_a: [1_280]u8 = undefined;
+    var to_moved: [1_280]u8 = undefined;
+    const moved_call = try remote_moved.startCall(pair.peerA(), &pair.record_a, &pair.ping(2), 3, &to_a);
+    const challenge = try pair.node_a.receive(to_a[0..moved_call.packet_length], moved_address, 3, &pair.scratch_a, &pair.a_to_b);
+    const handshake = try remote_moved.receive(pair.a_to_b[0..challenge.accepted.packet_length], pair.address_a, 4, &scratch_moved, &to_moved);
+    const inbound = try pair.node_a.receive(to_moved[0..handshake.accepted.packet_length], moved_address, 5, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expect(inbound.accepted.event == .request);
+
+    const after_move = pair.node_a.routing.get(&moved_record.node_id).?;
+    try std.testing.expectEqualDeep(moved_peer, after_move.peer);
+    try std.testing.expectEqual(@as(?u64, null), after_move.last_verified_ms);
+
+    // The late PONG from B's dropped old endpoint arrives without a new ENR in the packet.
+    const pong = message.Message{ .pong = .{
+        .request_id = request.ping.request_id,
+        .enr_sequence = 1,
+        .recipient_ip = .{ .ip4 = pair.address_a.ip4.octets },
+        .recipient_port = pair.address_a.ip4.port,
+    } };
+    const pong_len = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &pong, 6);
+    const late = try pair.node_a.receive(pair.b_to_a[0..pong_len], pair.address_b, 7, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expectEqual(started.handle, late.accepted.event.response.matched.handle);
+
+    const retained = pair.node_a.routing.get(&moved_record.node_id).?;
+    try std.testing.expectEqualDeep(moved_peer, retained.peer);
+    try std.testing.expectEqual(@as(u64, 2), retained.record.sequence);
+    try std.testing.expectEqual(@as(?u64, null), retained.last_verified_ms);
+}
+
+test "Engine feeds AddressVotes only from outgoing routing entries on matched PONGs" {
+    const Votes = @import("AddressVotes.zig");
+    const local_key = try keyPair(0x11);
+    const local_address = test_support.address4(203, 0, 113, 1, 9_001);
+    const local_record = try enr.Record.initTrusted(&local_key, 1, local_address);
+    var config = engineConfig();
+    config.session_capacity = 32;
+    config.call_capacity = 32;
+    config.address_votes = .{ .{ .enabled = true }, .{} };
+    var core: Engine = undefined;
+    try core.init(std.testing.allocator, local_key, local_record, config, &test_support.seed(1));
+    defer core.deinit(std.testing.allocator);
+    test_support.pauseRevalidation(&core);
+
+    var out: [1_280]u8 = undefined;
+    var scratch: Engine.Scratch = .{};
+    const reported_ip = [4]u8{ 198, 51, 100, 77 };
+
+    // An incoming entry must not cast a vote even when we PING it.
+    const incoming_key = try keyPair(0x50);
+    const incoming_record = try enr.Record.initTrusted(&incoming_key, 1, test_support.address4(198, 51, 100, 1, 9_050));
+    const incoming_peer = test_support.endpoint(&incoming_record);
+    _ = try core.routing.upsertContact(&incoming_peer, &incoming_record);
+    try expectPongVote(&core, &incoming_key, &incoming_record, reported_ip, 9_001, 1, &out, &scratch, null);
+    try std.testing.expectEqual(@as(usize, 0), core.votes.?.count(0, 1));
+
+    // Distinct outgoing entries reach quorum on the tenth vote and surface external_address.
+    for (0..Votes.quorum) |index| {
+        const key = try keyPair(@intCast(0x60 + index));
+        const remote = try enr.Record.initTrusted(&key, 1, test_support.address4(203, @intCast(index + 1), 1, 1, 9_100));
+        const peer = test_support.endpoint(&remote);
+        try std.testing.expect(try core.routing.addKnown(&peer, &remote));
+        const expected: ?types.Address = if (index + 1 == Votes.quorum)
+            .{ .ip4 = .{ .octets = reported_ip, .port = 9_001 } }
+        else
+            null;
+        try expectPongVote(&core, &key, &remote, reported_ip, 9_001, index + 2, &out, &scratch, expected);
+    }
+    try std.testing.expectEqual(Votes.quorum, core.votes.?.count(0, Votes.quorum + 1));
+}
+
+fn expectPongVote(
+    core: *Engine,
+    remote_key: *const crypto.KeyPair,
+    remote_record: *const enr.Record,
+    reported_ip: [4]u8,
+    reported_port: u16,
+    now_ms: u64,
+    out: []u8,
+    scratch: *Engine.Scratch,
+    expected_address: ?types.Address,
+) !void {
+    const peer = test_support.endpoint(remote_record);
+    test_support.installSession(core, peer, 0x55);
+    var remote: Engine = undefined;
+    try remote.init(std.testing.allocator, remote_key.*, remote_record.*, engineConfig(), &test_support.seed(2));
+    defer remote.deinit(std.testing.allocator);
+    test_support.installSession(&remote, test_support.endpoint(core.localRecord()), 0x55);
+
+    const ping_msg = message.Message{ .ping = .{
+        .request_id = core.randomRequestId(),
+        .enr_sequence = core.localRecord().sequence,
+    } };
+    _ = try core.startCall(peer, remote_record, &ping_msg, now_ms, out);
+    const pong_msg = message.Message{ .pong = .{
+        .request_id = ping_msg.ping.request_id,
+        .enr_sequence = remote_record.sequence,
+        .recipient_ip = .{ .ip4 = reported_ip },
+        .recipient_port = reported_port,
+    } };
+    var response_bytes: [1_280]u8 = undefined;
+    const response_len = try remote.encodeResponse(&response_bytes, test_support.endpoint(core.localRecord()), &pong_msg, now_ms);
+    const outcome = try core.receive(response_bytes[0..response_len], peer.address, now_ms, scratch, out);
+    try std.testing.expectEqualDeep(expected_address, outcome.accepted.event.response.external_address);
+}
+
+test "Engine drives lookup lifecycle through startLookup pollOutbound cancelLookup and deadlines" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    try std.testing.expectEqual(@as(usize, 0), try pair.node_a.startLookup(pair.record_b.node_id, null, null));
+    try std.testing.expect(pair.node_a.cancelLookup() == null);
+
+    _ = try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 0);
+    try std.testing.expectEqual(@as(usize, 1), try pair.node_a.startLookup(pair.record_b.node_id, null, 4));
+    try std.testing.expectError(error.LookupActive, pair.node_a.startLookup(pair.record_b.node_id, null, null));
+    try std.testing.expectEqual(@as(u64, 0), pair.node_a.nextDeadlineMs());
+
+    const outbound = (try pair.node_a.pollOutbound(1, &pair.a_to_b)).?.call;
+    try std.testing.expectEqual(Engine.CallOwner.lookup, outbound.owner);
+    try std.testing.expect(pair.node_a.nextDeadlineMs() > 0);
+
+    const cancelled = pair.node_a.cancelLookup().?;
+    try std.testing.expectEqual(.cancelled, cancelled.reason);
+    try std.testing.expectEqual(@as(u16, 1), cancelled.queries_started);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+
+    try std.testing.expectEqual(@as(usize, 1), try pair.node_a.startLookup(pair.record_b.node_id, null, null));
+    const second = (try pair.node_a.pollOutbound(2, &pair.a_to_b)).?.call;
+    try std.testing.expect((try pair.node_a.pollOutbound(2, &pair.a_to_b)) == null);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_a.expire(102));
+    try std.testing.expectEqual(@as(u64, 0), pair.node_a.nextDeadlineMs());
+    const finished = (try pair.node_a.pollOutbound(102, &pair.a_to_b)).?.lookup_finished;
+    try std.testing.expectEqual(.exhausted, finished.reason);
+    try std.testing.expectEqual(@as(u16, 0), finished.succeeded_count);
+    _ = second;
 }

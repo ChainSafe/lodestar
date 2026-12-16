@@ -1,5 +1,4 @@
 const std = @import("std");
-const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
@@ -82,7 +81,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
     var now_ms: u64 = 0;
     const call = try nextCall(&core, &out, &now_ms);
     try std.testing.expectEqualSlices(u8, &dead, &call.peer.node_id);
-    _ = core.failCall(call.call.handle, error.HandshakeUnsent);
+    _ = core.failCall(call.handle, error.HandshakeUnsent);
     try std.testing.expect(!core.routing.contains(&dead));
     try std.testing.expect(core.routing.contains(&fitting));
     try std.testing.expect(!core.routing.contains(&crowded));
@@ -112,13 +111,12 @@ test "a PING the destination refuses counts as a miss but a local send fault doe
         var pair: Pair = undefined;
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
-        _ = try pair.transport_a.engine.confirmPeer(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
+        _ = try pair.transport_a.engine.routing.upsertVerified(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
         pair.transport_a.engine.revalidation = .{};
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
-        var expired: [1]ActiveCalls.Expired = undefined;
-        const result = try pair.transport_a.advance(faults.io(), 0, &expired, null);
+        const result = try pair.transport_a.advance(faults.io(), 0, null);
         // A refused destination fails only the call; local resource pressure also fails the step.
-        const failure: ?Transport.Failure = if (send_failure == error.SystemResources) .{ .stage = .revalidate, .cause = error.SystemResources } else null;
+        const failure: ?Transport.Failure = if (send_failure == error.SystemResources) .{ .stage = .outbound, .cause = error.SystemResources } else null;
         try std.testing.expectEqual(failure, result.failure);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
@@ -139,16 +137,17 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
     try addMember(&core, &old);
     var out: [1_280]u8 = undefined;
     var now_ms: u64 = 0;
-    _ = try nextCall(&core, &out, &now_ms);
-    try respond(&core, &old, &try pong(2), now_ms + 1, 20);
+    const ping_call = try nextCall(&core, &out, &now_ms);
+    const ping_req_id = try callRequestId(&core, ping_call.handle);
+    try respond(&core, &old, &try pong(ping_req_id, 2), now_ms + 1, 20);
     try std.testing.expectEqual(@as(u64, 0), core.nextDeadlineMs());
 
-    const fetch = (try core.revalidation.startNext(&core, .ip4, &out, try .init(&.{2}), now_ms + 1)).?;
+    const fetch = (try core.pollOutbound(now_ms + 1, &out)).?.call;
     var decode: message.DecodeScratch = .{};
-    const request = try message.Message.decode(core.calls.requestBytes(fetch.call.handle).?, &decode);
+    const request = try message.Message.decode(core.calls.requestBytes(fetch.handle).?, &decode);
     try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
     const raw = [_][]const u8{newer.slice()};
-    const nodes = message.Message{ .nodes = .{ .request_id = try .init(&.{2}), .total = 1, .enrs = &raw } };
+    const nodes = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &raw } };
     try respond(&core, &newer, &nodes, now_ms + 2, 21);
     try std.testing.expectEqual(@as(u64, 2), core.routing.get(&old.node_id).?.record.sequence);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
@@ -166,7 +165,7 @@ test "a PING missed at a member's old address does not count against its new one
 
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 2, 9_002));
     _ = try core.routing.upsertContact(&test_support.endpoint(&moved), &moved);
-    _ = core.failCall(call.call.handle, error.HandshakeUnsent);
+    _ = core.failCall(call.handle, error.HandshakeUnsent);
 
     const member = core.routing.get(&old.node_id) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(test_support.endpoint(&moved), member.peer);
@@ -267,12 +266,11 @@ const Swarm = struct {
 
     fn start(self: *Swarm, index: usize) !void {
         const node = &self.nodes[index];
-        var expired: [64]ActiveCalls.Expired = undefined;
-        _ = node.core.expire(self.now_ms, &expired);
+        _ = node.core.expire(self.now_ms);
         for (0..node.core.revalidation.schedules.len) |_| {
             std.debug.assert(self.queued < self.queue.len);
-            const call = try node.core.revalidation.startNext(&node.core, .ip4, &self.queue[self.queued].bytes, self.requestId(), self.now_ms) orelse break;
-            self.sent(index, call);
+            const item = try node.core.pollOutbound(self.now_ms, &self.queue[self.queued].bytes) orelse break;
+            self.sent(index, item.call);
         }
     }
 
@@ -310,7 +308,7 @@ const Swarm = struct {
         } else unreachable;
         self.queue[self.queued].from = from;
         self.queue[self.queued].to = to;
-        self.queue[self.queued].length = call.call.packet_length;
+        self.queue[self.queued].length = call.packet_length;
         self.queued += 1;
     }
 
@@ -342,7 +340,7 @@ fn initEngine() !Engine {
 
 fn addMember(core: *Engine, remote: *const enr.Record) !void {
     const peer = test_support.endpoint(remote);
-    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.confirmPeer(&peer, remote, 0));
+    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertVerified(&peer, remote, 0));
     test_support.installSession(core, peer, 0x55);
 }
 
@@ -356,27 +354,34 @@ fn variant(base: types.NodeId, salt: usize) types.NodeId {
     return result;
 }
 
-/// Advances `now_ms` in 100 ms steps until a call starts. Every call uses request ID 1.
+/// Advances `now_ms` in 100 ms steps until a call starts.
 fn nextCall(core: *Engine, out: []u8, now_ms: *u64) !Engine.OutboundCall {
     for (0..1_000) |_| {
-        if (try core.revalidation.startNext(core, .ip4, out, try .init(&.{1}), now_ms.*)) |call| return call;
+        if (try core.pollOutbound(now_ms.*, out)) |item| return item.call;
         now_ms.* += 100;
     }
     return error.TestUnexpectedResult;
+}
+
+fn callRequestId(core: *const Engine, handle: @import("ActiveCalls.zig").Handle) !message.RequestId {
+    var decode: message.DecodeScratch = .{};
+    const req = try message.Message.decode(core.calls.requestBytes(handle).?, &decode);
+    return req.requestId();
 }
 
 fn pass(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     var out: [1_280]u8 = undefined;
     const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
-    try respond(core, remote, &try pong(remote.sequence), now_ms.* + 1, 20);
+    const req_id = try callRequestId(core, call.handle);
+    try respond(core, remote, &try pong(req_id, remote.sequence), now_ms.* + 1, 20);
 }
 
 fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     var out: [1_280]u8 = undefined;
     const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
-    _ = core.failCall(call.call.handle, error.HandshakeUnsent);
+    _ = core.failCall(call.handle, error.HandshakeUnsent);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -384,9 +389,9 @@ fn expectIdle(core: *const Engine) !void {
     for (&core.revalidation.schedules) |*schedule| try std.testing.expect(schedule.call == null);
 }
 
-fn pong(enr_sequence: u64) !message.Message {
+fn pong(request_id: message.RequestId, enr_sequence: u64) !message.Message {
     return .{ .pong = .{
-        .request_id = try .init(&.{1}),
+        .request_id = request_id,
         .enr_sequence = enr_sequence,
         .recipient_ip = .{ .ip4 = .{ 203, 1, 1, 1 } },
         .recipient_port = 9_001,

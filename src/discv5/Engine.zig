@@ -1,11 +1,13 @@
-//! A single-threaded Engine that applies protocol policy over the channel, active calls, and routing table,
-//! and revalidates routing table members.
+//! A single-threaded Engine that applies protocol policy over the channel, active calls,
+//! routing table, revalidation, lookup, and external address voting.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
+const AddressVotes = @import("AddressVotes.zig");
 const Channel = @import("Channel.zig");
 const crypto = @import("identity/crypto.zig");
 const enr = @import("identity/enr.zig");
+const Lookup = @import("Lookup.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
 const Revalidation = @import("Revalidation.zig");
@@ -17,16 +19,27 @@ const packet = @import("wire/packet.zig");
 const Admission = @import("Admission.zig");
 
 config: Config,
+ip_mode: types.Mode,
 channel: Channel,
 calls: ActiveCalls,
 routing: RoutingTable,
 revalidation: Revalidation,
+lookup: ?Lookup,
+lookup_candidates: *Lookup.Candidates,
+votes: ?*AddressVotes,
 admission: Admission,
 csprng: std.Random.DefaultCsprng,
+
+pub const CallOwner = ActiveCalls.Owner;
+pub const Response = ActiveCalls.Response;
+pub const LookupFilter = Lookup.Filter;
+pub const LookupResult = Lookup.Result;
+pub const AddressVotesPolicy = AddressVotes.Policy;
 
 pub const Error = ActiveCalls.Error || Channel.Error || RoutingTable.Error || error{
     ClockOverflow,
     HandshakeUnsent,
+    LookupActive,
     RecordAdmissionLimited,
     SessionRequired,
     UnexpectedChallenge,
@@ -40,8 +53,15 @@ pub const StartResult = struct {
 };
 
 pub const OutboundCall = struct {
-    call: StartResult,
+    handle: ActiveCalls.Handle,
     peer: types.Endpoint,
+    owner: CallOwner,
+    packet_length: u16,
+};
+
+pub const OutboundItem = union(enum) {
+    call: OutboundCall,
+    lookup_finished: LookupResult,
 };
 
 pub const Request = union(enum) {
@@ -59,10 +79,12 @@ pub const AuthenticatedRequest = struct {
 
 pub const AuthenticatedResponse = struct {
     peer: types.Endpoint,
+    owner: CallOwner,
     matched: ActiveCalls.Matched,
     record: ?enr.Record,
     /// The validated records at requested distances, in NODES order. They borrow scratch.
     node_records: []const enr.Record,
+    external_address: ?types.Address = null,
 };
 
 pub const Event = union(enum) {
@@ -72,16 +94,10 @@ pub const Event = union(enum) {
     failed: Failed,
 };
 
-pub const Consumption = struct {
-    consumed: bool = false,
-    /// Copies the owner's known record before a terminal response releases its state.
-    /// The authenticated endpoint remains in the response.
-    responder: ?enr.Record = null,
-};
-
 pub const Failed = struct {
     handle: ActiveCalls.Handle,
     peer: types.Endpoint,
+    owner: CallOwner,
     reason: Error,
 };
 
@@ -114,6 +130,8 @@ pub const Config = struct {
     call_timeout_ms: u64 = 1_000,
     challenge_timeout_ms: u64 = 1_000,
     session_idle_timeout_ms: u64 = 86_400_000,
+    ip_mode: ?types.Mode = null,
+    address_votes: [2]AddressVotesPolicy = .{ .{}, .{} },
 };
 
 const Engine = @This();
@@ -146,12 +164,26 @@ pub fn init(
     try self.routing.init(allocator, local_record.node_id);
     errdefer self.routing.deinit(allocator);
     self.admission = try Admission.init(allocator);
+    errdefer self.admission.deinit(allocator);
+    self.lookup_candidates = try allocator.create(Lookup.Candidates);
+    errdefer allocator.destroy(self.lookup_candidates);
+    var votes: ?*AddressVotes = null;
+    if (config.address_votes[0].enabled or config.address_votes[1].enabled) {
+        const allocated = try allocator.create(AddressVotes);
+        allocated.init(config.address_votes);
+        votes = allocated;
+    }
+    self.votes = votes;
     self.revalidation = .{};
+    self.lookup = null;
+    self.ip_mode = config.ip_mode orelse .dual;
     self.config = config;
     self.csprng = .init(seed.*);
 }
 
 pub fn deinit(self: *Engine, allocator: std.mem.Allocator) void {
+    if (self.votes) |votes| allocator.destroy(votes);
+    allocator.destroy(self.lookup_candidates);
     self.admission.deinit(allocator);
     self.routing.deinit(allocator);
     self.calls.deinit(allocator);
@@ -171,16 +203,84 @@ pub fn randomRequestId(self: *Engine) message.RequestId {
 }
 
 pub fn nextDeadlineMs(self: *const Engine) u64 {
+    if (self.lookup) |*lookup| {
+        if (lookup.needsPoll(&self.calls)) return 0;
+    }
     var next = self.revalidation.nextDeadlineMs();
     if (self.calls.nextDeadlineMs()) |value| next = @min(next, value);
     if (self.channel.sessions.nextDeadlineMs()) |value| next = @min(next, value);
     return next;
 }
 
-/// Encodes, seals, and registers one request. The packet in `out` is the caller's to send, and
-/// on failure nothing is registered.
+/// Seeds and starts an iterative FINDNODE lookup from the closest entries in routing.
+/// Returns 0 without starting if the routing table holds no seeds.
+pub fn startLookup(
+    self: *Engine,
+    target: types.NodeId,
+    filter: ?LookupFilter,
+    query_limit: ?u16,
+) Error!usize {
+    if (self.lookup != null) return error.LookupActive;
+    var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
+    const closest = self.routing.closest(&target, &seeds);
+    if (closest.len == 0) return 0;
+    var operation: Lookup = undefined;
+    operation.init(
+        self.lookup_candidates,
+        self.localRecord().node_id,
+        target,
+        closest,
+        self.ip_mode,
+    );
+    operation.filter = filter;
+    if (query_limit) |limit| operation.query_limit = limit;
+    self.lookup = operation;
+    return closest.len;
+}
+
+/// Cancels the active lookup and its in-flight calls, returning its final summary.
+pub fn cancelLookup(self: *Engine) ?LookupResult {
+    var lookup = &(self.lookup orelse return null);
+    lookup.cancel(&self.calls);
+    const finished = lookup.result();
+    self.lookup = null;
+    return finished;
+}
+
+/// Emits the next due revalidation or lookup call into `out`, or the finished lookup summary.
+pub fn pollOutbound(self: *Engine, now_ms: u64, out: []u8) Error!?OutboundItem {
+    if (try self.revalidation.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
+        return .{ .call = call };
+    }
+    if (self.lookup) |*lookup| {
+        if (try lookup.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
+            return .{ .call = call };
+        }
+        if (lookup.isFinished()) {
+            const finished = lookup.result();
+            self.lookup = null;
+            return .{ .lookup_finished = finished };
+        }
+    }
+    return null;
+}
+
+/// Encodes, seals, and registers one direct request. The packet in `out` is the caller's to send,
+/// and on failure nothing is registered.
 pub fn startCall(
     self: *Engine,
+    peer: types.Endpoint,
+    remote_record: *const enr.Record,
+    request: *const message.Message,
+    now_ms: u64,
+    out: []u8,
+) Error!StartResult {
+    return self.startOwnedCall(.direct, peer, remote_record, request, now_ms, out);
+}
+
+pub fn startOwnedCall(
+    self: *Engine,
+    owner: CallOwner,
     peer: types.Endpoint,
     remote_record: *const enr.Record,
     request: *const message.Message,
@@ -191,8 +291,9 @@ pub fn startCall(
         return error.InvalidRemoteRecord;
     const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = self.calls.begin(
+        owner,
         peer,
-        &remote_record.public_key,
+        remote_record,
         request,
         deadline_ms,
         try self.channel.requestCapacity(peer),
@@ -341,36 +442,56 @@ fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
     return self.admission.allow(stage, from, now_ms);
 }
 
-/// Expires calls, challenges, and sessions. Every call expiry is returned to its host owner in
-/// `expired_calls_out`, and their count is the result.
-pub fn expire(
-    self: *Engine,
-    now_ms: u64,
-    expired_calls_out: []ActiveCalls.Expired,
-) usize {
+/// Expires challenges, sessions, and calls, releasing expired calls to their owners internally.
+pub fn expire(self: *Engine, now_ms: u64) usize {
     _ = self.channel.sessions.expireChallenges(now_ms);
     _ = self.channel.sessions.expireSessions(now_ms);
-    const count = self.calls.expire(now_ms, expired_calls_out);
-    for (expired_calls_out[0..count]) |*call| _ = self.revalidation.onFailure(self, call.handle);
-    return count;
+    var total: usize = 0;
+    var expired: [16]ActiveCalls.Expired = undefined;
+    for (0..ActiveCalls.capacity_max / expired.len + 1) |_| {
+        const count = self.calls.expire(now_ms, &expired);
+        if (count == 0) break;
+        for (expired[0..count]) |*call| self.releaseCall(call.owner, call.handle);
+        total += count;
+    }
+    return total;
+}
+
+/// Releases an outbound call that failed to transmit.
+pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: bool) void {
+    const call_owner = self.calls.owner(handle) orelse return;
+    const cancelled = self.calls.cancel(handle);
+    std.debug.assert(cancelled);
+    if (local_fault and (call_owner == .revalidation_ping or call_owner == .revalidation_enr)) {
+        const released = self.revalidation.onLocalFailure(handle);
+        std.debug.assert(released);
+        return;
+    }
+    self.releaseCall(call_owner, handle);
 }
 
 /// Cancels a live call that cannot proceed and reports the failure to its owner.
 pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
     const peer = self.calls.endpoint(handle) orelse unreachable;
+    const call_owner = self.calls.owner(handle) orelse unreachable;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
-    _ = self.revalidation.onFailure(self, handle);
-    return .{ .handle = handle, .peer = peer, .reason = reason };
+    self.releaseCall(call_owner, handle);
+    return .{ .handle = handle, .peer = peer, .owner = call_owner, .reason = reason };
 }
 
-pub fn confirmPeer(
-    self: *Engine,
-    peer: *const types.Endpoint,
-    record: *const enr.Record,
-    now_ms: u64,
-) RoutingTable.Error!RoutingTable.PutResult {
-    return self.routing.upsertVerified(peer, record, now_ms);
+fn releaseCall(self: *Engine, owner: CallOwner, handle: ActiveCalls.Handle) void {
+    switch (owner) {
+        .direct => {},
+        .lookup => {
+            const released = self.lookup.?.onFailure(handle);
+            std.debug.assert(released);
+        },
+        .revalidation_ping, .revalidation_enr => {
+            const released = self.revalidation.onFailure(self, handle);
+            std.debug.assert(released);
+        },
+    }
 }
 
 fn receiveAuthenticated(
@@ -391,8 +512,6 @@ fn receiveAuthenticated(
         scratch,
         &authenticated.nonce,
     );
-    self.routeAuthenticated(authenticated.peer, authenticated.record, now_ms, event == .response);
-    if (event == .response) self.revalidation.onResponse(self, &event.response, now_ms);
     return .{ .accepted = .{ .event = event } };
 }
 
@@ -412,11 +531,11 @@ fn recoverCall(
         deadline_ms,
     )) orelse return error.UnexpectedChallenge;
     const peer = self.calls.endpoint(handle) orelse unreachable;
-    const remote_public_key = self.calls.remotePublicKey(handle).?;
+    const remote_record = self.calls.remoteRecord(handle).?;
     const plaintext = self.calls.requestBytes(handle).?;
     const sealed = self.channel.answerChallenge(out, .{
         .peer = peer,
-        .remote_public_key = &remote_public_key,
+        .remote_public_key = &remote_record.public_key,
         .plaintext = plaintext,
         .challenge_data = decoded.associated_data[0..constants.whoareyou_packet_size],
         .enr_sequence = enr_sequence,
@@ -438,9 +557,18 @@ fn dispatch(
     nonce: *const [constants.nonce_size]u8,
 ) Error!Event {
     return switch (decoded) {
-        .ping => |ping| requestEvent(peer, .{ .ping = ping }, record),
-        .find_node => |find_node| requestEvent(peer, .{ .find_node = find_node }, record),
-        .talk_request => |talk| requestEvent(peer, .{ .talk_request = talk }, record),
+        .ping => |ping| {
+            self.routeContact(peer, record);
+            return requestEvent(peer, .{ .ping = ping }, record);
+        },
+        .find_node => |find_node| {
+            self.routeContact(peer, record);
+            return requestEvent(peer, .{ .find_node = find_node }, record);
+        },
+        .talk_request => |talk| {
+            self.routeContact(peer, record);
+            return requestEvent(peer, .{ .talk_request = talk }, record);
+        },
         .pong, .nodes, .talk_response => self.dispatchResponse(
             peer,
             decoded,
@@ -493,27 +621,63 @@ fn dispatchResponse(
         nonce,
     );
     std.debug.assert(match_result.accepted_nodes.count() == parsed_records.len);
+
+    const verified_record = record orelse match_result.remote_record;
+    _ = self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
+
+    var external_address: ?types.Address = null;
+    if (match_result.matched.response == .pong) {
+        if (self.votes) |votes| {
+            // Only peers we discovered and added as outgoing entries vote on our external address.
+            if (self.routing.get(&peer.node_id)) |entry| {
+                if (entry.direction == .outgoing) {
+                    external_address = votes.observe(&peer, &match_result.matched.response.pong, now_ms);
+                }
+            }
+        }
+    }
+
+    switch (match_result.owner) {
+        .direct => {},
+        .lookup => self.lookup.?.onResponse(
+            match_result.matched.handle,
+            peer.address,
+            parsed_records,
+            match_result.matched.terminal,
+        ),
+        .revalidation_ping => self.revalidation.onPingResponse(
+            self,
+            match_result.matched.handle,
+            match_result.matched.response.pong,
+        ),
+        .revalidation_enr => self.revalidation.onEnrResponse(
+            self,
+            match_result.matched.handle,
+            &peer,
+            match_result.matched.terminal,
+            parsed_records,
+            now_ms,
+        ),
+    }
+
     return .{ .response = .{
         .peer = peer,
+        .owner = match_result.owner,
         .matched = match_result.matched,
         .record = record,
         .node_records = parsed_records,
+        .external_address = external_address,
     } };
 }
 
-fn routeAuthenticated(
+fn routeContact(
     self: *Engine,
     peer: types.Endpoint,
     supplied_record: ?enr.Record,
-    now_ms: u64,
-    responded: bool,
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    _ = (if (responded)
-        self.routing.upsertVerified(&peer, &record, now_ms)
-    else
-        self.routing.upsertContact(&peer, &record)) catch return;
+    _ = self.routing.upsertContact(&peer, &record) catch {};
 }
 
 fn toOutcome(result: Error!Outcome) Error!Outcome {
@@ -555,7 +719,7 @@ fn deadline(now_ms: u64, timeout_ms: u64) Error!u64 {
 }
 
 comptime {
-    std.debug.assert(@sizeOf(Engine) <= 1_880);
+    std.debug.assert(@sizeOf(Engine) <= 2_048);
 }
 
 test {

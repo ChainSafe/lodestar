@@ -20,6 +20,7 @@
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
+const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
@@ -70,7 +71,6 @@ pub fn nextDeadlineMs(self: *const Revalidation) u64 {
 pub fn startNext(
     self: *Revalidation,
     core: *Engine,
-    ip_mode: types.Mode,
     out: []u8,
     request_id: message.RequestId,
     now_ms: u64,
@@ -80,7 +80,7 @@ pub fn startNext(
         if (schedule.call) |call| if (call.handle == null) {
             schedule.call = null;
             if (try start(core, &call.peer, .enr, out, request_id, now_ms)) |started| {
-                schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = started.call.handle };
+                schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = started.handle };
                 return started;
             }
         };
@@ -90,71 +90,80 @@ pub fn startNext(
 
         const kind: RoutingTable.List = @fromBackingInt(@intCast(index));
         const list_interval_ms = if (kind == .fast) interval_ms else interval_ms * slow_factor;
-        schedule.due_ms = now_ms +| core.csprng.random().uintLessThan(u64, list_interval_ms);
+        schedule.due_ms = now_ms +| @max(1, core.csprng.random().uintLessThan(u64, list_interval_ms));
 
         if (schedule.call != null) continue;
 
-        const peer = pick(core, ip_mode, kind) orelse continue;
+        const peer = pick(core, core.ip_mode, kind) orelse continue;
         const started = try start(core, &peer, .ping, out, request_id, now_ms) orelse continue;
-        schedule.call = .{ .peer = peer, .kind = .ping, .handle = started.call.handle };
+        schedule.call = .{ .peer = peer, .kind = .ping, .handle = started.handle };
 
         return started;
     }
     return null;
 }
 
-pub fn onResponse(
+pub fn onPingResponse(
     self: *Revalidation,
     core: *Engine,
-    response: *const Engine.AuthenticatedResponse,
+    handle: ActiveCalls.Handle,
+    pong: message.Pong,
+) void {
+    const schedule = self.findSchedule(handle).?;
+    const call = schedule.call.?;
+    std.debug.assert(call.kind == .ping);
+    schedule.call = null;
+    core.routing.passed(&call.peer);
+    if (core.routing.get(&call.peer.node_id)) |entry| {
+        if (pong.enr_sequence > entry.record.sequence) {
+            schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = null };
+        }
+    }
+}
+
+pub fn onEnrResponse(
+    self: *Revalidation,
+    core: *Engine,
+    handle: ActiveCalls.Handle,
+    peer: *const types.Endpoint,
+    terminal: bool,
+    node_records: []const enr.Record,
     now_ms: u64,
 ) void {
-    const schedule = self.findSchedule(response.matched.handle) orelse return;
+    const schedule = self.findSchedule(handle).?;
     const call = schedule.call.?;
-    // Safe to deref here directly since a node leaves the routing table only when one of our own PINGs to it fails,
-    // and each node can only have one open call.
-    const known_sequence = core.routing.get(&call.peer.node_id).?.record.sequence;
-    switch (call.kind) {
-        .ping => {
-            schedule.call = null;
-            core.routing.passed(&call.peer);
-            if (response.matched.response.pong.enr_sequence > known_sequence) {
-                schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = null };
-            }
-        },
-        .enr => {
-            if (response.matched.terminal) schedule.call = null;
-            for (response.node_records) |*record| {
-                if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
-                if (record.sequence <= known_sequence) continue;
-                _ = core.confirmPeer(&response.peer, record, now_ms) catch {};
-            }
-        },
+    std.debug.assert(call.kind == .enr);
+    if (terminal) schedule.call = null;
+    const known_sequence = (core.routing.get(&call.peer.node_id) orelse return).record.sequence;
+    for (node_records) |*record| {
+        if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
+        if (record.sequence <= known_sequence) continue;
+        _ = core.routing.upsertVerified(peer, record, now_ms) catch {};
     }
 }
 
 /// Releases a call that expired or could not be sent. A failed PING is a miss, while a failed ENR
 /// fetch leaves the member as its PING left it.
 pub fn onFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
-    const call = self.release(core, handle) orelse return false;
+    const call = self.release(handle) orelse return false;
     if (call.kind == .ping) {
-        const member = core.routing.get(&call.peer.node_id).?;
-        // Only count misses if the member is at the same address
-        if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id, core.csprng.random());
+        if (core.routing.get(&call.peer.node_id)) |member| {
+            // Only count misses if the member is at the same address
+            if (member.peer.eql(&call.peer)) core.routing.failed(&call.peer.node_id, core.csprng.random());
+        }
     }
     return true;
 }
 
 /// Releases an unsent call. A local fault should not count as a miss.
-pub fn onLocalFailure(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) bool {
-    return self.release(core, handle) != null;
+pub fn onLocalFailure(self: *Revalidation, handle: ActiveCalls.Handle) bool {
+    return self.release(handle) != null;
 }
 
-fn release(self: *Revalidation, core: *Engine, handle: ActiveCalls.Handle) ?Call {
+fn release(self: *Revalidation, handle: ActiveCalls.Handle) ?Call {
     const schedule = self.findSchedule(handle) orelse return null;
     const call = schedule.call.?;
     schedule.call = null;
-    _ = core.calls.cancel(handle);
     return call;
 }
 
@@ -199,15 +208,24 @@ fn start(
 ) Engine.Error!?Engine.OutboundCall {
     const entry = core.routing.get(&peer.node_id) orelse return null;
     if (!entry.peer.eql(peer)) return null;
+    const owner: ActiveCalls.Owner = switch (kind) {
+        .ping => .revalidation_ping,
+        .enr => .revalidation_enr,
+    };
     const request: message.Message = switch (kind) {
         .ping => .{ .ping = .{ .request_id = request_id, .enr_sequence = core.localRecord().sequence } },
         .enr => .{ .find_node = .{ .request_id = request_id, .distances = &.{0} } },
     };
-    const call = core.startCall(peer.*, &entry.record, &request, now_ms, out) catch |err| switch (err) {
+    const call = core.startOwnedCall(owner, peer.*, &entry.record, &request, now_ms, out) catch |err| switch (err) {
         error.PeerBusy, error.TableFull => return null,
         else => return err,
     };
-    return .{ .peer = peer.*, .call = call };
+    return .{
+        .handle = call.handle,
+        .peer = peer.*,
+        .owner = owner,
+        .packet_length = call.packet_length,
+    };
 }
 
 test {

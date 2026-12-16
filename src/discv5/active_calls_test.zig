@@ -203,9 +203,11 @@ test "expiry is bounded by caller output and removes exact generations" {
     var expired: [1]ActiveCalls.Expired = undefined;
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
     try std.testing.expectEqual(first, expired[0].handle);
+    try std.testing.expectEqual(ActiveCalls.Owner.direct, expired[0].owner);
     try std.testing.expectEqual(@as(usize, 1), table.count());
     try std.testing.expectEqual(@as(?u64, 10), table.nextDeadlineMs());
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
+    try std.testing.expectEqual(ActiveCalls.Owner.direct, expired[0].owner);
     try std.testing.expectEqual(@as(usize, 0), table.count());
     try std.testing.expectEqual(@as(?u64, null), table.nextDeadlineMs());
 }
@@ -357,10 +359,11 @@ fn begin(
     request: *const message.Message,
     deadline_ms: u64,
 ) !ActiveCalls.Handle {
-    const remote_public_key = @as([33]u8, @splat(0x02));
+    const remote_record = test_support.fakeRecord(peer.node_id, peer.address, 1);
     return table.begin(
+        .direct,
         peer,
-        &remote_public_key,
+        &remote_record,
         request,
         deadline_ms,
         constants.ordinary_plaintext_size_max,
