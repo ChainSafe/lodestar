@@ -379,11 +379,12 @@ pub const AnyBeaconState = union(ForkSeq) {
         };
     }
 
-    /// Returns a read-only slice of validators.
+    /// Returns a read-only slice of validators, for forks before Izar.
     /// This is read-only in the sense that modifications will not be reflected back to the state.
     /// Caller owns the returned slice and must free it with the same allocator.
     pub fn validatorsSlice(self: *AnyBeaconState, allocator: Allocator) ![]ct.phase0.Validator.Type {
         return switch (self.*) {
+            .izar => error.InvalidAtFork,
             inline else => |state| {
                 var validators_view = try state.getReadonly("validators");
                 try validators_view.commit();
@@ -398,6 +399,7 @@ pub const AnyBeaconState = union(ForkSeq) {
     /// mutated; copy out values that must survive a `tree.set`.
     pub fn validatorsPtrSlice(self: *AnyBeaconState, allocator: Allocator) ![]*const ct.phase0.Validator.Type {
         return switch (self.*) {
+            .izar => error.InvalidAtFork,
             inline else => |state| {
                 var validators_view = try state.getReadonly("validators");
                 try validators_view.commit();

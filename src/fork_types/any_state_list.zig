@@ -28,7 +28,8 @@ fn StateListUnion(comptime field: []const u8, comptime iterator: bool) type {
     return @Union(.auto, Tag, names[0..count], payloads[0..count], attributes[0..count]);
 }
 
-/// Borrows a list view owned by its parent `AnyBeaconState`.
+/// Borrows a list view owned by its parent `AnyBeaconState`. Functions that take or return an element do not compile
+/// for a list whose element type differs between forks, such as `validators`.
 pub fn AnyStateList(comptime field: []const u8) type {
     const Payload = StateListUnion(field, false);
     const FirstView = @typeInfo(Payload).@"union".field_types[0];
@@ -38,15 +39,6 @@ pub fn AnyStateList(comptime field: []const u8) type {
 
         const Self = @This();
         pub const Element = List.TreeView.Element;
-
-        comptime {
-            for (@typeInfo(Payload).@"union".field_types) |VariantType| {
-                const Variant = @typeInfo(VariantType).pointer.child.SszType;
-                if (Variant.Element != List.Element or Variant.Type != List.Type or Variant.TreeView.Element != Element) {
-                    @compileError("state list views must have identical element and value types across forks");
-                }
-            }
-        }
 
         pub fn fromView(comptime fork: ForkSeq, view: *ForkTypes(fork).BeaconState.getFieldType(field).TreeView) Self {
             return .{ .inner = @unionInit(Payload, @tagName(fork), view) };
