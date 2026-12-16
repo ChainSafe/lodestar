@@ -50,7 +50,7 @@ export interface IEngineTransport {
 
   getPayload(fork: ForkName, payloadId: PayloadId, signal?: AbortSignal): Promise<GetPayloadResult>;
 
-  getPayloadBodiesByHashV2(blockHashes: RootHex[]): Promise<(ExecutionPayloadBodyV2 | null)[]>;
+  getPayloadBodiesByHashV2(blockHashes: RootHex[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]>;
 
   getBlobsV2(versionedHashes: VersionedHashes, buffers?: Uint8Array[]): Promise<BlobAndProofV2[] | null>;
 

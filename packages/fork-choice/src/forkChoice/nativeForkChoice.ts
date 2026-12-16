@@ -7,7 +7,6 @@ import {
   NODES_PER_BLOCK,
   NO_BLOCK,
   NO_NODE,
-  type AttestationData as NativeAttestationData,
   ExecutionStatus as NativeExecutionStatus,
   PayloadStatus as NativePayloadStatus,
   ForkChoice as NativeStore,
@@ -67,7 +66,13 @@ import {
   NotReorgedReason,
   ShouldOverrideForkChoiceUpdateResult,
 } from "./interface.js";
-import {CheckpointWithHex, IForkChoiceStore, equalCheckpointWithHex, toCheckpointWithHex} from "./store.js";
+import {
+  CheckpointWithHex,
+  FinalizedBlockDependentRoots,
+  IForkChoiceStore,
+  equalCheckpointWithHex,
+  toCheckpointWithHex,
+} from "./store.js";
 
 /** The anchor of a fork choice store: a block and the facts of its post-state */
 export type NativeForkChoiceAnchor = {
@@ -728,6 +733,7 @@ export class NativeForkChoice implements IForkChoice {
     }
     const finalized = toCheckpointWithHex(checkpoints.finalized);
     if (!equalCheckpointWithHex(finalized, this.fcStore.finalizedCheckpoint)) {
+      this.fcStore.finalizedBlockDependentRoots = this.computeFinalizedBlockDependentRoots(finalized.rootHex);
       this.fcStore.finalizedCheckpoint = finalized;
       updated = true;
     }
@@ -1015,9 +1021,9 @@ export class NativeForkChoice implements IForkChoice {
     const {attestation1, attestation2} = slashing;
     this.mutated();
     this.store.onAttesterSlashing(
-      toNativeAttestationData(attestation1.data),
+      attestation1.data,
       Uint32Array.from(attestation1.attestingIndices),
-      toNativeAttestationData(attestation2.data),
+      attestation2.data,
       Uint32Array.from(attestation2.attestingIndices)
     );
     for (const validatorIndex of getAttesterSlashableIndices(slashing)) {
@@ -1662,13 +1668,27 @@ export class NativeForkChoice implements IForkChoice {
       return genesisBlock.blockRoot;
     }
 
-    const finalizedSlot = this.getFinalizedBlock().slot;
+    // Do not use getFinalizedBlock(): from syncCheckpoints the store has already finalized past
+    // fcStore.finalizedCheckpoint, so getFinalizedBlock no longer returns that block
+    const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+    const finalizedSlot = this.getDefaultNode(finalizedRoot)?.slot;
+    if (finalizedSlot === undefined) {
+      throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: finalizedRoot});
+    }
+    const finalizedDependentRoots = this.fcStore.finalizedBlockDependentRoots;
     while (block.slot >= finalizedSlot) {
       if (block.slot < beforeSlot) {
         return block.blockRoot;
       }
       if (block.slot === beforeSlot) {
         return block.parentRoot;
+      }
+
+      // The dependent block is below the finalized block, which the proto-array does not hold
+      if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
+        const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
+        if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;
+        if (beforeSlot === epochStartSlot - SLOTS_PER_EPOCH) return finalizedDependentRoots.previous;
       }
 
       // A block at the first slot of its epoch is its own target
@@ -1681,6 +1701,22 @@ export class NativeForkChoice implements IForkChoice {
     }
 
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
+  }
+
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
+  // https://github.com/ChainSafe/lodestar/issues/11110
+  private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
+    const block = this.getDefaultNode(rootHex);
+    if (block === undefined) return null;
+    try {
+      return {
+        blockRoot: rootHex,
+        previous: this.getDependentRoot(block, EpochDifference.previous),
+        current: this.getDependentRoot(block, EpochDifference.current),
+      };
+    } catch {
+      return null;
+    }
   }
 
   // Node bookkeeping
@@ -1963,15 +1999,4 @@ function toPayloadDeliveryError(e: unknown, root: RootHex, hash: RootHex): unkno
     default:
       return e;
   }
-}
-
-/** Slashings may carry their attestation data with bigint slots and epochs */
-function toNativeAttestationData(data: AttesterSlashing["attestation1"]["data"]): NativeAttestationData {
-  return {
-    slot: Number(data.slot),
-    index: Number(data.index),
-    beaconBlockRoot: data.beaconBlockRoot,
-    source: {epoch: Number(data.source.epoch), root: data.source.root},
-    target: {epoch: Number(data.target.epoch), root: data.target.root},
-  };
 }

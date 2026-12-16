@@ -1,5 +1,6 @@
-import {describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
+import {MapDef} from "@lodestar/utils";
 import {
   AggregationInfo,
   SeenAggregatedAttestations,
@@ -71,6 +72,20 @@ describe("SeenAggregatedAttestations.isKnown", () => {
       }
     });
   }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("does not create an entry on lookup", () => {
+    const cache = new SeenAggregatedAttestations(null);
+    const aggregationBits = new BitArray(new Uint8Array([0b00000011]), 8);
+    const mapSet = vi.spyOn(MapDef.prototype, "set");
+
+    expect(cache.isKnown(targetEpoch, 0, attDataRoot, aggregationBits)).toBe(false);
+    expect(mapSet).not.toHaveBeenCalled();
+
+    cache.add(targetEpoch, 0, attDataRoot, {aggregationBits, trueBitCount: 2}, false);
+    expect(cache.isKnown(targetEpoch, 0, attDataRoot, aggregationBits)).toBe(true);
+  });
 });
 
 describe("insertDesc", () => {

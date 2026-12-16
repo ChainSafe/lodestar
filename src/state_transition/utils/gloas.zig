@@ -12,7 +12,7 @@ const getBlockRootAtSlot = @import("./block_root.zig").getBlockRootAtSlot;
 const computeEpochAtSlot = @import("./epoch.zig").computeEpochAtSlot;
 const RootCache = @import("../cache/root_cache.zig").RootCache;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const computeDomain = @import("./domain.zig").computeDomain;
+const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("./signing_root.zig").computeSigningRoot;
 const bls = @import("bls");
 const verify = @import("./bls.zig").verify;
@@ -20,6 +20,7 @@ const EpochShuffling = @import("./epoch_shuffling.zig").EpochShuffling;
 const isActiveValidator = @import("./validator.zig").isActiveValidator;
 const computeEpochShufflingForFork = @import("./epoch_shuffling.zig").computeEpochShufflingForFork;
 const computePayloadTimelinessCommitteesForEpoch = @import("./seed.zig").computePayloadTimelinessCommitteesForEpoch;
+const removeBuilderPqRegistration = @import("./heze.zig").removeBuilderPqRegistration;
 
 const BLSPubkey = ct.primitive.BLSPubkey.Type;
 const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
@@ -130,6 +131,8 @@ pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, 
     const current_epoch = computeEpochAtSlot(try state.slot());
     builder.withdrawable_epoch = current_epoch + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
     try builders.setValue(builder_index, &builder);
+
+    try removeBuilderPqRegistration(fork, state, &builder.pubkey);
 }
 
 pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), pubkey: *const BLSPubkey) !?usize {
@@ -198,7 +201,7 @@ pub fn isValidBuilderDepositSignature(
     };
 
     var domain: ct.primitive.Domain.Type = undefined;
-    computeDomain(c.DOMAIN_BUILDER_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain) catch return false;
+    computeDomain(c.DOMAIN_BUILDER_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain);
 
     var signing_root: [32]u8 = undefined;
     computeSigningRoot(ct.phase0.DepositMessage, &deposit_message, &domain, &signing_root) catch return false;
