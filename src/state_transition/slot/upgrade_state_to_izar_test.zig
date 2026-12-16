@@ -257,11 +257,6 @@ fn isRegistered(validator_index: u64) bool {
     return validator_index < registered_count;
 }
 
-fn expectPqPubkey(pq_pubkey: *const [40]u8, pubkey: *const [48]u8) !void {
-    try std.testing.expectEqualSlices(u8, &@as([8]u8, @splat(0)), pubkey[0..8]);
-    try std.testing.expectEqualSlices(u8, pq_pubkey, pubkey[8..48]);
-}
-
 test "Izar upgrade gives validators and builders with a finalized PQ registration their PQ public key and exits the others" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
@@ -279,7 +274,7 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
 
     const validators = try state.validatorsPtrSlice(std.testing.allocator);
     defer std.testing.allocator.free(validators);
-    var vrf_roots_view = try state.inner.get("validator_vrf_roots");
+    var vrf_roots_view = try state.inner.get("vrf_roots");
     const vrf_roots = try vrf_roots_view.getAllReadonlyValues(std.testing.allocator);
     defer std.testing.allocator.free(vrf_roots);
     try std.testing.expectEqual(validator_count, validators.len);
@@ -288,12 +283,12 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
     for (validators, vrf_roots, 0..) |validator, vrf_root, i| {
         if (isRegistered(i)) {
             const pq_data = pqData(i);
-            try expectPqPubkey(pq_data[0..40], &validator.pubkey);
+            try std.testing.expectEqualSlices(u8, pq_data[0..40], &validator.pubkey);
             try std.testing.expectEqualSlices(u8, pq_data[40..80], &vrf_root);
             try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, validator.exit_epoch);
             try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, validator.withdrawable_epoch);
         } else {
-            try expectPqPubkey(&izar.computeLegacyXmssPubkey(&fixture.validator_pubkeys[i]), &validator.pubkey);
+            try std.testing.expectEqualSlices(u8, &izar.computeLegacyXmssPubkey(&fixture.validator_pubkeys[i]), &validator.pubkey);
             try std.testing.expectEqualSlices(u8, &izar.computeLegacyVrfRoot(&fixture.validator_pubkeys[i]), &vrf_root);
         }
     }
@@ -311,10 +306,10 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
     var builders_view = try state.inner.get("builders");
     const builders = try builders_view.getAllReadonlyValues(std.testing.allocator);
     defer std.testing.allocator.free(builders);
-    try expectPqPubkey(&builderPqData(registered_builder), &builders[registered_builder].pubkey);
+    try std.testing.expectEqualSlices(u8, &builderPqData(registered_builder), &builders[registered_builder].pubkey);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builders[registered_builder].withdrawable_epoch);
     for ([_]usize{ unfinalized_builder, unregistered_builder }) |i| {
-        try expectPqPubkey(&izar.computeLegacyXmssPubkey(&builderPubkey(i)), &builders[i].pubkey);
+        try std.testing.expectEqualSlices(u8, &izar.computeLegacyXmssPubkey(&builderPubkey(i)), &builders[i].pubkey);
         try std.testing.expectEqual(upgrade_epoch, builders[i].withdrawable_epoch);
     }
 }
@@ -365,7 +360,7 @@ test "Izar upgrade renames pending deposits and settles the payments of unregist
     const deposits = try deposits_view.getAllReadonlyValues(std.testing.allocator);
     defer std.testing.allocator.free(deposits);
     try std.testing.expectEqual(2, deposits.len);
-    try expectPqPubkey(pqData(topped_up_index)[0..40], &deposits[0].pubkey);
+    try std.testing.expectEqualSlices(u8, &izar.padXmssPubkey(pqData(topped_up_index)[0..40]), &deposits[0].pubkey);
     try std.testing.expectEqualSlices(u8, &unknown_bls_pubkey, &deposits[1].pubkey);
 
     var withdrawals_view = try state.inner.get("builder_pending_withdrawals");
@@ -405,6 +400,56 @@ test "Izar epoch transition keeps a balance above 2048 ETH and applies a renamed
     try std.testing.expect(try balances.get(topped_up_index) > topped_up_before + eth / 2);
     var deposits = try state.pendingDeposits();
     try std.testing.expectEqual(0, try deposits.length());
+}
+
+test "Izar deposits create validators with the VRF root of the deposit and refund deposits for BLS public keys" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    const finalized_checkpoint: ct.phase0.Checkpoint.Type = .{ .epoch = upgrade_epoch - 1, .root = @splat(0x22) };
+    var state = fixture.cached.state.castToFork(.izar);
+    try state.inner.setValue("finalized_checkpoint", &finalized_checkpoint);
+
+    const new_pq_data = pqData(999);
+    var signature: [96]u8 = @splat(0);
+    signature[0..40].* = new_pq_data[40..80].*;
+    const credentials = [_]u8{ c.COMPOUNDING_WITHDRAWAL_PREFIX, 64, 0 } ++ @as([29]u8, @splat(0x55));
+    const pubkeys = [_][48]u8{ izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey, izar.padXmssPubkey(new_pq_data[0..40]) };
+    var pending_deposits = try state.pendingDeposits();
+    for (pubkeys) |pubkey| {
+        try pending_deposits.pushValue(&.{ .pubkey = pubkey, .withdrawal_credentials = credentials, .amount = 40 * eth, .signature = signature, .slot = finalized_slot });
+    }
+
+    const next_slot = upgrade_slot + preset.SLOTS_PER_EPOCH;
+    try processSlots(fixture.allocator, io, fixture.cached, next_slot, null, null);
+    state = fixture.cached.state.castToFork(.izar);
+    const validators = try state.validatorsPtrSlice(std.testing.allocator);
+    defer std.testing.allocator.free(validators);
+    var vrf_roots_view = try state.inner.get("vrf_roots");
+    const vrf_roots = try vrf_roots_view.getAllReadonlyValues(std.testing.allocator);
+    defer std.testing.allocator.free(vrf_roots);
+    const balances = try state.balancesSlice(std.testing.allocator);
+    defer std.testing.allocator.free(balances);
+    try std.testing.expectEqual(validator_count + 2, validators.len);
+    try std.testing.expectEqual(validators.len, vrf_roots.len);
+    try std.testing.expectEqual(validators.len, balances.len);
+
+    const created = validators[validator_count];
+    try std.testing.expectEqualSlices(u8, new_pq_data[0..40], &created.pubkey);
+    try std.testing.expectEqualSlices(u8, new_pq_data[40..80], &vrf_roots[validator_count]);
+    try std.testing.expectEqual(64 * eth, getSweepThreshold(&created.withdrawal_credentials));
+    try std.testing.expectEqual(64 * eth, created.effective_balance);
+    try std.testing.expectEqual(80 * eth, balances[validator_count]);
+    try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, created.exit_epoch);
+
+    const refunded = validators[validator_count + 1];
+    try std.testing.expectEqualSlices(u8, &izar.computeDepositPubkey(&unknown_bls_pubkey, &credentials), &refunded.pubkey);
+    try std.testing.expectEqualSlices(u8, &izar.computeLegacyVrfRoot(&unknown_bls_pubkey), &vrf_roots[validator_count + 1]);
+    try std.testing.expectEqual(upgrade_epoch, refunded.exit_epoch);
+    try std.testing.expectEqual(upgrade_epoch + fixture.config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY, refunded.withdrawable_epoch);
+
+    try processSlots(fixture.allocator, io, fixture.cached, next_slot + preset.SLOTS_PER_EPOCH, null, null);
 }
 
 test "Izar upgrade computes the duties of the upgrade epoch and the next for the validators that are left" {

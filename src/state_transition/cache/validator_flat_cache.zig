@@ -15,8 +15,8 @@ const types = @import("consensus_types");
 const Node = @import("persistent_merkle_tree").Node;
 const max_depth = @import("persistent_merkle_tree").max_depth;
 const preset = @import("preset").preset;
-const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
-const getSweepThreshold = @import("../utils/validator.zig").getSweepThreshold;
+const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
+const isCompoundingValidator = @import("../utils/validator.zig").isCompoundingValidator;
 
 /// Fields that EpochTransitionCache.init needs to know about one validator.
 pub const ValidatorFields = struct {
@@ -42,10 +42,10 @@ pub const ValidatorFields = struct {
             .exit_epoch = v.exit_epoch,
             .withdrawable_epoch = v.withdrawable_epoch,
             .effective_balance = v.effective_balance,
-            .sweep_threshold_increments = @intCast(getSweepThreshold(&v.withdrawal_credentials) / preset.EFFECTIVE_BALANCE_INCREMENT),
+            .sweep_threshold_increments = @intCast(getEffectiveBalanceLimit(.izar, v) / preset.EFFECTIVE_BALANCE_INCREMENT),
             .bits = .{
                 .slashed = v.slashed,
-                .compounding = hasCompoundingWithdrawalCredential(&v.withdrawal_credentials),
+                .compounding = isCompoundingValidator(v),
             },
         };
     }

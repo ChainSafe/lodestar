@@ -10,6 +10,7 @@ const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const WithdrawalCredentials = types.primitive.Root.Type;
 const hasCompoundingWithdrawalCredential = @import("./electra.zig").hasCompoundingWithdrawalCredential;
+const hasExecutionWithdrawalCredential = @import("./electra.zig").hasExecutionWithdrawalCredential;
 
 pub fn isActiveValidator(validator: anytype, epoch: Epoch) bool {
     return validator.activation_epoch <= epoch and epoch < validator.exit_epoch;
@@ -101,11 +102,25 @@ pub fn setSweepThreshold(withdrawal_credentials: *WithdrawalCredentials, thresho
     std.mem.writeInt(u16, withdrawal_credentials[1..3], @intCast(threshold / preset.EFFECTIVE_BALANCE_INCREMENT), .little);
 }
 
-/// Per-validator effective balance ceiling: the sweep threshold from Izar, the max effective balance before.
-pub fn getEffectiveBalanceLimit(comptime fork: ForkSeq, withdrawal_credentials: *const WithdrawalCredentials) u64 {
+/// Effective balance limit of a validator record of `fork`: its sweep threshold from Izar, the max effective balance
+/// before
+pub fn getEffectiveBalanceLimit(comptime fork: ForkSeq, validator: anytype) u64 {
     if (comptime fork.lt(.electra)) return preset.MAX_EFFECTIVE_BALANCE;
-    if (comptime fork.gte(.izar)) return getSweepThreshold(withdrawal_credentials);
-    return getMaxEffectiveBalance(withdrawal_credentials);
+    if (comptime fork.gte(.izar)) return getSweepThreshold(&validator.withdrawal_credentials);
+    return getMaxEffectiveBalance(&validator.withdrawal_credentials);
+}
+
+/// Address that the balance of a validator is withdrawn to. Only meaningful if `hasWithdrawalAddress`
+pub fn getWithdrawalAddress(validator: anytype) [20]u8 {
+    return validator.withdrawal_credentials[12..32].*;
+}
+
+pub fn hasWithdrawalAddress(validator: anytype) bool {
+    return hasExecutionWithdrawalCredential(&validator.withdrawal_credentials);
+}
+
+pub fn isCompoundingValidator(validator: anytype) bool {
+    return hasCompoundingWithdrawalCredential(&validator.withdrawal_credentials);
 }
 
 pub fn getPendingBalanceToWithdraw(comptime fork: ForkSeq, state: *BeaconState(fork), validator_index: ValidatorIndex) !u64 {

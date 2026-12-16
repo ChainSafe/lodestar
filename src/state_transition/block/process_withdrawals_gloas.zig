@@ -11,8 +11,9 @@ const WithdrawalsResult = @import("process_withdrawals.zig").WithdrawalsResult;
 const withdrawnSoFar = @import("process_withdrawals.zig").withdrawnSoFar;
 const gloas = @import("../utils/gloas.zig");
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
-const hasExecutionWithdrawalCredential = @import("../utils/electra.zig").hasExecutionWithdrawalCredential;
 const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
+const getWithdrawalAddress = @import("../utils/validator.zig").getWithdrawalAddress;
+const hasWithdrawalAddress = @import("../utils/validator.zig").hasWithdrawalAddress;
 
 pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochCache, state: *BeaconState(fork), out: *WithdrawalsResult, diag: ?*Diagnostics) !void {
     std.debug.assert(out.withdrawals.capacity == preset.MAX_WITHDRAWALS_PER_PAYLOAD);
@@ -60,7 +61,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
             out.withdrawals.appendAssumeCapacity(.{
                 .index = next_index,
                 .validator_index = partial.validator_index,
-                .address = validator.withdrawal_credentials[12..32].*,
+                .address = getWithdrawalAddress(&validator),
                 .amount = amount,
             });
             next_index += 1;
@@ -126,8 +127,8 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
         const validator = try validator_it.nextValuePtr();
         const balance = ((try balance_it.next()) orelse return error.IndexOutOfBounds) -| try withdrawnSoFar(out.withdrawals.items, index);
         out.sampled_validators += 1;
-        if (balance == 0 or !hasExecutionWithdrawalCredential(&validator.withdrawal_credentials)) continue;
-        const max_balance = getEffectiveBalanceLimit(fork, &validator.withdrawal_credentials);
+        if (balance == 0 or !hasWithdrawalAddress(validator)) continue;
+        const max_balance = getEffectiveBalanceLimit(fork, validator);
         const amount = if (validator.withdrawable_epoch <= epoch)
             balance
         else if (validator.effective_balance == max_balance and balance > max_balance)
@@ -137,7 +138,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
         out.withdrawals.appendAssumeCapacity(.{
             .index = next_index,
             .validator_index = index,
-            .address = validator.withdrawal_credentials[12..32].*,
+            .address = getWithdrawalAddress(validator),
             .amount = amount,
         });
         next_index += 1;

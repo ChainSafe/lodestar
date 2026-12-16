@@ -22,6 +22,13 @@ const verify = @import("../utils/bls.zig").verify;
 const SignatureSetBatch = @import("../signature_sets/verifier.zig").SignatureSetBatch;
 const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
+const validator_utils = @import("../utils/validator.zig");
+const getEffectiveBalanceLimit = validator_utils.getEffectiveBalanceLimit;
+const getSweepThreshold = validator_utils.getSweepThreshold;
+const isSweepThresholdInRange = validator_utils.isSweepThresholdInRange;
+const setSweepThreshold = validator_utils.setSweepThreshold;
+const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const izar = @import("../utils/izar.zig");
 const verifyMerkleBranch = @import("../utils/verify_merkle_branch.zig").verifyMerkleBranch;
 
 pub const DepositData = union(enum) {
@@ -213,6 +220,53 @@ pub fn addValidatorToRegistry(
 }
 
 /// refer to https://github.com/ethereum/consensus-specs/blob/v1.5.0/specs/electra/beacon-chain.md#new-is_valid_deposit_signature
+/// Deposits from Izar carry the VRF root in place of a signature.
+pub fn addIzarValidatorToRegistry(
+    io: std.Io,
+    config: *const BeaconConfig,
+    epoch_cache: *EpochCache,
+    state: *BeaconState(.izar),
+    deposit: *const types.electra.PendingDeposit.Type,
+) !void {
+    var credentials = deposit.withdrawal_credentials;
+    if (hasCompoundingWithdrawalCredential(&credentials) and !isSweepThresholdInRange(getSweepThreshold(&credentials))) {
+        setSweepThreshold(&credentials, preset.MAX_EFFECTIVE_BALANCE_IZAR);
+    }
+    var validator: types.izar.Validator.Type = .{
+        .pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials),
+        .withdrawal_credentials = credentials,
+        .effective_balance = 0,
+        .slashed = false,
+        .activation_eligibility_epoch = c.FAR_FUTURE_EPOCH,
+        .activation_epoch = c.FAR_FUTURE_EPOCH,
+        .exit_epoch = c.FAR_FUTURE_EPOCH,
+        .withdrawable_epoch = c.FAR_FUTURE_EPOCH,
+    };
+    validator.effective_balance = @min(deposit.amount - deposit.amount % preset.EFFECTIVE_BALANCE_INCREMENT, getEffectiveBalanceLimit(.izar, &validator));
+    if (izar.isLegacyPubkey(&deposit.pubkey)) {
+        validator.exit_epoch = epoch_cache.epoch;
+        validator.withdrawable_epoch = epoch_cache.epoch + config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;
+    }
+
+    var validators = try state.validators();
+    const validator_index = try validators.length();
+    try validators.pushValue(&validator);
+    const vrf_root = izar.computeDepositVrfRoot(&deposit.pubkey, &deposit.signature);
+    var vrf_roots = try state.inner.get("vrf_roots");
+    try vrf_roots.pushValue(&vrf_root);
+    try epoch_cache.effectiveBalanceIncrementsAppend(validator_index, validator.effective_balance);
+    try epoch_cache.pubkey_cache.addXmssPubkey(io, validator.pubkey, validator_index);
+
+    var inactivity_scores = try state.inactivityScores();
+    try inactivity_scores.push(0);
+    var previous_epoch_participation = try state.previousEpochParticipation();
+    try previous_epoch_participation.push(0);
+    var current_epoch_participation = try state.currentEpochParticipation();
+    try current_epoch_participation.push(0);
+    var balances = try state.balances();
+    try balances.push(deposit.amount);
+}
+
 pub fn validateDepositSignature(
     config: *const BeaconConfig,
     pubkey: *const BLSPubkey,

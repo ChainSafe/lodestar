@@ -6,6 +6,8 @@ const setSweepThreshold = @import("./validator.zig").setSweepThreshold;
 const GENESIS_SLOT = c.GENESIS_SLOT;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
+const ForkTypes = @import("fork_types").ForkTypes;
+const requestPubkey = @import("izar.zig").requestPubkey;
 const ct = @import("consensus_types");
 
 pub const WithdrawalCredentials = ct.primitive.Root.Type;
@@ -34,8 +36,9 @@ pub fn switchToCompoundingValidator(comptime fork: ForkSeq, state: *BeaconState(
 
     try validator.setValue("withdrawal_credentials", &new_withdrawal_credentials);
 
-    var pubkey: ct.primitive.BLSPubkey.Type = undefined;
-    try validator.getValue(undefined, "pubkey", &pubkey);
+    var record_pubkey: @FieldType(ForkTypes(fork).Validator.Type, "pubkey") = undefined;
+    try validator.getValue(undefined, "pubkey", &record_pubkey);
+    const pubkey = requestPubkey(fork, &record_pubkey);
 
     try queueExcessActiveBalance(
         fork,

@@ -15,7 +15,9 @@ const addValidatorToRegistry = @import("../block/process_deposit.zig").addValida
 const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
-const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
+const izar = @import("../utils/izar.zig");
+const addIzarValidatorToRegistry = @import("../block/process_deposit.zig").addIzarValidatorToRegistry;
+const ForkTypes = @import("fork_types").ForkTypes;
 const PendingDeposit = types.electra.PendingDeposit.Type;
 const c = @import("constants");
 const GENESIS_SLOT = c.GENESIS_SLOT;
@@ -70,7 +72,7 @@ pub fn processPendingDeposits(
         // Read validator state
         var is_validator_exited = false;
         var is_validator_withdrawn = false;
-        if (try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey)) |validator_index| {
+        if (try findDepositValidatorIndex(fork, io, epoch_cache, state, &deposit)) |validator_index| {
             var validators = try state.validators();
             var validator = try validators.getReadonly(validator_index);
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
@@ -117,6 +119,7 @@ pub fn processPendingDeposits(
         try applyPendingDeposit(
             fork,
             io,
+            config,
             epoch_cache,
             state,
             deposit,
@@ -148,6 +151,7 @@ pub fn processPendingDeposits(
 fn applyPendingDeposit(
     comptime fork: ForkSeq,
     io: std.Io,
+    config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     deposit: PendingDeposit,
@@ -155,7 +159,7 @@ fn applyPendingDeposit(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
-    const validator_index = try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
+    const validator_index = try findDepositValidatorIndex(fork, io, epoch_cache, state, &deposit);
     const pubkey = &deposit.pubkey;
 
     const withdrawal_credentials = &deposit.withdrawal_credentials;
@@ -166,12 +170,17 @@ fn applyPendingDeposit(
         if (comptime fork.gte(.heze)) {
             if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) return;
         }
-        // TODO Izar: create the validator. The pubkey cache cannot hold one without a BLS public key yet
-        if (comptime fork.gte(.izar)) return;
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
-        if (signature_valid orelse return error.MissingDepositSignatureCheck) {
-            try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
-            cache.appendEffectiveBalanceLimit(getEffectiveBalanceLimit(fork, withdrawal_credentials));
+        if (if (comptime fork.gte(.izar)) true else signature_valid orelse return error.MissingDepositSignatureCheck) {
+            if (comptime fork.gte(.izar)) {
+                try addIzarValidatorToRegistry(io, config, epoch_cache, state, &deposit);
+            } else {
+                try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
+            }
+            var validators = try state.validators();
+            var added: ForkTypes(fork).Validator.Type = undefined;
+            try validators.getValue(undefined, (try validators.length()) - 1, &added);
+            cache.appendEffectiveBalanceLimit(getEffectiveBalanceLimit(fork, &added));
             // set balance, so that the next deposit of same pubkey will increase the balance correctly
             // this is to fix the double deposit issue found in mekong
             // see https://github.com/ChainSafe/lodestar/pull/7255
@@ -194,6 +203,18 @@ fn applyPendingDeposit(
             try Diagnostics.fail(diag, error.UnexpectedNullValidatorIndex, "pubkey=0x{x} deposit_slot={d}", .{ pubkey, deposit.slot });
         }
     }
+}
+
+fn findDepositValidatorIndex(
+    comptime fork: ForkSeq,
+    io: std.Io,
+    epoch_cache: *const EpochCache,
+    state: *BeaconState(fork),
+    deposit: *const PendingDeposit,
+) !?types.primitive.ValidatorIndex.Type {
+    if (comptime fork.lt(.izar)) return izar.findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
+    const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
+    return izar.findXmssValidatorIndex(io, epoch_cache, state, &pubkey);
 }
 
 const SignatureChecks = struct {
@@ -229,6 +250,7 @@ fn checkNewValidatorSignatures(
 ) !void {
     std.debug.assert(deposits.len == valid.len);
     std.debug.assert(deposits.len <= preset.MAX_PENDING_DEPOSITS_PER_EPOCH);
+    // Deposits are not signed from Izar
     if (comptime fork.gte(.izar)) return;
     const checks: SignatureChecks = .{ .config = config, .deposits = deposits, .valid = valid };
 

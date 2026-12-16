@@ -21,6 +21,7 @@ const isActiveValidator = @import("./validator.zig").isActiveValidator;
 const computeEpochShufflingForFork = @import("./epoch_shuffling.zig").computeEpochShufflingForFork;
 const computePayloadTimelinessCommitteesForEpoch = @import("./seed.zig").computePayloadTimelinessCommitteesForEpoch;
 const removeBuilderPqRegistration = @import("./heze.zig").removeBuilderPqRegistration;
+const requestPubkey = @import("./izar.zig").requestPubkey;
 
 const BLSPubkey = ct.primitive.BLSPubkey.Type;
 const ValidatorIndex = ct.primitive.ValidatorIndex.Type;
@@ -132,7 +133,7 @@ pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, 
     builder.withdrawable_epoch = current_epoch + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
     try builders.setValue(builder_index, &builder);
 
-    try removeBuilderPqRegistration(fork, state, &builder.pubkey);
+    if (comptime fork == .heze) try removeBuilderPqRegistration(fork, state, &builder.pubkey);
 }
 
 pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), pubkey: *const BLSPubkey) !?usize {
@@ -141,7 +142,7 @@ pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, st
     for (0..len) |i| {
         var b: ForkTypes(fork).Builder.Type = undefined;
         try builders.getValue(allocator, i, &b);
-        if (std.mem.eql(u8, &b.pubkey, pubkey)) return i;
+        if (std.mem.eql(u8, &requestPubkey(fork, &b.pubkey), pubkey)) return i;
     }
     return null;
 }
@@ -171,7 +172,7 @@ pub fn addBuilderToRegistry(
     }
 
     const new_builder = ForkTypes(fork).Builder.Type{
-        .pubkey = pubkey.*,
+        .pubkey = if (comptime fork.gte(.izar)) pubkey[8..48].* else pubkey.*,
         .version = version,
         .execution_address = execution_address.*,
         .balance = amount,
