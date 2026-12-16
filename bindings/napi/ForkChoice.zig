@@ -117,7 +117,7 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
     else
         try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_slot, state_provider);
     errdefer inner.store.deinit();
-    if (fast_confirmation) inner.fast_confirmation = try FastConfirmation.init(&inner.store);
+    if (fast_confirmation) inner.fast_confirmation = try .init(&inner.store);
     return .{ .inner = inner };
 }
 
