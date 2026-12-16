@@ -350,7 +350,8 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // [IGNORE] The builder can also cover the payment of a full parent older than the previous epoch
+  // [IGNORE] The builder can also cover the payment of a full parent older than the previous epoch.
+  // Its payment entry was evicted, so the state does not count it until the parent payload is applied.
   const parentBid = state.latestExecutionPayloadBid;
   if (
     byteArrayEquals(bid.parentBlockHash, parentBid.blockHash) &&

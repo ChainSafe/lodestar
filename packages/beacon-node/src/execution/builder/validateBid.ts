@@ -118,7 +118,8 @@ export async function validateBuilderApiExecutionPayloadBid(
     );
   }
 
-  // The payment of a full parent older than the previous epoch has to be covered as well
+  // The payment of a full parent older than the previous epoch has to be covered as well.
+  // Its payment entry was evicted, so the state does not count it until the parent payload is applied.
   const parentBid = state.latestExecutionPayloadBid;
   if (
     bid.value > 0 &&
