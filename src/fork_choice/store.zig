@@ -522,10 +522,11 @@ pub const Store = struct {
     unrealized_justified_balances: ?LoadedBalances,
     provider: StateProvider,
     head_cache: head_mod.Cache,
-    /// Execution status of the parent node the root block extends. A post-merge Gloas anchor
-    /// builds on its bid's parent payload, `.syncing` until the engine gives a verdict; for any
-    /// other anchor the ancestors count as validated. `prune` saves the dropped ancestors' status
-    /// here.
+    /// Status of the base payload: the parent payload of the anchor block, or of the new root
+    /// after a prune drops the anchor. `payloads` has no entry for it.
+    /// - Post-merge Gloas anchor: `.syncing` until the engine gives a verdict.
+    /// - Any other anchor: its ancestors count as validated.
+    /// - `prune` saves the status of the dropped blocks here.
     root_base_status: ExecutionStatus,
     /// The first blocks of the table are this many `AnchorAncestor`s.
     anchor_ancestor_count: BlockIndex,
@@ -1633,7 +1634,7 @@ pub const Store = struct {
         return .applied;
     }
 
-    /// A `VALID` verdict on the payload a Gloas root builds on, which has no row of its own.
+    /// A `VALID` verdict for the base payload (see `root_base_status`), which `onPayloadValid` cannot find by hash.
     fn onRootBaseValid(self: *Store, block_hash: *const Root) VerdictResult {
         if (!self.isRootBaseHash(block_hash)) return .unknown_lvh;
         switch (self.root_base_status) {
@@ -1646,8 +1647,7 @@ pub const Store = struct {
         return .applied;
     }
 
-    /// Whether `hash` names the payload a Gloas root builds on. An unfinalized anchor is the
-    /// lowest block with a known bid, above its stand-in ancestors.
+    /// Whether `hash` is the hash of the base payload (see `root_base_status`).
     fn isRootBaseHash(self: *const Store, hash: *const Root) bool {
         const base = &self.blocks.items(.bid_parent_block_hash)[self.anchor_ancestor_count];
         return !std.mem.eql(u8, hash, &constants.ZERO_HASH) and std.mem.eql(u8, hash, base);

@@ -1564,7 +1564,7 @@ test "executionStatus reports a Gloas anchor as syncing until the engine judges 
     try testing.expectEqual(ExecutionStatus.valid, try enveloped.executionStatus(empty));
 }
 
-test "onPayloadInvalid finds a latest valid hash at the payload the root stands on" {
+test "onPayloadInvalid finds a latest valid hash at the payload the root builds on" {
     const config = gloasConfig();
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas, .bid_parent = 5 });
     for ([_]bool{ false, true }) |base_valid| {
@@ -2086,7 +2086,7 @@ test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" 
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 }
 
-test "onPayloadValid validates the payload an unfinalized Gloas anchor stands on" {
+test "onPayloadValid validates the payload an unfinalized Gloas anchor builds on" {
     const config = gloasConfig();
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
     var store = try Store.initFromUnfinalizedSummary(testing.allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
@@ -2109,7 +2109,7 @@ test "onPayloadValid validates the payload an unfinalized Gloas anchor stands on
     try testing.expectEqual(ExecutionStatus.valid, try pruned.executionStatus(pendingOf(&pruned, 0x20)));
 }
 
-test "onPayloadInvalid finds a latest valid hash at the payload an unfinalized Gloas anchor stands on" {
+test "onPayloadInvalid finds a latest valid hash at the payload an unfinalized Gloas anchor builds on" {
     const config = gloasConfig();
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
     var store = try Store.initFromUnfinalizedSummary(testing.allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
