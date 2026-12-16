@@ -6,7 +6,7 @@ import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transit
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
-/** From EIP-8560 https://eips.ethereum.org/EIPS/eip-8560#constants */
+/** From https://eips.ethereum.org/EIPS/eip-8560#constants */
 const MAX_ATTESTER_SLASHING_INDICES = 1;
 
 export function exceedsAttesterSlashingLimit(slashing: AttesterSlashing): boolean {
