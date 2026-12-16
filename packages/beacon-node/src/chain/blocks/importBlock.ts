@@ -148,6 +148,7 @@ export async function importBlock(
       executionStatus,
       dataAvailabilityStatus
     );
+    this.clTelemetry?.blockImported(block, blockRootHex);
   } catch (e) {
     if (e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.INVALID_BLOCK) {
       // The parent can be invalidated by a forkchoiceUpdated verdict after verifyBlocksSanityChecks passed

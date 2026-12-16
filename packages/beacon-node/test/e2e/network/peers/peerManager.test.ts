@@ -95,6 +95,7 @@ describe("network / peers / PeerManager", () => {
       shouldProcess: () => true,
       addCommitteeSubscriptions: () => {},
       addLocalProposalSlots: () => {},
+      recordAttnetSubscription: () => {},
       close: () => {},
       subscribeSubnetsNextBoundary: () => {},
       unsubscribeSubnetsPrevBoundary: () => {},

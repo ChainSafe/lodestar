@@ -37,6 +37,7 @@ import {
   phase0,
 } from "@lodestar/types";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
+import {PqPublishObserver} from "../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {CustodyConfig} from "../util/dataColumns.js";
 import {PeerIdStr} from "../util/peerId.js";
@@ -107,7 +108,11 @@ export interface INetwork extends INetworkCorePublic {
   // Gossip
   publishBeaconBlock(signedBlock: SignedBeaconBlock<ForkAll>): Promise<number>;
   publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number>;
-  publishBeaconAttestation(attestation: SingleAttestation, subnet: SubnetID): Promise<number>;
+  publishBeaconAttestation(
+    attestation: SingleAttestation,
+    subnet: SubnetID,
+    observer?: PqPublishObserver
+  ): Promise<number>;
   publishDataColumnSidecar(
     dataColumnSideCar: DataColumnSidecar
   ): Promise<{sentPeers: number; alreadyPublished: boolean}>;

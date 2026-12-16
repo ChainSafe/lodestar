@@ -176,7 +176,8 @@ export function getBeaconPoolApi({
               );
             }
 
-            const sentPeers = await network.publishBeaconAttestation(attestation, subnet);
+            const voteObserver = chain.attestationTelemetry?.attestationPublication(attestation, subnet);
+            const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
               indexedAttestation,

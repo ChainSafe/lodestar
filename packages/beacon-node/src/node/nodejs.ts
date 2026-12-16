@@ -437,6 +437,7 @@ export class BeaconNode {
       () => this.sync.close(),
       () => this.restApi?.close(),
       () => this.network.close(),
+      () => this.chain.telemetry?.close(),
       () => this.metricsServer?.close(),
       () => this.monitoring?.close(),
       () => this.chain.persistToDisk(),

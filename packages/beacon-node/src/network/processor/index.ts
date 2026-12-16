@@ -1,8 +1,8 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
-import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {RootHex, Slot, SlotRootHex} from "@lodestar/types";
+import {RootHex, Slot, SlotRootHex, sszTypesFor} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
@@ -21,6 +21,7 @@ import {
   getParentBlockRootFromSignedExecutionPayloadBidSerialized,
   getParentRootFromSignedBeaconBlockSerialized,
   getPayloadPresentFromPayloadAttestationMessageSerialized,
+  getSlotFromBeaconAttestationSerialized,
 } from "../../util/sszBytes.js";
 import {INetworkCore} from "../core/index.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
@@ -449,6 +450,33 @@ export class NetworkProcessor {
 
   private onPendingGossipsubMessage = (message: PendingGossipsubMessage): void => {
     const topicType = message.topic.type;
+    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
+      this.chain.clTelemetry?.received(
+        topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
+        message.msg.topic,
+        message.msgId,
+        message.msg.data
+      );
+    }
+    const {fork} = message.topic.boundary;
+    const telemetry = this.chain.attestationTelemetry;
+    if (message.topic.type === GossipType.beacon_attestation && telemetry && isForkPostElectra(fork)) {
+      const {subnet} = message.topic;
+      const slot = getSlotFromBeaconAttestationSerialized(fork, message.msg.data);
+      if (slot === null) {
+        telemetry.countReceiptLoss();
+      } else {
+        telemetry.voteReceived(message.msg.topic, message.msgId, slot, subnet, () => {
+          const type = sszTypesFor(fork).SingleAttestation;
+          const value = type.deserialize(message.msg.data);
+          return {
+            kind: "single_attestation",
+            value,
+            signedVoteRoot: type.hashTreeRoot(value),
+          };
+        });
+      }
+    }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
@@ -464,7 +492,7 @@ export class NetworkProcessor {
 
     // 1st extract round: make sure slot is in range and if block root is not available
     // proactively search for it + queue the message
-    const slotRoot = extractBlockSlotRootFn(message.msg.data, message.topic.boundary.fork);
+    const slotRoot = extractBlockSlotRootFn(message.msg.data, fork);
     if (slotRoot === null) {
       // DOS protection: null means malformed bytes or slot >= 2^32, neither is forwarded by honest peers.
       const {propagationSource, clientAgent, clientVersion} = message;
@@ -491,7 +519,6 @@ export class NetworkProcessor {
     // DOS protection: avoid processing messages that are too old
     const {slot, root} = slotRoot;
     const clockSlot = this.chain.clock.currentSlot;
-    const {fork} = message.topic.boundary;
     let earliestPermissableSlot = clockSlot - DEFAULT_EARLIEST_PERMISSIBLE_SLOT_DISTANCE;
     if (ForkSeq[fork] >= ForkSeq.deneb && topicType === GossipType.beacon_attestation) {
       // post deneb, the attestations could be in current or previous epoch
@@ -787,6 +814,9 @@ export class NetworkProcessor {
   private pushPendingGossipsubMessageToQueue(message: PendingGossipsubMessage): void {
     const topicType = message.topic.type;
     message.queueAddedMs = Date.now();
+    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
+      this.chain.clTelemetry?.attempt(message.msg.data)?.onAdmitted();
+    }
     const droppedCount = this.gossipQueues[topicType].add(message);
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache

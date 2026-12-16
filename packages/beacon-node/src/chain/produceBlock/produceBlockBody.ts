@@ -60,6 +60,7 @@ import {
   electra,
   fulu,
   gloas,
+  izar,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -86,6 +87,7 @@ import type {BeaconChain} from "../chain.js";
 import {ForkChoiceExecutionEngine} from "../forkChoiceExecutionEngine.js";
 import {CommonBlockBody} from "../interface.js";
 import {ProposerPreferencesPool} from "../opPools/index.js";
+import type {OrbitProposal} from "../pq/telemetry/index.js";
 import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./validateBlobsAndKzgCommitments.js";
 
 // Time to provide the EL to generate a payload from new payload id
@@ -112,6 +114,7 @@ export enum BlockProductionStep {
 }
 
 export type BlockAttributes = {
+  orbitProposal?: OrbitProposal;
   randaoReveal: BLSSignature;
   graffiti: Bytes32;
   slot: Slot;
@@ -1059,7 +1062,7 @@ export function getPooledProposerPreferences(
 export async function produceCommonBlockBody<T extends BlockType>(
   this: BeaconChain,
   blockType: T,
-  {randaoReveal, graffiti, slot, parentBlock, parentStateWithPayload}: BlockAttributes
+  {randaoReveal, graffiti, slot, parentBlock, parentStateWithPayload, orbitProposal}: BlockAttributes
 ): Promise<CommonBlockBody> {
   const stepsMetrics =
     blockType === BlockType.Full
@@ -1081,13 +1084,20 @@ export async function produceCommonBlockBody<T extends BlockType>(
   // }
   if (isForkPostIzar(fork)) {
     // [Modified in PQ:EIP8558] Attestations are packed from single attestations, slashings are not pooled yet
-    const endIzarAttestations = stepsMetrics?.startTimer();
-    const izarAttestations = this.izarAttestationPool.getAttestationsForBlock(
-      this.forkChoice,
-      parentStateWithPayload,
-      []
-    );
-    endIzarAttestations?.({step: BlockProductionStep.attestations});
+    const packing = orbitProposal?.startPacking();
+    let izarAttestations: izar.Attestation[] | undefined;
+    try {
+      const endIzarAttestations = stepsMetrics?.startTimer();
+      izarAttestations = this.izarAttestationPool.getAttestationsForBlock(
+        this.forkChoice,
+        parentStateWithPayload,
+        [],
+        packing?.budget
+      );
+      endIzarAttestations?.({step: BlockProductionStep.attestations});
+    } finally {
+      packing?.finish(izarAttestations !== undefined);
+    }
     if (randaoReveal.length !== ssz.izar.VRFProof.fixedSize) {
       throw Error(`Izar randao reveal must be a serialized VRF proof of ${ssz.izar.VRFProof.fixedSize} bytes`);
     }
