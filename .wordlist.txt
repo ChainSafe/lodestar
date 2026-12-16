@@ -89,6 +89,7 @@ Nim
 NodeJS
 NodeSource
 OSI
+OTLP
 PR
 PRs
 Plaintext
