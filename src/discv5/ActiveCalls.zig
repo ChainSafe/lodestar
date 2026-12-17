@@ -1,5 +1,5 @@
-//! Fixed-size table (64 slots by default) that keeps track of every UDP request our node has sent
-//! and is still waiting for a reply to.
+//! Fixed-size, generationally indexed table (64 slots by default) that keeps track of every UDP
+//! request our node has sent and is still waiting for a reply to.
 
 const std = @import("std");
 const enr = @import("identity/enr.zig");
@@ -38,6 +38,9 @@ pub const Source = enum {
     revalidation,
 };
 
+/// Generational handle identifying one call in `entries`. Slots are reused after a call completes
+/// or expires, so `generation` increments on every `begin` to ensure a stale handle does not match
+/// a newer call in the same slot.
 pub const Handle = struct {
     index: u16,
     generation: u64,
