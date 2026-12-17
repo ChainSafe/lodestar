@@ -16,7 +16,7 @@ export const Validator = new ProgressiveContainerType(
     pubkey: Bytes40,
     vrfRoot: Bytes40,
     executionAddress: ExecutionAddress,
-    sweepThreshold: UintNum64,
+    maxEffectiveBalance: UintNum64,
     effectiveBalance: UintNum64,
     slashed: Boolean,
     activationEligibilityEpoch: EpochInf,

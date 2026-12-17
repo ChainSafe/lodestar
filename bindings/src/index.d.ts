@@ -239,7 +239,7 @@ interface IzarValidator extends Omit<Validator, "withdrawalCredentials"> {
   version: number;
   vrfRoot: Uint8Array;
   executionAddress: Uint8Array;
-  sweepThreshold: number;
+  maxEffectiveBalance: number;
 }
 
 type ValidatorStatus =

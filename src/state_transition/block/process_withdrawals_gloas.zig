@@ -13,7 +13,7 @@ const gloas = @import("../utils/gloas.zig");
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
 const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
 const getWithdrawalAddress = @import("../utils/validator.zig").getWithdrawalAddress;
-const hasWithdrawalAddress = @import("../utils/validator.zig").hasWithdrawalAddress;
+const hasSweepAddress = @import("../utils/validator.zig").hasSweepAddress;
 
 pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochCache, state: *BeaconState(fork), out: *WithdrawalsResult, diag: ?*Diagnostics) !void {
     std.debug.assert(out.withdrawals.capacity == preset.MAX_WITHDRAWALS_PER_PAYLOAD);
@@ -127,7 +127,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
         const validator = try validator_it.nextValuePtr();
         const balance = ((try balance_it.next()) orelse return error.IndexOutOfBounds) -| try withdrawnSoFar(out.withdrawals.items, index);
         out.sampled_validators += 1;
-        if (balance == 0 or !hasWithdrawalAddress(validator)) continue;
+        if (balance == 0 or !hasSweepAddress(validator)) continue;
         const max_balance = getEffectiveBalanceLimit(fork, validator);
         const amount = if (validator.withdrawable_epoch <= epoch)
             balance

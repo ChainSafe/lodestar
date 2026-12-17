@@ -247,7 +247,7 @@ fn scanValidatorChunk(scan_ptr: *const ValidatorScan, chunk: validator_chunks.Ch
         scan.is_active_next[i] = is_active_next;
         if (scan.effective_balance_limits.len > 0) {
             scan.effective_balance_limits[i] = if (scan.is_post_izar)
-                validator.sweep_threshold_increments
+                validator.max_effective_balance_increments
             else if (validator.bits.compounding)
                 max_effective_balance_electra_increments
             else

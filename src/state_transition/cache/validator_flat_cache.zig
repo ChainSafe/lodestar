@@ -25,7 +25,7 @@ pub const ValidatorFields = struct {
     withdrawable_epoch: u64,
     effective_balance: u64,
     /// Zero before Izar
-    sweep_threshold_increments: u16,
+    max_effective_balance_increments: u16,
     bits: Bits,
 
     pub const Bits = packed struct(u8) {
@@ -41,7 +41,7 @@ pub const ValidatorFields = struct {
             .exit_epoch = v.exit_epoch,
             .withdrawable_epoch = v.withdrawable_epoch,
             .effective_balance = v.effective_balance,
-            .sweep_threshold_increments = if (comptime @hasField(@TypeOf(v.*), "sweep_threshold")) @intCast(v.sweep_threshold / preset.EFFECTIVE_BALANCE_INCREMENT) else 0,
+            .max_effective_balance_increments = if (comptime @hasField(@TypeOf(v.*), "max_effective_balance")) @intCast(v.max_effective_balance / preset.EFFECTIVE_BALANCE_INCREMENT) else 0,
             .bits = .{
                 .slashed = v.slashed,
                 .compounding = isCompoundingValidator(v),

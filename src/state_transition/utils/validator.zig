@@ -100,7 +100,7 @@ pub fn isSweepThresholdInRange(threshold: u64) bool {
 /// before
 pub fn getEffectiveBalanceLimit(comptime fork: ForkSeq, validator: anytype) u64 {
     if (comptime fork.lt(.electra)) return preset.MAX_EFFECTIVE_BALANCE;
-    if (comptime fork.gte(.izar)) return validator.sweep_threshold;
+    if (comptime fork.gte(.izar)) return validator.max_effective_balance;
     return getMaxEffectiveBalance(&validator.withdrawal_credentials);
 }
 
@@ -118,6 +118,13 @@ pub fn getWithdrawalAddress(validator: anytype) [20]u8 {
 pub fn hasWithdrawalAddress(validator: anytype) bool {
     if (comptime !hasWithdrawalCredentials(@TypeOf(validator.*))) return true;
     return hasExecutionWithdrawalCredential(&validator.withdrawal_credentials);
+}
+
+/// Whether the sweep can withdraw from `validator`. An Izar validator that had BLS withdrawal credentials at the
+/// upgrade has no address, its balance stays in the state
+pub fn hasSweepAddress(validator: anytype) bool {
+    if (comptime hasWithdrawalCredentials(@TypeOf(validator.*))) return hasWithdrawalAddress(validator);
+    return !std.mem.allEqual(u8, &validator.execution_address, 0);
 }
 
 pub fn isCompoundingValidator(validator: anytype) bool {

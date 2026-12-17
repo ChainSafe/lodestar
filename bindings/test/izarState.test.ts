@@ -24,8 +24,8 @@ describe("Izar native state view", () => {
       validators: heze.validators.map(({withdrawalCredentials, ...validator}, index) => ({
         ...validator,
         executionAddress: withdrawalCredentials.slice(12),
+        maxEffectiveBalance: validator.effectiveBalance,
         pubkey: new Uint8Array(40).fill(index + 1),
-        sweepThreshold: validator.effectiveBalance,
         version: 0,
         vrfRoot: new Uint8Array(40).fill(0x40 + index),
       })),

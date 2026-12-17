@@ -2,7 +2,8 @@
 //!
 //! 1. Only a registration written at or before the finalized slot counts, so that branches that agree on
 //!    finality give each validator the same key.
-//! 2. A validator that registered a consolidation moves its whole balance to its target, without churn.
+//! 2. A validator that registered a consolidation moves as much of its balance as fits below the sweep threshold of
+//!    its target, without churn.
 //! 3. A validator or builder registered for itself gets its XMSS public key in place of its BLS public key. The
 //!    validator gets compounding credentials that hold its sweep threshold.
 //! 4. Every other validator or builder cannot sign anymore. It gets a key derived from its BLS public key and is
@@ -76,9 +77,9 @@ pub fn upgradeStateToIzar(
     const finalized_slot = computeStartSlotAtEpoch(try heze_state.finalizedEpoch());
     var validators = try ValidatorUpgrade.init(allocator, io, heze_state, epoch, finalized_slot);
     defer validators.deinit();
+    validators.applySweepThresholds();
     try validators.applyConsolidations(&state);
     const builder_payment_quorum = validators.builderPaymentQuorum();
-    validators.applySweepThresholds();
     const upgraded_validators = try validators.upgraded(config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY);
     defer allocator.free(upgraded_validators);
     try validators.writeTo(&state, upgraded_validators);
@@ -120,9 +121,9 @@ const ValidatorUpgrade = struct {
     balances: []u64,
     effective_balances: []u64,
     sweep_thresholds: []u64,
-    /// Validators that were consolidated into their target
-    consolidated: std.DynamicBitSetUnmanaged,
-    /// Targets of an applied consolidation
+    /// Sources of a consolidation into a registered target, whether or not balance moved
+    sources: std.DynamicBitSetUnmanaged,
+    /// Targets that received balance
     targets: std.DynamicBitSetUnmanaged,
 
     fn init(
@@ -147,8 +148,8 @@ const ValidatorUpgrade = struct {
         const sweep_thresholds = try allocator.alloc(u64, validators.len);
         errdefer allocator.free(sweep_thresholds);
         for (validators, sweep_thresholds) |validator, *threshold| threshold.* = getMaxEffectiveBalance(&validator.withdrawal_credentials);
-        var consolidated = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
-        errdefer consolidated.deinit(allocator);
+        var sources = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
+        errdefer sources.deinit(allocator);
         const targets = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
 
         return .{
@@ -161,7 +162,7 @@ const ValidatorUpgrade = struct {
             .balances = balances,
             .effective_balances = effective_balances,
             .sweep_thresholds = sweep_thresholds,
-            .consolidated = consolidated,
+            .sources = sources,
             .targets = targets,
         };
     }
@@ -173,7 +174,7 @@ const ValidatorUpgrade = struct {
         self.allocator.free(self.balances);
         self.allocator.free(self.effective_balances);
         self.allocator.free(self.sweep_thresholds);
-        self.consolidated.deinit(self.allocator);
+        self.sources.deinit(self.allocator);
         self.targets.deinit(self.allocator);
     }
 
@@ -181,12 +182,29 @@ const ValidatorUpgrade = struct {
         return self.registration_of[index] != no_registration;
     }
 
-    /// Applies registered consolidations, then pending ones, which leave the queue of `state`
+    /// Applies registered consolidations, then pending ones, which leave the queue of `state`. The sweep thresholds
+    /// must be final: a consolidation fills its target up to its threshold
     fn applyConsolidations(self: *ValidatorUpgrade, state: *BeaconState(.izar)) !void {
-        for (self.registrations) |*registration| {
+        var registered: std.ArrayList(u32) = .empty;
+        defer registered.deinit(self.allocator);
+        for (self.registrations, 0..) |*registration, position| {
             if (registration.slot > self.finalized_slot) continue;
             if (registration.target_index == registration.validator_index) continue;
-            self.consolidate(@intCast(registration.validator_index), @intCast(registration.target_index));
+            try registered.append(self.allocator, @intCast(position));
+        }
+        // Heze reorders the registrations when it removes one, the slot of the latest write does not depend on that
+        std.mem.sortUnstable(u32, registered.items, self.registrations, struct {
+            fn lessThan(registrations: []const ValidatorPQRegistration, a: u32, b: u32) bool {
+                if (registrations[a].slot != registrations[b].slot) return registrations[a].slot < registrations[b].slot;
+                return registrations[a].validator_index < registrations[b].validator_index;
+            }
+        }.lessThan);
+        for (registered.items) |position| {
+            const registration = &self.registrations[position];
+            const source: usize = @intCast(registration.validator_index);
+            // Balance that was never active cannot skip the activation delay
+            if (self.validators[source].activation_epoch > self.epoch) continue;
+            self.consolidate(source, @intCast(registration.target_index));
         }
 
         // The upgrade exits the source of a pending consolidation, its stake would be idle until it is withdrawable
@@ -200,7 +218,7 @@ const ValidatorUpgrade = struct {
         var remaining: ct.izar.PendingConsolidations.Type = try .initCapacity(self.allocator, pending.len);
         defer remaining.deinit(self.allocator);
         for (pending) |consolidation| {
-            if (!self.consolidated.isSet(@intCast(consolidation.source_index))) remaining.appendAssumeCapacity(consolidation);
+            if (!self.sources.isSet(@intCast(consolidation.source_index))) remaining.appendAssumeCapacity(consolidation);
         }
         if (remaining.items.len < pending.len) try state.inner.setValue("pending_consolidations", &remaining);
 
@@ -208,19 +226,20 @@ const ValidatorUpgrade = struct {
         var targets = self.targets.iterator(.{});
         while (targets.next()) |target| {
             const balance = self.balances[target];
-            self.effective_balances[target] = @min(balance - balance % increment, preset.MAX_EFFECTIVE_BALANCE_IZAR);
+            self.effective_balances[target] = balance - balance % increment;
         }
     }
 
     fn consolidate(self: *ValidatorUpgrade, source: usize, target: usize) void {
         if (target >= self.validators.len or !self.isRegistered(target)) return;
-        const balance = self.balances[source] + self.balances[target];
-        // The sweep would withdraw a larger excess at once, without churn
-        if (balance > preset.MAX_EFFECTIVE_BALANCE_IZAR + increment) return;
-        self.balances[target] = balance;
-        self.balances[source] = 0;
-        self.effective_balances[source] = 0;
-        self.consolidated.set(source);
+        self.sources.set(source);
+        if (self.balances[target] >= self.sweep_thresholds[target]) return;
+        // The sweep withdraws what does not fit, as for any validator without a registration
+        const amount = @min(self.balances[source], self.sweep_thresholds[target] - self.balances[target]);
+        self.balances[target] += amount;
+        self.balances[source] -= amount;
+        const balance = self.balances[source];
+        self.effective_balances[source] = @min(self.effective_balances[source], balance - balance % increment);
         self.targets.set(target);
     }
 
@@ -238,8 +257,8 @@ const ValidatorUpgrade = struct {
     /// count as active
     fn builderPaymentQuorum(self: *const ValidatorUpgrade) u64 {
         var total_active_balance: u64 = 0;
-        for (self.validators, self.effective_balances, 0..) |validator, effective_balance, index| {
-            if (self.consolidated.isSet(index) or !isActiveValidator(validator, self.epoch)) continue;
+        for (self.validators, self.effective_balances) |validator, effective_balance| {
+            if (!isActiveValidator(validator, self.epoch)) continue;
             total_active_balance += effective_balance;
         }
         const per_slot = @max(increment, total_active_balance) / preset.SLOTS_PER_EPOCH;
@@ -254,9 +273,9 @@ const ValidatorUpgrade = struct {
                 .version = 0,
                 .pubkey = undefined,
                 .vrf_root = undefined,
-                // A validator that still has BLS withdrawal credentials gets no address, its balance is lost
+                // A validator that still has BLS withdrawal credentials gets no address, its balance stays locked
                 .execution_address = if (hasWithdrawalAddress(pre)) getWithdrawalAddress(pre) else @splat(0),
-                .sweep_threshold = self.sweep_thresholds[index],
+                .max_effective_balance = self.sweep_thresholds[index],
                 .effective_balance = self.effective_balances[index],
                 .slashed = pre.slashed,
                 .activation_eligibility_epoch = pre.activation_eligibility_epoch,
@@ -271,11 +290,6 @@ const ValidatorUpgrade = struct {
             } else {
                 validator.pubkey = izar.computeLegacyXmssPubkey(&pre.pubkey);
                 validator.vrf_root = izar.computeLegacyVrfRoot(&pre.pubkey);
-            }
-            if (self.consolidated.isSet(index)) {
-                validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
-                validator.withdrawable_epoch = self.epoch;
-            } else if (!self.isRegistered(index)) {
                 // No churn is consumed, the validator could not attest while it waits in the exit queue
                 validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
                 // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
@@ -293,7 +307,7 @@ const ValidatorUpgrade = struct {
 
         var balances = try state.balances();
         for (self.balances, 0..) |balance, index| {
-            if (self.consolidated.isSet(index) or self.targets.isSet(index)) try balances.set(index, balance);
+            if (self.sources.isSet(index) or self.targets.isSet(index)) try balances.set(index, balance);
         }
     }
 };

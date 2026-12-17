@@ -12,7 +12,7 @@ pub const Validator = ssz.StructProgressiveContainerType(struct {
     pubkey: p.Bytes40,
     vrf_root: p.Bytes40,
     execution_address: p.ExecutionAddress,
-    sweep_threshold: p.Gwei,
+    max_effective_balance: p.Gwei,
     effective_balance: p.Gwei,
     slashed: p.Boolean,
     activation_eligibility_epoch: p.Epoch,

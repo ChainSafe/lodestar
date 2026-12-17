@@ -1,5 +1,5 @@
 const std = @import("std");
-const Shake256 = std.crypto.hash.sha3.Shake256;
+const Keccak256 = std.crypto.hash.sha3.Keccak256;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
 const ct = @import("consensus_types");
@@ -28,9 +28,10 @@ pub fn requestPubkey(comptime fork: ForkSeq, pubkey: anytype) BLSPubkey {
     return if (comptime fork.gte(.izar)) padXmssPubkey(pubkey) else pubkey.*;
 }
 
-fn shakeLegacy(input: anytype, domain: LegacyDomain) [40]u8 {
-    var out: [40]u8 = undefined;
-    Shake256.hash(input ++ [_]u8{@backingInt(domain)}, &out, .{});
+/// The digest of `input` and `domain`, followed by 8 zero bytes
+fn hashLegacy(input: anytype, domain: LegacyDomain) [40]u8 {
+    var out: [40]u8 = @splat(0);
+    Keccak256.hash(input ++ [_]u8{@backingInt(domain)}, out[0..32], .{});
     return out;
 }
 
@@ -38,7 +39,7 @@ fn shakeLegacy(input: anytype, domain: LegacyDomain) [40]u8 {
 /// builder that nobody can sign for, which is exited at once to refund the withdrawal credentials
 pub fn computeDepositPubkey(pubkey: *const BLSPubkey, withdrawal_credentials: *const [32]u8) XmssPubkey {
     if (!isLegacyPubkey(pubkey)) return pubkey[8..48].*;
-    return shakeLegacy(pubkey ++ withdrawal_credentials.*, .deposit_pubkey);
+    return hashLegacy(pubkey ++ withdrawal_credentials.*, .deposit_pubkey);
 }
 
 pub fn computeDepositVrfRoot(pubkey: *const BLSPubkey, signature: *const [96]u8) VrfRoot {
@@ -47,11 +48,11 @@ pub fn computeDepositVrfRoot(pubkey: *const BLSPubkey, signature: *const [96]u8)
 
 /// XMSS public key of a validator or builder without a registration. Nobody can sign with it
 pub fn computeLegacyXmssPubkey(pubkey: *const BLSPubkey) XmssPubkey {
-    return shakeLegacy(pubkey, .xmss_pubkey);
+    return hashLegacy(pubkey, .xmss_pubkey);
 }
 
 pub fn computeLegacyVrfRoot(pubkey: *const BLSPubkey) VrfRoot {
-    return shakeLegacy(pubkey, .vrf_root);
+    return hashLegacy(pubkey, .vrf_root);
 }
 
 /// The validator of `state` that a deposit or request naming `pubkey` is for. From Izar a BLS public key names none.
@@ -77,4 +78,19 @@ pub fn findXmssValidatorIndex(io: std.Io, epoch_cache: *const EpochCache, state:
     var validator: ct.izar.Validator.Type = undefined;
     try validators.getValue(undefined, @intCast(index), &validator);
     return if (std.mem.eql(u8, &validator.pubkey, pubkey)) index else null;
+}
+
+test "legacy keys are the keccak256 digest of the BLS public key and a domain, followed by 8 zero bytes" {
+    const pubkey: BLSPubkey = @splat(0x99);
+    var withdrawal_credentials: [32]u8 = @splat(0);
+    withdrawal_credentials[0] = 0x02;
+    @memset(withdrawal_credentials[12..], 0x77);
+    var expected: [40]u8 = undefined;
+
+    _ = try std.fmt.hexToBytes(&expected, "a66ddf8e36ba30030d547acd5f8fe97d1bdba4a65d579018606e37e2bfc7e43f0000000000000000");
+    try std.testing.expectEqualSlices(u8, &expected, &computeLegacyXmssPubkey(&pubkey));
+    _ = try std.fmt.hexToBytes(&expected, "307b73d0364ef5d33df6fe78afa02a101f1eff8bca1d9472c7a76e77b135e4190000000000000000");
+    try std.testing.expectEqualSlices(u8, &expected, &computeLegacyVrfRoot(&pubkey));
+    _ = try std.fmt.hexToBytes(&expected, "bfca1ba361a83c7ced80bc99e1dc680f3c40238f2a8da65875c5079ad9086fc50000000000000000");
+    try std.testing.expectEqualSlices(u8, &expected, &computeDepositPubkey(&pubkey, &withdrawal_credentials));
 }

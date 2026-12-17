@@ -225,14 +225,14 @@ pub fn addIzarValidatorToRegistry(
     deposit: *const types.electra.PendingDeposit.Type,
 ) !void {
     const requested_threshold = getRequestedSweepThreshold(&deposit.withdrawal_credentials);
-    const sweep_threshold = if (isSweepThresholdInRange(requested_threshold)) requested_threshold else preset.MAX_EFFECTIVE_BALANCE_IZAR;
+    const max_effective_balance = if (isSweepThresholdInRange(requested_threshold)) requested_threshold else preset.MAX_EFFECTIVE_BALANCE_IZAR;
     var validator: types.izar.Validator.Type = .{
         .version = 0,
         .pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials),
         .vrf_root = izar.computeDepositVrfRoot(&deposit.pubkey, &deposit.signature),
         .execution_address = deposit.withdrawal_credentials[12..32].*,
-        .sweep_threshold = sweep_threshold,
-        .effective_balance = @min(deposit.amount - deposit.amount % preset.EFFECTIVE_BALANCE_INCREMENT, sweep_threshold),
+        .max_effective_balance = max_effective_balance,
+        .effective_balance = @min(deposit.amount - deposit.amount % preset.EFFECTIVE_BALANCE_INCREMENT, max_effective_balance),
         .slashed = false,
         .activation_eligibility_epoch = c.FAR_FUTURE_EPOCH,
         .activation_epoch = c.FAR_FUTURE_EPOCH,

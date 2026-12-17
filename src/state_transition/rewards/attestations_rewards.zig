@@ -89,7 +89,7 @@ pub fn computeAttestationsRewards(
 
     const leak = isInInactivityLeak(state.epoch_cache.epoch, try state.state.finalizedEpoch());
     for (ideal_rewards, 0..) |*reward, increment| {
-        const item = rewards_and_penalties.computeRewardPenaltyItem(&cache, increment);
+        const item = rewards_and_penalties.computeRewardPenaltyItem(fork, &cache, increment);
         reward.* = .{ .effective_balance = increment * preset.EFFECTIVE_BALANCE_INCREMENT };
         if (!leak) {
             reward.source = item.timely_source_reward;

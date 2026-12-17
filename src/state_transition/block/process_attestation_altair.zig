@@ -23,6 +23,7 @@ const Checkpoint = types.phase0.Checkpoint.Type;
 const isTimelyTarget = @import("./process_attestation_phase0.zig").isTimelyTarget;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const isAttestationSameSlotRootCache = @import("../utils/gloas.zig").isAttestationSameSlotRootCache;
+const participationFlagWeights = @import("../epoch/get_rewards_and_penalties.zig").participationFlagWeights;
 
 const PROPOSER_REWARD_DOMINATOR = ((c.WEIGHT_DENOMINATOR - c.PROPOSER_WEIGHT) * c.WEIGHT_DENOMINATOR) / c.PROPOSER_WEIGHT;
 
@@ -68,6 +69,7 @@ pub fn processAttestationsAltair(
 
     var payment_weight: [2 * preset.SLOTS_PER_EPOCH]u64 = @splat(0);
     var proposer_reward: u64 = 0;
+    const flag_weights = comptime participationFlagWeights(fork);
 
     var max_bit_len: usize = 0;
     for (attestations) |*attestation| {
@@ -144,9 +146,9 @@ pub fn processAttestationsAltair(
             // baseReward = state.validators[index].effectiveBalance / EFFECTIVE_BALANCE_INCREMENT * baseRewardPerIncrement;
             // proposerRewardNumerator += baseReward * totalWeight
             var total_weight: u64 = 0;
-            if ((flags_new_set & TIMELY_SOURCE) == TIMELY_SOURCE) total_weight += c.TIMELY_SOURCE_WEIGHT;
-            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) total_weight += c.TIMELY_TARGET_WEIGHT;
-            if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += c.TIMELY_HEAD_WEIGHT;
+            if ((flags_new_set & TIMELY_SOURCE) == TIMELY_SOURCE) total_weight += flag_weights[c.TIMELY_SOURCE_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) total_weight += flag_weights[c.TIMELY_TARGET_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += flag_weights[c.TIMELY_HEAD_FLAG_INDEX];
 
             if (total_weight > 0) {
                 total_balance_increments_with_weight += effective_balance_increments[validator_index] * total_weight;

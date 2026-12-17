@@ -24,7 +24,7 @@ const upgrade_slot = upgrade_epoch * preset.SLOTS_PER_EPOCH;
 
 // Enough registered validators for a committee in every slot after the upgrade
 const registered_count = 3 * preset.SLOTS_PER_EPOCH;
-const validator_count = registered_count + 10;
+const validator_count = registered_count + 11;
 // Registered after the finalized slot
 const unfinalized_index = registered_count;
 // Registered at the finalized slot and overwritten after it
@@ -43,6 +43,8 @@ const oversized_source_index = registered_count + 7;
 const stranded_source_index = registered_count + 8;
 // Pending consolidation that waits for its source to become withdrawable
 const pending_source_index = registered_count + 9;
+// Registered a consolidation before it was activated
+const unactivated_source_index = registered_count + 10;
 
 const eth = 1_000_000_000;
 const target_index = 0;
@@ -79,7 +81,7 @@ fn balanceOf(index: usize) u64 {
         source_index => source_balance,
         target_index => target_balance,
         raised_threshold_index => 100 * eth + eth / 2,
-        // Together more than one increment above the maximum effective balance
+        // Together above the sweep threshold of the target
         oversized_source_index => 2048 * eth,
         oversized_target_index => preset.MAX_EFFECTIVE_BALANCE_IZAR - 2046 * eth,
         else => 32 * eth,
@@ -90,7 +92,7 @@ fn sweepThresholdOf(index: usize) u16 {
     return switch (index) {
         threshold_index => 40,
         raised_threshold_index => 64,
-        target_index => 8192,
+        target_index, oversized_target_index => 8192,
         else => 0,
     };
 }
@@ -171,6 +173,9 @@ const Fixture = struct {
             } else if (i == pending_source_index) {
                 validator.exit_epoch = upgrade_epoch - 1;
                 validator.withdrawable_epoch = upgrade_epoch - 1 + self.config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;
+            } else if (i == unactivated_source_index) {
+                validator.activation_eligibility_epoch = c.FAR_FUTURE_EPOCH;
+                validator.activation_epoch = c.FAR_FUTURE_EPOCH;
             }
             try validators.pushValue(&validator);
             try balances.push(balanceOf(i));
@@ -187,8 +192,8 @@ const Fixture = struct {
             try registrations.pushValue(&.{ .validator_index = i, .pq_data = pqData(i), .target_index = i, .sweep_threshold = 0, .slot = registration_slot });
         }
         for (
-            [_]usize{ source_index, oversized_source_index, stranded_source_index },
-            [_]usize{ target_index, oversized_target_index, unfinalized_index },
+            [_]usize{ source_index, oversized_source_index, stranded_source_index, unactivated_source_index },
+            [_]usize{ target_index, oversized_target_index, unfinalized_index, target_index },
         ) |source, target| {
             try registrations.pushValue(&.{ .validator_index = source, .pq_data = @splat(0), .target_index = target, .sweep_threshold = 0, .slot = finalized_slot });
         }
@@ -340,19 +345,28 @@ test "Izar upgrade applies registered consolidations and sweep thresholds" {
     try std.testing.expectEqual(0, balances[source_index]);
     try std.testing.expectEqual(0, validators[source_index].effective_balance);
     try std.testing.expectEqual(upgrade_epoch, validators[source_index].exit_epoch);
-    try std.testing.expectEqual(upgrade_epoch, validators[source_index].withdrawable_epoch);
+    try std.testing.expectEqual(
+        upgrade_epoch + fixture.config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY,
+        validators[source_index].withdrawable_epoch,
+    );
     try expectAfterPenalties(source_balance + target_balance, balances[target_index]);
     try std.testing.expectEqual(3900 * eth, validators[target_index].effective_balance);
-    try std.testing.expectEqual(8192 * eth, validators[target_index].sweep_threshold);
+    try std.testing.expectEqual(8192 * eth, validators[target_index].max_effective_balance);
 
-    for ([_]usize{ oversized_source_index, oversized_target_index, stranded_source_index, unfinalized_index }) |i| {
+    // Only what fits below the threshold of the target moves, the sweep withdraws the rest from the source
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_IZAR, balances[oversized_target_index]);
+    try std.testing.expectEqual(preset.MAX_EFFECTIVE_BALANCE_IZAR, validators[oversized_target_index].effective_balance);
+    try expectAfterPenalties(2 * eth, balances[oversized_source_index]);
+    try std.testing.expectEqual(eth, validators[oversized_source_index].effective_balance);
+
+    for ([_]usize{ stranded_source_index, unfinalized_index, unactivated_source_index }) |i| {
         try expectAfterPenalties(balanceOf(i), balances[i]);
     }
 
-    try std.testing.expectEqual(40 * eth, validators[threshold_index].sweep_threshold);
-    try std.testing.expectEqual(100 * eth, validators[raised_threshold_index].sweep_threshold);
-    try std.testing.expectEqual(2048 * eth, validators[topped_up_index].sweep_threshold);
-    try std.testing.expectEqual(2048 * eth, validators[unregistered_index].sweep_threshold);
+    try std.testing.expectEqual(40 * eth, validators[threshold_index].max_effective_balance);
+    try std.testing.expectEqual(100 * eth, validators[raised_threshold_index].max_effective_balance);
+    try std.testing.expectEqual(2048 * eth, validators[topped_up_index].max_effective_balance);
+    try std.testing.expectEqual(2048 * eth, validators[unregistered_index].max_effective_balance);
 }
 
 test "Izar upgrade applies pending consolidations into registered validators" {
@@ -369,7 +383,10 @@ test "Izar upgrade applies pending consolidations into registered validators" {
     try std.testing.expectEqual(0, balances[pending_source_index]);
     try std.testing.expectEqual(0, validators[pending_source_index].effective_balance);
     try std.testing.expectEqual(upgrade_epoch - 1, validators[pending_source_index].exit_epoch);
-    try std.testing.expectEqual(upgrade_epoch, validators[pending_source_index].withdrawable_epoch);
+    try std.testing.expectEqual(
+        upgrade_epoch - 1 + fixture.config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY,
+        validators[pending_source_index].withdrawable_epoch,
+    );
     try expectAfterPenalties(balanceOf(pending_source_index) + balanceOf(pending_target_index), balances[pending_target_index]);
     try std.testing.expectEqual(balances[pending_target_index] / eth * eth, validators[pending_target_index].effective_balance);
 
@@ -489,7 +506,7 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     const created = validators[validator_count];
     try std.testing.expectEqualSlices(u8, new_pq_data[0..40], &created.pubkey);
     try std.testing.expectEqualSlices(u8, new_pq_data[40..80], &created.vrf_root);
-    try std.testing.expectEqual(64 * eth, created.sweep_threshold);
+    try std.testing.expectEqual(64 * eth, created.max_effective_balance);
     try std.testing.expectEqual(64 * eth, created.effective_balance);
     try std.testing.expectEqual(80 * eth, balances[validator_count]);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, created.exit_epoch);
@@ -519,8 +536,8 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     defer std.testing.allocator.destroy(heze_window);
     try cached.state.castToFork(.heze).inner.getValue(std.testing.allocator, "ptc_window", heze_window);
     const previous_committees = heze_window[preset.SLOTS_PER_EPOCH..][0..preset.SLOTS_PER_EPOCH];
-    // All but the slashed, the exited and the pending source validator
-    try std.testing.expectEqual(validator_count - 3, epoch_cache.getActiveIndicesAtEpoch(upgrade_epoch).?.len);
+    // All but the slashed, the exited, the pending source and the unactivated validator
+    try std.testing.expectEqual(validator_count - 4, epoch_cache.getActiveIndicesAtEpoch(upgrade_epoch).?.len);
 
     // A registration request in Heze fills both caches of registrations
     _ = try isPqPubkeyRegisteredByOther(
