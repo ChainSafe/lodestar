@@ -1058,7 +1058,7 @@ pub const Store = struct {
         if (current_slot > previous_slot) {
             self.proposer_boost_root = constants.ZERO_HASH;
         }
-        if (current_slot > previous_slot and current_slot % preset.SLOTS_PER_EPOCH == 0) {
+        if (current_slot > previous_slot and computeSlotsSinceEpochStart(current_slot) == 0) {
             self.pullUpCheckpoints();
         }
         if (current_slot > previous_slot) self.drainQueuedMessages(current_slot);
@@ -1954,6 +1954,11 @@ pub const Store = struct {
 pub fn secondsToMilliseconds(seconds: u64) u64 {
     if (seconds > std.math.maxInt(u64) / 1000) return std.math.maxInt(u64);
     return seconds * 1000;
+}
+
+/// Spec `compute_slots_since_epoch_start`.
+pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
+    return slot % preset.SLOTS_PER_EPOCH;
 }
 
 /// Spec `compute_shuffling_dependent_slot`.

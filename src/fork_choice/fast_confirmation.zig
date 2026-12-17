@@ -28,6 +28,7 @@ const Epoch = store_mod.Epoch;
 const ValidatorIndex = store_mod.ValidatorIndex;
 const NO_BLOCK = store_mod.NO_BLOCK;
 const NO_VOTE = distinct_votes_mod.NO_VOTE;
+const computeSlotsSinceEpochStart = store_mod.computeSlotsSinceEpochStart;
 
 /// Spec `FastConfirmationStore` without its `store` field.
 pub const FastConfirmation = struct {
@@ -564,11 +565,6 @@ const Run = struct {
         return self.store.blockRoot(confirmed);
     }
 };
-
-/// Spec `compute_slots_since_epoch_start`.
-fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot % preset.SLOTS_PER_EPOCH;
-}
 
 /// Spec `is_start_slot_at_epoch`.
 fn isStartSlotAtEpoch(slot: Slot) bool {
