@@ -42,7 +42,7 @@ pub fn resolve(hints: ?*const Hints, fixed: *const Endpoints, quic: *const [2]?A
         const hint_ip = @field(initial, fields[0]);
         const use_hint = ip_pin == null and hint_ip != null and validIp(hint_ip.?);
         var ip = ip_pin orelse if (use_hint) hint_ip else null;
-        if (ip == null and validIp(bound_ip)) {
+        if (ip == null and listener.isAdvertisable()) {
             if (family == 1 and listener.ip6.interface != 0) return error.InvalidAdvertisement;
             ip = bound_ip;
         }
@@ -66,9 +66,8 @@ pub fn validate(endpoints: Endpoints) error{InvalidAdvertisement}!void {
 }
 
 fn validIp(ip: anytype) bool {
-    const address: Address = if (ip.len == 4) .{ .ip4 = .{ .octets = ip, .port = 1 } } else .{ .ip6 = .{ .octets = ip, .port = 1 } };
-    if (ip.len == 16 and Address.isIp6LinkLocal(ip)) return false;
-    return address.isUsable() and Address.relayAllowed(address, address);
+    const address: Address = if (ip.len == 4) .{ .ip4 = .{ .octets = ip, .port = 0 } } else .{ .ip6 = .{ .octets = ip, .port = 0 } };
+    return address.isAdvertisable();
 }
 
 test {
