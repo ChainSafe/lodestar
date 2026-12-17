@@ -555,8 +555,10 @@ test "authenticated PING and FINDNODE do not spend challenge credit after global
     try std.testing.expect(replay == .accepted);
     try std.testing.expect(replay.accepted.event == .request);
     try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.expireSessions(1_010));
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.expireSessions(1_011));
+    pair.node_b.channel.sessions.expireSessions(1_010);
+    try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
+    pair.node_b.channel.sessions.expireSessions(1_011);
+    try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
 }
 
 test "wrong tags from an established peer resend the challenge without refreshing the session" {
@@ -588,7 +590,8 @@ test "wrong tags from an established peer resend the challenge without refreshin
     const limited = try pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 24, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.expireSessions(1_000));
+    pair.node_b.channel.sessions.expireSessions(1_000);
+    try std.testing.expect(!pair.node_b.channel.sessions.hasSession(pair.peerA()));
 }
 
 test "alternate session read key authenticates without spoofable admission credit" {
@@ -1244,7 +1247,7 @@ test "WHOAREYOU clock overflow leaves the handshake attempt pending" {
     const whoareyou = pair.b_to_a[0..challenge.accepted.packet_length];
 
     try std.testing.expectError(error.ClockOverflow, pair.node_a.receive(whoareyou, pair.address_b, maximum - 99, &pair.scratch_a, &pair.a_to_b));
-    pair.node_a.config.call_timeout_ms = 1;
+    pair.node_a.call_timeout_ms = 1;
     const recovered = try pair.node_a.receive(whoareyou, pair.address_b, maximum - 98, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(@as(?ActiveCalls.Handle, started.handle), recovered.accepted.call);
 }

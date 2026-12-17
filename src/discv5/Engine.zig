@@ -18,7 +18,7 @@ const SessionStore = @import("SessionStore.zig");
 const packet = @import("wire/packet.zig");
 const Admission = @import("Admission.zig");
 
-config: Config,
+call_timeout_ms: u64,
 ip_mode: types.Mode,
 channel: Channel,
 calls: ActiveCalls,
@@ -177,7 +177,7 @@ pub fn init(
     self.revalidation = .{};
     self.lookup = null;
     self.ip_mode = config.ip_mode orelse .dual;
-    self.config = config;
+    self.call_timeout_ms = config.call_timeout_ms;
     self.csprng = .init(seed.*);
 }
 
@@ -289,7 +289,7 @@ pub fn startCallFrom(
 ) Error!StartResult {
     if (!std.mem.eql(u8, &peer.node_id, &remote_record.node_id))
         return error.InvalidRemoteRecord;
-    const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
+    const deadline_ms = try deadline(now_ms, self.call_timeout_ms);
     const handle = self.calls.begin(
         source,
         peer,
@@ -426,8 +426,8 @@ pub fn receive(
 
 /// Expires challenges, sessions, and calls, releasing expired calls to their sources internally.
 pub fn expire(self: *Engine, now_ms: u64) usize {
-    _ = self.channel.sessions.expireChallenges(now_ms);
-    _ = self.channel.sessions.expireSessions(now_ms);
+    self.channel.sessions.expireChallenges(now_ms);
+    self.channel.sessions.expireSessions(now_ms);
     var total: usize = 0;
     var expired: [16]ActiveCalls.Expired = undefined;
     for (0..ActiveCalls.capacity_max / expired.len + 1) |_| {
@@ -505,7 +505,7 @@ fn recoverCall(
     now_ms: u64,
     out: *[constants.packet_size_max]u8,
 ) Error!Outcome {
-    const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
+    const deadline_ms = try deadline(now_ms, self.call_timeout_ms);
     const handle = (try self.calls.acceptChallenge(
         from,
         &decoded.nonce,

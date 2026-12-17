@@ -173,9 +173,10 @@ test "forged delayed packets cannot refresh either session generation" {
             try pair.advance(0, 2, 100);
         }
         const expires_ms: u64 = if (deliver_valid) 1_100 else 1_005;
-        try std.testing.expectEqual(@as(usize, 0), pair.nodes[0].sessions.expireSessions(expires_ms - 1));
+        pair.nodes[0].sessions.expireSessions(expires_ms - 1);
         try std.testing.expectEqual(current_key, pair.nodes[0].sessions.get(pair.peer(1)).?.value.read_key);
         try std.testing.expectEqual(alternate_key, pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?);
-        try std.testing.expectEqual(@as(usize, 1), pair.nodes[0].sessions.expireSessions(expires_ms));
+        pair.nodes[0].sessions.expireSessions(expires_ms);
+        try std.testing.expect(!pair.nodes[0].sessions.hasSession(pair.peer(1)));
     }
 }

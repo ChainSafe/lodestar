@@ -352,9 +352,9 @@ test "failed handshake retries and challenge resends keep the original expiry" {
             100,
         );
         try std.testing.expectEqualSlices(u8, original[0..resent], pair.b_to_a[0..resent]);
-        try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.expireChallenges(100));
+        pair.node_b.sessions.expireChallenges(100);
         try std.testing.expectEqual(@as(?u64, 101), pair.node_b.sessions.nextDeadlineMs());
-        if (expire_tick) try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.expireChallenges(101));
+        if (expire_tick) pair.node_b.sessions.expireChallenges(101);
         pair.a_to_b[length - 1] ^= 1;
         const expired = try pair.receiveHandshakeB(length, 101);
         try std.testing.expectEqual(types.RejectReason.unexpected_handshake, expired.rejected);
@@ -560,13 +560,13 @@ test "expire removes stale challenges and idle sessions" {
 
     _ = try pair.challenge("ping", null, 1);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.challenges.items.len);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.expireChallenges(1 + channelConfig().challenge_timeout_ms));
+    pair.node_b.sessions.expireChallenges(1 + channelConfig().challenge_timeout_ms);
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.challenges.items.len);
 
     const length = try pair.challengeAndHandshake("ping", null, 200);
     _ = try pair.receiveHandshakeB(length, 200);
     try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.expireSessions(200 + channelConfig().session_idle_timeout_ms));
+    pair.node_b.sessions.expireSessions(200 + channelConfig().session_idle_timeout_ms);
     try std.testing.expect(!pair.node_b.sessions.hasSession(pair.peerA()));
 }
 
@@ -606,17 +606,18 @@ test "channel exposes the next challenge or idle session deadline" {
     try std.testing.expect(pair.node_b.sessions.nextDeadlineMs() == null);
     _ = try pair.challenge("ping", null, 1);
     try std.testing.expectEqual(@as(?u64, 101), pair.node_b.sessions.nextDeadlineMs());
-    _ = pair.node_b.sessions.expireChallenges(101);
+    pair.node_b.sessions.expireChallenges(101);
     try std.testing.expect(pair.node_b.sessions.nextDeadlineMs() == null);
     const length = try pair.challengeAndHandshake("ping", null, 200);
     _ = try pair.receiveHandshakeB(length, 200);
     try std.testing.expectEqual(@as(?u64, 1_200), pair.node_b.sessions.nextDeadlineMs());
     _ = try pair.node_b.sealEstablished(&pair.b_to_a, pair.peerA(), "pong", fixedRandom(0x50), 300);
     try std.testing.expectEqual(@as(?u64, 1_200), pair.node_b.sessions.nextDeadlineMs());
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.expireSessions(1_200));
+    pair.node_b.sessions.expireSessions(1_200);
     try std.testing.expectEqual(@as(?u64, 1_300), pair.node_b.sessions.nextDeadlineMs());
-    try std.testing.expectEqual(@as(usize, 0), pair.node_b.sessions.expireSessions(1_299));
-    try std.testing.expectEqual(@as(usize, 1), pair.node_b.sessions.expireSessions(1_300));
+    pair.node_b.sessions.expireSessions(1_299);
+    try std.testing.expect(pair.node_b.sessions.hasSession(pair.peerA()));
+    pair.node_b.sessions.expireSessions(1_300);
     try std.testing.expect(pair.node_b.sessions.nextDeadlineMs() == null);
 }
 

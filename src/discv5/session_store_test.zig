@@ -97,7 +97,8 @@ test "install preserves a challenge until explicit consumption" {
     replacement[0] = 0x66;
     try std.testing.expect(!table.putChallenge(peer, &replacement, null, 11));
     try std.testing.expectEqual(challenge, table.findChallenge(peer).?.data);
-    try std.testing.expectEqual(@as(usize, 0), table.expireChallenges(19));
+    table.expireChallenges(19);
+    try std.testing.expectEqual(@as(usize, 1), table.challenges.items.len);
     const key = @as([16]u8, @splat(0x11));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };
     table.install(peer, &active, 20);
@@ -106,7 +107,7 @@ test "install preserves a challenge until explicit consumption" {
     try std.testing.expectEqual(@as(usize, 0), table.challenges.items.len);
 
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 30));
-    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(40));
+    table.expireChallenges(40);
     try std.testing.expectEqual(@as(usize, 0), table.challenges.items.len);
     try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
 }
@@ -122,7 +123,7 @@ test "idle session expiration is independent from challenges" {
     const challenge = @as([63]u8, @splat(0x55));
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 15));
     try std.testing.expectEqual(key, table.get(peer).?.value.read_key);
-    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(20));
+    table.expireSessions(20);
     try std.testing.expectEqual(@as(usize, 0), table.sessions.count());
     try std.testing.expectEqual(@as(usize, 1), table.challenges.items.len);
 }
@@ -161,7 +162,7 @@ test "session transitions retain only the previous distinct read key" {
     table.install(peer, &third, 4);
     try std.testing.expectEqual(third.read_key, table.get(peer).?.value.read_key);
     try std.testing.expectEqual(second.read_key, table.get(peer).?.alternate_read_key.?);
-    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(14));
+    table.expireSessions(14);
     try std.testing.expect(table.get(peer) == null);
     table.install(peer, &first, 15);
     try std.testing.expect(table.get(peer).?.alternate_read_key == null);
@@ -179,14 +180,14 @@ test "next deadline chooses pending work and saturates at the clock limit" {
     table.install(peer, &active, 40);
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &(@as([63]u8, @splat(0x55))), null, 10));
     try std.testing.expectEqual(@as(?u64, 30), table.nextDeadlineMs());
-    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(30));
+    table.expireChallenges(30);
     try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs());
     const last = std.math.maxInt(u64);
     try std.testing.expect(table.refresh(peer, last - 5));
     try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs());
-    try std.testing.expectEqual(@as(usize, 0), table.expireSessions(last - 1));
+    table.expireSessions(last - 1);
     try std.testing.expectEqual(@as(?u64, last), table.nextDeadlineMs());
-    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(last));
+    table.expireSessions(last);
     try std.testing.expect(table.nextDeadlineMs() == null);
 }
 
@@ -227,6 +228,6 @@ test "expiry removes adjacent expired challenges in one pass" {
     const challenge = @as([63]u8, @splat(0x55));
     try std.testing.expect(table.putChallenge(fakeEndpoint(1, 9_001), &challenge, null, 10));
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 20));
-    try std.testing.expectEqual(@as(usize, 2), table.expireChallenges(30));
+    table.expireChallenges(30);
     try std.testing.expectEqual(@as(usize, 0), table.challenges.items.len);
 }

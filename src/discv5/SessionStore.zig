@@ -176,9 +176,8 @@ pub fn putChallenge(
     return true;
 }
 
-pub fn expireChallenges(self: *SessionStore, now_ms: u64) usize {
-    if (!expiredAt(self.oldest_challenge_ms orelse return 0, now_ms, self.challenge_timeout_ms)) return 0;
-    var expired: usize = 0;
+pub fn expireChallenges(self: *SessionStore, now_ms: u64) void {
+    if (!expiredAt(self.oldest_challenge_ms orelse return, now_ms, self.challenge_timeout_ms)) return;
     self.oldest_challenge_ms = null;
     var index = self.challenges.items.len;
     while (index > 0) {
@@ -189,14 +188,11 @@ pub fn expireChallenges(self: *SessionStore, now_ms: u64) usize {
             continue;
         }
         self.removeChallenge(&self.challenges.items[index]);
-        expired += 1;
     }
-    return expired;
 }
 
-pub fn expireSessions(self: *SessionStore, now_ms: u64) usize {
-    if (!expiredAt(self.oldest_session_ms orelse return 0, now_ms, self.session_idle_timeout_ms)) return 0;
-    var expired: usize = 0;
+pub fn expireSessions(self: *SessionStore, now_ms: u64) void {
+    if (!expiredAt(self.oldest_session_ms orelse return, now_ms, self.session_idle_timeout_ms)) return;
     self.oldest_session_ms = null;
     var index = self.sessions.count();
     while (index > 0) {
@@ -208,9 +204,7 @@ pub fn expireSessions(self: *SessionStore, now_ms: u64) usize {
         }
         clearSession(&self.sessions.values()[index]);
         self.sessions.swapRemoveAt(index);
-        expired += 1;
     }
-    return expired;
 }
 
 /// Cached lower bounds can wake early after a refresh or removal; expiry recomputes them.
