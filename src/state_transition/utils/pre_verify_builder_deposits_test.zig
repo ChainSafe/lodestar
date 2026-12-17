@@ -7,7 +7,7 @@ const BeaconConfig = @import("config").BeaconConfig;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
 const upgradeStateToFulu = @import("../slot/upgrade_state_to_fulu.zig").upgradeStateToFulu;
 const upgradeStateToGloas = @import("../slot/upgrade_state_to_gloas.zig").upgradeStateToGloas;
-const computeDomain = @import("domain.zig").computeDomain;
+const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("signing_root.zig").computeSigningRoot;
 const deposit_module = @import("../block/process_deposit.zig");
 const preVerify = @import("pre_verify_builder_deposits.zig").preVerifyBuilderDepositsPreGloas;
@@ -30,7 +30,7 @@ fn signedDeposit(config: *const BeaconConfig, seed: u8, prefix: u8, amount: u64)
     deposit.withdrawal_credentials[0] = prefix;
     deposit.amount = amount;
     var domain: [32]u8 = undefined;
-    try computeDomain(c.DOMAIN_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain);
+    computeDomain(c.DOMAIN_DEPOSIT, config.chain.GENESIS_FORK_VERSION, c.ZERO_HASH, &domain);
     var signing_root: [32]u8 = undefined;
     try computeSigningRoot(
         ct.phase0.DepositMessage,

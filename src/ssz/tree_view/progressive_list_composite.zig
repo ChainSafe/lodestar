@@ -246,10 +246,11 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
             try self.push(child_view);
         }
 
-        /// Read-only iterator over committed elements. Commit first; pending writes are not
-        /// visible.
+        /// Read-only iterator over committed elements. Commit before creating the iterator.
+        /// Every `next*` method returns null when exhausted.
         pub fn iteratorReadonly(self: *const Self, start_index: usize) ReadonlyIterator {
             std.debug.assert(self.chunks.state.changed.count() == 0);
+            std.debug.assert(self._len == self._orig_len);
             return ReadonlyIterator.init(self, start_index);
         }
 
@@ -268,8 +269,8 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
                 };
             }
 
-            fn nextNode(self: *ReadonlyIterator) !Node.Id {
-                if (self.elem_index >= self.tree_view._orig_len) return error.IndexOutOfBounds;
+            fn nextNode(self: *ReadonlyIterator) !?Node.Id {
+                if (self.elem_index >= self.tree_view._orig_len) return null;
                 if (self.depth_iterator == null or self.elem_index == self.subtree_end) {
                     const subtree = progressive.subtreeIndex(self.elem_index);
                     const start = progressive.subtreeStartChunk(subtree);
@@ -284,8 +285,8 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
             }
 
             /// Get the hash tree root of the next element without constructing a TreeView.
-            pub fn nextRoot(self: *ReadonlyIterator) !*const [32]u8 {
-                const node = try self.nextNode();
+            pub fn nextRoot(self: *ReadonlyIterator) !?*const [32]u8 {
+                const node = try self.nextNode() orelse return null;
                 return node.getRoot(self.tree_view.chunks.state.pool);
             }
 
@@ -295,16 +296,16 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
             else
                 nextValueAlloc;
 
-            fn nextValueFixed(self: *ReadonlyIterator) !ST.Element.Type {
-                const node = try self.nextNode();
+            fn nextValueFixed(self: *ReadonlyIterator) !?ST.Element.Type {
+                const node = try self.nextNode() orelse return null;
                 var value: ST.Element.Type = undefined;
                 try ST.Element.tree.toValue(node, self.tree_view.chunks.state.pool, &value);
                 return value;
             }
 
-            pub fn nextValueWithRoot(self: *ReadonlyIterator) !Self.ValueWithRoot {
+            pub fn nextValueWithRoot(self: *ReadonlyIterator) !?Self.ValueWithRoot {
                 if (comptime !isFixedType(ST.Element)) @compileError("nextValueWithRoot requires a fixed-size element type");
-                const node = try self.nextNode();
+                const node = try self.nextNode() orelse return null;
                 var value: ST.Element.Type = undefined;
                 try ST.Element.tree.toValue(node, self.tree_view.chunks.state.pool, &value);
                 return .{
@@ -313,8 +314,8 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
                 };
             }
 
-            fn nextValueAlloc(self: *ReadonlyIterator, allocator: Allocator) !ST.Element.Type {
-                const node = try self.nextNode();
+            fn nextValueAlloc(self: *ReadonlyIterator, allocator: Allocator) !?ST.Element.Type {
+                const node = try self.nextNode() orelse return null;
                 // Variable-size elements: toValue reads `out` (it resizes embedded ArrayLists),
                 // so initialize it before the call.
                 var value = ST.Element.init;
@@ -328,11 +329,11 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
 
             /// Borrows the value stored inline in a `StructContainerType` element node. Mutating
             /// the list or freeing the node invalidates the pointer.
-            pub fn nextValuePtr(self: *ReadonlyIterator) !*const ST.Element.Type {
+            pub fn nextValuePtr(self: *ReadonlyIterator) !?*const ST.Element.Type {
                 if (comptime !@hasDecl(ST.Element.tree, "getValuePtr")) {
                     @compileError("nextValuePtr requires ST.Element to be a StructContainerType");
                 }
-                const node = try self.nextNode();
+                const node = try self.nextNode() orelse return null;
                 return ST.Element.tree.getValuePtr(node, self.tree_view.chunks.state.pool);
             }
         };
@@ -395,7 +396,7 @@ pub fn ProgressiveListCompositeTreeView(comptime ST: type) type {
             defer self.allocator.free(nodes);
 
             var iterator = self.iteratorReadonly(@min(index, list_length));
-            for (nodes) |*node| node.* = try iterator.nextNode();
+            for (nodes) |*node| node.* = (try iterator.nextNode()).?;
 
             const root = try ST.tree.fromNodes(pool, nodes);
             errdefer pool.unref(root);

@@ -105,3 +105,111 @@ test "blob parameters select latest active entry and share payload bounds" {
         try std.testing.expectEqual(case.count, config.getMaxBlobsPerBlock(case.epoch));
     }
 }
+
+test "computeDomain - domain type is first 4 bytes" {
+    const fork_version = [4]u8{ 0x01, 0x00, 0x00, 0x00 };
+    const genesis_root = @as([32]u8, @splat(0));
+    var domain: [32]u8 = undefined;
+
+    BeaconConfig.computeDomain(DOMAIN_VOLUNTARY_EXIT, fork_version, genesis_root, &domain);
+
+    try std.testing.expectEqualSlices(u8, &DOMAIN_VOLUNTARY_EXIT, domain[0..4]);
+}
+
+test "computeDomain - different domain types produce different domains" {
+    const constants = @import("constants");
+    const fork_version = [4]u8{ 0x01, 0x00, 0x00, 0x00 };
+    const genesis_root = @as([32]u8, @splat(0xAA));
+
+    var domain_a: [32]u8 = undefined;
+    var domain_b: [32]u8 = undefined;
+
+    BeaconConfig.computeDomain(constants.DOMAIN_BEACON_PROPOSER, fork_version, genesis_root, &domain_a);
+    BeaconConfig.computeDomain(constants.DOMAIN_BEACON_ATTESTER, fork_version, genesis_root, &domain_b);
+
+    try std.testing.expect(!std.mem.eql(u8, &domain_a, &domain_b));
+}
+
+test "computeDomain - different fork versions produce different domains" {
+    const DOMAIN_BEACON_PROPOSER = @import("constants").DOMAIN_BEACON_PROPOSER;
+    const genesis_root = @as([32]u8, @splat(0xBB));
+
+    var domain_a: [32]u8 = undefined;
+    var domain_b: [32]u8 = undefined;
+    const version_a = [4]u8{ 0x01, 0x00, 0x00, 0x00 };
+    const version_b = [4]u8{ 0x02, 0x00, 0x00, 0x00 };
+
+    BeaconConfig.computeDomain(DOMAIN_BEACON_PROPOSER, version_a, genesis_root, &domain_a);
+    BeaconConfig.computeDomain(DOMAIN_BEACON_PROPOSER, version_b, genesis_root, &domain_b);
+
+    try std.testing.expectEqualSlices(u8, domain_a[0..4], domain_b[0..4]);
+    try std.testing.expect(!std.mem.eql(u8, domain_a[4..32], domain_b[4..32]));
+}
+
+test "computeForkDataRoot - different inputs produce different roots" {
+    const genesis_root = @as([32]u8, @splat(0xDD));
+    var root_a: [32]u8 = undefined;
+    var root_b: [32]u8 = undefined;
+
+    BeaconConfig.computeForkDataRoot([4]u8{ 0x01, 0x00, 0x00, 0x00 }, genesis_root, &root_a);
+    BeaconConfig.computeForkDataRoot([4]u8{ 0x02, 0x00, 0x00, 0x00 }, genesis_root, &root_b);
+
+    try std.testing.expect(!std.mem.eql(u8, &root_a, &root_b));
+}
+
+test "computeForkDataRoot - matches spec hash_tree_root(ForkData)" {
+    const version = [4]u8{ 0x05, 0x00, 0x00, 0x01 };
+    var genesis_root: [32]u8 = undefined;
+    for (&genesis_root, 0..) |*b, i| b.* = @intCast(i);
+
+    var expected: [32]u8 = undefined;
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    hasher.update(&version);
+    hasher.update(&@as([28]u8, @splat(0)));
+    hasher.update(&genesis_root);
+    hasher.final(&expected);
+
+    var actual: [32]u8 = undefined;
+    BeaconConfig.computeForkDataRoot(version, genesis_root, &actual);
+    try std.testing.expectEqualSlices(u8, &expected, &actual);
+}
+
+test "computeDomain - mainnet deposit domain vector" {
+    const constants = @import("constants");
+    var domain: [32]u8 = undefined;
+    BeaconConfig.computeDomain(constants.DOMAIN_DEPOSIT, .{ 0, 0, 0, 0 }, constants.ZERO_HASH, &domain);
+
+    var expected: [32]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&expected, "03000000f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a9");
+    try std.testing.expectEqualSlices(u8, &expected, &domain);
+}
+
+test "computeDomain - domain type followed by first 28 bytes of fork data root" {
+    const constants = @import("constants");
+    const version = [4]u8{ 0x06, 0x00, 0x00, 0x00 };
+    const genesis_root: [32]u8 = @splat(0x4B);
+
+    var fork_data_root: [32]u8 = undefined;
+    BeaconConfig.computeForkDataRoot(version, genesis_root, &fork_data_root);
+    var domain: [32]u8 = undefined;
+    BeaconConfig.computeDomain(constants.DOMAIN_BEACON_BUILDER, version, genesis_root, &domain);
+
+    try std.testing.expectEqualSlices(u8, &constants.DOMAIN_BEACON_BUILDER, domain[0..4]);
+    try std.testing.expectEqualSlices(u8, fork_data_root[0..28], domain[4..32]);
+}
+
+test "computeDomain - matches domains served by BeaconConfig" {
+    const preset = @import("preset").preset;
+    const domain_type = @import("constants").DOMAIN_BEACON_PROPOSER;
+    const genesis_root: [32]u8 = @splat(9);
+    const chain = @import("networks/mainnet.zig").chain_config.merge(.{ .GLOAS_FORK_EPOCH = 1, .HEZE_FORK_EPOCH = 3 });
+    const config = BeaconConfig.init(chain, genesis_root);
+
+    for ([_]u64{ 0, 1, 3 }) |epoch| {
+        const slot = epoch * preset.SLOTS_PER_EPOCH;
+        var expected: [32]u8 = undefined;
+        BeaconConfig.computeDomain(domain_type, config.forkInfo(slot).version, genesis_root, &expected);
+        const actual = try config.getDomain(epoch, domain_type, slot);
+        try std.testing.expectEqualSlices(u8, &expected, actual);
+    }
+}

@@ -25,15 +25,14 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
 
     try registrations.commit();
     const allocator = cache.allocator;
-    var positions: PqRegistrationPositions = .{ .registrations_len = len };
+    var positions = try PqRegistrationPositions.init(allocator, try state.validatorsCount(), len);
     errdefer positions.deinit(allocator);
-    try positions.positions.appendNTimes(allocator, 0, try state.validatorsCount());
 
     var it = registrations.iteratorReadonly(0);
     for (0..len) |position| {
-        const reg = try it.nextValue();
+        const reg = (try it.nextValuePtr()).?;
         if (positions.get(reg.validator_index) == null) {
-            try positions.set(allocator, reg.validator_index, position);
+            try positions.set(reg.validator_index, position);
         }
     }
 
@@ -42,13 +41,15 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
     return rc;
 }
 
-/// Another state may have allocated the returned positions, so grow them with the allocator of the returned `rc`
 fn mutablePositionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {
     const rc = try positionsRc(fork, cache, state);
-    if (rc.getMutIfUnique() != null) return rc;
+    const validator_count = try state.validatorsCount();
+    if (rc.getMutIfUnique()) |positions| {
+        if (positions.positions.len == validator_count) return rc;
+    }
 
     const allocator = cache.allocator;
-    var copy = try rc.instance.clone(allocator);
+    var copy = try rc.instance.clone(allocator, validator_count);
     errdefer copy.deinit(allocator);
     const copy_rc = try PqRegistrationPositionsRc.create(allocator, copy);
     rc.unref();
@@ -69,10 +70,8 @@ fn addStateRegistrantsUnlocked(
 
     var registrations = try state.inner.get("validator_pq_registrations");
     try registrations.commit();
-    const len = try registrations.length();
     var it = registrations.iteratorReadonly(0);
-    for (0..len) |_| {
-        const reg = try it.nextValue();
+    while (try it.nextValuePtr()) |reg| {
         try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the generation holds for all of them
@@ -153,7 +152,7 @@ pub fn upsertValidatorPqRegistration(
     }
     const position = try registrations.length();
     try registrations.pushValue(&reg);
-    try positions.set(positions_rc.allocator, validator_index, position);
+    try positions.set(validator_index, position);
     positions.registrations_len = position + 1;
 }
 
@@ -177,9 +176,9 @@ pub fn removeValidatorPqRegistration(
     if (position != last_position) {
         try registrations.getValue(undefined, last_position, &reg);
         try registrations.setValue(position, &reg);
-        try positions.set(positions_rc.allocator, reg.validator_index, position);
+        try positions.set(reg.validator_index, position);
     }
-    try positions.set(positions_rc.allocator, validator_index, null);
+    try positions.set(validator_index, null);
     positions.registrations_len = last_position;
 
     if (last_position == 0) {
@@ -203,7 +202,7 @@ pub fn removeBuilderPqRegistration(
 
     var it = registrations.iteratorReadonly(0);
     const position = for (0..len) |i| {
-        const reg = try it.nextValue();
+        const reg = (try it.nextValuePtr()).?;
         if (std.mem.eql(u8, &reg.builder_pubkey, builder_pubkey)) break i;
     } else return;
 
