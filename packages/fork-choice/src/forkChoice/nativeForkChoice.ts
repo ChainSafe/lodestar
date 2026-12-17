@@ -577,7 +577,6 @@ export class NativeForkChoice implements IForkChoice {
         currentSlot: this.fcStore.currentSlot,
       });
     } catch (err) {
-      // Callers run in clock and network handlers with no catch above
       this.logger?.debug("Fast confirmation notify failed", {slot: this.fcStore.currentSlot}, err as Error);
     }
   }
