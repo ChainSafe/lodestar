@@ -1,4 +1,3 @@
-const std = @import("std");
 const Address = @import("udp").Address;
 
 pub const Endpoints = struct {
