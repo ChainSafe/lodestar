@@ -119,6 +119,7 @@ pub fn processSlots(
                 monitor.registerValidatorStatuses(
                     epoch_transition_cache.current_epoch,
                     epoch_transition_cache.flags,
+                    if (epoch_transition_cache.izar != null) epoch_transition_cache.is_active_prev_epoch else null,
                     if (epoch_transition_cache.balances) |balances| balances.items else null,
                 );
             }
