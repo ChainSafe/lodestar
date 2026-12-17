@@ -101,7 +101,7 @@ export async function validateGossipBlock(
   }
 
   if (
-    chain.opts.limitAttesterSlashingIndices &&
+    chain.opts.limitAttesterSlashingIndices !== false &&
     isForkPostGloas(fork) &&
     block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
   ) {

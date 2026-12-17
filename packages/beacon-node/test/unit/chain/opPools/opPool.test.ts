@@ -271,6 +271,7 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
   it("includes an attester slashing that a selected proposer slashing only partially covers", async () => {
     const state = makeState(afterSlot, beaconConfig);
     const chain = makeChain(state, beaconConfig);
+    chain.opts.limitAttesterSlashingIndices = false;
     const proposerSlashing = makeProposerSlashing(afterSlot, afterSlot, beaconConfig);
     const attesterSlashing = makeAttesterSlashing(1, afterSlot, beaconConfig);
     attesterSlashing.attestation1.attestingIndices = [0, 1];

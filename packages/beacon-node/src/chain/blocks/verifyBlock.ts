@@ -64,7 +64,7 @@ export async function verifyBlocksInEpoch(
   const block0 = blocks[0];
   const block0Epoch = computeEpochAtSlot(block0.message.slot);
 
-  if (this.opts.limitAttesterSlashingIndices) {
+  if (this.opts.limitAttesterSlashingIndices !== false) {
     for (const block of blocks) {
       if (
         this.config.getForkSeq(block.message.slot) >= ForkSeq.gloas &&

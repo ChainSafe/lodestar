@@ -31,7 +31,7 @@ export async function validateAttesterSlashing(
   prioritizeBls = false
 ): Promise<[Domain, Domain]> {
   if (
-    chain.opts.limitAttesterSlashingIndices &&
+    chain.opts.limitAttesterSlashingIndices !== false &&
     isForkPostGloas(chain.config.getForkName(chain.clock.currentSlot)) &&
     exceedsAttesterSlashingLimit(attesterSlashing)
   ) {
