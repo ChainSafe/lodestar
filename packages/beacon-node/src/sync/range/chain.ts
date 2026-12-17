@@ -628,6 +628,7 @@ export class SyncChain {
           case DownloadByRangeErrorCode.INVALID_ENVELOPE_SLOT:
           case DownloadByRangeErrorCode.INVALID_CHAIN_SEGMENT:
           case DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS:
+          case DownloadByRangeErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES:
           case DataColumnSidecarErrorCode.INCORRECT_KZG_COMMITMENTS_COUNT:
           case DataColumnSidecarErrorCode.INCORRECT_KZG_PROOF_COUNT:
           case DataColumnSidecarErrorCode.INVALID_KZG_PROOF_BATCH:

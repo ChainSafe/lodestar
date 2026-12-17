@@ -944,14 +944,14 @@ describe("sync / range / batch", async () => {
         expect(batch.getFailedPeers()).not.toContain(peer);
       });
 
-      it("does not blame the peer when local slashing policy prevents import", () => {
+      it("blames the peer for a block over the attester slashing limit", () => {
         const batch = downloadedBatch();
         batch.startProcessing();
         batch.processingError(blockError({code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES}));
 
         expect(batch.failedProcessingAttempts).toHaveLength(1);
-        expect(batch.getPeerAttributableAttempts()).toEqual([]);
-        expect(batch.getFailedPeers()).not.toContain(peer);
+        expect(batch.failedProcessingAttempts[0].peerAttributable).toBe(true);
+        expect(batch.getFailedPeers()).toContain(peer);
       });
 
       it("PARENT_BLOCK_UNKNOWN (segment-boundary gap) => failedProcessingAttempts, NOT peer attributable", () => {

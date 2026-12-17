@@ -2189,10 +2189,7 @@ export class BlockInputSync {
         if (e instanceof DownloadByRootError) {
           const errorCode = e.type.code;
           downloadByRootMetrics?.error.inc({code: errorCode, client: peerClient});
-          if (
-            errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT ||
-            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
-          ) {
+          if (errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT) {
             throw e;
           }
           // Low as in range sync, not Fatal as peers may serve unverified copies of a root with a bad signature
@@ -2200,12 +2197,16 @@ export class BlockInputSync {
             errorCode === DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT ||
             errorCode === DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID ||
             errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER ||
-            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
+            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
           }
           // The block matched the requested root, so every peer would serve the same invalid block
-          if (errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS) {
+          if (
+            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
+          ) {
             throw e;
           }
           excludedPeers.add(peerId);

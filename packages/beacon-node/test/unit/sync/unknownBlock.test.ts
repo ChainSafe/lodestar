@@ -1519,7 +1519,7 @@ describe("UnknownBlockSync", () => {
         return {block, rootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message))};
       }
 
-      it("drops a block signed by its proposer without retrying or reporting the peer", async () => {
+      it("bans the root of a block signed by its proposer and reports the peer", async () => {
         const peer = await getRandPeerIdStr();
         const {block, rootHex} = oversizedBlock(0);
         const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
@@ -1532,7 +1532,11 @@ describe("UnknownBlockSync", () => {
           await vi.advanceTimersByTimeAsync(1_000);
           expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
           expect(processBlock).not.toHaveBeenCalled();
-          expect(reportPeer).not.toHaveBeenCalled();
+          expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+            peer,
+            PeerAction.LowToleranceError,
+            DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
+          );
           expect(pendingBlocks.has(rootHex)).toBe(false);
 
           emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});

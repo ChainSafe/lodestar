@@ -339,7 +339,7 @@ export async function fetchAndValidateBlock({
       });
     }
   }
-  // After the signature check, the peer is only not at fault for a block its proposer signed
+  // After the signature check, so a made-up root is not banned
   if (
     chain.opts.limitAttesterSlashingIndices !== false &&
     isForkPostGloas(fork) &&
