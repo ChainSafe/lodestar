@@ -541,15 +541,12 @@ test "authenticated PING and FINDNODE do not spend challenge credit after global
     try std.testing.expectEqual(types.RejectReason.admission_limited, moved.rejected);
     // Even a valid tag under a known key does not let another node id use this session.
     var unknown_id_packet: [1_280]u8 = undefined;
-    const unknown_id = try packet.encodeOrdinary(&unknown_id_packet, .{
-        .packet = .{
-            .masking_iv = &(@as([16]u8, @splat(0x20))),
-            .recipient_id = &pair.record_b.node_id,
-            .nonce = &(@as([12]u8, @splat(0x30))),
-            .write_key = &(@as([16]u8, @splat(0x55))),
-            .plaintext = try ping.encode(&plaintext_buffer),
-        },
-        .source_id = &(@as([32]u8, @splat(0x77))),
+    const unknown_id = try packet.encodeMessage(&unknown_id_packet, .message, &(@as([32]u8, @splat(0x77))), .{
+        .masking_iv = &(@as([16]u8, @splat(0x20))),
+        .recipient_id = &pair.record_b.node_id,
+        .nonce = &(@as([12]u8, @splat(0x30))),
+        .write_key = &(@as([16]u8, @splat(0x55))),
+        .plaintext = try ping.encode(&plaintext_buffer),
     });
     const wrong_id = try pair.node_b.receive(unknown_id, pair.address_a, 10, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, wrong_id.rejected);
@@ -1147,30 +1144,24 @@ test "challenge admission shares source credit across ports and node identities"
     for (0..Admission.source_quota.burst) |i| {
         source_id[0] = @intCast(i);
         source.ip4.port = @intCast(9_000 + i);
-        const cold = try packet.encodeOrdinary(&cold_buffer, .{
-            .packet = .{
-                .masking_iv = &(@as([16]u8, @splat(@intCast(0x20 + i)))),
-                .recipient_id = &pair.record_b.node_id,
-                .nonce = &(@as([12]u8, @splat(@intCast(0x30 + i)))),
-                .write_key = &(@as([16]u8, @splat(0x40))),
-                .plaintext = "ping",
-            },
-            .source_id = &source_id,
+        const cold = try packet.encodeMessage(&cold_buffer, .message, &source_id, .{
+            .masking_iv = &(@as([16]u8, @splat(@intCast(0x20 + i)))),
+            .recipient_id = &pair.record_b.node_id,
+            .nonce = &(@as([12]u8, @splat(@intCast(0x30 + i)))),
+            .write_key = &(@as([16]u8, @splat(0x40))),
+            .plaintext = "ping",
         });
         const outcome = try pair.node_b.receive(cold, source, 0, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), outcome.accepted.packet_length);
     }
     source_id[0] += 1;
     source.ip4.port += 1;
-    const extra = try packet.encodeOrdinary(&cold_buffer, .{
-        .packet = .{
-            .masking_iv = &(@as([16]u8, @splat(0x70))),
-            .recipient_id = &pair.record_b.node_id,
-            .nonce = &(@as([12]u8, @splat(0x71))),
-            .write_key = &(@as([16]u8, @splat(0x40))),
-            .plaintext = "ping",
-        },
-        .source_id = &source_id,
+    const extra = try packet.encodeMessage(&cold_buffer, .message, &source_id, .{
+        .masking_iv = &(@as([16]u8, @splat(0x70))),
+        .recipient_id = &pair.record_b.node_id,
+        .nonce = &(@as([12]u8, @splat(0x71))),
+        .write_key = &(@as([16]u8, @splat(0x40))),
+        .plaintext = "ping",
     });
     const limited = try pair.node_b.receive(extra, source, 249, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
