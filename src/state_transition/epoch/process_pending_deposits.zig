@@ -79,12 +79,14 @@ pub fn processPendingDeposits(
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
             is_validator_withdrawn = try validator.get("withdrawable_epoch") < next_epoch;
         } else if (comptime fork.gte(.izar)) {
-            is_validator_exited = izar.isLegacyPubkey(&deposit.pubkey) and
-                deposit.withdrawal_credentials[0] != c.BLS_WITHDRAWAL_PREFIX and
-                for (deposits_to_apply[0..deposits_to_apply_count]) |*other| {
-                    if (std.mem.eql(u8, &other.pubkey, &deposit.pubkey) and
-                        std.mem.eql(u8, &other.withdrawal_credentials, &deposit.withdrawal_credentials)) break true;
-                } else false;
+            // The first deposit of this walk that adds the validator decides: it is added exited if that deposit
+            // names a BLS public key, whichever way this deposit names it
+            const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
+            is_validator_exited = for (deposits_to_apply[0..deposits_to_apply_count]) |*other| {
+                if (other.withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) continue;
+                const other_pubkey = izar.computeDepositPubkey(&other.pubkey, &other.withdrawal_credentials);
+                if (std.mem.eql(u8, &other_pubkey, &pubkey)) break izar.isLegacyPubkey(&other.pubkey);
+            } else false;
         }
 
         if (is_validator_withdrawn) {
