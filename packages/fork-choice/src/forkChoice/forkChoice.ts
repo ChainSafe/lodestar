@@ -2469,8 +2469,8 @@ export class ForkChoice implements IForkChoice {
 
   private createFastConfirmationContext(): FastConfirmationContext {
     const confirmationByzantineThreshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (!confirmationByzantineThreshold) {
-      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be set to use fast confirmation");
+    if (!(confirmationByzantineThreshold >= 1 && confirmationByzantineThreshold <= 100)) {
+      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
     }
 
     return {
