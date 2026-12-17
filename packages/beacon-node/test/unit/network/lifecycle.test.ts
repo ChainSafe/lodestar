@@ -239,6 +239,7 @@ describe("operation publication topic", () => {
         FULU_FORK_EPOCH: 4,
         GLOAS_FORK_EPOCH: gloasForkEpoch,
         HEZE_FORK_EPOCH: Infinity,
+        GAS_LIMIT_SCHEDULE: [],
       },
       new Uint8Array(32)
     );

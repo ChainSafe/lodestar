@@ -405,8 +405,9 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   /**
-   * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is; the store takes
-   * it as an argument rather than a tick, so its clock and head cache stay where they are.
+   * Spec `get_proposer_head`. Fork choice is first brought to `slot` if it is behind. `msFromSlot`
+   * is how far into `slot` the proposer is; the store takes it as an argument rather than a tick,
+   * so from there its clock and head cache stay where they are.
    */
   getProposerHead(
     headBlock: ProtoBlock,
@@ -831,7 +832,7 @@ export class NativeForkChoice implements IForkChoice {
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
-    currentSlot: Slot,
+    _currentSlot: Slot,
     executionStatus: BlockExecutionStatus,
     dataAvailabilityStatus: DataAvailabilityStatus
   ): ProtoBlock {
@@ -942,7 +943,7 @@ export class NativeForkChoice implements IForkChoice {
       stateRoot: toRootHex(block.stateRoot),
       timeliness,
       ptcTimeliness,
-      importedTimely: currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
+      importedTimely: this.fcStore.currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
       proposerIndex: block.proposerIndex,
 
       justifiedEpoch: justifiedCheckpoint.epoch,
