@@ -69,8 +69,8 @@ pub fn init(self: *SessionStore, allocator: std.mem.Allocator, config: Config) I
         return error.InvalidTimeout;
     if (config.session_capacity == 0 or config.session_capacity > session_capacity_max)
         return error.InvalidCapacity;
-    if (config.challenge_capacity == 0 or config.challenge_capacity > challenge_capacity_max)
-        return error.InvalidCapacity;
+    std.debug.assert(config.challenge_capacity > 0);
+    std.debug.assert(config.challenge_capacity <= challenge_capacity_max);
 
     var sessions: SessionMap = .empty;
     errdefer sessions.deinit(allocator);

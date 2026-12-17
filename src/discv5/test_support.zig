@@ -161,7 +161,6 @@ pub fn seed(value: u8) [std.Random.DefaultCsprng.secret_seed_length]u8 {
 pub fn engineConfig() Engine.Config {
     return .{
         .session_capacity = 4,
-        .challenge_capacity = 4,
         .call_capacity = 4,
         .call_timeout_ms = 100,
         .challenge_timeout_ms = 100,

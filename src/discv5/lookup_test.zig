@@ -380,7 +380,6 @@ fn initEngine() !Engine {
     var core: Engine = undefined;
     try core.init(std.testing.allocator, key, local_record, .{
         .session_capacity = 8,
-        .challenge_capacity = 4,
         .call_capacity = 8,
         .call_timeout_ms = 100,
         .challenge_timeout_ms = 100,

@@ -43,10 +43,6 @@ test "session store rejects zero and excessive configured capacities" {
         error.InvalidCapacity,
         table.init(std.testing.allocator, config(SessionStore.session_capacity_max + 1, 1)),
     );
-    try std.testing.expectError(
-        error.InvalidCapacity,
-        table.init(std.testing.allocator, config(1, SessionStore.challenge_capacity_max + 1)),
-    );
 }
 
 test "nonce counter wraps and keeps the session" {

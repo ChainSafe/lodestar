@@ -124,8 +124,6 @@ pub const Scratch = struct {
 
 pub const Config = struct {
     session_capacity: usize = 1_024,
-    /// Ceiling; storage is derived from the challenge admission rate and timeout.
-    challenge_capacity: usize = SessionStore.challenge_capacity_max,
     call_capacity: usize = 64,
     call_timeout_ms: u64 = 1_000,
     challenge_timeout_ms: u64 = 1_000,
@@ -146,10 +144,9 @@ pub fn init(
     seed: *const [std.Random.DefaultCsprng.secret_seed_length]u8,
 ) InitError!void {
     if (config.call_timeout_ms == 0) return error.InvalidTimeout;
-    // The clamp below would hide an oversized ceiling from the session store's own check.
-    if (config.challenge_capacity > SessionStore.challenge_capacity_max) return error.InvalidCapacity;
+    // Admission bounds how many challenges can be pending before the first one times out.
     const challenge_capacity: usize = @intCast(@min(
-        config.challenge_capacity,
+        SessionStore.challenge_capacity_max,
         Admission.global_quota.maximumDuring(config.challenge_timeout_ms),
     ));
     try self.channel.init(allocator, local_key, local_record, .{

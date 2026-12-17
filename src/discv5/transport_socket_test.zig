@@ -229,7 +229,6 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     const io = std.testing.io;
     const config = Engine.Config{
         .session_capacity = 4,
-        .challenge_capacity = 4,
         .call_capacity = 4,
         .call_timeout_ms = 1_000,
         .challenge_timeout_ms = 1_000,

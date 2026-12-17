@@ -618,13 +618,12 @@ test "alternate session read key authenticates without spoofable admission credi
     try std.testing.expectEqual(@as(usize, 0), pair.node_b.channel.sessions.challenges.items.len);
 }
 
-test "engine derives challenge storage from quotas and lifetime within the configured ceiling" {
+test "engine derives challenge storage from quotas and lifetime" {
     const key = try keyPair(0x11);
     const record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
     for ([_]struct { config: Engine.Config, expected: usize }{
         .{ .config = .{}, .expected = 40 },
         .{ .config = .{ .challenge_timeout_ms = 1_001 }, .expected = 41 },
-        .{ .config = .{ .challenge_capacity = 8 }, .expected = 8 },
     }) |case| {
         var engine: Engine = undefined;
         try engine.init(std.testing.allocator, key, record, case.config, &test_support.seed(1));
@@ -772,20 +771,6 @@ test "engine configuration rejects zero retention windows" {
         error.InvalidTimeout,
         node.init(std.testing.allocator, key, local_record, config, &test_support.seed(1)),
     );
-}
-
-test "engine configuration rejects a challenge ceiling beyond the store maximum" {
-    const key = try keyPair(0x11);
-    const local_record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
-    var node: Engine = undefined;
-    for ([_]usize{ 0, engine_session.challenge_capacity_max + 1 }) |capacity| {
-        var config = engineConfig();
-        config.challenge_capacity = capacity;
-        try std.testing.expectError(
-            error.InvalidCapacity,
-            node.init(std.testing.allocator, key, local_record, config, &test_support.seed(1)),
-        );
-    }
 }
 
 test "stale session recovery delivers the failed call handle" {
@@ -1151,7 +1136,7 @@ test "challenge admission shares source credit across ports and node identities"
     try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
     const refilled = try pair.node_b.receive(extra, source, 250, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), refilled.accepted.packet_length);
-    try std.testing.expectEqual(@as(usize, engineConfig().challenge_capacity), pair.node_b.channel.sessions.challenges.items.len);
+    try std.testing.expectEqual(@as(usize, Admission.source_quota.burst) + 1, pair.node_b.channel.sessions.challenges.items.len);
 }
 
 test "handshakes for another endpoint or a consumed challenge are unexpected" {

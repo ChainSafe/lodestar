@@ -29,7 +29,6 @@ const Nodes = struct {
             record.* = try enr.Record.initTrusted(&key, 1, loopback(last, transport.sockets.localAddress().port()));
             try transport.init(std.testing.allocator, io, transport.sockets, key, record.*, .{
                 .session_capacity = 4,
-                .challenge_capacity = 4,
                 .call_capacity = 4,
                 .call_timeout_ms = 1_000,
                 .challenge_timeout_ms = 1_000,
