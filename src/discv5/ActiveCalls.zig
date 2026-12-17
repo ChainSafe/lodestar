@@ -1,4 +1,5 @@
-//! In-flight requests, at most one per Endpoint.
+//! Fixed-size table (64 slots by default) that keeps track of every UDP request our node has sent
+//! and is still waiting for a reply to.
 
 const std = @import("std");
 const enr = @import("identity/enr.zig");
