@@ -5,16 +5,12 @@ const types = @import("types.zig");
 const reqresp = @import("reqresp/protocol.zig");
 const capability = @import("capabilities.zig");
 const meshsub = @import("gossipsub/protocol.zig");
-const Version = meshsub.Version;
 
 pub const Router = struct {
     negotiator: Negotiator,
     supported: [capability.protocol_count]Negotiator.Protocol = undefined,
     supported_count: u8 = 0,
-    available: capability.Set,
-    active_capabilities: capability.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() },
-    meshsub_versions: [3]Version = undefined,
-    meshsub_versions_count: u8,
+    active_capabilities: capability.Directional = .{ .receive = .{}, .request = .{} },
     meshsub_candidates: [3]Negotiator.Protocol = undefined,
     meshsub_count: u8 = 0,
     /// The negotiator's results that `pump` translates. A field rather than a local so
@@ -36,7 +32,7 @@ pub const Router = struct {
         result: union(enum) { ready: Selection, rejected, failed: Negotiator.Failure },
     };
 
-    pub const Error = Negotiator.Error || error{ InvalidCapabilities, ProtocolDisabled };
+    pub const Error = Negotiator.Error || error{ProtocolDisabled};
     pub const Options = struct {
         capabilities: ?capability.Directional = null,
         negotiations_max: u16 = Negotiator.negotiations_max_default,
@@ -44,7 +40,6 @@ pub const Router = struct {
         outbound_reserved: ?u16 = null,
         inbound_per_connection_max: u16 = 16,
         inbound_connections: u16 = 0,
-        meshsub_versions: []const Version = &meshsub.versions,
 
         fn negotiation(options: Options) Negotiator.Options {
             return .{
@@ -58,15 +53,6 @@ pub const Router = struct {
     };
 
     pub fn validateOptions(options: Options) Error!void {
-        if (options.meshsub_versions.len == 0 or options.meshsub_versions.len > 3) {
-            return error.InvalidLimits;
-        }
-        for (options.meshsub_versions, 0..) |version, index| {
-            for (options.meshsub_versions[0..index]) |prior| {
-                if (version == prior) return error.InvalidLimits;
-            }
-        }
-        if (options.capabilities) |active| try validateSet(availableFor(options), active);
         try Negotiator.validateOptions(options.negotiation());
     }
 
@@ -74,12 +60,7 @@ pub const Router = struct {
         try validateOptions(options);
         var negotiator = try Negotiator.init(allocator, options.negotiation());
         errdefer negotiator.deinit();
-        var router: Router = .{
-            .negotiator = negotiator,
-            .available = availableFor(options),
-            .meshsub_versions_count = @intCast(options.meshsub_versions.len),
-        };
-        @memcpy(router.meshsub_versions[0..options.meshsub_versions.len], options.meshsub_versions);
+        var router: Router = .{ .negotiator = negotiator };
         router.setCapabilities(initialCapabilities(options));
         return router;
     }
@@ -89,30 +70,12 @@ pub const Router = struct {
         self.* = undefined;
     }
 
-    fn availableFor(options: Options) capability.Set {
-        var available: capability.Set = .initEmpty();
-        available.insert(.identify);
-        for (std.enums.values(reqresp.Protocol)) |which| available.insert(.{ .reqresp = which });
-        for (options.meshsub_versions) |version| available.insert(.{ .meshsub = version });
-        return available;
-    }
-
     pub fn initialCapabilities(options: Options) capability.Directional {
-        const available = availableFor(options);
-        return options.capabilities orelse .{ .receive = available, .request = available };
-    }
-
-    fn validateSet(available: capability.Set, active: capability.Directional) error{InvalidCapabilities}!void {
-        if ((active.receive.bits | active.request.bits) & ~available.bits != 0) return error.InvalidCapabilities;
-    }
-
-    pub fn validateCapabilities(self: *const Router, active: capability.Directional) error{InvalidCapabilities}!void {
-        try validateSet(self.available, active);
+        return options.capabilities orelse .{ .receive = .{ .bits = .full }, .request = .{ .bits = .full } };
     }
 
     /// Applies to unselected proposals; accepted streams retain their protocol.
     pub fn setCapabilities(self: *Router, active: capability.Directional) void {
-        self.validateCapabilities(active) catch unreachable;
         self.active_capabilities = active;
         self.supported_count = 0;
         self.meshsub_count = 0;
@@ -122,7 +85,7 @@ pub const Router = struct {
                 self.supported_count += 1;
             }
         }
-        for (self.meshsub_versions[0..self.meshsub_versions_count]) |version| {
+        for (meshsub.versions) |version| {
             const protocol: Protocol = .{ .meshsub = version };
             if (active.receive.contains(protocol)) {
                 self.supported[self.supported_count] = descriptor(protocol);
@@ -137,7 +100,7 @@ pub const Router = struct {
             self.supported[self.supported_count] = descriptor(.identify);
             self.supported_count += 1;
         }
-        std.debug.assert(self.supported_count == active.receive.count());
+        std.debug.assert(self.supported_count == active.receive.bits.count());
     }
 
     pub fn capabilities(self: *const Router) capability.Directional {
