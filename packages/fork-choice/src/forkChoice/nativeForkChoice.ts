@@ -570,11 +570,15 @@ export class NativeForkChoice implements IForkChoice {
       this.logger?.debug("Fast confirmation produced root not in fork choice", {confirmedRoot});
       return;
     }
-    this.fcStore.notifyFastConfirmation?.({
-      block: confirmedRoot,
-      slot: confirmedBlock.slot,
-      currentSlot: this.fcStore.currentSlot,
-    });
+    try {
+      this.fcStore.notifyFastConfirmation?.({
+        block: confirmedRoot,
+        slot: confirmedBlock.slot,
+        currentSlot: this.fcStore.currentSlot,
+      });
+    } catch (e) {
+      this.logger?.debug("Fast confirmation notify failed", {slot: this.fcStore.currentSlot}, e as Error);
+    }
   }
 
   /** Returns whether it recomputed the head */
