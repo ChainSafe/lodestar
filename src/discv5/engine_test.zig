@@ -114,23 +114,25 @@ const Pair = struct {
         started: Engine.StartResult,
         request: *const Engine.AuthenticatedRequest,
     ) !void {
-        var response: OutboundResponse = .{};
+        var response: OutboundResponse = undefined;
         try self.node_b.prepareResponse(request, &response);
+        try std.testing.expectEqual(@as(u8, 1), response.packetCount());
         var too_small: [1]u8 = undefined;
         try std.testing.expectError(
             error.BufferTooSmall,
-            self.node_b.encodeNextResponse(
+            self.node_b.encodeResponsePacket(
                 &too_small,
                 &response,
+                0,
                 6,
             ),
         );
-        try std.testing.expect(!response.complete());
-        const length = (try self.node_b.encodeNextResponse(
+        const length = try self.node_b.encodeResponsePacket(
             &self.b_to_a,
             &response,
+            0,
             6,
-        )).?;
+        );
         const response_packet = try packet.decode(
             self.b_to_a[0..length],
             &self.record_a.node_id,
@@ -141,12 +143,6 @@ const Pair = struct {
             &.{ 0, 0, 0, 1 },
             response_packet.static_header.nonce[0..4],
         );
-        try std.testing.expect(response.complete());
-        try std.testing.expect((try self.node_b.encodeNextResponse(
-            &self.b_to_a,
-            &response,
-            6,
-        )) == null);
         const completed = try self.node_a.receive(self.b_to_a[0..length], self.address_b, 7, &self.scratch_a, &self.a_to_b);
         try std.testing.expect(completed.accepted.event == .response);
         try std.testing.expect(completed.accepted.event.response.matched.terminal);
@@ -307,9 +303,10 @@ test "inbound authentication retains contacts without verifying liveness or chan
     const received = try pair.node_a.receive(pair.b_to_a[0..started.packet_length], pair.address_b, 9, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqual(@as(?u64, 7), pair.node_a.routing.get(&pair.record_b.node_id).?.last_verified_ms);
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     try pair.node_a.prepareResponse(&received.accepted.event.request, &response);
-    const length = (try pair.node_a.encodeNextResponse(&pair.a_to_b, &response, 10)).?;
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const length = try pair.node_a.encodeResponsePacket(&pair.a_to_b, &response, 0, 10);
     const completed = try pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 11, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);
     const verified = pair.node_b.routing.get(&pair.record_a.node_id).?;
@@ -348,17 +345,18 @@ test "paired engines return the local record for FINDNODE distance zero" {
     );
     const received = try pair.node_a.receive(pair.b_to_a[0..started.packet_length], pair.address_b, 9, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received.accepted.event == .request);
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     try pair.node_a.prepareResponse(
         &received.accepted.event.request,
         &response,
     );
-    const response_length = (try pair.node_a.encodeNextResponse(
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const response_length = try pair.node_a.encodeResponsePacket(
         &pair.a_to_b,
         &response,
+        0,
         10,
-    )).?;
-    try std.testing.expect(response.complete());
+    );
     const completed = try pair.node_b.receive(pair.a_to_b[0..response_length], pair.address_a, 11, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(completed.accepted.event == .response);
     try std.testing.expectEqual(
@@ -392,10 +390,10 @@ test "paired engines answer FINDNODE after skipping invalid distances" {
         const received = try pair.node_a.receive(pair.b_to_a[0..sealed.packet_length], pair.address_b, 3, &pair.scratch_a, &pair.a_to_b);
         try std.testing.expect(received == .accepted);
         try std.testing.expectEqualSlices(u16, case.distances, received.accepted.event.request.message.find_node.distances);
-        var response: OutboundResponse = .{};
+        var response: OutboundResponse = undefined;
         try pair.node_a.prepareResponse(&received.accepted.event.request, &response);
-        const length = (try pair.node_a.encodeNextResponse(&pair.a_to_b, &response, 4)).?;
-        try std.testing.expect(response.complete());
+        try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+        const length = try pair.node_a.encodeResponsePacket(&pair.a_to_b, &response, 0, 4);
         const completed = try pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch_b, &pair.b_to_a);
         try std.testing.expect(completed == .accepted);
         const result = completed.accepted.event.response;
@@ -976,9 +974,10 @@ test "receiver session expiry is recovered by a new handshake that completes the
     const received = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], pair.address_a, 1_009, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     try pair.node_b.prepareResponse(&received.accepted.event.request, &response);
-    const length = (try pair.node_b.encodeNextResponse(&pair.b_to_a, &response, 1_010)).?;
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const length = try pair.node_b.encodeResponsePacket(&pair.b_to_a, &response, 0, 1_010);
     const completed = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 1_011, &pair.scratch_a, &pair.a_to_b);
     const matched = completed.accepted.event.response.matched;
     try std.testing.expectEqual(started.handle, matched.handle);
@@ -1095,9 +1094,10 @@ test "receive completes recovery inline and resends the same challenge" {
     try std.testing.expect(authenticated == .accepted);
     try std.testing.expect(authenticated.accepted.event == .request);
 
-    var pending: OutboundResponse = .{};
+    var pending: OutboundResponse = undefined;
     try pair.node_b.prepareResponse(&authenticated.accepted.event.request, &pending);
-    const pong_len = (try pair.node_b.encodeNextResponse(&pair.b_to_a, &pending, 6)).?;
+    try std.testing.expectEqual(@as(u8, 1), pending.packetCount());
+    const pong_len = try pair.node_b.encodeResponsePacket(&pair.b_to_a, &pending, 0, 6);
     const completed = try pair.node_a.receive(pair.b_to_a[0..pong_len], pair.address_b, 7, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(completed == .accepted);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);

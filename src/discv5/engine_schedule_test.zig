@@ -57,10 +57,10 @@ const Network = struct {
         out.length = accepted.packet_length;
         switch (accepted.event) {
             .request => |request| {
-                var response: OutboundResponse = .{};
+                var response: OutboundResponse = undefined;
                 try self.nodes[recipient].prepareResponse(&request, &response);
-                out.length = (try self.nodes[recipient].encodeNextResponse(&out.bytes, &response, now_ms)).?;
-                try std.testing.expect(response.complete());
+                try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+                out.length = try self.nodes[recipient].encodeResponsePacket(&out.bytes, &response, 0, now_ms);
             },
             .response => |response| {
                 try std.testing.expectEqual(self.handle, response.matched.handle);

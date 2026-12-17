@@ -242,7 +242,7 @@ const Swarm = struct {
             key_seed += 1;
             self.initialized += 1;
             node.scratch = .{};
-            node.response = .{};
+            node.response = undefined;
         }
         const observer = &self.nodes[0];
         for (self.nodes[1..], 1..) |*peer, index| {
@@ -292,8 +292,8 @@ const Swarm = struct {
                 .none, .response, .failed => {},
                 .request => |*request| {
                     try node.core.prepareResponse(request, &node.response);
-                    for (0..types.findnode_response_packets_max) |_| {
-                        const length = try node.core.encodeNextResponse(&out, &node.response, self.now_ms) orelse break;
+                    for (0..node.response.packetCount()) |index| {
+                        const length = try node.core.encodeResponsePacket(&out, &node.response, @intCast(index), self.now_ms);
                         self.reply(datagram, out[0..length]);
                     }
                 },
