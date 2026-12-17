@@ -5,6 +5,7 @@ import {
   MIN_ATTESTATION_INCLUSION_DELAY,
   SLOTS_PER_EPOCH,
   SLOTS_PER_HISTORICAL_ROOT,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   IBeaconStateView,
@@ -740,12 +741,25 @@ export function createValidatorMonitor(
         return;
       }
 
+      // From Izar only the attesting set of an epoch has an attestation duty in it
+      let prevEpochAttesters: Set<ValidatorIndex> | null = null;
+      if (isForkPostIzar(config.getForkName(computeStartSlotAtEpoch(prevEpoch)))) {
+        const {core, orbit} = headState.getAttestingSet(prevEpoch);
+        prevEpochAttesters = new Set(core);
+        for (const index of orbit) {
+          prevEpochAttesters.add(index);
+        }
+      }
+
       // On-chain attestation summary of prevEpoch. Reads only the epoch summaries filled by
       // registerAttestationInBlock(), so it works with both TS and native state transition.
       if (prevEpoch > lastAttestationSummaryEpoch) {
         lastAttestationSummaryEpoch = prevEpoch;
 
-        for (const monitoredValidator of validators.values()) {
+        for (const [index, monitoredValidator] of validators.entries()) {
+          if (prevEpochAttesters?.has(index) === false) {
+            continue;
+          }
           const prevEpochSummary = monitoredValidator.summaries.get(prevEpoch);
           const attestationCorrectHead = prevEpochSummary?.attestationCorrectHead;
           if (attestationCorrectHead !== null && attestationCorrectHead !== undefined) {
@@ -781,6 +795,9 @@ export function createValidatorMonitor(
 
         // Check attestation performance
         for (const [index, validator] of validators.entries()) {
+          if (prevEpochAttesters?.has(index) === false) {
+            continue;
+          }
           const flags = parseParticipationFlags(headState.getPreviousEpochParticipation(index));
           const attestationSummary = validator.attestations.get(prevEpoch)?.get(prevEpochTargetRoot);
           const summary = renderAttestationSummary(config, prevEpochFork, rootCache, attestationSummary, flags);
