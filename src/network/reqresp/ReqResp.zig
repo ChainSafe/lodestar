@@ -34,7 +34,7 @@ const DeadlineHeap = @import("../deadline_heap.zig").DeadlineHeap;
 const route_invariant = @import("route_invariant.zig");
 
 const assert = std.debug.assert;
-const Handle = Engine.Handle;
+const Handle = Engine.ConnectionHandle;
 const StreamHandle = Engine.StreamHandle;
 const Protocol = protocol_mod.Protocol;
 const Now = types.Now;

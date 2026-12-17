@@ -112,7 +112,7 @@ const TransportPair = struct {
     pair: support.Pair = .{},
     client: Endpoint = undefined,
     server: Endpoint = undefined,
-    handles: struct { client: Engine.Handle, server: Engine.Handle } = undefined,
+    handles: struct { client: Engine.ConnectionHandle, server: Engine.ConnectionHandle } = undefined,
 
     fn init(self: *TransportPair, client: reqresp.Options, server: reqresp.Options, client_control: reqresp.Options, server_control: reqresp.Options) !void {
         const defaults: Engine.Limits = .{};
@@ -254,7 +254,7 @@ pub const Pair = struct {
         return self.openRawOn(self.shared.handles.client, which);
     }
 
-    pub fn openRawOn(self: *Pair, conn: Engine.Handle, which: protocol.Protocol) !Engine.StreamHandle {
+    pub fn openRawOn(self: *Pair, conn: Engine.ConnectionHandle, which: protocol.Protocol) !Engine.StreamHandle {
         const stream = try self.shared.pair.client.openStream(conn);
         var dialer = try multistream.Dialer.init(which.id());
         var bytes: [2 * multistream.message_length_max]u8 = undefined;

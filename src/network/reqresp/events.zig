@@ -3,7 +3,7 @@ const codec = @import("codec.zig");
 const constants = @import("constants.zig");
 const Negotiator = @import("../negotiate.zig").Negotiator;
 const types = @import("../types.zig");
-const Handle = types.Handle;
+const Handle = types.ConnectionHandle;
 const Protocol = @import("protocol.zig").Protocol;
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 

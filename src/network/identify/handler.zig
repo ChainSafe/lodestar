@@ -60,7 +60,7 @@ pub const Handler = struct {
     pub const Failure = enum { negotiation, malformed, timeout, reset, transport, shutdown };
     pub const Result = struct {
         peer: PeerRef,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         outcome: union(enum) { success: codec.Metadata, failed: Failure },
     };
     pub const InitError = std.mem.Allocator.Error || error{InvalidLimits};
@@ -183,7 +183,7 @@ pub const Handler = struct {
         return self.inbound.len * @sizeOf(Inbound) + self.outbound.len * @sizeOf(Outbound);
     }
 
-    pub fn start(self: *Handler, router: *Router, engine: *Engine, peer: PeerRef, conn: Engine.Handle, now: types.Now) StartError!void {
+    pub fn start(self: *Handler, router: *Router, engine: *Engine, peer: PeerRef, conn: Engine.ConnectionHandle, now: types.Now) StartError!void {
         if (self.stopped) return error.Stopped;
         for (self.outbound) |*slot| if (slot.stream) |stream| {
             if (std.meta.eql(stream.conn, conn)) return error.PeerLimit;
@@ -224,7 +224,7 @@ pub const Handler = struct {
         engine.bindStream(stream, .{ .owner = .identify, .row = @intCast(row) }) catch {};
     }
 
-    fn closeConnection(self: *Handler, engine: *Engine, conn: Engine.Handle) void {
+    fn closeConnection(self: *Handler, engine: *Engine, conn: Engine.ConnectionHandle) void {
         for (self.inbound) |*slot| if (slot.stream) |stream| {
             if (std.meta.eql(stream.conn, conn)) {
                 slot.close(engine);

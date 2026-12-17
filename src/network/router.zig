@@ -151,7 +151,7 @@ pub const Router = struct {
     pub fn beginOutbound(
         self: *Router,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         protocol: Protocol,
         now: types.Now,
     ) Error!Engine.StreamHandle {
@@ -164,7 +164,7 @@ pub const Router = struct {
     pub fn beginReqRespTimed(
         self: *Router,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         protocol: reqresp.Protocol,
         now: types.Now,
         timeout: std.Io.Duration,
@@ -178,7 +178,7 @@ pub const Router = struct {
     pub fn beginMeshsub(
         self: *Router,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         now: types.Now,
     ) Error!Engine.StreamHandle {
         if (self.meshsub_count == 0) return error.ProtocolDisabled;

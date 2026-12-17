@@ -9,7 +9,7 @@ const DeadlineHeap = @import("deadline_heap.zig").DeadlineHeap;
 const limits = @import("quic/limits.zig");
 
 const assert = std.debug.assert;
-const Handle = Engine.Handle;
+const Handle = Engine.ConnectionHandle;
 const StreamHandle = Engine.StreamHandle;
 const StreamError = Engine.StreamError;
 

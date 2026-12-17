@@ -272,7 +272,7 @@ test "reqresp bounds application requests per connection across protocols" {
 
 const Engine = @import("../quic/Engine.zig");
 
-fn inboundStream(pair: *support.Pair, conn: Engine.Handle) !Engine.StreamHandle {
+fn inboundStream(pair: *support.Pair, conn: Engine.ConnectionHandle) !Engine.StreamHandle {
     const stream = try pair.client.openStream(conn);
     try std.testing.expectEqual(1, try pair.client.write(stream, &.{0}, false));
     try pair.pump();
@@ -408,7 +408,7 @@ test "reqresp available slots preserve admission rollback" {
         requests.cancelAll(&pair.client, &router, pair.now);
         std.testing.allocator.free(sinks);
     }
-    const dead = Engine.Handle{
+    const dead = Engine.ConnectionHandle{
         .index = handles.client.index,
         .generation = handles.client.generation + 1,
     };
@@ -515,7 +515,7 @@ test "reqresp reserved physical sinks admit full native control wave and recycle
 
 const ControlRequest = struct { stream: Engine.StreamHandle, incoming: @FieldType(rr.Event, "request") };
 
-fn receiveControlRequest(pair: *support.Pair, requests: *rr, router: *Router, conn: Engine.Handle, bytes: *const [status_size]u8) !ControlRequest {
+fn receiveControlRequest(pair: *support.Pair, requests: *rr, router: *Router, conn: Engine.ConnectionHandle, bytes: *const [status_size]u8) !ControlRequest {
     const stream = try pair.client.openStream(conn);
     var wire: [codec.encodedLengthMax(status_size)]u8 = undefined;
     const encoded = try codec.encodeRequest(bytes, &wire);
