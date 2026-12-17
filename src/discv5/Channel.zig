@@ -63,8 +63,8 @@ pub const HandshakeArgs = struct {
 };
 
 pub const Scratch = struct {
-    packet_decode: packet.DecodeScratch = .{},
-    packet_decrypt: packet.DecryptScratch = .{},
+    associated_data: [constants.associated_data_size_max]u8 = undefined,
+    plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined,
 };
 
 const Identity = struct {
@@ -164,18 +164,18 @@ pub fn sealEstablished(
 }
 
 /// Unmasks and structurally validates one datagram. Never proves sender identity; the result
-/// borrows `raw` and `scratch.packet_decode` until either is reused.
+/// borrows `raw` and `scratch.associated_data` until either is reused.
 pub fn decode(
     self: *const Channel,
     raw: []const u8,
     scratch: *Scratch,
 ) packet.Error!packet.Packet {
-    return packet.decode(raw, &self.local_record.node_id, &scratch.packet_decode);
+    return packet.decode(raw, &self.local_record.node_id, &scratch.associated_data);
 }
 
 /// Attempts ordinary session authentication on a decoded `.message` packet using the primary
 /// or alternate read key. A miss performs no handshake work and creates no challenge.
-/// Plaintext borrows `scratch.packet_decrypt` until the next decrypt; success refreshes the session.
+/// Plaintext borrows `scratch.plaintext` until the next decrypt; success refreshes the session.
 pub fn openOrdinary(
     self: *Channel,
     decoded: *const packet.Packet,
@@ -183,16 +183,15 @@ pub fn openOrdinary(
     now_ms: u64,
     scratch: *Scratch,
 ) ?Authenticated {
-    const ordinary = decoded.form.message;
-    const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
+    const peer: types.Endpoint = .{ .node_id = decoded.form.message, .address = from };
     const session = self.sessions.get(peer) orelse return null;
     const plaintext = packet.decrypt(
         decoded,
         &session.value.read_key,
-        &scratch.packet_decrypt,
+        &scratch.plaintext,
     ) catch retry: {
         const alternate_key = if (session.alternate_read_key) |*key| key else return null;
-        break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch return null;
+        break :retry packet.decrypt(decoded, alternate_key, &scratch.plaintext) catch return null;
     };
     const refreshed = self.sessions.refresh(peer, now_ms);
     std.debug.assert(refreshed);
@@ -308,7 +307,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
 
 /// Verifies a decoded `.handshake` packet against `pending`, the live challenge for its sender,
 /// derives and installs the new session, and decrypts the carried request. Plaintext borrows
-/// `scratch.packet_decrypt` until the next decrypt.
+/// `scratch.plaintext` until the next decrypt.
 pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,
@@ -342,7 +341,7 @@ pub fn receiveHandshake(
         &pending.data,
     ) catch return .{ .rejected = .invalid_handshake };
     defer std.crypto.secureZero(u8, std.mem.asBytes(&keys));
-    const plaintext = packet.decrypt(decoded, &keys.initiator, &scratch.packet_decrypt) catch
+    const plaintext = packet.decrypt(decoded, &keys.initiator, &scratch.plaintext) catch
         return .{ .rejected = .invalid_handshake };
     pending.attempts_remaining = 0;
     var active = SessionStore.Session{

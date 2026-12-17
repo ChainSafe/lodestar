@@ -34,7 +34,8 @@ pub const HandshakeAuthdata = struct {
 };
 
 pub const Form = union(Flag) {
-    message: struct { source_id: types.NodeId },
+    /// The source node ID.
+    message: types.NodeId,
     whoareyou: struct {
         id_nonce: [constants.id_nonce_size]u8,
         enr_sequence: u64,
@@ -48,14 +49,6 @@ pub const Packet = struct {
     nonce: [constants.nonce_size]u8,
     ciphertext: []const u8,
     form: Form,
-};
-
-pub const DecodeScratch = struct {
-    associated_data: [constants.associated_data_size_max]u8 = undefined,
-};
-
-pub const DecryptScratch = struct {
-    plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined,
 };
 
 pub const MessageArgs = struct {
@@ -80,18 +73,18 @@ pub const HandshakeAuthdataArgs = struct {
     enr: []const u8,
 };
 
-/// The result borrows `raw` and `scratch`.
+/// The result borrows `raw` and `associated_data`.
 pub fn decode(
     raw: []const u8,
     recipient_id: *const types.NodeId,
-    scratch: *DecodeScratch,
+    associated_data: *[constants.associated_data_size_max]u8,
 ) Error!Packet {
     try validatePacketSize(raw.len);
     const masking_key = recipient_id[0..constants.masking_iv_size];
     const masking_iv = raw[0..constants.masking_iv_size];
     const static_end = constants.masking_iv_size + constants.static_header_size;
-    @memcpy(scratch.associated_data[0..static_end], raw[0..static_end]);
-    const static_header_bytes = scratch.associated_data[constants.masking_iv_size..static_end];
+    @memcpy(associated_data[0..static_end], raw[0..static_end]);
+    const static_header_bytes = associated_data[constants.masking_iv_size..static_end];
     aesCtr(masking_key, masking_iv, static_header_bytes);
     const static_header = try parseStaticHeader(static_header_bytes);
     const header_size = constants.static_header_size + @as(usize, static_header.authdata_size);
@@ -100,7 +93,7 @@ pub fn decode(
     if (message_offset > raw.len) return error.InvalidPacket;
 
     // CTR cannot resume inside a block, so the whole header is unmasked again from its start.
-    const header = scratch.associated_data[constants.masking_iv_size..message_offset];
+    const header = associated_data[constants.masking_iv_size..message_offset];
     @memcpy(header, raw[constants.masking_iv_size..message_offset]);
     aesCtr(masking_key, masking_iv, header);
     const authdata = header[constants.static_header_size..];
@@ -108,7 +101,7 @@ pub fn decode(
     const form = try parseForm(static_header.flag, authdata, ciphertext.len);
 
     return .{
-        .associated_data = scratch.associated_data[0..message_offset],
+        .associated_data = associated_data[0..message_offset],
         .nonce = static_header.nonce,
         .ciphertext = ciphertext,
         .form = form,
@@ -117,11 +110,11 @@ pub fn decode(
 
 /// Decrypts a `.message` or `.handshake` packet returned by `decode` (`ciphertext.len` at least
 /// `constants.gcm_tag_size` and plaintext length at most `constants.ordinary_plaintext_size_max`).
-/// The result borrows `scratch`.
+/// The result borrows `out`.
 pub fn decrypt(
     packet: *const Packet,
     read_key: *const [16]u8,
-    scratch: *DecryptScratch,
+    out: *[constants.ordinary_plaintext_size_max]u8,
 ) error{DecryptionFailed}![]const u8 {
     std.debug.assert(packet.form != .whoareyou);
     std.debug.assert(packet.ciphertext.len >= constants.gcm_tag_size);
@@ -129,7 +122,7 @@ pub fn decrypt(
     std.debug.assert(plaintext_length <= constants.ordinary_plaintext_size_max);
     const ciphertext = packet.ciphertext[0..plaintext_length];
     const tag = packet.ciphertext[plaintext_length..][0..constants.gcm_tag_size].*;
-    const plaintext = scratch.plaintext[0..plaintext_length];
+    const plaintext = out[0..plaintext_length];
     Aes128Gcm.decrypt(
         plaintext,
         ciphertext,
@@ -261,7 +254,7 @@ fn parseForm(flag: Flag, authdata: []const u8, ciphertext_size: usize) Error!For
         .message => {
             if (authdata.len != constants.node_id_size) return error.InvalidAuthdata;
             if (ciphertext_size < constants.gcm_tag_size) return error.InvalidPacket;
-            return .{ .message = .{ .source_id = authdata[0..constants.node_id_size].* } };
+            return .{ .message = authdata[0..constants.node_id_size].* };
         },
         .whoareyou => {
             if (authdata.len != constants.whoareyou_authdata_size)
@@ -337,8 +330,6 @@ fn aesCtr(key: *const [16]u8, iv: *const [16]u8, bytes: []u8) void {
 comptime {
     std.debug.assert(@sizeOf(Packet) <= 160);
     std.debug.assert(@sizeOf(Form) <= 96);
-    std.debug.assert(@sizeOf(DecodeScratch) < 512);
-    std.debug.assert(@sizeOf(DecryptScratch) < 2 * 1_024);
 }
 
 test {

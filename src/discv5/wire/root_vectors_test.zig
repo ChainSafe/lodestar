@@ -51,15 +51,15 @@ const handshake_enr_packet = hexBytes(
 
 test "official ordinary PING packet vector" {
     const raw = ping_packet;
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(&raw, &node_b_id, &associated_data);
     try std.testing.expectEqual(packet.Flag.message, std.meta.activeTag(decoded.form));
     const expected_nonce = @as([constants.nonce_size]u8, @splat(0xff));
     try std.testing.expectEqual(expected_nonce, decoded.nonce);
 
     const read_key = @as([16]u8, @splat(0));
-    var decrypt_scratch: packet.DecryptScratch = .{};
-    const plaintext = try packet.decrypt(&decoded, &read_key, &decrypt_scratch);
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
+    const plaintext = try packet.decrypt(&decoded, &read_key, &plaintext_buffer);
     var message_scratch: message.DecodeScratch = .{};
     const decoded_message = try message.Message.decode(plaintext, &message_scratch);
     try std.testing.expectEqual(message.Message.ping, std.meta.activeTag(decoded_message));
@@ -71,7 +71,7 @@ test "official ordinary PING packet vector" {
     try std.testing.expectEqual(@as(u64, 2), decoded_message.ping.enr_sequence);
 
     var encoded_buffer: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeMessage(&encoded_buffer, .message, &decoded.form.message.source_id, .{
+    const encoded = try packet.encodeMessage(&encoded_buffer, .message, &decoded.form.message, .{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
         .recipient_id = &node_b_id,
         .nonce = &decoded.nonce,
@@ -83,8 +83,8 @@ test "official ordinary PING packet vector" {
 
 test "official WHOAREYOU packet vector" {
     const raw = whoareyou_packet;
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(&raw, &node_b_id, &associated_data);
     try std.testing.expectEqual(packet.Flag.whoareyou, std.meta.activeTag(decoded.form));
     const expected_nonce = hexBytes(16, "0102030405060708090a0b0c0d0e0f10");
     try std.testing.expectEqual(expected_nonce, decoded.form.whoareyou.id_nonce);
@@ -103,8 +103,8 @@ test "official WHOAREYOU packet vector" {
 
 test "official handshake PING packet vector without ENR" {
     const raw = handshake_packet;
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(&raw, &node_b_id, &associated_data);
     try std.testing.expectEqual(packet.Flag.handshake, std.meta.activeTag(decoded.form));
     try std.testing.expectEqual(node_a_id, decoded.form.handshake.source_id);
     try std.testing.expect(decoded.form.handshake.enr == null);
@@ -120,8 +120,8 @@ test "official handshake PING packet vector without ENR" {
 
 test "official handshake PING packet vector with ENR" {
     const raw = handshake_enr_packet;
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(&raw, &node_b_id, &associated_data);
     try std.testing.expectEqual(packet.Flag.handshake, std.meta.activeTag(decoded.form));
     const record = try Record.init(decoded.form.handshake.enr.?);
     try std.testing.expectEqual(@as(u64, 1), record.sequence);
@@ -132,14 +132,14 @@ test "official handshake PING packet vector with ENR" {
 }
 
 test "official vectors with a trailing byte are rejected" {
-    var decode_scratch: packet.DecodeScratch = .{};
-    var decrypt_scratch: packet.DecryptScratch = .{};
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var extended: [constants.packet_size_max]u8 = undefined;
     @memcpy(extended[0..whoareyou_packet.len], &whoareyou_packet);
     extended[whoareyou_packet.len] = 0;
     try std.testing.expectError(
         error.InvalidPacket,
-        packet.decode(extended[0 .. whoareyou_packet.len + 1], &node_b_id, &decode_scratch),
+        packet.decode(extended[0 .. whoareyou_packet.len + 1], &node_b_id, &associated_data),
     );
 
     // Cases from nim-eth test_discoveryv5_encoding.nim.
@@ -152,10 +152,10 @@ test "official vectors with a trailing byte are rejected" {
         errdefer std.debug.print("trailing byte vector {d}\n", .{index});
         @memcpy(extended[0..case.raw.len], case.raw);
         extended[case.raw.len] = 0;
-        const decoded = try packet.decode(extended[0 .. case.raw.len + 1], &node_b_id, &decode_scratch);
+        const decoded = try packet.decode(extended[0 .. case.raw.len + 1], &node_b_id, &associated_data);
         try std.testing.expectError(
             error.DecryptionFailed,
-            packet.decrypt(&decoded, &case.read_key, &decrypt_scratch),
+            packet.decrypt(&decoded, &case.read_key, &plaintext_buffer),
         );
     }
 }
@@ -166,8 +166,8 @@ fn expectHandshakeVector(
     read_key: *const [16]u8,
     expected_sequence: u64,
 ) !void {
-    var decrypt_scratch: packet.DecryptScratch = .{};
-    const plaintext = try packet.decrypt(decoded, read_key, &decrypt_scratch);
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
+    const plaintext = try packet.decrypt(decoded, read_key, &plaintext_buffer);
     var message_scratch: message.DecodeScratch = .{};
     const decoded_message = try message.Message.decode(plaintext, &message_scratch);
     try std.testing.expectEqual(message.Message.ping, std.meta.activeTag(decoded_message));

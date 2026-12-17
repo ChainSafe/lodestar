@@ -85,7 +85,7 @@ const Pair = struct {
         const handshake_packet = try packet.decode(
             self.a_to_b[0..response.accepted.packet_length],
             &self.record_b.node_id,
-            &self.scratch_b.channel.packet_decode,
+            &self.scratch_b.channel.associated_data,
         );
         try std.testing.expectEqualSlices(
             u8,
@@ -136,7 +136,7 @@ const Pair = struct {
         const response_packet = try packet.decode(
             self.b_to_a[0..length],
             &self.record_a.node_id,
-            &self.scratch_a.channel.packet_decode,
+            &self.scratch_a.channel.associated_data,
         );
         try std.testing.expectEqualSlices(
             u8,
@@ -480,7 +480,7 @@ test "paired engines expire an unanswered call over an established session" {
     const direct_packet = try packet.decode(
         pair.a_to_b[0..started.packet_length],
         &pair.record_b.node_id,
-        &pair.scratch_b.channel.packet_decode,
+        &pair.scratch_b.channel.associated_data,
     );
     try std.testing.expectEqualSlices(
         u8,
@@ -992,7 +992,7 @@ test "WHOAREYOU requests the ENR sequence of the stored routing entry" {
     const ping = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping, 1, &pair.a_to_b);
     const challenge = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 2, &pair.scratch_b, &pair.b_to_a);
-    const decoded = try packet.decode(pair.b_to_a[0..challenge.accepted.packet_length], &pair.record_a.node_id, &pair.scratch_a.channel.packet_decode);
+    const decoded = try packet.decode(pair.b_to_a[0..challenge.accepted.packet_length], &pair.record_a.node_id, &pair.scratch_a.channel.associated_data);
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
     try std.testing.expectEqual(@as(u64, 7), pair.node_b.channel.sessions.findChallenge(peer_a).?.known.?.sequence);
 }
@@ -1073,7 +1073,7 @@ test "receive completes recovery inline and resends the same challenge" {
     const handshake = try pair.node_a.receive(&whoareyou, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
     const repeated = try pair.node_a.receive(&whoareyou, pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.unexpected_challenge, repeated.rejected);
-    const handshake_packet = try packet.decode(pair.a_to_b[0..handshake.accepted.packet_length], &pair.record_b.node_id, &pair.scratch_b.channel.packet_decode);
+    const handshake_packet = try packet.decode(pair.a_to_b[0..handshake.accepted.packet_length], &pair.record_b.node_id, &pair.scratch_b.channel.associated_data);
     const second_challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &(@as([constants.masking_iv_size]u8, @splat(0x81))),
         .request_nonce = &handshake_packet.nonce,

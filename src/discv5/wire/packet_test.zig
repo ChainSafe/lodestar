@@ -29,13 +29,13 @@ test "ordinary packets round-trip" {
         .write_key = &key,
         .plaintext = "bounded plaintext",
     });
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
     try std.testing.expectEqual(packet.Flag.message, std.meta.activeTag(decoded.form));
-    try std.testing.expectEqual(source_id, decoded.form.message.source_id);
+    try std.testing.expectEqual(source_id, decoded.form.message);
 
-    var decrypt_scratch: packet.DecryptScratch = .{};
-    const plaintext = try packet.decrypt(&decoded, &key, &decrypt_scratch);
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
+    const plaintext = try packet.decrypt(&decoded, &key, &plaintext_buffer);
     try std.testing.expectEqualSlices(u8, "bounded plaintext", plaintext);
 }
 
@@ -56,8 +56,8 @@ test "WHOAREYOU returns the unmasked challenge data" {
     try std.testing.expectEqualSlices(u8, "discv5", challenge[16..22]);
     try std.testing.expect(!std.mem.eql(u8, challenge[16..], encoded[16..]));
 
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
     try std.testing.expectEqual(packet.Flag.whoareyou, std.meta.activeTag(decoded.form));
     try std.testing.expectEqual(id_nonce, decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
@@ -88,14 +88,14 @@ test "handshake authdata and optional ENR round-trip" {
         .plaintext = "handshake message",
     });
 
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
     try std.testing.expectEqual(source_id, decoded.form.handshake.source_id);
     try std.testing.expectEqual(signature, decoded.form.handshake.id_signature.*);
     try std.testing.expectEqual(ephemeral_key, decoded.form.handshake.ephemeral_key.*);
     try std.testing.expectEqualSlices(u8, &enr, decoded.form.handshake.enr.?);
     raw[constants.masking_iv_size + constants.static_header_size + constants.node_id_size] ^= 1;
-    try std.testing.expectError(error.InvalidAuthdata, packet.decode(encoded, &recipient_id, &decode_scratch));
+    try std.testing.expectError(error.InvalidAuthdata, packet.decode(encoded, &recipient_id, &associated_data));
 }
 
 test "authentication failure does not publish plaintext" {
@@ -113,15 +113,15 @@ test "authentication failure does not publish plaintext" {
         .write_key = &key,
         .plaintext = "secret",
     });
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
-    var decrypt_scratch: packet.DecryptScratch = .{};
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
 
     try std.testing.expectError(
         error.DecryptionFailed,
-        packet.decrypt(&decoded, &wrong_key, &decrypt_scratch),
+        packet.decrypt(&decoded, &wrong_key, &plaintext_buffer),
     );
-    try std.testing.expectEqualStrings("secret", try packet.decrypt(&decoded, &key, &decrypt_scratch));
+    try std.testing.expectEqualStrings("secret", try packet.decrypt(&decoded, &key, &plaintext_buffer));
 }
 
 test "packet decode recovers after invalid framing" {
@@ -138,14 +138,14 @@ test "packet decode recovers after invalid framing" {
     var raw: [constants.whoareyou_packet_size]u8 = undefined;
     _ = try packet.encodeWhoareyou(&raw, &recipient_id, &challenge_data);
     raw[constants.masking_iv_size] ^= 1;
-    var decode_scratch: packet.DecodeScratch = .{};
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
 
     try std.testing.expectError(
         error.InvalidProtocolId,
-        packet.decode(&raw, &recipient_id, &decode_scratch),
+        packet.decode(&raw, &recipient_id, &associated_data),
     );
     raw[constants.masking_iv_size] ^= 1;
-    const valid = try packet.decode(&raw, &recipient_id, &decode_scratch);
+    const valid = try packet.decode(&raw, &recipient_id, &associated_data);
     try std.testing.expectEqual(@as(u64, 7), valid.form.whoareyou.enr_sequence);
 }
 
@@ -158,35 +158,35 @@ test "decrypt opens the spec AES-GCM vector and rejects short ciphertexts" {
         .associated_data = associated_data,
         .nonce = hexBytes("27b5af763c446acd2749fe8e").*,
         .ciphertext = ciphertext,
-        .form = .{ .message = .{ .source_id = @splat(0) } },
+        .form = .{ .message = @splat(0) },
     };
-    var decrypt_scratch: packet.DecryptScratch = .{};
-    try std.testing.expectEqualSlices(u8, hexBytes("01c20101"), try packet.decrypt(&decoded, key, &decrypt_scratch));
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
+    try std.testing.expectEqualSlices(u8, hexBytes("01c20101"), try packet.decrypt(&decoded, key, &plaintext_buffer));
 
     const junk = @as([17]u8, @splat(4));
     for ([_]usize{ 16, 17 }) |length| {
         errdefer std.debug.print("ciphertext length {d}\n", .{length});
         decoded.ciphertext = junk[0..length];
-        try std.testing.expectError(error.DecryptionFailed, packet.decrypt(&decoded, key, &decrypt_scratch));
+        try std.testing.expectError(error.DecryptionFailed, packet.decrypt(&decoded, key, &plaintext_buffer));
     }
 }
 
 test "packet decode rejects malformed datagram sizes and auth sizes" {
-    var decode_scratch: packet.DecodeScratch = .{};
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
     const zeros = @as([constants.packet_size_max + 1]u8, @splat(0));
     // Cases from go-ethereum v5wire TestDecodeErrorsV5 and sigp/discv5 packet_decode_invalid_packet_size.
-    try std.testing.expectError(error.InvalidPacket, packet.decode(zeros[0..0], &node_a_id, &decode_scratch));
-    try std.testing.expectError(error.InvalidPacket, packet.decode(zeros[0..62], &node_a_id, &decode_scratch));
-    try std.testing.expectError(error.InvalidProtocolId, packet.decode(zeros[0..63], &node_a_id, &decode_scratch));
-    try std.testing.expectError(error.InvalidPacket, packet.decode(&zeros, &node_a_id, &decode_scratch));
+    try std.testing.expectError(error.InvalidPacket, packet.decode(zeros[0..0], &node_a_id, &associated_data));
+    try std.testing.expectError(error.InvalidPacket, packet.decode(zeros[0..62], &node_a_id, &associated_data));
+    try std.testing.expectError(error.InvalidProtocolId, packet.decode(zeros[0..63], &node_a_id, &associated_data));
+    try std.testing.expectError(error.InvalidPacket, packet.decode(&zeros, &node_a_id, &associated_data));
     const short_handshake = official_handshake[0 .. official_handshake.len - 108];
-    try std.testing.expectError(error.InvalidPacket, packet.decode(short_handshake, &node_b_id, &decode_scratch));
+    try std.testing.expectError(error.InvalidPacket, packet.decode(short_handshake, &node_b_id, &associated_data));
 
     const static_end = constants.masking_iv_size + constants.static_header_size;
     var bad_auth_size = official_handshake.*;
     @memcpy(bad_auth_size[0 .. static_end - 1], official_whoareyou[0 .. static_end - 1]);
     bad_auth_size[static_end - 1] = 255;
-    try std.testing.expectError(error.InvalidAuthdata, packet.decode(&bad_auth_size, &node_b_id, &decode_scratch));
+    try std.testing.expectError(error.InvalidAuthdata, packet.decode(&bad_auth_size, &node_b_id, &associated_data));
 }
 
 test "packet decode rejects unsupported versions and unknown flags" {
@@ -201,24 +201,24 @@ test "packet decode rejects unsupported versions and unknown flags" {
         .write_key = &key,
         .plaintext = hexBytes("01c20101"),
     });
-    var decode_scratch: packet.DecodeScratch = .{};
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
     const version_low = constants.masking_iv_size + 7;
     encoded[version_low] ^= 0x01 ^ 0x02;
-    try std.testing.expectError(error.UnsupportedVersion, packet.decode(encoded, &node_b_id, &decode_scratch));
+    try std.testing.expectError(error.UnsupportedVersion, packet.decode(encoded, &node_b_id, &associated_data));
     encoded[version_low] ^= 0x01 ^ 0x02;
     const flag = constants.masking_iv_size + 8;
     encoded[flag] ^= 5;
-    try std.testing.expectError(error.InvalidFlag, packet.decode(encoded, &node_b_id, &decode_scratch));
+    try std.testing.expectError(error.InvalidFlag, packet.decode(encoded, &node_b_id, &associated_data));
     encoded[flag] ^= 5;
-    _ = try packet.decode(encoded, &node_b_id, &decode_scratch);
+    _ = try packet.decode(encoded, &node_b_id, &associated_data);
 }
 
 test "WHOAREYOU decode rejects message data and every truncation" {
     // Vector from Consensys/discovery WhoAreYouPacketTest.
     const raw = hexBytes("00000000000000000000000000000000088b3d4342774649335f313964a39e55" ++
         "ea96c005ad5286fb0239850e59482c3215abbab61bc2c7873fcbaed4e16b8c");
-    var decode_scratch: packet.DecodeScratch = .{};
-    const decoded = try packet.decode(raw, &node_b_id, &decode_scratch);
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    const decoded = try packet.decode(raw, &node_b_id, &associated_data);
     try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), decoded.nonce);
     try std.testing.expectEqual(@as([constants.id_nonce_size]u8, @splat(0xdd)), decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
@@ -233,25 +233,25 @@ test "WHOAREYOU decode rejects message data and every truncation" {
 
     var with_message = @as([raw.len + 32]u8, @splat(0));
     @memcpy(with_message[0..raw.len], raw);
-    try std.testing.expectError(error.InvalidPacket, packet.decode(&with_message, &node_b_id, &decode_scratch));
+    try std.testing.expectError(error.InvalidPacket, packet.decode(&with_message, &node_b_id, &associated_data));
     for (0..raw.len) |length| {
         errdefer std.debug.print("WHOAREYOU prefix length {d}\n", .{length});
-        try std.testing.expectError(error.InvalidPacket, packet.decode(raw[0..length], &node_b_id, &decode_scratch));
+        try std.testing.expectError(error.InvalidPacket, packet.decode(raw[0..length], &node_b_id, &associated_data));
     }
 }
 
 test "every truncation of the official handshake vector is rejected" {
-    var decode_scratch: packet.DecodeScratch = .{};
-    var decrypt_scratch: packet.DecryptScratch = .{};
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     for (0..official_handshake.len) |length| {
         errdefer std.debug.print("handshake prefix length {d}\n", .{length});
-        const decoded = packet.decode(official_handshake[0..length], &node_b_id, &decode_scratch) catch |err| {
+        const decoded = packet.decode(official_handshake[0..length], &node_b_id, &associated_data) catch |err| {
             try std.testing.expectEqual(error.InvalidPacket, err);
             continue;
         };
         try std.testing.expectError(
             error.DecryptionFailed,
-            packet.decrypt(&decoded, official_handshake_read_key, &decrypt_scratch),
+            packet.decrypt(&decoded, official_handshake_read_key, &plaintext_buffer),
         );
     }
 }

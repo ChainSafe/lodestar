@@ -86,7 +86,7 @@ const Pair = struct {
         const challenge_random = fixedRandom(0x20);
         const length = try self.node_b.challenge(
             &self.b_to_a,
-            .{ .node_id = decoded_cold.form.message.source_id, .address = self.address_a },
+            .{ .node_id = decoded_cold.form.message, .address = self.address_a },
             &decoded_cold.nonce,
             known,
             challenge_random,
@@ -179,7 +179,7 @@ test "cold packet is challenged and the handshake delivers the sender record" {
     const handshake_packet = try packet.decode(
         pair.a_to_b[0..length],
         &pair.record_b.node_id,
-        &pair.scratch.packet_decode,
+        &pair.scratch.associated_data,
     );
     try std.testing.expect(handshake_packet.form.handshake.enr != null);
 
@@ -210,7 +210,7 @@ test "handshake omits the local record when the challenger already knows it" {
     const handshake_packet = try packet.decode(
         pair.a_to_b[0..length],
         &pair.record_b.node_id,
-        &pair.scratch.packet_decode,
+        &pair.scratch.associated_data,
     );
     try std.testing.expect(handshake_packet.form.handshake.enr == null);
 
@@ -490,7 +490,7 @@ test "a pending challenge is resent unchanged without creating new state" {
     const decoded = try pair.node_b.decode(pair.a_to_b[0..sealed.packet_length], &pair.scratch);
     try std.testing.expect(decoded.form == .message);
     try std.testing.expect(pair.node_b.openOrdinary(&decoded, pair.address_a, 1, &pair.scratch) == null);
-    const peer: types.Endpoint = .{ .node_id = decoded.form.message.source_id, .address = pair.address_a };
+    const peer: types.Endpoint = .{ .node_id = decoded.form.message, .address = pair.address_a };
     const first_length = try pair.node_b.challenge(
         &pair.b_to_a,
         peer,
@@ -645,7 +645,7 @@ test "sequence zero handshake includes identity for unknown and known zero chall
         try pair.initSequence(0);
         defer pair.deinit();
         const length = try pair.challengeAndHandshake("ping", if (known) pair.identityA() else null, 1);
-        const decoded = try packet.decode(pair.a_to_b[0..length], &pair.record_b.node_id, &pair.scratch.packet_decode);
+        const decoded = try packet.decode(pair.a_to_b[0..length], &pair.record_b.node_id, &pair.scratch.associated_data);
         const record = try enr.Record.init(decoded.form.handshake.enr.?);
         try std.testing.expectEqual(@as(u64, 0), record.sequence);
         const inbound = try pair.receiveHandshakeB(length, 2);
