@@ -30,6 +30,7 @@ export async function validateAttesterSlashing(
   attesterSlashing: AttesterSlashing,
   prioritizeBls = false
 ): Promise<[Domain, Domain]> {
+  // [IGNORE] Neither attestation lists more than MAX_ATTESTER_SLASHING_INDICES indices (EIP-8560), checked first
   if (
     chain.opts.limitAttesterSlashingIndices !== false &&
     isForkPostGloas(chain.config.getForkName(chain.clock.currentSlot)) &&

@@ -100,6 +100,9 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
   }
 
+  // [REJECT] No attester slashing lists more than MAX_ATTESTER_SLASHING_INDICES indices in either attestation
+  // (EIP-8560). Does not depend on the parent, so a block that can never be imported is not retained for unknown
+  // parent sync
   if (
     chain.opts.limitAttesterSlashingIndices !== false &&
     isForkPostGloas(fork) &&
