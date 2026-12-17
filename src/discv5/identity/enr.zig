@@ -236,16 +236,9 @@ fn writeGenericFields(writer: *rlp.Writer, sequence: u64, fields: []const Field)
         switch (field_value.value) {
             .bytes => |value| try writer.writeBytes(value),
             .uint => |value| try writer.writeUint(value),
-            .raw => |value| {
-                try validateRawItem(value);
-                try writer.writeRawItem(value);
-            },
+            .raw => |value| try writer.writeRawItem(value),
         }
     }
-}
-
-fn validateRawItem(encoded: []const u8) Error!void {
-    rlp.validateItem(constants.enr_size_max, encoded) catch return error.InvalidRecord;
 }
 
 fn writeFields(
@@ -299,7 +292,6 @@ fn parse(data: []const u8) Error!Parsed {
     while (!list.atEnd() and fields < field_pairs_max) : (fields += 1) {
         const key = list.readBytes() catch return error.InvalidRecord;
         const value = list.readRawItem() catch return error.InvalidRecord;
-        try validateRawItem(value);
         if (previous_key) |previous| {
             if (std.mem.order(u8, previous, key) != .lt) return error.InvalidRecord;
         }
