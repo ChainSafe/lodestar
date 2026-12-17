@@ -57,11 +57,8 @@ export function onOutgoingReqRespError(e: RequestError, method: ReqRespMethod): 
         case ReqRespMethod.Status:
         case ReqRespMethod.Metadata:
           return PeerAction.LowToleranceError;
-        // RESP_TIMEOUT bounds the whole response. A by-range response is a full batch of blocks or
-        // envelopes, which can be large (e.g. post-quantum blocks of ~0.5 MB each), so an honest peer
-        // on a busy or capped uplink can miss it. A whole-response timeout on such a batch is weak
-        // evidence of misbehavior, so penalize leniently, otherwise range sync disconnects its own
-        // peer set. Range sync already excludes a peer that failed a batch from retrying that batch.
+        // A by-range response is a whole batch, which an honest peer on a slow uplink can fail to
+        // send within RESP_TIMEOUT. Penalize leniently so range sync does not drop its own peers.
         case ReqRespMethod.BeaconBlocksByRange:
         case ReqRespMethod.ExecutionPayloadEnvelopesByRange:
           return PeerAction.HighToleranceError;
