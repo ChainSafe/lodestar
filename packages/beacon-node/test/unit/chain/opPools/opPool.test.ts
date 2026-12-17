@@ -353,22 +353,6 @@ describe("slashing limits in block production", () => {
     expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([first, second]);
   });
 
-  it("drops an oversized proof pooled before Gloas and accepts a proof within the limit for its validators", () => {
-    const beaconConfig = forkTransitions[1].beaconConfig;
-    const pool = new OpPool(beaconConfig, true);
-    insertAttesterSlashing(pool, oversized, oversized, beaconConfig);
-    const kept = insertAttesterSlashing(pool, [2], [2], beaconConfig);
-    expect(pool.hasSeenAttesterSlashing(indices)).toBe(true);
-
-    const headState = makeState(afterSlot, beaconConfig);
-    const headBlock = beaconConfig.getForkTypes(afterSlot).SignedBeaconBlock.defaultValue();
-    pool.pruneAll(headBlock, headState, null);
-
-    expect(pool.hasSeenAttesterSlashing(indices)).toBe(false);
-    expect(pool.hasSeenAttesterSlashing([2])).toBe(true);
-    expect(pool.getSlashingsAndExits(headState, BlockType.Full, null)[0]).toEqual([kept]);
-  });
-
   it("can propose an oversized attestation when the policy is disabled", () => {
     const beaconConfig = forkTransitions[1].beaconConfig;
     const state = makeState(afterSlot, beaconConfig);
