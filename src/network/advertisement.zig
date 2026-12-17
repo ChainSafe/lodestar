@@ -15,17 +15,16 @@ pub const Hints = struct {
     udp: ?u16 = null,
     udp6: ?u16 = null,
 };
-/// Whether discovery may learn this family's address from peer observations, and the UDP
-/// port a learned address uses instead of the observed one.
-pub const ObservationPolicy = struct { enabled: bool = false, fixed_port: ?u16 = null };
+// TODO: the discovery caller must build its address-vote policy from `fixed` and the bound UDP
+// listeners: learning only for a family with a listener and no fixed IP, and the fixed UDP port
+// replacing the observed one.
 pub const Resolved = struct {
     endpoints: Endpoints = .{},
-    observations: [2]ObservationPolicy = .{ .{}, .{} },
     quic_ports: [2]?u16 = .{ null, null },
 };
 
-/// Cached endpoints are hints. Only explicit fixed fields disable learning. An explicit IP
-/// also fixes its discovery port, defaulting to the actual listener port.
+/// Cached endpoints are hints. An explicit IP fixes its discovery port, defaulting to the actual
+/// listener port.
 pub fn resolve(hints: ?*const Hints, fixed: *const Endpoints, quic: *const [2]?Address, udp: *const [2]?Address) error{InvalidAdvertisement}!Resolved {
     var resolved: Resolved = .{};
     const initial = hints orelse &Hints{};
@@ -48,7 +47,6 @@ pub fn resolve(hints: ?*const Hints, fixed: *const Endpoints, quic: *const [2]?A
             if (family == 1 and listener.ip6.interface != 0) return error.InvalidAdvertisement;
             ip = bound_ip;
         }
-        resolved.observations[family] = .{ .enabled = ip_pin == null, .fixed_port = port_pin };
         resolved.quic_ports[family] = quic_pin orelse if (quic[family]) |address| address.port() else null;
         if (ip) |value| {
             @field(resolved.endpoints, fields[0]) = value;
