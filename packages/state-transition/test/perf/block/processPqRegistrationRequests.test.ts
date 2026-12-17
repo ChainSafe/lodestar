@@ -17,7 +17,6 @@ import {processValidatorPqRegistrationRequest} from "../../../src/block/processV
 import {createCachedBeaconState} from "../../../src/index.js";
 import {IBeaconStateViewGloas} from "../../../src/stateView/interface.js";
 import {createBeaconStateView} from "../../../src/stateView/stateViewFactory.js";
-import {interopPubkeysCached} from "../../../src/testUtils/interop.js";
 import {CachedBeaconStateHeze} from "../../../src/types.js";
 import {removeValidatorPqRegistration} from "../../../src/util/heze.js";
 import {interopSecretKey} from "../../../src/util/interop.js";
@@ -62,7 +61,9 @@ function getStateBytes(registrationCount: number): Uint8Array {
     currentVersion: chainConfig.HEZE_FORK_VERSION,
     epoch: 0,
   };
-  const pubkeys = interopPubkeysCached(validatorCount + registrationCount);
+  const pubkeys = Array.from({length: validatorCount + registrationCount}, (_, i) =>
+    interopSecretKey(i).toPublicKey().toBytes()
+  );
   for (let i = 0; i < pubkeys.length; i++) {
     const withdrawalCredentials = new Uint8Array(32);
     withdrawalCredentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
