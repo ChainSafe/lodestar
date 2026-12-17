@@ -208,22 +208,18 @@ fn start(
 ) Engine.Error!?Engine.OutboundCall {
     const entry = core.routing.get(&peer.node_id) orelse return null;
     if (!entry.peer.eql(peer)) return null;
-    const owner: ActiveCalls.Owner = switch (kind) {
-        .ping => .revalidation_ping,
-        .enr => .revalidation_enr,
-    };
     const request: message.Message = switch (kind) {
         .ping => .{ .ping = .{ .request_id = request_id, .enr_sequence = core.localRecord().sequence } },
         .enr => .{ .find_node = .{ .request_id = request_id, .distances = &.{0} } },
     };
-    const call = core.startOwnedCall(owner, peer.*, &entry.record, &request, now_ms, out) catch |err| switch (err) {
+    const call = core.startCallFrom(.revalidation, peer.*, &entry.record, &request, now_ms, out) catch |err| switch (err) {
         error.PeerBusy, error.TableFull => return null,
         else => return err,
     };
     return .{
         .handle = call.handle,
         .peer = peer.*,
-        .owner = owner,
+        .source = .revalidation,
         .packet_length = call.packet_length,
     };
 }

@@ -31,11 +31,10 @@ pub const Error = message.Error || error{
     UnknownCall,
 };
 
-pub const Owner = enum {
+pub const Source = enum {
     direct,
     lookup,
-    revalidation_ping,
-    revalidation_enr,
+    revalidation,
 };
 
 pub const Handle = struct {
@@ -59,7 +58,7 @@ pub const AcceptedNodes = std.bit_set.Static(types.findnode_result_max);
 
 pub const MatchResult = struct {
     matched: Matched,
-    owner: Owner,
+    source: Source,
     remote_record: enr.Record,
     accepted_nodes: AcceptedNodes = AcceptedNodes.empty,
 };
@@ -67,7 +66,7 @@ pub const MatchResult = struct {
 pub const Expired = struct {
     handle: Handle,
     peer: types.Endpoint,
-    owner: Owner,
+    source: Source,
 };
 
 const NodesState = struct {
@@ -96,7 +95,7 @@ const Entry = struct {
     sent: bool = false,
     deadline_ms: u64,
     handshake_attempted: bool = false,
-    owner: Owner,
+    source: Source,
     remote_record: enr.Record,
 };
 
@@ -122,7 +121,7 @@ pub fn deinit(self: *ActiveCalls, allocator: std.mem.Allocator) void {
 /// Encodes and stores the request. The call takes part in matching only after `markSent`.
 pub fn begin(
     self: *ActiveCalls,
-    owner_value: Owner,
+    source_value: Source,
     peer: types.Endpoint,
     remote_record: *const enr.Record,
     request: *const message.Message,
@@ -146,7 +145,7 @@ pub fn begin(
         .request = undefined,
         .request_length = @intCast(request_bytes.len),
         .deadline_ms = deadline_ms,
-        .owner = owner_value,
+        .source = source_value,
         .remote_record = remote_record.*,
     };
     @memcpy(entry.request[0..request_bytes.len], request_bytes);
@@ -161,9 +160,9 @@ pub fn remoteRecord(self: *const ActiveCalls, handle: Handle) ?*const enr.Record
     return &entry.remote_record;
 }
 
-pub fn owner(self: *const ActiveCalls, handle: Handle) ?Owner {
+pub fn source(self: *const ActiveCalls, handle: Handle) ?Source {
     const entry = self.get(handle) orelse return null;
-    return entry.owner;
+    return entry.source;
 }
 
 pub fn isFull(self: *const ActiveCalls) bool {
@@ -353,7 +352,7 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
                 .generation = entry.generation,
             },
             .peer = entry.peer,
-            .owner = entry.owner,
+            .source = entry.source,
         };
         expired_count += 1;
         slot.* = null;
@@ -399,7 +398,7 @@ fn acceptNodes(
     state.received += 1;
     const terminal = state.received == total or
         state.accepted == types.findnode_result_max;
-    const owner_value = entry.owner;
+    const source_value = entry.source;
     const remote_record = entry.remote_record;
     const result = MatchResult{
         .matched = .{
@@ -407,7 +406,7 @@ fn acceptNodes(
             .response = .{ .nodes = nodes },
             .terminal = terminal,
         },
-        .owner = owner_value,
+        .source = source_value,
         .remote_record = remote_record,
         .accepted_nodes = accepted_nodes,
     };
@@ -420,7 +419,7 @@ fn acceptNodes(
 
 fn complete(self: *ActiveCalls, handle: Handle, response: Response) MatchResult {
     const entry = &self.entries[handle.index].?;
-    const owner_value = entry.owner;
+    const source_value = entry.source;
     const remote_record = entry.remote_record;
     self.entries[handle.index] = null;
     self.refreshDeadline();
@@ -430,7 +429,7 @@ fn complete(self: *ActiveCalls, handle: Handle, response: Response) MatchResult 
             .response = response,
             .terminal = true,
         },
-        .owner = owner_value,
+        .source = source_value,
         .remote_record = remote_record,
     };
 }

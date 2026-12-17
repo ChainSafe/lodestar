@@ -1722,7 +1722,7 @@ test "Engine drives lookup lifecycle through startLookup pollOutbound cancelLook
     try std.testing.expectEqual(@as(u64, 0), pair.node_a.nextDeadlineMs());
 
     const outbound = (try pair.node_a.pollOutbound(1, &pair.a_to_b)).?.call;
-    try std.testing.expectEqual(Engine.CallOwner.lookup, outbound.owner);
+    try std.testing.expectEqual(Engine.CallSource.lookup, outbound.source);
     try std.testing.expect(pair.node_a.nextDeadlineMs() > 0);
 
     const cancelled = pair.node_a.cancelLookup().?;

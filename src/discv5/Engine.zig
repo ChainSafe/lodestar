@@ -30,7 +30,7 @@ votes: ?*AddressVotes,
 admission: Admission,
 csprng: std.Random.DefaultCsprng,
 
-pub const CallOwner = ActiveCalls.Owner;
+pub const CallSource = ActiveCalls.Source;
 pub const Response = ActiveCalls.Response;
 pub const LookupFilter = Lookup.Filter;
 pub const LookupResult = Lookup.Result;
@@ -55,7 +55,7 @@ pub const StartResult = struct {
 pub const OutboundCall = struct {
     handle: ActiveCalls.Handle,
     peer: types.Endpoint,
-    owner: CallOwner,
+    source: CallSource,
     packet_length: u16,
 };
 
@@ -79,7 +79,7 @@ pub const AuthenticatedRequest = struct {
 
 pub const AuthenticatedResponse = struct {
     peer: types.Endpoint,
-    owner: CallOwner,
+    source: CallSource,
     matched: ActiveCalls.Matched,
     record: ?enr.Record,
     /// The validated records at requested distances, in NODES order. They borrow scratch.
@@ -97,7 +97,7 @@ pub const Event = union(enum) {
 pub const Failed = struct {
     handle: ActiveCalls.Handle,
     peer: types.Endpoint,
-    owner: CallOwner,
+    source: CallSource,
     reason: Error,
 };
 
@@ -275,12 +275,12 @@ pub fn startCall(
     now_ms: u64,
     out: []u8,
 ) Error!StartResult {
-    return self.startOwnedCall(.direct, peer, remote_record, request, now_ms, out);
+    return self.startCallFrom(.direct, peer, remote_record, request, now_ms, out);
 }
 
-pub fn startOwnedCall(
+pub fn startCallFrom(
     self: *Engine,
-    owner: CallOwner,
+    source: CallSource,
     peer: types.Endpoint,
     remote_record: *const enr.Record,
     request: *const message.Message,
@@ -291,7 +291,7 @@ pub fn startOwnedCall(
         return error.InvalidRemoteRecord;
     const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = self.calls.begin(
-        owner,
+        source,
         peer,
         remote_record,
         request,
@@ -442,7 +442,7 @@ fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
     return self.admission.allow(stage, from, now_ms);
 }
 
-/// Expires challenges, sessions, and calls, releasing expired calls to their owners internally.
+/// Expires challenges, sessions, and calls, releasing expired calls to their sources internally.
 pub fn expire(self: *Engine, now_ms: u64) usize {
     _ = self.channel.sessions.expireChallenges(now_ms);
     _ = self.channel.sessions.expireSessions(now_ms);
@@ -451,7 +451,7 @@ pub fn expire(self: *Engine, now_ms: u64) usize {
     for (0..ActiveCalls.capacity_max / expired.len + 1) |_| {
         const count = self.calls.expire(now_ms, &expired);
         if (count == 0) break;
-        for (expired[0..count]) |*call| self.releaseCall(call.owner, call.handle);
+        for (expired[0..count]) |*call| self.releaseCall(call.source, call.handle);
         total += count;
     }
     return total;
@@ -459,35 +459,35 @@ pub fn expire(self: *Engine, now_ms: u64) usize {
 
 /// Releases an outbound call that failed to transmit.
 pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: bool) void {
-    const call_owner = self.calls.owner(handle) orelse return;
+    const call_source = self.calls.source(handle) orelse return;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
-    if (local_fault and (call_owner == .revalidation_ping or call_owner == .revalidation_enr)) {
+    if (local_fault and call_source == .revalidation) {
         const released = self.revalidation.onLocalFailure(handle);
         std.debug.assert(released);
         return;
     }
-    self.releaseCall(call_owner, handle);
+    self.releaseCall(call_source, handle);
 }
 
-/// Cancels a live call that cannot proceed and reports the failure to its owner.
+/// Cancels a live call that cannot proceed and reports the failure to its source.
 pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
     const peer = self.calls.endpoint(handle) orelse unreachable;
-    const call_owner = self.calls.owner(handle) orelse unreachable;
+    const call_source = self.calls.source(handle) orelse unreachable;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
-    self.releaseCall(call_owner, handle);
-    return .{ .handle = handle, .peer = peer, .owner = call_owner, .reason = reason };
+    self.releaseCall(call_source, handle);
+    return .{ .handle = handle, .peer = peer, .source = call_source, .reason = reason };
 }
 
-fn releaseCall(self: *Engine, owner: CallOwner, handle: ActiveCalls.Handle) void {
-    switch (owner) {
+fn releaseCall(self: *Engine, source: CallSource, handle: ActiveCalls.Handle) void {
+    switch (source) {
         .direct => {},
         .lookup => {
             const released = self.lookup.?.onFailure(handle);
             std.debug.assert(released);
         },
-        .revalidation_ping, .revalidation_enr => {
+        .revalidation => {
             const released = self.revalidation.onFailure(self, handle);
             std.debug.assert(released);
         },
@@ -637,7 +637,7 @@ fn dispatchResponse(
         }
     }
 
-    switch (match_result.owner) {
+    switch (match_result.source) {
         .direct => {},
         .lookup => self.lookup.?.onResponse(
             match_result.matched.handle,
@@ -645,24 +645,27 @@ fn dispatchResponse(
             parsed_records,
             match_result.matched.terminal,
         ),
-        .revalidation_ping => self.revalidation.onPingResponse(
-            self,
-            match_result.matched.handle,
-            match_result.matched.response.pong,
-        ),
-        .revalidation_enr => self.revalidation.onEnrResponse(
-            self,
-            match_result.matched.handle,
-            &peer,
-            match_result.matched.terminal,
-            parsed_records,
-            now_ms,
-        ),
+        .revalidation => switch (match_result.matched.response) {
+            .pong => |pong| self.revalidation.onPingResponse(
+                self,
+                match_result.matched.handle,
+                pong,
+            ),
+            .nodes => self.revalidation.onEnrResponse(
+                self,
+                match_result.matched.handle,
+                &peer,
+                match_result.matched.terminal,
+                parsed_records,
+                now_ms,
+            ),
+            .talk_response => unreachable,
+        },
     }
 
     return .{ .response = .{
         .peer = peer,
-        .owner = match_result.owner,
+        .source = match_result.source,
         .matched = match_result.matched,
         .record = record,
         .node_records = parsed_records,

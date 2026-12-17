@@ -32,7 +32,7 @@ pub const Failure = struct { stage: FailureStage, cause: Error };
 
 pub const Response = struct {
     peer: types.Endpoint,
-    owner: Engine.CallOwner,
+    source: Engine.CallSource,
     response: Engine.Response,
     terminal: bool,
     record: ?enr.Record,
@@ -43,7 +43,7 @@ pub const Response = struct {
 
 pub const Failed = struct {
     peer: types.Endpoint,
-    owner: Engine.CallOwner,
+    source: Engine.CallSource,
     reason: Error,
 };
 
@@ -251,7 +251,7 @@ fn processDatagram(
 fn toResponse(response: Engine.AuthenticatedResponse) Response {
     return .{
         .peer = response.peer,
-        .owner = response.owner,
+        .source = response.source,
         .response = response.matched.response,
         .terminal = response.matched.terminal,
         .record = response.record,
@@ -263,7 +263,7 @@ fn toResponse(response: Engine.AuthenticatedResponse) Response {
 fn toFailed(failed: Engine.Failed) Failed {
     return .{
         .peer = failed.peer,
-        .owner = failed.owner,
+        .source = failed.source,
         .reason = failed.reason,
     };
 }

@@ -91,14 +91,6 @@ const Node = struct {
         return .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, ms) * std.time.ns_per_ms) };
     }
 
-    fn ownerLabel(owner: Engine.CallOwner) []const u8 {
-        return switch (owner) {
-            .lookup => "lookup",
-            .revalidation_ping, .revalidation_enr => "revalidation",
-            .direct => "direct",
-        };
-    }
-
     fn logResponse(response: *const Transport.Response, now_ms: u64) void {
         log.info("response now_ms={d} peer={x} kind={s} records={d} terminal={} owner={s}", .{
             now_ms,
@@ -106,7 +98,7 @@ const Node = struct {
             @tagName(response.response),
             response.node_records.len,
             response.terminal,
-            ownerLabel(response.owner),
+            @tagName(response.source),
         });
         if (response.external_address) |address| {
             log.info("external_address now_ms={d} address={f}", .{ now_ms, address.toNetwork() });
@@ -118,7 +110,7 @@ const Node = struct {
             now_ms,
             failed.peer.node_id[0..8],
             @errorName(failed.reason),
-            ownerLabel(failed.owner),
+            @tagName(failed.source),
         });
     }
 

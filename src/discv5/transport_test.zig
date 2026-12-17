@@ -373,7 +373,7 @@ test "transport handshake send failure releases its call" {
         const result = try driver.step(&pair.transport_a, faults.io(), .{ .wait_max = .fromMilliseconds(10) });
         const failed = result.datagram.accepted.call_failed;
         try std.testing.expectEqual(endpoint(&pair.record_b), failed.peer);
-        try std.testing.expectEqual(Engine.CallOwner.direct, failed.owner);
+        try std.testing.expectEqual(Engine.CallSource.direct, failed.source);
         try std.testing.expectEqual(error.HandshakeUnsent, failed.reason);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);

@@ -178,7 +178,7 @@ pub fn startNext(
         .request_id = request_id,
         .distances = &distances,
     } };
-    const started = core.startOwnedCall(
+    const started = core.startCallFrom(
         .lookup,
         candidate.peer,
         &candidate.record,
@@ -195,7 +195,7 @@ pub fn startNext(
     return .{
         .handle = started.handle,
         .peer = candidate.peer,
-        .owner = .lookup,
+        .source = .lookup,
         .packet_length = started.packet_length,
     };
 }

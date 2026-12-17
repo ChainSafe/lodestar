@@ -203,11 +203,11 @@ test "expiry is bounded by caller output and removes exact generations" {
     var expired: [1]ActiveCalls.Expired = undefined;
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
     try std.testing.expectEqual(first, expired[0].handle);
-    try std.testing.expectEqual(ActiveCalls.Owner.direct, expired[0].owner);
+    try std.testing.expectEqual(ActiveCalls.Source.direct, expired[0].source);
     try std.testing.expectEqual(@as(usize, 1), table.count());
     try std.testing.expectEqual(@as(?u64, 10), table.nextDeadlineMs());
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
-    try std.testing.expectEqual(ActiveCalls.Owner.direct, expired[0].owner);
+    try std.testing.expectEqual(ActiveCalls.Source.direct, expired[0].source);
     try std.testing.expectEqual(@as(usize, 0), table.count());
     try std.testing.expectEqual(@as(?u64, null), table.nextDeadlineMs());
 }
