@@ -11,7 +11,6 @@ pub const capacity_max: usize = 256;
 
 entries: []?Entry,
 next_generation: u64 = 1,
-next_deadline_ms: ?u64 = null,
 
 pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
 
@@ -145,7 +144,6 @@ pub fn begin(
     @memcpy(entry.request[0..request_bytes.len], request_bytes);
     self.entries[index] = entry;
     self.next_generation = generation + 1;
-    self.next_deadline_ms = @min(self.next_deadline_ms orelse deadline_ms, deadline_ms);
     return .{ .index = @intCast(index), .generation = generation };
 }
 
@@ -182,16 +180,12 @@ pub fn isPeerBusy(self: *const ActiveCalls, node_id: *const types.NodeId) bool {
 }
 
 pub fn nextDeadlineMs(self: *const ActiveCalls) ?u64 {
-    return self.next_deadline_ms;
-}
-
-fn refreshDeadline(self: *ActiveCalls) void {
     var next: ?u64 = null;
     for (self.entries) |slot| {
         const entry = slot orelse continue;
         next = @min(next orelse entry.deadline_ms, entry.deadline_ms);
     }
-    self.next_deadline_ms = next;
+    return next;
 }
 
 /// Records the nonce the packet carried. A WHOAREYOU is matched back to its call by that nonce.
@@ -232,7 +226,6 @@ pub fn acceptChallenge(
     const entry = &self.entries[handle.index].?;
     entry.handshake_attempted = true;
     entry.deadline_ms = deadline_ms;
-    self.refreshDeadline();
     return handle;
 }
 
@@ -304,14 +297,12 @@ fn hasSeenNonce(state: *const NodesState, nonce: *const [constants.nonce_size]u8
 pub fn cancel(self: *ActiveCalls, handle: Handle) bool {
     if (self.get(handle) == null) return false;
     self.entries[handle.index] = null;
-    self.refreshDeadline();
     return true;
 }
 
 /// Removes calls past their deadline, at most `out.len` per invocation. The rest wait for the
 /// next tick.
 pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
-    if (now_ms < (self.next_deadline_ms orelse return 0)) return 0;
     var expired_count: usize = 0;
     for (self.entries, 0..) |*slot, index| {
         if (expired_count == out.len) break;
@@ -327,7 +318,6 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
         expired_count += 1;
         slot.* = null;
     }
-    self.refreshDeadline();
     return expired_count;
 }
 
@@ -374,14 +364,12 @@ fn acceptNodes(
     };
     if (terminal) {
         self.entries[handle.index] = null;
-        self.refreshDeadline();
     }
     return result;
 }
 
 fn complete(self: *ActiveCalls, handle: Handle, response: Response) Matched {
     self.entries[handle.index] = null;
-    self.refreshDeadline();
     return .{
         .handle = handle,
         .response = response,
@@ -468,7 +456,7 @@ fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
 
 comptime {
     std.debug.assert(@sizeOf(Entry) <= 2_752);
-    std.debug.assert(@sizeOf(ActiveCalls) <= 48);
+    std.debug.assert(@sizeOf(ActiveCalls) <= 24);
 }
 
 test {
