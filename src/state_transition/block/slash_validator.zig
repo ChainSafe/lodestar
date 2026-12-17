@@ -99,7 +99,7 @@ pub fn slashValidator(
         var payments = try state.inner.get("builder_pending_payments");
         for (0..2 * preset.SLOTS_PER_EPOCH) |i| {
             var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-            try payments.getValue(undefined, i, &payment);
+            try payments.getValue(i, &payment);
             if (payment.proposer_index == slashed_index) try payments.setValue(i, &ForkTypes(fork).BuilderPendingPayment.default_value);
         }
     }

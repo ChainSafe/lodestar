@@ -50,8 +50,8 @@ function pqData(seed: number): Uint8Array {
 }
 
 /**
- * Heze state with `registrationCount` registrations. Most belong to validator indices past the registry, since
- * only the list size matters, and the registered exiters are spread over the list.
+ * Heze state with `registrationCount` registrations. Most belong to validators that the benchmarks do not use,
+ * and the registered exiters are spread over the list.
  */
 function getStateBytes(registrationCount: number): Uint8Array {
   const state = ssz.heze.BeaconState.defaultValue();
@@ -61,12 +61,15 @@ function getStateBytes(registrationCount: number): Uint8Array {
     currentVersion: chainConfig.HEZE_FORK_VERSION,
     epoch: 0,
   };
-  for (let i = 0; i < validatorCount; i++) {
+  const pubkeys = Array.from({length: validatorCount + registrationCount}, (_, i) =>
+    interopSecretKey(i).toPublicKey().toBytes()
+  );
+  for (let i = 0; i < pubkeys.length; i++) {
     const withdrawalCredentials = new Uint8Array(32);
     withdrawalCredentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
     withdrawalCredentials.set(address(i), 12);
     state.validators.push({
-      pubkey: interopSecretKey(i).toPublicKey().toBytes(),
+      pubkey: pubkeys[i],
       withdrawalCredentials,
       effectiveBalance: 32e9,
       slashed: false,
@@ -93,7 +96,7 @@ function getStateBytes(registrationCount: number): Uint8Array {
       pqData: pqData(registeredExiter(i)),
     };
   }
-  pubkeyCache.ensureCapacity(validatorCount);
+  pubkeyCache.ensureCapacity(pubkeys.length);
   return ssz.heze.BeaconState.serialize(state);
 }
 

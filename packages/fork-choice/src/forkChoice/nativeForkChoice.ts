@@ -7,7 +7,6 @@ import {
   NODES_PER_BLOCK,
   NO_BLOCK,
   NO_NODE,
-  type AttestationData as NativeAttestationData,
   ExecutionStatus as NativeExecutionStatus,
   PayloadStatus as NativePayloadStatus,
   ForkChoice as NativeStore,
@@ -832,7 +831,7 @@ export class NativeForkChoice implements IForkChoice {
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
-    currentSlot: Slot,
+    _currentSlot: Slot,
     executionStatus: BlockExecutionStatus,
     dataAvailabilityStatus: DataAvailabilityStatus
   ): ProtoBlock {
@@ -943,7 +942,7 @@ export class NativeForkChoice implements IForkChoice {
       stateRoot: toRootHex(block.stateRoot),
       timeliness,
       ptcTimeliness,
-      importedTimely: currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
+      importedTimely: this.fcStore.currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
       proposerIndex: block.proposerIndex,
 
       justifiedEpoch: justifiedCheckpoint.epoch,
@@ -1022,9 +1021,9 @@ export class NativeForkChoice implements IForkChoice {
     const {attestation1, attestation2} = slashing;
     this.mutated();
     this.store.onAttesterSlashing(
-      toNativeAttestationData(attestation1.data),
+      attestation1.data,
       Uint32Array.from(attestation1.attestingIndices),
-      toNativeAttestationData(attestation2.data),
+      attestation2.data,
       Uint32Array.from(attestation2.attestingIndices)
     );
     for (const validatorIndex of getAttesterSlashableIndices(slashing)) {
@@ -2000,15 +1999,4 @@ function toPayloadDeliveryError(e: unknown, root: RootHex, hash: RootHex): unkno
     default:
       return e;
   }
-}
-
-/** Slashings may carry their attestation data with bigint slots and epochs */
-function toNativeAttestationData(data: AttesterSlashing["attestation1"]["data"]): NativeAttestationData {
-  return {
-    slot: Number(data.slot),
-    index: Number(data.index),
-    beaconBlockRoot: data.beaconBlockRoot,
-    source: {epoch: Number(data.source.epoch), root: data.source.root},
-    target: {epoch: Number(data.target.epoch), root: data.target.root},
-  };
 }

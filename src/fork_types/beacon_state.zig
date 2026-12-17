@@ -153,7 +153,7 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             errdefer allocator.free(out);
             var it = validators_view.iteratorReadonly(0);
             for (0..len) |i| {
-                out[i] = try it.nextValuePtr();
+                out[i] = (try it.nextValuePtr()).?;
             }
             return out;
         }
