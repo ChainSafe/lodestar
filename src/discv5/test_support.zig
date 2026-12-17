@@ -1,5 +1,4 @@
 const std = @import("std");
-const Channel = @import("Channel.zig");
 const crypto = @import("identity/crypto.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
@@ -97,8 +96,8 @@ pub const ManualIo = struct {
     }
 };
 
-pub fn keyPair(seed: u8) !crypto.KeyPair {
-    return crypto.keyPairFromSecret(&(@as([32]u8, @splat(seed))));
+pub fn keyPair(value: u8) !crypto.KeyPair {
+    return crypto.keyPairFromSecret(&(@as([32]u8, @splat(value))));
 }
 
 pub fn address4(a: u8, b: u8, c: u8, d: u8, port: u16) types.Address {
@@ -144,52 +143,19 @@ pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
     core.channel.sessions.install(peer, &active, 0);
 }
 
-pub fn pendingCount(table: *const RoutingTable) usize {
+/// Stops new revalidation PINGs so they cannot mix with the traffic a test is about.
+pub fn pauseRevalidation(core: *Engine) void {
+    for (&core.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
+}
+
+pub fn replacementCount(table: *const RoutingTable) usize {
     var count_value: usize = 0;
-    for (table.pending) |candidate| {
-        if (candidate != null) count_value += 1;
-    }
+    for (table.num_replacements) |length| count_value += length;
     return count_value;
 }
 
-pub fn sealEntropy(seed: u8) Channel.SealEntropy {
-    return .{
-        .masking_iv = @as([16]u8, @splat(seed)),
-        .nonce = @as([12]u8, @splat(seed +% 1)),
-        .nonce_tail = @as([8]u8, @splat(seed +% 2)),
-        .sessionless_key = @as([16]u8, @splat(seed +% 3)),
-    };
-}
-
-pub fn challengeEntropy(seed: u8) Channel.ChallengeEntropy {
-    return .{
-        .masking_iv = @as([16]u8, @splat(seed)),
-        .id_nonce = @as([16]u8, @splat(seed +% 1)),
-    };
-}
-
-pub fn handshakeEntropy(seed: u8) Channel.HandshakeEntropy {
-    return .{
-        .masking_iv = @as([16]u8, @splat(seed)),
-        .nonce_tail = @as([8]u8, @splat(seed +% 1)),
-        .ephemeral_secret = @as([32]u8, @splat(seed +% 2)),
-    };
-}
-
-pub fn receiveEngine(
-    engine: *Engine,
-    raw: []const u8,
-    from: types.Address,
-    now_ms: u64,
-    seed: u8,
-    scratch: *Engine.Scratch,
-    out: []u8,
-) Engine.Error!Engine.Outcome {
-    return switch (try engine.receive(raw, from, now_ms, scratch, out)) {
-        .done => |outcome| outcome,
-        .needs_challenge => |pending| engine.finishChallenge(pending, &challengeEntropy(seed), now_ms, out),
-        .needs_handshake => |pending| engine.finishHandshake(pending, &handshakeEntropy(seed +% 2), now_ms, out),
-    };
+pub fn seed(value: u8) [std.Random.DefaultCsprng.secret_seed_length]u8 {
+    return @splat(value);
 }
 
 pub fn engineConfig() Engine.Config {
@@ -197,13 +163,13 @@ pub fn engineConfig() Engine.Config {
         .session_capacity = 4,
         .challenge_capacity = 4,
         .call_capacity = 4,
-        .request_timeout_ms = 100,
+        .call_timeout_ms = 100,
         .challenge_timeout_ms = 100,
         .session_idle_timeout_ms = 1_000,
     };
 }
 
-pub fn channelConfig() Channel.Config {
+pub fn channelConfig() SessionStore.Config {
     return .{
         .session_capacity = 4,
         .challenge_capacity = 4,

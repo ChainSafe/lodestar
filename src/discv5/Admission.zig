@@ -1,7 +1,8 @@
 const std = @import("std");
+const AddressPrefix = @import("udp").AddressPrefix;
 const types = @import("types.zig");
 
-sources: std.array_hash_map.Auto(types.Address, Source),
+sources: std.array_hash_map.Auto(AddressPrefix, Source),
 global: [stage_count]Bucket = @splat(.{}),
 challenge_shares: [@typeInfo(ChallengeShare).@"enum".field_names.len]Bucket = @splat(.{}),
 
@@ -70,7 +71,7 @@ fn quotas(stage: Stage) struct { source: Quota, global: Quota } {
 }
 
 pub fn init(allocator: std.mem.Allocator) std.mem.Allocator.Error!Admission {
-    var sources: std.array_hash_map.Auto(types.Address, Source) = .empty;
+    var sources: std.array_hash_map.Auto(AddressPrefix, Source) = .empty;
     errdefer sources.deinit(allocator);
     try sources.ensureTotalCapacity(allocator, source_capacity);
     return .{ .sources = sources };
@@ -111,15 +112,7 @@ fn allowCost(self: *Admission, stage: Stage, address: *const types.Address, cost
 }
 
 fn findSource(self: *Admission, address: *const types.Address, now_ms: u64) ?*Source {
-    var group = address.*;
-    switch (group) {
-        .ip4 => |*ip| ip.port = 0,
-        .ip6 => |*ip| {
-            ip.port = 0;
-            ip.interface = 0;
-            @memset(ip.octets[8..], 0);
-        },
-    }
+    const group = AddressPrefix.fromAddress(address);
     if (self.sources.getPtr(group)) |source| return source;
     if (self.sources.count() == source_capacity) {
         // Replacing only replenished entries prevents source churn from refunding credit.

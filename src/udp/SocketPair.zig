@@ -110,6 +110,8 @@ pub fn destinationUnreachable(err: SendError) bool {
 
 /// `sent` datagrams went out; `failure` is the error of the next one, null when all did.
 pub const SendOutcome = struct { sent: usize, failure: ?SendError };
+
+/// Counters for tracking dropped datagrams and bytes by reason.
 pub const SendDrops = struct {
     datagrams: [@typeInfo(Reason).@"enum".field_names.len]u64 = @splat(0),
     bytes: [@typeInfo(Reason).@"enum".field_names.len]u64 = @splat(0),

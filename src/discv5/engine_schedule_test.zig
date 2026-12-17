@@ -1,7 +1,7 @@
 const std = @import("std");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
-const PendingResponse = @import("PendingResponse.zig");
+const OutboundResponse = @import("OutboundResponse.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const constants = @import("wire/constants.zig");
@@ -17,7 +17,7 @@ const Network = struct {
     nodes: [2]Engine,
     records: [2]enr.Record,
     scratch: [2]Engine.Scratch = .{ .{}, .{} },
-    handle: CallTable.Handle = undefined,
+    handle: ActiveCalls.Handle = undefined,
     completions: u8 = 0,
 
     fn init(self: *Network) !void {
@@ -26,9 +26,9 @@ const Network = struct {
             const key = try support.keyPair(@intCast(0x11 + index * 0x11));
             self.records[index] = try enr.Record.initTrusted(&key, 1, support.loopback(@intCast(index + 1), @intCast(9_001 + index)));
         }
-        try self.nodes[0].init(std.testing.allocator, try support.keyPair(0x11), self.records[0], support.engineConfig());
+        try self.nodes[0].init(std.testing.allocator, try support.keyPair(0x11), self.records[0], support.engineConfig(), &support.seed(1));
         errdefer self.nodes[0].deinit(std.testing.allocator);
-        try self.nodes[1].init(std.testing.allocator, try support.keyPair(0x22), self.records[1], support.engineConfig());
+        try self.nodes[1].init(std.testing.allocator, try support.keyPair(0x22), self.records[1], support.engineConfig(), &support.seed(2));
     }
 
     fn deinit(self: *Network) void {
@@ -40,7 +40,7 @@ const Network = struct {
             .request_id = try message.RequestId.init(&.{1}),
             .enr_sequence = 1,
         } };
-        const started = try self.nodes[0].startCall(support.endpoint(&self.records[1]), &self.records[1], &request, 1, &support.sealEntropy(10), &out.bytes);
+        const started = try self.nodes[0].startCall(support.endpoint(&self.records[1]), &self.records[1], &request, 1, &out.bytes);
         self.handle = started.handle;
         out.sender = 0;
         out.length = started.packet_length;
@@ -49,7 +49,7 @@ const Network = struct {
     fn deliver(self: *Network, input: *const Datagram, out: *Datagram, now_ms: u64) !bool {
         const recipient: u1 = 1 - input.sender;
         out.sender = recipient;
-        const outcome = try support.receiveEngine(&self.nodes[recipient], input.bytes[0..input.length], support.endpoint(&self.records[input.sender]).address, now_ms, @intCast(20 + now_ms % 128), &self.scratch[recipient], &out.bytes);
+        const outcome = try self.nodes[recipient].receive(input.bytes[0..input.length], support.endpoint(&self.records[input.sender]).address, now_ms, &self.scratch[recipient], &out.bytes);
         const accepted = switch (outcome) {
             .accepted => |accepted| accepted,
             .rejected => return false,
@@ -57,9 +57,9 @@ const Network = struct {
         out.length = accepted.packet_length;
         switch (accepted.event) {
             .request => |request| {
-                var response: PendingResponse = .{};
-                try self.nodes[recipient].prepareStandardResponse(&request, &response);
-                out.length = (try self.nodes[recipient].encodeNextStandardResponse(&out.bytes, &response, now_ms, &support.sealEntropy(60))).?;
+                var response: OutboundResponse = .{};
+                try self.nodes[recipient].prepareResponse(&request, &response);
+                out.length = (try self.nodes[recipient].encodeNextResponse(&out.bytes, &response, now_ms)).?;
                 try std.testing.expect(response.complete());
             },
             .response => |response| {
@@ -102,11 +102,9 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
                 current = next;
             }
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
-            var expired: [4]CallTable.Expired = undefined;
-            const terminal = network.nodes[0].expire(200, &expired);
-            try std.testing.expectEqual(@as(usize, 1), terminal + network.completions);
-            if (terminal == 1) try std.testing.expectEqual(network.handle, expired[0].handle);
-            _ = network.nodes[1].expire(200, &expired);
+            const expired = network.nodes[0].expire(200);
+            try std.testing.expectEqual(@as(usize, 1), expired + network.completions);
+            _ = network.nodes[1].expire(200);
             if (held) |packet| {
                 current = packet;
                 for (0..4) |stage| {
@@ -115,7 +113,7 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
                     current = next;
                 }
             }
-            try std.testing.expectEqual(@as(usize, 0), network.nodes[0].expire(400, &expired));
+            try std.testing.expectEqual(@as(usize, 0), network.nodes[0].expire(400));
             try std.testing.expectEqual(@as(usize, 0), network.nodes[0].calls.count());
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
         }

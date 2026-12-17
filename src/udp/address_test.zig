@@ -1,9 +1,15 @@
 const std = @import("std");
-const address_policy = @import("address_policy.zig");
-const support = @import("test_support.zig");
-const types = @import("types.zig");
-const address4 = support.address4;
-const address6 = support.address6;
+const Address = @import("address.zig").Address;
+
+test "parseIpText accepts hex groups after a mapped-looking prefix" {
+    const spelled = try Address.parseIpText("::ffff:ffee", 1);
+    try std.testing.expect(spelled == .ip6);
+    try std.testing.expectEqual([16]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xee }, spelled.ip6.bytes);
+    const mapped = try Address.parseIpText("::ffff:127.0.0.1", 1);
+    try std.testing.expect(mapped == .ip6 and Address.isIp4Mapped(mapped.ip6.bytes));
+    try std.testing.expectError(error.InvalidAddress, Address.parseIpText("::ffff:zz", 1));
+    try std.testing.expect((try Address.parseIpText("10.0.0.1", 1)) == .ip4);
+}
 
 test "relay policy does not cross special address scopes" {
     const public = address4(203, 0, 113, 1, 9_000);
@@ -12,12 +18,12 @@ test "relay policy does not cross special address scopes" {
     const other_private = address4(192, 168, 1, 1, 9_000);
     const loopback = address4(127, 0, 0, 1, 9_000);
     const unspecified = address4(0, 0, 0, 0, 9_000);
-    try std.testing.expect(address_policy.relayAllowed(public, other_public));
-    try std.testing.expect(!address_policy.relayAllowed(public, private));
-    try std.testing.expect(address_policy.relayAllowed(private, other_private));
-    try std.testing.expect(address_policy.relayAllowed(loopback, loopback));
-    try std.testing.expect(!address_policy.relayAllowed(private, loopback));
-    try std.testing.expect(!address_policy.relayAllowed(public, unspecified));
+    try std.testing.expect(Address.relayAllowed(public, other_public));
+    try std.testing.expect(!Address.relayAllowed(public, private));
+    try std.testing.expect(Address.relayAllowed(private, other_private));
+    try std.testing.expect(Address.relayAllowed(loopback, loopback));
+    try std.testing.expect(!Address.relayAllowed(private, loopback));
+    try std.testing.expect(!Address.relayAllowed(public, unspecified));
 
     const public6 = address6(
         .{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 },
@@ -26,17 +32,17 @@ test "relay policy does not cross special address scopes" {
     const private6 = address6(.{ 0xfc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 9_000);
     const other_private6 = address6(.{ 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 }, 9_000);
     const multicast6 = address6(.{ 0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 9_000);
-    try std.testing.expect(!address_policy.relayAllowed(public6, private6));
-    try std.testing.expect(address_policy.relayAllowed(private6, other_private6));
-    try std.testing.expect(!address_policy.relayAllowed(private, private6));
-    try std.testing.expect(!address_policy.relayAllowed(public6, multicast6));
+    try std.testing.expect(!Address.relayAllowed(public6, private6));
+    try std.testing.expect(Address.relayAllowed(private6, other_private6));
+    try std.testing.expect(!Address.relayAllowed(private, private6));
+    try std.testing.expect(!Address.relayAllowed(public6, multicast6));
     const mapped_private = address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000);
-    try std.testing.expect(!address_policy.relayAllowed(private6, mapped_private));
-    try std.testing.expect(!address_policy.relayAllowed(mapped_private, private6));
+    try std.testing.expect(!Address.relayAllowed(private6, mapped_private));
+    try std.testing.expect(!Address.relayAllowed(mapped_private, private6));
 }
 
 test "LAN diversity classification excludes public invalid and unnormalized endpoints" {
-    const non_lan = [_]@import("types.zig").Address{
+    const non_lan = [_]Address{
         address4(100, 63, 255, 1, 9000),
         address4(100, 128, 0, 1, 9000),
         address4(172, 15, 0, 1, 9000),
@@ -56,35 +62,30 @@ test "LAN diversity classification excludes public invalid and unnormalized endp
         address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 203, 0, 113, 1 }, 9000),
         address6(.{0xfd} ++ @as([14]u8, @splat(0)) ++ .{1}, 0),
     };
-    for (non_lan) |address| try std.testing.expect(!address_policy.isLan(address));
+    for (non_lan) |address| try std.testing.expect(!Address.isLan(address));
 }
 
-test "endpoint equality and subnet grouping preserve distinct identity policies" {
-    var left = support.fakeEndpoint(1, 9000);
+test "address equality and routed subnet grouping are distinct policies" {
+    var left = address4(127, 0, 0, 1, 9000);
     var right = left;
-    try std.testing.expect(left.eql(&right));
-    right.node_id[0] ^= 1;
-    try std.testing.expect(!left.eql(&right));
-    try std.testing.expect(address_policy.sameSubnet(left.address, right.address));
-    right = left;
-    right.address.ip4.port += 1;
-    right.address.ip4.octets[3] += 1;
-    try std.testing.expect(!left.eql(&right));
-    try std.testing.expect(address_policy.sameSubnet(left.address, right.address));
-    right.address.ip4.octets[2] += 1;
-    try std.testing.expect(!address_policy.sameSubnet(left.address, right.address));
-    right.address = support.address6(@splat(0x20), 9000);
-    try std.testing.expect(!address_policy.sameSubnet(left.address, right.address));
-    left.address = right.address;
-    right.address.ip6.interface = 1;
-    try std.testing.expect(!left.eql(&right));
-    right.address.ip6.octets[8] += 1;
-    try std.testing.expect(address_policy.sameSubnet(left.address, right.address));
-    right.address.ip6.octets[7] += 1;
-    right.address.ip6.octets[6] += 1;
-    try std.testing.expect(address_policy.sameSubnet(left.address, right.address));
-    right.address.ip6.octets[5] += 1;
-    try std.testing.expect(!address_policy.sameSubnet(left.address, right.address));
+    right.ip4.port += 1;
+    right.ip4.octets[3] += 1;
+    try std.testing.expect(!left.eql(right));
+    try std.testing.expect(left.sameRoutedSubnet(right));
+    right.ip4.octets[2] += 1;
+    try std.testing.expect(!left.sameRoutedSubnet(right));
+    right = address6(@splat(0x20), 9000);
+    try std.testing.expect(!left.sameRoutedSubnet(right));
+    left = right;
+    right.ip6.interface = 1;
+    try std.testing.expect(!left.eql(right));
+    right.ip6.octets[8] += 1;
+    try std.testing.expect(left.sameRoutedSubnet(right));
+    right.ip6.octets[7] += 1;
+    right.ip6.octets[6] += 1;
+    try std.testing.expect(left.sameRoutedSubnet(right));
+    right.ip6.octets[5] += 1;
+    try std.testing.expect(!left.sameRoutedSubnet(right));
 }
 
 test "LAN diversity classification includes private loopback and link-local ranges" {
@@ -105,12 +106,12 @@ test "LAN diversity classification includes private loopback and link-local rang
     };
     for (lan, 0..) |text, index| {
         errdefer std.debug.print("LAN row {d}\n", .{index});
-        try std.testing.expect(address_policy.isLan(try parseAddress(text)));
+        try std.testing.expect(Address.isLan(try parseAddress(text)));
     }
     const public = [_][]const u8{ "192.0.2.1", "1.0.0.0", "172.32.0.1", "23.55.1.242", "2a00:1450:4001::1" };
     for (public, 0..) |text, index| {
         errdefer std.debug.print("public row {d}\n", .{index});
-        try std.testing.expect(!address_policy.isLan(try parseAddress(text)));
+        try std.testing.expect(!Address.isLan(try parseAddress(text)));
     }
 }
 
@@ -128,10 +129,18 @@ test "relay policy accepts public records from anyone and LAN records only from 
         errdefer std.debug.print("relay row {d}\n", .{index});
         const source = try parseAddress(row.source);
         const candidate = try parseAddress(row.candidate);
-        try std.testing.expectEqual(row.allowed, address_policy.relayAllowed(source, candidate));
+        try std.testing.expectEqual(row.allowed, Address.relayAllowed(source, candidate));
     }
 }
 
-fn parseAddress(text: []const u8) !types.Address {
-    return types.Address.fromNetwork(try types.Address.parseIpText(text, 9000));
+fn parseAddress(text: []const u8) !Address {
+    return Address.fromNetwork(try Address.parseIpText(text, 9000));
+}
+
+fn address4(a: u8, b: u8, c: u8, d: u8, port: u16) Address {
+    return .{ .ip4 = .{ .octets = .{ a, b, c, d }, .port = port } };
+}
+
+fn address6(octets: [16]u8, port: u16) Address {
+    return .{ .ip6 = .{ .octets = octets, .port = port } };
 }

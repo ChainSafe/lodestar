@@ -1,4 +1,5 @@
 const Admission = @import("Admission.zig");
+const AddressPrefix = @import("udp").AddressPrefix;
 const std = @import("std");
 const types = @import("types.zig");
 
@@ -78,15 +79,15 @@ test "discovery admission refuses full source accounting until credit has replen
     var admission = try Admission.init(std.testing.allocator);
     defer admission.deinit(std.testing.allocator);
     for (0..Admission.source_capacity) |i| {
-        const source = types.Address{ .ip4 = .{ .octets = .{ 192, 0, @intCast(i / 256), @intCast(i % 256) }, .port = 0 } };
+        const source: AddressPrefix = .{ .ip4 = .{ 192, 0, @intCast(i / 256), @intCast(i % 256) } };
         admission.sources.putAssumeCapacityNoClobber(source, .{});
         admission.sources.getPtr(source).?.buckets[@backingInt(Admission.Stage.handshake)].charged_until_ms = 250;
     }
     const other = types.Address{ .ip4 = .{ .octets = .{ 192, 1, 0, 1 }, .port = 0 } };
     try std.testing.expect(!admission.allowChallenge(.open, &other, 249));
-    try std.testing.expect(!admission.sources.contains(other));
+    try std.testing.expect(!admission.sources.contains(.{ .ip4 = other.ip4.octets }));
     try std.testing.expect(admission.allowChallenge(.open, &other, 250));
-    try std.testing.expect(admission.sources.contains(other));
+    try std.testing.expect(admission.sources.contains(.{ .ip4 = other.ip4.octets }));
 }
 
 test "record verification charges records rather than packets without spending refused global credit" {
