@@ -318,7 +318,7 @@ pub fn startCallFrom(
     }
     const plaintext = self.calls.requestBytes(handle).?;
     const sealed = try self.channel.seal(out, peer, plaintext, self.csprng.random(), now_ms);
-    try self.calls.markSent(handle, &sealed.nonce, deadline_ms);
+    self.calls.markSent(handle, &sealed.nonce);
     return .{ .handle = handle, .packet_length = sealed.packet_length };
 }
 
@@ -596,23 +596,22 @@ fn dispatchResponse(
     scratch: *Scratch,
     nonce: *const [constants.nonce_size]u8,
 ) Error!Event {
-    const handle = try self.calls.match(peer, &decoded, now_ms);
-    try self.calls.checkResponseNonce(handle, nonce);
+    const handle = try self.calls.match(peer, &decoded, nonce, now_ms);
     var filtered = decoded;
     const parsed_records = switch (decoded) {
         .nodes => |nodes| blk: {
             var count: usize = 0;
             for (nodes.enrs) |raw| {
-                scratch.node_ids[count] = enr.Record.unverifiedNodeId(raw) catch continue;
-                // Only verified records enter the prefix: an invalid record must not
-                // suppress a later valid record claiming the same identity.
-                const selected = try self.calls.selectNodes(handle, scratch.node_ids[0 .. count + 1]);
-                if (!selected.isSet(count)) continue;
+                const node_id = enr.Record.unverifiedNodeId(raw) catch continue;
+                // Only verified records enter `scratch.node_ids[0..count]`: an invalid record must
+                // not suppress a later valid record claiming the same identity.
+                if (!self.calls.wantsNode(handle, &node_id, scratch.node_ids[0..count])) continue;
                 if (!self.admission.allowRecords(&peer.address, 1, now_ms)) {
                     if (count == 0) return error.RecordAdmissionLimited;
                     break;
                 }
                 scratch.node_records[count] = enr.Record.init(raw) catch continue;
+                scratch.node_ids[count] = node_id;
                 scratch.message_decode.enrs[count] = raw;
                 count += 1;
             }
@@ -621,51 +620,52 @@ fn dispatchResponse(
         },
         else => &.{},
     };
-    const match_result = try self.calls.accept(
+    const call_source = self.calls.source(handle).?;
+    const remote_record = self.calls.remoteRecord(handle).?.*;
+    const matched = self.calls.accept(
         handle,
         &filtered,
         scratch.node_ids[0..parsed_records.len],
         nonce,
     );
-    std.debug.assert(match_result.accepted_nodes.count() == parsed_records.len);
 
     const verified_record = if (record) |updated|
-        if (updated.sequence > match_result.remote_record.sequence) updated else match_result.remote_record
+        if (updated.sequence > remote_record.sequence) updated else remote_record
     else
-        match_result.remote_record;
+        remote_record;
     _ = self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
 
     var external_address: ?types.Address = null;
-    if (match_result.matched.response == .pong) {
+    if (matched.response == .pong) {
         if (self.votes) |votes| {
             // Only peers we discovered and added as outgoing entries vote on our external address.
             if (self.routing.get(&peer.node_id)) |entry| {
                 if (entry.direction == .outgoing) {
-                    external_address = votes.observe(&peer, &match_result.matched.response.pong, now_ms);
+                    external_address = votes.observe(&peer, &matched.response.pong, now_ms);
                 }
             }
         }
     }
 
-    switch (match_result.source) {
+    switch (call_source) {
         .direct => {},
         .lookup => self.lookup.?.onResponse(
-            match_result.matched.handle,
+            matched.handle,
             peer.address,
             parsed_records,
-            match_result.matched.terminal,
+            matched.terminal,
         ),
-        .revalidation => switch (match_result.matched.response) {
+        .revalidation => switch (matched.response) {
             .pong => |pong| self.revalidation.onPingResponse(
                 self,
-                match_result.matched.handle,
+                matched.handle,
                 pong,
             ),
             .nodes => self.revalidation.onEnrResponse(
                 self,
-                match_result.matched.handle,
+                matched.handle,
                 &peer,
-                match_result.matched.terminal,
+                matched.terminal,
                 parsed_records,
                 now_ms,
             ),
@@ -675,8 +675,8 @@ fn dispatchResponse(
 
     return .{ .response = .{
         .peer = peer,
-        .source = match_result.source,
-        .matched = match_result.matched,
+        .source = call_source,
+        .matched = matched,
         .record = verified_record,
         .node_records = parsed_records,
         .external_address = external_address,
@@ -716,7 +716,7 @@ fn rejectReason(err: Error) ?types.RejectReason {
         error.RequestIdMismatch,
         error.UnexpectedResponse,
         => .unsolicited_response,
-        error.InvalidResponseCount, error.InvalidNodeCount => .invalid_response,
+        error.InvalidResponseCount => .invalid_response,
         error.DuplicateResponse => .duplicate_response,
         else => null,
     };

@@ -403,12 +403,13 @@ fn completeNodes(
         .total = 1,
         .enrs = &raw_records,
     } };
-    const handle = try core.calls.match(started.peer, &response_message, now_ms);
     var nonce = @as([12]u8, @splat(0));
     std.mem.writeInt(u64, nonce[0..8], now_ms, .big);
-    const matched = try core.calls.accept(handle, &response_message, &.{}, &nonce);
-    _ = core.routing.upsertVerified(&started.peer, &matched.remote_record, now_ms) catch {};
-    operation.onResponse(matched.matched.handle, started.peer.address, records, matched.matched.terminal);
+    const handle = try core.calls.match(started.peer, &response_message, &nonce, now_ms);
+    const remote_record = core.calls.remoteRecord(handle).?.*;
+    const matched = core.calls.accept(handle, &response_message, &.{}, &nonce);
+    _ = core.routing.upsertVerified(&started.peer, &remote_record, now_ms) catch {};
+    operation.onResponse(matched.handle, started.peer.address, records, matched.terminal);
 }
 
 fn failCall(core: *Engine, operation: *Lookup, handle: @import("ActiveCalls.zig").Handle) bool {
