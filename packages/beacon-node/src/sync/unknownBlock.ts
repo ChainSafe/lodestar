@@ -1316,6 +1316,17 @@ export class BlockInputSync {
         return;
       }
 
+      // The commitment count is part of the block root, unlike the signature, so no valid block has this root
+      if (
+        res.err instanceof DownloadByRootError &&
+        res.err.type.code === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
+      ) {
+        this.logger.debug("Downloaded block exceeds the blob limit", logCtx, res.err);
+        this.metrics?.blockInputSync.downloadedBlocksError.inc();
+        this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
+        return;
+      }
+
       this.metrics?.blockInputSync.downloadedBlocksError.inc();
       this.logger.debug("Failed to download unknown block root, retained for retry", logCtx, res.err);
       const pendingBlock = this.pendingBlocks.get(rootHex);
@@ -2177,6 +2188,10 @@ export class BlockInputSync {
             errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
+          }
+          // The block matched the requested root, so every peer would serve the same invalid block
+          if (errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS) {
+            throw e;
           }
           excludedPeers.add(peerId);
         } else if (e instanceof DataColumnSidecarValidationError) {

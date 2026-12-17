@@ -49,6 +49,8 @@ const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const constants = @import("constants");
 const state_transition = @import("state_transition");
 const CachedBeaconState = state_transition.CachedBeaconState;
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const fork_types = @import("fork_types");
 const clock = @import("clock");
 const ClockConfig = clock.ClockConfig;
@@ -1954,16 +1956,9 @@ pub fn secondsToMilliseconds(seconds: u64) u64 {
     return seconds * 1000;
 }
 
-pub fn computeEpochAtSlot(slot: Slot) Epoch {
-    return slot / preset.SLOTS_PER_EPOCH;
-}
-
-pub fn computeStartSlotAtEpoch(epoch: Epoch) Slot {
-    return epoch * preset.SLOTS_PER_EPOCH;
-}
-
+/// Spec `compute_slots_since_epoch_start`.
 pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
+    return slot % preset.SLOTS_PER_EPOCH;
 }
 
 /// Spec `compute_shuffling_dependent_slot`.

@@ -98,7 +98,7 @@ pub fn processEpoch(
     if (comptime fork.gte(.gloas)) {
         timer = time.start(io);
         step = "process_builder_pending_payments";
-        try processBuilderPendingPayments(fork, allocator, state, epoch_cache);
+        try processBuilderPendingPayments(fork, state, epoch_cache);
         try observeEpochTransitionStep(.{ .step = .process_builder_pending_payments }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 

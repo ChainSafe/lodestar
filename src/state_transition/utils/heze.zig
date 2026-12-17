@@ -30,7 +30,7 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
 
     var it = registrations.iteratorReadonly(0);
     for (0..len) |position| {
-        const reg = try it.nextValuePtr();
+        const reg = (try it.nextValuePtr()).?;
         if (positions.get(reg.validator_index) == null) {
             try positions.set(reg.validator_index, position);
         }
@@ -70,10 +70,8 @@ fn addStateRegistrantsUnlocked(
 
     var registrations = try state.inner.get("validator_pq_registrations");
     try registrations.commit();
-    const len = try registrations.length();
     var it = registrations.iteratorReadonly(0);
-    for (0..len) |_| {
-        const reg = try it.nextValuePtr();
+    while (try it.nextValuePtr()) |reg| {
         // Consolidations have no PQ data
         if (reg.target_index != reg.validator_index) continue;
         try registrants.addUnlocked(reg.pq_data[0..40].*, reg.validator_index);
@@ -91,7 +89,7 @@ pub fn getValidatorPqRegistration(
     const position = (try positionsRc(fork, pq_registration_positions, state)).instance.get(validator_index) orelse return null;
     var registrations = try state.inner.get("validator_pq_registrations");
     var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-    try registrations.getValue(undefined, position, &reg);
+    try registrations.getValue(position, &reg);
     if (reg.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
     return reg;
 }
@@ -124,7 +122,7 @@ pub fn isPqPubkeyRegisteredByOther(
         if (candidate == validator_index) continue;
         const position = positions.get(candidate) orelse continue;
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-        try registrations.getValue(undefined, position, &reg);
+        try registrations.getValue(position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
         if (std.mem.eql(u8, reg.pq_data[0..40], &pq_pubkey)) return true;
     }
@@ -160,7 +158,7 @@ pub fn upsertValidatorPqRegistration(
     var registrations = try state.inner.get("validator_pq_registrations");
     if (positions.get(validator_index)) |position| {
         var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-        try registrations.getValue(undefined, position, &existing);
+        try registrations.getValue(position, &existing);
         if (existing.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
         try registrations.setValue(position, registration);
         return;
@@ -184,12 +182,12 @@ pub fn removeValidatorPqRegistration(
     const positions = &positions_rc.instance;
     var registrations = try state.inner.get("validator_pq_registrations");
     var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-    try registrations.getValue(undefined, position, &reg);
+    try registrations.getValue(position, &reg);
     if (reg.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
 
     const last_position = (try registrations.length()) - 1;
     if (position != last_position) {
-        try registrations.getValue(undefined, last_position, &reg);
+        try registrations.getValue(last_position, &reg);
         try registrations.setValue(position, &reg);
         try positions.set(reg.validator_index, position);
     }
@@ -217,14 +215,14 @@ pub fn removeBuilderPqRegistration(
 
     var it = registrations.iteratorReadonly(0);
     const position = for (0..len) |i| {
-        const reg = try it.nextValuePtr();
+        const reg = (try it.nextValuePtr()).?;
         if (std.mem.eql(u8, &reg.builder_pubkey, builder_pubkey)) break i;
     } else return;
 
     const last_position = len - 1;
     if (position != last_position) {
         var last: ForkTypes(fork).BuilderPQRegistration.Type = undefined;
-        try registrations.getValue(undefined, last_position, &last);
+        try registrations.getValue(last_position, &last);
         try registrations.setValue(position, &last);
     }
 
