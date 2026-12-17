@@ -1,6 +1,8 @@
 name: Consensus client interop
 
 on:
+  # TEMPORARY: run the matrix on this PR, remove before merge
+  pull_request:
   workflow_dispatch:
     inputs:
       lodestar_image:
