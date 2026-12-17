@@ -14,7 +14,6 @@ const Allocator = std.mem.Allocator;
 const preset = @import("preset").preset;
 const state_transition = @import("state_transition");
 const computeEpochAtSlot = state_transition.computeEpochAtSlot;
-const computeSlotsSinceEpochStart = state_transition.computeSlotsSinceEpochStart;
 const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const store_mod = @import("store.zig");
 const distinct_votes_mod = @import("distinct_votes.zig");
@@ -565,6 +564,11 @@ const Run = struct {
         return self.store.blockRoot(confirmed);
     }
 };
+
+/// Spec `compute_slots_since_epoch_start`.
+fn computeSlotsSinceEpochStart(slot: Slot) Slot {
+    return slot % preset.SLOTS_PER_EPOCH;
+}
 
 /// Spec `is_start_slot_at_epoch`.
 fn isStartSlotAtEpoch(slot: Slot) bool {

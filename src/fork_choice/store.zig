@@ -50,7 +50,6 @@ const constants = @import("constants");
 const state_transition = @import("state_transition");
 const CachedBeaconState = state_transition.CachedBeaconState;
 const computeEpochAtSlot = state_transition.computeEpochAtSlot;
-const computeSlotsSinceEpochStart = state_transition.computeSlotsSinceEpochStart;
 const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const fork_types = @import("fork_types");
 const clock = @import("clock");
@@ -1059,7 +1058,7 @@ pub const Store = struct {
         if (current_slot > previous_slot) {
             self.proposer_boost_root = constants.ZERO_HASH;
         }
-        if (current_slot > previous_slot and computeSlotsSinceEpochStart(current_slot) == 0) {
+        if (current_slot > previous_slot and current_slot % preset.SLOTS_PER_EPOCH == 0) {
             self.pullUpCheckpoints();
         }
         if (current_slot > previous_slot) self.drainQueuedMessages(current_slot);
