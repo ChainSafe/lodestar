@@ -53,9 +53,9 @@ test "official ordinary PING packet vector" {
     const raw = ping_packet;
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
-    try std.testing.expectEqual(packet.Flag.message, decoded.static_header.flag);
+    try std.testing.expectEqual(packet.Flag.message, std.meta.activeTag(decoded.form));
     const expected_nonce = @as([constants.nonce_size]u8, @splat(0xff));
-    try std.testing.expectEqual(expected_nonce, decoded.static_header.nonce);
+    try std.testing.expectEqual(expected_nonce, decoded.nonce);
 
     const read_key = @as([16]u8, @splat(0));
     var decrypt_scratch: packet.DecryptScratch = .{};
@@ -74,7 +74,7 @@ test "official ordinary PING packet vector" {
     const encoded = try packet.encodeMessage(&encoded_buffer, .message, &decoded.form.message.source_id, .{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
         .recipient_id = &node_b_id,
-        .nonce = &decoded.static_header.nonce,
+        .nonce = &decoded.nonce,
         .write_key = &read_key,
         .plaintext = plaintext,
     });
@@ -85,14 +85,14 @@ test "official WHOAREYOU packet vector" {
     const raw = whoareyou_packet;
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
-    try std.testing.expectEqual(packet.Flag.whoareyou, decoded.static_header.flag);
+    try std.testing.expectEqual(packet.Flag.whoareyou, std.meta.activeTag(decoded.form));
     const expected_nonce = hexBytes(16, "0102030405060708090a0b0c0d0e0f10");
     try std.testing.expectEqual(expected_nonce, decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 0), decoded.form.whoareyou.enr_sequence);
 
     const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
-        .request_nonce = &decoded.static_header.nonce,
+        .request_nonce = &decoded.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,
         .enr_sequence = decoded.form.whoareyou.enr_sequence,
     });
@@ -105,7 +105,7 @@ test "official handshake PING packet vector without ENR" {
     const raw = handshake_packet;
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
-    try std.testing.expectEqual(packet.Flag.handshake, decoded.static_header.flag);
+    try std.testing.expectEqual(packet.Flag.handshake, std.meta.activeTag(decoded.form));
     try std.testing.expectEqual(node_a_id, decoded.form.handshake.source_id);
     try std.testing.expect(decoded.form.handshake.enr == null);
     const expected_key = hexBytes(
@@ -122,7 +122,7 @@ test "official handshake PING packet vector with ENR" {
     const raw = handshake_enr_packet;
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(&raw, &node_b_id, &decode_scratch);
-    try std.testing.expectEqual(packet.Flag.handshake, decoded.static_header.flag);
+    try std.testing.expectEqual(packet.Flag.handshake, std.meta.activeTag(decoded.form));
     const record = try Record.init(decoded.form.handshake.enr.?);
     try std.testing.expectEqual(@as(u64, 1), record.sequence);
     try std.testing.expectEqual(node_a_id, record.node_id);
@@ -177,7 +177,7 @@ fn expectHandshakeVector(
     const encoded = try packet.encodeMessage(&encoded_buffer, .handshake, decoded.associated_data[constants.masking_iv_size + constants.static_header_size ..], .{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
         .recipient_id = &node_b_id,
-        .nonce = &decoded.static_header.nonce,
+        .nonce = &decoded.nonce,
         .write_key = read_key,
         .plaintext = plaintext,
     });

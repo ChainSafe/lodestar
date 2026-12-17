@@ -90,7 +90,7 @@ const Pair = struct {
         try std.testing.expectEqualSlices(
             u8,
             &.{ 0, 0, 0, 1 },
-            handshake_packet.static_header.nonce[0..4],
+            handshake_packet.nonce[0..4],
         );
         return .{ .started = started, .handshake_length = response.accepted.packet_length };
     }
@@ -141,7 +141,7 @@ const Pair = struct {
         try std.testing.expectEqualSlices(
             u8,
             &.{ 0, 0, 0, 1 },
-            response_packet.static_header.nonce[0..4],
+            response_packet.nonce[0..4],
         );
         const completed = try self.node_a.receive(self.b_to_a[0..length], self.address_b, 7, &self.scratch_a, &self.a_to_b);
         try std.testing.expect(completed.accepted.event == .response);
@@ -485,7 +485,7 @@ test "paired engines expire an unanswered call over an established session" {
     try std.testing.expectEqualSlices(
         u8,
         &.{ 0, 0, 0, 2 },
-        direct_packet.static_header.nonce[0..4],
+        direct_packet.nonce[0..4],
     );
     const received = try pair.node_b.receive(pair.a_to_b[0..started.packet_length], pair.address_a, 17, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(@as(u16, 0), received.accepted.packet_length);
@@ -1076,7 +1076,7 @@ test "receive completes recovery inline and resends the same challenge" {
     const handshake_packet = try packet.decode(pair.a_to_b[0..handshake.accepted.packet_length], &pair.record_b.node_id, &pair.scratch_b.channel.packet_decode);
     const second_challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &(@as([constants.masking_iv_size]u8, @splat(0x81))),
-        .request_nonce = &handshake_packet.static_header.nonce,
+        .request_nonce = &handshake_packet.nonce,
         .id_nonce = &(@as([constants.id_nonce_size]u8, @splat(0x83))),
         .enr_sequence = 0,
     });

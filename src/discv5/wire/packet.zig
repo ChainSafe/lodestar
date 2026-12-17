@@ -26,12 +26,6 @@ pub const Flag = enum(u8) {
     handshake = 2,
 };
 
-pub const StaticHeader = struct {
-    flag: Flag,
-    nonce: [constants.nonce_size]u8,
-    authdata_size: u16,
-};
-
 pub const HandshakeAuthdata = struct {
     source_id: types.NodeId,
     id_signature: *const [constants.id_signature_size]u8,
@@ -51,7 +45,7 @@ pub const Form = union(Flag) {
 pub const Packet = struct {
     /// The masking IV followed by the unmasked header, as AES-GCM authenticates them.
     associated_data: []const u8,
-    static_header: StaticHeader,
+    nonce: [constants.nonce_size]u8,
     ciphertext: []const u8,
     form: Form,
 };
@@ -115,7 +109,7 @@ pub fn decode(
 
     return .{
         .associated_data = scratch.associated_data[0..message_offset],
-        .static_header = static_header,
+        .nonce = static_header.nonce,
         .ciphertext = ciphertext,
         .form = form,
     };
@@ -129,7 +123,7 @@ pub fn decrypt(
     read_key: *const [16]u8,
     scratch: *DecryptScratch,
 ) error{DecryptionFailed}![]const u8 {
-    std.debug.assert(packet.static_header.flag != .whoareyou);
+    std.debug.assert(packet.form != .whoareyou);
     std.debug.assert(packet.ciphertext.len >= constants.gcm_tag_size);
     const plaintext_length = packet.ciphertext.len - constants.gcm_tag_size;
     std.debug.assert(plaintext_length <= constants.ordinary_plaintext_size_max);
@@ -141,7 +135,7 @@ pub fn decrypt(
         ciphertext,
         tag,
         packet.associated_data,
-        packet.static_header.nonce,
+        packet.nonce,
         read_key.*,
     ) catch return error.DecryptionFailed;
     return plaintext;
@@ -245,7 +239,11 @@ pub fn encodeMessage(
     return encoded;
 }
 
-fn parseStaticHeader(bytes: *const [constants.static_header_size]u8) Error!StaticHeader {
+fn parseStaticHeader(bytes: *const [constants.static_header_size]u8) Error!struct {
+    flag: Flag,
+    nonce: [constants.nonce_size]u8,
+    authdata_size: u16,
+} {
     if (!std.mem.eql(u8, bytes[0..protocol_id.len], protocol_id))
         return error.InvalidProtocolId;
     if (std.mem.readInt(u16, bytes[6..8], .big) != version)

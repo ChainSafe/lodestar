@@ -31,7 +31,7 @@ test "ordinary packets round-trip" {
     });
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
-    try std.testing.expectEqual(packet.Flag.message, decoded.static_header.flag);
+    try std.testing.expectEqual(packet.Flag.message, std.meta.activeTag(decoded.form));
     try std.testing.expectEqual(source_id, decoded.form.message.source_id);
 
     var decrypt_scratch: packet.DecryptScratch = .{};
@@ -58,7 +58,7 @@ test "WHOAREYOU returns the unmasked challenge data" {
 
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
-    try std.testing.expectEqual(packet.Flag.whoareyou, decoded.static_header.flag);
+    try std.testing.expectEqual(packet.Flag.whoareyou, std.meta.activeTag(decoded.form));
     try std.testing.expectEqual(id_nonce, decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
 }
@@ -156,7 +156,7 @@ test "decrypt opens the spec AES-GCM vector and rejects short ciphertexts" {
     const ciphertext = hexBytes("a5d12a2d94b8ccb3ba55558229867dc13bfa3648");
     var decoded = packet.Packet{
         .associated_data = associated_data,
-        .static_header = .{ .flag = .message, .nonce = hexBytes("27b5af763c446acd2749fe8e").*, .authdata_size = 0 },
+        .nonce = hexBytes("27b5af763c446acd2749fe8e").*,
         .ciphertext = ciphertext,
         .form = .{ .message = .{ .source_id = @splat(0) } },
     };
@@ -219,12 +219,12 @@ test "WHOAREYOU decode rejects message data and every truncation" {
         "ea96c005ad5286fb0239850e59482c3215abbab61bc2c7873fcbaed4e16b8c");
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(raw, &node_b_id, &decode_scratch);
-    try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), decoded.static_header.nonce);
+    try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), decoded.nonce);
     try std.testing.expectEqual(@as([constants.id_nonce_size]u8, @splat(0xdd)), decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
     const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
-        .request_nonce = &decoded.static_header.nonce,
+        .request_nonce = &decoded.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,
         .enr_sequence = 1,
     });

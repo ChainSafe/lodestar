@@ -405,7 +405,7 @@ pub fn receive(
             const packet_length = try self.channel.challenge(
                 out,
                 peer,
-                &decoded.static_header.nonce,
+                &decoded.nonce,
                 if (entry) |known| .{ .sequence = known.record.sequence, .public_key = known.record.public_key } else null,
                 self.csprng.random(),
                 now_ms,
@@ -508,7 +508,7 @@ fn recoverCall(
     const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = (try self.calls.acceptChallenge(
         from,
-        &decoded.static_header.nonce,
+        &decoded.nonce,
         now_ms,
         deadline_ms,
     )) orelse return error.UnexpectedChallenge;

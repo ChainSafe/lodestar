@@ -81,13 +81,13 @@ const Pair = struct {
         );
         const decoded_cold = try self.node_b.decode(self.a_to_b[0..sealed.packet_length], &self.scratch);
         try std.testing.expect(decoded_cold.form == .message);
-        try std.testing.expectEqual(sealed.nonce, decoded_cold.static_header.nonce);
+        try std.testing.expectEqual(sealed.nonce, decoded_cold.nonce);
         try std.testing.expect(self.node_b.openOrdinary(&decoded_cold, self.address_a, now_ms, &self.scratch) == null);
         const challenge_random = fixedRandom(0x20);
         const length = try self.node_b.challenge(
             &self.b_to_a,
             .{ .node_id = decoded_cold.form.message.source_id, .address = self.address_a },
-            &decoded_cold.static_header.nonce,
+            &decoded_cold.nonce,
             known,
             challenge_random,
             now_ms,
@@ -95,7 +95,7 @@ const Pair = struct {
         try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), length);
         const decoded_who = try self.node_a.decode(self.b_to_a[0..length], &self.scratch);
         try std.testing.expect(decoded_who.form == .whoareyou);
-        try std.testing.expectEqual(sealed.nonce, decoded_who.static_header.nonce);
+        try std.testing.expectEqual(sealed.nonce, decoded_who.nonce);
         return .{
             .challenge_data = decoded_who.associated_data[0..constants.whoareyou_packet_size].*,
             .enr_sequence = decoded_who.form.whoareyou.enr_sequence,
@@ -494,7 +494,7 @@ test "a pending challenge is resent unchanged without creating new state" {
     const first_length = try pair.node_b.challenge(
         &pair.b_to_a,
         peer,
-        &decoded.static_header.nonce,
+        &decoded.nonce,
         null,
         fixedRandom(0x20),
         1,
@@ -735,7 +735,7 @@ test "official WHOAREYOU vector yields its challenge data and sequence" {
     const decoded = try node.channel.decode(&raw, &node.scratch);
     try std.testing.expect(decoded.form == .whoareyou);
     try std.testing.expectEqualSlices(u8, &vectorChallengeData(0), decoded.associated_data);
-    try std.testing.expectEqual(hexBytes(12, "0102030405060708090a0b0c"), decoded.static_header.nonce);
+    try std.testing.expectEqual(hexBytes(12, "0102030405060708090a0b0c"), decoded.nonce);
     try std.testing.expectEqual(@as(u64, 0), decoded.form.whoareyou.enr_sequence);
 }
 

@@ -198,7 +198,7 @@ pub fn openOrdinary(
     std.debug.assert(refreshed);
     return .{
         .peer = peer,
-        .nonce = decoded.static_header.nonce,
+        .nonce = decoded.nonce,
         .plaintext = plaintext,
         .record = null,
     };
@@ -353,7 +353,7 @@ pub fn receiveHandshake(
     self.sessions.install(peer, &active, now_ms);
     return .{ .authenticated = .{
         .peer = peer,
-        .nonce = decoded.static_header.nonce,
+        .nonce = decoded.nonce,
         .plaintext = plaintext,
         .record = identity.update,
     } };
