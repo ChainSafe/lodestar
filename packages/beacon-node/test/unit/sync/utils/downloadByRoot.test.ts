@@ -134,6 +134,29 @@ describe("downloadByRoot.ts", () => {
       expect(verifySignatureSets).not.toHaveBeenCalled();
     });
 
+    it.each([
+      {signed: true, code: DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES},
+      {signed: false, code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID},
+    ])(
+      "should throw $code for a gloas block over the attester slashing limit, signed=$signed",
+      async ({signed, code}) => {
+        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+        block.message.slot = slots.gloas;
+        block.message.proposerIndex = proposerIndex;
+        const slashing = ssz.gloas.AttesterSlashing.defaultValue();
+        slashing.attestation1.attestingIndices = [0, 1];
+        block.message.body.attesterSlashings = [slashing];
+        const blockRoot = signBlock(block, signed ? proposerIndex : proposerIndex + 1);
+        network = {
+          sendBeaconBlocksByRoot: vi.fn(() => [block]),
+        } as unknown as INetwork;
+
+        await expect(
+          fetchAndValidateBlock({config, chain: getChain(), network, peerIdStr, blockRoot})
+        ).rejects.toMatchObject({type: {code}});
+      }
+    );
+
     it("should throw error when no block is returned from network", async () => {
       const {blockRoot} = generateSignedBlock(ForkName.capella);
       network = {

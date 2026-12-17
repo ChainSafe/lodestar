@@ -303,18 +303,6 @@ export async function fetchAndValidateBlock({
       blockRoot: blockRootHex,
     });
   }
-  if (
-    chain.opts.limitAttesterSlashingIndices &&
-    isForkPostGloas(config.getForkName(slot)) &&
-    block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
-  ) {
-    throw new DownloadByRootError({
-      code: DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES,
-      peer: prettyPrintPeerIdStr(peerIdStr),
-      slot,
-      blockRoot: blockRootHex,
-    });
-  }
   if (proposerIndex >= chain.pubkeyCache.size) {
     throw new DownloadByRootError({
       code: DownloadByRootErrorCode.UNKNOWN_PROPOSER,
@@ -350,6 +338,19 @@ export async function fetchAndValidateBlock({
         blockRoot: blockRootHex,
       });
     }
+  }
+  // After the signature check, the peer is only not at fault for a block its proposer signed
+  if (
+    chain.opts.limitAttesterSlashingIndices !== false &&
+    isForkPostGloas(fork) &&
+    block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+  ) {
+    throw new DownloadByRootError({
+      code: DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES,
+      peer: prettyPrintPeerIdStr(peerIdStr),
+      slot,
+      blockRoot: blockRootHex,
+    });
   }
   return block;
 }

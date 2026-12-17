@@ -1501,41 +1501,71 @@ describe("UnknownBlockSync", () => {
       }
     });
 
-    it("drops a Gloas block with an oversized slashing by root without retrying or reporting the peer", async () => {
+    describe("Gloas block with an oversized slashing", () => {
       const gloasConfig = createBeaconConfig(
         {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0},
         Buffer.alloc(32, 0x01)
       );
-      const peer = await getRandPeerIdStr();
-      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
-      block.message.slot = 1;
-      block.message.parentRoot = parentRoot;
-      const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [0, 1];
-      block.message.body.attesterSlashings = [slashing];
-      const rootHex = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message));
-      const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot, bls} =
-        setupSignatureTest(new Map(), 0, true, gloasConfig);
-      sendBeaconBlocksByRoot.mockResolvedValue([block]);
-      const verifySignatureSets = vi.spyOn(bls, "verifySignatureSets");
 
-      try {
-        connect(peer);
-        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
-        expect(verifySignatureSets).not.toHaveBeenCalled();
-        expect(processBlock).not.toHaveBeenCalled();
-        expect(reportPeer).not.toHaveBeenCalled();
-        expect(pendingBlocks.has(rootHex)).toBe(false);
-
-        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
-        expect(pendingBlocks.has(rootHex)).toBe(false);
-      } finally {
-        svc.close();
+      function oversizedBlock(signerIndex: number): {block: gloas.SignedBeaconBlock; rootHex: string} {
+        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+        block.message.slot = 1;
+        block.message.parentRoot = parentRoot;
+        const slashing = ssz.gloas.AttesterSlashing.defaultValue();
+        slashing.attestation1.attestingIndices = [0, 1];
+        block.message.body.attesterSlashings = [slashing];
+        const {signingRoot} = getBlockProposerSignatureSet(gloasConfig, block);
+        block.signature = interopSecretKey(signerIndex).sign(signingRoot).toBytes();
+        return {block, rootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message))};
       }
+
+      it("drops a block signed by its proposer without retrying or reporting the peer", async () => {
+        const peer = await getRandPeerIdStr();
+        const {block, rootHex} = oversizedBlock(0);
+        const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+          setupSignatureTest(new Map(), 0, true, gloasConfig);
+        sendBeaconBlocksByRoot.mockResolvedValue([block]);
+
+        try {
+          connect(peer);
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+          expect(processBlock).not.toHaveBeenCalled();
+          expect(reportPeer).not.toHaveBeenCalled();
+          expect(pendingBlocks.has(rootHex)).toBe(false);
+
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+          expect(pendingBlocks.has(rootHex)).toBe(false);
+        } finally {
+          svc.close();
+        }
+      });
+
+      it("reports the peer serving a block not signed by its proposer and keeps searching the root", async () => {
+        const peer = await getRandPeerIdStr();
+        const {block, rootHex} = oversizedBlock(1);
+        const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+          setupSignatureTest(new Map(), 0, true, gloasConfig);
+        sendBeaconBlocksByRoot.mockResolvedValue([block]);
+
+        try {
+          connect(peer);
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(0);
+          expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+            peer,
+            PeerAction.LowToleranceError,
+            DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID
+          );
+          expect(processBlock).not.toHaveBeenCalled();
+          expect(pendingBlocks.get(rootHex)?.status).toBe(PendingBlockInputStatus.pending);
+        } finally {
+          svc.close();
+        }
+      });
     });
 
     it("drops a block below the finalized slot, such as unsigned genesis, without reporting peers", async () => {
