@@ -135,7 +135,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
         pub const ReadonlyIterator = struct {
             inner: IteratorPayload,
 
-            pub fn nextValuePtr(self: *ReadonlyIterator) !*const List.Element.Type {
+            pub fn nextValuePtr(self: *ReadonlyIterator) !?*const List.Element.Type {
                 return switch (self.inner) {
                     inline else => |*iterator| iterator.nextValuePtr(),
                 };

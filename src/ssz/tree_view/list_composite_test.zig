@@ -40,22 +40,26 @@ test "TreeView composite list iteratorReadonly nextValuePtr walks struct element
 
     var it = view.iteratorReadonly(0);
     for (0..5) |i| {
-        const ptr = try it.nextValuePtr();
+        const ptr = (try it.nextValuePtr()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), ptr.epoch);
         try std.testing.expectEqual(@as(u8, @intCast(i)), ptr.root[0]);
     }
+    try std.testing.expectEqual(null, try it.nextValuePtr());
 
     var it_offset = view.iteratorReadonly(3);
-    try std.testing.expectEqual(@as(u64, 4), (try it_offset.nextValuePtr()).epoch);
-    try std.testing.expectEqual(@as(u64, 5), (try it_offset.nextValuePtr()).epoch);
+    try std.testing.expectEqual(@as(u64, 4), (try it_offset.nextValuePtr()).?.epoch);
+    try std.testing.expectEqual(@as(u64, 5), (try it_offset.nextValuePtr()).?.epoch);
+    try std.testing.expectEqual(null, try it_offset.nextValuePtr());
 
     var value_with_root_it = view.iteratorReadonly(0);
     var root_it = view.iteratorReadonly(0);
     for (0..5) |i| {
-        const item = try value_with_root_it.nextValueWithRoot();
+        const item = (try value_with_root_it.nextValueWithRoot()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), item.value.epoch);
-        try std.testing.expectEqualSlices(u8, try root_it.nextRoot(), &item.root);
+        try std.testing.expectEqualSlices(u8, (try root_it.nextRoot()).?, &item.root);
     }
+    try std.testing.expectEqual(null, try value_with_root_it.nextValueWithRoot());
+    try std.testing.expectEqual(null, try root_it.nextRoot());
 }
 
 test "TreeView composite list getValueWithRoot includes pending element changes" {
@@ -101,7 +105,7 @@ test "TreeView composite list getValueWithRoot includes pending element changes"
         try view.commit();
         var iterator = view.iteratorReadonly(0);
         for (0..8) |index| {
-            const expected = try iterator.nextValueWithRoot();
+            const expected = (try iterator.nextValueWithRoot()).?;
             const actual = try view.getValueWithRoot(index);
             try std.testing.expectEqualDeep(expected, actual);
         }
@@ -669,7 +673,7 @@ test "memory_safety: iterator nextValue should deinit current value on conversio
             input: *ListType.TreeView,
         ) !void {
             var iterator = input.iteratorReadonly(0);
-            var value = try iterator.nextValue(output_allocator);
+            var value = (try iterator.nextValue(output_allocator)).?;
             defer Element.value.deinit(output_allocator, &value);
             try std.testing.expectEqualSlices(u8, &.{1}, value.first.items);
             try std.testing.expectEqualSlices(u8, &.{2}, value.second.items);

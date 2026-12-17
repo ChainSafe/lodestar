@@ -145,10 +145,8 @@ pub fn getExpectedWithdrawals(
         // also we may break early if withdrawableEpoch > epoch
         var pending_partial_withdrawals = try state.pendingPartialWithdrawals();
         var pending_partial_withdrawals_it = pending_partial_withdrawals.iteratorReadonly(0);
-        const pending_partial_withdrawals_len = try pending_partial_withdrawals.length();
 
-        for (0..pending_partial_withdrawals_len) |_| {
-            const withdrawal = try pending_partial_withdrawals_it.nextValue();
+        while (try pending_partial_withdrawals_it.nextValue()) |withdrawal| {
             if (withdrawal.withdrawable_epoch > epoch or withdrawals_result.withdrawals.items.len == preset.MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP) {
                 break;
             }

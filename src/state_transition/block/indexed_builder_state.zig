@@ -35,7 +35,7 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
             try self.index_by_pubkey.ensureTotalCapacityContext(allocator, len, self.context);
             var it = builders.iteratorReadonly(0);
             for (0..len) |index| {
-                const builder = try it.nextValue();
+                const builder = (try it.nextValue()).?;
                 self.index_by_pubkey.putAssumeCapacityContext(builder.pubkey, index, self.context);
                 if (canReuse(&builder, self.epoch)) try self.reuse_candidates.append(allocator, index);
             }

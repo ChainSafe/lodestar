@@ -30,7 +30,7 @@ fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, sta
 
     var it = registrations.iteratorReadonly(0);
     for (0..len) |position| {
-        const reg = try it.nextValuePtr();
+        const reg = (try it.nextValuePtr()).?;
         if (positions.get(reg.validator_index) == null) {
             try positions.set(reg.validator_index, position);
         }
@@ -70,10 +70,8 @@ fn addStateRegistrantsUnlocked(
 
     var registrations = try state.inner.get("validator_pq_registrations");
     try registrations.commit();
-    const len = try registrations.length();
     var it = registrations.iteratorReadonly(0);
-    for (0..len) |_| {
-        const reg = try it.nextValuePtr();
+    while (try it.nextValuePtr()) |reg| {
         try registrants.addUnlocked(reg.pq_data[0..36].*, reg.validator_index);
     }
     // Shared copies hold the same registrations, so the generation holds for all of them
@@ -204,7 +202,7 @@ pub fn removeBuilderPqRegistration(
 
     var it = registrations.iteratorReadonly(0);
     const position = for (0..len) |i| {
-        const reg = try it.nextValuePtr();
+        const reg = (try it.nextValuePtr()).?;
         if (std.mem.eql(u8, &reg.builder_pubkey, builder_pubkey)) break i;
     } else return;
 

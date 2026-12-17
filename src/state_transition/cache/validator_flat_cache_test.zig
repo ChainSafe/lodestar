@@ -132,7 +132,7 @@ fn expectProgressiveInSync(cache: *ValidatorFlatCache, view: *types.gloas.Valida
     try cache.sync(types.gloas.Validators, view.getRoot(), count);
     const fields = cache.fields.slice();
     var it = view.iteratorReadonly(0);
-    for (0..count) |i| try testing.expect(std.meta.eql(fields.get(i), ValidatorFields.fromValidator(try it.nextValuePtr())));
+    for (0..count) |i| try testing.expect(std.meta.eql(fields.get(i), ValidatorFields.fromValidator((try it.nextValuePtr()).?)));
 }
 
 test "progressive ValidatorFlatCache diffs shared subtrees across growth truncation and layouts" {
@@ -218,7 +218,7 @@ test "memory_safety: progressive ValidatorFlatCache initial and appended subtree
                     var it = source.iteratorReadonly(0);
                     for (0..new_len) |i| try testing.expect(std.meta.eql(
                         cache.fields.get(i),
-                        ValidatorFields.fromValidator(try it.nextValuePtr()),
+                        ValidatorFields.fromValidator((try it.nextValuePtr()).?),
                     ));
                     old_len = new_len;
                 }

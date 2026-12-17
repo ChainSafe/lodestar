@@ -35,7 +35,7 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
         const len = try before.length();
         try after.growTo(len);
         var it = before.iteratorReadonly(0);
-        for (0..len) |index| try after.set(index, try it.next());
+        for (0..len) |index| try after.set(index, (try it.next()).?);
     }
     const epoch = computeEpochAtSlot(try state.slot());
     try state.setFork(&.{ .previous_version = try fulu_state.forkCurrentVersion(), .current_version = config.chain.GLOAS_FORK_VERSION, .epoch = epoch });
@@ -103,7 +103,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
     var builders = try state.inner.get("builders");
     var it = pending.iteratorReadonly(0);
     for (0..len) |index| {
-        const item = try it.nextValueWithRoot();
+        const item = (try it.nextValueWithRoot()).?;
         const deposit = item.value;
         const result = try lookup.getOrPutContext(allocator, deposit.pubkey, context);
         if (!result.found_existing) result.value_ptr.* = .{};
