@@ -35,7 +35,6 @@ pub const RejectReason = enum {
     invalid_response,
     duplicate_response,
     admission_limited,
-    record_admission_limited,
 };
 
 /// Returns the log2 XOR distance, which is 0 for equal IDs and 256 when the top bits differ.

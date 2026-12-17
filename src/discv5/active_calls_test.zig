@@ -184,7 +184,7 @@ test "expiry is bounded by caller output and removes exact generations" {
     try std.testing.expectEqual(@as(?u64, null), table.nextDeadlineMs());
 }
 
-test "expected endpoints and cached deadlines follow call lifetimes" {
+test "cached deadlines follow call lifetimes" {
     var table: ActiveCalls = undefined;
     try table.init(std.testing.allocator, 2);
     defer table.deinit(std.testing.allocator);
@@ -193,18 +193,12 @@ test "expected endpoints and cached deadlines follow call lifetimes" {
     const handle = try begin(&table, peer, &ping, 150);
     table.markSent(handle, &(@as([12]u8, @splat(1))));
     try std.testing.expectEqual(@as(?u64, 150), table.nextDeadlineMs());
-    try std.testing.expect(table.expectsResponseFrom(&peer.address, 149));
-    var other_port = peer.address;
-    other_port.ip4.port += 1;
-    try std.testing.expect(!table.expectsResponseFrom(&other_port, 149));
-    try std.testing.expect(!table.expectsResponseFrom(&peer.address, 150));
 
     const second = try begin(&table, fakeEndpoint(2, 9_002), &ping, 120);
     try std.testing.expectEqual(@as(?u64, 120), table.nextDeadlineMs());
     try std.testing.expect(table.cancel(second));
     try std.testing.expectEqual(@as(?u64, 150), table.nextDeadlineMs());
     try std.testing.expect(table.cancel(handle));
-    try std.testing.expect(!table.expectsResponseFrom(&peer.address, 149));
     try std.testing.expect(table.nextDeadlineMs() == null);
 }
 

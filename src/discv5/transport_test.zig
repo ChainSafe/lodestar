@@ -12,17 +12,21 @@ const driver = @import("driver.zig");
 const fault_io = @import("fault_io");
 const SocketPair = @import("udp").SocketPair;
 
-test "transport refuses exhausted packet admission" {
+test "transport refuses exhausted challenge admission" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, false);
     defer pair.deinit();
     const limits = @import("Admission.zig");
-    for (0..limits.packet_global_quota.burst) |i| {
+    for (0..limits.global_quota.burst) |i| {
         const source = address4(192, 0, 2, @intCast(i), 9_000);
-        try std.testing.expect(pair.transport_a.engine.admission.allow(.packet, &source, 0));
+        try std.testing.expect(pair.transport_a.engine.admission.allow(&source, 0));
     }
-    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &(@as([63]u8, @splat(0))) };
+    const request: message.Message = .{ .talk_request = .{ .request_id = try .init(&.{1}), .protocol = "test", .request = "hello" } };
+    var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
+    var raw: [1_280]u8 = undefined;
+    const sealed = try pair.transport_b.engine.channel.seal(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), pair.transport_b.engine.csprng.random(), 0);
+    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..sealed.packet_length] };
     var host = fault_io{ .base = setup_io.io() };
     const result = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(result.failure == null);
@@ -40,14 +44,9 @@ test "transport authenticates ordinary traffic before admission" {
     var plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined;
     var raw: [1_280]u8 = undefined;
     const sealed = try pair.transport_b.engine.channel.sealEstablished(&raw, endpoint(&pair.record_a), try request.encode(&plaintext), pair.transport_b.engine.csprng.random(), 0);
-    for (0..limits.packet_global_quota.burst) |i| {
-        setup_io.datagram = .{
-            .from = address4(192, 0, 2, @intCast(i / limits.packet_source_quota.burst), 9_000),
-            .bytes = raw[0..sealed.packet_length],
-        };
-        const junk = try driver.step(&pair.transport_a, setup_io.io(), .{ .wait_max = .fromMilliseconds(10) });
-        try std.testing.expect(junk.failure == null);
-        try std.testing.expect(junk.datagram.accepted == .handshake);
+    for (0..limits.global_quota.burst) |i| {
+        const source = address4(192, 0, 2, @intCast(i), 9_000);
+        try std.testing.expect(pair.transport_a.engine.admission.allow(&source, 0));
     }
     const credit = pair.transport_a.engine.admission.global;
     setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..sealed.packet_length] };
@@ -81,51 +80,6 @@ test "transport reports no packets for a request it fails to answer" {
     try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.process, result.failure.?.stage);
     try std.testing.expectEqual(@as(u8, 0), result.datagram.accepted.answered);
-}
-
-test "transport settles authenticated responses despite spoofed response exhaustion" {
-    var setup_io: test_support.ManualIo = .{};
-    var pair: Pair = undefined;
-    try pair.init(setup_io.io(), 1_000, true);
-    defer pair.deinit();
-    const limits = @import("Admission.zig");
-    const ping: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
-    var raw: [1_280]u8 = undefined;
-    _ = try pair.transport_a.engine.startCall(endpoint(&pair.record_b), &pair.record_b, &ping, 1, &raw);
-    const pong: message.Message = .{ .pong = .{
-        .request_id = ping.ping.request_id,
-        .enr_sequence = pair.record_b.sequence,
-        .recipient_ip = .{ .ip4 = pair.transport_a.sockets.localAddress().ip4.octets },
-        .recipient_port = pair.transport_a.sockets.localAddress().ip4.port,
-    } };
-    const length = try pair.transport_b.engine.encodeResponse(&raw, endpoint(&pair.record_a), &pong, 2);
-    raw[length - 1] ^= 1;
-    setup_io.now_ms = 2;
-    for (0..limits.packet_source_quota.burst) |_| {
-        setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
-        const spoof = try driver.step(&pair.transport_a, setup_io.io(), .{ .wait_max = .fromMilliseconds(10) });
-        try std.testing.expect(spoof.failure == null);
-        try std.testing.expect(spoof.datagram.accepted == .handshake);
-    }
-    const credit = pair.transport_a.engine.admission.global;
-    var host = fault_io{ .base = setup_io.io() };
-    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
-    const denied = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(denied.failure == null);
-    try std.testing.expectEqual(types.RejectReason.admission_limited, denied.datagram.rejected);
-    raw[length - 1] ^= 1;
-    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
-    const received = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(received.failure == null);
-    try std.testing.expect(received.datagram.accepted.response.response == .pong);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-    // Authenticated protocol errors remain normalized peer rejections, not local failures.
-    setup_io.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = raw[0..length] };
-    const replay = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expect(replay.failure == null);
-    try std.testing.expectEqual(types.RejectReason.unsolicited_response, replay.datagram.rejected);
-    try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
-    try std.testing.expectEqual(@as(usize, 0), host.send_calls);
 }
 
 test "transport reports truncation alongside already produced expiries" {
@@ -292,7 +246,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     const limits = @import("Admission.zig");
     const other_source = address4(198, 51, 100, 1, 9_001);
     for (0..limits.source_quota.burst) |_| {
-        try std.testing.expect(pair.transport_b.engine.admission.allowChallenge(.open, &other_source, 2));
+        try std.testing.expect(pair.transport_b.engine.admission.allow(&other_source, 2));
     }
     setup_io.datagram = .{ .from = other_source, .bytes = a_to_b[0..started.packet_length] };
     const throttled = try driver.step(&pair.transport_b, host.io(), .{ .wait_max = .fromMilliseconds(10) });
