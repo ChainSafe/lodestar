@@ -324,7 +324,7 @@ pub fn encodeResponse(
 ) Error!u16 {
     switch (response.*) {
         .pong, .nodes, .talk_response => {},
-        else => return error.UnexpectedResponse,
+        .ping, .find_node, .talk_request => unreachable,
     }
     var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const plaintext = try response.encode(&plaintext_buffer);
