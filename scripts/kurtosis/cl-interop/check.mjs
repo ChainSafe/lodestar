@@ -56,17 +56,27 @@ const readOptional = (file) => {
 };
 
 // a failure with a known cause is reported with its note and does not fail the run, see known-issues.mjs
-const matchesKnownIssue = (failure, issue) =>
-  issue.client === CLIENT &&
-  issue.failure.test(failure) &&
-  (issue.evidence === undefined || issue.evidence[1].test(readOptional(issue.evidence[0]) ?? ""));
+const hasEvidence = (issue, failure) => {
+  if (issue.evidence === undefined) return true;
+  const [file, confirms] = issue.evidence;
+  const log = readOptional(file) ?? "";
+  return typeof confirms === "function" ? confirms(log, failure) : confirms.test(log);
+};
+const matchesKnownIssue = (failure, issue) => issue.client === CLIENT && issue.failure.test(failure) && hasEvidence(issue, failure);
 const classify = (all) => {
   const failures = [];
   const known = [];
+  const matched = new Map();
   for (const failure of all) {
     const issue = knownIssues.find((candidate) => matchesKnownIssue(failure, candidate));
-    if (issue) known.push(`known issue: ${failure} (${issue.note}${issue.issue ? `, ${issue.issue}` : ""})`);
-    else failures.push(failure);
+    if (issue) matched.set(failure, issue);
+  }
+  // a failure an entry covers only counts as known when that entry's own failure is on the run
+  const issues = new Set(matched.values());
+  for (const failure of all) {
+    const issue = matched.get(failure) ?? [...issues].find((i) => i.covers?.some((pattern) => pattern.test(failure)));
+    if (issue === undefined) failures.push(failure);
+    else known.push(`known issue: ${failure} (${matched.has(failure) ? issue.note : "follows from it"}${issue.issue ? `, ${issue.issue}` : ""})`);
   }
   return {failures, known};
 };
@@ -77,27 +87,6 @@ const writeSummaryRow = (bn, vc, verdict, lines) =>
     path.join(OUT_DIR, "summary.md"),
     `| ${CLIENT} | ${bn} | ${vc} | ${SCENARIO} | ${RESULT[verdict]} | ${lines.join("<br>").replace(/\\/g, "\\\\").replace(/\|/g, "\\|")} |\n`
   );
-
-// run.sh hands over the reason when the run aborted before the verdict, the row then carries only that reason. A
-// Lodestar container that is not running is a failure of its own, no other client's known issue can cover it
-if (process.env.ABORT_REASON !== undefined) {
-  const reason = process.env.ABORT_REASON.trim();
-  const lodestarDown = [...reason.matchAll(/\b(lodestar (?:bn|vc)) (exited[^,)]*|dead|gone|restarting|paused)/g)].map(
-    ([, who, state]) => `${who} ${state}`
-  );
-  const {failures, known} = classify([reason, ...lodestarDown]);
-  const verdict = verdictOf(failures, known);
-  writeSummaryRow(`\`${BN_IMAGE}\` ${BN_DIGEST}`, `\`${VC_IMAGE}\` ${VC_DIGEST}`, verdict, [...failures, ...known]);
-  console.log(`${verdict.toUpperCase()} ${CLIENT}/${SCENARIO}: ${[...failures, ...known].join("; ")}`);
-  process.exit(failures.length === 0 ? 0 : 1);
-}
-
-// node 3, the Lodestar beacon node driving the other validator client
-const API_LS = env("API_LS");
-// node 2, the other beacon node driving the Lodestar validator client
-const API_X = env("API_X");
-const LS_PEER_ID = env("LS_PEER_ID");
-const X_PEER_ID = env("X_PEER_ID");
 
 function parseMetrics(text) {
   const out = new Map();
@@ -149,7 +138,7 @@ async function beacon(port, route) {
 // when node 2 is Lodestar on both sides, its beacon node as well
 const snap = (name, who) => parseMetrics(read(`metrics-${name}-${who}.txt`));
 const hasLodestarXBn = readOptional("metrics-end-xbn.txt") !== null;
-const startTime = read("snapshot-start.time").trim();
+const startTime = readOptional("snapshot-start.time")?.trim();
 
 function judgeBeaconNode(who, before, after) {
   const counters = [
@@ -203,16 +192,6 @@ function judgeValidatorClient(who, before, after) {
   if (health !== 0) fail(`${who}: beacon health ${health} at the end (0 ready, 1 syncing, 2 error)`);
 }
 
-// request and error deltas after the first finalized epoch
-judgeBeaconNode("lodestar bn (node 3)", snap("start", "lsbn"), snap("end", "lsbn"));
-if (hasLodestarXBn) judgeBeaconNode("lodestar bn (node 2)", snap("start", "xbn"), snap("end", "xbn"));
-judgeValidatorClient("lodestar vc (node 2)", snap("start", "lsvc"), snap("end", "lsvc"));
-const peerClients = metric(snap("end", "lsbn"), "lodestar_peers_by_client_count")
-  .filter(([, v]) => v > 0)
-  .map(([k]) => k.match(/client="([^"]*)"/)?.[1])
-  .filter(Boolean)
-  .join(",");
-
 // Lodestar log lines after the judged window starts
 // docker -t prefixes RFC3339 nanosecond timestamps, compare on millisecond precision
 const ms = (iso) => iso.slice(0, 23);
@@ -256,13 +235,57 @@ const lodestarLogFailures = (file, who, levels) => {
   }
   for (const [key, n] of counts) fail(`${who} log: ${key}${n > 1 ? ` (x${n})` : ""}`);
 };
-apiErrorsOf("bn3-lodestar.log", "lodestar bn (node 3)");
-lodestarLogFailures("bn3-lodestar.log", "lodestar bn (node 3)", ["error"]);
-lodestarLogFailures("vc2-lodestar.log", "lodestar vc (node 2)", ["warn", "error"]);
-if (hasLodestarXBn) {
-  apiErrorsOf("bn2-lodestar.log", "lodestar bn (node 2)");
-  lodestarLogFailures("bn2-lodestar.log", "lodestar bn (node 2)", ["error"]);
+// the Lodestar side of the judged window, from the first finalized epoch to the end snapshot, or to the last one taken
+// when the run aborted
+function judgeLodestar(end) {
+  const xbn = readOptional(`metrics-${end}-xbn.txt`) !== null;
+  judgeBeaconNode("lodestar bn (node 3)", snap("start", "lsbn"), snap(end, "lsbn"));
+  if (xbn) judgeBeaconNode("lodestar bn (node 2)", snap("start", "xbn"), snap(end, "xbn"));
+  judgeValidatorClient("lodestar vc (node 2)", snap("start", "lsvc"), snap(end, "lsvc"));
+  apiErrorsOf("bn3-lodestar.log", "lodestar bn (node 3)");
+  lodestarLogFailures("bn3-lodestar.log", "lodestar bn (node 3)", ["error"]);
+  lodestarLogFailures("vc2-lodestar.log", "lodestar vc (node 2)", ["warn", "error"]);
+  if (xbn) {
+    apiErrorsOf("bn2-lodestar.log", "lodestar bn (node 2)");
+    lodestarLogFailures("bn2-lodestar.log", "lodestar bn (node 2)", ["error"]);
+  }
 }
+
+// run.sh hands over the reason when the run aborted before the verdict. A Lodestar container that is not running is a
+// failure of its own, no other client's known issue can cover it. If the judged window had started, the Lodestar side
+// of it is judged up to the abort snapshot as well, a known issue only covers the failures it matches
+if (process.env.ABORT_REASON !== undefined) {
+  const reason = process.env.ABORT_REASON.trim();
+  const lodestarDown = [...reason.matchAll(/\b(lodestar (?:bn|vc)) (exited[^,)]*|dead|gone|restarting|paused)/g)].map(
+    ([, who, state]) => `${who} ${state}`
+  );
+  if (startTime !== undefined && readOptional("metrics-abort-lsvc.txt") !== null) {
+    try {
+      judgeLodestar("abort");
+    } catch (e) {
+      fail(`lodestar checks of the aborted run stopped early: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const {failures: unresolved, known} = classify([reason, ...lodestarDown, ...failures]);
+  const verdict = verdictOf(unresolved, known);
+  writeSummaryRow(`\`${BN_IMAGE}\` ${BN_DIGEST}`, `\`${VC_IMAGE}\` ${VC_DIGEST}`, verdict, [...unresolved, ...known, ...notes]);
+  console.log(`${verdict.toUpperCase()} ${CLIENT}/${SCENARIO}: ${[...unresolved, ...known].join("; ")}`);
+  process.exit(unresolved.length === 0 ? 0 : 1);
+}
+
+// node 3, the Lodestar beacon node driving the other validator client
+const API_LS = env("API_LS");
+// node 2, the other beacon node driving the Lodestar validator client
+const API_X = env("API_X");
+const LS_PEER_ID = env("LS_PEER_ID");
+const X_PEER_ID = env("X_PEER_ID");
+
+judgeLodestar("end");
+const peerClients = metric(snap("end", "lsbn"), "lodestar_peers_by_client_count")
+  .filter(([, v]) => v > 0)
+  .map(([k]) => k.match(/client="([^"]*)"/)?.[1])
+  .filter(Boolean)
+  .join(",");
 
 // the chain as the Lodestar beacon node sees it and the cross-node checks need both nodes to answer, a node that goes
 // away during the verdict costs one failure line instead of the row

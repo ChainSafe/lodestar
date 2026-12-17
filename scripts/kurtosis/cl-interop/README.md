@@ -39,8 +39,10 @@ Everything before the first finalized epoch is startup noise and is not judged. 
   proposer's pair), or the Lodestar beacon node does not serve the envelope of a payload the chain built on
 
 A failure with a known cause, on either side, is listed in `known-issues.mjs`: the client, a pattern for the failure
-text, optionally a log file and a pattern that has to confirm the cause, a note and the link to the issue. A matching
-failure shows up as a known issue in the summary row and does not fail the job, anything else on that pair still does.
+text, optionally a log file and a pattern or function that has to confirm the cause, patterns for the other failures
+the cause explains on that run, a note and the link to the issue. A matching failure shows up as a known issue in the
+summary row and does not fail the job, anything else on that pair still does. A run that aborts after the judged
+window started is judged on the Lodestar side up to the abort, so a known abort reason does not hide other failures.
 Remove the entry once the fix is in the image the nightly runs.
 
 The client images float on purpose, the point is to find interop problems before a release. Logs of every container,
