@@ -428,8 +428,20 @@ pub fn ContainerTreeView(comptime ST: type) type {
             }
         }
 
-        /// Get a field value as an SSZ value type (copied out).
-        pub fn getValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+        /// Copies a fixed-size field into `out`, which owns no memory. Like `getReadonly`, this may
+        /// still allocate and cache the field's child view.
+        pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+            if (comptime !isFixedType(ST.getFieldType(field_name))) @compileError("variable-size field " ++ field_name ++ ": use getValueAlloc");
+            return self.copyFieldValue(undefined, field_name, out);
+        }
+
+        /// `out` owns memory from `allocator`; caller deinits it.
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+            if (comptime isFixedType(ST.getFieldType(field_name))) @compileError("fixed-size field " ++ field_name ++ ": use getValue");
+            return self.copyFieldValue(allocator, field_name, out);
+        }
+
+        fn copyFieldValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             comptime {
                 @setEvalBranchQuota(20000);
             }
@@ -612,8 +624,7 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             self.changed.set(idx);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
-            _ = allocator;
+        pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             out.* = try self.get(field_name);
         }
 
