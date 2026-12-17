@@ -28,7 +28,7 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         const original = view.getRoot();
         try view.growTo(22);
         var value: Checkpoint.Type = undefined;
-        try view.getValue(allocator, 2, &value);
+        try view.getValue(2, &value);
         try std.testing.expect(Checkpoint.value.equals(&Checkpoint.default_value, &value));
         try std.testing.expectEqual(0, try (try view.getReadonly(20)).get("epoch"));
         try std.testing.expectEqualSlices(u8, &Checkpoint.default_root, try view.getFieldRoot(21));
@@ -52,6 +52,31 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         try std.testing.expectEqualSlices(u8, &expected, try view.hashTreeRoot());
     }
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
+}
+
+test "ProgressiveListCompositeTreeView getValueAlloc copies variable-size elements including grown defaults" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(32);
+    const ListType = VariableProgressiveListType(Bytes, .{});
+    var source: ListType.Type = .empty;
+    defer ListType.value.deinit(allocator, &source);
+    try source.append(allocator, Bytes.default_value);
+    try source.items[0].appendSlice(allocator, &.{ 1, 2, 3 });
+
+    var view = try ListType.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+    try view.growTo(3);
+
+    var value = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &value);
+    try view.getValueAlloc(allocator, 0, &value);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, value.items);
+    try view.getValueAlloc(allocator, 2, &value);
+    try std.testing.expectEqual(0, value.items.len);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValueAlloc(allocator, 3, &value));
 }
 
 test "ProgressiveListCompositeTreeView iteratorReadonly should walk struct elements across subtrees" {

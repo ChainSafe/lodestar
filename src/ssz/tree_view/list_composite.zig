@@ -139,10 +139,19 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             return self.chunks.getReadonly(index);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+        pub fn getValue(self: *Self, index: usize, out: *ST.Element.Type) !void {
+            try self.checkIndex(index);
+            return self.chunks.getValue(index, out);
+        }
+
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+            try self.checkIndex(index);
+            return self.chunks.getValueAlloc(allocator, index, out);
+        }
+
+        fn checkIndex(self: *Self, index: usize) !void {
             const list_length = try self.length();
             if (index >= list_length) return error.IndexOutOfBounds;
-            return self.chunks.getValue(allocator, index, out);
         }
 
         /// Returns a fixed-size element and its root, including pending element changes.

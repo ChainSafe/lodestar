@@ -586,7 +586,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
 
             if (comptime fork.gte(.gloas)) {
                 const builder_payments_start = time.start(io);
-                state_transition.processBuilderPendingPayments(fork, allocator, fork_state, epoch_cache) catch unreachable;
+                state_transition.processBuilderPendingPayments(fork, fork_state, epoch_cache) catch unreachable;
                 recordSegment(.builder_pending_payments, @as(u64, @intCast(time.since(io, builder_payments_start).nanoseconds)));
             }
 

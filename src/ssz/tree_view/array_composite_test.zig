@@ -33,6 +33,48 @@ test "ArrayCompositeTreeView fromValue should support variable vectors" {
     try std.testing.expect(VectorType.value.equals(&value, &roundtrip));
 }
 
+test "ArrayCompositeTreeView getValueAlloc copies variable-size elements into caller-owned values" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(8);
+    const VectorType = VariableVectorType(Bytes, 2);
+    var source = VectorType.default_value;
+    defer VectorType.value.deinit(allocator, &source);
+    try source[1].appendSlice(allocator, &[_]u8{ 3, 4, 5 });
+
+    var view = try VectorType.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+
+    var value = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &value);
+    try view.getValueAlloc(allocator, 1, &value);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 3, 4, 5 }, value.items);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValueAlloc(allocator, 2, &value));
+}
+
+test "ArrayCompositeTreeView getValue copies fixed-size elements including pending writes" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 256 });
+    defer pool.deinit();
+
+    const Inner = FixedContainerType(struct { x: UintType(64), y: UintType(64) });
+    const VectorType = FixedVectorType(Inner, 3, .{});
+    const original: VectorType.Type = .{ .{ .x = 1, .y = 2 }, .{ .x = 3, .y = 4 }, .{ .x = 5, .y = 6 } };
+    var view = try VectorType.TreeView.fromValue(allocator, &pool, &original);
+    defer view.deinit();
+
+    var value: Inner.Type = undefined;
+    try view.getValue(2, &value);
+    try std.testing.expectEqual(Inner.Type{ .x = 5, .y = 6 }, value);
+
+    try view.setValue(0, &.{ .x = 10, .y = 11 });
+    try view.getValue(0, &value);
+    try std.testing.expectEqual(Inner.Type{ .x = 10, .y = 11 }, value);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValue(3, &value));
+}
+
 test "TreeView vector composite element set/get/commit" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 512 });

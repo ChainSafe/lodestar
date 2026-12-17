@@ -591,6 +591,58 @@ test "ListCompositeTreeView - push and serialize" {
     try std.testing.expectEqualSlices(u8, &expected_root, &hash_root);
 }
 
+test "TreeView composite list getValue copies fixed-size elements including pending writes" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 256 });
+    defer pool.deinit();
+
+    const ListType = FixedListType(Checkpoint, 4, .{});
+    var view = try ListType.TreeView.fromValue(allocator, &pool, &ListType.default_value);
+    defer view.deinit();
+
+    var value: Checkpoint.Type = undefined;
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValue(0, &value));
+
+    const first: Checkpoint.Type = .{ .epoch = 7, .root = @splat(7) };
+    const second: Checkpoint.Type = .{ .epoch = 9, .root = @splat(9) };
+    try view.pushValue(&first);
+    try view.pushValue(&Checkpoint.default_value);
+    try view.setValue(1, &second);
+
+    try view.getValue(0, &value);
+    try std.testing.expect(Checkpoint.value.equals(&first, &value));
+    try view.getValue(1, &value);
+    try std.testing.expect(Checkpoint.value.equals(&second, &value));
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValue(2, &value));
+
+    try view.commit();
+    try view.getValue(1, &value);
+    try std.testing.expect(Checkpoint.value.equals(&second, &value));
+}
+
+test "TreeView composite list getValueAlloc copies variable-size elements into caller-owned values" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 256 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(32);
+    const ListType = VariableListType(Bytes, 4);
+    var source: ListType.Type = .empty;
+    defer ListType.value.deinit(allocator, &source);
+    try source.append(allocator, Bytes.default_value);
+    try source.append(allocator, Bytes.default_value);
+    try source.items[1].appendSlice(allocator, &.{ 1, 2, 3 });
+
+    var view = try ListType.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+
+    var value = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &value);
+    try view.getValueAlloc(allocator, 1, &value);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, value.items);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValueAlloc(allocator, 2, &value));
+}
+
 test "memory_safety: getAllReadonlyValues should deinit completed prefix and current value on conversion OOM" {
     const allocator = std.testing.allocator;
     const Bytes = ByteListType(32);

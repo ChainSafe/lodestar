@@ -108,7 +108,7 @@ pub fn isPqPubkeyRegisteredByOther(
         if (candidate == validator_index) continue;
         const position = positions.get(candidate) orelse continue;
         var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-        try registrations.getValue(undefined, position, &reg);
+        try registrations.getValue(position, &reg);
         if (reg.validator_index != candidate) return error.PqRegistrationPositionsOutOfSync;
         if (std.mem.eql(u8, reg.pq_data[0..36], &pq_pubkey)) return true;
     }
@@ -147,7 +147,7 @@ pub fn upsertValidatorPqRegistration(
     };
     if (positions.get(validator_index)) |position| {
         var existing: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-        try registrations.getValue(undefined, position, &existing);
+        try registrations.getValue(position, &existing);
         if (existing.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
         try registrations.setValue(position, &reg);
         return;
@@ -171,12 +171,12 @@ pub fn removeValidatorPqRegistration(
     const positions = &positions_rc.instance;
     var registrations = try state.inner.get("validator_pq_registrations");
     var reg: ForkTypes(fork).ValidatorPQRegistration.Type = undefined;
-    try registrations.getValue(undefined, position, &reg);
+    try registrations.getValue(position, &reg);
     if (reg.validator_index != validator_index) return error.PqRegistrationPositionsOutOfSync;
 
     const last_position = (try registrations.length()) - 1;
     if (position != last_position) {
-        try registrations.getValue(undefined, last_position, &reg);
+        try registrations.getValue(last_position, &reg);
         try registrations.setValue(position, &reg);
         try positions.set(reg.validator_index, position);
     }
@@ -211,7 +211,7 @@ pub fn removeBuilderPqRegistration(
     const last_position = len - 1;
     if (position != last_position) {
         var last: ForkTypes(fork).BuilderPQRegistration.Type = undefined;
-        try registrations.getValue(undefined, last_position, &last);
+        try registrations.getValue(last_position, &last);
         try registrations.setValue(position, &last);
     }
 

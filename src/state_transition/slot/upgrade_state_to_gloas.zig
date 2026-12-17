@@ -111,7 +111,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
         if (gloas.isBuilderWithdrawalCredential(&deposit.withdrawal_credentials)) {
             if (entry.builder_index) |builder_index| {
                 var builder: ct.gloas.Builder.Type = undefined;
-                try builders.getValue(undefined, builder_index, &builder);
+                try builders.getValue(builder_index, &builder);
                 builder.balance = try std.math.add(u64, builder.balance, deposit.amount);
                 try builders.setValue(builder_index, &builder);
                 topups += 1;

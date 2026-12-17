@@ -272,3 +272,31 @@ test "state lists preserve borrowed mutations and concrete roots across forks" {
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
     }
 }
+
+test "AnyStateList getValue copies fixed-size elements across forks" {
+    const ForkSeq = @import("config").ForkSeq;
+    const ForkTypes = @import("fork_types.zig").ForkTypes;
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 500_000 });
+    defer pool.deinit();
+
+    inline for (comptime std.meta.tags(ForkSeq)) |fork| {
+        var state = try AnyBeaconState.fromValue(allocator, &pool, fork, &ForkTypes(fork).BeaconState.default_value);
+        defer state.deinit();
+        const validators = try state.validators();
+
+        var expected = ct.phase0.Validator.default_value;
+        expected.pubkey = @splat(0xab);
+        expected.effective_balance = 32_000_000_000;
+        expected.exit_epoch = 42;
+        try validators.pushValue(&ct.phase0.Validator.default_value);
+        try validators.pushValue(&expected);
+
+        var actual: ct.phase0.Validator.Type = undefined;
+        try validators.getValue(1, &actual);
+        try std.testing.expectEqualDeep(expected, actual);
+        try validators.getValue(0, &actual);
+        try std.testing.expectEqualDeep(ct.phase0.Validator.default_value, actual);
+        try std.testing.expectError(error.IndexOutOfBounds, validators.getValue(2, &actual));
+    }
+}
