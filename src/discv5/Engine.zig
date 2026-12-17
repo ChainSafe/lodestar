@@ -596,7 +596,7 @@ fn dispatchResponse(
         if (updated.sequence > remote_record.sequence) updated else remote_record
     else
         remote_record;
-    _ = self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
+    self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
 
     var external_address: ?types.Address = null;
     if (matched.response == .pong) {
@@ -653,7 +653,7 @@ fn routeContact(
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    _ = self.routing.upsertContact(&peer, &record) catch {};
+    self.routing.upsertContact(&peer, &record) catch {};
 }
 
 fn toOutcome(result: Error!Outcome) Error!Outcome {

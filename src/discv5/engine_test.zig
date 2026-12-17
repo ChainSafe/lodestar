@@ -1002,7 +1002,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     pair.scratch_a = .{};
     pair.scratch_b = .{};
 
-    _ = try pair.node_b.routing.upsertVerified(&pair.peerA(), &pair.record_a, 1);
+    try pair.node_b.routing.upsertVerified(&pair.peerA(), &pair.record_a, 1);
     const distance = types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id);
     var records: [2]enr.Record = undefined;
     const requester = loopback(3, 9_009);
@@ -1257,7 +1257,7 @@ test "a late response from an endpoint dropped by a newer signed ENR does not ve
     const moved_address = loopback(9, 9_009);
     const moved_record = try enr.Record.initTrusted(&key_b, 2, moved_address);
     const moved_peer = types.Endpoint{ .node_id = moved_record.node_id, .address = moved_address };
-    _ = try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 1);
+    try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 1);
     test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
 
@@ -1320,7 +1320,7 @@ test "Engine feeds AddressVotes only from outgoing routing entries on matched PO
     const incoming_key = try keyPair(0x50);
     const incoming_record = try enr.Record.initTrusted(&incoming_key, 1, test_support.address4(198, 51, 100, 1, 9_050));
     const incoming_peer = test_support.endpoint(&incoming_record);
-    _ = try core.routing.upsertContact(&incoming_peer, &incoming_record);
+    try core.routing.upsertContact(&incoming_peer, &incoming_record);
     try expectPongVote(&core, &incoming_key, &incoming_record, reported_ip, 9_001, 1, &out, &scratch, null);
     try std.testing.expectEqual(@as(usize, 0), core.votes.?.count(0, 1));
 
@@ -1386,7 +1386,7 @@ test "Engine drives lookup lifecycle through startLookup pollOutbound cancelLook
     try std.testing.expectEqual(@as(usize, 0), try pair.node_a.startLookup(pair.record_b.node_id, null, null));
     try std.testing.expect(pair.node_a.cancelLookup() == null);
 
-    _ = try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 0);
+    try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 0);
     try std.testing.expectEqual(@as(usize, 1), try pair.node_a.startLookup(pair.record_b.node_id, null, 4));
     try std.testing.expectError(error.LookupActive, pair.node_a.startLookup(pair.record_b.node_id, null, null));
     try std.testing.expectEqual(@as(u64, 0), pair.node_a.nextDeadlineMs());
@@ -1427,7 +1427,7 @@ test "Engine returns responder ENR on matched response even when bucket is full"
         const addr = loopback(@intCast(10 + salt), 9_000);
         const peer = types.Endpoint{ .node_id = id, .address = addr };
         const rec = test_support.fakeRecord(id, addr, 1);
-        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try pair.node_a.routing.upsertVerified(&peer, &rec, 0));
+        try pair.node_a.routing.upsertVerified(&peer, &rec, 0);
     }
 
     const request = pair.ping(1);

@@ -159,7 +159,7 @@ test "transport send failure releases lookup call ownership" {
         var pair: Pair = undefined;
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
-        _ = try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
+        try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
         try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
         const result = try pair.transport_a.advance(faults.io(), 1, null);

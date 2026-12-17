@@ -139,7 +139,7 @@ pub fn onEnrResponse(
     for (node_records) |*record| {
         if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
         if (record.sequence <= known_sequence) continue;
-        _ = core.routing.upsertVerified(peer, record, now_ms) catch {};
+        core.routing.upsertVerified(peer, record, now_ms) catch {};
     }
 }
 

@@ -57,7 +57,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
             test_support.address4(198, 51, 100, @intCast(salt + 1), 9_000)
         else
             test_support.address4(198, 51, @intCast(salt), 1, 9_000);
-        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try verify(&core, variant(base, salt), address));
+        try verify(&core, variant(base, salt), address);
     }
     const dead = variant(base, RoutingTable.bucket_size - 1);
     var cursor: usize = 0;
@@ -73,7 +73,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
 
     const fitting = variant(base, RoutingTable.bucket_size);
     const crowded = variant(base, RoutingTable.bucket_size + 1);
-    try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, fitting, test_support.address4(198, 51, 200, 1, 9_000)));
+    try verify(&core, fitting, test_support.address4(198, 51, 200, 1, 9_000));
     try std.testing.expectError(error.AddressLimit, verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
     try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&core.routing));
 
@@ -111,7 +111,7 @@ test "a PING the destination refuses counts as a miss but a local send fault doe
         var pair: Pair = undefined;
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
-        _ = try pair.transport_a.engine.routing.upsertVerified(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
+        try pair.transport_a.engine.routing.upsertVerified(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
         pair.transport_a.engine.revalidation = .{};
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
         const result = try pair.transport_a.advance(faults.io(), 0, null);
@@ -164,7 +164,7 @@ test "a PING missed at a member's old address does not count against its new one
     const call = try nextCall(&core, &out, &now_ms);
 
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 2, 9_002));
-    _ = try core.routing.upsertContact(&test_support.endpoint(&moved), &moved);
+    try core.routing.upsertContact(&test_support.endpoint(&moved), &moved);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
 
     const member = core.routing.get(&old.node_id) orelse return error.TestUnexpectedResult;
@@ -340,11 +340,11 @@ fn initEngine() !Engine {
 
 fn addMember(core: *Engine, remote: *const enr.Record) !void {
     const peer = test_support.endpoint(remote);
-    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertVerified(&peer, remote, 0));
+    try core.routing.upsertVerified(&peer, remote, 0);
     test_support.installSession(core, peer, 0x55);
 }
 
-fn verify(core: *Engine, id: types.NodeId, address: types.Address) !RoutingTable.PutResult {
+fn verify(core: *Engine, id: types.NodeId, address: types.Address) !void {
     return core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 0);
 }
 

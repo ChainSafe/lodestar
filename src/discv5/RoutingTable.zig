@@ -68,14 +68,6 @@ pub const Node = struct {
     list: List = .fast,
 };
 
-pub const PutResult = union(enum) {
-    inserted,
-    refreshed,
-    updated,
-    /// The bucket is full, so the contact waits on its replacement list.
-    replacement,
-};
-
 pub const Iterator = struct {
     table: *const RoutingTable,
     cursor: *usize,
@@ -177,7 +169,7 @@ pub fn upsertContact(
     self: *RoutingTable,
     peer: *const types.Endpoint,
     record: *const enr.Record,
-) Error!PutResult {
+) Error!void {
     return self.upsert(peer, record, null);
 }
 
@@ -188,7 +180,7 @@ pub fn upsertVerified(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     now_ms: u64,
-) Error!PutResult {
+) Error!void {
     return self.upsert(peer, record, now_ms);
 }
 
@@ -200,26 +192,26 @@ fn upsert(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     verified_ms: ?u64,
-) Error!PutResult {
+) Error!void {
     try validateNode(&self.local_id, peer, record);
     const direction: Direction = if (verified_ms == null) .incoming else .outgoing;
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
     if (self.findInBucket(index, &peer.node_id)) |position| {
         const node = &self.nodes[bucketOffset(index) + position];
         const responsive = node.last_verified_ms != null;
-        const updated = try self.refreshNode(index, node, peer, record, verified_ms != null);
+        try self.refreshNode(index, node, peer, record, verified_ms != null);
         if (verified_ms) |now_ms| {
             if (node.peer.eql(peer)) self.touch(index, position, now_ms);
         } else if (responsive and node.last_verified_ms == null) {
             self.moveToFront(index, position);
         }
-        return if (updated) .updated else .refreshed;
+        return;
     }
     const waiting = self.findReplacement(index, &peer.node_id);
     if (self.num_nodes[index] == bucket_size) {
         if (waiting) |position| {
             const node = &self.bucketReplacements(index)[position];
-            _ = try self.refreshNode(index, node, peer, record, verified_ms != null);
+            try self.refreshNode(index, node, peer, record, verified_ms != null);
             if (verified_ms) |now_ms| {
                 if (node.peer.eql(peer)) node.last_verified_ms = now_ms;
             }
@@ -227,12 +219,11 @@ fn upsert(
             try self.requireAddressCapacity(index, peer.address, &peer.node_id);
             self.pushReplacement(index, &makeNode(peer, record, verified_ms, direction));
         }
-        return .replacement;
+        return;
     }
     try self.requireCapacity(index, peer, direction);
     if (waiting) |position| self.removeReplacement(index, position);
     self.insert(index, &makeNode(peer, record, verified_ms, direction));
-    return .inserted;
 }
 
 /// Removes a member and seats a random replacement that fits, if any.
@@ -374,7 +365,7 @@ fn refreshNode(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     responded: bool,
-) Error!bool {
+) Error!void {
     const updated = record.sequence > node.record.sequence;
     const retained = if (updated) record else &node.record;
     // Signed revisions govern membership; authenticated traffic selects the live endpoint.
@@ -389,7 +380,6 @@ fn refreshNode(
         node.list = .fast;
     }
     if (updated) node.record = record.*;
-    return updated;
 }
 
 fn touch(

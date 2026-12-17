@@ -20,7 +20,7 @@ test "revalidation passes a member that answers through Transport" {
     var pair: Pair = undefined;
     try pair.init(std.testing.io, 1_000, true);
     defer pair.deinit();
-    _ = try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
+    try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
     pair.transport_a.engine.revalidation = .{};
     const started = try driver.step(&pair.transport_a, std.testing.io, .{});
     try std.testing.expect(started.datagram == .none and started.failure == null);
@@ -143,7 +143,7 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         var pair: Pair = undefined;
         try pair.init(std.testing.io, 1_000, false);
         defer pair.deinit();
-        _ = try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
+        try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
         pair.transport_a.engine.revalidation = .{};
         const started = try driver.step(&pair.transport_a, std.testing.io, .{});
         try std.testing.expect(started.datagram == .none and started.failure == null);

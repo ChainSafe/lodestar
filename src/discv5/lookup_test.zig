@@ -408,7 +408,7 @@ fn completeNodes(
     const handle = try core.calls.match(started.peer, &response_message, &nonce, now_ms);
     const remote_record = core.calls.remoteRecord(handle).?.*;
     const matched = core.calls.accept(handle, &response_message, &.{}, &nonce);
-    _ = core.routing.upsertVerified(&started.peer, &remote_record, now_ms) catch {};
+    core.routing.upsertVerified(&started.peer, &remote_record, now_ms) catch {};
     operation.onResponse(matched.handle, started.peer.address, records, matched.terminal);
 }
 
@@ -461,7 +461,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     });
     const source = types.Endpoint{ .node_id = record.node_id, .address = .{ .ip6 = .{ .octets = ip6, .port = 9000 } } };
     const target = address4(10, 0, 0, 1, 9001);
-    _ = try core.routing.upsertVerified(&source, &record, 0);
+    try core.routing.upsertVerified(&source, &record, 0);
     installSession(&core, source, 0x55);
     var candidates: Lookup.Candidates = undefined;
     var operation: Lookup = undefined;
