@@ -125,7 +125,7 @@ test "engine notifications preserve lifecycle order across one-event polls" {
     defer pair.deinit();
     const client = try pair.dial();
     try pair.pump();
-    const server = pair.server.sendOwner(0).?;
+    const server = pair.server.registry.toHandle(&pair.server.registry.slots[0]);
     const rebound = Engine.Address{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 4003 } };
     pair.client_source = rebound;
     const outgoing = try pair.client.openStream(client);
