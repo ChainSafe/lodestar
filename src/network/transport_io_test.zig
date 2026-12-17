@@ -422,7 +422,7 @@ test "transport isolates a failing destination in a mixed-owner batch" {
     );
     var events: [4]Engine.Event = undefined;
     const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
-    try std.testing.expectEqual(@as(?Engine.ConnectionHandle, healthy), node.transport.engine.sendOwner(healthy.index));
+    try std.testing.expect(node.transport.engine.registry.getSendable(healthy) != null);
     try std.testing.expectEqual(@as(u32, 1), result.send_failures);
     try std.testing.expectEqual(@as(u32, 1), result.datagrams_sent);
     try std.testing.expectEqual(@as(u32, 2), result.send_calls);
@@ -838,7 +838,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try std.testing.expectEqual(@as(u64, 3 - prefix), node.transport.send_drops.datagrams[reason]);
         try std.testing.expectEqual(@as(u64, Prefix.dropped_bytes), node.transport.send_drops.bytes[reason]);
         try std.testing.expect(Prefix.dropped_bytes > 0);
-        for (handles) |handle| try std.testing.expectEqual(@as(?Engine.ConnectionHandle, handle), node.transport.engine.sendOwner(handle.index));
+        for (handles) |handle| try std.testing.expect(node.transport.engine.registry.getSendable(handle) != null);
         try std.testing.expect(node.transport.nextDeadlineNs().? > now.nanos());
         try std.testing.expect(!result.backlog);
         var idle: Transport.Progress = .{ .now = now };
@@ -914,7 +914,7 @@ test "transport pressure drops later families with exact cumulative accounting" 
     try std.testing.expectEqual(@as(u64, 2), node.send_drops.datagrams[reason]);
     try std.testing.expectEqual(node.batch.outgoing[1].bytes.len + node.batch.outgoing[2].bytes.len, node.send_drops.bytes[reason]);
     for (owners) |owner| {
-        try std.testing.expectEqual(@as(?Engine.ConnectionHandle, owner), node.engine.sendOwner(owner.index));
+        try std.testing.expect(node.engine.registry.getSendable(owner) != null);
         try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
     }
     var idle: Transport.Progress = .{ .now = now };
@@ -954,7 +954,7 @@ test "transport cancellation stops final and capacity flushes without failing ow
         try std.testing.expectEqual(@as(u8, 0), node.batch_len);
         try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, node.send_drops);
         for (owners[0..count]) |owner| {
-            try std.testing.expectEqual(@as(?Engine.ConnectionHandle, owner), node.engine.sendOwner(owner.index));
+            try std.testing.expect(node.engine.registry.getSendable(owner) != null);
             try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
         }
         try std.testing.expectEqual(count > constants.send_batch_max, result.backlog);
@@ -1019,7 +1019,7 @@ test "established transport survives canceled output and recovers its lost paylo
     try std.testing.expectEqual(error.Canceled, stopped.failure.?);
     try std.testing.expectEqual(@as(usize, 1), fault.send_calls);
     try std.testing.expectEqual(@as(u32, 0), stopped.progress.send_failures);
-    try std.testing.expectEqual(@as(?Engine.ConnectionHandle, handle), client.transport.engine.sendOwner(handle.index));
+    try std.testing.expect(client.transport.engine.registry.getSendable(handle) != null);
     try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, client.transport.send_drops);
     var incoming: ?Engine.StreamHandle = null;
     var recovered: [payload.len]u8 = undefined;

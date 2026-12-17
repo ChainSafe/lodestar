@@ -540,7 +540,7 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expectEqual(first.index, replacement.index);
     try std.testing.expect(first.generation != replacement.generation);
     try std.testing.expect(!pair.client.failSend(first));
-    try std.testing.expectEqual(replacement, pair.client.sendOwner(replacement.index).?);
+    try std.testing.expect(pair.client.registry.getSendable(replacement) != null);
     try std.testing.expectEqual(replacement, pair.client.nextDirty().?);
     try std.testing.expect(pair.client.sendOne(first, pair.now, &packet) == null);
     try std.testing.expectEqual(@as(usize, 0), pair.client.pollEvents(&events));
