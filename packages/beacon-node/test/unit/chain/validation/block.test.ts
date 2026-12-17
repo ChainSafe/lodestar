@@ -92,7 +92,7 @@ describe("gossip block validation", () => {
 
     await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({
       action: GossipAction.REJECT,
-      type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
+      type: {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES},
     });
   });
 

@@ -70,7 +70,7 @@ export async function verifyBlocksInEpoch(
         this.config.getForkSeq(block.message.slot) >= ForkSeq.gloas &&
         block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
       ) {
-        throw new BlockError(block, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+        throw new BlockError(block, {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES});
       }
     }
   }

@@ -727,7 +727,7 @@ export function validateBlockByRangeResponse(
       isForkPostGloas(fork) &&
       block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
     ) {
-      throw new DownloadByRangeError({code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED, slot});
+      throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES, slot});
     }
     if (isForkPostDeneb(fork)) {
       const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
@@ -1065,7 +1065,7 @@ export enum DownloadByRangeErrorCode {
   PARENT_ROOT_MISMATCH = "DOWNLOAD_BY_RANGE_ERROR_PARENT_ROOT_MISMATCH",
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
-  SLASHING_LIMIT_EXCEEDED = "DOWNLOAD_BY_RANGE_ERROR_SLASHING_LIMIT_EXCEEDED",
+  ATTESTER_SLASHING_TOO_MANY_INDICES = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHING_TOO_MANY_INDICES",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1119,7 +1119,7 @@ export type DownloadByRangeErrorType =
       slot: number;
     }
   | {
-      code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED;
+      code: DownloadByRangeErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES;
       slot: number;
     }
   | {

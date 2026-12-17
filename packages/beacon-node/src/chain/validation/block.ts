@@ -105,7 +105,7 @@ export async function validateGossipBlock(
     isForkPostGloas(fork) &&
     block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
   ) {
-    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED});
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES});
   }
 
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.

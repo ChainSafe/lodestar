@@ -467,7 +467,7 @@ describe("attester slashing limit", () => {
         expect((await result).result.responses.validatedBlocks?.[0].block).toBe(block);
       } else {
         await expect(result).rejects.toMatchObject({
-          type: {code: DownloadByRangeErrorCode.SLASHING_LIMIT_EXCEEDED, slot: 0},
+          type: {code: DownloadByRangeErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES, slot: 0},
         });
       }
     }

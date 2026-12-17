@@ -309,7 +309,7 @@ export async function fetchAndValidateBlock({
     block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
   ) {
     throw new DownloadByRootError({
-      code: DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED,
+      code: DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES,
       peer: prettyPrintPeerIdStr(peerIdStr),
       slot,
       blockRoot: blockRootHex,
@@ -458,7 +458,7 @@ export enum DownloadByRootErrorCode {
   MISSING_BLOCK_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_BLOCK_RESPONSE",
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
-  SLASHING_LIMIT_EXCEEDED = "DOWNLOAD_BY_ROOT_ERROR_SLASHING_LIMIT_EXCEEDED",
+  ATTESTER_SLASHING_TOO_MANY_INDICES = "DOWNLOAD_BY_ROOT_ERROR_ATTESTER_SLASHING_TOO_MANY_INDICES",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_KZG_COMMITMENTS",
@@ -533,7 +533,7 @@ export type DownloadByRootErrorType =
       blockRoot: string;
     }
   | {
-      code: DownloadByRootErrorCode.SLASHING_LIMIT_EXCEEDED;
+      code: DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES;
       peer: string;
       slot: Slot;
       blockRoot: string;

@@ -54,7 +54,7 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     await expect(
       verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), blocks, null, {})
     ).rejects.toMatchObject({
-      type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED},
+      type: {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES},
       signedBlock: blocks[1].getBlock(),
     });
     expect(chain.regen.getPreState).not.toHaveBeenCalled();
@@ -80,7 +80,7 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     });
     await expect(
       verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {})
-    ).rejects.not.toMatchObject({type: {code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED}});
+    ).rejects.not.toMatchObject({type: {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES}});
     expect(chain.regen.getPreState).toHaveBeenCalled();
   });
 

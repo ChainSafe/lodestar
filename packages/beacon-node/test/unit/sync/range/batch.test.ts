@@ -947,7 +947,7 @@ describe("sync / range / batch", async () => {
       it("does not blame the peer when local slashing policy prevents import", () => {
         const batch = downloadedBatch();
         batch.startProcessing();
-        batch.processingError(blockError({code: BlockErrorCode.SLASHING_LIMIT_EXCEEDED}));
+        batch.processingError(blockError({code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES}));
 
         expect(batch.failedProcessingAttempts).toHaveLength(1);
         expect(batch.getPeerAttributableAttempts()).toEqual([]);
