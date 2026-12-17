@@ -1488,9 +1488,10 @@ export class NativeForkChoice implements IForkChoice {
 
   /**
    * `nonAncestors` are the EMPTY, FULL and pre-Gloas variants of every block that is neither on the
-   * start block's chain nor descends from it, the root block aside. Unlike proto-array, this includes
-   * blocks imported after the start block, since `prune` drops them. A PENDING start block's own
-   * EMPTY and FULL are left out: its payload is undecided, and the archiver deletes FULL non-ancestors.
+   * start block's chain nor descends from it. Unlike proto-array, this includes blocks imported after
+   * the start block, since `prune` drops them. A PENDING start block's own EMPTY and FULL are left
+   * out: its payload is undecided, and the archiver deletes FULL non-ancestors. The next run decides
+   * it, including once a prune has made that block the root.
    */
   getAllAncestorAndNonAncestorBlocks(
     blockRoot: RootHex,
@@ -1523,7 +1524,7 @@ export class NativeForkChoice implements IForkChoice {
         }
       }
     };
-    for (let blockIndex = firstBlock; blockIndex > 0; blockIndex--) {
+    for (let blockIndex = firstBlock; blockIndex >= 0; blockIndex--) {
       pushVariants(blockIndex);
     }
     const descendants = new Set<number>([startBlock]);
