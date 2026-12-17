@@ -124,15 +124,11 @@ pub fn count(self: *const RoutingTable) usize {
     return total;
 }
 
-pub fn contains(self: *const RoutingTable, node_id: *const types.NodeId) bool {
-    const index = bucketIndex(types.logDistance(&self.local_id, node_id));
-    return self.findInBucket(index, node_id) != null;
-}
-
-pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Node {
+/// The returned pointer is invalidated if the table is modified.
+pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?*const Node {
     const index = bucketIndex(types.logDistance(&self.local_id, node_id));
     const position = self.findInBucket(index, node_id) orelse return null;
-    return self.bucketnodes(index)[position];
+    return &self.bucketnodes(index)[position];
 }
 
 /// Visits each slot at most once, starting at and advancing `cursor`.
@@ -355,16 +351,17 @@ pub fn findNodes(
     return out[0..result_length];
 }
 
+/// The returned pointers are invalidated if the table is modified.
 pub fn closest(
     self: *const RoutingTable,
     target: *const types.NodeId,
-    out: []Node,
-) []Node {
+    out: []*const Node,
+) []*const Node {
     const bounded = out[0..@min(out.len, bucket_size)];
     var length: usize = 0;
     for (0..bucket_count) |index| {
-        for (self.bucketnodes(index)) |node| {
-            length = types.insertClosest(Node, nodeNodeId, bounded, length, node, target);
+        for (self.bucketnodes(index)) |*node| {
+            length = types.insertClosest(Node, bounded, length, node, target);
         }
     }
     return bounded[0..length];
@@ -512,10 +509,6 @@ fn validateNode(
     std.debug.assert(record.length <= record.bytes.len);
     if (!recordHasAddress(record, peer.address)) return error.InvalidRemoteRecord;
     if (!peer.address.isUsable()) return error.InvalidRemoteRecord;
-}
-
-fn nodeNodeId(node: *const Node) *const types.NodeId {
-    return &node.peer.node_id;
 }
 
 fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {

@@ -63,17 +63,17 @@ pub fn xorCloser(
 }
 
 /// Keeps `out[0..length]` ordered by XOR distance to `target`, dropping the farthest when full.
+/// `T` is any struct with a `peer: Endpoint`.
 pub fn insertClosest(
     comptime T: type,
-    comptime nodeIdOf: fn (*const T) *const NodeId,
-    out: []T,
+    out: []*const T,
     length: usize,
-    item: T,
+    item: *const T,
     target: *const NodeId,
 ) usize {
     std.debug.assert(length <= out.len);
     var position: usize = 0;
-    while (position < length and !xorCloser(nodeIdOf(&item), nodeIdOf(&out[position]), target)) {
+    while (position < length and !xorCloser(&item.peer.node_id, &out[position].peer.node_id, target)) {
         position += 1;
     }
     if (position == out.len) return length;

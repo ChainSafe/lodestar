@@ -33,7 +33,7 @@ test "revalidation passes a member that answers through Transport" {
     const completed = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(completed.datagram.accepted.response.response == .pong);
     try std.testing.expectEqual(Engine.CallSource.revalidation, completed.datagram.accepted.response.source);
-    const entry = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?;
+    const entry = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.*;
     try std.testing.expectEqual(@as(u32, 2), entry.liveness_checks);
     try std.testing.expectEqual(RoutingTable.List.slow, entry.list);
     try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
@@ -163,7 +163,7 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         try std.testing.expectEqual(endpoint(&pair.record_b), failed.peer);
         try std.testing.expectEqual(Engine.CallSource.revalidation, failed.source);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
-        try std.testing.expect(!pair.transport_a.engine.routing.contains(&pair.record_b.node_id));
+        try std.testing.expect(pair.transport_a.engine.routing.get(&pair.record_b.node_id) == null);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(unsent.now_ms + 2_000));
     }
 }
@@ -280,6 +280,6 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     try std.testing.expectEqual(@as(u16, node_count - 1), summary.candidate_count);
     try std.testing.expectEqual(@as(u16, node_count - 1), summary.succeeded_count);
     for (records[1..]) |*record| {
-        try std.testing.expect(origin.engine.routing.contains(&record.node_id));
+        try std.testing.expect(origin.engine.routing.get(&record.node_id) != null);
     }
 }

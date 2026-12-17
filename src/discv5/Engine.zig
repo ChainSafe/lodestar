@@ -221,7 +221,7 @@ pub fn startLookup(
     query_limit: ?u16,
 ) Error!usize {
     if (self.lookup != null) return error.LookupActive;
-    var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
+    var seeds: [Lookup.result_max]*const RoutingTable.Node = undefined;
     const closest = self.routing.closest(&target, &seeds);
     if (closest.len == 0) return 0;
     var operation: Lookup = undefined;

@@ -84,7 +84,7 @@ pub fn init(
     candidates: *Candidates,
     local_id: types.NodeId,
     target: types.NodeId,
-    seeds: []const RoutingTable.Node,
+    seeds: []const *const RoutingTable.Node,
     ip_mode: types.Mode,
 ) void {
     std.debug.assert(seeds.len <= result_max);
@@ -99,7 +99,7 @@ pub fn init(
         .capacity_drops = 0,
         .finish_reason = null,
     };
-    for (seeds) |*seed| self.addSeed(seed);
+    for (seeds) |seed| self.addSeed(seed);
 }
 
 pub fn candidateCount(self: *const Lookup) usize {
@@ -323,14 +323,7 @@ fn successBoundary(self: *const Lookup) ?types.NodeId {
     var length: usize = 0;
     for (self.activeCandidates()) |*candidate| {
         if (candidate.state != .succeeded or !self.matches(&candidate.record)) continue;
-        length = types.insertClosest(
-            *const Candidate,
-            candidateNodeId,
-            &closest,
-            length,
-            candidate,
-            &self.target,
-        );
+        length = types.insertClosest(Candidate, &closest, length, candidate, &self.target);
     }
     if (length < result_max) return null;
     return closest[result_max - 1].peer.node_id;
@@ -387,10 +380,6 @@ pub fn requestDistances(
     }
     std.debug.assert(count == distances.len);
     return distances;
-}
-
-fn candidateNodeId(candidate: *const *const Candidate) *const types.NodeId {
-    return &candidate.*.peer.node_id;
 }
 
 comptime {

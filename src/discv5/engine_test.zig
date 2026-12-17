@@ -94,7 +94,7 @@ const Pair = struct {
             self.record_a.node_id,
             authenticated.accepted.event.request.record.?.node_id,
         );
-        try std.testing.expect(self.node_b.routing.contains(&self.record_a.node_id));
+        try std.testing.expect(self.node_b.routing.get(&self.record_a.node_id) != null);
         try std.testing.expectEqual(@as(usize, 1), self.node_b.channel.sessions.sessions.count());
         try std.testing.expectEqual(@as(usize, 0), self.node_b.channel.sessions.challenges.items.len);
         return authenticated.accepted.event.request;
@@ -135,7 +135,7 @@ const Pair = struct {
         try std.testing.expectEqual(self.record_b.sequence, pong.enr_sequence);
         try std.testing.expectEqual(self.address_a.ip4.octets, pong.recipient_ip.ip4);
         try std.testing.expectEqual(self.address_a.ip4.port, pong.recipient_port);
-        try std.testing.expect(self.node_a.routing.contains(&self.record_b.node_id));
+        try std.testing.expect(self.node_a.routing.get(&self.record_b.node_id) != null);
         try std.testing.expectEqual(@as(?u64, 7), self.node_a.routing.get(&self.record_b.node_id).?.last_verified_ms);
 
         var records: [2]enr.Record = undefined;
@@ -270,7 +270,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     defer pair.deinit();
     const recovery = try pair.beginRecovery();
     const request = try pair.authenticate(recovery.handshake_length);
-    const incoming = pair.node_b.routing.get(&pair.record_a.node_id).?;
+    const incoming = pair.node_b.routing.get(&pair.record_a.node_id).?.*;
     try std.testing.expectEqual(@as(?u64, null), incoming.last_verified_ms);
     try std.testing.expectEqual(.incoming, incoming.direction);
     var records: [1]enr.Record = undefined;
@@ -290,7 +290,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     const length = try pair.node_a.encodeResponsePacket(&pair.a_to_b, &response, 0, 10);
     const completed = try pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 11, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqual(started.handle, completed.accepted.event.response.matched.handle);
-    const verified = pair.node_b.routing.get(&pair.record_a.node_id).?;
+    const verified = pair.node_b.routing.get(&pair.record_a.node_id).?.*;
     try std.testing.expectEqual(@as(?u64, 11), verified.last_verified_ms);
     try std.testing.expectEqual(.incoming, verified.direction);
     try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
@@ -1015,7 +1015,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const request = try pair.node_b.receive(pair.a_to_b[0..handshake.accepted.packet_length], other_a, 4, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expect(request.accepted.event == .request);
 
-    const entry = pair.node_b.routing.get(&pair.record_a.node_id).?;
+    const entry = pair.node_b.routing.get(&pair.record_a.node_id).?.*;
     try std.testing.expectEqual(pair.peerA(), entry.peer);
     try std.testing.expectEqual(@as(?u64, 1), entry.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
@@ -1277,7 +1277,7 @@ test "a late response from an endpoint dropped by a newer signed ENR does not ve
     const inbound = try pair.node_a.receive(to_moved[0..handshake.accepted.packet_length], moved_address, 5, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(inbound.accepted.event == .request);
 
-    const after_move = pair.node_a.routing.get(&moved_record.node_id).?;
+    const after_move = pair.node_a.routing.get(&moved_record.node_id).?.*;
     try std.testing.expectEqualDeep(moved_peer, after_move.peer);
     try std.testing.expectEqual(@as(?u64, null), after_move.last_verified_ms);
 
@@ -1292,7 +1292,7 @@ test "a late response from an endpoint dropped by a newer signed ENR does not ve
     const late = try pair.node_a.receive(pair.b_to_a[0..pong_len], pair.address_b, 7, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(started.handle, late.accepted.event.response.matched.handle);
 
-    const retained = pair.node_a.routing.get(&moved_record.node_id).?;
+    const retained = pair.node_a.routing.get(&moved_record.node_id).?.*;
     try std.testing.expectEqualDeep(moved_peer, retained.peer);
     try std.testing.expectEqual(@as(u64, 2), retained.record.sequence);
     try std.testing.expectEqual(@as(?u64, null), retained.last_verified_ms);

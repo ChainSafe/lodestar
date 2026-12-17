@@ -19,7 +19,7 @@ test "a member moves to the slow list when it passes and back to the fast list w
     try std.testing.expectEqual(RoutingTable.List.fast, core.routing.get(&remote.node_id).?.list);
     for (0..3) |passes| {
         try pass(&core, &remote, &now_ms);
-        const entry = core.routing.get(&remote.node_id).?;
+        const entry = core.routing.get(&remote.node_id).?.*;
         try std.testing.expectEqual(RoutingTable.List.slow, entry.list);
         try std.testing.expectEqual(@as(u32, @intCast(passes + 2)), entry.liveness_checks);
         try expectIdle(&core);
@@ -44,7 +44,7 @@ test "a long-lived member survives misses until its liveness count runs out" {
         try std.testing.expectEqual(remaining, core.routing.get(&remote.node_id).?.liveness_checks);
     }
     try miss(&core, &remote, &now_ms);
-    try std.testing.expect(!core.routing.contains(&remote.node_id));
+    try std.testing.expect(core.routing.get(&remote.node_id) == null);
     try std.testing.expectEqual(@as(usize, 0), core.routing.count());
 }
 
@@ -82,9 +82,9 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
     const call = try nextCall(&core, &out, &now_ms);
     try std.testing.expectEqualSlices(u8, &dead, &call.peer.node_id);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
-    try std.testing.expect(!core.routing.contains(&dead));
-    try std.testing.expect(core.routing.contains(&fitting));
-    try std.testing.expect(!core.routing.contains(&crowded));
+    try std.testing.expect(core.routing.get(&dead) == null);
+    try std.testing.expect(core.routing.get(&fitting) != null);
+    try std.testing.expect(core.routing.get(&crowded) == null);
     try std.testing.expectEqual(RoutingTable.bucket_size, core.routing.count());
     try std.testing.expectEqual(@as(usize, 0), test_support.replacementCount(&core.routing));
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
