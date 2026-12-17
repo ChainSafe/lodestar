@@ -2,6 +2,7 @@ const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
+const RoutingTable = @import("RoutingTable.zig");
 const crypto = @import("identity/crypto.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
@@ -1739,4 +1740,38 @@ test "Engine drives lookup lifecycle through startLookup pollOutbound cancelLook
     try std.testing.expectEqual(.exhausted, finished.reason);
     try std.testing.expectEqual(@as(u16, 0), finished.succeeded_count);
     _ = second;
+}
+
+test "Engine returns responder ENR on matched response even when bucket is full" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    std.debug.assert(types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id) > 8);
+    for (0..RoutingTable.bucket_size) |salt| {
+        var id = pair.record_b.node_id;
+        id[31] ^= @intCast(salt + 1);
+        const addr = loopback(@intCast(10 + salt), 9_000);
+        const peer = types.Endpoint{ .node_id = id, .address = addr };
+        const rec = test_support.fakeRecord(id, addr, 1);
+        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try pair.node_a.routing.upsertVerified(&peer, &rec, 0));
+    }
+
+    const request = pair.ping(1);
+    const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &pair.a_to_b);
+    _ = started;
+    const pong = message.Message{ .pong = .{
+        .request_id = request.ping.request_id,
+        .enr_sequence = pair.record_b.sequence,
+        .recipient_ip = .{ .ip4 = pair.address_a.ip4.octets },
+        .recipient_port = pair.address_a.ip4.port,
+    } };
+    const pong_len = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &pong, 2);
+    const outcome = try pair.node_a.receive(pair.b_to_a[0..pong_len], pair.address_b, 3, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expect(pair.node_a.routing.get(&pair.record_b.node_id) == null);
+    try std.testing.expectEqualSlices(u8, pair.record_b.slice(), outcome.accepted.event.response.record.slice());
 }

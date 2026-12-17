@@ -87,7 +87,8 @@ pub const AuthenticatedResponse = struct {
     peer: types.Endpoint,
     source: CallSource,
     matched: ActiveCalls.Matched,
-    record: ?enr.Record,
+    /// The responder's record, updated by any newer ENR carried in the handshake.
+    record: enr.Record,
     /// The validated records at requested distances, in NODES order. They borrow scratch.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
@@ -628,7 +629,10 @@ fn dispatchResponse(
     );
     std.debug.assert(match_result.accepted_nodes.count() == parsed_records.len);
 
-    const verified_record = record orelse match_result.remote_record;
+    const verified_record = if (record) |updated|
+        if (updated.sequence > match_result.remote_record.sequence) updated else match_result.remote_record
+    else
+        match_result.remote_record;
     _ = self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
 
     var external_address: ?types.Address = null;
@@ -673,7 +677,7 @@ fn dispatchResponse(
         .peer = peer,
         .source = match_result.source,
         .matched = match_result.matched,
-        .record = record,
+        .record = verified_record,
         .node_records = parsed_records,
         .external_address = external_address,
     } };

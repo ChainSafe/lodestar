@@ -35,7 +35,8 @@ pub const Response = struct {
     source: Engine.CallSource,
     response: Engine.Response,
     terminal: bool,
-    record: ?enr.Record,
+    /// The responder's record, updated by any newer ENR carried in the handshake.
+    record: enr.Record,
     /// The validated records at requested distances, in NODES order. They borrow scratch.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
