@@ -24,8 +24,14 @@ channel: Channel,
 calls: ActiveCalls,
 routing: RoutingTable,
 revalidation: Revalidation,
+/// Active iterative FINDNODE walk, or null when a lookup is not running (for example once peer
+/// demand is met, during lookup cooldowns, or on responder-only nodes).
 lookup: ?Lookup,
+/// Pre-allocated candidate buffer reused across lookups so `Engine` stays small on the stack and
+/// `startLookup` does not allocate.
 lookup_candidates: *Lookup.Candidates,
+/// Tallies peer-reported external IP/port votes from PONGs to discover our public endpoint behind
+/// NAT. Null when the node uses a static external address or disables automatic ENR IP updates.
 votes: ?*AddressVotes,
 admission: Admission,
 csprng: std.Random.DefaultCsprng,
