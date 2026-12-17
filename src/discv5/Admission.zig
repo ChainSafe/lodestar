@@ -1,3 +1,10 @@
+//! Token-bucket rate limiter for outbound WHOAREYOU challenges.
+//!
+//! Unauthenticated packets from unknown senders trigger a WHOAREYOU reply and allocate a
+//! challenge slot that gates handshake crypto. Established sessions, handshakes, and responses
+//! to our own calls bypass this limiter because they are already bounded by session
+//! verification, live challenges, and ActiveCalls.
+
 const std = @import("std");
 const AddressPrefix = @import("udp").AddressPrefix;
 const types = @import("types.zig");
@@ -16,7 +23,7 @@ const Quota = struct {
 pub const source_quota: Quota = .{ .interval_ms = 250, .burst = 4 };
 pub const global_quota: Quota = .{ .interval_ms = 50, .burst = 20 };
 
-// Every live source has a charge within its bucket's maximum debt window.
+/// Every live source has a charge within its bucket's maximum debt window.
 pub const source_capacity: u32 = @intCast(global_quota.maximumDuring(source_quota.interval_ms * source_quota.burst));
 
 const Bucket = struct {
