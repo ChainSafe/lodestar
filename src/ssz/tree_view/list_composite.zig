@@ -215,10 +215,11 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             try self.push(child_view);
         }
 
-        /// Read-only iterator over committed elements. Pending `set`/`push`
-        /// writes are not visible — call `commit()` first if they matter.
+        /// Read-only iterator over committed elements. Commit before creating the iterator.
+        /// Every `next*` method returns null when exhausted.
         pub fn iteratorReadonly(self: *const Self, start_index: usize) ReadonlyIterator {
             std.debug.assert(self.chunks.state.changed.count() == 0);
+            std.debug.assert(self._len == self._orig_len);
             return ReadonlyIterator.init(self, start_index);
         }
 
@@ -242,10 +243,16 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
                 };
             }
 
-            /// Get the hash tree root of the next element without constructing a TreeView.
-            pub fn nextRoot(self: *ReadonlyIterator) !*const [32]u8 {
+            fn nextNode(self: *ReadonlyIterator) !?Node.Id {
+                if (self.elem_index >= self.tree_view._orig_len) return null;
                 const node = try self.depth_iterator.next();
                 self.elem_index += 1;
+                return node;
+            }
+
+            /// Get the hash tree root of the next element without constructing a TreeView.
+            pub fn nextRoot(self: *ReadonlyIterator) !?*const [32]u8 {
+                const node = try self.nextNode() orelse return null;
                 return node.getRoot(self.tree_view.chunks.state.pool);
             }
 
@@ -258,20 +265,18 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
                 nextValueAlloc;
 
             /// Inner function to get the next element as an SSZ value type.
-            fn nextValueFixed(self: *ReadonlyIterator) !ST.Element.Type {
-                const node = try self.depth_iterator.next();
+            fn nextValueFixed(self: *ReadonlyIterator) !?ST.Element.Type {
+                const node = try self.nextNode() orelse return null;
                 var value: ST.Element.Type = undefined;
                 try ST.Element.tree.toValue(node, self.tree_view.chunks.state.pool, &value);
-                self.elem_index += 1;
                 return value;
             }
 
-            pub fn nextValueWithRoot(self: *ReadonlyIterator) !Self.ValueWithRoot {
+            pub fn nextValueWithRoot(self: *ReadonlyIterator) !?Self.ValueWithRoot {
                 if (comptime !isFixedType(ST.Element)) @compileError("nextValueWithRoot requires a fixed-size element type");
-                const node = try self.depth_iterator.next();
+                const node = try self.nextNode() orelse return null;
                 var value: ST.Element.Type = undefined;
                 try ST.Element.tree.toValue(node, self.tree_view.chunks.state.pool, &value);
-                self.elem_index += 1;
                 return .{
                     .value = value,
                     .root = node.getRoot(self.tree_view.chunks.state.pool).*,
@@ -281,8 +286,8 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             /// Inner function to get the next element as an SSZ value type.
             ///
             /// Requires an allocator for `toValue`.
-            fn nextValueAlloc(self: *ReadonlyIterator, allocator: Allocator) !ST.Element.Type {
-                const node = try self.depth_iterator.next();
+            fn nextValueAlloc(self: *ReadonlyIterator, allocator: Allocator) !?ST.Element.Type {
+                const node = try self.nextNode() orelse return null;
                 // Variable-size elements: toValue reads `out` (it resizes embedded ArrayLists),
                 // so initialize it before the call.
                 var value = ST.Element.init;
@@ -291,7 +296,6 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
                 };
 
                 try ST.Element.tree.toValue(allocator, node, self.tree_view.chunks.state.pool, &value);
-                self.elem_index += 1;
                 return value;
             }
 
@@ -303,12 +307,11 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             /// The pointer is valid as long as the iterator's pool retains
             /// the node (CoW mutation invalidates it). Use only for
             /// transient read passes that don't mutate the list.
-            pub fn nextValuePtr(self: *ReadonlyIterator) !*const ST.Element.Type {
+            pub fn nextValuePtr(self: *ReadonlyIterator) !?*const ST.Element.Type {
                 if (comptime !@hasDecl(ST.Element.tree, "getValuePtr")) {
                     @compileError("nextValuePtr requires ST.Element to be a StructContainerType");
                 }
-                const node = try self.depth_iterator.next();
-                self.elem_index += 1;
+                const node = try self.nextNode() orelse return null;
                 return ST.Element.tree.getValuePtr(node, self.tree_view.chunks.state.pool);
             }
         };
