@@ -811,11 +811,27 @@ test "onBlockSummary replaces held unrealized balances for a newer checkpoint an
     try testing.expect(store.unrealized_justified_balances == null);
 }
 
+test "FastConfirmation.init rejects a byzantine threshold outside 1 to 100" {
+    const config_mod = @import("config");
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
+    for ([_]u64{ 0, 1, 100, 101 }) |threshold| {
+        const chain_config = config_mod.minimal.chain_config.merge(.{ .CONFIRMATION_BYZANTINE_THRESHOLD = threshold });
+        const config = config_mod.BeaconConfig.init(chain_config, config_mod.minimal.genesis_validators_root);
+        var store = try Store.initFromSummary(testing.allocator, &config, 0, anchor, anchor.slot, Provider.stateProvider());
+        defer store.deinit();
+        if (threshold >= 1 and threshold <= 100) {
+            _ = try FastConfirmation.init(&store);
+        } else {
+            try testing.expectError(error.InvalidConfirmationByzantineThreshold, FastConfirmation.init(&store));
+        }
+    }
+}
+
 test "onFastConfirmation keeps the slot's variable update when it runs without balances" {
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
     var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, Provider.stateProvider());
     defer store.deinit();
-    var fcr = FastConfirmation.init(&store);
+    var fcr = try FastConfirmation.init(&store);
     try store.onTick(store.slotStartMs(1));
     try store.onBlockSummary(optimisticSummary(.{ .tag = 2, .parent = 1, .slot = 1, .status = .pre_merge }));
     try store.onTick(store.slotStartMs(2));
