@@ -1,6 +1,3 @@
-//! Decode input and scratch must not overlap. Results borrow both until reuse.
-//! Every decode may overwrite scratch, including a rejected message.
-
 const std = @import("std");
 const constants = @import("constants.zig");
 const rlp = @import("rlp.zig");
@@ -93,6 +90,7 @@ pub const Message = union(enum) {
         return out[0 .. 1 + writer.bytes().len];
     }
 
+    /// The result borrows `data` and `scratch`.
     pub fn decode(data: []const u8, scratch: *DecodeScratch) Error!Message {
         if (data.len == 0) return error.InvalidMessage;
         if (data.len > constants.ordinary_plaintext_size_max) return error.InvalidMessage;

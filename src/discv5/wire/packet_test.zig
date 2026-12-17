@@ -47,15 +47,14 @@ test "WHOAREYOU returns the unmasked challenge data" {
     const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x22));
     const request_nonce = @as([constants.nonce_size]u8, @splat(0x33));
     const id_nonce = @as([constants.id_nonce_size]u8, @splat(0x44));
-    var raw: [constants.whoareyou_packet_size]u8 = undefined;
-    var challenge: [constants.whoareyou_packet_size]u8 = undefined;
-    const encoded = try packet.encodeWhoareyou(&raw, .{
+    const challenge = packet.whoareyouChallengeData(.{
         .masking_iv = &masking_iv,
-        .recipient_id = &recipient_id,
         .request_nonce = &request_nonce,
         .id_nonce = &id_nonce,
         .enr_sequence = 7,
-    }, &challenge);
+    });
+    var raw: [constants.whoareyou_packet_size]u8 = undefined;
+    const encoded = try packet.encodeWhoareyou(&raw, &recipient_id, &challenge);
     try std.testing.expectEqualSlices(u8, &masking_iv, challenge[0..16]);
     try std.testing.expectEqualSlices(u8, "discv5", challenge[16..22]);
     try std.testing.expect(!std.mem.eql(u8, challenge[16..], encoded[16..]));
@@ -139,14 +138,14 @@ test "packet decode recovers after invalid framing" {
     const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x22));
     const request_nonce = @as([constants.nonce_size]u8, @splat(0x33));
     const id_nonce = @as([constants.id_nonce_size]u8, @splat(0x44));
-    var raw: [constants.whoareyou_packet_size]u8 = undefined;
-    _ = try packet.encodeWhoareyou(&raw, .{
+    const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = &masking_iv,
-        .recipient_id = &recipient_id,
         .request_nonce = &request_nonce,
         .id_nonce = &id_nonce,
         .enr_sequence = 7,
-    }, null);
+    });
+    var raw: [constants.whoareyou_packet_size]u8 = undefined;
+    _ = try packet.encodeWhoareyou(&raw, &recipient_id, &challenge_data);
     raw[constants.masking_iv_size] ^= 1;
     var decode_scratch: packet.DecodeScratch = .{};
 
@@ -273,14 +272,14 @@ test "WHOAREYOU decode rejects message data and every truncation" {
     try std.testing.expectEqual(@as([constants.nonce_size]u8, @splat(0xff)), decoded.static_header.nonce);
     try std.testing.expectEqual(@as([constants.id_nonce_size]u8, @splat(0xdd)), decoded.form.whoareyou.id_nonce);
     try std.testing.expectEqual(@as(u64, 1), decoded.form.whoareyou.enr_sequence);
-    var encoded: [constants.whoareyou_packet_size]u8 = undefined;
-    try std.testing.expectEqualSlices(u8, raw, try packet.encodeWhoareyou(&encoded, .{
+    const challenge_data = packet.whoareyouChallengeData(.{
         .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
-        .recipient_id = &node_b_id,
         .request_nonce = &decoded.static_header.nonce,
         .id_nonce = &decoded.form.whoareyou.id_nonce,
         .enr_sequence = 1,
-    }, null));
+    });
+    var encoded: [constants.whoareyou_packet_size]u8 = undefined;
+    try std.testing.expectEqualSlices(u8, raw, try packet.encodeWhoareyou(&encoded, &node_b_id, &challenge_data));
 
     var with_message = @as([raw.len + 32]u8, @splat(0));
     @memcpy(with_message[0..raw.len], raw);

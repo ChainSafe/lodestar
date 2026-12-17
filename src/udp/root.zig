@@ -5,7 +5,7 @@ pub const AddressPrefix = @import("address_prefix.zig").Prefix;
 pub const SocketPair = @import("SocketPair.zig");
 
 test {
-    _ = Address;
+    _ = @import("address.zig");
     _ = @import("address_prefix.zig");
     _ = @import("SocketPair.zig");
 }

@@ -1,5 +1,5 @@
-//! A PendingResponse is a PONG or NODES reply staged for sending. NODES fragments are cut by
-//! encoded size, so up to sixteen records go out in as few packets as fit.
+//! The reply to one inbound request, staged for sending. NODES fragments are cut by encoded
+//! size, so up to sixteen records go out in as few packets as fit.
 
 const std = @import("std");
 const enr = @import("identity/enr.zig");
@@ -15,6 +15,7 @@ body: union(enum) {
     none,
     pong: message.Pong,
     nodes: Nodes,
+    talk_response: message.RequestId,
 } = .none,
 
 const Nodes = struct {
@@ -32,13 +33,17 @@ const request_id_size_max: usize = 1 + 8;
 /// A NODES total of 1 through 16 is a single byte.
 const total_size: usize = 1;
 
-const PendingResponse = @This();
+const OutboundResponse = @This();
 
 /// The returned NODES message borrows `raw` for its record slices.
-pub fn next(self: *const PendingResponse, raw: *RawRecords) ?message.Message {
+pub fn next(self: *const OutboundResponse, raw: *RawRecords) ?message.Message {
     return switch (self.body) {
         .none => null,
         .pong => |value| if (self.encoded == 0) .{ .pong = value } else null,
+        .talk_response => |request_id| if (self.encoded == 0)
+            .{ .talk_response = .{ .request_id = request_id, .response = &.{} } }
+        else
+            null,
         .nodes => |value| blk: {
             if (self.encoded == value.packet_count) break :blk null;
             std.debug.assert(self.encoded < value.packet_count);
@@ -55,21 +60,21 @@ pub fn next(self: *const PendingResponse, raw: *RawRecords) ?message.Message {
     };
 }
 
-pub fn advance(self: *PendingResponse) void {
+pub fn advance(self: *OutboundResponse) void {
     std.debug.assert(!self.complete());
     self.encoded += 1;
 }
 
-pub fn complete(self: *const PendingResponse) bool {
+pub fn complete(self: *const OutboundResponse) bool {
     return switch (self.body) {
         .none => true,
-        .pong => self.encoded == 1,
+        .pong, .talk_response => self.encoded == 1,
         .nodes => |value| self.encoded == value.packet_count,
     };
 }
 
 pub fn preparePong(
-    self: *PendingResponse,
+    self: *OutboundResponse,
     peer: types.Endpoint,
     request_id: message.RequestId,
     local_enr_sequence: u64,
@@ -87,9 +92,15 @@ pub fn preparePong(
     } };
 }
 
+pub fn prepareTalkResponse(self: *OutboundResponse, peer: types.Endpoint, request_id: message.RequestId) void {
+    self.peer = peer;
+    self.encoded = 0;
+    self.body = .{ .talk_response = request_id };
+}
+
 /// Cuts `records[0..record_count]` into packets. The caller fills `records` in place first.
 pub fn prepareNodes(
-    self: *PendingResponse,
+    self: *OutboundResponse,
     peer: types.Endpoint,
     request_id: message.RequestId,
     record_count: usize,
@@ -136,12 +147,12 @@ fn sliceRecords(records: []const enr.Record, raw: *RawRecords) []const []const u
 }
 
 comptime {
-    std.debug.assert(@sizeOf(PendingResponse) <= 8 * 1_024);
+    std.debug.assert(@sizeOf(OutboundResponse) <= 8 * 1_024);
     // One record always fits beside the largest fixed part, so no packet is cut empty.
     std.debug.assert(message_type_size + list_prefix_size_max + request_id_size_max + total_size +
         list_prefix_size_max + constants.enr_size_max <= constants.ordinary_plaintext_size_max);
 }
 
 test {
-    _ = @import("pending_response_test.zig");
+    _ = @import("outbound_response_test.zig");
 }

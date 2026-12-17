@@ -1,7 +1,6 @@
 //! The packet codec handles header masking, the ordinary message, WHOAREYOU and handshake packet
 //! forms, and AES-GCM sealing, following the discv5 wire spec:
 //! https://github.com/ethereum/devp2p/blob/master/discv5/discv5-wire.md#packet-encoding
-//! Decoding checks structure only and never proves who sent a packet.
 
 const std = @import("std");
 const constants = @import("constants.zig");
@@ -86,7 +85,6 @@ pub const HandshakeArgs = struct {
 
 pub const WhoareyouArgs = struct {
     masking_iv: *const [constants.masking_iv_size]u8,
-    recipient_id: *const types.NodeId,
     request_nonce: *const [constants.nonce_size]u8,
     id_nonce: *const [constants.id_nonce_size]u8,
     enr_sequence: u64,
@@ -99,8 +97,7 @@ pub const HandshakeAuthdataArgs = struct {
     enr: []const u8,
 };
 
-/// Input must not overlap scratch. The result borrows raw and scratch until either is reused.
-/// Every call may overwrite scratch, including calls that fail.
+/// The result borrows `raw` and `scratch`.
 pub fn decode(
     raw: []const u8,
     recipient_id: *const types.NodeId,
@@ -135,8 +132,7 @@ pub fn decode(
     };
 }
 
-/// Packet storage must not overlap scratch. Only success publishes authenticated plaintext.
-/// Every call may overwrite scratch and invalidates previously returned plaintext.
+/// The result borrows `scratch`.
 pub fn decrypt(
     packet: *const Packet,
     read_key: *const [16]u8,
@@ -180,13 +176,8 @@ pub fn handshakePlaintextCapacity(enr_length: usize) Error!usize {
     return constants.handshake_plaintext_size_max - enr_length;
 }
 
-/// Writes the packet before masking into `challenge_data_out`, because both sides feed those
-/// bytes into key agreement and the identity proof.
-pub fn encodeWhoareyou(
-    out: []u8,
-    args: WhoareyouArgs,
-    challenge_data_out: ?*[constants.whoareyou_packet_size]u8,
-) Error![]u8 {
+/// Returns the unmasked WHOAREYOU packet, the spec's challenge-data.
+pub fn whoareyouChallengeData(args: WhoareyouArgs) [constants.whoareyou_packet_size]u8 {
     var authdata: [constants.whoareyou_authdata_size]u8 = undefined;
     @memcpy(authdata[0..constants.id_nonce_size], args.id_nonce);
     std.mem.writeInt(
@@ -195,18 +186,14 @@ pub fn encodeWhoareyou(
         args.enr_sequence,
         .big,
     );
-    if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
-    const encoded = out[0..constants.whoareyou_packet_size];
-    @memcpy(encoded[0..constants.masking_iv_size], args.masking_iv);
-    const header = encoded[constants.masking_iv_size..];
-    writeHeader(header, .whoareyou, args.request_nonce, &authdata);
-    if (challenge_data_out) |challenge_data| @memcpy(challenge_data, encoded);
-    aesCtr(args.recipient_id[0..constants.masking_iv_size], args.masking_iv, header);
-    return encoded;
+    var challenge_data: [constants.whoareyou_packet_size]u8 = undefined;
+    @memcpy(challenge_data[0..constants.masking_iv_size], args.masking_iv);
+    writeHeader(challenge_data[constants.masking_iv_size..], .whoareyou, args.request_nonce, &authdata);
+    return challenge_data;
 }
 
-/// Rebuilds the exact WHOAREYOU datagram that `encodeWhoareyou` produced with `challenge_data`.
-pub fn resendWhoareyou(
+/// Masks `challenge_data` into the WHOAREYOU datagram for `recipient_id`.
+pub fn encodeWhoareyou(
     out: []u8,
     recipient_id: *const types.NodeId,
     challenge_data: *const [constants.whoareyou_packet_size]u8,
@@ -285,12 +272,7 @@ fn parseStaticHeader(bytes: *const [constants.static_header_size]u8) Error!Stati
         return error.InvalidProtocolId;
     if (std.mem.readInt(u16, bytes[6..8], .big) != version)
         return error.UnsupportedVersion;
-    const flag: Flag = switch (bytes[8]) {
-        0 => .message,
-        1 => .whoareyou,
-        2 => .handshake,
-        else => return error.InvalidFlag,
-    };
+    const flag = std.enums.fromInt(Flag, bytes[8]) orelse return error.InvalidFlag;
     return .{
         .flag = flag,
         .nonce = bytes[9..21].*,
