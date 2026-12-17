@@ -63,20 +63,19 @@ test "engine writable event re-arms only when send capacity grows" {
     try std.testing.expectError(error.WouldBlock, pair.client.write(stream, payload[4096..], false));
     try std.testing.expect(pair.client.backlog());
     var scratch: [constants.datagram_size_max]u8 = undefined;
-    try std.testing.expect(pair.client.sendOne(handles.client.index, pair.now, &scratch) == null);
-    pair.client.sent(handles.client.index, pair.now, true);
+    try std.testing.expect(pair.client.sendOne(handles.client, pair.now, &scratch) == null);
+    pair.client.sent(handles.client, pair.now, true);
     try std.testing.expect(!pair.client.backlog());
 
     // A PING and a duplicate of it carry no credit.
     pair.advance(50);
     pair.settle(&pair.server);
-    const server_index = handles.server.index;
     var datagram: [constants.datagram_size_max]u8 = undefined;
     var copy: [constants.datagram_size_max]u8 = undefined;
-    const ping = pair.server.sendOne(server_index, pair.now, &datagram).?;
+    const ping = pair.server.sendOne(handles.server, pair.now, &datagram).?;
     @memcpy(copy[0..ping.bytes.len], ping.bytes);
-    try std.testing.expect(pair.server.sendOne(server_index, pair.now, &datagram) == null);
-    pair.server.sent(server_index, pair.now, true);
+    try std.testing.expect(pair.server.sendOne(handles.server, pair.now, &datagram) == null);
+    pair.server.sent(handles.server, pair.now, true);
     var response: [constants.datagram_size_max]u8 = undefined;
     for (0..2) |_| {
         var replay: [constants.datagram_size_max]u8 = undefined;
@@ -211,7 +210,7 @@ test "engine advances a received burst and its due timer once" {
     var buffer: [constants.datagram_size_max]u8 = undefined;
     var reply: [constants.datagram_size_max]u8 = undefined;
     for (0..32) |_| {
-        const sent = pair.client.sendOne(handles.client.index, pair.now, &buffer) orelse return error.TestUnexpectedResult;
+        const sent = pair.client.sendOne(handles.client, pair.now, &buffer) orelse return error.TestUnexpectedResult;
         try std.testing.expectEqual(handles.server, pair.server.receive(sent.bytes, &support.client_address, &support.server_address, pair.now, &reply).accepted);
     }
     try std.testing.expectEqualDeep(before, pair.server.visits);
