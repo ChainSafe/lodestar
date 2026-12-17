@@ -253,7 +253,7 @@ pub fn pollOutbound(self: *Engine, now_ms: u64, out: *[constants.packet_size_max
         if (try lookup.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
             return .{ .call = call };
         }
-        if (lookup.isFinished()) {
+        if (lookup.finish_reason != null) {
             const finished = lookup.result();
             self.lookup = null;
             return .{ .lookup_finished = finished };

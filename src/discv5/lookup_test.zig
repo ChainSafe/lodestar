@@ -59,7 +59,7 @@ test "lookup uses active calls for bounded parallel queries" {
         )).?;
         try std.testing.expectEqualDeep(seeds[index].peer, started[index].peer);
     }
-    try std.testing.expectEqual(Lookup.parallelism, operation.waitingCount());
+    try std.testing.expectEqual(Lookup.parallelism, operation.waiting_count);
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
@@ -74,7 +74,7 @@ test "lookup uses active calls for bounded parallel queries" {
         try message.RequestId.init(&.{4}),
         2,
     )).?;
-    try std.testing.expectEqual(Lookup.parallelism, operation.waitingCount());
+    try std.testing.expectEqual(Lookup.parallelism, operation.waiting_count);
     for (1..4) |index| try completeNodes(
         &core,
         &operation,
@@ -83,17 +83,17 @@ test "lookup uses active calls for bounded parallel queries" {
         &.{},
         3 + index,
     );
-    try std.testing.expectEqual(@as(usize, 0), operation.waitingCount());
+    try std.testing.expectEqual(@as(usize, 0), operation.waiting_count);
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
         try message.RequestId.init(&.{10}),
         10,
     )) == null);
-    try std.testing.expect(operation.isFinished());
-    try std.testing.expectEqual(Lookup.FinishReason.exhausted, operation.finishReason().?);
-    try std.testing.expectEqual(@as(u16, 4), operation.statistics().queries_started);
-    try std.testing.expectEqual(@as(u32, 0), operation.statistics().capacity_drops);
+    try std.testing.expect(operation.finish_reason != null);
+    try std.testing.expectEqual(Lookup.FinishReason.exhausted, operation.finish_reason.?);
+    try std.testing.expectEqual(@as(u16, 4), operation.queries_started);
+    try std.testing.expectEqual(@as(u32, 0), operation.capacity_drops);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -135,7 +135,7 @@ test "lookup skips the busy closest peer and retries it after release" {
         try message.RequestId.init(&.{4}),
         3,
     )) == null);
-    try std.testing.expect(!operation.isFinished());
+    try std.testing.expect(operation.finish_reason == null);
     try std.testing.expect(core.calls.cancel(unrelated.handle));
     const retried = (try operation.startNext(
         &core,
@@ -177,7 +177,7 @@ test "lookup rejects relayed private and low-port candidates" {
         &records,
         2,
     );
-    try std.testing.expectEqual(@as(usize, 2), operation.candidateCount());
+    try std.testing.expectEqual(@as(usize, 2), operation.candidate_count);
 
     const next = (try operation.startNext(
         &core,
@@ -187,7 +187,7 @@ test "lookup rejects relayed private and low-port candidates" {
     )).?;
     try std.testing.expectEqual(nodeId(20), next.peer.node_id);
     operation.cancel(&core.calls);
-    try std.testing.expectEqual(Lookup.FinishReason.cancelled, operation.finishReason().?);
+    try std.testing.expectEqual(Lookup.FinishReason.cancelled, operation.finish_reason.?);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -226,15 +226,15 @@ test "lookup stops after the closest sixteen successful peers" {
             @intCast(index + 2),
         );
     }
-    try std.testing.expectEqual(Lookup.result_max + 1, operation.candidateCount());
+    try std.testing.expectEqual(Lookup.result_max + 1, operation.candidate_count);
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
         try message.RequestId.init(&.{20}),
         20,
     )) == null);
-    try std.testing.expect(operation.isFinished());
-    try std.testing.expectEqual(Lookup.FinishReason.converged, operation.finishReason().?);
+    try std.testing.expect(operation.finish_reason != null);
+    try std.testing.expectEqual(Lookup.FinishReason.converged, operation.finish_reason.?);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -272,8 +272,8 @@ test "filtered lookup continues past sixteen unrelated successes and prioritizes
     const matching = (try operation.startNext(&core, &packet, id, 40)).?;
     try std.testing.expectEqual(wanted, matching.peer.node_id);
     try completeNodes(&core, &operation, matching, id, &.{}, 41);
-    try std.testing.expectEqual(@as(u16, 17), operation.statistics().queries_started);
-    try std.testing.expect(!operation.isFinished());
+    try std.testing.expectEqual(@as(u16, 17), operation.queries_started);
+    try std.testing.expect(operation.finish_reason == null);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -293,11 +293,11 @@ test "filtered lookup stops at its query budget after retiring pending calls" {
     var pending: [2]Engine.OutboundCall = undefined;
     for (&pending, 1..) |*started, i| started.* = (try operation.startNext(&core, &packet, try message.RequestId.init(&.{@intCast(i)}), 1)).?;
     try std.testing.expect((try operation.startNext(&core, &packet, try message.RequestId.init(&.{3}), 2)) == null);
-    try std.testing.expect(!operation.isFinished());
+    try std.testing.expect(operation.finish_reason == null);
     for (pending) |started| try std.testing.expect(failCall(&core, &operation, started.handle));
     try std.testing.expect((try operation.startNext(&core, &packet, try message.RequestId.init(&.{4}), 3)) == null);
-    try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finishReason().?);
-    try std.testing.expectEqual(@as(u16, 2), operation.statistics().queries_started);
+    try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finish_reason.?);
+    try std.testing.expectEqual(@as(u16, 2), operation.queries_started);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -314,9 +314,9 @@ test "empty lookup finishes without creating a call" {
         try message.RequestId.init(&.{1}),
         1,
     )) == null);
-    try std.testing.expect(operation.isFinished());
-    try std.testing.expectEqual(Lookup.FinishReason.exhausted, operation.finishReason().?);
-    try std.testing.expectEqual(@as(u16, 0), operation.statistics().queries_started);
+    try std.testing.expect(operation.finish_reason != null);
+    try std.testing.expectEqual(Lookup.FinishReason.exhausted, operation.finish_reason.?);
+    try std.testing.expectEqual(@as(u16, 0), operation.queries_started);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -356,10 +356,10 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
         try message.RequestId.init(&.{0xff}),
         600,
     )) == null);
-    try std.testing.expectEqual(@as(usize, 272), operation.candidateCount());
-    try std.testing.expectEqual(@as(u16, 272), operation.statistics().queries_started);
-    try std.testing.expectEqual(@as(u32, 1), operation.statistics().capacity_drops);
-    try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finishReason().?);
+    try std.testing.expectEqual(@as(usize, 272), operation.candidate_count);
+    try std.testing.expectEqual(@as(u16, 272), operation.queries_started);
+    try std.testing.expectEqual(@as(u32, 1), operation.capacity_drops);
+    try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finish_reason.?);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
 }
 
@@ -472,7 +472,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     try std.testing.expectEqualDeep(source, started.peer);
     try completeNodes(&core, &operation, started, request_id, &.{}, 2);
     try std.testing.expect((try operation.startNext(&core, &output, try message.RequestId.init(&.{2}), 3)) == null);
-    try std.testing.expect(operation.isFinished());
+    try std.testing.expect(operation.finish_reason != null);
     const confirmed = core.routing.get(&record.node_id).?.*;
     try std.testing.expectEqualDeep(source, confirmed.peer);
     try std.testing.expectEqualSlices(u8, record.slice(), confirmed.record.slice());
@@ -503,7 +503,7 @@ test "lookup skips unreachable IPv6 candidates without consuming call capacity" 
         }
         try std.testing.expectEqual(@as(usize, if (enabled) 2 else 1), count);
         try std.testing.expectEqual(@as(usize, 0), core.calls.count());
-        try std.testing.expect(operation.isFinished());
+        try std.testing.expect(operation.finish_reason != null);
     }
 }
 
@@ -514,7 +514,7 @@ test "IPv6 lookup selects the reachable endpoint before importing dual-stack see
     var candidates: Lookup.Candidates = undefined;
     var lookup: Lookup = undefined;
     lookup.init(&candidates, @splat(0), @splat(1), &.{&seed}, .ip6);
-    try std.testing.expectEqual(@as(usize, 1), lookup.candidateCount());
+    try std.testing.expectEqual(@as(usize, 1), lookup.candidate_count);
     try std.testing.expectEqualDeep(seed.record.endpointFor(.ip6).?, candidates[0].peer.address);
 }
 
@@ -546,7 +546,7 @@ test "dual lookup chooses a relay-eligible endpoint before rejecting a signed re
         const id = try message.RequestId.init(&.{1});
         const started = (try lookup.startNext(&core, &output, id, 1)).?;
         try completeNodes(&core, &lookup, started, id, &.{remote}, 2);
-        try std.testing.expectEqual(@as(usize, if (mode == .ip4) 1 else 2), lookup.candidateCount());
+        try std.testing.expectEqual(@as(usize, if (mode == .ip4) 1 else 2), lookup.candidate_count);
         if (mode != .ip4) try std.testing.expectEqualDeep(remote.endpointFor(.ip6).?, candidates[1].peer.address);
     }
 }
@@ -586,8 +586,8 @@ test "a failed dual-stack seed is not queried on its other address family" {
         try std.testing.expect(failCall(&core, &lookup, started.handle));
         try std.testing.expectEqual(@as(usize, 0), core.calls.count());
         try std.testing.expect((try lookup.startNext(&core, &out, id, 2)) == null);
-        try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finishReason().?);
-        try std.testing.expectEqual(@as(u16, 1), lookup.statistics().queries_started);
+        try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finish_reason.?);
+        try std.testing.expectEqual(@as(u16, 1), lookup.queries_started);
     }
 }
 
@@ -637,11 +637,11 @@ test "lookup ignores stale handles and releases owned calls on failure" {
     var stale = started.handle;
     stale.generation += 1;
     try std.testing.expect(!operation.onFailure(stale));
-    try std.testing.expectEqual(@as(usize, 1), operation.waitingCount());
+    try std.testing.expectEqual(@as(usize, 1), operation.waiting_count);
     try std.testing.expectEqual(@as(usize, 1), core.calls.count());
 
     try std.testing.expect(failCall(&core, &operation, started.handle));
-    try std.testing.expectEqual(@as(usize, 0), operation.waitingCount());
+    try std.testing.expectEqual(@as(usize, 0), operation.waiting_count);
     try std.testing.expectEqual(@as(usize, 0), core.calls.count());
     try std.testing.expect(core.routing.get(&seed.peer.node_id) == null);
     try std.testing.expect(!operation.onFailure(started.handle));
@@ -664,9 +664,9 @@ test "lookup keeps one candidate for a record returned by two peers" {
         try std.testing.expectEqualDeep(seeds[index].peer, started.peer);
         try completeNodes(&core, &operation, started, request_id, &.{shared}, @intCast(2 * index + 2));
     }
-    try std.testing.expectEqual(seeds.len + 1, operation.candidateCount());
+    try std.testing.expectEqual(seeds.len + 1, operation.candidate_count);
     var copies: usize = 0;
-    for (candidates[0..operation.candidateCount()]) |candidate| {
+    for (candidates[0..operation.candidate_count]) |candidate| {
         copies += @intFromBool(std.mem.eql(u8, &candidate.peer.node_id, &shared.node_id));
     }
     try std.testing.expectEqual(@as(usize, 1), copies);
@@ -695,8 +695,8 @@ test "lookup ignores a signed NODES record without an IP address" {
     const request_id = try message.RequestId.init(&.{1});
     const started = (try operation.startNext(&core, &output, request_id, 1)).?;
     try completeNodes(&core, &operation, started, request_id, &.{ unaddressed, addressed }, 2);
-    try std.testing.expectEqual(@as(usize, 2), operation.candidateCount());
-    for (candidates[0..operation.candidateCount()]) |candidate| {
+    try std.testing.expectEqual(@as(usize, 2), operation.candidate_count);
+    for (candidates[0..operation.candidate_count]) |candidate| {
         try std.testing.expect(!std.mem.eql(u8, &candidate.peer.node_id, &unaddressed.node_id));
     }
 }

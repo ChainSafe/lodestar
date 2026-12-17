@@ -35,18 +35,13 @@ pub const FinishReason = enum {
     cancelled,
 };
 
-pub const Statistics = struct {
-    queries_started: u16,
-    /// Saturating count of admissible records dropped at capacity, including repeated drops.
-    capacity_drops: u32,
-};
-
 pub const Result = struct {
     target: types.NodeId,
     reason: FinishReason,
     queries_started: u16,
     candidate_count: u16,
     succeeded_count: u16,
+    /// Saturating count of admissible records dropped at capacity, including repeated drops.
     capacity_drops: u32,
 };
 
@@ -102,27 +97,6 @@ pub fn init(
     for (seeds) |seed| self.addSeed(seed);
 }
 
-pub fn candidateCount(self: *const Lookup) usize {
-    return self.candidate_count;
-}
-
-pub fn waitingCount(self: *const Lookup) usize {
-    std.debug.assert(self.waiting_count <= parallelism);
-    return self.waiting_count;
-}
-
-pub fn isFinished(self: *const Lookup) bool {
-    return self.finish_reason != null;
-}
-
-pub fn finishReason(self: *const Lookup) ?FinishReason {
-    return self.finish_reason;
-}
-
-pub fn statistics(self: *const Lookup) Statistics {
-    return .{ .queries_started = self.queries_started, .capacity_drops = self.capacity_drops };
-}
-
 pub fn result(self: *const Lookup) Result {
     var succeeded: u16 = 0;
     for (self.activeCandidates()) |*candidate| {
@@ -139,7 +113,7 @@ pub fn result(self: *const Lookup) Result {
 }
 
 pub fn needsPoll(self: *const Lookup, calls: *const ActiveCalls) bool {
-    if (self.isFinished() or self.waiting_count == parallelism) return false;
+    if (self.finish_reason != null or self.waiting_count == parallelism) return false;
     if (self.queries_started >= self.query_limit) return self.waiting_count == 0;
     if (self.nextCandidateIndex(calls) != null) return !calls.isFull();
     return self.waiting_count == 0 and self.nextCandidateIndex(null) == null;
@@ -155,7 +129,7 @@ pub fn startNext(
     request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
-    if (self.isFinished() or self.waiting_count == parallelism) return null;
+    if (self.finish_reason != null or self.waiting_count == parallelism) return null;
     std.debug.assert(self.query_limit > 0 and self.query_limit <= candidate_capacity);
     if (self.queries_started >= self.query_limit) {
         if (self.waiting_count == 0) self.finish_reason = .budget_exhausted;
@@ -228,7 +202,7 @@ pub fn onFailure(
 }
 
 pub fn cancel(self: *Lookup, calls: *ActiveCalls) void {
-    if (self.isFinished()) return;
+    if (self.finish_reason != null) return;
     for (self.candidates[0..self.candidate_count]) |*candidate| switch (candidate.state) {
         .waiting => |handle| {
             const cancelled = calls.cancel(handle);
