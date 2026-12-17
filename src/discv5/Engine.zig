@@ -402,11 +402,11 @@ pub fn receive(
         .message => |ordinary| blk: {
             if (self.channel.openOrdinary(&decoded, from, now_ms, &scratch.channel)) |authenticated|
                 break :blk try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch));
+            if (!self.admission.allow(&from, now_ms))
+                break :blk .{ .rejected = .admission_limited };
             const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
             if (try self.channel.resendChallenge(out, peer, now_ms)) |packet_length|
                 break :blk .{ .accepted = .{ .packet_length = packet_length } };
-            if (!self.admission.allow(&from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
             const entry = self.routing.get(&peer.node_id);
             const packet_length = try self.channel.challenge(
                 out,

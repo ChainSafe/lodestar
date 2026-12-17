@@ -603,7 +603,14 @@ test "wrong tags from an established peer resend the challenge without refreshin
     try std.testing.expect(resent == .accepted);
     try std.testing.expect(resent.accepted.event == .none);
     try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), resent.accepted.packet_length);
-    try std.testing.expectEqualDeep(credit, pair.node_b.admission.global);
+    try std.testing.expectEqual(@max(credit.charged_until_ms, 24) + Admission.global_quota.interval_ms, pair.node_b.admission.global.charged_until_ms);
+    for (0..Admission.source_quota.burst - 2) |_| {
+        const extra = try pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 24, &pair.scratch_b, &pair.b_to_a);
+        try std.testing.expect(extra == .accepted);
+        try std.testing.expectEqual(@as(u16, constants.whoareyou_packet_size), extra.accepted.packet_length);
+    }
+    const limited = try pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 24, &pair.scratch_b, &pair.b_to_a);
+    try std.testing.expectEqual(types.RejectReason.admission_limited, limited.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.expireSessions(1_000));
 }
@@ -679,7 +686,7 @@ test "a cold packet during a pending challenge receives the same WHOAREYOU" {
     @memset(&pair.b_to_a, 0);
     const second = try pair.node_b.receive(pair.a_to_b[0..sealed.packet_length], pair.address_a, 4, &pair.scratch_b, &pair.b_to_a);
     try std.testing.expectEqualSlices(u8, &first_challenge, pair.b_to_a[0..second.accepted.packet_length]);
-    try std.testing.expectEqual(charged_until_ms, pair.node_b.admission.global.charged_until_ms);
+    try std.testing.expectEqual(charged_until_ms + Admission.global_quota.interval_ms, pair.node_b.admission.global.charged_until_ms);
     try std.testing.expectEqual(@as(usize, 1), pair.node_b.channel.sessions.challenges.items.len);
 }
 
