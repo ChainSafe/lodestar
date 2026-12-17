@@ -82,9 +82,9 @@ pub fn AnyStateList(comptime field: []const u8) type {
             };
         }
 
-        pub fn getValue(self: Self, allocator: Allocator, index: usize, out: *List.Element.Type) !void {
+        pub fn getValue(self: Self, index: usize, out: *List.Element.Type) !void {
             return switch (self.inner) {
-                inline else => |view| view.getValue(allocator, index, out),
+                inline else => |view| view.getValue(index, out),
             };
         }
 
@@ -135,7 +135,7 @@ pub fn AnyStateList(comptime field: []const u8) type {
         pub const ReadonlyIterator = struct {
             inner: IteratorPayload,
 
-            pub fn nextValuePtr(self: *ReadonlyIterator) !*const List.Element.Type {
+            pub fn nextValuePtr(self: *ReadonlyIterator) !?*const List.Element.Type {
                 return switch (self.inner) {
                     inline else => |*iterator| iterator.nextValuePtr(),
                 };

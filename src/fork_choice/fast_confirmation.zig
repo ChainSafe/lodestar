@@ -12,6 +12,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const preset = @import("preset").preset;
+const state_transition = @import("state_transition");
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const store_mod = @import("store.zig");
 const distinct_votes_mod = @import("distinct_votes.zig");
 const Store = store_mod.Store;
@@ -25,8 +28,6 @@ const Epoch = store_mod.Epoch;
 const ValidatorIndex = store_mod.ValidatorIndex;
 const NO_BLOCK = store_mod.NO_BLOCK;
 const NO_VOTE = distinct_votes_mod.NO_VOTE;
-const computeEpochAtSlot = store_mod.computeEpochAtSlot;
-const computeStartSlotAtEpoch = store_mod.computeStartSlotAtEpoch;
 const computeSlotsSinceEpochStart = store_mod.computeSlotsSinceEpochStart;
 
 /// Spec `FastConfirmationStore` without its `store` field.
