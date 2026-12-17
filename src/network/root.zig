@@ -68,6 +68,7 @@ pub const Multiaddr = wire.multiaddr.Multiaddr;
 pub const KeyPair = wire.keys.KeyPair;
 
 test {
+    _ = advertisement;
     _ = local_state;
     _ = control_wire;
     _ = constants;

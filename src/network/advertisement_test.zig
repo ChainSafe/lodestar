@@ -16,6 +16,9 @@ test "wildcard startup omits endpoints, hints fill them and explicit fields pin 
     const port_only = try ad.resolve(null, &.{ .udp = 443, .quic = 444 }, &quic, &udp);
     try std.testing.expectEqualDeep(ad.Endpoints{}, port_only.endpoints);
     try std.testing.expectEqual(@as(?u16, 444), port_only.quic_ports[0]);
+    const zero_hint_port = try ad.resolve(&.{ .ip4 = hint.ip4, .udp = 0 }, &.{}, &quic, &udp);
+    try std.testing.expectEqual(hint.ip4, zero_hint_port.endpoints.ip4);
+    try std.testing.expectEqual(@as(?u16, 9000), zero_hint_port.endpoints.udp);
 }
 
 test "invalid hints and disabled families are dropped but invalid fixed configuration fails" {
@@ -26,6 +29,29 @@ test "invalid hints and disabled families are dropped but invalid fixed configur
     try std.testing.expectError(error.InvalidAdvertisement, ad.resolve(null, &.{ .ip4 = @splat(0) }, &quic, &udp));
     try std.testing.expectError(error.InvalidAdvertisement, ad.resolve(null, &.{ .udp6 = 1 }, &quic, &udp));
     try std.testing.expectError(error.InvalidAdvertisement, ad.resolve(null, &.{ .quic = 0 }, &quic, &udp));
+    const zero_port = ad.resolve(null, &.{ .udp = 0 }, &quic, &udp);
+    try std.testing.expectError(error.InvalidAdvertisement, zero_port);
+    const no_quic: [2]?Address = .{ null, null };
+    const quic_pin: ad.Endpoints = .{ .quic = 444 };
+    const unbound_quic = ad.resolve(null, &quic_pin, &no_quic, &udp);
+    try std.testing.expectError(error.InvalidAdvertisement, unbound_quic);
+}
+
+test "validate rejects ports without an address, zero ports and non-advertisable IPs" {
+    const public: [4]u8 = .{ 192, 0, 2, 1 };
+    const public6: [16]u8 = .{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1};
+    try ad.validate(.{ .ip4 = public, .udp = 9000, .quic = 9001, .ip6 = public6, .udp6 = 9000 });
+    const rejected = [_]ad.Endpoints{
+        .{ .udp = 9000 },
+        .{ .quic6 = 9001 },
+        .{ .ip4 = public, .udp = 0 },
+        .{ .ip4 = .{ 224, 0, 0, 1 } },
+        .{ .ip6 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1} },
+    };
+    for (rejected, 0..) |endpoints, index| {
+        errdefer std.debug.print("rejected row {d}\n", .{index});
+        try std.testing.expectError(error.InvalidAdvertisement, ad.validate(endpoints));
+    }
 }
 
 test "each address family resolves pins and listener ports independently" {
