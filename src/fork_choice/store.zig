@@ -524,7 +524,7 @@ pub const Store = struct {
     head_cache: head_mod.Cache,
     /// Status of the base payload: the parent payload of the anchor block, or of the new root
     /// after a prune drops the anchor. `payloads` has no entry for it.
-    /// - Post-merge Gloas anchor: `.syncing` until the engine gives a verdict.
+    /// - Gloas anchor the engine has not validated: `.syncing` until the engine gives a verdict.
     /// - Any other anchor: its ancestors count as validated.
     /// - `prune` saves the status of the dropped blocks here.
     root_base_status: ExecutionStatus,
