@@ -224,10 +224,6 @@ pub fn deinit(self: *Engine) void {
     self.* = undefined;
 }
 
-pub fn sendOwner(self: *const Engine, index: u16) ?ConnectionHandle {
-    return self.registry.sendOwner(index);
-}
-
 pub fn failSend(self: *Engine, conn: ConnectionHandle) bool {
     const slot = self.registry.getSendable(conn) orelse return false;
     self.markClosed(slot, .send_failed);

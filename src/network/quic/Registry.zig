@@ -244,12 +244,6 @@ pub fn getSendable(self: *const Registry, conn: types.ConnectionHandle) ?*Connec
     return if (slot.state == .closed) null else slot;
 }
 
-pub fn sendOwner(self: *const Registry, index: u16) ?types.ConnectionHandle {
-    if (index >= self.slots.len) return null;
-    const conn = self.toHandle(&self.slots[index]);
-    return if (self.getSendable(conn) == null) null else conn;
-}
-
 /// The only open connection with this peer address, or null when none or several match.
 pub fn slotForPeer(self: *const Registry, from: *const types.Address) ?*Connection {
     assert(self.active_len <= self.active.len);
