@@ -1,6 +1,6 @@
 const std = @import("std");
 const ad = @import("advertisement.zig");
-const Address = @import("discv5").types.Address;
+const Address = @import("udp").Address;
 const udp: [2]?Address = .{ .{ .ip4 = .{ .octets = @splat(0), .port = 9000 } }, null };
 const quic: [2]?Address = .{ .{ .ip4 = .{ .octets = @splat(0), .port = 9001 } }, null };
 

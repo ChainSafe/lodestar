@@ -1,6 +1,5 @@
 const std = @import("std");
-const d = @import("discv5");
-const Address = d.types.Address;
+const Address = @import("udp").Address;
 
 pub const Endpoints = struct {
     ip4: ?[4]u8 = null,
@@ -16,9 +15,12 @@ pub const Hints = struct {
     udp: ?u16 = null,
     udp6: ?u16 = null,
 };
+/// Whether discovery may learn this family's address from peer observations, and the UDP
+/// port a learned address uses instead of the observed one.
+pub const ObservationPolicy = struct { enabled: bool = false, fixed_port: ?u16 = null };
 pub const Resolved = struct {
     endpoints: Endpoints = .{},
-    observations: [2]d.AddressVotes.Policy = .{ .{}, .{} },
+    observations: [2]ObservationPolicy = .{ .{}, .{} },
     quic_ports: [2]?u16 = .{ null, null },
 };
 
@@ -68,8 +70,8 @@ pub fn validate(endpoints: Endpoints) error{InvalidAdvertisement}!void {
 
 fn validIp(ip: anytype) bool {
     const address: Address = if (ip.len == 4) .{ .ip4 = .{ .octets = ip, .port = 1 } } else .{ .ip6 = .{ .octets = ip, .port = 1 } };
-    if (ip.len == 16 and ip[0] == 0xfe and ip[1] & 0xc0 == 0x80) return false;
-    return address.isUsable() and d.address_policy.relayAllowed(address, address);
+    if (ip.len == 16 and Address.isIp6LinkLocal(ip)) return false;
+    return address.isUsable() and Address.relayAllowed(address, address);
 }
 
 test {
