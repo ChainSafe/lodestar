@@ -65,7 +65,7 @@ export class OpPool {
   private readonly proposerSlashings = new Map<ValidatorIndex, ProposerSlashingCached>();
   /** Map of to exit validator index -> SignedVoluntaryExit */
   private readonly voluntaryExits = new Map<ValidatorIndex, phase0.SignedVoluntaryExit>();
-  /** Set of seen attester slashing indexes. No need to prune */
+  /** Set of seen attester slashing indexes */
   private readonly attesterSlashingIndexes = new Set<ValidatorIndex>();
   /** Map of validator index -> SignedBLSToExecutionChange */
   private readonly blsToExecutionChanges = new Map<ValidatorIndex, SignedBLSToExecutionChangeVersioned>();
@@ -430,7 +430,20 @@ export class OpPool {
    */
   private pruneAttesterSlashings(headState: IBeaconStateView): void {
     const finalizedEpoch = headState.finalizedCheckpoint.epoch;
+    const limitApplies = this.limitAttesterSlashingIndices && this.config.getForkSeq(headState.slot) >= ForkSeq.gloas;
     attesterSlashing: for (const [key, attesterSlashing] of this.attesterSlashings.entries()) {
+      // A proof pooled before Gloas can no longer be included, and its seen indices would keep out a proof within the
+      // limit for the same validators
+      if (limitApplies && exceedsAttesterSlashingLimit(attesterSlashing.attesterSlashing)) {
+        this.attesterSlashings.delete(key);
+        for (const index of attesterSlashing.intersectingIndices) {
+          if (!headState.getValidator(index).slashed) {
+            this.attesterSlashingIndexes.delete(index);
+          }
+        }
+        continue;
+      }
+
       // Slashings that don't slash any validators can be dropped
       for (let i = 0; i < attesterSlashing.intersectingIndices.length; i++) {
         const index = attesterSlashing.intersectingIndices[i];
@@ -447,6 +460,12 @@ export class OpPool {
 
       // All intersecting indices are not slashable
       this.attesterSlashings.delete(key);
+    }
+
+    for (const {intersectingIndices} of this.attesterSlashings.values()) {
+      for (const index of intersectingIndices) {
+        this.attesterSlashingIndexes.add(index);
+      }
     }
   }
 
