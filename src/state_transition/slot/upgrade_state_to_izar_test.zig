@@ -24,7 +24,7 @@ const upgrade_slot = upgrade_epoch * preset.SLOTS_PER_EPOCH;
 
 // Enough registered validators for a committee in every slot after the upgrade
 const registered_count = 3 * preset.SLOTS_PER_EPOCH;
-const validator_count = registered_count + 11;
+const validator_count = registered_count + 12;
 // Registered after the finalized slot
 const unfinalized_index = registered_count;
 // Registered at the finalized slot and overwritten after it
@@ -45,6 +45,8 @@ const stranded_source_index = registered_count + 8;
 const pending_source_index = registered_count + 9;
 // Registered a consolidation before it was activated
 const unactivated_source_index = registered_count + 10;
+// Registered the key that the upgrade derives for `unregistered_index`
+const derived_key_index = registered_count + 11;
 
 const eth = 1_000_000_000;
 const target_index = 0;
@@ -191,6 +193,9 @@ const Fixture = struct {
         for ([_]usize{ unfinalized_index, overwritten_index }, [_]u64{ finalized_slot + 1, slot - 1 }) |i, registration_slot| {
             try registrations.pushValue(&.{ .validator_index = i, .pq_data = pqData(i), .target_index = i, .sweep_threshold = 0, .slot = registration_slot });
         }
+        var derived_pq_data = pqData(derived_key_index);
+        derived_pq_data[0..40].* = izar.computeLegacyXmssPubkey(&self.validator_pubkeys[unregistered_index]);
+        try registrations.pushValue(&.{ .validator_index = derived_key_index, .pq_data = derived_pq_data, .target_index = derived_key_index, .sweep_threshold = 0, .slot = finalized_slot });
         for (
             [_]usize{ source_index, oversized_source_index, stranded_source_index, unactivated_source_index },
             [_]usize{ target_index, oversized_target_index, unfinalized_index, target_index },
@@ -303,7 +308,7 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
             try std.testing.expectEqualSlices(u8, &izar.computeLegacyVrfRoot(&fixture.validator_pubkeys[i]), &validator.vrf_root);
         }
     }
-    for ([_]usize{ unfinalized_index, overwritten_index, unregistered_index, oversized_source_index, stranded_source_index }) |i| {
+    for ([_]usize{ unfinalized_index, overwritten_index, unregistered_index, oversized_source_index, stranded_source_index, derived_key_index }) |i| {
         try std.testing.expectEqual(upgrade_epoch, validators[i].exit_epoch);
         try std.testing.expectEqual(upgrade_epoch + delay, validators[i].withdrawable_epoch);
     }

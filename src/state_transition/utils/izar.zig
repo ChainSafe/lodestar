@@ -46,6 +46,11 @@ pub fn computeDepositVrfRoot(pubkey: *const BLSPubkey, signature: *const [96]u8)
     return if (isLegacyPubkey(pubkey)) computeLegacyVrfRoot(pubkey) else signature[0..40].*;
 }
 
+/// Whether a derived key can equal `xmss_pubkey`
+pub fn isLegacyDigestShape(xmss_pubkey: *const XmssPubkey) bool {
+    return std.mem.allEqual(u8, xmss_pubkey[32..], 0);
+}
+
 /// XMSS public key of a validator or builder without a registration. Nobody can sign with it
 pub fn computeLegacyXmssPubkey(pubkey: *const BLSPubkey) XmssPubkey {
     return hashLegacy(pubkey, .xmss_pubkey);

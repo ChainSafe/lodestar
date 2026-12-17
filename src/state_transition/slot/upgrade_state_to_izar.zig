@@ -37,6 +37,7 @@ const isSweepThresholdInRange = validator_utils.isSweepThresholdInRange;
 const getWithdrawalAddress = validator_utils.getWithdrawalAddress;
 const hasWithdrawalAddress = validator_utils.hasWithdrawalAddress;
 const izar = @import("../utils/izar.zig");
+const validator_chunks = @import("../utils/validator_chunks.zig");
 const seed_utils = @import("../utils/seed.zig");
 const getSeed = seed_utils.getSeed;
 const computeProposers = seed_utils.computeProposers;
@@ -80,7 +81,7 @@ pub fn upgradeStateToIzar(
     validators.applySweepThresholds();
     try validators.applyConsolidations(&state);
     const builder_payment_quorum = validators.builderPaymentQuorum();
-    const upgraded_validators = try validators.upgraded(config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY);
+    const upgraded_validators = try validators.upgraded(io, config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY);
     defer allocator.free(upgraded_validators);
     try validators.writeTo(&state, upgraded_validators);
 
@@ -212,6 +213,7 @@ const ValidatorUpgrade = struct {
         const pending = try pending_view.getAllReadonlyValues(self.allocator);
         defer self.allocator.free(pending);
         for (pending) |consolidation| {
+            if (consolidation.source_index >= self.validators.len) return error.PendingConsolidationOfUnknownValidator;
             const source: usize = @intCast(consolidation.source_index);
             if (!self.validators[source].slashed) self.consolidate(source, @intCast(consolidation.target_index));
         }
@@ -266,39 +268,58 @@ const ValidatorUpgrade = struct {
     }
 
     /// Owned by the caller
-    fn upgraded(self: *const ValidatorUpgrade, withdrawability_delay: Epoch) ![]ct.izar.Validator.Type {
+    fn upgraded(self: *const ValidatorUpgrade, io: std.Io, withdrawability_delay: Epoch) ![]ct.izar.Validator.Type {
         const validators = try self.allocator.alloc(ct.izar.Validator.Type, self.validators.len);
-        for (self.validators, validators, 0..) |pre, *validator, index| {
-            validator.* = .{
-                .version = 0,
-                .pubkey = undefined,
-                .vrf_root = undefined,
-                // A validator that still has BLS withdrawal credentials gets no address, its balance stays locked
-                .execution_address = if (hasWithdrawalAddress(pre)) getWithdrawalAddress(pre) else @splat(0),
-                .max_effective_balance = self.sweep_thresholds[index],
-                .effective_balance = self.effective_balances[index],
-                .slashed = pre.slashed,
-                .activation_eligibility_epoch = pre.activation_eligibility_epoch,
-                .activation_epoch = pre.activation_epoch,
-                .exit_epoch = pre.exit_epoch,
-                .withdrawable_epoch = pre.withdrawable_epoch,
-            };
-            if (self.isRegistered(index)) {
-                const pq_data = &self.registrations[self.registration_of[index]].pq_data;
-                validator.pubkey = pq_data[0..40].*;
-                validator.vrf_root = pq_data[40..80].*;
-            } else {
-                validator.pubkey = izar.computeLegacyXmssPubkey(&pre.pubkey);
-                validator.vrf_root = izar.computeLegacyVrfRoot(&pre.pubkey);
-                // No churn is consumed, the validator could not attest while it waits in the exit queue
-                validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
-                // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
-                if (!pre.slashed) {
-                    validator.withdrawable_epoch = @min(pre.withdrawable_epoch, self.epoch + withdrawability_delay);
-                }
+        errdefer self.allocator.free(validators);
+        const records: UpgradedRecords = .{ .upgrade = self, .validators = validators, .withdrawability_delay = withdrawability_delay };
+        try validator_chunks.run(io, validators.len, &records, UpgradedRecords.fill);
+        return validators;
+    }
+
+    /// The derived keys of validators without a registration dominate the cost, so the records are built in parallel
+    const UpgradedRecords = struct {
+        upgrade: *const ValidatorUpgrade,
+        validators: []ct.izar.Validator.Type,
+        withdrawability_delay: Epoch,
+
+        fn fill(records: *const UpgradedRecords, chunk: validator_chunks.Chunk) void {
+            const self = records.upgrade.*;
+            const withdrawability_delay = records.withdrawability_delay;
+            for (self.validators[chunk.start..chunk.end], records.validators[chunk.start..chunk.end], chunk.start..) |pre, *validator, index| {
+                self.fillRecord(pre, validator, index, withdrawability_delay);
             }
         }
-        return validators;
+    };
+
+    fn fillRecord(self: *const ValidatorUpgrade, pre: *const Validator, validator: *ct.izar.Validator.Type, index: usize, withdrawability_delay: Epoch) void {
+        validator.* = .{
+            .version = 0,
+            .pubkey = undefined,
+            .vrf_root = undefined,
+            // A validator that still has BLS withdrawal credentials gets no address, its balance stays locked
+            .execution_address = if (hasWithdrawalAddress(pre)) getWithdrawalAddress(pre) else @splat(0),
+            .max_effective_balance = self.sweep_thresholds[index],
+            .effective_balance = self.effective_balances[index],
+            .slashed = pre.slashed,
+            .activation_eligibility_epoch = pre.activation_eligibility_epoch,
+            .activation_epoch = pre.activation_epoch,
+            .exit_epoch = pre.exit_epoch,
+            .withdrawable_epoch = pre.withdrawable_epoch,
+        };
+        if (self.isRegistered(index)) {
+            const pq_data = &self.registrations[self.registration_of[index]].pq_data;
+            validator.pubkey = pq_data[0..40].*;
+            validator.vrf_root = pq_data[40..80].*;
+            return;
+        }
+        validator.pubkey = izar.computeLegacyXmssPubkey(&pre.pubkey);
+        validator.vrf_root = izar.computeLegacyVrfRoot(&pre.pubkey);
+        // No churn is consumed, the validator could not attest while it waits in the exit queue
+        validator.exit_epoch = @min(pre.exit_epoch, self.epoch);
+        // A slashed validator keeps its epoch, its correlation penalty is applied relative to it
+        if (!pre.slashed) {
+            validator.withdrawable_epoch = @min(pre.withdrawable_epoch, self.epoch + withdrawability_delay);
+        }
     }
 
     fn writeTo(self: *const ValidatorUpgrade, state: *BeaconState(.izar), validators: []ct.izar.Validator.Type) !void {
@@ -329,7 +350,6 @@ fn countedRegistrations(
     var position_by_pubkey: PositionByPubkey = .empty;
     defer position_by_pubkey.deinit(allocator);
     if (registrations.len >= no_registration) return error.PqRegistrationPositionOverflow;
-    try position_by_pubkey.ensureTotalCapacityContext(allocator, @intCast(registrations.len), context);
     for (registrations, 0..) |*registration, position| {
         if (registration.validator_index >= validators.len) return error.PqRegistrationOfUnknownValidator;
         if (registration.slot > finalized_slot) continue;
@@ -337,17 +357,44 @@ fn countedRegistrations(
         const index: usize = @intCast(registration.validator_index);
         if (registration_of[index] != no_registration) return error.PqRegistrationDuplicate;
         registration_of[index] = @intCast(position);
-        position_by_pubkey.putAssumeCapacityContext(registration.pq_data[0..40].*, @intCast(position), context);
+        if (izar.isLegacyDigestShape(registration.pq_data[0..40])) {
+            try position_by_pubkey.putContext(allocator, registration.pq_data[0..40].*, @intCast(position), context);
+        }
     }
 
-    // Anyone can derive the key of an unregistered validator, two validators must not end up with the same one
-    for (validators) |validator| {
-        const legacy_pubkey = izar.computeLegacyXmssPubkey(&validator.pubkey);
-        const position = position_by_pubkey.getContext(legacy_pubkey, context) orelse continue;
-        registration_of[@intCast(registrations[position].validator_index)] = no_registration;
+    // Anyone can derive the key of an unregistered validator, two validators must not end up with the same one.
+    // Deriving every key is expensive and only needed when a registered key has the shape of a derived one
+    if (position_by_pubkey.count() > 0) {
+        const collisions: LegacyKeyCollisions = .{
+            .validators = validators,
+            .registrations = registrations,
+            .position_by_pubkey = &position_by_pubkey,
+            .context = context,
+            .registration_of = registration_of,
+        };
+        try validator_chunks.run(io, validators.len, &collisions, LegacyKeyCollisions.clear);
     }
     return registration_of;
 }
+
+const LegacyKeyCollisions = struct {
+    validators: []const *const Validator,
+    registrations: []const ValidatorPQRegistration,
+    position_by_pubkey: *const PositionByPubkey,
+    context: pq_registration_cache.PqPubkeyContext,
+    /// Each registration is cleared by the one validator whose derived key it holds, so chunks never write the same
+    /// element
+    registration_of: []u32,
+
+    fn clear(collisions: *const LegacyKeyCollisions, chunk: validator_chunks.Chunk) void {
+        const self = collisions.*;
+        for (self.validators[chunk.start..chunk.end]) |validator| {
+            const legacy_pubkey = izar.computeLegacyXmssPubkey(&validator.pubkey);
+            const position = self.position_by_pubkey.getContext(legacy_pubkey, self.context) orelse continue;
+            self.registration_of[@intCast(self.registrations[position].validator_index)] = no_registration;
+        }
+    }
+};
 
 fn upgradeBuilders(
     allocator: Allocator,
