@@ -1,6 +1,8 @@
-//! In-flight requests, at most one per Endpoint.
+//! Fixed-size, generationally indexed table (64 slots by default) that keeps track of every UDP
+//! request our node has sent and is still waiting for a reply to.
 
 const std = @import("std");
+const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const constants = @import("wire/constants.zig");
 const types = @import("types.zig");
@@ -30,6 +32,15 @@ pub const Error = message.Error || error{
     UnknownCall,
 };
 
+pub const Source = enum {
+    direct,
+    lookup,
+    revalidation,
+};
+
+/// Generational handle identifying one call in `entries`. Slots are reused after a call completes
+/// or expires, so `generation` increments on every `begin` to ensure a stale handle does not match
+/// a newer call in the same slot.
 pub const Handle = struct {
     index: u16,
     generation: u64,
@@ -51,12 +62,15 @@ pub const AcceptedNodes = std.bit_set.Static(types.findnode_result_max);
 
 pub const MatchResult = struct {
     matched: Matched,
+    source: Source,
+    remote_record: enr.Record,
     accepted_nodes: AcceptedNodes = AcceptedNodes.empty,
 };
 
 pub const Expired = struct {
     handle: Handle,
     peer: types.Endpoint,
+    source: Source,
 };
 
 const NodesState = struct {
@@ -85,7 +99,8 @@ const Entry = struct {
     sent: bool = false,
     deadline_ms: u64,
     handshake_attempted: bool = false,
-    remote_public_key: [33]u8,
+    source: Source,
+    remote_record: enr.Record,
 };
 
 const ActiveCalls = @This();
@@ -110,12 +125,14 @@ pub fn deinit(self: *ActiveCalls, allocator: std.mem.Allocator) void {
 /// Encodes and stores the request. The call takes part in matching only after `markSent`.
 pub fn begin(
     self: *ActiveCalls,
+    source_value: Source,
     peer: types.Endpoint,
-    remote_public_key: *const [33]u8,
+    remote_record: *const enr.Record,
     request: *const message.Message,
     deadline_ms: u64,
     request_capacity: usize,
 ) Error!Handle {
+    std.debug.assert(std.mem.eql(u8, &peer.node_id, &remote_record.node_id));
     if (self.isPeerBusy(&peer.node_id)) return error.PeerBusy;
     const expected = try expectedResponse(request);
     var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
@@ -132,7 +149,8 @@ pub fn begin(
         .request = undefined,
         .request_length = @intCast(request_bytes.len),
         .deadline_ms = deadline_ms,
-        .remote_public_key = remote_public_key.*,
+        .source = source_value,
+        .remote_record = remote_record.*,
     };
     @memcpy(entry.request[0..request_bytes.len], request_bytes);
     self.entries[index] = entry;
@@ -141,9 +159,18 @@ pub fn begin(
     return .{ .index = @intCast(index), .generation = generation };
 }
 
-pub fn remotePublicKey(self: *const ActiveCalls, handle: Handle) ?[33]u8 {
+pub fn remoteRecord(self: *const ActiveCalls, handle: Handle) ?*const enr.Record {
     const entry = self.get(handle) orelse return null;
-    return entry.remote_public_key;
+    return &entry.remote_record;
+}
+
+pub fn source(self: *const ActiveCalls, handle: Handle) ?Source {
+    const entry = self.get(handle) orelse return null;
+    return entry.source;
+}
+
+pub fn isFull(self: *const ActiveCalls) bool {
+    return self.availableIndex() == error.TableFull;
 }
 
 pub fn requestBytes(self: *const ActiveCalls, handle: Handle) ?[]const u8 {
@@ -329,6 +356,7 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
                 .generation = entry.generation,
             },
             .peer = entry.peer,
+            .source = entry.source,
         };
         expired_count += 1;
         slot.* = null;
@@ -374,12 +402,16 @@ fn acceptNodes(
     state.received += 1;
     const terminal = state.received == total or
         state.accepted == types.findnode_result_max;
+    const source_value = entry.source;
+    const remote_record = entry.remote_record;
     const result = MatchResult{
         .matched = .{
             .handle = handle,
             .response = .{ .nodes = nodes },
             .terminal = terminal,
         },
+        .source = source_value,
+        .remote_record = remote_record,
         .accepted_nodes = accepted_nodes,
     };
     if (terminal) {
@@ -390,13 +422,20 @@ fn acceptNodes(
 }
 
 fn complete(self: *ActiveCalls, handle: Handle, response: Response) MatchResult {
+    const entry = &self.entries[handle.index].?;
+    const source_value = entry.source;
+    const remote_record = entry.remote_record;
     self.entries[handle.index] = null;
     self.refreshDeadline();
-    return .{ .matched = .{
-        .handle = handle,
-        .response = response,
-        .terminal = true,
-    } };
+    return .{
+        .matched = .{
+            .handle = handle,
+            .response = response,
+            .terminal = true,
+        },
+        .source = source_value,
+        .remote_record = remote_record,
+    };
 }
 
 fn availableIndex(self: *const ActiveCalls) Error!usize {
@@ -484,7 +523,7 @@ fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
 }
 
 comptime {
-    std.debug.assert(@sizeOf(Entry) <= 2_304);
+    std.debug.assert(@sizeOf(Entry) <= 2_752);
     std.debug.assert(@sizeOf(ActiveCalls) <= 48);
 }
 

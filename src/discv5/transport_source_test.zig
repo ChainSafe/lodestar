@@ -1,6 +1,5 @@
 const std = @import("std");
 const net = std.Io.net;
-const ActiveCalls = @import("ActiveCalls.zig");
 const Transport = @import("Transport.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
@@ -51,8 +50,7 @@ const Nodes = struct {
         var ready: [2]bool = @splat(true);
         const input = transport.receive(through, &ready);
         const datagram = (try input).?;
-        var expired: [4]ActiveCalls.Expired = undefined;
-        result.* = try transport.advance(through, Transport.monotonicMilliseconds(io), &expired, input);
+        result.* = try transport.advance(through, Transport.monotonicMilliseconds(io), input);
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(result.datagram == .accepted);
         return datagram;
@@ -90,7 +88,7 @@ test "a wildcard node answers every packet from the address its request was sent
     const local = endpoint(&nodes.records[1]).address;
     try std.testing.expectEqual(@as(u8, 2), local.ip4.octets[3]);
     const now_ms = Transport.monotonicMilliseconds(io);
-    const handle = try nodes.transports[0].startCall(io, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x42, 1), now_ms);
+    try nodes.transports[0].startCall(io, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x42, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
 
     // WHOAREYOU, then PONG after the handshake. The caller matches both on the address it called.
@@ -100,7 +98,7 @@ test "a wildcard node answers every packet from the address its request was sent
     _ = try nodes.step(io, 1, &result);
     try std.testing.expectEqual(@as(u8, 1), result.datagram.accepted.answered);
     try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
-    try std.testing.expectEqual(handle, result.datagram.accepted.response.matched.handle);
+    try std.testing.expect(result.datagram.accepted.response.response == .pong);
 }
 
 test "requests leave the source to the kernel and replies pin it" {
@@ -113,7 +111,7 @@ test "requests leave the source to the kernel and replies pin it" {
     vtable.operate = Pins.send;
     const recorded: std.Io = .{ .userdata = &pins, .vtable = &vtable };
     const now_ms = Transport.monotonicMilliseconds(io);
-    _ = try nodes.transports[0].startCall(recorded, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x44, 1), now_ms);
+    try nodes.transports[0].startCall(recorded, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x44, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
     // Request, WHOAREYOU, handshake answering it, PONG.
     try std.testing.expectEqualDeep(loopback(1, nodes.transports[0].sockets.localAddress().port()), (try nodes.step(recorded, 1, &result)).from);
@@ -143,6 +141,6 @@ test "a response arriving on another local address completes its call" {
     const answer = try nodes.step(io, 0, &result);
     try std.testing.expectEqualDeep(peer.address, answer.from);
     try std.testing.expectEqualDeep(other, answer.to);
-    try std.testing.expectEqual(started.handle, result.datagram.accepted.response.matched.handle);
+    try std.testing.expect(result.datagram.accepted.response.response == .pong);
     try std.testing.expectEqual(@as(usize, 0), caller.engine.calls.count());
 }
