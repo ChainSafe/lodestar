@@ -6,7 +6,6 @@ import {LogLevel, Logger, isValidHttpUrl} from "@lodestar/utils";
 import {Signer, SignerType, externalSignerGetKeys} from "@lodestar/validator";
 import {GlobalArgs, defaultNetwork} from "../../../options/index.js";
 import {YargsError, assertValidPubkeysHex} from "../../../util/index.js";
-import {unlockFilepath} from "../../../util/lockfile.js";
 import {showProgress} from "../../../util/progress.js";
 import {decryptKeystoreDefinitions} from "../keymanager/decryptKeystoreDefinitions.js";
 import {PersistedKeysBackend} from "../keymanager/persistedKeys.js";
@@ -143,9 +142,6 @@ export async function getSignersFromArgs(
     for (const signer of keystoreSigners) {
       const pubkey = getSignerPubkeyHex(signer);
       if (remotePubkeys.has(pubkey)) {
-        for (const {keystorePath} of keystoreDefinitions) {
-          unlockFilepath(keystorePath);
-        }
         throw new YargsError(
           `Validator ${pubkey} has both a local keystore and a remote signer. Keep only one definition for this public key.`
         );

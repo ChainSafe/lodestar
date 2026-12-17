@@ -20,6 +20,7 @@ describe("getSignersFromArgs / persisted signers", () => {
   const opts = {logger: getMockedLogger(), signal: new AbortController().signal};
   let args: IValidatorCliArgs & GlobalArgs;
   let backend: PersistedKeysBackend;
+  let keystorePath: string;
 
   beforeEach(async () => {
     const dir = tmp.dirSync({unsafeCleanup: true});
@@ -29,12 +30,12 @@ describe("getSignersFromArgs / persisted signers", () => {
     const password = "test-password";
     const [keystoreStr] = await getKeystoresStr(password, [localKey.toHex()]);
     backend.writeKeystore({keystoreStr, password, lockBeforeWrite: false, persistIfDuplicate: false});
-    const [{keystorePath}] = backend.readAllKeystores();
+    keystorePath = backend.readAllKeystores()[0].keystorePath;
     onTestFinished(() => unlockFilepath(keystorePath));
   });
 
   it.each([localPubkey, `0x${localPubkey.slice(2).toUpperCase()}`])(
-    "rejects a remote definition for the local key %s and releases the keystore lock",
+    "rejects a remote definition for local key %s and loads it after the conflict is resolved",
     async (pubkey) => {
       backend.writeRemoteKey({pubkey, url, persistIfDuplicate: false});
 
@@ -44,6 +45,8 @@ describe("getSignersFromArgs / persisted signers", () => {
         `Validator ${localPubkey} has both a local keystore and a remote signer. Keep only one definition for this public key.`
       );
 
+      // The CLI releases locks on exit, but this test retries in the same process.
+      unlockFilepath(keystorePath);
       backend.deleteRemoteKey(pubkey);
       const signers = await getSignersFromArgs(args, network, opts);
       expect(signers.map(getSignerPubkeyHex)).toEqual([localPubkey]);
