@@ -152,7 +152,7 @@ pub fn getExpectedWithdrawals(
             }
 
             var validator: types.phase0.Validator.Type = undefined;
-            try validators.getValue(undefined, withdrawal.validator_index, &validator);
+            try validators.getValue(withdrawal.validator_index, &validator);
 
             const total_withdrawn = try withdrawnSoFar(withdrawals_result.withdrawals.items, withdrawal.validator_index);
             const balance = try balances.get(withdrawal.validator_index) - total_withdrawn;

@@ -66,7 +66,7 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
                 const index = self.reuse_candidates.items[self.reuse_cursor];
                 self.reuse_cursor += 1;
                 var old: ForkTypes(fork).Builder.Type = undefined;
-                try builders.getValue(undefined, index, &old);
+                try builders.getValue(index, &old);
                 if (!canReuse(&old, self.epoch)) continue;
                 try builders.setValue(index, &builder);
                 _ = self.index_by_pubkey.swapRemoveContext(old.pubkey, self.context);

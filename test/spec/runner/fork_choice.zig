@@ -603,7 +603,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 } else blk: {
                     var builders = try typed.inner.getReadonly("builders");
                     var builder: ForkTypes.Builder.Type = undefined;
-                    try builders.getValue(self.allocator, envelope.builder_index, &builder);
+                    try builders.getValue(envelope.builder_index, &builder);
                     break :blk bls.PublicKey.uncompress(&builder.pubkey) catch return error.InvalidBuilderPubkey;
                 };
                 const domain = try state.config.getDomain(state_transition.computeEpochAtSlot(state_slot), constants.DOMAIN_BEACON_BUILDER, null);
