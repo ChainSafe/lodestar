@@ -13,8 +13,7 @@ So every validator duty crosses a client boundary over the beacon API, and the t
 to each other on the p2p network. Every beacon node subscribes to all subnets, with so few peers a message could
 otherwise not be published at all. A client without a beacon node (vero) gets a Lodestar beacon node and validator
 client as node 2, a client the package cannot run as a separate validator client (grandine) gets Lodestar on both
-sides of node 3. The nightly runs the `fulu` scenario, `gloas` is ready in the script and joins once the other
-clients are ready for it. The Nimbus validator client runs with doppelganger detection off until
+sides of node 3. The nightly runs both scenarios one after the other, each with its own verdict. The Nimbus validator client runs with doppelganger detection off until
 status-im/nimbus-eth2#9278 is fixed, it would otherwise exit on its own epoch 0 block proposal:
 
 - `fulu`: electra and fulu at genesis, finality 4
@@ -28,14 +27,16 @@ Everything before the first finalized epoch is startup noise and is not judged. 
   or a pair hits the head with fewer than 90% of its attestations over the judged epochs
 - the sync committee or, in `gloas`, the payload timeliness committee fills fewer than 75% of its seats in a block
 - the Lodestar beacon node answers a request of the other validator client with an error status, rejects a gossip
-  message, hits a req/resp error, loses a peer, or logs an error
+  message, hits a req/resp error, loses a peer, or logs an error. In `gloas` the 410 for `prepareBeaconProposer` and
+  `registerValidator`, deprecated from gloas, is noted instead
 - the Lodestar validator client gets an error from the other beacon node, hits a duty, signing or slashing protection
   error, publishes no attestations, aggregates or sync committee messages (payload attestations in `gloas`), is not
   ready at the end, or logs a warning or error
 - the two beacon nodes disagree on finality or their heads are more than a slot apart, they are not connected to each
   other at the end, or the other beacon node reports syncing at the end
 - no blob was included
-- in `gloas`, either head is not on the gloas fork, or the Lodestar beacon node does not serve an archived envelope
+- in `gloas`, either head is not on the gloas fork, the next block does not build on a payload (reported with the
+  proposer's pair), or the Lodestar beacon node does not serve the envelope of a payload the chain built on
 
 A failure with a known cause, on either side, is listed in `known-issues.mjs`: the client, a pattern for the failure
 text, optionally a log file and a pattern that has to confirm the cause, a note and the link to the issue. A matching

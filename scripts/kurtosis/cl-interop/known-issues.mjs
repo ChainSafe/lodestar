@@ -17,6 +17,23 @@ export const knownIssues = [
     issue: "https://github.com/OffchainLabs/prysm/issues/17681",
   },
   {
+    client: "lighthouse",
+    failure:
+      /^payloads not built on after the first epoch: \d+ \(lighthouse bn \+ lodestar vc\)(?:, \d+ \(lighthouse bn \+ lodestar vc\))*$/,
+    // the columns came too late for the payload timeliness committee, a payload lost for another reason fails
+    evidence: ["bn3-lodestar.log", /Produced payload attestation data .*payloadPresent=true, blobDataAvailable=false/],
+    note: "the lighthouse bn recomputes the cell proofs of a self-built payload before it publishes the data columns, they can arrive after the payload timeliness deadline",
+    issue: "https://github.com/sigp/lighthouse/issues/10853",
+  },
+  {
+    client: "nimbus",
+    // the second finality wait of the gloas scenario, with the payloads of the nimbus bn paying 0x0
+    failure: /^finalized epoch \d+ after 600s, wanted 5 /,
+    evidence: ["vc2-lodestar.log", /code=FEE_RECIPIENT_MISMATCH, expected=0x[0-9a-fA-F]{40}, actual=0x0{40}/],
+    note: "from gloas the nimbus bn takes the fee recipient from the expired prepare_beacon_proposer cache, the Lodestar vc does not sign the envelopes paying 0x0, nimbus then drops its peers for not serving the withheld payloads and the network splits",
+    issue: "https://github.com/status-im/nimbus-eth2/issues/9644",
+  },
+  {
     client: "vero",
     failure: /Required field 'SECONDS_PER_SLOT' missing from spec/,
     note: "vero still requires SECONDS_PER_SLOT, the spec only has SLOT_DURATION_MS",

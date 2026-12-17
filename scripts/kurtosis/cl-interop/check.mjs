@@ -223,18 +223,25 @@ const judgedLines = (file) =>
     .map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").replace(/^\S+ /, ""));
 // every REST response of a Lodestar beacon node with an error status, by route and status, the rest module logs
 // them at debug level
+// From gloas Lodestar answers the endpoints that beacon APIs deprecate there with 410 on purpose (#10341), a validator
+// client that keeps calling them is noted, not failed
+const GONE_FROM_GLOAS = new Set(["prepareBeaconProposer", "registerValidator"]);
 const apiErrorsOf = (file, who) => {
   const counts = new Map();
+  const gone = new Map();
   for (const text of judgedLines(file)) {
     const m = text.match(/\[rest\]\s+debug: Res req-\S+ (\S+) - ([45]\d\d)$/);
     if (!m) continue;
     const key = `${m[1]} ${m[2]}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    const into = SCENARIO === "gloas" && m[2] === "410" && GONE_FROM_GLOAS.has(m[1]) ? gone : counts;
+    into.set(key, (into.get(key) ?? 0) + 1);
   }
+  const list = (map) => [...map].map(([k, v]) => `${k} x${v}`).join(", ");
   if (counts.size > 0) {
     const n = [...counts.values()].reduce((a, b) => a + b, 0);
-    fail(`${who}: ${n} REST API error responses (${[...counts].map(([k, v]) => `${k} x${v}`).join(", ")})`);
+    fail(`${who}: ${n} REST API error responses (${list(counts)})`);
   }
+  if (gone.size > 0) notes.push(`${who}: deprecated from gloas, answered 410 (${list(gone)})`);
 };
 // the beacon node warns about things a small devnet cannot avoid, only its errors are judged, the validator client is
 // judged on warnings too
@@ -268,6 +275,7 @@ const proposals = [0, 0];
 const blobBlocks = [0, 0];
 let blobs = 0;
 const missed = [];
+const orphanedPayloads = [];
 const syncShares = [];
 const ptcShares = [];
 const judgedEpochs = [];
@@ -291,6 +299,10 @@ try {
   }
   const slotOfRoot = new Map();
   const gloasBlockSlots = [];
+  // the execution block hash of each gloas block's bid, and whether the next block built on its payload
+  const bidHashOf = new Map();
+  const payloadIncluded = new Map();
+  const rootOfSlot = new Map();
   for (let slot = 1; slot <= head; slot++) {
     const judged = slot >= FIRST_JUDGED_SLOT;
     const header = await beacon(API_LS, `/eth/v1/beacon/headers/${slot}`);
@@ -298,8 +310,11 @@ try {
       if (judged) missed.push(slot);
       continue;
     }
-    slotOfRoot.set(header.body.data.root, slot);
-    const block = await beacon(API_LS, `/eth/v2/beacon/blocks/${slot}`);
+    const root = header.body.data.root;
+    slotOfRoot.set(root, slot);
+    rootOfSlot.set(slot, root);
+    // by root, so a reorg between the two requests cannot pair this root with another block
+    const block = await beacon(API_LS, `/eth/v2/beacon/blocks/${root}`);
     if (block.status !== 200) {
       fail(`lodestar bn: block at slot ${slot} returned ${block.status}`);
       continue;
@@ -314,8 +329,10 @@ try {
     if (judged) syncShares.push([slot, popcount(message.body.sync_aggregate.sync_committee_bits) / SYNC_COMMITTEE_SIZE]);
     if (bid) {
       gloasBlockSlots.push(slot);
+      bidHashOf.set(slot, bid.message.block_hash);
       // the payload attestations in a block vote on the parent's payload, judged when the parent is the previous slot
       const parentSlot = slotOfRoot.get(message.parent_root);
+      if (bidHashOf.has(parentSlot)) payloadIncluded.set(parentSlot, bid.message.parent_block_hash === bidHashOf.get(parentSlot));
       if (judged && parentSlot === slot - 1 && parentSlot >= GLOAS_FORK_EPOCH * SLOTS_PER_EPOCH) {
         const seats = message.body.payload_attestations
           .filter((a) => a.data.beacon_block_root === message.parent_root && a.data.payload_present)
@@ -324,9 +341,14 @@ try {
       }
     }
   }
+  const who = (slot) => (proposerOf.has(slot) ? ` (${PAIR[nodeOf(proposerOf.get(slot))]})` : "");
   if (missed.length > 0) {
-    const who = (slot) => (proposerOf.has(slot) ? ` (${PAIR[nodeOf(proposerOf.get(slot))]})` : "");
     fail(`missed slots after the first epoch: ${missed.map((slot) => `${slot}${who(slot)}`).join(", ")}`);
+  }
+  // a payload the next block did not build on was revealed too late or not at all, or its blobs were not available
+  orphanedPayloads.push(...[...payloadIncluded].filter(([slot, included]) => !included && slot >= FIRST_JUDGED_SLOT).map(([slot]) => slot));
+  if (orphanedPayloads.length > 0) {
+    fail(`payloads not built on after the first epoch: ${orphanedPayloads.map((slot) => `${slot}${who(slot)}`).join(", ")}`);
   }
   for (const [n, label] of [[0, PAIR[0]], [1, PAIR[1]]]) {
     if (proposals[n] === 0) fail(`no block proposed by ${label}`);
@@ -405,14 +427,15 @@ try {
       if (version !== spec.GLOAS_FORK_VERSION) fail(`${name}: head fork version ${version} is not gloas ${spec.GLOAS_FORK_VERSION}`);
     }
     if (finalized <= GLOAS_FORK_EPOCH) fail(`finalized epoch ${finalized} does not cover gloas slots`);
-    // the newest envelope may still be in flight
-    const slots = gloasBlockSlots.filter((slot) => slot < head);
+    // only payloads the chain built on, an orphaned payload has no envelope to serve and the newest one may still be in
+    // flight
+    const slots = gloasBlockSlots.filter((slot) => payloadIncluded.get(slot) === true);
     const served = [0, 0];
     const statusesX = new Set();
     for (const slot of slots) {
       const [resLs, resX] = await Promise.all(
         [API_LS, API_X].map((api) =>
-          fetch(`http://127.0.0.1:${api}/eth/v1/beacon/execution_payload_envelopes/${slot}`, {headers: {accept: "application/octet-stream"}}).then(
+          fetch(`http://127.0.0.1:${api}/eth/v1/beacon/execution_payload_envelopes/${rootOfSlot.get(slot)}`, {headers: {accept: "application/octet-stream"}}).then(
             async (res) => ({status: res.status, bytes: (await res.arrayBuffer()).byteLength})
           )
         )
@@ -449,6 +472,7 @@ const result = {
   blobs,
   blobBlocks,
   missed,
+  orphanedPayloads,
   judgedEpochs,
   targetMisses,
   headMisses,

@@ -31,7 +31,8 @@ jobs:
   interop:
     name: ${{ matrix.client }}
     runs-on: warp-ubuntu-2204-x64-4x
-    timeout-minutes: 30
+    # two scenarios, each up to ~20 min with enclave start when finality is not reached
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -75,9 +76,13 @@ jobs:
           kurtosis analytics disable
           docker info --format 'docker {{.ServerVersion}}, registry mirrors {{.RegistryConfig.Mirrors}}'
 
-      # gloas joins once the other clients are ready for it, the script already supports it
       - name: Fulu at genesis
         run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} fulu
+
+      # its own verdict, also when the fulu run failed
+      - name: Gloas at epoch 2
+        if: ${{ !cancelled() }}
+        run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} gloas
 
       - name: Summary
         if: always()
@@ -85,7 +90,10 @@ jobs:
           {
             echo "| client | beacon node (node 2) | validator client (node 3) | scenario | result | details |"
             echo "| --- | --- | --- | --- | --- | --- |"
-            cat temp/cl-interop/*/summary.md 2>/dev/null || echo "| ${{ matrix.client }} | \`${{ matrix.bn_image }}\` | \`${{ matrix.vc_image }}\` | | ❌ fail | no verdict produced, see the run log |"
+            for scenario in fulu gloas; do
+              cat "temp/cl-interop/${{ matrix.client }}-$scenario/summary.md" 2>/dev/null \
+                || echo "| ${{ matrix.client }} | \`${{ matrix.bn_image }}\` | \`${{ matrix.vc_image }}\` | $scenario | ❌ fail | no verdict produced, see the run log |"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload logs
