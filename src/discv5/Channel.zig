@@ -116,13 +116,12 @@ pub fn requestCapacity(self: *const Channel, peer: types.Endpoint) usize {
 /// `plaintext`, zeros under a discarded random key, so the recipient must challenge.
 pub fn seal(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     plaintext: []const u8,
     random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
-    if (out.len < constants.ordinary_packet_overhead + plaintext.len) return error.BufferTooSmall;
     if (self.sessions.hasSession(peer))
         return self.sealEstablished(out, peer, plaintext, random, now_ms);
     var nonce: [constants.nonce_size]u8 = undefined;
@@ -139,13 +138,12 @@ pub fn seal(
 /// unauthenticated.
 pub fn sealEstablished(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     plaintext: []const u8,
     random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
-    if (out.len < constants.ordinary_packet_overhead + plaintext.len) return error.BufferTooSmall;
     var nonce_tail: [8]u8 = undefined;
     random.bytes(&nonce_tail);
     var outbound = self.sessions.outbound(peer, &nonce_tail, now_ms) orelse
@@ -207,7 +205,7 @@ pub fn openOrdinary(
 /// Returns null when no live challenge exists for `peer`.
 pub fn resendChallenge(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     now_ms: u64,
 ) Error!?u16 {
@@ -222,7 +220,7 @@ pub fn resendChallenge(
 /// already be answering it and a resend creates no state.
 pub fn challenge(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     request_nonce: *const [constants.nonce_size]u8,
     known: ?KnownIdentity,
@@ -230,7 +228,6 @@ pub fn challenge(
     now_ms: u64,
 ) Error!u16 {
     if (try self.resendChallenge(out, peer, now_ms)) |len| return len;
-    if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
     var masking_iv: [constants.masking_iv_size]u8 = undefined;
     random.bytes(&masking_iv);
     var id_nonce: [constants.id_nonce_size]u8 = undefined;
@@ -249,7 +246,7 @@ pub fn challenge(
 
 /// Completes the local side of the handshake and installs the session. The local ENR is
 /// included when the challenger's `enr_sequence` is zero (unknown) or stale.
-pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sealed {
+pub fn answerChallenge(self: *Channel, out: *[constants.packet_size_max]u8, args: HandshakeArgs) Error!Sealed {
     const local_enr: []const u8 = if (args.enr_sequence == 0 or args.enr_sequence < self.local_record.sequence)
         self.local_record.slice()
     else
@@ -370,7 +367,7 @@ pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*Sessio
 
 fn encodeOrdinary(
     self: *const Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     masking_iv: *const [constants.masking_iv_size]u8,
     nonce: *const [constants.nonce_size]u8,

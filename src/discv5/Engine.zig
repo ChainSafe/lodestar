@@ -248,7 +248,7 @@ pub fn cancelLookup(self: *Engine) ?LookupResult {
 }
 
 /// Emits the next due revalidation or lookup call into `out`, or the finished lookup summary.
-pub fn pollOutbound(self: *Engine, now_ms: u64, out: []u8) Error!?OutboundItem {
+pub fn pollOutbound(self: *Engine, now_ms: u64, out: *[constants.packet_size_max]u8) Error!?OutboundItem {
     if (try self.revalidation.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
         return .{ .call = call };
     }
@@ -273,7 +273,7 @@ pub fn startCall(
     remote_record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!StartResult {
     return self.startCallFrom(.direct, peer, remote_record, request, now_ms, out);
 }
@@ -285,7 +285,7 @@ pub fn startCallFrom(
     remote_record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!StartResult {
     if (!std.mem.eql(u8, &peer.node_id, &remote_record.node_id))
         return error.InvalidRemoteRecord;
@@ -320,7 +320,7 @@ pub fn startCallFrom(
 /// Returns the length of the encrypted packet.
 pub fn encodeResponse(
     self: *Engine,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     response: *const message.Message,
     now_ms: u64,
@@ -364,7 +364,7 @@ pub fn prepareResponse(
 
 pub fn encodeResponsePacket(
     self: *Engine,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     response: *const OutboundResponse,
     index: u8,
     now_ms: u64,
@@ -389,7 +389,7 @@ pub fn receive(
     from: types.Address,
     now_ms: u64,
     scratch: *Scratch,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!Outcome {
     const decoded = self.channel.decode(raw, &scratch.channel) catch return .{ .rejected = .malformed_packet };
     return switch (decoded.form) {
@@ -503,7 +503,7 @@ fn recoverCall(
     decoded: *const packet.Packet,
     enr_sequence: u64,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!Outcome {
     const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
     const handle = (try self.calls.acceptChallenge(

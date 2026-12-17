@@ -24,6 +24,7 @@ const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
+const constants = @import("wire/constants.zig");
 
 // Follows geth's `PingInterval`:
 // https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/common.go#L74-L76
@@ -71,7 +72,7 @@ pub fn nextDeadlineMs(self: *const Revalidation) u64 {
 pub fn startNext(
     self: *Revalidation,
     core: *Engine,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
@@ -202,7 +203,7 @@ fn start(
     core: *Engine,
     peer: *const types.Endpoint,
     kind: Kind,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {

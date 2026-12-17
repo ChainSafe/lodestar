@@ -160,7 +160,7 @@ const VectorNode = struct {
         known: ?Channel.KnownIdentity,
         expected: [constants.whoareyou_packet_size]u8,
     ) !void {
-        var out: [constants.whoareyou_packet_size]u8 = undefined;
+        var out: [constants.packet_size_max]u8 = undefined;
         var scripted = ScriptedRandom{ .bytes = &(@as([16]u8, @splat(0)) ++ hexBytes(16, "0102030405060708090a0b0c0d0e0f10")) };
         const random = scripted.interface();
         const nonce = hexBytes(12, "0102030405060708090a0b0c");

@@ -55,15 +55,6 @@ const Pair = struct {
 
     fn beginRecovery(self: *Pair) !Recovery {
         const ping_message = self.ping(1);
-        var too_small: [1]u8 = undefined;
-        try std.testing.expectError(error.BufferTooSmall, self.node_a.startCall(
-            self.peerB(),
-            &self.record_b,
-            &ping_message,
-            1,
-            &too_small,
-        ));
-        try std.testing.expectEqual(@as(usize, 0), self.node_a.calls.count());
         const started = try self.node_a.startCall(
             self.peerB(),
             &self.record_b,
@@ -117,16 +108,6 @@ const Pair = struct {
         var response: OutboundResponse = undefined;
         try self.node_b.prepareResponse(request, &response);
         try std.testing.expectEqual(@as(u8, 1), response.packetCount());
-        var too_small: [1]u8 = undefined;
-        try std.testing.expectError(
-            error.BufferTooSmall,
-            self.node_b.encodeResponsePacket(
-                &too_small,
-                &response,
-                0,
-                6,
-            ),
-        );
         const length = try self.node_b.encodeResponsePacket(
             &self.b_to_a,
             &response,
@@ -1365,7 +1346,7 @@ fn expectPongVote(
     reported_ip: [4]u8,
     reported_port: u16,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     scratch: *Engine.Scratch,
     expected_address: ?types.Address,
 ) !void {

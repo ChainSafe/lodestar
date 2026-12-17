@@ -355,7 +355,7 @@ fn variant(base: types.NodeId, salt: usize) types.NodeId {
 }
 
 /// Advances `now_ms` in 100 ms steps until a call starts.
-fn nextCall(core: *Engine, out: []u8, now_ms: *u64) !Engine.OutboundCall {
+fn nextCall(core: *Engine, out: *[1_280]u8, now_ms: *u64) !Engine.OutboundCall {
     for (0..1_000) |_| {
         if (try core.pollOutbound(now_ms.*, out)) |item| return item.call;
         now_ms.* += 100;

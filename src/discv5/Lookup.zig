@@ -7,6 +7,7 @@ const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
+const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 
 pub const result_max: usize = RoutingTable.bucket_size;
@@ -150,7 +151,7 @@ pub fn needsPoll(self: *const Lookup, calls: *const ActiveCalls) bool {
 pub fn startNext(
     self: *Lookup,
     core: *Engine,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
