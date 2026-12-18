@@ -2,7 +2,7 @@ const std = @import("std");
 const pq_registration_cache = @import("pq_registration_cache.zig");
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
-const PqPubkey = pq_registration_cache.PqPubkey;
+const PqPubkey = @import("consensus_types").primitive.PQPubkey.Type;
 
 fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: PqPubkey) ![]u64 {
     var out: std.ArrayListUnmanaged(u64) = .empty;

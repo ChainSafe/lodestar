@@ -37,6 +37,7 @@ pub const DomainType = Bytes4;
 pub const ForkDigest = Bytes4;
 pub const BLSPubkey = Bytes48;
 pub const BLSSignature = Bytes96;
+pub const PQPubkey = Bytes40;
 pub const Domain = Bytes32;
 pub const ParticipationFlags = Uint8;
 pub const ExecutionAddress = Bytes20;
