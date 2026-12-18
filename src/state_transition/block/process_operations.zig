@@ -124,7 +124,8 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.gte(.capella)) {
+    // TODO Izar: remove them from the block body
+    if (comptime fork.gte(.capella) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=bls_to_execution_changes index={d}", .{i});

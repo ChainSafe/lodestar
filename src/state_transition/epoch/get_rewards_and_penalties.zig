@@ -26,6 +26,7 @@ const hasMarkers = attester_status.hasMarkers;
 
 const isInInactivityLeak = @import("inactivity_leak.zig").isInInactivityLeak;
 const validator_chunks = @import("../utils/validator_chunks.zig");
+const maxEffectiveBalanceAtFork = @import("../utils/validator.zig").maxEffectiveBalanceAtFork;
 
 const RewardPenaltyItem = struct {
     base_reward: u64,
@@ -82,9 +83,9 @@ pub fn getRewardsAndPenaltiesAltair(
     }
     std.debug.assert(cache.flags.len == validator_count);
 
-    // effectiveBalance is a multiple of EFFECTIVE_BALANCE_INCREMENT and bounded by max effective balance
-    // (32 ETH pre-Electra, 2048 ETH post-Electra). Use a fixed array for O(1) lookup.
-    const max_effective = comptime if (fork.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE;
+    // effectiveBalance is a multiple of EFFECTIVE_BALANCE_INCREMENT and bounded by the max effective balance
+    // of the fork. Use a fixed array for O(1) lookup.
+    const max_effective = comptime maxEffectiveBalanceAtFork(fork);
     const max_increment = comptime max_effective / EFFECTIVE_BALANCE_INCREMENT + 1;
     // Filled up front because the chunk tasks share it read-only.
     var reward_penalty_items: [max_increment]RewardPenaltyItem = undefined;

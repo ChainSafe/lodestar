@@ -503,28 +503,28 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn currentSyncCommittee(self: *AnyBeaconState) !*ct.altair.SyncCommittee.TreeView {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.get("current_sync_committee"),
         };
     }
 
     pub fn setCurrentSyncCommittee(self: *AnyBeaconState, sync_committee: *const ct.altair.SyncCommittee.Type) !void {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.setValue("current_sync_committee", sync_committee),
         };
     }
 
     pub fn nextSyncCommittee(self: *AnyBeaconState) !*ct.altair.SyncCommittee.TreeView {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.get("next_sync_committee"),
         };
     }
 
     pub fn setNextSyncCommittee(self: *AnyBeaconState, sync_committee: *const ct.altair.SyncCommittee.Type) !void {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.setValue("next_sync_committee", sync_committee),
         };
     }

@@ -16,6 +16,7 @@ const hasExecutionWithdrawalCredential = electra_utils.hasExecutionWithdrawalCre
 const switchToCompoundingValidator = electra_utils.switchToCompoundingValidator;
 const computeConsolidationEpochAndUpdateChurn = @import("../utils/epoch.zig").computeConsolidationEpochAndUpdateChurn;
 const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
+const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
 const getPendingBalanceToWithdraw = validator_utils.getPendingBalanceToWithdraw;
@@ -35,10 +36,8 @@ pub fn processConsolidationRequest(
     const target_pubkey = consolidation.target_pubkey;
     const source_address = consolidation.source_address;
 
-    const source_index = epoch_cache.pubkey_cache.get(io, source_pubkey) orelse return;
-    const target_index = epoch_cache.pubkey_cache.get(io, target_pubkey) orelse return;
-    const validator_count = try state.validatorsCount();
-    if (source_index >= validator_count or target_index >= validator_count) return;
+    const source_index = try findValidatorIndex(fork, io, epoch_cache, state, &source_pubkey) orelse return;
+    const target_index = try findValidatorIndex(fork, io, epoch_cache, state, &target_pubkey) orelse return;
 
     if (try isValidSwitchToCompoundRequest(fork, epoch_cache, state, consolidation, source_index, target_index)) {
         try switchToCompoundingValidator(fork, state, source_index);
@@ -80,6 +79,13 @@ pub fn processConsolidationRequest(
     // Verify that target has compounding withdrawal credentials
     if (!hasCompoundingWithdrawalCredential(target_withdrawal_credentials)) {
         return;
+    }
+
+    if (comptime fork.gte(.izar)) {
+        // The sweep would withdraw a larger excess at once
+        var balances = try state.balances();
+        const consolidated_balance = try balances.get(@intCast(source_index)) + try balances.get(@intCast(target_index));
+        if (consolidated_balance > validator_utils.getSweepThreshold(target_withdrawal_credentials) + preset.EFFECTIVE_BALANCE_INCREMENT) return;
     }
 
     // Verify the source and the target are active
