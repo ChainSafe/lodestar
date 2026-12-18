@@ -175,7 +175,7 @@ test "NODES with only malformed ENRs completes without publishing records" {
     try std.testing.expectEqual(started.handle, received.accepted.event.response.matched.handle);
     try std.testing.expect(received.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), received.accepted.event.response.node_records.len);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
     try std.testing.expect(!pair.node_a.calls.cancel(started.handle));
 }
 
@@ -238,7 +238,7 @@ test "NODES skips invalid records without hiding later valid identities" {
     try std.testing.expect(last.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), last.accepted.event.response.node_records.len);
     try std.testing.expectEqual(@as(usize, 0), last.accepted.event.response.matched.response.nodes.enrs.len);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
 }
 
 test "unsolicited NODES fails before record validation" {
@@ -249,7 +249,7 @@ test "unsolicited NODES fails before record validation" {
     test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
     const received = try receiveMalformedNodes(&pair);
     try std.testing.expectEqual(types.RejectReason.unsolicited_response, received.rejected);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
 }
 
 fn receiveMalformedNodes(pair: *Pair) !Engine.Outcome {
@@ -384,7 +384,7 @@ test "paired engines answer FINDNODE after skipping invalid distances" {
         try std.testing.expectEqual(case.distances.len, result.node_records.len);
         try std.testing.expectEqual(case.distances.len, result.matched.response.nodes.enrs.len);
         if (case.distances.len != 0) try std.testing.expectEqual(pair.record_a.node_id, result.node_records[0].node_id);
-        try std.testing.expectEqual(@as(usize, 0), pair.node_b.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_b.calls));
     }
 }
 
@@ -473,7 +473,7 @@ test "paired engines expire an unanswered call over an established session" {
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(received.accepted.event.request.record == null);
     try std.testing.expectEqual(@as(usize, 1), pair.node_a.expire(116));
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
 }
 
 test "engine reports source admission pressure without a local failure" {
@@ -743,7 +743,7 @@ test "cold oversized requests fail before transmission" {
         &output,
     ));
     try std.testing.expectEqualSlices(u8, &before, &output);
-    try std.testing.expectEqual(@as(usize, 0), node.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&node.calls));
 
     const session_key = @as([16]u8, @splat(0x33));
     const active = engine_session.Session{
@@ -834,7 +834,7 @@ test "duplicate NODES datagrams do not complete a fragmented response" {
     try std.testing.expect(!first.accepted.event.response.matched.terminal);
     const duplicate = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expectEqual(types.RejectReason.duplicate_response, duplicate.rejected);
-    try std.testing.expectEqual(@as(usize, 1), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&pair.node_a.calls));
     const last_length = try pair.node_b.encodeResponse(
         &pair.b_to_a,
         pair.peerA(),
@@ -845,7 +845,7 @@ test "duplicate NODES datagrams do not complete a fragmented response" {
     try std.testing.expectEqual(started.handle, last.accepted.event.response.matched.handle);
     try std.testing.expect(last.accepted.event.response.matched.terminal);
     try std.testing.expectEqual(@as(usize, 0), last.accepted.event.response.node_records.len);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
 }
 
 test "NODES excludes irrelevant identities before signature verification" {
@@ -892,7 +892,7 @@ test "NODES excludes irrelevant identities before signature verification" {
         try std.testing.expect(received.accepted.event.response.matched.terminal);
         try std.testing.expectEqual(@as(usize, 1), received.accepted.event.response.node_records.len);
         try std.testing.expectEqual(valid.node_id, received.accepted.event.response.node_records[0].node_id);
-        try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
     }
 }
 
@@ -1217,8 +1217,8 @@ test "fixed Engine seeds replay recovery packets and terminal outcomes" {
     try std.testing.expectEqualSlices(u8, first_request.record.?.slice(), replay_request.record.?.slice());
     try first.completePong(first_recovery.started, &first_request);
     try replay.completePong(replay_recovery.started, &replay_request);
-    try std.testing.expectEqual(@as(usize, 0), first.node_a.calls.count());
-    try std.testing.expectEqual(@as(usize, 0), replay.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&first.node_a.calls));
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&replay.node_a.calls));
 }
 
 test "WHOAREYOU clock overflow leaves the handshake attempt pending" {
@@ -1386,7 +1386,7 @@ test "Engine drives lookup lifecycle through startLookup pollOutbound cancelLook
     const cancelled = pair.node_a.cancelLookup().?;
     try std.testing.expectEqual(.cancelled, cancelled.reason);
     try std.testing.expectEqual(@as(u16, 1), cancelled.queries_started);
-    try std.testing.expectEqual(@as(usize, 0), pair.node_a.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
 
     try std.testing.expectEqual(@as(usize, 1), try pair.node_a.startLookup(pair.record_b.node_id, null, null));
     const second = (try pair.node_a.pollOutbound(2, &pair.a_to_b)).?.call;

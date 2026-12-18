@@ -74,7 +74,7 @@ const Expected = union(enum) {
     talk_response,
 };
 
-const Entry = struct {
+pub const Entry = struct {
     generation: u64,
     peer: types.Endpoint,
     request_id: message.RequestId,
@@ -86,6 +86,11 @@ const Entry = struct {
     handshake_attempted: bool = false,
     source: Source,
     remote_record: enr.Record,
+
+    pub fn requestBytes(self: *const Entry) []const u8 {
+        std.debug.assert(self.request_length <= self.request.len);
+        return self.request[0..self.request_length];
+    }
 };
 
 const ActiveCalls = @This();
@@ -147,28 +152,8 @@ pub fn begin(
     return .{ .index = @intCast(index), .generation = generation };
 }
 
-pub fn remoteRecord(self: *const ActiveCalls, handle: Handle) ?*const enr.Record {
-    const entry = self.get(handle) orelse return null;
-    return &entry.remote_record;
-}
-
-pub fn source(self: *const ActiveCalls, handle: Handle) ?Source {
-    const entry = self.get(handle) orelse return null;
-    return entry.source;
-}
-
 pub fn isFull(self: *const ActiveCalls) bool {
     return self.availableIndex() == error.TableFull;
-}
-
-pub fn requestBytes(self: *const ActiveCalls, handle: Handle) ?[]const u8 {
-    const entry = self.get(handle) orelse return null;
-    return entry.request[0..entry.request_length];
-}
-
-pub fn endpoint(self: *const ActiveCalls, handle: Handle) ?types.Endpoint {
-    const entry = self.get(handle) orelse return null;
-    return entry.peer;
 }
 
 pub fn isPeerBusy(self: *const ActiveCalls, node_id: *const types.NodeId) bool {
@@ -308,14 +293,6 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
     return expired_count;
 }
 
-pub fn count(self: *const ActiveCalls) usize {
-    var result: usize = 0;
-    for (self.entries) |entry| if (entry != null) {
-        result += 1;
-    };
-    return result;
-}
-
 fn acceptNodes(
     self: *ActiveCalls,
     handle: Handle,
@@ -369,7 +346,8 @@ fn availableIndex(self: *const ActiveCalls) Error!usize {
     return error.TableFull;
 }
 
-fn get(self: *const ActiveCalls, handle: Handle) ?*const Entry {
+/// The entry is valid until the call completes, expires or is cancelled.
+pub fn get(self: *const ActiveCalls, handle: Handle) ?*const Entry {
     const index: usize = handle.index;
     if (index >= self.entries.len) return null;
     const entry = if (self.entries[index]) |*value| value else return null;

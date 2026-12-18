@@ -306,7 +306,7 @@ pub fn startCallFrom(
         const cancelled = self.calls.cancel(handle);
         std.debug.assert(cancelled);
     }
-    const plaintext = self.calls.requestBytes(handle).?;
+    const plaintext = self.calls.get(handle).?.requestBytes();
     const sealed = try self.channel.seal(out, peer, plaintext, self.csprng.random(), now_ms);
     self.calls.markSent(handle, &sealed.nonce);
     return .{ .handle = handle, .packet_length = sealed.packet_length };
@@ -438,7 +438,7 @@ pub fn expire(self: *Engine, now_ms: u64) usize {
 
 /// Releases an outbound call that failed to transmit.
 pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: bool) void {
-    const call_source = self.calls.source(handle) orelse return;
+    const call_source = (self.calls.get(handle) orelse return).source;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
     if (local_fault and call_source == .revalidation) {
@@ -451,8 +451,9 @@ pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: boo
 
 /// Cancels a live call that cannot proceed and reports the failure to its source.
 pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
-    const peer = self.calls.endpoint(handle) orelse unreachable;
-    const call_source = self.calls.source(handle) orelse unreachable;
+    const entry = self.calls.get(handle).?;
+    const peer = entry.peer;
+    const call_source = entry.source;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
     self.releaseCall(call_source, handle);
@@ -509,13 +510,11 @@ fn recoverCall(
         now_ms,
         deadline_ms,
     )) orelse return error.UnexpectedChallenge;
-    const peer = self.calls.endpoint(handle) orelse unreachable;
-    const remote_record = self.calls.remoteRecord(handle).?;
-    const plaintext = self.calls.requestBytes(handle).?;
+    const entry = self.calls.get(handle).?;
     const sealed = self.channel.answerChallenge(out, .{
-        .peer = peer,
-        .remote_public_key = &remote_record.public_key,
-        .plaintext = plaintext,
+        .peer = entry.peer,
+        .remote_public_key = &entry.remote_record.public_key,
+        .plaintext = entry.requestBytes(),
         .challenge_data = decoded.associated_data[0..constants.whoareyou_packet_size],
         .enr_sequence = enr_sequence,
         .random = self.csprng.random(),
@@ -580,8 +579,9 @@ fn dispatchResponse(
         },
         else => &.{},
     };
-    const call_source = self.calls.source(handle).?;
-    const remote_record = self.calls.remoteRecord(handle).?.*;
+    const call = self.calls.get(handle).?;
+    const call_source = call.source;
+    const remote_record = call.remote_record;
     const matched = self.calls.accept(
         handle,
         &filtered,

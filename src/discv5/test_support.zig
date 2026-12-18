@@ -1,4 +1,5 @@
 const std = @import("std");
+const ActiveCalls = @import("ActiveCalls.zig");
 const crypto = @import("identity/crypto.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
@@ -146,6 +147,12 @@ pub fn installSession(core: *Engine, peer: types.Endpoint, key_byte: u8) void {
 /// Stops new revalidation PINGs so they cannot mix with the traffic a test is about.
 pub fn pauseRevalidation(core: *Engine) void {
     for (&core.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
+}
+
+pub fn callCount(calls: *const ActiveCalls) usize {
+    var count_value: usize = 0;
+    for (calls.entries) |entry| count_value += @intFromBool(entry != null);
+    return count_value;
 }
 
 pub fn replacementCount(table: *const RoutingTable) usize {

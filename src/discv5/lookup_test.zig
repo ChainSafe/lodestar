@@ -94,7 +94,7 @@ test "lookup uses active calls for bounded parallel queries" {
     try std.testing.expectEqual(Lookup.FinishReason.exhausted, operation.finish_reason.?);
     try std.testing.expectEqual(@as(u16, 4), operation.queries_started);
     try std.testing.expectEqual(@as(u32, 0), operation.capacity_drops);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "lookup skips the busy closest peer and retries it after release" {
@@ -144,7 +144,7 @@ test "lookup skips the busy closest peer and retries it after release" {
         4,
     )).?;
     try std.testing.expectEqual(nodeId(1), retried.peer.node_id);
-    try std.testing.expectEqual(@as(usize, 1), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&core.calls));
 }
 
 test "lookup rejects relayed private and low-port candidates" {
@@ -188,7 +188,7 @@ test "lookup rejects relayed private and low-port candidates" {
     try std.testing.expectEqual(nodeId(20), next.peer.node_id);
     operation.cancel(&core.calls);
     try std.testing.expectEqual(Lookup.FinishReason.cancelled, operation.finish_reason.?);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "lookup stops after the closest sixteen successful peers" {
@@ -235,7 +235,7 @@ test "lookup stops after the closest sixteen successful peers" {
     )) == null);
     try std.testing.expect(operation.finish_reason != null);
     try std.testing.expectEqual(Lookup.FinishReason.converged, operation.finish_reason.?);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 fn matchesNode(context: *const anyopaque, record: *const enr.Record) bool {
@@ -274,7 +274,7 @@ test "filtered lookup continues past sixteen unrelated successes and prioritizes
     try completeNodes(&core, &operation, matching, id, &.{}, 41);
     try std.testing.expectEqual(@as(u16, 17), operation.queries_started);
     try std.testing.expect(operation.finish_reason == null);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "filtered lookup stops at its query budget after retiring pending calls" {
@@ -298,7 +298,7 @@ test "filtered lookup stops at its query budget after retiring pending calls" {
     try std.testing.expect((try operation.startNext(&core, &packet, try message.RequestId.init(&.{4}), 3)) == null);
     try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finish_reason.?);
     try std.testing.expectEqual(@as(u16, 2), operation.queries_started);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "empty lookup finishes without creating a call" {
@@ -317,7 +317,7 @@ test "empty lookup finishes without creating a call" {
     try std.testing.expect(operation.finish_reason != null);
     try std.testing.expectEqual(Lookup.FinishReason.exhausted, operation.finish_reason.?);
     try std.testing.expectEqual(@as(u16, 0), operation.queries_started);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "lookup reports candidate budget exhaustion after dropping a closer peer" {
@@ -360,7 +360,7 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
     try std.testing.expectEqual(@as(u16, 272), operation.queries_started);
     try std.testing.expectEqual(@as(u32, 1), operation.capacity_drops);
     try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finish_reason.?);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 fn budgetEntry(id: u16) RoutingTable.Node {
@@ -405,7 +405,7 @@ fn completeNodes(
     var nonce = @as([12]u8, @splat(0));
     std.mem.writeInt(u64, nonce[0..8], now_ms, .big);
     const handle = try core.calls.match(started.peer, &response_message, &nonce, now_ms);
-    const remote_record = core.calls.remoteRecord(handle).?.*;
+    const remote_record = core.calls.get(handle).?.remote_record;
     const matched = core.calls.accept(handle, &response_message, &.{}, &nonce);
     core.routing.upsertVerified(&started.peer, &remote_record, now_ms) catch {};
     operation.onResponse(matched.handle, started.peer.address, records, matched.terminal);
@@ -478,7 +478,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     try std.testing.expectEqualSlices(u8, record.slice(), confirmed.record.slice());
     try std.testing.expect(!confirmed.peer.address.relayAllowed(target));
     try std.testing.expect(confirmed.record.endpoint().?.relayAllowed(target));
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "lookup skips unreachable IPv6 candidates without consuming call capacity" {
@@ -502,7 +502,7 @@ test "lookup skips unreachable IPv6 candidates without consuming call capacity" 
             try std.testing.expect(failCall(&core, &operation, started.handle));
         }
         try std.testing.expectEqual(@as(usize, if (enabled) 2 else 1), count);
-        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
         try std.testing.expect(operation.finish_reason != null);
     }
 }
@@ -584,7 +584,7 @@ test "a failed dual-stack seed is not queried on its other address family" {
         const started = (try lookup.startNext(&core, &out, id, 1)).?;
         try std.testing.expectEqualDeep(seed.peer, started.peer);
         try std.testing.expect(failCall(&core, &lookup, started.handle));
-        try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
         try std.testing.expect((try lookup.startNext(&core, &out, id, 2)) == null);
         try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finish_reason.?);
         try std.testing.expectEqual(@as(u16, 1), lookup.queries_started);
@@ -638,11 +638,11 @@ test "lookup ignores stale handles and releases owned calls on failure" {
     stale.generation += 1;
     try std.testing.expect(!operation.onFailure(stale));
     try std.testing.expectEqual(@as(usize, 1), operation.waiting_count);
-    try std.testing.expectEqual(@as(usize, 1), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&core.calls));
 
     try std.testing.expect(failCall(&core, &operation, started.handle));
     try std.testing.expectEqual(@as(usize, 0), operation.waiting_count);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
     try std.testing.expect(core.routing.get(&seed.peer.node_id) == null);
     try std.testing.expect(!operation.onFailure(started.handle));
 }

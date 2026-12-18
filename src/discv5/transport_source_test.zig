@@ -141,5 +141,5 @@ test "a response arriving on another local address completes its call" {
     try std.testing.expectEqualDeep(peer.address, answer.from);
     try std.testing.expectEqualDeep(other, answer.to);
     try std.testing.expect(result.datagram.accepted.response.response == .pong);
-    try std.testing.expectEqual(@as(usize, 0), caller.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&caller.engine.calls));
 }

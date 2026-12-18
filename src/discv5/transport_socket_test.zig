@@ -24,7 +24,7 @@ test "revalidation passes a member that answers through Transport" {
     pair.transport_a.engine.revalidation = .{};
     const started = try driver.step(&pair.transport_a, std.testing.io, .{});
     try std.testing.expect(started.datagram == .none and started.failure == null);
-    try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&pair.transport_a.engine.calls));
     test_support.pauseRevalidation(&pair.transport_a.engine);
     try waitForDatagram(pair.transport_b.sockets.primary());
     const answered = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
@@ -36,7 +36,7 @@ test "revalidation passes a member that answers through Transport" {
     const entry = pair.transport_a.engine.routing.get(&pair.record_b.node_id).?.*;
     try std.testing.expectEqual(@as(u32, 2), entry.liveness_checks);
     try std.testing.expectEqual(RoutingTable.List.slow, entry.list);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
 }
 
 test "transport completes a cold call through challenge and handshake" {
@@ -60,7 +60,7 @@ test "transport completes a cold call through challenge and handshake" {
     const response_step = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(response_step.datagram.accepted.response.response == .pong);
     try std.testing.expectEqualSlices(u8, request.ping.request_id.slice(), response_step.datagram.accepted.response.response.pong.request_id.slice());
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
 }
 
 test "transport answers TALKREQ with an empty TALKRESP" {
@@ -147,7 +147,7 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         pair.transport_a.engine.revalidation = .{};
         const started = try driver.step(&pair.transport_a, std.testing.io, .{});
         try std.testing.expect(started.datagram == .none and started.failure == null);
-        try std.testing.expectEqual(@as(usize, 1), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&pair.transport_a.engine.calls));
         test_support.pauseRevalidation(&pair.transport_a.engine);
         const challenged = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expect(challenged.failure == null and challenged.datagram == .accepted);
@@ -162,7 +162,7 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         const failed = unsent.datagram.accepted.call_failed;
         try std.testing.expectEqual(endpoint(&pair.record_b), failed.peer);
         try std.testing.expectEqual(Engine.CallSource.revalidation, failed.source);
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
         try std.testing.expect(pair.transport_a.engine.routing.get(&pair.record_b.node_id) == null);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(unsent.now_ms + 2_000));
     }
@@ -275,7 +275,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     }
     const summary = finished orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(Lookup.FinishReason.exhausted, summary.reason);
-    try std.testing.expectEqual(@as(usize, 0), origin.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&origin.engine.calls));
     try std.testing.expectEqual(@as(u16, node_count - 1), summary.candidate_count);
     try std.testing.expectEqual(@as(u16, node_count - 1), summary.succeeded_count);
     for (records[1..]) |*record| {

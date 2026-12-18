@@ -24,7 +24,7 @@ test "one active call per peer uses stale-safe handles" {
     try std.testing.expect(table.cancel(first));
     const second = try begin(&table, peer, &ping, 10);
     try std.testing.expect(first.generation != second.generation);
-    try std.testing.expect(table.requestBytes(first) == null);
+    try std.testing.expect(table.get(first) == null);
     try std.testing.expect(!table.cancel(first));
 }
 
@@ -45,7 +45,7 @@ test "active calls own encoded request bytes and track challenge nonce" {
     @memset(&portal_protocol, 0);
     @memset(&payload, 0);
     var scratch: message.DecodeScratch = .{};
-    const stored = try message.Message.decode(table.requestBytes(handle).?, &scratch);
+    const stored = try message.Message.decode(table.get(handle).?.requestBytes(), &scratch);
     try std.testing.expectEqualSlices(u8, "portal", stored.talk_request.protocol);
     try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, stored.talk_request.request);
     table.markSent(handle, &nonce);
@@ -108,7 +108,7 @@ test "response matching validates request ID and NODES packet count before mutat
     const second = nodesResponse(1, 2);
     const second_result = try accept(&table, peer, &second, 99, &.{});
     try std.testing.expect(second_result.terminal);
-    try std.testing.expectEqual(@as(usize, 0), table.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&table));
 }
 
 test "a NODES total of zero is one response" {
@@ -124,7 +124,7 @@ test "a NODES total of zero is one response" {
     table.markSent(handle, &(@as([12]u8, @splat(0x11))));
     const only = try accept(&table, peer, &nodesResponse(1, 0), 1, &.{});
     try std.testing.expect(only.terminal);
-    try std.testing.expectEqual(@as(usize, 0), table.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&table));
 }
 
 test "a NODES total above the packet cap is clamped to the cap" {
@@ -146,11 +146,11 @@ test "a NODES total above the packet cap is clamped to the cap" {
     );
     try std.testing.expectError(error.InvalidResponseCount, accept(&table, peer, &nodesResponse(1, 0), 2, &.{}));
     for (2..types.findnode_response_packets_max + 1) |fragment| {
-        try std.testing.expectEqual(@as(usize, 1), table.count());
+        try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&table));
         const result = try accept(&table, peer, &nodesResponse(1, std.math.maxInt(u64)), fragment, &.{});
         try std.testing.expectEqual(fragment == types.findnode_response_packets_max, result.terminal);
     }
-    try std.testing.expectEqual(@as(usize, 0), table.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&table));
 }
 
 test "expiry is bounded by caller output and removes exact generations" {
@@ -164,11 +164,11 @@ test "expiry is bounded by caller output and removes exact generations" {
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
     try std.testing.expectEqual(first, expired[0].handle);
     try std.testing.expectEqual(ActiveCalls.Source.direct, expired[0].source);
-    try std.testing.expectEqual(@as(usize, 1), table.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&table));
     try std.testing.expectEqual(@as(?u64, 10), table.nextDeadlineMs());
     try std.testing.expectEqual(@as(usize, 1), table.expire(10, &expired));
     try std.testing.expectEqual(ActiveCalls.Source.direct, expired[0].source);
-    try std.testing.expectEqual(@as(usize, 0), table.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&table));
     try std.testing.expectEqual(@as(?u64, null), table.nextDeadlineMs());
 }
 
@@ -223,7 +223,7 @@ test "FINDNODE caps the records of one exchange" {
     } };
     const result = try accept(&table, peer, &response, 99, &node_ids);
     try std.testing.expect(result.terminal);
-    try std.testing.expectEqual(@as(usize, 0), table.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&table));
 }
 
 test "FINDNODE filters unsolicited and duplicate node IDs" {
@@ -312,7 +312,7 @@ test "responses at the deadline are not published" {
         error.CallExpired,
         accept(&table, peer, &response, 100, &.{}),
     );
-    try std.testing.expectEqual(@as(usize, 1), table.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&table));
 }
 
 fn begin(

@@ -114,7 +114,7 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
                 }
             }
             try std.testing.expectEqual(@as(usize, 0), network.nodes[0].expire(400));
-            try std.testing.expectEqual(@as(usize, 0), network.nodes[0].calls.count());
+            try std.testing.expectEqual(@as(usize, 0), support.callCount(&network.nodes[0].calls));
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
         }
     }

@@ -87,7 +87,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
     try std.testing.expect(core.routing.get(&crowded) == null);
     try std.testing.expectEqual(RoutingTable.bucket_size, core.routing.count());
     try std.testing.expectEqual(@as(usize, 0), test_support.replacementCount(&core.routing));
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "a bootnode that misses its first PING can be added again" {
@@ -119,7 +119,7 @@ test "a PING the destination refuses counts as a miss but a local send fault doe
         const failure: ?Transport.Failure = if (send_failure == error.SystemResources) .{ .stage = .outbound, .cause = error.SystemResources } else null;
         try std.testing.expectEqual(failure, result.failure);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
         const member = pair.transport_a.engine.routing.get(&pair.record_b.node_id);
         if (send_failure == error.SystemResources) {
             try std.testing.expectEqual(@as(u32, 1), member.?.liveness_checks);
@@ -144,13 +144,13 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
 
     const fetch = (try core.pollOutbound(now_ms + 1, &out)).?.call;
     var decode: message.DecodeScratch = .{};
-    const request = try message.Message.decode(core.calls.requestBytes(fetch.handle).?, &decode);
+    const request = try message.Message.decode(core.calls.get(fetch.handle).?.requestBytes(), &decode);
     try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
     const raw = [_][]const u8{newer.slice()};
     const nodes = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &raw } };
     try respond(&core, &newer, &nodes, now_ms + 2, 21);
     try std.testing.expectEqual(@as(u64, 2), core.routing.get(&old.node_id).?.record.sequence);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
     try expectIdle(&core);
 }
 
@@ -365,7 +365,7 @@ fn nextCall(core: *Engine, out: *[1_280]u8, now_ms: *u64) !Engine.OutboundCall {
 
 fn callRequestId(core: *const Engine, handle: @import("ActiveCalls.zig").Handle) !message.RequestId {
     var decode: message.DecodeScratch = .{};
-    const req = try message.Message.decode(core.calls.requestBytes(handle).?, &decode);
+    const req = try message.Message.decode(core.calls.get(handle).?.requestBytes(), &decode);
     return req.requestId();
 }
 
@@ -382,7 +382,7 @@ fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 fn expectIdle(core: *const Engine) !void {
