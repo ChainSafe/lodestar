@@ -250,6 +250,8 @@ export declare class ForkChoice {
 
   /** Spec `on_fast_confirmation`. Call once per slot, after the tick that applies the past slots' votes */
   onFastConfirmation(): void;
+  /** Sets the confirmed root to the finalized root, keeping the observed checkpoints */
+  resetConfirmedRoot(): void;
   fastConfirmationStore(): FastConfirmationStore;
 
   checkpoints(): {

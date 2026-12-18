@@ -398,6 +398,7 @@ describe("ForkChoice", () => {
       const forkChoice = createForkChoice();
       expect(() => forkChoice.onFastConfirmation()).toThrow("FastConfirmationDisabled");
       expect(() => forkChoice.confirmedRoot).toThrow("FastConfirmationDisabled");
+      expect(() => forkChoice.resetConfirmedRoot()).toThrow("FastConfirmationDisabled");
     });
 
     it("confirms a block every validator voted for", () => {
@@ -424,6 +425,25 @@ describe("ForkChoice", () => {
       expect(store.previousSlotHead).toEqual(ANCHOR);
       expect(forkChoice.confirmedRoot).toEqual(root(2));
       expect(checkpoints).toEqual([anchorCheckpoint]);
+    });
+
+    it("restarts from the finalized root after a reset", () => {
+      const forkChoice = createForkChoice({
+        checkpointBalanceSource: () => balanceSource(),
+        pulledUpBalanceSource: () => balanceSource(),
+      });
+      forkChoice.onTick(forkChoice.timeAtSlotMs(1));
+      forkChoice.onBlock(summary(2, ANCHOR, 1));
+      const everyone = Uint32Array.from({length: VALIDATOR_COUNT}, (_, i) => i);
+      forkChoice.onAttestation(1, 0, root(2), 0, ANCHOR, everyone, false);
+      forkChoice.onTick(forkChoice.timeAtSlotMs(2));
+      forkChoice.onFastConfirmation();
+      const observed = forkChoice.fastConfirmationStore();
+      expect(forkChoice.confirmedRoot).toEqual(root(2));
+
+      forkChoice.resetConfirmedRoot();
+      expect(forkChoice.confirmedRoot).toEqual(ANCHOR);
+      expect(forkChoice.fastConfirmationStore()).toEqual({...observed, confirmedRoot: ANCHOR});
     });
 
     it("rejects a getter on a balance source re-entering the store", () => {

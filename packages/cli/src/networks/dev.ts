@@ -12,6 +12,7 @@ const devConfig: Partial<ChainConfig> = {
   ELECTRA_FORK_EPOCH: 0,
   FULU_FORK_EPOCH: 0,
   GLOAS_FORK_EPOCH: 1,
+  GAS_LIMIT_SCHEDULE: [],
 };
 
 let chainConfig: ChainConfig;
