@@ -164,6 +164,17 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // [IGNORE] Local policy: the builder is not banned by the builder circuit breaker. Checked before the highest
+  // value so that bids of a banned builder do not hold back the bids of other builders.
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
+    });
+  }
+
   // [IGNORE] this bid is the highest value bid seen for the tuple
   // `(bid.slot, bid.parent_block_hash, bid.parent_block_root)`.
   const highestValue = chain.seenExecutionPayloadBids.getHighestValue(bid.slot, bidParentBlockHash, bidParentBlockRoot);
