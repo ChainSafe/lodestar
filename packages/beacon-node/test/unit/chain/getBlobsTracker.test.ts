@@ -17,6 +17,7 @@ import {
   MAX_GET_BLOBS_ATTEMPTS,
 } from "../../../src/chain/GetBlobsTracker.js";
 import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
+import {BLOB_BYTES} from "../../../src/execution/engine/types.js";
 import {IExecutionEngine} from "../../../src/execution/index.js";
 
 describe("GetBlobsTracker", () => {
@@ -55,7 +56,7 @@ describe("GetBlobsTracker", () => {
     getBlobs = vi.fn().mockResolvedValue(null);
     tracker = new GetBlobsTracker({
       logger: testLogger(),
-      executionEngine: {getBlobs} as unknown as IExecutionEngine,
+      executionEngine: {getBlobs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       emitter: new ChainEventEmitter(),
       seenDataColumnSidecars: new SeenDataColumnSidecars(),
       metrics: null,
@@ -70,6 +71,15 @@ describe("GetBlobsTracker", () => {
   it("sends the request synchronously", () => {
     tracker.triggerGetBlobs(createBlockInput(1));
     expect(getBlobs).toHaveBeenCalledTimes(1);
+  });
+
+  it("pools buffers that hold exactly one blob", () => {
+    tracker.triggerGetBlobs(createBlockInput(1));
+    const buffers = getBlobs.mock.calls[0][2] as Uint8Array[];
+    expect(buffers.length).toBe(config.getMaxBlobsPerBlock(0));
+    for (const [i, buffer] of buffers.entries()) {
+      expect(buffer.length, `buffer[${i}] length`).toBe(BLOB_BYTES);
+    }
   });
 
   it("does not retry within the interval after a null answer", async () => {
@@ -184,7 +194,7 @@ describe("GetBlobsTracker", () => {
     beforeEach(() => {
       gloasTracker = new GetBlobsTracker({
         logger: testLogger(),
-        executionEngine: {getBlobs} as unknown as IExecutionEngine,
+        executionEngine: {getBlobs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
         emitter: new ChainEventEmitter(),
         seenDataColumnSidecars: new SeenDataColumnSidecars(),
         metrics: null,

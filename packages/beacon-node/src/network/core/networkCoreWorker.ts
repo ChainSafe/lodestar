@@ -94,6 +94,7 @@ const core = await NetworkCore.init({
   config,
   privateKey,
   peerStoreDir: workerData.peerStoreDir,
+  metadataFile: workerData.metadataFile,
   logger,
   metricsRegistry: metricsRegister,
   events,

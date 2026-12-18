@@ -1,4 +1,5 @@
 import {Connection, PeerId, PrivateKey} from "@libp2p/interface";
+import {createNodeId} from "@chainsafe/enr";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
@@ -27,6 +28,7 @@ import {PeerDiscovery, SubnetDiscvQueryMs} from "./discover.js";
 import {PeerData, PeersData} from "./peersData.js";
 import {NO_COOL_DOWN_APPLIED} from "./score/constants.js";
 import {IPeerRpcScoreStore, PeerAction, PeerScoreStats, ScoreState, updateGossipsubScores} from "./score/index.js";
+import {encodeEnr} from "./utils/encodeEnr.js";
 import {
   assertPeerRelevance,
   getConnectedPeerIds,
@@ -165,6 +167,7 @@ export class PeerManager {
   private connectedPeers: Map<PeerIdStr, PeerData>;
   private opts: PeerManagerOpts;
   private intervals: NodeJS.Timeout[] = [];
+  private updatingPeerEnrs = false;
 
   constructor(modules: PeerManagerModules, opts: PeerManagerOpts, discovery: PeerDiscovery | null) {
     const {networkConfig} = modules;
@@ -220,6 +223,7 @@ export class PeerManager {
     // opts.discv5 === null, discovery is disabled
     const discovery = opts.discv5
       ? await PeerDiscovery.init(modules, {
+          maxPeers: opts.maxPeers,
           discv5FirstQueryDelayMs: opts.discv5FirstQueryDelayMs ?? DEFAULT_DISCV5_FIRST_QUERY_DELAY_MS,
           discv5: opts.discv5,
           connectToDiscv5Bootnodes: opts.connectToDiscv5Bootnodes,
@@ -711,6 +715,40 @@ export class PeerManager {
       attnetQueries: attnetQueries.length,
       syncnetQueries: syncnetQueries.length,
     });
+
+    void this.updatePeerEnrs(connectedPeers);
+  }
+
+  private async updatePeerEnrs(connectedPeers: PeerId[]): Promise<void> {
+    if (!this.discovery || this.updatingPeerEnrs) return;
+
+    const missingPeerIds = new Map<string, PeerIdStr>();
+    for (const peer of connectedPeers) {
+      const peerIdStr = peer.toString();
+      const peerData = this.connectedPeers.get(peerIdStr);
+      if (peerData?.enr === null && peerData.nodeId) {
+        missingPeerIds.set(createNodeId(peerData.nodeId), peerIdStr);
+      }
+    }
+    if (missingPeerIds.size === 0) return;
+
+    this.updatingPeerEnrs = true;
+    try {
+      for (const enr of await this.discovery.discv5.getKadValues(Array.from(missingPeerIds.keys()))) {
+        const peerIdStr = missingPeerIds.get(enr.nodeId);
+        if (peerIdStr === undefined) continue;
+
+        const peerData = this.connectedPeers.get(peerIdStr);
+        const connections = getConnectionsMap(this.libp2p).get(peerIdStr)?.value;
+        if (peerData?.enr === null && connections?.some((connection) => connection.status === "open")) {
+          peerData.enr = encodeEnr(enr, this.logger);
+        }
+      }
+    } catch (e) {
+      this.logger.debug("Could not update peer ENRs from discv5", {}, e as Error);
+    } finally {
+      this.updatingPeerEnrs = false;
+    }
   }
 
   private updateGossipsubScores(): void {
@@ -835,6 +873,7 @@ export class PeerManager {
       direction,
       nodeId,
       peerId: remotePeer,
+      enr: existingPeerData?.enr ?? this.discovery?.getDiscoveredEnr(remotePeerStr) ?? null,
       status: existingPeerData?.status ?? null,
       metadata: existingPeerData?.metadata ?? null,
       agentVersion: existingPeerData?.agentVersion ?? null,

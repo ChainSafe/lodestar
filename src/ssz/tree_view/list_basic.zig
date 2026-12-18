@@ -12,6 +12,7 @@ const itemsPerChunk = type_root.itemsPerChunk;
 const chunkDepth = type_root.chunkDepth;
 
 const BasicPackedChunks = @import("chunks.zig").BasicPackedChunks;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -50,6 +51,9 @@ pub fn ListBasicTreeView(comptime ST: type) type {
         // instantiations.
         const ChunkedLeaf = if (ST.opts.chunked_leaf) pmt.ChunkedLeaf else struct {};
         const chunked_leaf_depth: Depth = if (ST.opts.chunked_leaf) chunk_depth - ChunkedLeaf.k_log2 else 0;
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -108,21 +112,15 @@ pub fn ListBasicTreeView(comptime ST: type) type {
             return self.chunks.state.root.getRoot(self.chunks.state.pool);
         }
 
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
             try self.commit();
             try ST.tree.toValue(allocator, self.chunks.state.root, self.chunks.state.pool, out);
         }
 
-        /// Read-only iterator over committed elements. Pending `set`/`push`
-        /// writes are not visible — call `commit()` first if they matter.
+        /// Read-only iterator over committed elements. Commit before creating the iterator.
         pub fn iteratorReadonly(self: *const Self, start_index: usize) ReadonlyIterator {
             std.debug.assert(self.chunks.state.changed.count() == 0);
+            std.debug.assert(self._len == self._orig_len);
             return ReadonlyIterator.init(self, start_index);
         }
 
@@ -177,8 +175,10 @@ pub fn ListBasicTreeView(comptime ST: type) type {
                 }
             }
 
-            pub fn next(self: *ReadonlyIterator) !Element {
+            /// Returns null when exhausted.
+            pub fn next(self: *ReadonlyIterator) !?Element {
                 const elem_index = self.elem_index;
+                if (elem_index >= self.tree_view._orig_len) return null;
                 const pool = self.tree_view.chunks.state.pool;
 
                 if (comptime ST.opts.chunked_leaf) {
@@ -428,9 +428,9 @@ pub fn ListBasicTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.chunks.state.root, self.chunks.state.pool, out);
+            return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.

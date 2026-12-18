@@ -39,7 +39,7 @@ pub fn deserializeContainerOverrideFieldsWithRanges(
         const end = ranges[i][1];
         const field_bytes = bytes[start..end];
 
-        const node = try field.type.tree.deserializeFromBytes(pool, field_bytes);
+        const node = try field.type.tree.fromBytes(pool, field_bytes);
         pool.ref(node) catch |err| {
             pool.unref(node);
             return err;

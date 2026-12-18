@@ -13,6 +13,7 @@ import {getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
+import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {BlockProcessOpts} from "../options.js";
 import {RegenCaller} from "../regen/index.js";
 import {DAType, IBlockInput} from "./blockInput/index.js";
@@ -62,6 +63,17 @@ export async function verifyBlocksInEpoch(
 
   const block0 = blocks[0];
   const block0Epoch = computeEpochAtSlot(block0.message.slot);
+
+  if (this.opts.rejectAttesterSlashings !== false) {
+    for (const block of blocks) {
+      if (
+        block.message.body.attesterSlashings.length > 0 &&
+        attesterSlashingsDisabledAtSlot(this.config, block.message.slot)
+      ) {
+        throw new BlockError(block, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
+      }
+    }
+  }
 
   // Ensure all blocks are in the same epoch
   for (let i = 1; i < blocks.length; i++) {

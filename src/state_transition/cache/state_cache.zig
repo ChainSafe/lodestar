@@ -11,6 +11,7 @@ const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const CloneOpts = @import("ssz").CloneOpts;
 const SlashingsCache = @import("./slashings_cache.zig").SlashingsCache;
+const PqRegistrationPositionsCache = @import("./pq_registration_cache.zig").PqRegistrationPositionsCache;
 const Node = @import("persistent_merkle_tree").Node;
 
 pub const ProposerRewards = struct {
@@ -26,6 +27,7 @@ pub const CachedBeaconState = struct {
     /// Owns an independent EpochCache (shallow clone). Inner Rc elements are shared.
     epoch_cache: *EpochCache,
     slashings_cache: SlashingsCache,
+    pq_registration_positions: PqRegistrationPositionsCache,
     /// this takes ownership of the state, it is expected to be deinitialized by this struct
     state: *AnyBeaconState,
     /// Proposer rewards accumulated during block processing
@@ -67,6 +69,7 @@ pub const CachedBeaconState = struct {
             .config = immutable_data.config,
             .epoch_cache = epoch_cache,
             .slashings_cache = slashings_cache,
+            .pq_registration_positions = .{ .allocator = allocator },
             .state = state,
             .proposer_rewards = .{},
         };
@@ -95,6 +98,7 @@ pub const CachedBeaconState = struct {
             .config = self.config,
             .epoch_cache = cloned_epoch_cache,
             .slashings_cache = slashings_cache,
+            .pq_registration_positions = self.pq_registration_positions.clone(allocator),
             .state = state,
             .proposer_rewards = .{},
             .created_with_transfer_cache = opts.transfer_cache,
@@ -112,6 +116,7 @@ pub const CachedBeaconState = struct {
         // should not deinit config since we don't take ownership of it, it's singleton across applications
         self.epoch_cache.deinit();
         self.slashings_cache.deinit();
+        self.pq_registration_positions.deinit();
         self.state.deinit();
         self.allocator.destroy(self.state);
     }

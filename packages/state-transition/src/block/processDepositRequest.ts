@@ -1,16 +1,19 @@
 import {ForkSeq, UNSET_DEPOSIT_REQUESTS_START_INDEX} from "@lodestar/params";
 import {electra, ssz} from "@lodestar/types";
-import {CachedBeaconStateElectra, CachedBeaconStateGloas} from "../types.js";
+import {CachedBeaconStateElectra, CachedBeaconStatePostElectra} from "../types.js";
 
 export function processDepositRequest(
   fork: ForkSeq,
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas,
+  state: CachedBeaconStatePostElectra,
   depositRequest: electra.DepositRequest
 ): void {
   const {pubkey, withdrawalCredentials, amount, signature} = depositRequest;
 
-  if (fork === ForkSeq.electra && state.depositRequestsStartIndex === UNSET_DEPOSIT_REQUESTS_START_INDEX) {
-    state.depositRequestsStartIndex = depositRequest.index;
+  if (
+    fork === ForkSeq.electra &&
+    (state as CachedBeaconStateElectra).depositRequestsStartIndex === UNSET_DEPOSIT_REQUESTS_START_INDEX
+  ) {
+    (state as CachedBeaconStateElectra).depositRequestsStartIndex = depositRequest.index;
   }
 
   // Add validator deposits to the queue

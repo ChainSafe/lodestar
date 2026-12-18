@@ -285,7 +285,7 @@ test "getShortEraRoot - the era that ends at the Capella fork uses its historica
     var summaries = try state.historicalSummaries();
     try summaries.pushValue(&summary);
     var summary_root: [32]u8 = undefined;
-    try ct.capella.HistoricalSummary.hashTreeRoot(&summary, &summary_root);
+    try ct.capella.HistoricalSummary.value.hashTreeRoot(&summary, &summary_root);
     var expected: [8]u8 = undefined;
     _ = try std.fmt.bufPrint(&expected, "{x}", .{summary_root[0..4]});
     try std.testing.expectEqualStrings(&expected, &try era.getShortEraRoot(allocator, state));

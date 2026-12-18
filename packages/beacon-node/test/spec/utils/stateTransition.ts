@@ -1,5 +1,6 @@
-import {ChainForkConfig} from "@lodestar/config";
+import {ChainForkConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
+import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName} from "@lodestar/params";
 import {
   BeaconStateAllForks,
@@ -24,16 +25,16 @@ export function createBeaconStateViewForTest(
   state: BeaconStateAllForks,
   chainConfig: ChainForkConfig = getConfig(fork)
 ): IBeaconStateView {
-  const cachedState = createCachedBeaconStateTest(state, chainConfig);
   if (nativeStateTransition) {
+    pubkeyCache.ensureCapacity(state.validators.length);
     return createBeaconStateView({
       nativeStateTransition: true,
-      config: cachedState.config,
-      stateBytes: cachedState.serialize(),
+      config: createBeaconConfig(chainConfig, state.genesisValidatorsRoot),
+      stateBytes: state.serialize(),
     });
   }
 
-  return new BeaconStateView(cachedState);
+  return new BeaconStateView(createCachedBeaconStateTest(state, chainConfig));
 }
 
 /**

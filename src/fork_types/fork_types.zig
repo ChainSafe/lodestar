@@ -12,5 +12,6 @@ pub fn ForkTypes(comptime fork: ForkSeq) type {
         .fulu => ct.fulu,
         .gloas => ct.gloas,
         .heze => ct.heze,
+        .izar => ct.izar,
     };
 }
