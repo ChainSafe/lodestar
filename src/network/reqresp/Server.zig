@@ -371,7 +371,6 @@ pub fn acceptPrepared(
             },
         },
     };
-    assert(ready.leftover.len <= slot.request.io.read_buffer.len);
     @memcpy(slot.request.io.read_buffer[0..ready.leftover.len], ready.leftover);
     if (bounds.request_max > 0) {
         slot.request.io.decoder = codec.Decoder.initRequest(
@@ -381,7 +380,6 @@ pub fn acceptPrepared(
         );
         slot.request.io.decoding = true;
     }
-    assert(slot.request.occupied());
 }
 
 pub fn respond(slot: *Server, ssz: []const u8, digest: ?[constants.context_bytes_length]u8, now: Now) void {

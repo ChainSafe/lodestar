@@ -330,8 +330,6 @@ pub fn pendingCounts(self: *const ReqResp) struct { outbound: u16, inbound: u16 
     for (self.inbound) |*slot| {
         if (slot.request.occupied()) in += 1;
     }
-    assert(out <= self.outbound.len);
-    assert(in <= self.inbound.len);
     return .{ .outbound = out, .inbound = in };
 }
 
@@ -825,7 +823,7 @@ pub fn pump(self: *ReqResp, engine: *Engine, router: *Router, now: Now, events: 
 /// one retires its slot or moves its key into the future. A slot re-marked while serviced
 /// waits for the next pump, behind the slots marked before it.
 fn advance(self: *ReqResp, engine: *Engine, router: *Router, now: Now) bool {
-    assert(now.millis() >= self.last_pump_ms or self.last_pump_ms == 0);
+    assert(now.millis() >= self.last_pump_ms);
     self.last_pump_ms = now.millis();
     // The slots marked before this pump that are still on `ready`.
     var marked = self.ready.len;

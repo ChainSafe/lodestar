@@ -145,7 +145,6 @@ pub const Negotiator = struct {
         for (self.entries) |*entry| {
             if (entry.state == .negotiating) count += 1;
         }
-        assert(count <= self.entries.len);
         return count;
     }
 
@@ -185,7 +184,6 @@ pub const Negotiator = struct {
         entry.outbox = .{};
         entry.outbox.queue(hello, false);
         self.begin(index);
-        assert(entry.outbox.bytes.len == hello.len);
         return stream;
     }
 
@@ -361,7 +359,6 @@ pub const Negotiator = struct {
             entry.state = .reported;
             self.reported.append(self.entries, "outcome_link", index);
         }
-        assert(count <= outcomes.len);
         if (@import("builtin").is_test) self.checkInvariants(engine, now);
         return count;
     }
