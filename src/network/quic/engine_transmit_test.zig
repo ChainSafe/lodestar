@@ -40,7 +40,7 @@ fn prepare(pair: *Pair, scenario: Scenario) !void {
     for (0..scenario.dials) |_| _ = try pair.dial();
 }
 
-/// The send loop Transport.flush ran before pollTransmit.
+/// The send loop Transport.flush ran before transmitIterator.
 fn sendTurnOracle(engine: *Engine, now: Engine.Now, scenario: Scenario, fail_at: ?usize) Turn {
     var turn: Turn = .{};
     var buffer: [constants.datagram_size_max]u8 = undefined;
@@ -63,13 +63,14 @@ fn sendTurnOracle(engine: *Engine, now: Engine.Now, scenario: Scenario, fail_at:
 fn sendTurnPolled(engine: *Engine, now: Engine.Now, scenario: Scenario, fail_at: ?usize, backlog: *bool) Turn {
     var turn: Turn = .{};
     var buffer: [constants.datagram_size_max]u8 = undefined;
+    var transmits = engine.transmitIterator(scenario.burst_max);
     for (0..scenario.budget) |_| {
-        const transmit = engine.pollTransmit(now, scenario.burst_max, &buffer) orelse break;
+        const transmit = transmits.next(now, &buffer) orelse break;
         turn.owners[turn.count] = transmit.conn;
         if (fail_at == turn.count) _ = engine.failSend(transmit.conn);
         turn.count += 1;
     }
-    backlog.* = engine.finishTransmit(now);
+    backlog.* = transmits.finish(now);
     return turn;
 }
 
@@ -121,7 +122,7 @@ fn expectCloseDeadline(expected: ?u64, actual: ?u64) !void {
     try std.testing.expect(@max(want, got) - @min(want, got) <= deadline_tolerance_ns);
 }
 
-test "pollTransmit sends the same connections per turn as the burst loop it replaced" {
+test "transmitIterator sends the same connections per turn as the burst loop it replaced" {
     const scenarios = [_]Scenario{
         .{ .name = "many connections, few datagrams", .dials = 5, .burst_max = 2, .budget = 3 },
         .{ .name = "one connection over the turn budget", .bulk = true, .burst_max = 16, .budget = 5 },
@@ -137,12 +138,13 @@ test "reportSendFailure drops unreachable authenticated output and fails everyth
     try pair.init(.{}, .{});
     defer pair.deinit();
     const handles = try support.connectPair(&pair);
-    try std.testing.expectEqual(.dropped, pair.client.reportSendFailure(handles.client, .destination_unreachable));
-    try std.testing.expectEqual(.failed, pair.client.reportSendFailure(handles.client, .failed));
-    try std.testing.expectEqual(.stale, pair.client.reportSendFailure(handles.client, .failed));
-
     const handshake = try pair.dial();
-    try std.testing.expectEqual(.failed, pair.client.reportSendFailure(handshake, .destination_unreachable));
+    var transmits = pair.client.transmitIterator(1);
+    try std.testing.expectEqual(.dropped, transmits.reportSendFailure(handles.client, .destination_unreachable));
+    try std.testing.expectEqual(.failed, transmits.reportSendFailure(handles.client, .failed));
+    try std.testing.expectEqual(.stale, transmits.reportSendFailure(handles.client, .failed));
+    try std.testing.expectEqual(.failed, transmits.reportSendFailure(handshake, .destination_unreachable));
+    _ = transmits.finish(pair.now);
 }
 
 const DialScenario = struct {
@@ -159,7 +161,7 @@ fn prepareDials(pair: *Pair, dials: usize) !void {
     for (0..dials) |_| _ = try pair.dial();
 }
 
-/// The send Transport.dialPeer ran before pollTransmitFor: one burst, then sent.
+/// The send Transport.dialPeer ran before transmitIteratorFor: one burst, then sent.
 fn dialSendOracle(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burst_max: u16, budget: u16) usize {
     var buffer: [constants.datagram_size_max]u8 = undefined;
     var count: usize = 0;
@@ -174,12 +176,13 @@ fn dialSendOracle(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burs
 fn dialSendPolled(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burst_max: u16, budget: u16) !usize {
     var buffer: [constants.datagram_size_max]u8 = undefined;
     var count: usize = 0;
+    var transmits = engine.transmitIteratorFor(conn, burst_max);
     for (0..budget) |_| {
-        const transmit = engine.pollTransmitFor(conn, now, burst_max, &buffer) orelse break;
+        const transmit = transmits.next(now, &buffer) orelse break;
         try std.testing.expectEqual(conn, transmit.conn);
         count += 1;
     }
-    _ = engine.finishTransmit(now);
+    _ = transmits.finish(now);
     return count;
 }
 
@@ -209,7 +212,7 @@ fn expectSameDial(scenario: DialScenario) !void {
     try expectSameTurnsFrom(&oracle, &polled, .{ .name = scenario.name, .burst_max = scenario.burst_max, .budget = 4 });
 }
 
-test "pollTransmitFor sends and requeues the dial like the burst it replaced" {
+test "transmitIteratorFor sends and requeues the dial like the burst it replaced" {
     const scenarios = [_]DialScenario{
         .{ .name = "dial drains behind dirty peers", .others = 3, .burst_max = 16, .budget = 64 },
         .{ .name = "dial cut by budget", .others = 2, .burst_max = 16, .budget = 1 },

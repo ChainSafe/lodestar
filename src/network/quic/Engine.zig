@@ -165,8 +165,6 @@ visits: Visits = .{},
 connection_metrics: ConnectionCounters = .{},
 admission_open: bool = true,
 stream_capture: ?*stream_trace.Capture = null,
-/// The burst left open between pollTransmit calls.
-burst: struct { conn: ?ConnectionHandle = null, count: u16 = 0, drained: bool = false } = .{},
 /// The received packet's token, borrowed by its header until the next receive. A field
 /// rather than a local so ReleaseSafe does not fill it for every datagram.
 header_token: [binding.Header.token_max]u8 = undefined,
@@ -304,6 +302,10 @@ pub fn stopAdmission(self: *Engine) void {
 /// Closes current connections without changing admission. Includes handshakes not yet admitted to the peer catalog.
 pub fn closeAll(self: *Engine) void {
     self.registry.closeAll();
+}
+
+pub fn localPeerId(self: *const Engine) peer_id.PeerId {
+    return self.tls.local_peer_id;
 }
 
 pub fn peerId(self: *const Engine, conn: ConnectionHandle) ?peer_id.PeerId {
@@ -655,61 +657,84 @@ pub fn sent(self: *Engine, conn: ConnectionHandle, now: Now, drained: bool) void
     self.registry.noteEvents(slot);
 }
 
-/// Next datagram from the dirty connections, round-robin in bursts of `burst_max`.
-/// `now` must be read just before this call: it keys the timer of a burst that ends here.
-pub fn pollTransmit(self: *Engine, now: Now, burst_max: u16, out: []u8) ?Transmit {
+/// One send pass over the dirty connections, round-robin in bursts of `burst_max`. Hold one
+/// pass at a time and call `finish` exactly once.
+pub fn transmitIterator(self: *Engine, burst_max: u16) TransmitIterator {
     assert(burst_max > 0);
-    // Each pass returns a datagram or ends a burst. Only the burst open on entry can end
-    // without leaving the dirty list, so dirtyCount + 1 passes suffice.
-    for (0..self.registry.dirtyCount() + 1) |_| {
-        if (self.burst.conn != null) {
-            if (self.burst.count < burst_max) {
-                if (self.sendInBurst(now, out)) |transmit| return transmit;
-            }
-            self.endBurst(now);
-        }
-        self.burst = .{ .conn = self.registry.nextDirty() orelse return null };
-    }
-    unreachable;
+    return .{ .engine = self, .burst_max = burst_max, .single_burst = false };
 }
 
-/// Like pollTransmit, limited to `conn`. The burst stays open until finishTransmit, so its timer
-/// is keyed after the caller submits the datagrams.
-pub fn pollTransmitFor(self: *Engine, conn: ConnectionHandle, now: Now, burst_max: u16, out: []u8) ?Transmit {
+/// A send pass limited to `conn`, one burst. The burst stays open until `finish`, so its timer is
+/// keyed after the caller submits the datagrams.
+pub fn transmitIteratorFor(self: *Engine, conn: ConnectionHandle, burst_max: u16) TransmitIterator {
     assert(burst_max > 0);
-    if (self.burst.conn) |open| assert(std.meta.eql(open, conn)) else self.burst = .{ .conn = conn };
-    if (self.burst.drained or self.burst.count == burst_max) return null;
-    return self.sendInBurst(now, out);
+    return .{ .engine = self, .burst_max = burst_max, .single_burst = true, .burst = .{ .conn = conn } };
 }
 
-/// Ends the send pass and its open burst. Returns whether connections still have output.
-pub fn finishTransmit(self: *Engine, now: Now) bool {
-    if (self.burst.conn != null) self.endBurst(now);
-    self.finishFlush(now);
-    return self.backlog();
-}
+pub const TransmitIterator = struct {
+    engine: *Engine,
+    burst_max: u16,
+    single_burst: bool,
+    burst: Burst = .{},
 
-/// Destination unreachable on an authenticated connection drops the bytes for QUIC loss
-/// recovery. Any other failure fails the connection.
-pub fn reportSendFailure(self: *Engine, conn: ConnectionHandle, failure: SendFailure) SendFailureAction {
-    if (failure == .destination_unreachable and self.peerId(conn) != null) return .dropped;
-    return if (self.failSend(conn)) .failed else .stale;
-}
-
-fn sendInBurst(self: *Engine, now: Now, out: []u8) ?Transmit {
-    const conn = self.burst.conn.?;
-    const datagram = self.sendOne(conn, now, out) orelse {
-        self.burst.drained = true;
-        return null;
+    const Burst = struct {
+        conn: ?ConnectionHandle = null,
+        count: u16 = 0,
+        drained: bool = false,
     };
-    self.burst.count += 1;
-    return .{ .conn = conn, .sent = datagram };
-}
 
-fn endBurst(self: *Engine, now: Now) void {
-    self.sent(self.burst.conn.?, now, self.burst.drained);
-    self.burst = .{};
-}
+    /// Next datagram, or null when the pass has nothing left to send.
+    /// `now` must be read just before this call: it keys the timer of a burst that ends here.
+    pub fn next(self: *TransmitIterator, now: Now, out: []u8) ?Transmit {
+        if (self.single_burst) {
+            if (self.burst.drained or self.burst.count == self.burst_max) return null;
+            return self.sendInBurst(now, out);
+        }
+        // Each pass returns a datagram or ends a burst. Only the burst open on entry can end
+        // without leaving the dirty list, so dirtyCount + 1 passes suffice.
+        for (0..self.engine.registry.dirtyCount() + 1) |_| {
+            if (self.burst.conn != null) {
+                if (self.burst.count < self.burst_max) {
+                    if (self.sendInBurst(now, out)) |transmit| return transmit;
+                }
+                // Either quiche has nothing left for this connection, or its burst hit the limit
+                // and it moves to the dirty tail.
+                self.endBurst(now);
+            }
+            self.burst = .{ .conn = self.engine.registry.nextDirty() orelse return null };
+        }
+        unreachable;
+    }
+
+    /// Ends the pass and its open burst. Returns whether connections still have output.
+    pub fn finish(self: *TransmitIterator, now: Now) bool {
+        if (self.burst.conn != null) self.endBurst(now);
+        self.engine.finishFlush(now);
+        return self.engine.backlog();
+    }
+
+    /// Destination unreachable on an authenticated connection drops the bytes for QUIC loss
+    /// recovery. Any other failure fails the connection.
+    pub fn reportSendFailure(self: *TransmitIterator, conn: ConnectionHandle, failure: SendFailure) SendFailureAction {
+        if (failure == .destination_unreachable and self.engine.peerId(conn) != null) return .dropped;
+        return if (self.engine.failSend(conn)) .failed else .stale;
+    }
+
+    fn sendInBurst(self: *TransmitIterator, now: Now, out: []u8) ?Transmit {
+        const conn = self.burst.conn.?;
+        const datagram = self.engine.sendOne(conn, now, out) orelse {
+            self.burst.drained = true;
+            return null;
+        };
+        self.burst.count += 1;
+        return .{ .conn = conn, .sent = datagram };
+    }
+
+    fn endBurst(self: *TransmitIterator, now: Now) void {
+        self.engine.sent(self.burst.conn.?, now, self.burst.drained);
+        self.burst = .{};
+    }
+};
 
 /// Ends a turn's flush pass. Test builds check the engine invariants here.
 pub fn finishFlush(self: *Engine, now: Now) void {

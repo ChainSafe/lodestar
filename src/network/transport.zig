@@ -148,7 +148,7 @@ pub const Transport = struct {
     }
 
     pub fn peerId(self: *const Transport) peer_id.PeerId {
-        return self.engine.tls.local_peer_id;
+        return self.engine.localPeerId();
     }
 
     pub fn localAddress(self: *const Transport) types.Address {
@@ -156,7 +156,7 @@ pub const Transport = struct {
     }
 
     pub fn localMultiaddr(self: *const Transport) multiaddr.Multiaddr {
-        return .{ .address = self.sockets.localAddress(), .peer = self.engine.tls.local_peer_id };
+        return .{ .address = self.sockets.localAddress(), .peer = self.engine.localPeerId() };
     }
 
     pub fn memoryPlan(self: *const Transport) MemoryPlan {
@@ -200,17 +200,9 @@ pub const Transport = struct {
         assert(self.batch_len == 0);
         var result = Progress{ .now = now };
         var keyed = now;
-        defer _ = self.engine.finishTransmit(keyClock(io, keyed));
-        for (0..self.work_limits.send_per_turn_max) |_| {
-            // A mid-flight failure already failed the connection; only the final submit fails the dial.
-            if (self.batch_len == constants.send_batch_max) {
-                if (self.submit(io, &result)) |err| if (err == error.Canceled) return error.Canceled;
-            }
-            keyed = keyClock(io, keyed);
-            const transmit = self.engine.pollTransmitFor(handle, keyed, self.work_limits.burst_per_connection, &self.batch.buffers[self.batch_len]) orelse break;
-            self.appendToBatch(transmit);
-        }
-        if (self.submit(io, &result)) |err| {
+        var transmits = self.engine.transmitIteratorFor(handle, self.work_limits.burst_per_connection);
+        defer _ = transmits.finish(keyClock(io, keyed));
+        if (self.sendTransmits(io, &transmits, &keyed, &result)) |err| {
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
         }
         return handle;
@@ -273,16 +265,24 @@ pub const Transport = struct {
         assert(self.batch_len == 0);
         // The latest clock read that keyed a timer.
         var keyed = now;
-        defer result.backlog = self.engine.finishTransmit(keyClock(io, keyed));
+        var transmits = self.engine.transmitIterator(self.work_limits.burst_per_connection);
+        defer result.backlog = transmits.finish(keyClock(io, keyed));
+        if (self.sendTransmits(io, &transmits, &keyed, result)) |err| if (err == error.Canceled) return error.Canceled;
+    }
+
+    /// Sends the pass's datagrams up to the turn's send budget. `keyed` ends as the latest clock
+    /// read. Returns Canceled, or the final submission's first error: an earlier batch's failure
+    /// already failed its connection.
+    fn sendTransmits(self: *Transport, io: std.Io, transmits: *Engine.TransmitIterator, keyed: *Engine.Now, result: *Progress) ?SocketPair.SendError {
         for (0..self.work_limits.send_per_turn_max) |_| {
             if (self.batch_len == constants.send_batch_max) {
-                if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
+                if (self.submit(io, transmits, result)) |err| if (err == error.Canceled) return error.Canceled;
             }
-            keyed = keyClock(io, keyed);
-            const transmit = self.engine.pollTransmit(keyed, self.work_limits.burst_per_connection, &self.batch.buffers[self.batch_len]) orelse break;
+            keyed.* = keyClock(io, keyed.*);
+            const transmit = transmits.next(keyed.*, &self.batch.buffers[self.batch_len]) orelse break;
             self.appendToBatch(transmit);
         }
-        if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
+        return self.submit(io, transmits, result);
     }
 
     /// quiche reports the time left on its timer from its own clock read, so a timer key built on
@@ -306,7 +306,7 @@ pub const Transport = struct {
 
     /// QUIC already accounts for produced packets as sent. Local pressure and transient routing failures on
     /// authenticated connections drop bytes for loss recovery; unreachable handshakes fail immediately.
-    fn submit(self: *Transport, io: std.Io, result: *Progress) ?SocketPair.SendError {
+    fn submit(self: *Transport, io: std.Io, transmits: *Engine.TransmitIterator, result: *Progress) ?SocketPair.SendError {
         const count = self.batch_len;
         if (count == 0) return null;
         defer self.batch_len = 0;
@@ -333,7 +333,7 @@ pub const Transport = struct {
             var end = begin + 1;
             while (end < count and std.meta.eql(self.batch.owners[end], owner)) : (end += 1) {}
             const failure: Engine.SendFailure = if (SocketPair.destinationUnreachable(err)) .destination_unreachable else .failed;
-            switch (self.engine.reportSendFailure(owner, failure)) {
+            switch (transmits.reportSendFailure(owner, failure)) {
                 .dropped => for (self.batch.outgoing[begin..end]) |unsent| self.send_drops.add(.destination_unreachable, unsent.bytes.len),
                 .failed => {
                     first = first orelse err;
