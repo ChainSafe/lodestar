@@ -101,8 +101,8 @@ pub const Negotiator = struct {
         negotiations_max: u16 = negotiations_max_default,
         outbound_control_reserved: u16 = 0,
         inbound_per_connection_max: u16 = 16,
-        /// Must cover the engine's `connections_max`; inbound streams on later connection slots are refused.
-        /// TODO: validate this where the engine and router limits are configured together.
+        /// The engine's `connections_max`; each connection slot gets its own inbound rows.
+        /// TODO: validate this with the other per-connection capacities.
         inbound_connections: u16 = limits.connections_max_default,
     };
 
