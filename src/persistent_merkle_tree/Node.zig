@@ -55,8 +55,7 @@ pub const Error = error{
 
 /// Maximum reference count an in-use node may hold.
 ///
-/// `State` packs ref_count into 28 bits, so the saturating sentinel is the
-/// largest 28-bit value.
+/// Incrementing this count returns `error.RefCountOverflow`.
 pub const max_ref_count: u32 = State.rc_mask;
 
 /// Variant tag exposed to callers. The encoded form lives inside `State`'s
@@ -114,6 +113,7 @@ pub const State = enum(u32) {
         return @backingInt(s) & rc_mask;
     }
 
+    /// Requires an in-use kind and `rc <= max_ref_count`. An allocated node can have zero references.
     pub inline fn initInUse(k: NodeKind, rc: u32) State {
         std.debug.assert(k != .free);
         std.debug.assert(rc <= rc_mask);
@@ -121,7 +121,7 @@ pub const State = enum(u32) {
         return @fromBackingInt(enc | rc);
     }
 
-    /// Replaces the kind tag while preserving the ref count.
+    /// Replaces one in-use kind with another while preserving the ref count.
     pub inline fn setKind(s: *State, k: NodeKind) void {
         std.debug.assert(!s.isFree());
         std.debug.assert(k != .free);
@@ -129,6 +129,7 @@ pub const State = enum(u32) {
         s.* = @fromBackingInt((@backingInt(s.*) & rc_mask) | enc);
     }
 
+    /// Requires an in-use state. Returns the new count or leaves every bit unchanged on overflow.
     pub inline fn incRefCount(s: *State) Error!u32 {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
@@ -137,6 +138,7 @@ pub const State = enum(u32) {
         return rc + 1;
     }
 
+    /// Requires an in-use state. Returns the new count, saturating at zero. Only the pool frees nodes.
     pub inline fn decRefCount(s: *State) u32 {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
