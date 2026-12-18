@@ -139,7 +139,6 @@ pub const Transport = struct {
         target.batch_len = 0;
         target.counters = .{};
         target.send_drops = .{};
-        assert(target.engine.registry.slots.len == options.limits.connections_max);
     }
 
     pub fn deinit(self: *Transport, io: std.Io) void {
@@ -149,18 +148,15 @@ pub const Transport = struct {
     }
 
     pub fn peerId(self: *const Transport) peer_id.PeerId {
-        assert(self.engine.registry.slots.len > 0);
-        return self.engine.tls.local_peer_id;
+        return self.engine.localPeerId();
     }
 
     pub fn localAddress(self: *const Transport) types.Address {
-        assert(self.engine.registry.slots.len > 0);
         return self.sockets.localAddress();
     }
 
     pub fn localMultiaddr(self: *const Transport) multiaddr.Multiaddr {
-        assert(self.engine.registry.slots.len > 0);
-        return .{ .address = self.sockets.localAddress(), .peer = self.engine.tls.local_peer_id };
+        return .{ .address = self.sockets.localAddress(), .peer = self.engine.localPeerId() };
     }
 
     pub fn memoryPlan(self: *const Transport) MemoryPlan {
@@ -200,19 +196,13 @@ pub const Transport = struct {
             error.AddressFamilyUnsupported => return error.DestinationUnreachable,
             else => return err,
         };
+        errdefer _ = self.engine.abandon(handle);
         assert(self.batch_len == 0);
         var result = Progress{ .now = now };
-        var remaining: u32 = self.work_limits.send_per_turn_max;
-        assert(remaining > 0);
-        const drained = self.burst(io, handle, now, &remaining, &result) catch |err| {
-            self.engine.sent(handle, keyClock(io, now), false);
-            _ = self.engine.abandon(handle);
-            return err;
-        };
-        const failure = self.submit(io, &result);
-        self.engine.sent(handle, keyClock(io, now), drained);
-        if (failure) |err| {
-            _ = self.engine.abandon(handle);
+        var keyed = now;
+        var transmits = self.engine.transmitIteratorFor(handle, self.work_limits.burst_per_connection);
+        defer _ = transmits.finish(keyClock(io, keyed));
+        if (self.sendTransmits(io, &transmits, &keyed, &result)) |err| {
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
         }
         return handle;
@@ -264,71 +254,59 @@ pub const Transport = struct {
         return self.engine.pollEvents(events);
     }
 
-    /// Drains the dirty connections in bursts of burst_per_connection datagrams until each
-    /// reports Done or the turn's send budget runs out. A connection its burst did not finish
-    /// moves to the dirty tail, so busy connections share the budget round-robin. A failed
-    /// datagram fails only its own connection; the rest of its batch is resubmitted. Temporary
-    /// local pressure instead drops the unsent suffix for QUIC loss recovery.
+    /// Polls the engine's dirty connections, round-robin in bursts of burst_per_connection
+    /// datagrams, until none has output or the turn's send budget runs out. A connection its
+    /// burst did not finish moves to the dirty tail, so busy connections share the budget. A
+    /// failed datagram fails only its own connection; the rest of its batch is resubmitted.
+    /// Temporary local pressure instead drops the unsent suffix for QUIC loss recovery.
     /// Cancellation stops production and submission, retains completed progress, and leaves
     /// connection recovery state intact. It never identifies a failed destination.
     pub fn flush(self: *Transport, io: std.Io, now: Engine.Now, result: *Progress) std.Io.Cancelable!void {
         assert(self.batch_len == 0);
-        var remaining: u32 = self.work_limits.send_per_turn_max;
-        assert(remaining > 0);
         // The latest clock read that keyed a timer.
         var keyed = now;
-        defer {
-            result.backlog = self.engine.backlog();
-            self.engine.finishFlush(keyed);
+        var transmits = self.engine.transmitIterator(self.work_limits.burst_per_connection);
+        defer result.backlog = transmits.finish(keyClock(io, keyed));
+        if (self.sendTransmits(io, &transmits, &keyed, result)) |err| if (err == error.Canceled) return error.Canceled;
+    }
+
+    /// Sends the pass's datagrams up to the turn's send budget. `keyed` ends as the latest clock
+    /// read. Returns Canceled, or the final submission's first error: an earlier batch's failure
+    /// already failed its connection.
+    fn sendTransmits(self: *Transport, io: std.Io, transmits: *Engine.TransmitIterator, keyed: *Engine.Now, result: *Progress) ?SocketPair.SendError {
+        for (0..self.work_limits.send_per_turn_max) |_| {
+            if (self.batch_len == constants.send_batch_max) {
+                if (self.submit(io, transmits, result)) |err| if (err == error.Canceled) return error.Canceled;
+            }
+            keyed.* = keyClock(io, keyed.*);
+            const transmit = transmits.next(keyed.*, &self.batch.buffers[self.batch_len]) orelse break;
+            self.appendToBatch(transmit);
         }
-        // Each visit either drains its connection or sends at least one datagram.
-        const visits_max = self.engine.dirtyCount() + remaining;
-        for (0..visits_max) |_| {
-            if (remaining == 0) break;
-            const conn = self.engine.nextDirty() orelse break;
-            const drained = self.burst(io, conn, now, &remaining, result) catch |err| {
-                keyed = keyClock(io, keyed);
-                self.engine.sent(conn, keyed, false);
-                return err;
-            };
-            keyed = keyClock(io, keyed);
-            self.engine.sent(conn, keyed, drained);
-        }
-        if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
+        return self.submit(io, transmits, result);
     }
 
     /// quiche reports the time left on its timer from its own clock read, so a timer key built on
     /// a clock read earlier in the turn lands early by the time the turn has run since.
-    /// Refresh the supplied timestamp after the burst, using the same I/O clock as the driver.
+    /// Refresh the supplied timestamp before each poll, using the same I/O clock as the driver.
     fn keyClock(io: std.Io, after: Engine.Now) Engine.Now {
         const read = std.Io.Clock.Timestamp.now(io, .awake);
         if (read.raw.nanoseconds > std.math.maxInt(u64) or !read.compare(.gt, after.monotonic)) return after;
         return .{ .monotonic = read, .wall = after.wall };
     }
 
-    /// Sends up to burst_per_connection datagrams of one connection into the shared batch.
-    /// Returns whether quiche reported nothing left to send.
-    fn burst(self: *Transport, io: std.Io, conn: types.ConnectionHandle, now: Engine.Now, remaining: *u32, result: *Progress) std.Io.Cancelable!bool {
-        var count: u16 = 0;
-        while (count < self.work_limits.burst_per_connection and remaining.* > 0) : (count += 1) {
-            if (self.batch_len == constants.send_batch_max) {
-                if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
-            }
-            const at = self.batch_len;
-            const sent = self.engine.sendOne(conn, now, &self.batch.buffers[at]) orelse return true;
-            assert(sent.bytes.len <= constants.datagram_size_max);
-            self.batch.outgoing[at] = .{ .to = sent.to, .bytes = sent.bytes, .from = sent.from };
-            self.batch.release_times[at] = sent.transmit_at_ns;
-            self.batch.owners[at] = conn;
-            self.batch_len += 1;
-            remaining.* -= 1;
-        }
-        return false;
+    fn appendToBatch(self: *Transport, transmit: Engine.Transmit) void {
+        const at = self.batch_len;
+        assert(at < constants.send_batch_max);
+        assert(transmit.datagram.bytes.len <= constants.datagram_size_max);
+        self.batch.outgoing[at] = .{ .to = transmit.datagram.to, .bytes = transmit.datagram.bytes, .from = transmit.datagram.from };
+        self.batch.release_times[at] = transmit.datagram.transmit_at_ns;
+        self.batch.owners[at] = transmit.conn;
+        self.batch_len += 1;
     }
 
     /// QUIC already accounts for produced packets as sent. Local pressure and transient routing failures on
     /// authenticated connections drop bytes for loss recovery; unreachable handshakes fail immediately.
-    fn submit(self: *Transport, io: std.Io, result: *Progress) ?SocketPair.SendError {
+    fn submit(self: *Transport, io: std.Io, transmits: *Engine.TransmitIterator, result: *Progress) ?SocketPair.SendError {
         const count = self.batch_len;
         if (count == 0) return null;
         defer self.batch_len = 0;
@@ -354,11 +332,14 @@ pub const Transport = struct {
             const owner = self.batch.owners[begin];
             var end = begin + 1;
             while (end < count and std.meta.eql(self.batch.owners[end], owner)) : (end += 1) {}
-            if (SocketPair.destinationUnreachable(err) and self.engine.peerId(owner) != null) {
-                for (self.batch.outgoing[begin..end]) |unsent| self.send_drops.add(.destination_unreachable, unsent.bytes.len);
-            } else {
-                first = first orelse err;
-                if (self.engine.failSend(owner)) result.send_failures += 1;
+            const failure: Engine.SendFailure = if (SocketPair.destinationUnreachable(err)) .destination_unreachable else .other;
+            switch (transmits.reportSendFailure(owner, failure)) {
+                .dropped => for (self.batch.outgoing[begin..end]) |unsent| self.send_drops.add(.destination_unreachable, unsent.bytes.len),
+                .closed => {
+                    first = first orelse err;
+                    result.send_failures += 1;
+                },
+                .already_closed => first = first orelse err,
             }
             begin = end;
         }
