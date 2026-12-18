@@ -28,7 +28,7 @@ pub const Router = struct {
 
     /// Leftover bytes remain borrowed until the next router pump. The selected
     /// handler must copy or consume them synchronously, including a coalesced FIN.
-    /// The selection echo is queued, not necessarily sent.
+    /// For a listener, the selection reply is queued in QUIC but may not have been sent.
     pub const Selection = struct { protocol: Protocol, leftover: []const u8, fin: bool };
     pub const Outcome = struct {
         stream: Engine.StreamHandle,
