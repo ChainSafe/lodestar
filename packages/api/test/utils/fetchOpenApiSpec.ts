@@ -3,6 +3,15 @@ import path from "node:path";
 import {fetch, retry} from "@lodestar/utils";
 import {OpenApiFile, OpenApiJson} from "./parseOpenApiSpec.js";
 
+/**
+ * Match `info.version` of exactly `version`, which release bundles may follow with
+ * a description such as `v5.0.0 - Ethereum Proof-of-Stake Consensus Specification v1.7.0`.
+ * Unlike `RegExp(version)`, `v5.0.0` does not match a cached `v5.0.0-beta.1`.
+ */
+export function matchSpecVersion(version: string): RegExp {
+  return RegExp(`^${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?: |$)`);
+}
+
 export async function fetchOpenApiSpec(openApiFile: OpenApiFile): Promise<OpenApiJson> {
   if (fs.existsSync(openApiFile.filepath)) {
     const openApiJson = JSON.parse(fs.readFileSync(openApiFile.filepath, "utf8")) as OpenApiJson;

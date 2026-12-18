@@ -4,7 +4,7 @@ import {beforeAll, describe, expect, it} from "vitest";
 import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {routes} from "../../../src/beacon/index.js";
 import {IgnoredProperty, runTestCheckAgainstSpec} from "../../utils/checkAgainstSpec.js";
-import {fetchOpenApiSpec} from "../../utils/fetchOpenApiSpec.js";
+import {fetchOpenApiSpec, matchSpecVersion} from "../../utils/fetchOpenApiSpec.js";
 import {OpenApiFile} from "../../utils/parseOpenApiSpec.js";
 // Import all testData and merge below
 import {testData as beaconTestData} from "./testData/beacon.js";
@@ -24,7 +24,7 @@ const version = "v5.0.0";
 const openApiFile: OpenApiFile = {
   url: `https://github.com/ethereum/beacon-APIs/releases/download/${version}/beacon-node-oapi.json`,
   filepath: path.join(__dirname, "../../../oapi-schemas/beacon-node-oapi.json"),
-  version: RegExp(version),
+  version: matchSpecVersion(version),
 };
 
 // Blinded block fixtures use slot 0, before Gloas.
