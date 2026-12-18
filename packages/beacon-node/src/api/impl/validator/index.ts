@@ -1120,11 +1120,15 @@ export function getValidatorApi(
           });
         }
 
-        if (candidates.length === 0) {
+        // A builder may have been banned while the builder API bids were validated
+        const eligibleCandidates = candidates.filter((candidate) =>
+          isBuilderEligible(candidate.signedBid.message.builderIndex)
+        );
+        if (eligibleCandidates.length === 0) {
           return null;
         }
 
-        const rankedCandidates = candidates.toSorted(compareBidCandidates);
+        const rankedCandidates = eligibleCandidates.toSorted(compareBidCandidates);
         for (const [index, candidate] of rankedCandidates.entries()) {
           logger.debug("Builder bid candidate", {
             slot,
