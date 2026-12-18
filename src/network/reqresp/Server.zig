@@ -243,7 +243,6 @@ fn reject(slot: *Server, code: u8, message: []const u8, now: Now) void {
     const request = &slot.request;
     assert(message.len <= request.inline_bytes.len);
     @memcpy(request.inline_bytes[0..message.len], message);
-    request.error_len = @intCast(message.len);
     request.io.decoding = false;
     slot.admission.rejected();
     slot.state = .serving;
@@ -407,7 +406,6 @@ pub fn respondError(slot: *Server, code: u8, message: []const u8, now: Now) void
     assert(constants.isErrorResult(code) and message.len <= codec.error_message_max);
     const request = &slot.request;
     @memcpy(request.inline_bytes[0..message.len], message);
-    request.error_len = @intCast(message.len);
     queueChunk(slot, code, null, request.inline_bytes[0..message.len], true, now);
 }
 

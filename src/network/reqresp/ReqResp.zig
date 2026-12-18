@@ -730,7 +730,6 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
             failed.peer_fault = fault;
             if (failed.reason == .peer_error) {
                 const len = failed.reason.peer_error.message_len;
-                assert(len == record.error_len);
                 @memcpy(failed.message[0..len], record.inline_bytes[0..len]);
             }
         },
