@@ -66,6 +66,6 @@ pub fn findValidatorIndex(
     if (index >= try state.validatorsCount()) return null;
     var validators = try state.validators();
     var validator: ct.izar.Validator.Type = undefined;
-    try validators.getValue(undefined, @intCast(index), &validator);
+    try validators.getValue(@intCast(index), &validator);
     return if (std.mem.eql(u8, &validator.pubkey, pubkey)) index else null;
 }

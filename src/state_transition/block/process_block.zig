@@ -159,7 +159,7 @@ pub fn processBlock(
             try gloas_withdrawals.processWithdrawals(fork, state, &result, diag);
         }
         step = "processExecutionPayloadBid";
-        try processExecutionPayloadBid(fork, allocator, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
+        try processExecutionPayloadBid(fork, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
     }
 
     timer = time.start(io);

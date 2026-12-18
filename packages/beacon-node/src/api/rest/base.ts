@@ -64,6 +64,29 @@ const SCHEMA_VALIDATION_ERROR_CODE = errorCodes.FST_ERR_VALIDATION().code;
  */
 const QUERY_STRING_ARRAY_LIMIT = NUMBER_OF_COLUMNS;
 
+type QuerystringSchema = {properties?: Record<string, {type?: unknown}>};
+
+/**
+ * `qs` splits on literal commas before decoding, so a percent-encoded comma (`%2C`, as sent by proxies that
+ * re-encode the query) remains inside a value. Split those in array params only, scalars may contain a comma.
+ * See https://github.com/ChainSafe/lodestar/issues/11205
+ */
+export function splitEncodedCommasInArrayParams(query: Record<string, unknown>, schema: QuerystringSchema): void {
+  for (const [key, def] of Object.entries(schema.properties ?? {})) {
+    const value = query[key];
+    if (def.type !== "array" || value === undefined) continue;
+    const values = Array.isArray(value) ? value : [value];
+    if (values.some((v) => typeof v === "string" && v.includes(","))) {
+      const split = values.flatMap((v) => (typeof v === "string" ? v.split(",") : [v]));
+      // `qs` only enforces `arrayLimit` on literal commas
+      if (split.length > QUERY_STRING_ARRAY_LIMIT) {
+        throw new ApiError(400, `${key} must NOT have more than ${QUERY_STRING_ARRAY_LIMIT} items`);
+      }
+      query[key] = split;
+    }
+  }
+}
+
 /**
  * REST API powered by `fastify` server.
  */
@@ -157,6 +180,13 @@ export class RestApiServer {
       const operationId = getOperationId(req);
       this.logger.debug(`Req ${req.id} ${req.ip} ${operationId}`);
       metrics?.requests.inc({operationId});
+    });
+
+    server.addHook("preValidation", async (req, _res) => {
+      const schema = req.routeOptions.schema?.querystring as QuerystringSchema | undefined;
+      if (schema && req.query && typeof req.query === "object") {
+        splitEncodedCommasInArrayParams(req.query as Record<string, unknown>, schema);
+      }
     });
 
     server.addHook("preHandler", async (req, _res) => {

@@ -437,7 +437,7 @@ test "Izar upgrade renames pending deposits and settles the payments of unregist
     var payments = try state.inner.get("builder_pending_payments");
     for ([_]u64{ 11, 0, 0 }, 0..) |amount, i| {
         var payment: ct.izar.BuilderPendingPayment.Type = undefined;
-        try payments.getValue(undefined, i, &payment);
+        try payments.getValue(i, &payment);
         try std.testing.expectEqual(amount, payment.withdrawal.amount);
     }
 }

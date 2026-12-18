@@ -114,7 +114,7 @@ const Chain = struct {
         signed.message.parent_root = parent_root;
         signed.message.body.graffiti[0] = graffiti;
         signed.message.body.execution_payload.timestamp = (try parent_state.state.genesisTime()) + slot * parent_state.config.chain.SECONDS_PER_SLOT;
-        const epoch = store_mod.computeEpochAtSlot(slot);
+        const epoch = state_transition.computeEpochAtSlot(slot);
         signed.message.body.execution_payload.prev_randao = (try state_transition.getRandaoMix(.electra, parent_state.state.castToFork(.electra), epoch)).*;
 
         const post_state = try state_transition.stateTransition(allocator, testing.io, parent_state, .{ .full_electra = signed }, .{
@@ -219,7 +219,7 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(a2_index)));
 
     const vote_slot = anchor_slot + 1;
-    const target: Checkpoint = .{ .epoch = store_mod.computeEpochAtSlot(vote_slot), .root = chain.anchor_root };
+    const target: Checkpoint = .{ .epoch = state_transition.computeEpochAtSlot(vote_slot), .root = chain.anchor_root };
     var indices = [_]u64{0};
     var vote = indexedAttestation(&indices, vote_slot, a2.root, target);
 
@@ -473,7 +473,7 @@ test "getHead keeps incremental vote weights equal to a full recount" {
                 const message = store.latestMessage(validator) orelse continue;
                 if (message.block != NO_BLOCK) break message;
             } else unreachable;
-            const target_epoch = store_mod.computeEpochAtSlot(kept_vote.slot);
+            const target_epoch = state_transition.computeEpochAtSlot(kept_vote.slot);
             const target_root = store.blockRoot(store.getCheckpointBlock(kept_vote.block, target_epoch).?);
             var repeat_indices = [_]u64{0};
             var repeat = indexedAttestation(&repeat_indices, kept_vote.slot, store.blockRoot(kept_vote.block), .{ .epoch = target_epoch, .root = target_root });

@@ -76,10 +76,8 @@ pub fn getPendingBalanceToWithdrawForBuilder(comptime fork: ForkSeq, state: *Bea
 
     var withdrawals = try state.inner.getReadonly("builder_pending_withdrawals");
     try withdrawals.commit();
-    const withdrawals_len = try withdrawals.length();
     var w_it = withdrawals.iteratorReadonly(0);
-    for (0..withdrawals_len) |_| {
-        const w = try w_it.nextValue();
+    while (try w_it.nextValue()) |w| {
         if (w.builder_index == builder_index) {
             pending_balance = try std.math.add(u64, pending_balance, w.amount);
         }
@@ -89,7 +87,7 @@ pub fn getPendingBalanceToWithdrawForBuilder(comptime fork: ForkSeq, state: *Bea
     const payments_len = ForkTypes(fork).BeaconState.getFieldType("builder_pending_payments").length;
     for (0..payments_len) |i| {
         var p: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-        try payments.getValue(undefined, i, &p);
+        try payments.getValue(i, &p);
         if (p.withdrawal.builder_index == builder_index) {
             pending_balance = try std.math.add(u64, pending_balance, p.withdrawal.amount);
         }
@@ -101,7 +99,7 @@ pub fn getPendingBalanceToWithdrawForBuilder(comptime fork: ForkSeq, state: *Bea
 pub fn canBuilderCoverBid(comptime fork: ForkSeq, state: *BeaconState(fork), builder_index: u64, bid_amount: u64) !bool {
     var builders = try state.inner.getReadonly("builders");
     var builder: ForkTypes(fork).Builder.Type = undefined;
-    try builders.getValue(undefined, builder_index, &builder);
+    try builders.getValue(builder_index, &builder);
 
     const pending_balance = try getPendingBalanceToWithdrawForBuilder(fork, state, builder_index);
     return isBidCovered(builder.balance, pending_balance, bid_amount);
@@ -115,7 +113,7 @@ pub fn isBidCovered(balance: u64, pending_balance: u64, bid_amount: u64) bool {
 pub fn getBuilderBidLimit(comptime fork: ForkSeq, state: *BeaconState(fork), builder_index: u64) !u64 {
     var builders = try state.inner.getReadonly("builders");
     var builder: ForkTypes(fork).Builder.Type = undefined;
-    try builders.getValue(undefined, builder_index, &builder);
+    try builders.getValue(builder_index, &builder);
 
     const pending_balance = try getPendingBalanceToWithdrawForBuilder(fork, state, builder_index);
     return (builder.balance -| pending_balance) / c.ETH_TO_GWEI;
@@ -124,7 +122,7 @@ pub fn getBuilderBidLimit(comptime fork: ForkSeq, state: *BeaconState(fork), bui
 pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, state: *BeaconState(fork), builder_index: u64) !void {
     var builders = try state.inner.get("builders");
     var builder: ForkTypes(fork).Builder.Type = undefined;
-    try builders.getValue(undefined, builder_index, &builder);
+    try builders.getValue(builder_index, &builder);
 
     if (builder.withdrawable_epoch != c.FAR_FUTURE_EPOCH) return;
 
@@ -135,12 +133,12 @@ pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, 
     try removeBuilderPqRegistration(fork, state, &builder.pubkey);
 }
 
-pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), pubkey: *const BLSPubkey) !?usize {
+pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, state: *BeaconState(fork), pubkey: *const BLSPubkey) !?usize {
     var builders = try state.inner.getReadonly("builders");
     const len = try builders.length();
     for (0..len) |i| {
         var b: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, i, &b);
+        try builders.getValue(i, &b);
         if (std.mem.eql(u8, &b.pubkey, pubkey)) return i;
     }
     return null;
@@ -148,7 +146,6 @@ pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, allocator: Allocator, st
 
 pub fn addBuilderToRegistry(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     state: *BeaconState(fork),
     pubkey: *const BLSPubkey,
     version: u8,
@@ -163,7 +160,7 @@ pub fn addBuilderToRegistry(
     var builder_index: ?usize = null;
     for (0..len) |i| {
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, i, &builder);
+        try builders.getValue(i, &builder);
         if (builder.withdrawable_epoch <= current_epoch and builder.balance == 0) {
             builder_index = i;
             break;
@@ -273,7 +270,7 @@ pub fn initializePtcWindow(
             try active.ensureTotalCapacity(allocator, count);
             var it = validators.iteratorReadonly(0);
             for (0..count) |i| {
-                const validator = try it.nextValuePtr();
+                const validator = (try it.nextValuePtr()).?;
                 if (isActiveValidator(validator, epoch)) active.appendAssumeCapacity(@intCast(i));
             }
             const indices = try active.toOwnedSlice(allocator);
@@ -311,7 +308,7 @@ pub fn getPayloadTimelinessCommittee(comptime fork: ForkSeq, config: *const Beac
     );
     const epoch_offset = epoch + 1 - current_epoch;
     var window = try state.inner.getReadonly("ptc_window");
-    try window.getValue(undefined, epoch_offset * preset.SLOTS_PER_EPOCH + slot % preset.SLOTS_PER_EPOCH, out);
+    try window.getValue(epoch_offset * preset.SLOTS_PER_EPOCH + slot % preset.SLOTS_PER_EPOCH, out);
 }
 
 test {
