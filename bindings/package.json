@@ -98,7 +98,7 @@
     }
   },
   "dependencies": {
-    "@chainsafe/zapi": "5.0.0"
+    "@chainsafe/zapi": "5.0.1"
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",
