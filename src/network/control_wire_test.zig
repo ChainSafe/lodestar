@@ -70,7 +70,7 @@ test "peer control wire independent exact metadata versions and hostile bounds" 
     @memcpy(bytes[0..25], &vector);
     bytes[16] = 0x10;
     try std.testing.expectError(
-        error.InvalidSyncnets,
+        error.InvalidEncoding,
         w.decodeMetadata(.metadata_v3, bytes[0..25], .{}),
     );
     bytes[16] = 9;
@@ -110,7 +110,7 @@ test "peer control bounded malformed input sweep preserves fixed scratch" {
             try std.testing.expectEqual(@as(u8, @intCast(bits)), metadata.syncnets);
         } else {
             try std.testing.expectError(
-                error.InvalidSyncnets,
+                error.InvalidEncoding,
                 w.decodeMetadata(.metadata_v2, scratch[0..17], fork),
             );
         }

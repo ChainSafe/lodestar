@@ -120,9 +120,6 @@ pub fn decodeMetadata(protocol: Protocol, bytes: []const u8, fork: t.ForkContext
 
 fn decodeMetadataType(comptime Schema: type, bytes: []const u8) Error!t.Metadata {
     if (bytes.len != Schema.fixed_size) return error.InvalidLength;
-    if (@hasField(Schema.Type, "syncnets")) {
-        if (bytes[16] & 0xf0 != 0) return error.InvalidSyncnets;
-    }
     var value: Schema.Type = undefined;
     Schema.bytes.toValue(bytes, &value) catch return error.InvalidEncoding;
     return .{
