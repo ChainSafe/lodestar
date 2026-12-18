@@ -8,6 +8,7 @@ const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 const packet = @import("wire/packet.zig");
+const hexBytes = test_support.hexBytes;
 
 const channelConfig = test_support.channelConfig;
 
@@ -161,9 +162,9 @@ const VectorNode = struct {
         expected: [constants.whoareyou_packet_size]u8,
     ) !void {
         var out: [constants.packet_size_max]u8 = undefined;
-        var scripted = ScriptedRandom{ .bytes = &(@as([16]u8, @splat(0)) ++ hexBytes(16, "0102030405060708090a0b0c0d0e0f10")) };
+        var scripted = ScriptedRandom{ .bytes = &(@as([16]u8, @splat(0)) ++ hexBytes("0102030405060708090a0b0c0d0e0f10").*) };
         const random = scripted.interface();
-        const nonce = hexBytes(12, "0102030405060708090a0b0c");
+        const nonce = hexBytes("0102030405060708090a0b0c").*;
         _ = try self.channel.challenge(&out, vector_peer_a, &nonce, known, random, 0);
         try std.testing.expectEqual(expected, self.channel.sessions.findChallenge(vector_peer_a).?.data);
     }
@@ -706,11 +707,10 @@ test "stale handshake ENR still requires a valid signature before known identity
 test "official ordinary PING vector authenticates through an installed session" {
     // Vectors from go-ethereum p2p/discover/v5wire/testdata.
     const raw = hexBytes(
-        95,
         "00000000000000000000000000000000088b3d4342774649325f313964a39e55" ++
             "ea96c005ad52be8c7560413a7008f16c9e6d2f43bbea8814a546b7409ce783d3" ++
             "4c4f53245d08dab84102ed931f66d1492acb308fa1c6715b9d139b81acbdcc",
-    );
+    ).*;
     var node: VectorNode = undefined;
     try node.init();
     defer node.deinit();
@@ -726,24 +726,22 @@ test "official ordinary PING vector authenticates through an installed session" 
 test "official WHOAREYOU vector yields its challenge data and sequence" {
     // Vectors from go-ethereum p2p/discover/v5wire/testdata.
     const raw = hexBytes(
-        63,
         "00000000000000000000000000000000088b3d434277464933a1ccc59f5967ad" ++
             "1d6035f15e528627dde75cd68292f9e6c27d6b66c8100a873fcbaed4e16b8d",
-    );
+    ).*;
     var node: VectorNode = undefined;
     try node.init();
     defer node.deinit();
     const decoded = try packet.decode(&raw, &node.channel.local_record.node_id, &node.scratch.associated_data);
     try std.testing.expect(decoded.form == .whoareyou);
     try std.testing.expectEqualSlices(u8, &vectorChallengeData(0), decoded.associated_data);
-    try std.testing.expectEqual(hexBytes(12, "0102030405060708090a0b0c"), decoded.nonce);
+    try std.testing.expectEqual(hexBytes("0102030405060708090a0b0c").*, decoded.nonce);
     try std.testing.expectEqual(@as(u64, 0), decoded.form.whoareyou.enr_sequence);
 }
 
 test "official handshake vector with ENR authenticates an unknown sender" {
     // Vectors from go-ethereum p2p/discover/v5wire/testdata.
     const raw = hexBytes(
-        321,
         "00000000000000000000000000000000088b3d4342774649305f313964a39e55" ++
             "ea96c005ad539c8c7560413a7008f16c9e6d2f43bbea8814a546b7409ce783d3" ++
             "4c4f53245d08da4bb23698868350aaad22e3ab8dd034f548a1c43cd246be9856" ++
@@ -755,7 +753,7 @@ test "official handshake vector with ENR authenticates an unknown sender" {
             "80d443972213342d04b9048fc3b1d5fcb1df0f822152eced6da4d3f6df27e70e" ++
             "4539717307a0208cd208d65093ccab5aa596a34d7511401987662d8cf62b1394" ++
             "71",
-    );
+    ).*;
     var node: VectorNode = undefined;
     try node.init();
     defer node.deinit();
@@ -803,25 +801,23 @@ test "official handshake vector without ENR is rejected when no identity is know
     try std.testing.expectEqual(@as(usize, 0), node.channel.sessions.sessions.count());
 }
 
-const vector_key_a = hexBytes(32, "eef77acb6c6a6eebc5b363a475ac583ec7eccdb42b6481424c60f59aa326547f");
-const vector_key_b = hexBytes(32, "66fb62bfbd66b9177a138c1e5cddbe4f7c30c343e94e68df8769459cb1cde628");
-const vector_id_a = hexBytes(32, "aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb");
-const vector_id_b = hexBytes(32, "bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9");
+const vector_key_a = hexBytes("eef77acb6c6a6eebc5b363a475ac583ec7eccdb42b6481424c60f59aa326547f").*;
+const vector_key_b = hexBytes("66fb62bfbd66b9177a138c1e5cddbe4f7c30c343e94e68df8769459cb1cde628").*;
+const vector_id_a = hexBytes("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb").*;
+const vector_id_b = hexBytes("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9").*;
 const vector_peer_a: types.Endpoint = .{ .node_id = vector_id_a, .address = loopback(1, 30_303) };
 
 fn vectorChallengeData(sequence: u8) [constants.whoareyou_packet_size]u8 {
     var data = hexBytes(
-        constants.whoareyou_packet_size,
         "000000000000000000000000000000006469736376350001010102030405060708090a0b0c00180102030405060708090a0b0c0d0e0f10" ++
             "0000000000000000",
-    );
+    ).*;
     data[constants.whoareyou_packet_size - 1] = sequence;
     return data;
 }
 
 fn vectorHandshakeWithoutRecord() [194]u8 {
     return hexBytes(
-        194,
         "00000000000000000000000000000000088b3d4342774649305f313964a39e55" ++
             "ea96c005ad521d8c7560413a7008f16c9e6d2f43bbea8814a546b7409ce783d3" ++
             "4c4f53245d08da4bb252012b2cba3f4f374a90a75cff91f142fa9be3e0a5f3ef" ++
@@ -829,7 +825,7 @@ fn vectorHandshakeWithoutRecord() [194]u8 {
             "a776b21301f8b65efd5796706adff216ab862a9186875f9494150c4ae06fa4d1" ++
             "f0396c93f215fa4ef524f1eadf5f0f4126b79336671cbcf7a885b1f8bd2a5d83" ++
             "9cf8",
-    );
+    ).*;
 }
 
 fn expectVectorPing(authenticated: Channel.Authenticated, sequence: u64) !void {
@@ -839,12 +835,6 @@ fn expectVectorPing(authenticated: Channel.Authenticated, sequence: u64) !void {
     try std.testing.expect(decoded == .ping);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1 }, decoded.ping.request_id.slice());
     try std.testing.expectEqual(sequence, decoded.ping.enr_sequence);
-}
-
-fn hexBytes(comptime length: usize, comptime encoded: []const u8) [length]u8 {
-    var result: [length]u8 = undefined;
-    _ = std.fmt.hexToBytes(&result, encoded) catch unreachable;
-    return result;
 }
 
 fn fixedRandom(comptime value: u8) std.Random {

@@ -3,6 +3,7 @@ const crypto = @import("crypto.zig");
 const enr = @import("enr.zig");
 const types = @import("../types.zig");
 const rlp = @import("../wire/rlp.zig");
+const hexBytes = @import("../test_support.zig").hexBytes;
 
 // A record list prefix of two bytes and the 66-byte signature item precede the signed content.
 const signed_content_offset = 68;
@@ -45,9 +46,8 @@ test "EIP-778 record validates signature identity and endpoint" {
         "Y0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8";
     const record = try enr.Record.initText(text);
     const expected_id = hexBytes(
-        32,
         "a448f24c6d18e575453db13171562b71999873db5b286df957af199ec94617f7",
-    );
+    ).*;
     try std.testing.expectEqual(@as(u64, 1), record.sequence);
     try std.testing.expectEqual(expected_id, record.node_id);
     for (record.bytes[record.length..]) |byte| {
@@ -112,12 +112,6 @@ test "EIP-778 record creation round-trips IPv4 and IPv6 endpoints" {
     );
 }
 
-fn hexBytes(comptime length: usize, comptime encoded: []const u8) [length]u8 {
-    var result: [length]u8 = undefined;
-    _ = std.fmt.hexToBytes(&result, encoded) catch unreachable;
-    return result;
-}
-
 test "ENR generic fields preserve signed extensions and exact record boundary" {
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const public_key = key.public_key.toCompressedSec1();
@@ -172,7 +166,7 @@ test "ENR mapped IPv6 remains signed content but is not an operational endpoint"
 }
 
 test "ENR verified record accepts signed unknown list value without nested RLP validation" {
-    const bytes = hexBytes(122, "f878b840814e3ece4bf074b9bacac98322a3e4b6fe737c48105d59cf7a756fdf21e0cf9b6a0af549bad074a4c16948d4caa6d8d8529d383be1cc0d7bdbaa16d975c697380182696482763489736563703235366b31a102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee578c1ff");
+    const bytes = hexBytes("f878b840814e3ece4bf074b9bacac98322a3e4b6fe737c48105d59cf7a756fdf21e0cf9b6a0af549bad074a4c16948d4caa6d8d8529d383be1cc0d7bdbaa16d975c697380182696482763489736563703235366b31a102c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee578c1ff").*;
     const record = try enr.Record.init(&bytes);
     try std.testing.expectEqualSlices(u8, &.{ 0xc1, 0xff }, record.field("x").?);
 }
@@ -197,7 +191,7 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
     const eth2 = try enr.Record.initText("enr:-KK4QH0RsNJmIG0EX9LSnVxMvg-CAOr3ZFF92hunU63uE7wcYBjG1cFbUTvEa5G_4nDJkRhUq9q2ck9xY-VX1RtBsruBtIRldGgykIL0pysBABAg__________-CaWSCdjSCaXCEEnXQ0YlzZWNwMjU2azGhA1grTzOdMgBvjNrk-vqWtTZsYQIi0QawrhoZrsn5Hd56g3RjcIIjKIN1ZHCCIyg");
     try std.testing.expectEqual(@as(u64, 180), eth2.sequence);
     try std.testing.expectEqual(try address("18.117.208.209", 9000), eth2.endpoint().?);
-    try std.testing.expectEqualSlices(u8, &hexBytes(16, "82f4a72b01001020ffffffffffffffff"), (try eth2.fieldBytes("eth2")).?);
+    try std.testing.expectEqualSlices(u8, &hexBytes("82f4a72b01001020ffffffffffffffff").*, (try eth2.fieldBytes("eth2")).?);
 
     const quic = try enr.Record.initText("enr:-MS4QEyTlybz9KMHKN7pXHOvlD8Q1muUXN7mbeUCPjSyKOEYScKDpmkaxxuE8DOC-YlCIqweCQpEw8uLG4s4z0huDAEUh2F0dG5ldHOIAAAAAAAGAACEZXRoMpBprg6ZBQFwAP__________gmlkgnY0gmlwhIjzqrKEcXVpY4IjKYlzZWNwMjU2azGhA-tFvPZaDfibme3y3o9xderqssFhY1Pnjw6AwqwreQz7iHN5bmNuZXRzAIN0Y3CCIyiDdWRwgiMo");
     try std.testing.expectEqual(@as(u64, 20), quic.sequence);
@@ -207,13 +201,13 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
     const attnets = try enr.Record.initText("enr:-LK4QH1xnjotgXwg25IDPjrqRGFnH1ScgNHA3dv1Z8xHCp4uP3N3Jjl_aYv_WIxQRdwZvSukzbwspXZ7JjpldyeVDzMCh2F0dG5ldHOIAAAAAAAAAACEZXRoMpB53wQoAAAQIP__________gmlkgnY0gmlwhIe1te-Jc2VjcDI1NmsxoQOkcGXqbCJYbcClZ3z5f6NWhX_1YPFRYRRWQpJjwSHpVIN0Y3CCIyiDdWRwgiMo");
     try std.testing.expectEqual(@as(u64, 2), attnets.sequence);
     try std.testing.expectEqual(try address("135.181.181.239", 9000), attnets.endpoint().?);
-    try std.testing.expectEqualSlices(u8, &hexBytes(16, "79df042800001020ffffffffffffffff"), (try attnets.fieldBytes("eth2")).?);
-    try std.testing.expectEqualSlices(u8, &hexBytes(8, "0000000000000000"), (try attnets.fieldBytes("attnets")).?);
+    try std.testing.expectEqualSlices(u8, &hexBytes("79df042800001020ffffffffffffffff").*, (try attnets.fieldBytes("eth2")).?);
+    try std.testing.expectEqualSlices(u8, &hexBytes("0000000000000000").*, (try attnets.fieldBytes("attnets")).?);
 
-    const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
+    const key_pair = try crypto.keyPairFromSecret(&hexBytes("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291").*);
     const public_key = key_pair.public_key.toCompressedSec1();
     const eth = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
-        .{ .key = "eth", .value = .{ .raw = &hexBytes(8, "c7c6847a739ef180") } },
+        .{ .key = "eth", .value = .{ .raw = &hexBytes("c7c6847a739ef180").* } },
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 127, 0, 0, 1 } } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
@@ -225,19 +219,19 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
     try std.testing.expectEqualSlices(u8, decoded.slice()[signed_content_offset..], eth.slice()[signed_content_offset..]);
     _ = try enr.Record.init(eth.slice());
     try std.testing.expectEqual(@as(u64, 1), decoded.sequence);
-    try std.testing.expectEqualSlices(u8, &hexBytes(8, "c7c6847a739ef180"), decoded.field("eth").?);
+    try std.testing.expectEqualSlices(u8, &hexBytes("c7c6847a739ef180").*, decoded.field("eth").?);
     try std.testing.expectEqual(null, decoded.endpoint());
 }
 
 // Record from sigp/discv5 src/rpc.rs test_large_enr_hex_data.
 test "Lighthouse record of 286 bytes exposes both endpoints and list-valued fields" {
-    const bytes = hexBytes(286, "f9011bb840f986dbbaaf794e76c2dcd945e01686a6566409b4cf6ab2690fcdd347e958d35c2846bf61a001486623b6c805525e73a534212d313021c29b02bd0d85e799b8b9820162876174746e657473880080010000000000836367630986636c69656e74d18a4c69676874686f75736585372e312e30846574683290ce852d7070202361ffffffffffffffff8269648276348269708492be185a83697036902a03b0c0000200f000000000ca96f001836e666484ce852d70847175696382232985717569633682232989736563703235366b31a102463c7e28da88f61941e66ae44dd6d38a27f107ca2106158746b7d7f47eb765278873796e636e6574730f837463708223288474637036822328837564708223288475647036822328");
+    const bytes = hexBytes("f9011bb840f986dbbaaf794e76c2dcd945e01686a6566409b4cf6ab2690fcdd347e958d35c2846bf61a001486623b6c805525e73a534212d313021c29b02bd0d85e799b8b9820162876174746e657473880080010000000000836367630986636c69656e74d18a4c69676874686f75736585372e312e30846574683290ce852d7070202361ffffffffffffffff8269648276348269708492be185a83697036902a03b0c0000200f000000000ca96f001836e666484ce852d70847175696382232985717569633682232989736563703235366b31a102463c7e28da88f61941e66ae44dd6d38a27f107ca2106158746b7d7f47eb765278873796e636e6574730f837463708223288474637036822328837564708223288475647036822328").*;
     const record = try enr.Record.init(&bytes);
     try std.testing.expectEqual(@as(u64, 354), record.sequence);
     const endpoints = record.endpoints();
     try std.testing.expectEqual(try address("146.190.24.90", 9000), endpoints[0].?);
     try std.testing.expectEqual(try address("2a03:b0c0:2:f0::ca96:f001", 9000), endpoints[1].?);
-    try std.testing.expectEqualSlices(u8, &hexBytes(18, "d18a4c69676874686f75736585372e312e30"), record.field("client").?);
+    try std.testing.expectEqualSlices(u8, &hexBytes("d18a4c69676874686f75736585372e312e30").*, record.field("client").?);
 }
 
 // Record from @chainsafe/enr test/unit/enr.test.ts.
@@ -245,21 +239,21 @@ test "eth2 field of a signed record reads back as its raw bytes" {
     const record = try enr.Record.initText("enr:-Ku4QMh15cIjmnq-co5S3tYaNXxDzKTgj0ufusA-QfZ66EWHNsULt2kb0eTHoo1Dkjvvf6CAHDS1Di-htjiPFZzaIPcLh2F0dG5ldHOIAAAAAAAAAACEZXRoMpD2d10HAAABE________x8AgmlkgnY0gmlwhHZFkMSJc2VjcDI1NmsxoQIWSDEWdHwdEA3Lw2B_byeFQOINTZ0GdtF9DBjes6JqtIN1ZHCCIyg");
     try std.testing.expectEqual(@as(u64, 11), record.sequence);
     try std.testing.expectEqual(try address("118.69.144.196", 9000), record.endpoint().?);
-    try std.testing.expectEqualSlices(u8, &hexBytes(16, "f6775d0700000113ffffffffffff1f00"), (try record.fieldBytes("eth2")).?);
+    try std.testing.expectEqualSlices(u8, &hexBytes("f6775d0700000113ffffffffffff1f00").*, (try record.fieldBytes("eth2")).?);
 }
 
 test "EIP-778 example key signs the content of the example record" {
-    const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
+    const key_pair = try crypto.keyPairFromSecret(&hexBytes("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291").*);
     const record = try enr.Record.initTrusted(&key_pair, 1, .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 30_303 } });
     const example = try enr.Record.initText("enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOonrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPKY0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8");
     try std.testing.expectEqualSlices(u8, example.slice()[signed_content_offset..], record.slice()[signed_content_offset..]);
     _ = try enr.Record.init(record.slice());
-    try std.testing.expectEqual(hexBytes(33, "03ca634cae0d49acb401d8a4c6b6fe8c55b70d115bf400769cc1400f3258cd3138"), record.public_key);
-    try std.testing.expectEqual(hexBytes(32, "a448f24c6d18e575453db13171562b71999873db5b286df957af199ec94617f7"), record.node_id);
+    try std.testing.expectEqual(hexBytes("03ca634cae0d49acb401d8a4c6b6fe8c55b70d115bf400769cc1400f3258cd3138").*, record.public_key);
+    try std.testing.expectEqual(hexBytes("a448f24c6d18e575453db13171562b71999873db5b286df957af199ec94617f7").*, record.node_id);
 }
 
 test "decode rejects validly signed records with unsorted, duplicate or malformed keys" {
-    const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "5d2908f3f09ea1ff2e327c3f623159639b00af406e9009de5fd4b910fc34049d"));
+    const key_pair = try crypto.keyPairFromSecret(&hexBytes("5d2908f3f09ea1ff2e327c3f623159639b00af406e9009de5fd4b910fc34049d").*);
     const public_key = key_pair.public_key.toCompressedSec1();
     const uncompressed = try crypto.uncompressedPublicKey(&public_key);
     var long_key: [67]u8 = undefined;
@@ -322,7 +316,7 @@ test "decode rejects malformed RLP, empty text and invalid base64" {
 
 // Cases from @chainsafe/enr enr.test.ts and Consensys/discovery IdentitySchemaV4InterpreterTest.java.
 test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
-    const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
+    const key_pair = try crypto.keyPairFromSecret(&hexBytes("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291").*);
     const public_key = key_pair.public_key.toCompressedSec1();
     const port_cases = [_]struct { udp: []const u8, port: ?u16 }{
         .{ .udp = &.{80}, .port = 80 },
@@ -349,7 +343,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
 
     const ip6_with_udp = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
-        .{ .key = "ip6", .value = .{ .bytes = &hexBytes(16, "20010db8000000000000000000000001") } },
+        .{ .key = "ip6", .value = .{ .bytes = &hexBytes("20010db8000000000000000000000001").* } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
         .{ .key = "tcp6", .value = .{ .uint = 100 } },
         .{ .key = "udp", .value = .{ .uint = 30_303 } },
@@ -386,7 +380,7 @@ test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     const ip6_zero_port = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &.{ 192, 0, 2, 1 } } },
-        .{ .key = "ip6", .value = .{ .bytes = &hexBytes(16, "20010db8000000000000000000000001") } },
+        .{ .key = "ip6", .value = .{ .bytes = &hexBytes("20010db8000000000000000000000001").* } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
         .{ .key = "udp", .value = .{ .uint = 9000 } },
         .{ .key = "udp6", .value = .{ .uint = 0 } },

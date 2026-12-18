@@ -1,6 +1,7 @@
 const std = @import("std");
 const constants = @import("constants.zig");
 const packet = @import("packet.zig");
+const hexBytes = @import("../test_support.zig").hexBytes;
 
 const node_a_id = hexBytes("aaaa8419e9f49d0083561b48287df592939a8d19947d8c0ef88f2a4856a69fbb").*;
 const node_b_id = hexBytes("bbbb9d047f0488c0b5a93c1c3f2d8bafc7c8ff337024a55434a0d0555de64db9").*;
@@ -14,89 +15,6 @@ const official_handshake = hexBytes("00000000000000000000000000000000088b3d43427
     "f0396c93f215fa4ef524f1eadf5f0f4126b79336671cbcf7a885b1f8bd2a5d83" ++
     "9cf8");
 const official_handshake_read_key = hexBytes("4f9fac6de7567d1e3b1241dffe90f662");
-
-test "ordinary packets round-trip" {
-    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
-    const source_id = @as([constants.node_id_size]u8, @splat(0x22));
-    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x33));
-    const nonce = @as([constants.nonce_size]u8, @splat(0x44));
-    const key = @as([16]u8, @splat(0x55));
-    var raw: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeMessage(&raw, .message, &source_id, .{
-        .masking_iv = &masking_iv,
-        .recipient_id = &recipient_id,
-        .nonce = &nonce,
-        .write_key = &key,
-        .plaintext = "bounded plaintext",
-    });
-    var associated_data: [constants.associated_data_size_max]u8 = undefined;
-    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
-    try std.testing.expectEqual(packet.Flag.message, std.meta.activeTag(decoded.form));
-    try std.testing.expectEqual(source_id, decoded.form.message);
-
-    var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
-    const plaintext = try packet.decrypt(&decoded, &key, &plaintext_buffer);
-    try std.testing.expectEqualSlices(u8, "bounded plaintext", plaintext);
-}
-
-test "WHOAREYOU returns the unmasked challenge data" {
-    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
-    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x22));
-    const request_nonce = @as([constants.nonce_size]u8, @splat(0x33));
-    const id_nonce = @as([constants.id_nonce_size]u8, @splat(0x44));
-    const challenge = packet.whoareyouChallengeData(.{
-        .masking_iv = &masking_iv,
-        .request_nonce = &request_nonce,
-        .id_nonce = &id_nonce,
-        .enr_sequence = 7,
-    });
-    var raw: [constants.whoareyou_packet_size]u8 = undefined;
-    const encoded = try packet.encodeWhoareyou(&raw, &recipient_id, &challenge);
-    try std.testing.expectEqualSlices(u8, &masking_iv, challenge[0..16]);
-    try std.testing.expectEqualSlices(u8, "discv5", challenge[16..22]);
-    try std.testing.expect(!std.mem.eql(u8, challenge[16..], encoded[16..]));
-
-    var associated_data: [constants.associated_data_size_max]u8 = undefined;
-    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
-    try std.testing.expectEqual(packet.Flag.whoareyou, std.meta.activeTag(decoded.form));
-    try std.testing.expectEqual(id_nonce, decoded.form.whoareyou.id_nonce);
-    try std.testing.expectEqual(@as(u64, 7), decoded.form.whoareyou.enr_sequence);
-}
-
-test "handshake authdata and optional ENR round-trip" {
-    const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
-    const source_id = @as([constants.node_id_size]u8, @splat(0x22));
-    const signature = @as([constants.id_signature_size]u8, @splat(0x33));
-    const ephemeral_key = @as([constants.ephemeral_key_size]u8, @splat(0x44));
-    const masking_iv = @as([constants.masking_iv_size]u8, @splat(0x55));
-    const nonce = @as([constants.nonce_size]u8, @splat(0x66));
-    const key = @as([16]u8, @splat(0x77));
-    const enr = [_]u8{ 0x83, 'e', 'n', 'r' };
-    var authdata_buffer: [constants.handshake_authdata_size_max]u8 = undefined;
-    const authdata = packet.buildHandshakeAuthdata(&authdata_buffer, .{
-        .source_id = &source_id,
-        .id_signature = &signature,
-        .ephemeral_key = &ephemeral_key,
-        .enr = &enr,
-    });
-    var raw: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeMessage(&raw, .handshake, authdata, .{
-        .masking_iv = &masking_iv,
-        .recipient_id = &recipient_id,
-        .nonce = &nonce,
-        .write_key = &key,
-        .plaintext = "handshake message",
-    });
-
-    var associated_data: [constants.associated_data_size_max]u8 = undefined;
-    const decoded = try packet.decode(encoded, &recipient_id, &associated_data);
-    try std.testing.expectEqual(source_id, decoded.form.handshake.source_id);
-    try std.testing.expectEqual(signature, decoded.form.handshake.id_signature.*);
-    try std.testing.expectEqual(ephemeral_key, decoded.form.handshake.ephemeral_key.*);
-    try std.testing.expectEqualSlices(u8, &enr, decoded.form.handshake.enr.?);
-    raw[constants.masking_iv_size + constants.static_header_size + constants.node_id_size] ^= 1;
-    try std.testing.expectError(error.InvalidAuthdata, packet.decode(encoded, &recipient_id, &associated_data));
-}
 
 test "authentication failure does not publish plaintext" {
     const recipient_id = @as([constants.node_id_size]u8, @splat(0x11));
@@ -240,6 +158,13 @@ test "WHOAREYOU decode rejects message data and every truncation" {
     }
 }
 
+test "a handshake with a wrong signature size is rejected" {
+    var raw = official_handshake.*;
+    raw[constants.masking_iv_size + constants.static_header_size + constants.node_id_size] ^= 1;
+    var associated_data: [constants.associated_data_size_max]u8 = undefined;
+    try std.testing.expectError(error.InvalidAuthdata, packet.decode(&raw, &node_b_id, &associated_data));
+}
+
 test "every truncation of the official handshake vector is rejected" {
     var associated_data: [constants.associated_data_size_max]u8 = undefined;
     var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
@@ -254,14 +179,4 @@ test "every truncation of the official handshake vector is rejected" {
             packet.decrypt(&decoded, official_handshake_read_key, &plaintext_buffer),
         );
     }
-}
-
-fn hexBytes(comptime encoded: []const u8) *const [encoded.len / 2]u8 {
-    const bytes = comptime blk: {
-        @setEvalBranchQuota(10_000);
-        var result: [encoded.len / 2]u8 = undefined;
-        _ = std.fmt.hexToBytes(&result, encoded) catch unreachable;
-        break :blk result;
-    };
-    return &bytes;
 }

@@ -186,3 +186,13 @@ pub fn channelConfig() SessionStore.Config {
         .session_idle_timeout_ms = 1_000,
     };
 }
+
+pub fn hexBytes(comptime encoded: []const u8) *const [encoded.len / 2]u8 {
+    const bytes = comptime blk: {
+        @setEvalBranchQuota(10_000);
+        var result: [encoded.len / 2]u8 = undefined;
+        _ = std.fmt.hexToBytes(&result, encoded) catch unreachable;
+        break :blk result;
+    };
+    return &bytes;
+}
