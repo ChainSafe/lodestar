@@ -9,6 +9,7 @@ import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {
+  computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getBlockProposerSignatureSet,
   interopSecretKey,
@@ -1636,7 +1637,18 @@ describe("UnknownBlockSync", () => {
         });
       };
 
-      return {svc, emitter, connect, processBlock, reportPeer, verifySignatureSets};
+      const pendingBlocks = (svc as unknown as {pendingBlocks: Map<string, BlockInputSyncCacheItem>}).pendingBlocks;
+      return {
+        svc,
+        emitter,
+        connect,
+        processBlock,
+        reportPeer,
+        verifySignatureSets,
+        seenBlockInputCache,
+        network,
+        pendingBlocks,
+      };
     }
 
     beforeEach(() => {
@@ -1645,6 +1657,81 @@ describe("UnknownBlockSync", () => {
 
     afterEach(() => {
       vi.useRealTimers();
+    });
+
+    it("bans the root of a downloaded block over the blob limit without asking another peer", async () => {
+      const peers = await Promise.all([getRandPeerIdStr(), getRandPeerIdStr()]);
+      const generated = generateFuluBlock().block;
+      const limit = fuluConfig.getMaxBlobsPerBlock(computeEpochAtSlot(generated.message.slot));
+      generated.message.body.blobKzgCommitments = Array.from({length: limit + 1}, () => new Uint8Array(48));
+      const block = ssz.fulu.SignedBeaconBlock.clone(generated);
+      const rootHex = toRootHex(ssz.fulu.BeaconBlock.hashTreeRoot(block.message));
+      const {svc, emitter, connect, processBlock, reportPeer, network, pendingBlocks} = setupColumnTest(
+        block,
+        new Map()
+      );
+
+      try {
+        for (const peer of peers) connect(peer);
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peers[0], source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(network.sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+          vi.mocked(network.sendBeaconBlocksByRoot).mock.calls[0][0],
+          PeerAction.LowToleranceError,
+          DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
+        );
+        expect(pendingBlocks.has(rootHex)).toBe(false);
+
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peers[1], source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(network.sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(pendingBlocks.has(rootHex)).toBe(false);
+        expect(processBlock).not.toHaveBeenCalled();
+      } finally {
+        svc.close();
+      }
+    });
+
+    it("imports a pending block once gossip completes its data during a retry backoff", async () => {
+      const peer = await getRandPeerIdStr();
+      const {block, rootHex, columns} = generateFuluBlock();
+      // No peer has the columns yet, so the download fails and is retried after a backoff
+      const {svc, emitter, connect, processBlock, seenBlockInputCache} = setupColumnTest(block, new Map());
+
+      try {
+        connect(peer);
+        const blockInput = seenBlockInputCache.getByBlock({
+          blockRootHex: rootHex,
+          block,
+          source: BlockInputSource.gossip,
+          seenTimestampSec: Date.now() / 1000,
+          peerIdStr: peer,
+        });
+        emitter.emit(ChainEvent.incompleteBlockInput, {blockInput, peer, source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+
+        for (const columnSidecar of columns.filter((column) => sampledColumns.includes(column.index))) {
+          seenBlockInputCache.getByColumn({
+            blockRootHex: rootHex,
+            columnSidecar,
+            source: BlockInputSource.gossip,
+            seenTimestampSec: Date.now() / 1000,
+            peerIdStr: peer,
+          });
+        }
+        expect(blockInput.hasBlockAndAllData()).toBe(true);
+        expect(processBlock).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(12_000);
+
+        expect(processBlock).toHaveBeenCalledOnce();
+        expect(processBlock.mock.calls[0][0]).toBe(blockInput);
+      } finally {
+        svc.close();
+      }
     });
 
     it("reports a peer serving columns with an invalid KZG proof and imports the root from another peer", async () => {
@@ -1755,7 +1842,8 @@ describe("UnknownBlockSync", () => {
     function setupSupernodeSyncTest(
       block: SignedBeaconBlock<ForkName.fulu>,
       columns: fulu.DataColumnSidecar[],
-      peerCustody: Map<PeerIdStr, number[]>
+      peerCustody: Map<PeerIdStr, number[]>,
+      {parentKnown = true}: {parentKnown?: boolean} = {}
     ) {
       const emitter = new ChainEventEmitter();
       const networkEvents = new NetworkEventBus();
@@ -1806,8 +1894,9 @@ describe("UnknownBlockSync", () => {
         clock,
         genesisTime: 0,
         forkChoice: {
-          hasBlockHex: (root: string) => root === parentRootHex,
-          getBlockHexDefaultStatus: (root: string) => (root === parentRootHex ? ({slot: 0} as ProtoBlock) : null),
+          hasBlockHex: (root: string) => parentKnown && root === parentRootHex,
+          getBlockHexDefaultStatus: (root: string) =>
+            parentKnown && root === parentRootHex ? ({slot: 0} as ProtoBlock) : null,
           hasPayloadHexUnsafe: () => false,
           getFinalizedBlock: () => ({slot: 0}) as ProtoBlock,
         } as unknown as IForkChoice,
@@ -1838,7 +1927,14 @@ describe("UnknownBlockSync", () => {
         });
       }
 
-      return {svc, emitter, processBlock, triggerColumnReconstruction, sendDataColumnSidecarsByRoot};
+      return {
+        svc,
+        emitter,
+        processBlock,
+        triggerColumnReconstruction,
+        sendDataColumnSidecarsByRoot,
+        seenBlockInputCache,
+      };
     }
 
     beforeEach(() => {
@@ -1905,6 +2001,106 @@ describe("UnknownBlockSync", () => {
         expect(sendDataColumnSidecarsByRoot.mock.calls.map(([peer]) => peer)).toEqual([firstPeer, secondPeer]);
         expect(triggerColumnReconstruction).toHaveBeenCalledExactlyOnceWith(processBlock.mock.calls[0][0]);
       } finally {
+        svc.close();
+      }
+    });
+
+    it("does not fetch a block with half its columns again while the request for the rest is in flight", async () => {
+      const [firstPeer, secondPeer] = await Promise.all([getRandPeerIdStr(), getRandPeerIdStr()]);
+      const {block, rootHex, columns} = generateFuluBlock();
+      const {svc, emitter, triggerColumnReconstruction, sendDataColumnSidecarsByRoot} = setupSupernodeSyncTest(
+        block,
+        columns,
+        new Map([
+          [firstPeer, firstHalf],
+          [secondPeer, secondHalf],
+        ]),
+        // A block marked downloaded stays in BlockInputSync instead of being imported
+        {parentKnown: false}
+      );
+      const serveColumns = sendDataColumnSidecarsByRoot.getMockImplementation();
+      let failRequests: (() => void) | undefined;
+      const requestsFail = new Promise<void>((resolve) => {
+        failRequests = resolve;
+      });
+      sendDataColumnSidecarsByRoot.mockImplementation(async (peerId, request) => {
+        if (peerId === secondPeer) {
+          await requestsFail;
+          throw new Error("request failed");
+        }
+        return serveColumns ? serveColumns(peerId, request) : [];
+      });
+
+      try {
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: firstPeer, source: BlockInputSource.gossip});
+        await vi.waitFor(
+          () => expect(sendDataColumnSidecarsByRoot.mock.calls.some(([peer]) => peer === secondPeer)).toBe(true),
+          {timeout: 10_000}
+        );
+        // A search pass while the request for the second half is in flight
+        emitter.emit(ChainEvent.unknownBlockRoot, {
+          rootHex: toRootHex(Buffer.alloc(32, 0xdd)),
+          peer: firstPeer,
+          source: BlockInputSource.gossip,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendDataColumnSidecarsByRoot.mock.calls.filter(([peer]) => peer === secondPeer)).toHaveLength(1);
+
+        failRequests?.();
+        await vi.waitFor(() => expect(triggerColumnReconstruction).toHaveBeenCalled());
+
+        expect(triggerColumnReconstruction.mock.calls[0][0].blockRootHex).toBe(rootHex);
+      } finally {
+        svc.close();
+      }
+    });
+
+    it("downloads the rest of a pending block that gossip brought to half its columns", async () => {
+      const peer = await getRandPeerIdStr();
+      const {block, rootHex, columns} = generateFuluBlock();
+      const {
+        svc,
+        emitter,
+        processBlock,
+        triggerColumnReconstruction,
+        sendDataColumnSidecarsByRoot,
+        seenBlockInputCache,
+      } = setupSupernodeSyncTest(block, columns, new Map([[peer, allColumns]]));
+      const serveColumns = sendDataColumnSidecarsByRoot.getMockImplementation();
+      // The first request fails, so the block waits out a retry backoff
+      sendDataColumnSidecarsByRoot.mockResolvedValueOnce([]);
+
+      try {
+        const blockInput = seenBlockInputCache.getByBlock({
+          blockRootHex: rootHex,
+          block,
+          source: BlockInputSource.gossip,
+          seenTimestampSec: Date.now() / 1000,
+          peerIdStr: peer,
+        });
+        emitter.emit(ChainEvent.incompleteBlockInput, {blockInput, peer, source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendDataColumnSidecarsByRoot).toHaveBeenCalledOnce();
+
+        for (const columnSidecar of columns.filter((column) => firstHalf.includes(column.index))) {
+          seenBlockInputCache.getByColumn({
+            blockRootHex: rootHex,
+            columnSidecar,
+            source: BlockInputSource.gossip,
+            seenTimestampSec: Date.now() / 1000,
+            peerIdStr: peer,
+          });
+        }
+        expect(blockInput.hasBlockAndAllData()).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(12_000);
+        await vi.waitFor(() => expect(processBlock).toHaveBeenCalledOnce(), {timeout: 10_000});
+
+        expect(sendDataColumnSidecarsByRoot.mock.calls[1][1][0].columns).toEqual(secondHalf);
+        expect(isBlockInputColumns(blockInput) && blockInput.hasComputedAllData()).toBe(true);
+        expect(triggerColumnReconstruction).not.toHaveBeenCalled();
+      } finally {
+        if (serveColumns) sendDataColumnSidecarsByRoot.mockImplementation(serveColumns);
         svc.close();
       }
     });
@@ -2046,6 +2242,8 @@ describe("UnknownBlockSync", () => {
           hasBlockHex: vi.fn().mockReturnValue(false),
           getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
           getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          // a head from before the polled slots, so the poll only watches roots the test defers
+          getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
         } as unknown as IForkChoice,
         ...chainOverrides,
       } as IBeaconChain;
@@ -2756,6 +2954,7 @@ describe("UnknownBlockSync", () => {
               .fn()
               .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
             getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
           } as unknown as IForkChoice,
         },
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
@@ -2779,6 +2978,132 @@ describe("UnknownBlockSync", () => {
       await vi.advanceTimersByTimeAsync(PAYLOAD_POLL_INTERVAL_MS);
       await sleep(50);
       expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(3);
+    });
+
+    it("drops a payload it cannot download once the slot after the payload's slot is over", async () => {
+      const peer = await getRandPeerIdStr();
+      const {blockRootHex, payloadInput} = buildPayloadFixture({blobCount: 0, sampledColumns: [], slot: 1});
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockRejectedValue(new Error("TEST_ERROR"));
+      const {chain, emitter, networkEvents} = setupPayloadSyncTest({
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: peer}],
+      });
+      const pendingPayloads = (service as unknown as {pendingPayloads: Map<string, PayloadSyncCacheItem>})
+        .pendingPayloads;
+      const triggerSearch = (): void => {
+        networkEvents.emit(NetworkEvent.peerConnected, {
+          peer,
+          status: {} as never,
+          custodyColumns: [],
+          clientAgent: "payload-test-client",
+        });
+      };
+
+      (chain.clock as ClockStopped).setSlot(2);
+      emitter.emit(ChainEvent.incompletePayloadEnvelope, {payloadInput, peer, source: BlockInputSource.gossip});
+      await sleep(20);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(pendingPayloads.has(blockRootHex)).toBe(true);
+
+      (chain.clock as ClockStopped).setSlot(3);
+      triggerSearch();
+      await sleep(20);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(2);
+      expect(pendingPayloads.has(blockRootHex)).toBe(false);
+
+      triggerSearch();
+      await sleep(20);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a revealed payload whose columns cannot be downloaded after the next slot", async () => {
+      const peer = await getRandPeerIdStr();
+      const {blockRootHex, payloadInput, envelope} = buildPayloadFixture({blobCount: 1, sampledColumns: [0], slot: 1});
+      payloadInput.addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec: 0});
+
+      const sendDataColumnSidecarsByRoot = vi.fn().mockRejectedValue(new Error("TEST_ERROR"));
+      const {chain, emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 1} as ProtoBlock) : null)),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot: vi.fn(), sendDataColumnSidecarsByRoot},
+        peers: [{peerId: peer, custodyColumns: [0]}],
+      });
+      const pendingPayloads = (service as unknown as {pendingPayloads: Map<string, PayloadSyncCacheItem>})
+        .pendingPayloads;
+
+      (chain.clock as ClockStopped).setSlot(3);
+      emitter.emit(ChainEvent.incompletePayloadEnvelope, {payloadInput, peer, source: BlockInputSource.gossip});
+      await sleep(20);
+
+      expect(sendDataColumnSidecarsByRoot).toHaveBeenCalled();
+      expect(pendingPayloads.has(blockRootHex)).toBe(true);
+    });
+
+    it("keeps requesting an old payload that a pending block builds on", async () => {
+      const peer = await getRandPeerIdStr();
+      const parentPayloadHash = Buffer.alloc(32, 0x33);
+      const {blockRoot: parentRoot, blockRootHex: parentRootHex} = buildPayloadFixture({
+        blobCount: 0,
+        blockHash: parentPayloadHash,
+        sampledColumns: [],
+        slot: 1,
+      });
+
+      const childBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+      childBlock.message.slot = 5;
+      childBlock.message.parentRoot = parentRoot;
+      childBlock.message.body.signedExecutionPayloadBid.message.parentBlockRoot = parentRoot;
+      childBlock.message.body.signedExecutionPayloadBid.message.parentBlockHash = parentPayloadHash;
+      const childBlockInput = createGloasBlockInput({
+        block: childBlock,
+        blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(childBlock.message)),
+        seenTimestampSec: Date.now() / 1000,
+        source: BlockInputSource.gossip,
+      });
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockRejectedValue(new Error("TEST_ERROR"));
+      const {chain, emitter, networkEvents} = setupPayloadSyncTest({
+        chainOverrides: {
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === parentRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === parentRootHex ? ({slot: 1} as ProtoBlock) : null)),
+            getBlockHexAndBlockHash: vi.fn().mockReturnValue(null),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot, sendBeaconBlocksByRoot: vi.fn()},
+        peers: [{peerId: peer}],
+      });
+      (chain.clock as ClockStopped).setSlot(5);
+
+      emitter.emit(ChainEvent.blockUnknownParent, {blockInput: childBlockInput, peer, source: BlockInputSource.gossip});
+      await sleep(20);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+
+      for (let search = 1; search <= 2; search++) {
+        networkEvents.emit(NetworkEvent.peerConnected, {
+          peer,
+          status: {} as never,
+          custodyColumns: [],
+          clientAgent: "payload-test-client",
+        });
+        await sleep(20);
+        expect(sendExecutionPayloadEnvelopesByRoot, `search ${search}`).toHaveBeenCalledTimes(1 + search);
+        expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenLastCalledWith(peer, [parentRoot]);
+      }
     });
 
     it("defers an optimistic payload search until PAYLOAD_DUE, then searches", async () => {
@@ -2807,6 +3132,39 @@ describe("UnknownBlockSync", () => {
       expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
 
       // the slot's poll loop moves the deferred root into pendingPayloads and searches at PAYLOAD_DUE
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("searches the missing payload of the slot's head block at PAYLOAD_DUE without a gossip trigger", async () => {
+      const peer = await getRandPeerIdStr();
+      const {blockRootHex, envelope} = buildPayloadFixture({blobCount: 1, sampledColumns: [0], slot: 1});
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const {chain} = setupPayloadSyncTest({
+        chainOverrides: {
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockReturnValue(false),
+            getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: 1, blockRoot: blockRootHex} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: peer, custodyColumns: [0]}],
+      });
+
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 1);
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+
       const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
       (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
       await vi.advanceTimersByTimeAsync(payloadDueMs);

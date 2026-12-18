@@ -2,7 +2,7 @@ import {BLSPubkey, Epoch} from "@lodestar/types";
 import {defer, toPubkeyHex} from "@lodestar/utils";
 import {MinMaxSurround, SurroundAttestationError, SurroundAttestationErrorCode} from "../minMaxSurround/index.js";
 import {SlashingProtectionAttestation} from "../types.js";
-import {ZERO_ROOT, isEqualNonZeroRoot, isEqualRoot, minEpoch} from "../utils.js";
+import {ZERO_ROOT, assertValidAttestationEpochs, isEqualNonZeroRoot, isEqualRoot, minEpoch} from "../utils.js";
 import {AttestationByTargetRepository} from "./attestationByTargetRepository.js";
 import {AttestationLowerBoundRepository} from "./attestationLowerBoundRepository.js";
 import {InvalidAttestationError, InvalidAttestationErrorCode} from "./errors.js";
@@ -68,11 +68,7 @@ export class SlashingProtectionAttestationService {
    * Check an attestation from `pubKey` for slash safety.
    */
   async checkAttestation(pubKey: BLSPubkey, attestation: SlashingProtectionAttestation): Promise<SafeStatus> {
-    // Although it's not required to avoid slashing, we disallow attestations
-    // which are obviously invalid by virtue of their source epoch exceeding their target.
-    if (attestation.sourceEpoch > attestation.targetEpoch) {
-      throw new InvalidAttestationError({code: InvalidAttestationErrorCode.SOURCE_EXCEEDS_TARGET});
-    }
+    assertValidAttestationEpochs(attestation.sourceEpoch, attestation.targetEpoch);
 
     const latestAtt = await this.attestationByTarget.getLatest(pubKey);
 

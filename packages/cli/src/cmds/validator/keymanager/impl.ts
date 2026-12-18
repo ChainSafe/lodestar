@@ -254,7 +254,12 @@ export class KeymanagerApi implements Api {
     });
 
     // After exporting slashing protection data in bulk, render the status
-    const pubkeysWithSlashingProtectionData = new Set(interchangeV5.data.map((data) => data.pubkey));
+    const pubkeysWithSlashingProtectionData = new Set(
+      interchangeV5.data
+        .filter((data) => data.signed_blocks.length > 0 || data.signed_attestations.length > 0)
+        .map((data) => data.pubkey)
+    );
+    const notFoundPubkeys = new Set<string>();
     for (let i = 0; i < pubkeys.length; i++) {
       if (statuses[i]?.status === DeletionStatus.error) {
         continue;
@@ -265,12 +270,18 @@ export class KeymanagerApi implements Api {
           ? DeletionStatus.not_active
           : DeletionStatus.not_found;
       statuses[i] = {status};
+      if (status === DeletionStatus.not_found) {
+        notFoundPubkeys.add(pubkeys[i]);
+      }
     }
 
     return {
       data: {
         statuses,
-        slashingProtection: JSON.stringify(interchangeV5),
+        slashingProtection: JSON.stringify({
+          ...interchangeV5,
+          data: interchangeV5.data.filter((data) => !notFoundPubkeys.has(data.pubkey)),
+        }),
       },
     };
   }

@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {RootHex, Slot, gloas} from "@lodestar/types";
@@ -928,6 +928,19 @@ export class BlockInputSync {
     const connectedPeers = this.network.getConnectedPeers();
     const hasConnectedPeers = connectedPeers.length > 0;
 
+    // Gossip, getBlobs or column reconstruction can complete a pending block's data through the shared BlockInput.
+    // With only half the columns the block stays pending, its fetch asks a peer for the rest before reconstructing
+    for (const block of this.pendingBlocks.values()) {
+      if (
+        isPendingBlockInput(block) &&
+        block.status === PendingBlockInputStatus.pending &&
+        block.blockInput.hasBlockAndAllData() &&
+        (!isBlockInputColumns(block.blockInput) || block.blockInput.hasComputedAllData())
+      ) {
+        block.status = PendingBlockInputStatus.downloaded;
+      }
+    }
+
     const {unknowns, ancestors} = getUnknownAndAncestorBlocks(this.pendingBlocks);
     let processedBlocks = 0;
     let shouldRerunBlockSearch = false;
@@ -1122,6 +1135,14 @@ export class BlockInputSync {
       await sleep(Math.max(0, this.config.getPayloadDueMs(fork) - this.chain.clock.msFromSlot(slot)), signal);
 
       for (polls = 0; polls < tickCount; polls++) {
+        // Every gossip trigger of an optimistic search can be dropped before its block is known, e.g. when peers
+        // flood the slot with unknown roots, so the payload of the slot's head block is always watched.
+        // The genesis block has no payload envelope
+        const head = this.chain.forkChoice.getHead();
+        if (head.slot === slot && slot !== GENESIS_SLOT && !this.deferredPayloadRoots.has(head.blockRoot)) {
+          this.deferredPayloadRoots.set(head.blockRoot, {slot, source: BlockInputSource.gossip});
+        }
+
         let importedCount = 0;
         for (const [rootHex, {slot: deferredSlot, source, peer}] of this.deferredPayloadRoots) {
           if (this.chain.forkChoice.hasPayloadHexUnsafe(rootHex)) {
@@ -1300,6 +1321,17 @@ export class BlockInputSync {
       ) {
         this.logger.debug("Downloaded block is before finalized slot", logCtx, res.err);
         this.removeAllDescendants(block, DroppedItemReason.belowFinalized);
+        return;
+      }
+
+      // The commitment count is part of the block root, unlike the signature, so no valid block has this root
+      if (
+        res.err instanceof DownloadByRootError &&
+        res.err.type.code === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
+      ) {
+        this.logger.debug("Downloaded block exceeds the blob limit", logCtx, res.err);
+        this.metrics?.blockInputSync.downloadedBlocksError.inc();
+        this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
         return;
       }
 
@@ -1610,6 +1642,19 @@ export class BlockInputSync {
     }
 
     this.metrics?.blockInputSync.downloadedPayloadsResult.inc({result: DownloadResult.Failed});
+    // Once the next proposer has built on the block or on its EMPTY variant, a payload no peer can serve was most
+    // likely never revealed. A block that builds on it adds the root again
+    if (
+      typeof payloadSlot === "number" &&
+      this.chain.clock.currentSlot > payloadSlot + 1 &&
+      !(isPendingPayloadInput(payload) && payload.payloadInput.hasPayloadEnvelope()) &&
+      !(res.err instanceof UnknownBlockRateLimitedError)
+    ) {
+      this.pendingPayloads.delete(rootHex);
+      this.metrics?.blockInputSync.removedPayloads.inc({reason: DroppedItemReason.notRevealed}, 1);
+      this.logger.debug("Failed to download unknown payload root, dropped", logCtx, res.err);
+      return;
+    }
     this.logger.debug("Failed to download unknown payload root, retained for retry", logCtx, res.err);
     if (!isPendingPayloadEnvelope(payload)) {
       payload.status = PendingPayloadInputStatus.pending;
@@ -2147,9 +2192,14 @@ export class BlockInputSync {
           if (
             errorCode === DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT ||
             errorCode === DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID ||
-            errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER
+            errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER ||
+            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
+          }
+          // The block matched the requested root, so every peer would serve the same invalid block
+          if (errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS) {
+            throw e;
           }
           excludedPeers.add(peerId);
         } else if (e instanceof DataColumnSidecarValidationError) {
@@ -2201,7 +2251,13 @@ export class BlockInputSync {
       const cacheItemRootHex = getBlockInputSyncCacheItemRootHex(cacheItem);
       // pruning may have dropped it mid-fetch
       if (this.pendingBlocks.has(cacheItemRootHex)) {
-        this.pendingBlocks.set(cacheItemRootHex, cacheItem);
+        // A partial download stays fetching while the next peer is asked, a pending entry would be fetched again
+        this.pendingBlocks.set(
+          cacheItemRootHex,
+          cacheItem.status === PendingBlockInputStatus.pending
+            ? {...cacheItem, status: PendingBlockInputStatus.fetching}
+            : cacheItem
+        );
       }
 
       if (cacheItem.status === PendingBlockInputStatus.downloaded) {

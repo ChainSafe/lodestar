@@ -4,6 +4,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const c = @import("constants");
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
@@ -22,6 +23,7 @@ pub fn processWithdrawalRequest(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     withdrawal_request: *const WithdrawalRequest,
     diag: ?*Diagnostics,
 ) !void {
@@ -61,7 +63,7 @@ pub fn processWithdrawalRequest(
     if (is_full_exit_request) {
         // only exit validator if it has no pending withdrawals in the queue
         if (pending_balance_to_withdraw == 0) {
-            try initiateValidatorExit(fork, config, epoch_cache, state, validator, validator_index, diag);
+            try initiateValidatorExit(fork, config, epoch_cache, state, pq_registration_positions, validator, validator_index, diag);
         }
         return;
     }

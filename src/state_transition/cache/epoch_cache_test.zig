@@ -419,11 +419,11 @@ test "memory_safety: attesting indices belong to the caller's allocator, not the
 
     var indexed: ct.phase0.IndexedAttestation.Type = undefined;
     try epoch_cache.computeIndexedAttestationPhase0(caller_allocator, &phase0_attestation, &indexed, null);
-    ct.phase0.IndexedAttestation.deinit(caller_allocator, &indexed);
+    ct.phase0.IndexedAttestation.value.deinit(caller_allocator, &indexed);
 
     var indexed_electra: ct.electra.IndexedAttestation.Type = undefined;
     try epoch_cache.computeIndexedAttestationElectra(caller_allocator, &electra_attestation, &indexed_electra);
-    ct.electra.IndexedAttestation.deinit(caller_allocator, &indexed_electra);
+    ct.electra.IndexedAttestation.value.deinit(caller_allocator, &indexed_electra);
 }
 
 test "getAttestingIndicesInto should write set committee members and reject a length mismatch" {

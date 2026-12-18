@@ -23,9 +23,6 @@ genesis_validator_root: Root,
 domain_cache: DomainCache,
 
 /// Fork metadata describing one entry in the network’s fork schedule.
-///
-/// This is similar to `config/fork.zig`'s `ForkInfo`, but scoped to the derived
-/// schedule held by `BeaconConfig`.
 pub const ForkInfo = struct {
     /// The fork identifier.
     fork_seq: ForkSeq,
@@ -149,6 +146,14 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         .prev_fork_seq = .gloas,
     };
 
+    const izar = ForkInfo{
+        .fork_seq = .izar,
+        .epoch = chain_config.IZAR_FORK_EPOCH,
+        .version = chain_config.IZAR_FORK_VERSION,
+        .prev_version = chain_config.HEZE_FORK_VERSION,
+        .prev_fork_seq = .heze,
+    };
+
     const forks_ascending_epoch_order = [ForkSeq.count]ForkInfo{
         phase0,
         altair,
@@ -159,8 +164,10 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         fulu,
         gloas,
         heze,
+        izar,
     };
     const forks_descending_epoch_order = [ForkSeq.count]ForkInfo{
+        izar,
         heze,
         gloas,
         fulu,
@@ -213,16 +220,6 @@ pub fn forkSeqAtEpoch(self: *const BeaconConfig, epoch: Epoch) ForkSeq {
     return self.forkInfoAtEpoch(epoch).fork_seq;
 }
 
-/// Return the active fork version for `slot`.
-pub fn forkVersion(self: *const BeaconConfig, slot: Slot) *const [4]u8 {
-    return &self.forkInfo(slot).version;
-}
-
-// TODO: is forkTypes() necessary?
-// TODO: getPostBellatrixForkTypes
-// TODO: getPostAltairForkTypes
-// TODO: getPostDenebForkTypes
-
 pub const BlobParameters = struct {
     epoch: Epoch,
     max_blobs_per_block: u64,
@@ -253,16 +250,11 @@ pub fn getMaxBlobsPerBlock(self: *const BeaconConfig, epoch: Epoch) u64 {
     return switch (fork) {
         .deneb => self.chain.MAX_BLOBS_PER_BLOCK,
         .electra => self.chain.MAX_BLOBS_PER_BLOCK_ELECTRA,
-        .fulu, .gloas, .heze => self.getBlobParameters(epoch).max_blobs_per_block,
+        .fulu, .gloas, .heze, .izar => self.getBlobParameters(epoch).max_blobs_per_block,
         else =>
         // For forks before Deneb, we assume no blobs
         0,
     };
-}
-
-/// Return the maximum number of blob sidecars that may be requested for the given fork.
-pub fn getMaxRequestBlobSidecars(self: *const BeaconConfig, fork: ForkSeq) u64 {
-    return if (fork.gte(.electra)) self.chain.MAX_REQUEST_BLOB_SIDECARS_ELECTRA else self.chain.MAX_REQUEST_BLOB_SIDECARS;
 }
 
 /// Convert basis points to milliseconds into the slot.
@@ -292,10 +284,6 @@ pub fn getSlotDurationMs(self: *const BeaconConfig, _: ForkSeq) u64 {
     return self.chain.SLOT_DURATION_MS;
 }
 
-pub fn getInclusionListDueMs(self: *const BeaconConfig, fork: ForkSeq) u64 {
-    return self.getSlotComponentDurationMs(fork, self.chain.INCLUSION_LIST_DUE_BPS);
-}
-
 /// Compute the signature domain for a message.
 ///
 /// - `state_slot` is the slot of the state used for verification.
@@ -323,7 +311,7 @@ pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, 
     }
 }
 
-fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validators_root: Root, out: *[32]u8) void {
+pub fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validators_root: Root, out: *[32]u8) void {
     var fork_data_root: [32]u8 = undefined;
     computeForkDataRoot(fork_version, genesis_validators_root, &fork_data_root);
     // 4 first bytes is domain_type
@@ -337,7 +325,7 @@ pub fn computeForkDataRoot(current_version: Version, genesis_validators_root: Ro
         .current_version = current_version,
         .genesis_validators_root = genesis_validators_root,
     };
-    ct.phase0.ForkData.hashTreeRoot(&fork_data, out) catch unreachable;
+    ct.phase0.ForkData.value.hashTreeRoot(&fork_data, out) catch unreachable;
 }
 
 test {

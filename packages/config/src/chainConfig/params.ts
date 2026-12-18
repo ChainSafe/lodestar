@@ -105,6 +105,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
   const fuluForkRelevant = localConfig.FULU_FORK_EPOCH < Infinity;
   const gloasForkRelevant = localConfig.GLOAS_FORK_EPOCH < Infinity;
   const hezeForkRelevant = localConfig.HEZE_FORK_EPOCH < Infinity;
+  const izarForkRelevant = localConfig.IZAR_FORK_EPOCH < Infinity;
 
   return {
     // # Config
@@ -149,6 +150,9 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     // heze
     HEZE_FORK_VERSION: hezeForkRelevant,
     HEZE_FORK_EPOCH: hezeForkRelevant,
+    // izar
+    IZAR_FORK_VERSION: izarForkRelevant,
+    IZAR_FORK_EPOCH: izarForkRelevant,
 
     // Time parameters
     SECONDS_PER_SLOT: false, // Deprecated
@@ -333,20 +337,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD: gloasForkRelevant,
     MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD: gloasForkRelevant,
     MAX_BUILDERS_PER_WITHDRAWALS_SWEEP: gloasForkRelevant,
-    MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE: false,
-    MAX_ATTESTER_SLASHING_SIZE: false,
-    MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE: false,
     MIN_BUILDER_WITHDRAWABILITY_DELAY: gloasForkRelevant,
     GAS_LIMIT_SCHEDULE: false,
-
-    // HEZE
-    INCLUSION_LIST_DUE_BPS: hezeForkRelevant,
-    MAX_REQUEST_INCLUSION_LIST: hezeForkRelevant,
-    MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: false,
-    MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: hezeForkRelevant,
-    INCLUSION_LIST_COMMITTEE_SIZE: hezeForkRelevant,
-    MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE: false,
-    MAX_SIGNED_INCLUSION_LIST_SIZE: false,
 
     // FastConfirmationRule
     CONFIRMATION_BYZANTINE_THRESHOLD: false,
@@ -354,5 +346,9 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     CHURN_LIMIT_QUOTIENT_GLOAS: gloasForkRelevant,
     CONSOLIDATION_CHURN_LIMIT_QUOTIENT: gloasForkRelevant,
     MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS: gloasForkRelevant,
+
+    // HEZE
+    MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
+    MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
   };
 }

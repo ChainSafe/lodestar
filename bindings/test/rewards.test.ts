@@ -51,6 +51,7 @@ describe("sync committee rewards", () => {
         DENEB_FORK_EPOCH: Infinity,
         ELECTRA_FORK_EPOCH: Infinity,
         FULU_FORK_EPOCH: Infinity,
+        GAS_LIMIT_SCHEDULE: [],
         GLOAS_FORK_EPOCH: Infinity,
       },
       value.genesisValidatorsRoot

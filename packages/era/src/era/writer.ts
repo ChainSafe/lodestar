@@ -154,7 +154,7 @@ export class EraWriter {
 
   async writeState(state: BeaconState): Promise<void> {
     const slot = state.slot;
-    const shortEraRoot = getShortEraRoot(this.config, state);
+    const shortEraRoot = getShortEraRoot(state);
     const ssz = this.config.getForkTypes(slot).BeaconState.serialize(state);
 
     await this.writeSerializedState(slot, shortEraRoot, ssz);

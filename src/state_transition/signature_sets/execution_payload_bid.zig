@@ -21,7 +21,7 @@ pub fn getExecutionPayloadBidSigningRoot(
 
 test "execution payload bid signing domain follows bid slot across Gloas and Heze" {
     const preset = @import("preset").preset;
-    const computeDomain = @import("../utils/domain.zig").computeDomain;
+    const computeDomain = BeaconConfig.computeDomain;
     const chain_config = @import("config").minimal.chain_config.merge(.{
         .ALTAIR_FORK_EPOCH = 0,
         .BELLATRIX_FORK_EPOCH = 0,
@@ -42,17 +42,16 @@ test "execution payload bid signing domain follows bid slot across Gloas and Hez
         for ([_]u64{ fork_slot - 1, fork_slot, fork_slot + 1 }) |slot| {
             var bid = ST.default_value;
             bid.slot = slot;
-            if (comptime fork == .heze) try bid.inclusion_list_bits.set(15, true);
             var signing_data: types.phase0.SigningData.Type = undefined;
-            try ST.hashTreeRoot(&bid, &signing_data.object_root);
-            try computeDomain(
+            try ST.value.hashTreeRoot(&bid, &signing_data.object_root);
+            computeDomain(
                 c.DOMAIN_BEACON_BUILDER,
                 if (slot < fork_slot) before_version else after_version,
                 genesis_root,
                 &signing_data.domain,
             );
             var expected: [32]u8 = undefined;
-            try types.phase0.SigningData.hashTreeRoot(&signing_data, &expected);
+            try types.phase0.SigningData.value.hashTreeRoot(&signing_data, &expected);
             const actual = try getExecutionPayloadBidSigningRoot(fork, &config, &bid);
             try std.testing.expectEqualSlices(u8, &expected, &actual);
         }

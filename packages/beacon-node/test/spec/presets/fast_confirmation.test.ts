@@ -1,4 +1,3 @@
-import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {expect, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
@@ -7,7 +6,15 @@ import {getConfig} from "@lodestar/config/test-utils";
 import {CheckpointWithHex, ExecutionStatus, ForkChoice, getSafeExecutionBlockHash} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ACTIVE_PRESET, ForkPostFulu, ForkPostGloas, ForkPreFulu, ForkPreGloas, ForkSeq} from "@lodestar/params";
+import {
+  ACTIVE_PRESET,
+  ForkPostFulu,
+  ForkPostGloas,
+  ForkPreFulu,
+  ForkPreGloas,
+  ForkSeq,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
@@ -25,9 +32,9 @@ import {
   BeaconBlock,
   RootHex,
   SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   deneb,
   fulu,
-  gloas,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -402,9 +409,6 @@ const fastConfirmationTest =
                   validationError: null,
                 });
 
-                // The vectors carry no inclusion lists, so every payload satisfies the empty constraint set
-                (chain.forkChoice as ForkChoice).recordPayloadInclusionListSatisfaction(beaconBlockRoot, true);
-
                 (chain.forkChoice as ForkChoice).onExecutionPayload(
                   beaconBlockRoot,
                   blockHash,
@@ -596,14 +600,16 @@ const fastConfirmationTest =
           [COLUMN_FILE_NAME]: ssz.fulu.DataColumnSidecar,
           [ATTESTATION_FILE_NAME]: sszTypesFor(fork).Attestation,
           [ATTESTER_SLASHING_FILE_NAME]: sszTypesFor(fork).AttesterSlashing,
-          [EXECUTION_PAYLOAD_ENVELOPE_FILE_NAME]: ssz.gloas.SignedExecutionPayloadEnvelope,
+          [EXECUTION_PAYLOAD_ENVELOPE_FILE_NAME]: isForkPostGloas(fork)
+            ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+            : ssz.gloas.SignedExecutionPayloadEnvelope,
         },
         mapToTestCase: (t: Record<string, any>) => {
           // t has input file name as key
           const blocks = new Map<string, SignedBeaconBlock>();
           const blobs = new Map<string, deneb.Blobs>();
           const columns = new Map<string, fulu.DataColumnSidecar>();
-          const executionPayloadEnvelopes = new Map<string, gloas.SignedExecutionPayloadEnvelope>();
+          const executionPayloadEnvelopes = new Map<string, SignedExecutionPayloadEnvelope>();
           const attestations = new Map<string, Attestation>();
           const attesterSlashings = new Map<string, AttesterSlashing>();
           for (const key in t) {
@@ -764,7 +770,7 @@ type FastConfirmationTestCase = {
   blocks: Map<string, SignedBeaconBlock>;
   blobs: Map<string, deneb.Blobs>;
   columns: Map<string, fulu.DataColumnSidecar>;
-  executionPayloadEnvelopes: Map<string, gloas.SignedExecutionPayloadEnvelope>;
+  executionPayloadEnvelopes: Map<string, SignedExecutionPayloadEnvelope>;
   attestations: Map<string, Attestation>;
   attesterSlashings: Map<string, AttesterSlashing>;
 };
@@ -821,7 +827,7 @@ function isCheck(step: Step): step is Checks {
 }
 
 specTestIterator(
-  path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET),
+  ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET),
   {
     fast_confirmation: {type: RunnerType.default, fn: fastConfirmationTest({onlyPredefinedResponses: false})},
   },

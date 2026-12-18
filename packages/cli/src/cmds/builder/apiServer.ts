@@ -1,7 +1,7 @@
 import {Endpoint} from "@lodestar/api";
 import {BuilderApiMethods, getRoutes} from "@lodestar/api/builder/server";
-import {ApiError, FastifyRoute} from "@lodestar/api/server";
-import {RestApiServer, RestApiServerModules, RestApiServerOpts} from "@lodestar/beacon-node";
+import {FastifyRoute} from "@lodestar/api/server";
+import {RestApiServer, RestApiServerModules, RestApiServerOpts, ServiceNotReady} from "@lodestar/beacon-node";
 import {BuilderApi} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
 import {isValidatePubkeyHex} from "../../util/index.js";
@@ -109,7 +109,7 @@ export function getDeferredBuilderApi(getBuilderApi: () => BuilderApi | null): B
   function initialized(): BuilderApi {
     const builderApi = getBuilderApi();
     if (builderApi === null) {
-      throw new ApiError(503, "Builder is not initialized yet");
+      throw new ServiceNotReady("Builder is not initialized yet");
     }
     return builderApi;
   }

@@ -1,12 +1,12 @@
 import {BeaconConfig} from "@lodestar/config";
 import {PublicKey, SecretKey} from "@lodestar/native/blst";
 import {getExecutionPayloadBidSigningRoot, getExecutionPayloadEnvelopeSigningRoot} from "@lodestar/state-transition";
-import {gloas, heze} from "@lodestar/types";
+import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, gloas} from "@lodestar/types";
 
 export type Keypair = {publicKey: PublicKey; secretKey: SecretKey};
 
 export class BuilderSigner {
-  private readonly config: BeaconConfig;
+  readonly config: BeaconConfig;
   private readonly keypair: Keypair;
 
   constructor(config: BeaconConfig, keypair: Keypair) {
@@ -14,7 +14,7 @@ export class BuilderSigner {
     this.keypair = keypair;
   }
 
-  signExecutionPayloadEnvelope(envelope: gloas.ExecutionPayloadEnvelope): gloas.SignedExecutionPayloadEnvelope {
+  signExecutionPayloadEnvelope(envelope: ExecutionPayloadEnvelope): SignedExecutionPayloadEnvelope {
     const signingRoot = getExecutionPayloadEnvelopeSigningRoot(this.config, envelope);
 
     return {
@@ -23,8 +23,6 @@ export class BuilderSigner {
     };
   }
 
-  signExecutionPayloadBid(bid: heze.ExecutionPayloadBid): heze.SignedExecutionPayloadBid;
-  signExecutionPayloadBid(bid: gloas.ExecutionPayloadBid): gloas.SignedExecutionPayloadBid;
   signExecutionPayloadBid(bid: gloas.ExecutionPayloadBid): gloas.SignedExecutionPayloadBid {
     const signingRoot = getExecutionPayloadBidSigningRoot(this.config, bid);
 

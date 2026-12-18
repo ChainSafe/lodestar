@@ -200,12 +200,23 @@ export function getBeaconPoolApi({
       const verifiedDomains = await validateApiAttesterSlashing(chain, attesterSlashing);
       const fork = chain.config.getForkName(Number(attesterSlashing.attestation1.data.slot));
       chain.opPool.insertAttesterSlashing(fork, attesterSlashing, verifiedDomains);
+      try {
+        chain.forkChoice.onAttesterSlashing(attesterSlashing);
+      } catch (e) {
+        logger.warn(
+          "Error processing AttesterSlashing from api",
+          {slot: attesterSlashing.attestation1.data.slot},
+          e as Error
+        );
+      }
+      chain.emitter.emit(routes.events.EventType.attesterSlashing, attesterSlashing);
       await network.publishAttesterSlashing(attesterSlashing);
     },
 
     async submitPoolProposerSlashings({proposerSlashing}) {
       const verifiedDomain = await validateApiProposerSlashing(chain, proposerSlashing);
       chain.opPool.insertProposerSlashing(proposerSlashing, verifiedDomain);
+      chain.emitter.emit(routes.events.EventType.proposerSlashing, proposerSlashing);
       await network.publishProposerSlashing(proposerSlashing);
     },
 

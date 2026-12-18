@@ -1,7 +1,6 @@
 import {FAR_FUTURE_EPOCH, ForkSeq} from "@lodestar/params";
 import {phase0} from "@lodestar/types";
 import {verifyVoluntaryExitSignature} from "../signatureSets/index.js";
-import {BeaconStateView} from "../stateView/beaconStateView.js";
 import {CachedBeaconStateAllForks, CachedBeaconStateElectra} from "../types.js";
 import {getPendingBalanceToWithdraw, isActiveValidator} from "../util/index.js";
 import {initiateValidatorExit} from "./index.js";
@@ -32,8 +31,9 @@ export function processVoluntaryExit(
     throw Error(`Invalid voluntary exit at forkSeq=${fork} reason=${validity}`);
   }
 
-  const validator = state.validators.get(signedVoluntaryExit.message.validatorIndex);
-  initiateValidatorExit(fork, state, validator);
+  const validatorIndex = signedVoluntaryExit.message.validatorIndex;
+  const validator = state.validators.get(validatorIndex);
+  initiateValidatorExit(fork, state, validator, validatorIndex);
 }
 
 export function getVoluntaryExitValidity(
@@ -50,24 +50,11 @@ export function getVoluntaryExitValidity(
     return VoluntaryExitValidity.earlyEpoch;
   }
 
-  return getValidatorVoluntaryExitValidity(fork, state, signedVoluntaryExit, verifySignature);
-}
-
-function getValidatorVoluntaryExitValidity(
-  fork: ForkSeq,
-  state: CachedBeaconStateAllForks,
-  signedVoluntaryExit: phase0.SignedVoluntaryExit,
-  verifySignature: boolean
-): VoluntaryExitValidity {
-  const {config, epochCtx} = state;
-  const voluntaryExit = signedVoluntaryExit.message;
-
   if (voluntaryExit.validatorIndex >= state.validators.length) {
     return VoluntaryExitValidity.inactive;
   }
 
   const validator = state.validators.getReadonly(voluntaryExit.validatorIndex);
-  const currentEpoch = epochCtx.epoch;
 
   // verify the validator is active
   if (!isActiveValidator(validator, currentEpoch)) {
@@ -80,7 +67,7 @@ function getValidatorVoluntaryExitValidity(
   }
 
   // verify the validator had been active long enough
-  if (currentEpoch < validator.activationEpoch + config.SHARD_COMMITTEE_PERIOD) {
+  if (currentEpoch < validator.activationEpoch + state.config.SHARD_COMMITTEE_PERIOD) {
     return VoluntaryExitValidity.shortTimeActive;
   }
 
@@ -93,7 +80,7 @@ function getValidatorVoluntaryExitValidity(
   }
 
   // Verify signature
-  if (verifySignature && !verifyVoluntaryExitSignature(config, new BeaconStateView(state), signedVoluntaryExit)) {
+  if (verifySignature && !verifyVoluntaryExitSignature(state.config, state.slot, signedVoluntaryExit)) {
     return VoluntaryExitValidity.invalidSignature;
   }
 

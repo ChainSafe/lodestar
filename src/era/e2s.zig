@@ -150,7 +150,7 @@ pub fn readVersion(io: std.Io, file: std.Io.File, offset: u64) ReadError!void {
 pub fn readSlotIndex(allocator: std.mem.Allocator, io: std.Io, file: std.Io.File, offset: u64) ReadError!SlotIndex {
     const record_end = offset;
     var count_buffer: [8]u8 = undefined;
-    const count_read_size = try file.readPositionalAll(io, &count_buffer, record_end - 8);
+    const count_read_size = try file.readPositionalAll(io, &count_buffer, try std.math.sub(u64, record_end, 8));
     if (count_read_size != header_size) {
         return error.UnexpectedEOF;
     }

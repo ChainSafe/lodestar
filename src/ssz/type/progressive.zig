@@ -120,10 +120,6 @@ pub fn merkleizeChunksComptime(comptime chunk_count: usize, chunks: *const [chun
     return merkleizeChunksBounded(chunks, out);
 }
 
-pub fn merkleizeChunks(_: std.mem.Allocator, chunks: [][32]u8, out: *[32]u8) !void {
-    return merkleizeChunksBounded(chunks, out);
-}
-
 fn merkleizeChunksBounded(chunks: []const [32]u8, out: *[32]u8) !void {
     var accumulator = try MerkleAccumulator.init(chunks.len);
     for (chunks) |*chunk| try accumulator.append(chunk);

@@ -83,7 +83,7 @@ pub fn readCompressedState(self: Reader, allocator: std.mem.Allocator, era_numbe
         return error.InvalidEraNumber;
     }
     const index = self.group_indices[group_index];
-    const offset: u64 = @intCast(try std.math.add(i64, @intCast(index.state_index.record_start), index.state_index.offsets[0]));
+    const offset = entryOffset(index.state_index, index.state_index.offsets[0]) orelse return error.InvalidStateIndex;
     const entry = try e2s.readEntry(allocator, self.io, self.file, offset);
     errdefer allocator.free(entry.data);
     if (entry.entry_type != .CompressedBeaconState) {
@@ -102,6 +102,7 @@ pub fn readSerializedState(self: Reader, allocator: std.mem.Allocator, era_numbe
 pub fn readState(self: Reader, allocator: std.mem.Allocator, era_number: ?u64) !fork_types.AnyBeaconState {
     const serialized = try self.readSerializedState(allocator, era_number);
     defer allocator.free(serialized);
+    if (serialized.len < 48) return error.InvalidStateBytes;
 
     const state_slot = fork_types.readSlotFromAnyBeaconStateBytes(serialized);
     const state_fork = self.config.forkSeq(state_slot);
@@ -120,11 +121,11 @@ pub fn readCompressedBlock(self: Reader, allocator: std.mem.Allocator, slot: u64
 
     // Calculate offset within the index
     const slot_offset = try std.math.sub(u64, slot, blocks_index.start_slot);
+    if (slot_offset >= blocks_index.offsets.len) return error.InvalidBlockIndex;
     const relative_offset = blocks_index.offsets[slot_offset];
     if (blocks_index.isEmptyBlockOffset(relative_offset)) return null;
 
-    const position = try std.math.add(i64, @intCast(blocks_index.record_start), relative_offset);
-    const offset = std.math.cast(u64, position) orelse return error.InvalidBlockIndex;
+    const offset = entryOffset(blocks_index, relative_offset) orelse return error.InvalidBlockIndex;
     const entry = try e2s.readEntry(allocator, self.io, self.file, offset);
     errdefer allocator.free(entry.data);
     if (entry.entry_type != .CompressedSignedBeaconBlock) {
@@ -147,6 +148,12 @@ pub fn readBlock(self: Reader, allocator: std.mem.Allocator, slot: u64) !?fork_t
     const fork_seq = self.config.forkSeq(slot);
 
     return try fork_types.AnySignedBeaconBlock.deserialize(allocator, .full, fork_seq, serialized);
+}
+
+fn entryOffset(index: e2s.SlotIndex, relative_offset: i64) ?u64 {
+    const record_start = std.math.cast(i64, index.record_start) orelse return null;
+    const position = std.math.add(i64, record_start, relative_offset) catch return null;
+    return std.math.cast(u64, position);
 }
 
 /// Validate the era file.

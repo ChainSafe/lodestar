@@ -37,6 +37,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
   const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
 
   let processor: NetworkProcessor;
+  let chain: IBeaconChain;
   let emitter: ChainEventEmitter;
   let unknownBlockRootSpy: Mock<(data: unknown) => void>;
   let unknownEnvelopeBlockRootSpy: Mock<(data: unknown) => void>;
@@ -54,7 +55,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     emitter.on(ChainEvent.unknownEnvelopeBlockRoot, (data) => unknownEnvelopeBlockRootSpy(data));
     emitter.on(ChainEvent.unknownEnvelopeBlockRootSlot, (data) => unknownEnvelopeBlockRootSlotSpy(data));
 
-    const chain = {
+    chain = {
       clock: new ClockStopped(clockSlot),
       emitter,
       forkChoice: {
@@ -65,6 +66,8 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       },
       seenBlock: vi.fn().mockReturnValue(false),
       seenPayloadEnvelope: vi.fn().mockReturnValue(false),
+      // messages of known blocks go to the validation queue, keep them there
+      blsThreadPoolCanAcceptWork: vi.fn().mockReturnValue(false),
     } as unknown as IBeaconChain;
 
     const modules = {
@@ -299,6 +302,42 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
       // the repeated message triggers no extra lookup, but is still held
       expect(bufferedBlockCount()).toBe(2);
+    });
+  });
+
+  describe("messages of a verified block during a flood of unknown roots in its slot", () => {
+    const verifiedRootHex = (rootByte: number): string => `0x${rootByte.toString(16).padStart(2, "0").repeat(32)}`;
+
+    it("still looks up the missing payload of an imported block that the PTC votes present", () => {
+      for (let i = 1; i <= MAX_SEARCHED_ROOTS_PER_SLOT; i++) {
+        processExecutionPayload(i);
+      }
+      expect(unknownBlockRootSpy).toHaveBeenCalledTimes(MAX_SEARCHED_ROOTS_PER_SLOT);
+
+      // the real envelope was dropped while the flood held the slot's budgets, the PTC vote is the last trigger
+      vi.mocked(chain.forkChoice.hasBlockHexUnsafe).mockImplementation((root) => root === verifiedRootHex(0xee));
+      processPayloadAttestationMessage(0xee);
+      expect(unknownEnvelopeBlockRootSlotSpy).toHaveBeenCalledTimes(1);
+      expect(lastEnvelopeSlotSearch()).toMatchObject({slot: clockSlot});
+    });
+
+    it("still holds a vote waiting on the payload of an imported block, and expires it with its slot", () => {
+      for (let i = 1; i <= MAX_BUFFERED_ROOTS_PER_SLOT; i++) {
+        processExecutionPayload(i);
+      }
+      expect(bufferedBlockCount()).toBe(MAX_BUFFERED_ROOTS_PER_SLOT);
+
+      vi.mocked(chain.forkChoice.hasBlockHexUnsafe).mockImplementation((root) => root === verifiedRootHex(0xdd));
+      processGloasAggregatePayloadPresent(0xdd);
+      expect(bufferedPayloadCount()).toBe(1);
+      // a root peers can choose still hits the budget
+      processGloasAggregatePayloadPresent(0xde);
+      expect(bufferedPayloadCount()).toBe(1);
+
+      (processor as unknown as {onClockSlot: (slot: number) => void}).onClockSlot(
+        clockSlot + MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE
+      );
+      expect(bufferedPayloadCount()).toBe(0);
     });
   });
 

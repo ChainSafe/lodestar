@@ -189,4 +189,32 @@ describe("KeymanagerApi", () => {
     await expect(result).rejects.toMatchObject({statusCode: 400});
     expect(setFeeRecipient).not.toHaveBeenCalled();
   });
+
+  it("returns not_found without slashing protection data for keys without signing history", async () => {
+    const inactivePubkey = `0x${"11".repeat(48)}` as PubkeyHex;
+    const unknownPubkey = `0x${"22".repeat(48)}` as PubkeyHex;
+    const validator = {
+      validatorStore: {getSigner: vi.fn().mockReturnValue(undefined)},
+      exportInterchange: vi.fn().mockImplementation(async (pubkeys: Uint8Array[]) => ({
+        metadata: {interchange_format_version: "5", genesis_validators_root: `0x${"00".repeat(32)}`},
+        data: pubkeys.map((pubkey) => {
+          const pubkeyHex = toPubkeyHex(pubkey);
+          return {
+            pubkey: pubkeyHex,
+            signed_blocks: pubkeyHex === inactivePubkey ? [{slot: "1"}] : [],
+            signed_attestations: [],
+          };
+        }),
+      })),
+    } as unknown as Validator;
+    const persistedKeysBackend = {deleteKeystore: vi.fn().mockReturnValue(false)} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.deleteKeys({pubkeys: [inactivePubkey, unknownPubkey]});
+    const data = response.data as {statuses: unknown[]; slashingProtection: string};
+
+    expect(data.statuses).toEqual([{status: DeletionStatus.not_active}, {status: DeletionStatus.not_found}]);
+    const slashingProtection = JSON.parse(data.slashingProtection) as {data: {pubkey: string}[]};
+    expect(slashingProtection.data.map((entry) => entry.pubkey)).toEqual([inactivePubkey]);
+  });
 });

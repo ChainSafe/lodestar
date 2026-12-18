@@ -31,55 +31,55 @@ fn makeValidator(
 test "getValidatorStatus - pending_initialized" {
     // activation_epoch > current_epoch AND activation_eligibility_epoch == FAR_FUTURE
     const v = makeValidator(constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.pending_initialized, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.pending_initialized, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - pending_queued" {
     // activation_epoch > current_epoch AND activation_eligibility_epoch < FAR_FUTURE
     const v = makeValidator(50, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.pending_queued, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.pending_queued, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - active_ongoing" {
     // activation_epoch <= current_epoch < exit_epoch AND exit_epoch == FAR_FUTURE
     const v = makeValidator(10, 20, constants.FAR_FUTURE_EPOCH, constants.FAR_FUTURE_EPOCH, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.active_ongoing, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.active_ongoing, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - active_exiting" {
     // activation_epoch <= current_epoch < exit_epoch AND exit_epoch < FAR_FUTURE AND NOT slashed
     const v = makeValidator(10, 20, 200, 300, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.active_exiting, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.active_exiting, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - active_slashed" {
     // activation_epoch <= current_epoch < exit_epoch AND exit_epoch < FAR_FUTURE AND slashed
     const v = makeValidator(10, 20, 200, 300, true, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.active_slashed, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.active_slashed, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - exited_unslashed" {
     // exit_epoch <= current_epoch < withdrawable_epoch AND NOT slashed
     const v = makeValidator(10, 20, 80, 200, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.exited_unslashed, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.exited_unslashed, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - exited_slashed" {
     // exit_epoch <= current_epoch < withdrawable_epoch AND slashed
     const v = makeValidator(10, 20, 80, 200, true, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.exited_slashed, getValidatorStatus(&v, 100));
+    try testing.expectEqual(ValidatorStatus.exited_slashed, getValidatorStatus(&v, 32_000_000_000, 100));
 }
 
 test "getValidatorStatus - withdrawal_possible" {
-    // withdrawable_epoch <= current_epoch AND effective_balance != 0
-    const v = makeValidator(10, 20, 80, 90, false, 32_000_000_000);
-    try testing.expectEqual(ValidatorStatus.withdrawal_possible, getValidatorStatus(&v, 100));
+    // withdrawable_epoch <= current_epoch AND balance != 0
+    const v = makeValidator(10, 20, 80, 90, false, 0);
+    try testing.expectEqual(ValidatorStatus.withdrawal_possible, getValidatorStatus(&v, 1_000_000_000, 100));
 }
 
 test "getValidatorStatus - withdrawal_done" {
-    // withdrawable_epoch <= current_epoch AND effective_balance == 0
-    const v = makeValidator(10, 20, 80, 90, false, 0);
-    try testing.expectEqual(ValidatorStatus.withdrawal_done, getValidatorStatus(&v, 100));
+    // withdrawable_epoch <= current_epoch AND balance == 0
+    const v = makeValidator(10, 20, 80, 90, false, 32_000_000_000);
+    try testing.expectEqual(ValidatorStatus.withdrawal_done, getValidatorStatus(&v, 0, 100));
 }
 
 test "ValidatorStatus.toString" {

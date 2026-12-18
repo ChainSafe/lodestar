@@ -1,4 +1,4 @@
-version: v1.7.0-beta.5
+version: v1.7.0-beta.6
 style: full
 
 specrefs:
@@ -48,9 +48,6 @@ exceptions:
     - PartialDataColumnPartsMetadata#gloas
     - PartialDataColumnSidecar#gloas
 
-    # heze (InclusionListsByIndices streams each SignedInclusionList as its own chunk; no list type)
-    - SignedInclusionLists#heze
-
   dataclasses:
     # phase0
     - LatestMessage#phase0
@@ -79,13 +76,9 @@ exceptions:
     - OptimisticStore#gloas
     - Seen#gloas
 
-    # heze
-    - Seen#heze
-
-  presets: []
-
   functions:
     # phase0
+    - bls_aggregate_signatures#phase0
     - compute_time_at_slot_ms#phase0
     - is_future_epoch#phase0
     - get_attestation_component_deltas#phase0
@@ -125,7 +118,6 @@ exceptions:
     - latest_verified_ancestor#bellatrix
     - validate_merge_block#bellatrix
 
-    # deneb
     # Pre-fulu blob sidecar functions, replaced by data columns in fulu
     - compute_subnet_for_blob_sidecar#deneb
     - get_blob_sidecars#deneb
@@ -156,7 +148,6 @@ exceptions:
     - upgrade_attester_slashing_to_gloas#gloas
     - upgrade_indexed_attestation_to_gloas#gloas
 
-    # computed helpers replacing config vars (added in alpha.3)
     # the following are hardcoded in config files rather than computed at runtime
     - compute_max_request_blob_sidecars#deneb
     - compute_max_request_blob_sidecars#electra

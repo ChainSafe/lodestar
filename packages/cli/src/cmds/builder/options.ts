@@ -18,7 +18,7 @@ export type IBuilderCliArgs = LogArgs & {
   executionFeeRecipient: string;
   requestTimeout: number;
 
-  "execution.urls": string[];
+  "execution.url": string;
   "execution.timeout"?: number;
   "execution.retries": number;
   "execution.retryDelay": number;
@@ -87,15 +87,12 @@ export const builderOptions: CliCommandOptions<IBuilderCliArgs> = {
 
   // Execution
 
-  "execution.urls": {
+  // Payload ids are local to the execution client that issued them, fallback urls can't be used
+  "execution.url": {
     description:
       "Url to the execution client engine API that builds the payloads. The execution client must be kept in sync by a beacon node",
-    default: defaultExecutionEngineHttpOpts.urls.join(","),
-    type: "array",
-    string: true,
-    coerce: (urls: string[]): string[] =>
-      // Parse ["url1,url2"] to ["url1", "url2"]
-      urls.flatMap((item) => item.split(",")),
+    default: defaultExecutionEngineHttpOpts.urls[0],
+    type: "string",
     group: "execution",
   },
 

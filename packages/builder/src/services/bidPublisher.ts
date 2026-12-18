@@ -1,7 +1,7 @@
 import type {ApiClient} from "@lodestar/api";
 import type {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
-import type {BuilderIndex, RootHex, Slot, gloas, heze} from "@lodestar/types";
+import type {BuilderIndex, RootHex, Slot, gloas} from "@lodestar/types";
 import {sszTypesFor} from "@lodestar/types";
 import {LodestarError, toRootHex} from "@lodestar/utils";
 import type {BidIdentity, BidLedger} from "./bidLedger.js";
@@ -46,8 +46,6 @@ export class BidPublisherError extends LodestarError<BidPublisherErrorType> {}
 export class BidPublisher {
   constructor(private readonly modules: BidPublisherModules) {}
 
-  publish(bid: heze.ExecutionPayloadBid, signal: AbortSignal): Promise<heze.SignedExecutionPayloadBid>;
-  publish(bid: gloas.ExecutionPayloadBid, signal: AbortSignal): Promise<gloas.SignedExecutionPayloadBid>;
   async publish(bid: gloas.ExecutionPayloadBid, signal: AbortSignal): Promise<gloas.SignedExecutionPayloadBid> {
     signal.throwIfAborted();
 

@@ -5,6 +5,7 @@ const ForkSeq = @import("config").ForkSeq;
 const ForkTypes = @import("fork_types").ForkTypes;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
@@ -23,6 +24,7 @@ pub fn processProposerSlashing(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
+    pq_registration_positions: *PqRegistrationPositionsCache,
     proposer_slashing: *const ForkTypes(fork).ProposerSlashing.Type,
     verify_signatures: bool,
     diag: ?*Diagnostics,
@@ -35,7 +37,7 @@ pub fn processProposerSlashing(
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     try assertValidProposerSlashing(fork, io, config, epoch_cache, state, proposer_slashing, verify_signatures, diag);
     const proposer_index = proposer_slashing.signed_header_1.message.proposer_index;
-    try slashValidator(fork, config, epoch_cache, state, proposer_rewards, slashings_cache, proposer_index, null, diag);
+    try slashValidator(fork, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, proposer_index, null, diag);
 }
 
 pub fn assertValidProposerSlashing(
@@ -88,7 +90,7 @@ pub fn assertValidProposerSlashing(
     }
 
     // verify headers are different
-    if (types.phase0.BeaconBlockHeader.equals(&header_1, &header_2)) {
+    if (types.phase0.BeaconBlockHeader.value.equals(&header_1, &header_2)) {
         try Diagnostics.fail(
             diag,
             error.InvalidProposerSlashingHeadersEqual,

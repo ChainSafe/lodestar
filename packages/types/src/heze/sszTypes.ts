@@ -1,64 +1,129 @@
-import {BitVectorType, ContainerType, ProgressiveContainerType, VectorBasicType} from "@chainsafe/ssz";
-import {INCLUSION_LIST_COMMITTEE_SIZE} from "@lodestar/params";
+import {ContainerType, ProgressiveContainerType, ProgressiveListCompositeType} from "@chainsafe/ssz";
+import {
+  MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+  MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+} from "@lodestar/params";
 import {ssz as gloasSsz} from "../gloas/index.js";
 import {ssz as primitiveSsz} from "../primitive/index.js";
 
-const {Slot, Root, BLSSignature, ValidatorIndex} = primitiveSsz;
+const {BLSPubkey, BLSSignature, Bytes36, Bytes72, ExecutionAddress, ValidatorIndex} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
 }
 
-export const InclusionListCommittee = new VectorBasicType(ValidatorIndex, INCLUSION_LIST_COMMITTEE_SIZE);
-
-export const InclusionListBits = new BitVectorType(INCLUSION_LIST_COMMITTEE_SIZE);
-
-export const InclusionList = new ContainerType(
-  {
-    slot: Slot,
-    validatorIndex: ValidatorIndex,
-    dependentRoot: Root,
-    transactions: gloasSsz.Transactions,
-  },
-  {typeName: "InclusionList", jsonCase: "eth2"}
-);
-
-export const SignedInclusionList = new ContainerType(
-  {
-    message: InclusionList,
-    signature: BLSSignature,
-  },
-  {typeName: "SignedInclusionList", jsonCase: "eth2"}
-);
-
-export const InclusionListsByIndicesRequest = new ContainerType(
-  {
-    slot: Slot,
-    dependentRoot: Root,
-    indices: InclusionListBits,
-  },
-  {typeName: "InclusionListsByIndicesRequest", jsonCase: "eth2"}
-);
-
-export const ExecutionPayloadBid = new ProgressiveContainerType(
-  {
-    ...gloasSsz.ExecutionPayloadBid.fields,
-    inclusionListBits: InclusionListBits, // [New in Heze:EIP7805]
-  },
-  activeFields(13),
-  {typeName: "ExecutionPayloadBid", jsonCase: "eth2"}
-);
-
-export const SignedExecutionPayloadBid = new ContainerType(
-  {
-    message: ExecutionPayloadBid, // [Modified in Heze:EIP7805]
-    signature: BLSSignature,
-  },
-  {typeName: "SignedExecutionPayloadBid", jsonCase: "eth2"}
-);
-
 export const DataColumnSidecar = gloasSsz.DataColumnSidecar;
 export const DataColumnSidecars = gloasSsz.DataColumnSidecars;
+
+// New in HEZE:EIP8483
+export const ValidatorPQRegistrationRequest = new ContainerType(
+  {
+    sourceAddress: ExecutionAddress,
+    validatorPubkey: BLSPubkey,
+    pqData: Bytes72,
+  },
+  {typeName: "ValidatorPQRegistrationRequest", jsonCase: "eth2"}
+);
+export const ValidatorPQRegistrationRequests = new ProgressiveListCompositeType(ValidatorPQRegistrationRequest, {
+  typeName: "ValidatorPQRegistrationRequests",
+  limit: MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+});
+
+export const ValidatorPQRegistration = new ContainerType(
+  {
+    validatorIndex: ValidatorIndex,
+    pqData: Bytes72,
+  },
+  {typeName: "ValidatorPQRegistration", jsonCase: "eth2"}
+);
+export const ValidatorPQRegistrations = new ProgressiveListCompositeType(ValidatorPQRegistration, {
+  typeName: "ValidatorPQRegistrations",
+});
+
+export const BuilderPQRegistrationRequest = new ContainerType(
+  {
+    sourceAddress: ExecutionAddress,
+    builderPubkey: BLSPubkey,
+    pqData: Bytes36,
+  },
+  {typeName: "BuilderPQRegistrationRequest", jsonCase: "eth2"}
+);
+export const BuilderPQRegistrationRequests = new ProgressiveListCompositeType(BuilderPQRegistrationRequest, {
+  typeName: "BuilderPQRegistrationRequests",
+  limit: MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
+});
+
+export const BuilderPQRegistration = new ContainerType(
+  {
+    builderPubkey: BLSPubkey,
+    pqData: Bytes36,
+  },
+  {typeName: "BuilderPQRegistration", jsonCase: "eth2"}
+);
+export const BuilderPQRegistrations = new ProgressiveListCompositeType(BuilderPQRegistration, {
+  typeName: "BuilderPQRegistrations",
+});
+
+export const ExecutionRequests = new ProgressiveContainerType(
+  {
+    ...gloasSsz.ExecutionRequests.fields,
+    validatorPqRegistrations: ValidatorPQRegistrationRequests,
+    builderPqRegistrations: BuilderPQRegistrationRequests,
+  },
+  activeFields(7),
+  {typeName: "ExecutionRequests", jsonCase: "eth2"}
+);
+
+export const NewPayloadRequest = new ProgressiveContainerType(
+  {
+    ...gloasSsz.NewPayloadRequest.fields,
+    executionRequests: ExecutionRequests,
+  },
+  activeFields(4),
+  {typeName: "NewPayloadRequest", jsonCase: "eth2"}
+);
+
+export const ExecutionPayloadEnvelope = new ProgressiveContainerType(
+  {
+    ...gloasSsz.ExecutionPayloadEnvelope.fields,
+    executionRequests: ExecutionRequests,
+  },
+  activeFields(5),
+  {typeName: "ExecutionPayloadEnvelope", jsonCase: "eth2", cachePermanentRootStruct: true}
+);
+
+export const SignedExecutionPayloadEnvelope = new ContainerType(
+  {
+    message: ExecutionPayloadEnvelope,
+    signature: BLSSignature,
+  },
+  {typeName: "SignedExecutionPayloadEnvelope", jsonCase: "eth2"}
+);
+
+export const ExecutionPayloadHeaderEnvelope = new ProgressiveContainerType(
+  {
+    ...gloasSsz.ExecutionPayloadHeaderEnvelope.fields,
+    executionRequests: ExecutionRequests,
+  },
+  activeFields(5),
+  {typeName: "ExecutionPayloadHeaderEnvelope", jsonCase: "eth2"}
+);
+
+export const SignedExecutionPayloadHeaderEnvelope = new ContainerType(
+  {
+    message: ExecutionPayloadHeaderEnvelope,
+    signature: BLSSignature,
+  },
+  {typeName: "SignedExecutionPayloadHeaderEnvelope", jsonCase: "eth2"}
+);
+
+export const SignedExecutionPayloadEnvelopeContents = new ContainerType(
+  {
+    ...gloasSsz.SignedExecutionPayloadEnvelopeContents.fields,
+    signedExecutionPayloadEnvelope: SignedExecutionPayloadEnvelope,
+  },
+  {typeName: "SignedExecutionPayloadEnvelopeContents", jsonCase: "eth2"}
+);
 
 const {
   eth1Data: _eth1Data,
@@ -71,10 +136,11 @@ const {
 export const BeaconState = new ProgressiveContainerType(
   {
     ...gloasBeaconStateFields,
-    latestExecutionPayloadBid: ExecutionPayloadBid, // [Modified in Heze:EIP7805]
+    validatorPqRegistrations: ValidatorPQRegistrations,
+    builderPqRegistrations: BuilderPQRegistrations,
   },
   // [Modified in Heze:EIP8015] gaps keep the surviving generalized indices stable
-  activeFields(46, [8, 9, 10, 28]),
+  activeFields(48, [8, 9, 10, 28]),
   {typeName: "BeaconState", jsonCase: "eth2"}
 );
 
@@ -83,7 +149,7 @@ const {eth1Data: _bodyEth1Data, deposits: _deposits, ...gloasBeaconBlockBodyFiel
 export const BeaconBlockBody = new ProgressiveContainerType(
   {
     ...gloasBeaconBlockBodyFields,
-    signedExecutionPayloadBid: SignedExecutionPayloadBid, // [Modified in Heze:EIP7805]
+    parentExecutionRequests: ExecutionRequests,
   },
   // [Modified in Heze:EIP8015] gaps keep the surviving generalized indices stable
   activeFields(13, [1, 6]),
@@ -110,23 +176,7 @@ export const BlockContents = new ContainerType(
   {
     ...gloasSsz.BlockContents.fields,
     block: BeaconBlock,
+    executionPayloadEnvelope: ExecutionPayloadEnvelope,
   },
   {typeName: "BlockContents", jsonCase: "eth2"}
-);
-
-// PayloadAttributes primarily for SSE event
-export const PayloadAttributes = new ContainerType(
-  {
-    ...gloasSsz.PayloadAttributes.fields,
-    inclusionListTransactions: gloasSsz.Transactions, // [New in Heze:EIP7805]
-  },
-  {typeName: "PayloadAttributes", jsonCase: "eth2"}
-);
-
-export const SSEPayloadAttributes = new ContainerType(
-  {
-    ...gloasSsz.SSEPayloadAttributes.fields,
-    payloadAttributes: PayloadAttributes, // [Modified in Heze:EIP7805]
-  },
-  {typeName: "SSEPayloadAttributes", jsonCase: "eth2"}
 );

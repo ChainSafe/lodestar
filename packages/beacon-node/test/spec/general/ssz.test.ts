@@ -30,7 +30,7 @@ type SszFixture = {
   proof: string[];
 };
 
-const fixturesDir = path.join(sszSpecTests.outputDir, "fixtures");
+const fixturesDir = sszSpecTests.fixturesDir;
 const index = readJson<{cases: {id: string; path: string}[]}>("index.json");
 
 const runners: Record<string, (testCase: SszFixture) => void> = {
@@ -45,8 +45,6 @@ const runners: Record<string, (testCase: SszFixture) => void> = {
 /** Invalid cases that `@chainsafe/ssz` or `@chainsafe/persistent-merkle-tree` accepts. */
 const acceptedInvalidCases = [
   "json_refusal/bit_list/invalid/no_hex_prefix",
-  "json_refusal/byte_vector/invalid/not_hex_digits",
-  "json_refusal/uint8/invalid/above_the_width",
   "gindex/refused/before_the_first_position",
   "gindex/refused/past_the_declared_capacity",
 ];
@@ -55,6 +53,7 @@ const acceptedInvalidCases = [
 const proofErrors: Record<string, RegExp> = {
   LEAF_COUNT: /^Leaves length should equal gindices length/,
   PROOF_LENGTH: /^Witnesses length should equal/,
+  BRANCH_LENGTH: /^Invalid witnesses length/,
   PATH_INTO_GAP: /^Invalid tree navigation/,
   PATH_PAST_SPINE: /^Invalid tree navigation/,
 };
@@ -190,7 +189,7 @@ function readJson<T>(file: string): T {
 
 function getSkipReason(
   id: string,
-  {typeDescriptor, rejectionReason, stricterThanSpec, path: singlePath, paths}: SszFixture
+  {typeDescriptor, stricterThanSpec, path: singlePath, paths}: SszFixture
 ): string | null {
   const {kind, limit, activeFields} = typeDescriptor;
   const steps = singlePath ?? paths?.flat();
@@ -200,7 +199,6 @@ function getSkipReason(
   if (kind === "ProgressiveContainer" && !activeFields?.every((bit) => bit <= 1)) {
     return "@chainsafe/ssz requires active fields as booleans";
   }
-  if (rejectionReason === "BRANCH_LENGTH") return "createNodeFromProof does not check the branch length";
   if (acceptedInvalidCases.includes(id)) return "the library accepts this invalid case";
   if (steps !== undefined) {
     if (kind === "CompatibleUnion") return "getPathInfo does not select a union option by selector";

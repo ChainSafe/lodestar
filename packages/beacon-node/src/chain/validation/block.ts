@@ -76,8 +76,17 @@ export async function validateGossipBlock(
   const proposerIndex = block.proposerIndex;
   if (chain.seenBlockProposers.isKnown(blockSlot, proposerIndex)) {
     if (chain.seenBlockProposers.isRepeatProposal(blockSlot, proposerIndex, blockRoot)) {
-      const hasBlockRoot = chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot);
-      if (!hasBlockRoot && !chain.seenBlockProposers.isEquivocating(blockSlot, proposerIndex)) {
+      if (chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot)) {
+        // The root is known with a verified signature, e.g. from the header of a data column sidecar, and a valid
+        // BLS signature of the same message by the same proposer is unique
+        if (!chain.seenBlockProposers.hasBlockSignature(blockSlot, proposerIndex, blockRoot, signedBlock.signature)) {
+          throw new BlockGossipError(GossipAction.REJECT, {
+            code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID,
+            slot: blockSlot,
+            root: blockRoot,
+          });
+        }
+      } else if (!chain.seenBlockProposers.isEquivocating(blockSlot, proposerIndex)) {
         await verifyBlockProposerSignature(chain, signedBlock, blockRoot, {verifyOnMainThread: false});
         chain.seenBlockProposers.observeBlockRoot(blockSlot, proposerIndex, blockRoot, signedBlockHeader);
       }

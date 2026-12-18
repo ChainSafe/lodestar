@@ -5,6 +5,12 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const io = init.io;
 
+    // Checkouts that share `era_out_dir` through `LODESTAR_TEST_DATA_DIR` download one at a time.
+    var out_dir = try std.Io.Dir.cwd().createDirPathOpen(io, download_era_options.era_out_dir, .{});
+    defer out_dir.close(io);
+    const out_dir_lock = try out_dir.createFile(io, ".lock", .{ .lock = .exclusive });
+    defer out_dir_lock.close(io);
+
     for (download_era_options.era_files) |era_file| {
         try download_era_file(
             allocator,
@@ -23,9 +29,6 @@ fn download_era_file(
     era_file: []const u8,
     out_dir: []const u8,
 ) !void {
-    // Ensure the output directory exists before creating the file
-    try std.Io.Dir.createDirPath(.cwd(), io, out_dir);
-
     // If the file already exists, return early
     const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ out_dir, era_file });
     defer allocator.free(out_path);
@@ -73,17 +76,24 @@ fn download_era_file(
         out_path,
     });
 
-    const file = try std.Io.Dir.createFile(.cwd(), io, out_path, .{});
+    // An interrupted download must not leave a truncated file that passes as downloaded.
+    const partial_path = try std.fmt.allocPrint(allocator, "{s}.partial", .{out_path});
+    defer allocator.free(partial_path);
+
+    const file = try std.Io.Dir.createFile(.cwd(), io, partial_path, .{});
     defer file.close(io);
 
     var write_buf: [16 * 1024]u8 = undefined;
     var file_writer = file.writer(io, &write_buf);
+    const content_length = response.head.content_length;
     var body_reader = response.reader(&.{});
     const bytes_count = body_reader.streamRemaining(&file_writer.interface) catch |err| switch (err) {
         error.ReadFailed => return response.bodyErr().?,
         else => |e| return e,
     };
     try file_writer.end();
+    if (content_length) |expected| if (bytes_count != expected) return error.DownloadTruncated;
+    try std.Io.Dir.rename(.cwd(), partial_path, .cwd(), out_path, io);
 
     std.log.info("Written {s}: {d} bytes", .{
         era_file,

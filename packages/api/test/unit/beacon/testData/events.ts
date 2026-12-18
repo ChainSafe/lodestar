@@ -19,7 +19,7 @@ export const testData: GenericServerTestCases<Endpoints> = {
 };
 
 // Example values from the spec, to make it easy to assert our types match the spec
-// https://github.com/ethereum/beacon-APIs/blob/v5.0.0-beta.0/apis/eventstream/index.yaml
+// https://github.com/ethereum/beacon-APIs/blob/v5.0.0-beta.1/apis/eventstream/index.yaml
 export const eventTestData: EventData = {
   [EventType.head]: {
     slot: 10,
@@ -373,19 +373,6 @@ export const eventTestData: EventData = {
         slot: "10",
         payload_present: true,
         blob_data_available: true,
-      },
-      signature:
-        "0x1b66ac1fb663c9bc59509846d6ec05345bd908eda73e670af888da41af171505cc411d61252fb6cb3fa0017b679f8bb2305b26a285fa2737f175668d0dff91cc1b66ac1fb663c9bc59509846d6ec05345bd908eda73e670af888da41af171505",
-    }),
-  },
-  [EventType.inclusionList]: {
-    version: ForkName.heze,
-    data: ssz.heze.SignedInclusionList.fromJson({
-      message: {
-        slot: "10",
-        validator_index: "123",
-        dependent_root: "0x9a2fefd2fdb57f74993c7780ea5b9030d2897b615b89f808011ca5aebed54eaf",
-        transactions: ["0x02f8", "0x03a1"],
       },
       signature:
         "0x1b66ac1fb663c9bc59509846d6ec05345bd908eda73e670af888da41af171505cc411d61252fb6cb3fa0017b679f8bb2305b26a285fa2737f175668d0dff91cc1b66ac1fb663c9bc59509846d6ec05345bd908eda73e670af888da41af171505",
