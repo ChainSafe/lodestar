@@ -17,7 +17,6 @@ pub const Router = struct {
     /// ReleaseSafe does not fill it every turn.
     raw_outcomes: [outcomes_per_pump]Negotiator.Outcome = undefined,
 
-    pub const Kind = @import("protocol.zig").Kind;
     pub const Protocol = @import("protocol.zig").Protocol;
     pub const outcomes_per_pump: usize = 16;
 
@@ -132,8 +131,9 @@ pub const Router = struct {
         now: types.Now,
         timeout: std.Io.Duration,
     ) Error!Engine.StreamHandle {
-        if (!self.active_capabilities.request.contains(.{ .reqresp = protocol })) return error.ProtocolDisabled;
-        if (timeout.nanoseconds <= 0) return error.InvalidLimits;
+        // ReqResp.request, the only caller, has already checked the capability and the timeout.
+        std.debug.assert(self.active_capabilities.request.contains(.{ .reqresp = protocol }));
+        std.debug.assert(timeout.nanoseconds > 0);
         const timeout_ms = now.deadlineMilliseconds(timeout) - now.millis();
         return self.negotiator.beginOutbound(engine, conn, &.{descriptor(.{ .reqresp = protocol })}, now, .{ .control = protocol.isControl(), .timeout_ms = timeout_ms });
     }

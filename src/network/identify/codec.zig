@@ -116,13 +116,11 @@ const Merge = struct {
     }
 
     fn message(self: *Merge, bytes: []const u8) Error!void {
-        if (bytes.len > frame_max) return error.FrameLimit;
         var reader = pb.Reader.init(bytes);
         var fields: usize = 0;
         while (!reader.atEnd()) {
             try self.visit(&fields);
             const tag = try reader.tag();
-            if (tag.field == 0) return error.InvalidField;
             if (tag.field == 3) {
                 if (self.protocols == 64) return error.OccurrenceLimit;
                 self.protocols += 1;
@@ -200,7 +198,6 @@ pub const Decoder = struct {
     pub fn feed(self: *Decoder, bytes: []const u8, fin: bool) Error!void {
         if (self.finished or self.failed) return error.Finished;
         errdefer self.failed = true;
-        if (bytes.len > aggregate_max + 10 * frames_max) return error.FrameLimit;
         var pos: usize = 0;
         while (pos < bytes.len) {
             if (self.body_len == null) {
@@ -236,7 +233,7 @@ pub const Decoder = struct {
     }
 
     pub fn result(self: *const Decoder) ?Metadata {
-        return if (self.finished and !self.failed) self.merge.metadata else null;
+        return if (self.finished) self.merge.metadata else null;
     }
 };
 

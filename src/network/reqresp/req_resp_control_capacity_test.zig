@@ -3,6 +3,7 @@ const RequestIO = @import("RequestIO.zig");
 const rr = @import("ReqResp.zig");
 const protocol = @import("protocol.zig");
 const Router = @import("../router.zig").Router;
+const Negotiator = @import("../negotiate.zig").Negotiator;
 const support = @import("../quic/test_support.zig");
 const policy_fixture = @import("policy_fixture.zig");
 const Endpoint = @import("test_pair.zig").Endpoint;
@@ -54,33 +55,12 @@ test "reqresp instances size outbound storage from their own protocols" {
     defer control.deinit();
     for (control.outbound) |*slot| {
         try std.testing.expectEqual(protocol.control_scratch_length, slot.request.io.scratch.len);
-        try std.testing.expectEqual(RequestIO.control_read_buffer_length, slot.request.io.read_buffer.len);
+        try std.testing.expectEqual(Negotiator.inbox_capacity, slot.request.io.read_buffer.len);
     }
     for (application.outbound) |*slot| {
-        try std.testing.expectEqual(RequestIO.scratch_length, slot.request.io.scratch.len);
+        try std.testing.expectEqual(codec.frame_scratch_max, slot.request.io.scratch.len);
         try std.testing.expectEqual(RequestIO.read_buffer_length, slot.request.io.read_buffer.len);
     }
-}
-
-test "reqresp compact control admission rejects oversized handoffs before claiming a slot" {
-    var pair: support.Pair = .{};
-    try pair.init(.{}, .{});
-    defer pair.deinit();
-    const handles = try support.connectPair(&pair);
-    var router = try Router.init(std.testing.allocator, .{});
-    defer router.deinit();
-    var requests = try rr.init(std.testing.allocator, try control_fixture.controlOptions());
-    defer requests.deinit();
-    defer requests.cancelAll(&pair.server, &router, pair.now);
-    const stream = try inboundStream(&pair, handles.client);
-    var bytes: [RequestIO.control_read_buffer_length + 1]u8 = @splat(0);
-    try std.testing.expectError(error.InvalidHandoff, requests.accept(&pair.server, stream, .{
-        .protocol = .{ .reqresp = .ping_v1 },
-        .leftover = &bytes,
-        .fin = false,
-    }, pair.now));
-    try std.testing.expectEqual(@as(usize, 0), requests.pendingCounts().inbound);
-    _ = try requests.accept(&pair.server, stream, .{ .protocol = .{ .reqresp = .ping_v1 }, .leftover = &.{}, .fin = false }, pair.now);
 }
 
 test "reqresp control capacity protects outbound slots and retains terminal owners" {

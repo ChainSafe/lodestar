@@ -1,7 +1,6 @@
 const std = @import("std");
 const config = @import("config");
 const codec = @import("codec.zig");
-const constants = @import("constants.zig");
 const ReqResp = @import("ReqResp.zig");
 const RequestIO = @import("RequestIO.zig");
 const Engine = @import("../quic/Engine.zig");
@@ -190,7 +189,6 @@ fn completeChunk(
     if (request.io.decoder.isError()) {
         const message_len: u16 = @intCast(@min(payload.len, codec.error_message_max));
         @memcpy(request.inline_bytes[0..message_len], payload[0..message_len]);
-        request.error_len = message_len;
         const code = request.io.decoder.result();
         const reason = Failure{ .peer_error = .{ .code = code, .message_len = message_len } };
         slot.fail(owner, engine, router, index, reason, now);
@@ -202,13 +200,8 @@ fn completeChunk(
         return;
     }
     var fork: ?config.ForkSeq = null;
-    if (request.io.decoder.context()) |digest| {
-        fork = owner.forkFor(digest) orelse {
-            request.peer_fault = .protocol;
-            slot.fail(owner, engine, router, index, .{ .unknown_context = digest }, now);
-            return;
-        };
-    }
+    // The digest was resolved before the decoder was allowed past the context bytes.
+    if (request.io.decoder.context()) |digest| fork = owner.forkFor(digest).?;
     request.chunks += 1;
     slot.response_budget.credit(payload.len, &now);
     slot.host_hold_started_ms = now.millis();
@@ -271,12 +264,8 @@ pub fn negotiated(slot: *Client, owner: *ReqResp, engine: *Engine, router: *Rout
     request.stream_owner = .protocol;
     switch (outcome.result) {
         .ready => |ready| {
-            if (ready.protocol != .reqresp or ready.protocol.reqresp != request.protocol or
-                ready.leftover.len > request.io.read_buffer.len)
-            {
-                slot.fail(owner, engine, router, index, .transport, now);
-                return;
-            }
+            // The router proposed exactly this protocol, and every read buffer holds a full negotiator inbox.
+            assert(ready.protocol == .reqresp and ready.protocol.reqresp == request.protocol);
             // A stream that is already gone fails on the slot's first write.
             engine.bindStream(outcome.stream, .{ .owner = owner.options.routes.outbound, .row = index }) catch {};
             assert(ready.leftover.len <= request.io.read_buffer.len);

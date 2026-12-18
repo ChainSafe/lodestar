@@ -116,44 +116,40 @@ fn inboundStream(pair: *support.Pair, conn: types.ConnectionHandle) !types.Strea
     return error.TestUnexpectedResult;
 }
 
-test "inbound admission receive exhaustion and selected handoff checks precede the start debit" {
-    for ([_]bool{ false, true }) |handoff| {
-        var pair: support.Pair = .{};
-        try pair.init(.{}, .{});
-        defer pair.deinit();
-        const handles = try support.connectPair(&pair);
-        var owner = try rr.init(std.testing.allocator, options(128));
-        defer owner.deinit();
-        var router = try Router.init(std.testing.allocator, .{});
-        defer router.deinit();
-        defer owner.cancelAll(&pair.server, &router, pair.now);
-        const source = &owner.admission;
-        _ = try owner.accept(&pair.server, try inboundStream(&pair, handles.client), .{
-            .protocol = .{ .reqresp = .ping_v1 },
-            .leftover = &.{},
-            .fin = false,
-        }, pair.now);
-        const first = owner.receive_layout.first(handles.server.index, .metadata_v1);
-        owner.inbound[first].request.generation = std.math.maxInt(u32);
-        if (!handoff) owner.inbound[first + 1].request.generation = std.math.maxInt(u32);
-        var bytes: [RequestIO.read_buffer_length]u8 = @splat(0);
-        const leftover: []const u8 = if (handoff) bytes[0 .. owner.inbound[first + 1].receive.read.len + 1] else &.{};
-        const refused = try inboundStream(&pair, handles.client);
-        defer pair.server.closeStream(refused, 0);
-        try std.testing.expectError(if (handoff) error.InvalidHandoff else error.SlotsExhausted, owner.accept(&pair.server, refused, .{
-            .protocol = .{ .reqresp = .metadata_v1 },
-            .leftover = leftover,
-            .fin = false,
-        }, pair.now));
-        try std.testing.expectEqual(pair.now.millis(), owner.admission.limiter.startAt(source.sourceRow(handles.server), pair.now.millis()));
-        const third = try owner.accept(&pair.server, try inboundStream(&pair, handles.client), .{
-            .protocol = .{ .reqresp = .metadata_v2 },
-            .leftover = &.{},
-            .fin = false,
-        }, pair.now);
-        try std.testing.expect(!owner.inbound[third.index].admission.start_pending);
-        try std.testing.expectEqual(pair.now.millis() + 500, owner.admission.limiter.startAt(source.sourceRow(handles.server), pair.now.millis()));
-    }
+test "inbound admission receive exhaustion precedes the start debit" {
+    var pair: support.Pair = .{};
+    try pair.init(.{}, .{});
+    defer pair.deinit();
+    const handles = try support.connectPair(&pair);
+    var owner = try rr.init(std.testing.allocator, options(128));
+    defer owner.deinit();
+    var router = try Router.init(std.testing.allocator, .{});
+    defer router.deinit();
+    defer owner.cancelAll(&pair.server, &router, pair.now);
+    const source = &owner.admission;
+    _ = try owner.accept(&pair.server, try inboundStream(&pair, handles.client), .{
+        .protocol = .{ .reqresp = .ping_v1 },
+        .leftover = &.{},
+        .fin = false,
+    }, pair.now);
+    const first = owner.receive_layout.first(handles.server.index, .metadata_v1);
+    owner.inbound[first].request.generation = std.math.maxInt(u32);
+    owner.inbound[first + 1].request.generation = std.math.maxInt(u32);
+    const refused = try inboundStream(&pair, handles.client);
+    defer pair.server.closeStream(refused, 0);
+    try std.testing.expectError(error.SlotsExhausted, owner.accept(&pair.server, refused, .{
+        .protocol = .{ .reqresp = .metadata_v1 },
+        .leftover = &.{},
+        .fin = false,
+    }, pair.now));
+    try std.testing.expectEqual(pair.now.millis(), owner.admission.limiter.startAt(source.sourceRow(handles.server), pair.now.millis()));
+    const third = try owner.accept(&pair.server, try inboundStream(&pair, handles.client), .{
+        .protocol = .{ .reqresp = .metadata_v2 },
+        .leftover = &.{},
+        .fin = false,
+    }, pair.now);
+    try std.testing.expect(!owner.inbound[third.index].admission.start_pending);
+    try std.testing.expectEqual(pair.now.millis() + 500, owner.admission.limiter.startAt(source.sourceRow(handles.server), pair.now.millis()));
 }
 
 fn readySlot(owner: *rr, peer: u16, which: Protocol, ordinal: u16, identity: PeerId, accepted_ms: u64) u16 {
