@@ -111,31 +111,28 @@ pub const Record = struct {
     /// Parses and verifies a signed record. Keys must be unique and sorted, and the signature
     /// covers the RLP list of everything after it.
     pub fn init(data: []const u8) Error!Record {
-        var record: Record = undefined;
-        const parsed = try record.parse(data);
+        var parsed = try parse(data);
         var digest: [32]u8 = undefined;
         hashSignedPayload(parsed.signed_payload, &digest);
-        const key = try crypto.verifyAndDecode(&digest, &parsed.signature, &record.public_key);
-        record.node_id = nodeIdOf(&key);
-        return record;
+        const key = try crypto.verifyAndDecode(&digest, &parsed.signature, &parsed.record.public_key);
+        parsed.record.node_id = nodeIdOf(&key);
+        return parsed.record;
     }
 
     /// Derives the claimed identity without authenticating the record. Only use it to reject
     /// irrelevant records before init; accepting one still requires signature verification.
     pub fn unverifiedNodeId(data: []const u8) Error!types.NodeId {
-        var record: Record = undefined;
-        _ = try record.parse(data);
-        const key = crypto.PublicKey.fromSec1(&record.public_key) catch return error.InvalidPublicKey;
+        const parsed = try parse(data);
+        const key = crypto.PublicKey.fromSec1(&parsed.record.public_key) catch return error.InvalidPublicKey;
         return nodeIdOf(&key);
     }
 
     fn fromSigned(data: []const u8, key_pair: *const crypto.KeyPair) Error!Record {
-        var record: Record = undefined;
-        _ = try record.parse(data);
-        if (!std.mem.eql(u8, &record.public_key, &crypto.compressedPublicKey(key_pair)))
+        var parsed = try parse(data);
+        if (!std.mem.eql(u8, &parsed.record.public_key, &crypto.compressedPublicKey(key_pair)))
             return error.InvalidSignature;
-        record.node_id = nodeIdOf(&key_pair.public_key);
-        return record;
+        parsed.record.node_id = nodeIdOf(&key_pair.public_key);
+        return parsed.record;
     }
 
     fn nodeIdOf(key: *const crypto.PublicKey) types.NodeId {
@@ -145,8 +142,9 @@ pub const Record = struct {
         return node_id;
     }
 
-    /// Fills every field except `node_id`, which needs the decoded key.
-    fn parse(self: *Record, data: []const u8) Error!struct { signature: [64]u8, signed_payload: []const u8 } {
+    /// The record has every field except `node_id`, which needs the decoded key.
+    /// `signed_payload` borrows `data`.
+    fn parse(data: []const u8) Error!struct { record: Record, signature: [64]u8, signed_payload: []const u8 } {
         if (data.len > constants.enr_size_max) return error.InvalidRecord;
         var outer = rlp.Reader.init(data);
         var list = outer.readList() catch return error.InvalidRecord;
@@ -154,7 +152,7 @@ pub const Record = struct {
         const signature = list.readBytes() catch return error.InvalidRecord;
         if (signature.len != 64) return error.InvalidRecord;
         const signed_payload = list.data[list.position..];
-        self.* = .{
+        var record: Record = .{
             .bytes = @splat(0),
             .length = @intCast(data.len),
             .sequence = list.readUint() catch return error.InvalidRecord,
@@ -165,7 +163,7 @@ pub const Record = struct {
             .udp = null,
             .udp6 = null,
         };
-        @memcpy(self.bytes[0..data.len], data);
+        @memcpy(record.bytes[0..data.len], data);
 
         var saw_public_key = false;
         var saw_v4 = false;
@@ -183,22 +181,22 @@ pub const Record = struct {
                 if (!std.mem.eql(u8, scheme, "v4")) return error.UnsupportedScheme;
                 saw_v4 = true;
             } else if (std.mem.eql(u8, key, "secp256k1")) {
-                self.public_key = try decodeFieldArray(33, value);
+                record.public_key = try decodeFieldArray(33, value);
                 saw_public_key = true;
             } else if (std.mem.eql(u8, key, "ip")) {
-                self.ip4 = try decodeFieldArray(4, value);
+                record.ip4 = try decodeFieldArray(4, value);
             } else if (std.mem.eql(u8, key, "ip6")) {
-                self.ip6 = try decodeFieldArray(16, value);
+                record.ip6 = try decodeFieldArray(16, value);
             } else if (std.mem.eql(u8, key, "udp")) {
-                self.udp = try parsePort(try decodeFieldBytes(value));
+                record.udp = try parsePort(try decodeFieldBytes(value));
             } else if (std.mem.eql(u8, key, "udp6")) {
-                self.udp6 = try parsePort(try decodeFieldBytes(value));
+                record.udp6 = try parsePort(try decodeFieldBytes(value));
             }
         }
         if (!list.atEnd()) return error.TooManyFields;
         if (!saw_v4) return error.UnsupportedScheme;
         if (!saw_public_key) return error.InvalidRecord;
-        return .{ .signature = signature[0..64].*, .signed_payload = signed_payload };
+        return .{ .record = record, .signature = signature[0..64].*, .signed_payload = signed_payload };
     }
 
     pub fn initText(text: []const u8) Error!Record {
