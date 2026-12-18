@@ -6,7 +6,7 @@
 
 > This package is part of [ChainSafe's Lodestar](https://lodestar.chainsafe.io) project
 
-Typescript implementation of the [Ethereum Consensus Req/Resp protocol](https://github.com/ethereum/consensus-specs/blob/v1.6.1/specs/phase0/p2p-interface.md#reqresp)
+Typescript implementation of the [Ethereum Consensus Req/Resp protocol](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/phase0/p2p-interface.md#reqresp)
 
 ## Usage
 
@@ -47,7 +47,7 @@ async function getReqResp(libp2p: Libp2p, logger: Logger): Promise<void> {
 
 ## What you need
 
-You will need to go over the [specification](https://github.com/ethereum/consensus-specs/blob/v1.6.1/specs/phase0/p2p-interface.md#reqresp).
+You will need to go over the [specification](https://github.com/ethereum/consensus-specs/blob/v1.7.0/specs/phase0/p2p-interface.md#reqresp).
 
 ## Getting started
 
