@@ -72,6 +72,7 @@ export class Clock extends EventEmitter implements IClock {
   private timeoutId: number | NodeJS.Timeout;
   private readonly signal: AbortSignal;
   private _currentSlot: number;
+  private isEmitting = false;
 
   constructor({config, genesisTime, signal}: {config: ChainForkConfig; genesisTime: number; signal: AbortSignal}) {
     super();
@@ -85,12 +86,15 @@ export class Clock extends EventEmitter implements IClock {
   }
 
   get currentSlot(): Slot {
+    if (this.isEmitting) {
+      return this._currentSlot;
+    }
     const slot = getCurrentSlot(this.config, this.genesisTime);
     if (slot > this._currentSlot) {
       clearTimeout(this.timeoutId);
       this.onNextSlot(slot);
     }
-    return slot;
+    return Math.max(slot, this._currentSlot);
   }
   /**
    * If it's too close to next slot given MAXIMUM_GOSSIP_CLOCK_DISPARITY, return currentSlot + 1.
@@ -181,20 +185,31 @@ export class Clock extends EventEmitter implements IClock {
   }
 
   private onNextSlot = (slot?: Slot): void => {
-    const clockSlot = slot ?? getCurrentSlot(this.config, this.genesisTime);
-    // process multiple clock slots in the case the main thread has been saturated for > SLOT_DURATION_MS
-    while (this._currentSlot < clockSlot && !this.signal.aborted) {
-      const previousSlot = this._currentSlot;
-      this._currentSlot++;
+    if (this.isEmitting) {
+      return;
+    }
 
-      this.emit(ClockEvent.slot, this._currentSlot);
+    this.isEmitting = true;
+    try {
+      let clockSlot = slot ?? getCurrentSlot(this.config, this.genesisTime);
+      // process multiple clock slots in the case the main thread has been saturated for > SLOT_DURATION_MS
+      while (this._currentSlot < clockSlot && !this.signal.aborted) {
+        const previousSlot = this._currentSlot;
+        this._currentSlot++;
 
-      const previousEpoch = computeEpochAtSlot(previousSlot);
-      const currentEpoch = computeEpochAtSlot(this._currentSlot);
+        this.emit(ClockEvent.slot, this._currentSlot);
 
-      if (previousEpoch < currentEpoch) {
-        this.emit(ClockEvent.epoch, currentEpoch);
+        const previousEpoch = computeEpochAtSlot(previousSlot);
+        const currentEpoch = computeEpochAtSlot(this._currentSlot);
+
+        if (previousEpoch < currentEpoch) {
+          this.emit(ClockEvent.epoch, currentEpoch);
+        }
+
+        clockSlot = Math.max(clockSlot, getCurrentSlot(this.config, this.genesisTime));
       }
+    } finally {
+      this.isEmitting = false;
     }
 
     if (!this.signal.aborted) {
