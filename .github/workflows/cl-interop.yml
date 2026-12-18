@@ -81,7 +81,6 @@ jobs:
       - name: Fulu at genesis
         run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} fulu
 
-      # its own verdict, also when the fulu run failed
       - name: Gloas at epoch 2
         if: ${{ !cancelled() }}
         run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} gloas
