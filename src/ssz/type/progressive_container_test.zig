@@ -38,23 +38,23 @@ test "ProgressiveContainerType " {
 
     // Test that both serialize correctly
     var square_buf: [Square.fixed_size]u8 = undefined;
-    _ = Square.serializeIntoBytes(&square, &square_buf);
+    _ = Square.value.toBytes(&square, &square_buf);
 
     var circle_buf: [Circle.fixed_size]u8 = undefined;
-    _ = Circle.serializeIntoBytes(&circle, &circle_buf);
+    _ = Circle.value.toBytes(&circle, &circle_buf);
 
     // Test deserialization
     var square2: Square.Type = undefined;
-    try Square.deserializeFromBytes(&square_buf, &square2);
+    try Square.bytes.toValue(&square_buf, &square2);
     try std.testing.expectEqual(square.side, square2.side);
     try std.testing.expectEqual(square.color, square2.color);
 
     // Test hash tree root - color should be at the same gindex for both
     var square_root: [32]u8 = undefined;
-    try Square.hashTreeRoot(&square, &square_root);
+    try Square.value.hashTreeRoot(&square, &square_root);
 
     var circle_root: [32]u8 = undefined;
-    try Circle.hashTreeRoot(&circle, &circle_root);
+    try Circle.value.hashTreeRoot(&circle, &circle_root);
 
     // The roots should be different since the structures are different
     try std.testing.expect(!std.mem.eql(u8, &square_root, &circle_root));
@@ -79,18 +79,18 @@ test "ProgressiveContainerType - variable" {
     f.b.expandToCapacity();
     f.c.expandToCapacity();
 
-    const f_buf = try allocator.alloc(u8, Foo.serializedSize(&f));
+    const f_buf = try allocator.alloc(u8, Foo.value.serializedSize(&f));
     defer allocator.free(f_buf);
-    _ = Foo.serializeIntoBytes(&f, f_buf);
+    _ = Foo.value.toBytes(&f, f_buf);
 
     var f2: Foo.Type = Foo.default_value;
-    defer Foo.deinit(allocator, &f2);
-    try Foo.deserializeFromBytes(allocator, f_buf, &f2);
+    defer Foo.value.deinit(allocator, &f2);
+    try Foo.bytes.toValue(allocator, f_buf, &f2);
 }
 
 test "progressive container field gindices should address the field nodes" {
     const allocator = std.testing.allocator;
-    const active_fields = [_]u1{ 1, 1, 0, 0, 1, 1 } ++ [_]u1{0} ** 15 ++ [_]u1{1};
+    const active_fields = [_]u1{ 1, 1, 0, 0, 1, 1 } ++ @as([15]u1, @splat(0)) ++ [_]u1{1};
     const Fixed = FixedProgressiveContainerType(struct {
         a: UintType(64),
         b: UintType(64),
@@ -112,11 +112,11 @@ test "progressive container field gindices should address the field nodes" {
     // 4 are the first and last of the 4 leaves under 10, so 40 and 43. Chunk 5 is the first of
     // the 16 leaves under 22, so 352. Chunk 21 is the first of the 64 leaves under 46, so 2944.
     inline for (.{ Fixed, Variable }) |ST| {
-        try std.testing.expectEqual(4, @intFromEnum(comptime ST.getFieldGindex("a")));
-        try std.testing.expectEqual(40, @intFromEnum(comptime ST.getFieldGindex("b")));
-        try std.testing.expectEqual(43, @intFromEnum(comptime ST.getFieldGindex("c")));
-        try std.testing.expectEqual(352, @intFromEnum(comptime ST.getFieldGindex("d")));
-        try std.testing.expectEqual(2944, @intFromEnum(comptime ST.getFieldGindex("e")));
+        try std.testing.expectEqual(4, @backingInt(comptime ST.getFieldGindex("a")));
+        try std.testing.expectEqual(40, @backingInt(comptime ST.getFieldGindex("b")));
+        try std.testing.expectEqual(43, @backingInt(comptime ST.getFieldGindex("c")));
+        try std.testing.expectEqual(352, @backingInt(comptime ST.getFieldGindex("d")));
+        try std.testing.expectEqual(2944, @backingInt(comptime ST.getFieldGindex("e")));
     }
 
     var pool = try Node.Pool.init(.{
@@ -139,7 +139,7 @@ test "progressive container field gindices should address the field nodes" {
     }
 
     const baseline = pool.getNodesInUse();
-    var nodes: [Fixed.chunk_count]Node.Id = @splat(@enumFromInt(0));
+    var nodes: [Fixed.chunk_count]Node.Id = @splat(@fromBackingInt(0));
     inline for (Fixed.fields, Fixed.field_indices) |field, index| {
         nodes[index] = try root.getNode(&pool, comptime Fixed.getFieldGindex(field.name));
     }
@@ -163,18 +163,18 @@ test "variable progressive container tree decoding rejects every truncated fixed
     defer pool.deinit();
     const baseline = pool.getNodesInUse();
     for (0..encoded.len) |length| {
-        try std.testing.expectError(error.InvalidSize, ST.readFieldRanges(encoded[0..length]));
-        try std.testing.expectError(error.InvalidSize, ST.tree.deserializeFromBytes(&pool, encoded[0..length]));
+        try std.testing.expectError(error.InvalidSize, ST.bytes.fieldRanges(encoded[0..length]));
+        try std.testing.expectError(error.InvalidSize, ST.tree.fromBytes(&pool, encoded[0..length]));
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
     }
-    const root = try ST.tree.deserializeFromBytes(&pool, &encoded);
+    const root = try ST.tree.fromBytes(&pool, &encoded);
     pool.unref(root);
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 
     const Bounded = VariableProgressiveContainerType(struct {
         bytes: FixedListType(UintType(8), 2, .{}),
     }, &.{1});
-    try std.testing.expectError(error.InvalidSize, Bounded.readFieldRanges(&.{ 4, 0, 0, 0, 1, 2, 3 }));
+    try std.testing.expectError(error.InvalidSize, Bounded.bytes.fieldRanges(&.{ 4, 0, 0, 0, 1, 2, 3 }));
 }
 
 fn expectProgressiveFromValuePoolExhaustionReclaimsNodes(
@@ -214,7 +214,7 @@ test "memory_safety: progressive container tree.fromValue reclaims unpublished n
         a: UintType(64),
         b: ByteVectorType(32),
     }, &.{ 1, 1 });
-    const value: Container.Type = .{ .a = 1, .b = [_]u8{2} ** 32 };
+    const value: Container.Type = .{ .a = 1, .b = @as([32]u8, @splat(2)) };
 
     try expectProgressiveFromValuePoolExhaustionReclaimsNodes(Container, &value, 32);
 }
@@ -227,7 +227,7 @@ test "memory_safety: nested progressive tree.fromValue reclaims unpublished node
     }, &.{ 1, 1 });
 
     var value = Container.default_value;
-    defer Container.deinit(std.testing.allocator, &value);
+    defer Container.value.deinit(std.testing.allocator, &value);
     try value.items.append(std.testing.allocator, 1);
 
     try expectProgressiveFromValuePoolExhaustionReclaimsNodes(Container, &value, 32);
@@ -250,7 +250,7 @@ test "progressive container should compose chunked leaf and struct container lis
     }, &active_fields);
 
     var value = Plain.default_value;
-    defer Plain.deinit(allocator, &value);
+    defer Plain.value.deinit(allocator, &value);
     value.slot = 7;
     try value.records.resize(allocator, 22);
     for (value.records.items, 0..) |*record, i| record.* = .{ .a = i, .b = i + 100 };
@@ -258,9 +258,9 @@ test "progressive container should compose chunked leaf and struct container lis
     try value.balances.resize(allocator, 341 * 4 - 1);
     for (value.balances.items, 0..) |*balance, i| balance.* = i;
 
-    const bytes = try allocator.alloc(u8, Plain.serializedSize(&value));
+    const bytes = try allocator.alloc(u8, Plain.value.serializedSize(&value));
     defer allocator.free(bytes);
-    _ = Plain.serializeIntoBytes(&value, bytes);
+    _ = Plain.value.toBytes(&value, bytes);
 
     var pool = try Node.Pool.init(.{
         .page_allocator = allocator,
@@ -271,20 +271,20 @@ test "progressive container should compose chunked leaf and struct container lis
 
     const plain = try Plain.tree.fromValue(&pool, &value);
     defer pool.unref(plain);
-    const optimized = try Optimized.tree.deserializeFromBytes(&pool, bytes);
+    const optimized = try Optimized.tree.fromBytes(&pool, bytes);
     defer pool.unref(optimized);
     try std.testing.expectEqualSlices(u8, plain.getRoot(&pool), optimized.getRoot(&pool));
 
     var out = Optimized.default_value;
-    defer Optimized.deinit(allocator, &out);
+    defer Optimized.value.deinit(allocator, &out);
     try Optimized.tree.toValue(allocator, optimized, &pool, &out);
     try std.testing.expectEqual(7, out.slot);
-    try std.testing.expect(Records.equals(&value.records, &out.records));
+    try std.testing.expect(Records.value.equals(&value.records, &out.records));
     try std.testing.expectEqualSlices(u64, value.balances.items, out.balances.items);
 
     const encoded = try allocator.alloc(u8, bytes.len);
     defer allocator.free(encoded);
-    const size = try Optimized.tree.serializeIntoBytes(optimized, &pool, encoded);
+    const size = try Optimized.tree.toBytes(optimized, &pool, encoded);
     try std.testing.expectEqual(bytes.len, size);
     try std.testing.expectEqualSlices(u8, bytes, encoded);
 }
@@ -297,16 +297,16 @@ test "memory_safety: variable progressive container clone should leave a failed 
     }, &.{ 1, 1 });
 
     var value = Container.default_value;
-    defer Container.deinit(std.testing.allocator, &value);
+    defer Container.value.deinit(std.testing.allocator, &value);
     try value.a.append(std.testing.allocator, 1);
     try value.b.append(std.testing.allocator, 2);
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn run(allocator: std.mem.Allocator, input: *const Container.Type) !void {
             var out: Container.Type = Container.default_value;
-            defer Container.deinit(allocator, &out);
-            try Container.clone(allocator, input, &out);
-            try std.testing.expect(Container.equals(input, &out));
+            defer Container.value.deinit(allocator, &out);
+            try Container.value.clone(allocator, input, &out);
+            try std.testing.expect(Container.value.equals(input, &out));
         }
     }.run, .{&value});
 }
@@ -344,7 +344,7 @@ test "variable progressive container cloneInto should fill a container with more
     }, &.{ 1, 1, 1, 1, 1 });
 
     var value = Source.default_value;
-    defer Source.deinit(allocator, &value);
+    defer Source.value.deinit(allocator, &value);
     value.slot = 7;
     value.checkpoint.epoch = 3;
     value.bits = try Bits.Type.fromBitLen(allocator, 10);
@@ -352,12 +352,12 @@ test "variable progressive container cloneInto should fill a container with more
     try value.inner.balances.appendSlice(allocator, &.{ 32, 64 });
 
     var upgraded = Destination.default_value;
-    defer Destination.deinit(allocator, &upgraded);
-    try Source.cloneInto(Destination, allocator, &value, &upgraded);
+    defer Destination.value.deinit(allocator, &upgraded);
+    try Source.value.cloneInto(Destination, allocator, &value, &upgraded);
     try std.testing.expectEqual(7, upgraded.slot);
     try std.testing.expectEqual(3, upgraded.checkpoint.epoch);
-    try std.testing.expectEqual([_]u8{0} ** 32, upgraded.checkpoint.root);
-    try std.testing.expect(Bits.equals(&value.bits, &upgraded.bits));
+    try std.testing.expectEqual(@as([32]u8, @splat(0)), upgraded.checkpoint.root);
+    try std.testing.expect(Bits.value.equals(&value.bits, &upgraded.bits));
     try std.testing.expectEqualSlices(u64, &.{ 32, 64 }, upgraded.inner.balances.items);
     try std.testing.expectEqual(0, upgraded.inner.extra.items.len);
     try std.testing.expectEqual(0, upgraded.extra.items.len);
@@ -393,7 +393,7 @@ test "fixed progressive container byte deserialization should reject a malformed
 
     try std.testing.expectError(
         error.invalidBoolean,
-        Container.deserializeFromBytes(&.{ 1, 2 }, &out),
+        Container.bytes.toValue(&.{ 1, 2 }, &out),
     );
 }
 
@@ -404,11 +404,11 @@ test "memory_safety: variable progressive container byte deserialization should 
         items: Items,
     }, &.{ 1, 1 });
     var out = Container.default_value;
-    defer Container.deinit(std.testing.allocator, &out);
+    defer Container.value.deinit(std.testing.allocator, &out);
 
     try std.testing.expectError(
         error.invalidBoolean,
-        Container.deserializeFromBytes(
+        Container.bytes.toValue(
             std.testing.allocator,
             &.{ 9, 5, 0, 0, 0, 1, 2 },
             &out,
@@ -416,7 +416,7 @@ test "memory_safety: variable progressive container byte deserialization should 
     );
 }
 
-test "progressive container hashing streams sparse fields without allocation" {
+test "progressive container hashing streams sparse fields" {
     const allocator = std.testing.allocator;
     const active = comptime blk: {
         var flags: [256]u1 = @splat(0);
@@ -429,7 +429,7 @@ test "progressive container hashing streams sparse fields without allocation" {
     const Variable = VariableProgressiveContainerType(struct { a: UintType(64), b: FixedListType(UintType(8), 32, .{}), c: UintType(8) }, &active);
     inline for (.{ Fixed, Variable }) |ST| {
         var value = ST.default_value;
-        defer if (ST == Variable) ST.deinit(allocator, &value);
+        defer if (ST == Variable) ST.value.deinit(allocator, &value);
         value.a = 123;
         value.c = 45;
         if (ST == Fixed) value.b = true else try value.b.appendSlice(allocator, &.{ 2, 3, 4 });
@@ -437,16 +437,14 @@ test "progressive container hashing streams sparse fields without allocation" {
         defer pool.deinit();
         const root = try ST.tree.fromValue(&pool, &value);
         defer pool.unref(root);
-        const bytes = try allocator.alloc(u8, ST.serializedSize(&value));
+        const bytes = try allocator.alloc(u8, ST.value.serializedSize(&value));
         defer allocator.free(bytes);
-        _ = ST.serializeIntoBytes(&value, bytes);
-        var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
+        _ = ST.value.toBytes(&value, bytes);
         var actual: [32]u8 = undefined;
-        if (ST == Fixed) try ST.hashTreeRoot(&value, &actual) else try ST.hashTreeRoot(failing.allocator(), &value, &actual);
+        try ST.value.hashTreeRoot(&value, &actual);
         try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-        if (ST == Fixed) try ST.serialized.hashTreeRoot(bytes, &actual) else try ST.serialized.hashTreeRoot(failing.allocator(), bytes, &actual);
+        try ST.bytes.hashTreeRoot(bytes, &actual);
         try std.testing.expectEqualSlices(u8, root.getRoot(&pool), &actual);
-        try std.testing.expect(!failing.has_induced_failure);
     }
 }
 
@@ -458,7 +456,7 @@ test "struct progressive container should store the value in one node" {
     const Struct = StructProgressiveContainerType(fields, &active_fields);
     const value: Struct.Type = .{ .a = 7, .b = @splat(9), .c = true };
     var bytes: [Struct.fixed_size]u8 = undefined;
-    _ = Struct.serializeIntoBytes(&value, &bytes);
+    _ = Struct.value.toBytes(&value, &bytes);
 
     var pool = try Node.Pool.init(.{
         .page_allocator = allocator,
@@ -474,7 +472,7 @@ test "struct progressive container should store the value in one node" {
         const nodes_before = pool.getNodesInUse();
 
         const node = try if (from_bytes)
-            Struct.tree.deserializeFromBytes(&pool, &bytes)
+            Struct.tree.fromBytes(&pool, &bytes)
         else
             Struct.tree.fromValue(&pool, &value);
         defer pool.unref(node);
@@ -485,14 +483,33 @@ test "struct progressive container should store the value in one node" {
 
         var out = Struct.default_value;
         try Struct.tree.toValue(node, &pool, &out);
-        try std.testing.expect(Struct.equals(&value, &out));
-        try std.testing.expect(Struct.equals(&value, try Struct.tree.getValuePtr(node, &pool)));
+        try std.testing.expect(Struct.value.equals(&value, &out));
+        try std.testing.expect(Struct.value.equals(&value, try Struct.tree.getValuePtr(node, &pool)));
 
         var encoded: [Struct.fixed_size]u8 = undefined;
-        const size = try Struct.tree.serializeIntoBytes(node, &pool, &encoded);
+        const size = try Struct.tree.toBytes(node, &pool, &encoded);
         try std.testing.expectEqual(try Struct.tree.serializedSize(node, &pool), size);
         try std.testing.expectEqualSlices(u8, &bytes, &encoded);
     }
+}
+
+test "a container default preserves its struct progressive field layout" {
+    const Child = StructProgressiveContainerType(struct { count: UintType(16) }, &.{ 0, 1 });
+    const Parent = FixedContainerType(struct { slot: UintType(64), child: Child });
+
+    var pool = try Node.Pool.init(.{
+        .page_allocator = std.testing.allocator,
+        .allocator = std.testing.allocator,
+        .pool_size = 16,
+    });
+    defer pool.deinit();
+
+    const root = try Parent.tree.default(&pool);
+    defer pool.unref(root);
+    try std.testing.expectEqual(Parent.default_root, root.getRoot(&pool).*);
+    const child = try root.getNode(&pool, comptime Parent.getFieldGindex("child"));
+    try std.testing.expect(child.getState(&pool).isContainerStruct());
+    try std.testing.expect(Child.value.equals(&Child.default_value, try Child.tree.getValuePtr(child, &pool)));
 }
 
 test "struct progressive container should reject malformed bytes and plain layout nodes" {
@@ -511,7 +528,7 @@ test "struct progressive container should reject malformed bytes and plain layou
     const baseline = pool.getNodesInUse();
     try std.testing.expectError(
         error.invalidBoolean,
-        Struct.tree.deserializeFromBytes(&pool, &.{ 1, 2 }),
+        Struct.tree.fromBytes(&pool, &.{ 1, 2 }),
     );
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 
@@ -585,10 +602,10 @@ test "progressive list should round-trip struct progressive container elements" 
     try value.resize(allocator, 6);
     for (value.items, 0..) |*element, i| element.* = .{ .a = i + 1, .b = @intCast(i * 2) };
 
-    const bytes = try allocator.alloc(u8, List.serializedSize(&value));
+    const bytes = try allocator.alloc(u8, List.value.serializedSize(&value));
     defer allocator.free(bytes);
 
-    _ = List.serializeIntoBytes(&value, bytes);
+    _ = List.value.toBytes(&value, bytes);
 
     var pool = try Node.Pool.init(.{
         .page_allocator = allocator,
@@ -600,7 +617,7 @@ test "progressive list should round-trip struct progressive container elements" 
     const plain = try Plain.tree.fromValue(&pool, &value);
     defer pool.unref(plain);
 
-    const root = try List.tree.deserializeFromBytes(&pool, bytes);
+    const root = try List.tree.fromBytes(&pool, bytes);
     defer pool.unref(root);
 
     try std.testing.expectEqualSlices(u8, plain.getRoot(&pool), root.getRoot(&pool));
@@ -609,12 +626,12 @@ test "progressive list should round-trip struct progressive container elements" 
     defer out.deinit(allocator);
 
     try List.tree.toValue(allocator, root, &pool, &out);
-    try std.testing.expect(List.equals(&value, &out));
+    try std.testing.expect(List.value.equals(&value, &out));
 
     const encoded = try allocator.alloc(u8, bytes.len);
     defer allocator.free(encoded);
 
-    const size = try List.tree.serializeIntoBytes(root, &pool, encoded);
+    const size = try List.tree.toBytes(root, &pool, encoded);
     try std.testing.expectEqual(bytes.len, size);
     try std.testing.expectEqualSlices(u8, bytes, encoded);
 }
@@ -632,15 +649,15 @@ test "progressive container tree construction streams sparse fields" {
     const Variable = VariableProgressiveContainerType(struct { a: UintType(64), b: FixedProgressiveListType(UintType(8), .{}), c: UintType(8) }, &active);
     inline for (.{ Fixed, Variable }) |ST| {
         var value = ST.default_value;
-        defer if (ST == Variable) ST.deinit(allocator, &value);
+        defer if (ST == Variable) ST.value.deinit(allocator, &value);
         value.a = 123;
         value.c = 45;
         if (ST == Fixed) value.b = true else try value.b.appendSlice(allocator, &.{ 2, 3, 4 });
-        const bytes = try allocator.alloc(u8, ST.serializedSize(&value));
+        const bytes = try allocator.alloc(u8, ST.value.serializedSize(&value));
         defer allocator.free(bytes);
-        _ = ST.serializeIntoBytes(&value, bytes);
+        _ = ST.value.toBytes(&value, bytes);
         var expected: [32]u8 = undefined;
-        if (ST == Fixed) try ST.hashTreeRoot(&value, &expected) else try ST.hashTreeRoot(allocator, &value, &expected);
+        try ST.value.hashTreeRoot(&value, &expected);
         var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
         var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = failing.allocator(), .pool_size = 2048 });
         defer pool.deinit();
@@ -648,7 +665,7 @@ test "progressive container tree construction streams sparse fields" {
         const from_value = try ST.tree.fromValue(&pool, &value);
         try std.testing.expectEqualSlices(u8, &expected, from_value.getRoot(&pool));
         pool.unref(from_value);
-        const from_bytes = try ST.tree.deserializeFromBytes(&pool, bytes);
+        const from_bytes = try ST.tree.fromBytes(&pool, bytes);
         try std.testing.expectEqualSlices(u8, &expected, from_bytes.getRoot(&pool));
         pool.unref(from_bytes);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
@@ -664,18 +681,18 @@ test "memory_safety: progressive container decoding reclaims partially built fie
         c: BoolType(),
     }, &.{ 1, 0, 1, 0, 0, 1 });
     var value = Container.default_value;
-    defer Container.deinit(allocator, &value);
+    defer Container.value.deinit(allocator, &value);
     try value.a.appendSlice(allocator, &.{ true, false });
     value.b = 9;
     value.c = true;
     var bytes: [15]u8 = undefined;
-    try std.testing.expectEqual(bytes.len, Container.serializeIntoBytes(&value, &bytes));
+    try std.testing.expectEqual(bytes.len, Container.value.toBytes(&value, &bytes));
     var succeeded = false;
     for (0..128) |capacity| {
         var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = @intCast(capacity) });
         defer pool.deinit();
         const baseline = pool.getNodesInUse();
-        const root = Container.tree.deserializeFromBytes(&pool, &bytes) catch |err| {
+        const root = Container.tree.fromBytes(&pool, &bytes) catch |err| {
             try std.testing.expectEqual(error.PoolExhausted, err);
             try std.testing.expectEqual(baseline, pool.getNodesInUse());
             continue;
@@ -683,7 +700,7 @@ test "memory_safety: progressive container decoding reclaims partially built fie
         pool.unref(root);
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
         bytes[12] = 2;
-        try std.testing.expectError(error.invalidBoolean, Container.tree.deserializeFromBytes(&pool, &bytes));
+        try std.testing.expectError(error.invalidBoolean, Container.tree.fromBytes(&pool, &bytes));
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
         succeeded = true;
         break;
@@ -704,7 +721,7 @@ test "progressive container tree reads stream sparse fields" {
     const Variable = VariableProgressiveContainerType(struct { a: UintType(64), b: FixedProgressiveListType(UintType(8), .{}), c: UintType(8) }, &active);
     inline for (.{ Fixed, Variable }) |ST| {
         var value = ST.default_value;
-        defer if (ST == Variable) ST.deinit(allocator, &value);
+        defer if (ST == Variable) ST.value.deinit(allocator, &value);
         value.a = 123;
         value.c = 45;
         if (ST == Fixed) value.b = true else try value.b.appendSlice(allocator, &.{ 2, 3, 4 });
@@ -716,20 +733,20 @@ test "progressive container tree reads stream sparse fields" {
         failing.fail_index = failing.alloc_index;
         var output_allocator = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 1 });
         var actual = ST.default_value;
-        defer if (ST == Variable) ST.deinit(output_allocator.allocator(), &actual);
+        defer if (ST == Variable) ST.value.deinit(output_allocator.allocator(), &actual);
         if (ST == Fixed) try ST.tree.toValue(root, &pool, &actual) else try ST.tree.toValue(output_allocator.allocator(), root, &pool, &actual);
-        try std.testing.expect(ST.equals(&value, &actual));
+        try std.testing.expect(ST.value.equals(&value, &actual));
         try std.testing.expect(!output_allocator.has_induced_failure);
-        const size = ST.serializedSize(&value);
+        const size = ST.value.serializedSize(&value);
         try std.testing.expectEqual(size, try ST.tree.serializedSize(root, &pool));
         const bytes = try allocator.alloc(u8, size);
         defer allocator.free(bytes);
         const expected = try allocator.alloc(u8, size);
         defer allocator.free(expected);
-        _ = ST.serializeIntoBytes(&value, expected);
-        try std.testing.expectEqual(size, try ST.tree.serializeIntoBytes(root, &pool, bytes));
+        _ = ST.value.toBytes(&value, expected);
+        try std.testing.expectEqual(size, try ST.tree.toBytes(root, &pool, bytes));
         try std.testing.expectEqualSlices(u8, expected, bytes);
-        try std.testing.expectError(error.InvalidSize, ST.tree.serializeIntoBytes(root, &pool, bytes[0 .. size - 1]));
+        try std.testing.expectError(error.InvalidSize, ST.tree.toBytes(root, &pool, bytes[0 .. size - 1]));
         try std.testing.expect(!failing.has_induced_failure);
     }
 }
@@ -741,7 +758,7 @@ test "memory_safety: progressive container tree.toValue should leave partial val
         b: FixedListType(UintType(8), 8, .{}),
     }, &.{ 1, 0, 1 });
     var source = Container.default_value;
-    defer Container.deinit(allocator, &source);
+    defer Container.value.deinit(allocator, &source);
     try source.a.appendSlice(allocator, &.{ 1, 2, 3 });
     try source.b.appendSlice(allocator, &.{ 4, 5 });
 
@@ -756,13 +773,13 @@ test "memory_safety: progressive container tree.toValue should leave partial val
         var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = fail_after });
         var out = Container.default_value;
         if (Container.tree.toValue(failing.allocator(), root, &pool, &out)) |_| {
-            try std.testing.expect(Container.equals(&source, &out));
+            try std.testing.expect(Container.value.equals(&source, &out));
             saw_success = true;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             saw_failure = true;
         }
-        Container.deinit(failing.allocator(), &out);
+        Container.value.deinit(failing.allocator(), &out);
         try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
         if (saw_success) break;
     }
@@ -779,7 +796,7 @@ test "memory_safety: progressive container tree reads should reject a nonzero te
     }, &.{ 1, 0, 1 });
     inline for (.{ Fixed, Variable }) |ST| {
         var source = ST.default_value;
-        defer if (ST == Variable) ST.deinit(allocator, &source);
+        defer if (ST == Variable) ST.value.deinit(allocator, &source);
         source.a = 123;
         if (ST == Fixed) source.b = 45 else try source.b.appendSlice(allocator, &.{ 4, 5 });
         var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
@@ -787,18 +804,18 @@ test "memory_safety: progressive container tree reads should reject a nonzero te
         const good = try ST.tree.fromValue(&pool, &source);
         defer pool.unref(good);
         const bad_leaf = try pool.createLeafFromUint(1);
-        const bad = try good.setNode(&pool, @enumFromInt(11), bad_leaf);
+        const bad = try good.setNode(&pool, @fromBackingInt(11), bad_leaf);
         defer pool.unref(bad);
 
         var out = ST.default_value;
-        defer if (ST == Variable) ST.deinit(allocator, &out);
+        defer if (ST == Variable) ST.value.deinit(allocator, &out);
         if (ST == Fixed) {
             try std.testing.expectError(error.InvalidTerminatorNode, ST.tree.toValue(bad, &pool, &out));
         } else {
             try std.testing.expectError(error.InvalidTerminatorNode, ST.tree.toValue(allocator, bad, &pool, &out));
         }
         var bytes: [16]u8 = undefined;
-        try std.testing.expectError(error.InvalidTerminatorNode, ST.tree.serializeIntoBytes(bad, &pool, &bytes));
+        try std.testing.expectError(error.InvalidTerminatorNode, ST.tree.toBytes(bad, &pool, &bytes));
     }
 }
 
@@ -813,7 +830,7 @@ test "memory_safety: VariableProgressiveContainerType tree.toValue should not le
     const source = try allocator.create(ST.Type);
     defer allocator.destroy(source);
     source.* = ST.default_value;
-    defer ST.deinit(allocator, source);
+    defer ST.value.deinit(allocator, source);
     source.large[0] = 77;
     source.large[source.large.len - 1] = 88;
     try source.first.appendSlice(allocator, &.{ 1, 2, 3 });
@@ -830,10 +847,10 @@ test "memory_safety: VariableProgressiveContainerType tree.toValue should not le
                 const out = try checked.create(ST.Type);
                 defer checked.destroy(out);
                 out.* = ST.default_value;
-                defer ST.deinit(checked, out);
+                defer ST.value.deinit(checked, out);
                 const before_nodes = node_pool.getNodesInUse();
                 try ST.tree.toValue(checked, node, node_pool, out);
-                try std.testing.expect(ST.equals(expected, out));
+                try std.testing.expect(ST.value.equals(expected, out));
                 try std.testing.expectEqual(before_nodes, node_pool.getNodesInUse());
             }
         }.run, .{ &pool, root, source });
@@ -854,7 +871,7 @@ test "memory_safety: VariableProgressiveContainerType JSON decoding should leave
     }, &.{ 1, 0, 1, 1, 1, 1 });
 
     var source = ST.default_value;
-    defer ST.deinit(allocator, &source);
+    defer ST.value.deinit(allocator, &source);
     source.a = 7;
     try source.nested.appendNTimes(allocator, Inner.default_value, 3);
     try source.nested.items[0].appendSlice(allocator, &.{ 1, 2, 3 });
@@ -872,7 +889,7 @@ test "memory_safety: VariableProgressiveContainerType JSON decoding should leave
 
     for (0..json.len) |len| {
         var out = ST.default_value;
-        defer ST.deinit(allocator, &out);
+        defer ST.value.deinit(allocator, &out);
         var scanner = std.json.Scanner.initCompleteInput(allocator, json[0..len]);
         defer scanner.deinit();
         if (ST.deserializeFromJson(allocator, &scanner, &out)) |_| return error.TestUnexpectedResult else |_| {}
@@ -881,11 +898,11 @@ test "memory_safety: VariableProgressiveContainerType JSON decoding should leave
     try std.testing.checkAllAllocationFailures(allocator, struct {
         fn run(checked: std.mem.Allocator, input: []const u8, expected: *const ST.Type) !void {
             var out = ST.default_value;
-            defer ST.deinit(checked, &out);
+            defer ST.value.deinit(checked, &out);
             var scanner = std.json.Scanner.initCompleteInput(checked, input);
             defer scanner.deinit();
             try ST.deserializeFromJson(checked, &scanner, &out);
-            try std.testing.expect(ST.equals(expected, &out));
+            try std.testing.expect(ST.value.equals(expected, &out));
         }
     }.run, .{ json, &source });
 }

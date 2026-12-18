@@ -29,7 +29,7 @@ test "computeBlockRewards - totals and attestation reward" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
 
     try clearParticipation(&test_state);
@@ -41,6 +41,7 @@ test "computeBlockRewards - totals and attestation reward" {
         std.testing.io,
         test_state.cached_state,
         &fork_block,
+        null,
         null,
     );
 
@@ -62,7 +63,7 @@ test "computeBlockRewards - reuses cached proposer rewards" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
 
     const cached = ProposerRewards{ .attestations = 111, .sync_aggregate = 222 };
@@ -74,6 +75,7 @@ test "computeBlockRewards - reuses cached proposer rewards" {
         test_state.cached_state,
         &fork_block,
         cached,
+        null,
     );
 
     try std.testing.expectEqual(@as(u64, 111), rewards.attestations);
@@ -89,18 +91,26 @@ test "computeBlockRewards - slashing rewards" {
     var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
     defer test_state.deinit();
 
+    var validators = try test_state.cached_state.state.validators();
+    var slashed = try validators.get(9);
+    try slashed.set("slashed", true);
+    try test_state.cached_state.state.commit();
+
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
 
     var proposer_slashing = types.phase0.ProposerSlashing.default_value;
     proposer_slashing.signed_header_1.message.proposer_index = 3;
     proposer_slashing.signed_header_2.message.proposer_index = 3;
     try signed_block.message.body.proposer_slashings.append(allocator, proposer_slashing);
 
+    // 3 is slashed by the proposer slashing and 9 before the block, so only 7 earns a reward
     var attester_slashing = types.electra.AttesterSlashing.default_value;
-    try attester_slashing.attestation_1.attesting_indices.append(allocator, 7);
-    try attester_slashing.attestation_2.attesting_indices.append(allocator, 7);
+    for ([_]u64{ 3, 7, 9 }) |index| {
+        try attester_slashing.attestation_1.attesting_indices.append(allocator, index);
+        try attester_slashing.attestation_2.attesting_indices.append(allocator, index);
+    }
     try signed_block.message.body.attester_slashings.append(allocator, attester_slashing);
 
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
@@ -113,6 +123,7 @@ test "computeBlockRewards - slashing rewards" {
         test_state.cached_state,
         &fork_block,
         ProposerRewards{ .attestations = 1, .sync_aggregate = 1 },
+        null,
     );
 
     const expected = @divFloor(
@@ -134,7 +145,7 @@ test "computeBlockRewardsAny - dispatches to the block's fork" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
 
     const any_signed = AnySignedBeaconBlock{ .full_electra = &signed_block };
     const cached = ProposerRewards{ .attestations = 5, .sync_aggregate = 7 };
@@ -145,6 +156,7 @@ test "computeBlockRewardsAny - dispatches to the block's fork" {
         test_state.cached_state,
         any_signed.beaconBlock(),
         cached,
+        null,
     );
 
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
@@ -156,6 +168,7 @@ test "computeBlockRewardsAny - dispatches to the block's fork" {
         test_state.cached_state,
         &fork_block,
         cached,
+        null,
     );
 
     try std.testing.expectEqual(direct, via_any);

@@ -50,7 +50,6 @@ import {validateGossipAttesterSlashing} from "../../../src/chain/validation/atte
 import {validateGossipBlock} from "../../../src/chain/validation/block.js";
 import {validateGossipBlsToExecutionChange} from "../../../src/chain/validation/blsToExecutionChange.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../src/chain/validation/executionPayloadEnvelope.js";
-import {validateGossipInclusionList} from "../../../src/chain/validation/inclusionList.js";
 import {validateGossipProposerSlashing} from "../../../src/chain/validation/proposerSlashing.js";
 import {validateGossipSyncCommittee} from "../../../src/chain/validation/syncCommittee.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../src/chain/validation/syncCommitteeContributionAndProof.js";
@@ -175,7 +174,6 @@ const gossipTopicByHandler = {
   gossip_sync_committee_message: GossipType.sync_committee,
   gossip_sync_committee_contribution_and_proof: GossipType.sync_committee_contribution_and_proof,
   gossip_bls_to_execution_change: GossipType.bls_to_execution_change,
-  gossip_inclusion_list: GossipType.inclusion_list,
   gossip_execution_payload_envelope: GossipType.execution_payload,
 } as const satisfies Record<string, GossipType>;
 
@@ -277,6 +275,7 @@ function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatu
     case ForkName.fulu:
     case ForkName.gloas:
     case ForkName.heze:
+    case ForkName.izar:
       return DataAvailabilityStatus.Available;
 
     default:
@@ -311,7 +310,10 @@ function importBlockPayload(
   payloadName: string,
   payloadStatus: MetaPayloadStatus | undefined
 ): void {
-  const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(loadSszSnappy(testCaseDir, payloadName));
+  const envelopeType = isForkPostGloas(fork)
+    ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+    : ssz.gloas.SignedExecutionPayloadEnvelope;
+  const envelope = envelopeType.deserialize(loadSszSnappy(testCaseDir, payloadName));
   const {payload} = envelope.message;
   chain.seenPayloadEnvelopeInputCache
     .add({
@@ -324,7 +326,6 @@ function importBlockPayload(
       source: PayloadEnvelopeInputSource.gossip,
     })
     .addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec: 0});
-  chain.forkChoice.recordPayloadInclusionListSatisfaction(blockRootHex, true);
   chain.forkChoice.onExecutionPayload(
     blockRootHex,
     toRootHex(payload.blockHash),
@@ -429,6 +430,8 @@ export async function runGossipValidationTest(
       ...defaultChainOptions,
       // Disable non-spec maxSkipSlots check for conformance tests
       maxSkipSlots: undefined,
+      // Disable non-spec rejection of attester slashings for conformance tests
+      rejectAttesterSlashings: false,
       blsVerifyAllMainThread: true,
       disableArchiveOnCheckpoint: true,
       disableLightClientServerOnImportBlockHead: true,
@@ -787,6 +790,11 @@ async function validateMessageForTopic(
       const syncCommitteeMessage = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SyncCommitteeMessage.deserialize(bytes)
       );
+
+      if (failedBlockRoots.has(toRootHex(syncCommitteeMessage.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
       await validateGossipSyncCommittee(chain, syncCommitteeMessage, Number(message.subnet_id ?? 0));
       break;
     }
@@ -795,6 +803,11 @@ async function validateMessageForTopic(
       const signedContributionAndProof = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SignedContributionAndProof.deserialize(bytes)
       );
+
+      if (failedBlockRoots.has(toRootHex(signedContributionAndProof.message.contribution.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
       await validateSyncCommitteeGossipContributionAndProof(chain, signedContributionAndProof);
       break;
     }
@@ -812,18 +825,11 @@ async function validateMessageForTopic(
       break;
     }
 
-    case GossipType.inclusion_list: {
-      const signedInclusionList = rejectOnInvalidSerializedBytes(() => ssz.heze.SignedInclusionList.deserialize(bytes));
-      const {committeeIndices} = await validateGossipInclusionList(chain, signedInclusionList);
-      // Mirror gossip handler: store the list so later vectors see it
-      chain.inclusionListStore.process(signedInclusionList, committeeIndices, true);
-      break;
-    }
-
     case GossipType.execution_payload: {
-      const signedEnvelope = rejectOnInvalidSerializedBytes(() =>
-        ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(bytes)
-      );
+      const envelopeType = isForkPostGloas(fork)
+        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+        : ssz.gloas.SignedExecutionPayloadEnvelope;
+      const signedEnvelope = rejectOnInvalidSerializedBytes(() => envelopeType.deserialize(bytes));
       const blockRootHex = toRootHex(signedEnvelope.message.beaconBlockRoot);
 
       if (failedBlockRoots.has(blockRootHex)) {

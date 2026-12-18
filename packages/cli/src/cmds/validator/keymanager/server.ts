@@ -5,7 +5,7 @@ import {KeymanagerApiMethods, registerRoutes} from "@lodestar/api/keymanager/ser
 import {RestApiServer, RestApiServerModules, RestApiServerOpts} from "@lodestar/beacon-node";
 import {ChainForkConfig} from "@lodestar/config";
 import {toHex} from "@lodestar/utils";
-import {writeFile600Perm} from "../../../util/index.js";
+import {YargsError, writeFile600Perm} from "../../../util/index.js";
 
 export type KeymanagerRestApiServerOpts = RestApiServerOpts & {
   isAuthEnabled: boolean;
@@ -50,8 +50,14 @@ export class KeymanagerRestApiServer extends RestApiServer {
     let bearerToken: string | undefined;
 
     if (opts.isAuthEnabled) {
-      // Generate a new token if token file does not exist or file do exist, but is empty
-      bearerToken = readFileIfExists(apiTokenPath) ?? `api-token-${toHex(crypto.randomBytes(32))}`;
+      const existingToken = readFileIfExists(apiTokenPath);
+      if (existingToken === "") {
+        throw new YargsError(
+          `Keymanager API token file ${apiTokenPath} is empty, add a token or delete the file to generate a new one`
+        );
+      }
+      // Generate a new token if token file does not exist
+      bearerToken = existingToken ?? `api-token-${toHex(crypto.randomBytes(32))}`;
       writeFile600Perm(apiTokenPath, bearerToken, {encoding: "utf8"});
     }
 

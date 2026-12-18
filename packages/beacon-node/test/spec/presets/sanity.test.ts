@@ -1,4 +1,3 @@
-import path from "node:path";
 import {expect} from "vitest";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ACTIVE_PRESET, ForkName} from "@lodestar/params";
@@ -121,9 +120,6 @@ const sanityBlocks: TestRunnerFn<SanityBlocksTestCase, BeaconStateAllForks | und
         post: ssz[fork].BeaconState,
         ...generateBlocksSZZTypeMapping(fork, 99),
       },
-      // Only an ssz list limit violation is an expected input error, anything else is a decode bug
-      shouldErrorOnInput: (error: Error, inputNames: Set<string>) =>
-        !inputNames.has("post") && /over limit/.test(error.message),
       timeout: 10000,
       getExpected: (testCase) => testCase.post,
       expectFunc: (_testCase, expected, actual) => {
@@ -165,7 +161,7 @@ type SanitySlotsTestCase = {
   slots: bigint;
 };
 
-specTestIterator(path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET), {
+specTestIterator(ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET), {
   sanity: {type: RunnerType.default, fn: sanity},
   random: {type: RunnerType.default, fn: sanityBlocks},
 });

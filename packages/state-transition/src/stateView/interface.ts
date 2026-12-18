@@ -10,6 +10,7 @@ import {
   ForkPostFulu,
   ForkPostGloas,
   ForkPostHeze,
+  ForkPostIzar,
   ForkSeq,
   isForkPostAltair,
   isForkPostBellatrix,
@@ -19,6 +20,7 @@ import {
   isForkPostFulu,
   isForkPostGloas,
   isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   BeaconBlock,
@@ -30,6 +32,7 @@ import {
   Epoch,
   ExecutionPayloadBid,
   ExecutionPayloadHeader,
+  ExecutionRequests,
   Gwei,
   Root,
   RootHex,
@@ -171,7 +174,7 @@ export interface IBeaconStateView {
 
   // Serialization
   /** Set `preloadValidatorsAndBalances` only when the whole state will be consumed
-   *  immediately (e.g. CP reload before block replay). */
+   *  immediately (e.g. CP reload before block replay). No-op on the native backend. */
   loadOtherState(
     stateBytes: Uint8Array,
     seedValidatorsBytes?: Uint8Array,
@@ -303,7 +306,7 @@ export interface IBeaconStateViewGloas extends IBeaconStateViewFulu {
    * operation selection (e.g. voluntary exits) see the same post-apply state that the block
    * processor will see at import.
    */
-  withParentPayloadApplied(executionRequests: gloas.ExecutionRequests): IBeaconStateViewGloas;
+  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas>): IBeaconStateViewGloas;
 }
 
 /** Heze+ state fields — use isStatePostHeze() guard */
@@ -311,14 +314,19 @@ export interface IBeaconStateViewHeze extends IBeaconStateViewGloas {
   forkName: ForkPostHeze;
 }
 
+/** Izar+ state fields, use isStatePostIzar() guard */
+export interface IBeaconStateViewIzar extends IBeaconStateViewHeze {
+  forkName: ForkPostIzar;
+}
+
 /**
  * Type constraint for the concrete BeaconStateView class.
- * Requires all fields from the latest fork interface (IBeaconStateViewHeze) but keeps
+ * Requires all fields from the latest fork interface (IBeaconStateViewIzar) but keeps
  * forkName as ForkName since the class wraps any fork's state.
  * Sub-interfaces retain their narrowed forkName discriminants for caller-side type guards.
  */
 export type IBeaconStateViewLatestFork = Omit<
-  IBeaconStateViewHeze,
+  IBeaconStateViewIzar,
   "forkName" | "latestExecutionPayloadHeader" | "payloadBlockNumber"
 > & {
   forkName: ForkName;
@@ -413,4 +421,8 @@ export function isStatePostGloas(state: IBeaconStateView): state is IBeaconState
 
 export function isStatePostHeze(state: IBeaconStateView): state is IBeaconStateViewHeze {
   return isForkPostHeze(state.forkName);
+}
+
+export function isStatePostIzar(state: IBeaconStateView): state is IBeaconStateViewIzar {
+  return isForkPostIzar(state.forkName);
 }

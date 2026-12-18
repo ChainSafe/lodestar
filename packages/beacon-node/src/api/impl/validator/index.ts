@@ -6,6 +6,7 @@ import {
   ForkName,
   ForkPostBellatrix,
   ForkPostDeneb,
+  ForkPostGloas,
   ForkPreDeneb,
   ForkPreGloas,
   ForkSeq,
@@ -19,7 +20,6 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
-  isForkPostHeze,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -30,7 +30,6 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
-  getInclusionListCommittee,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -43,6 +42,8 @@ import {
   Bytes32,
   CommitteeIndex,
   Epoch,
+  ExecutionPayloadEnvelope,
+  ExecutionRequests,
   ProducedBlockSource,
   Root,
   Slot,
@@ -53,6 +54,7 @@ import {
   gloas,
   phase0,
   ssz,
+  sszTypesFor,
 } from "@lodestar/types";
 import {
   GWEI_TO_WEI,
@@ -71,7 +73,6 @@ import {
 } from "@lodestar/utils";
 import {MAX_BUILDER_BOOST_FACTOR} from "@lodestar/validator";
 import {BlockInputSource} from "../../../chain/blocks/blockInput/types.js";
-import {InclusionListSource} from "../../../chain/blocks/types.js";
 import {
   AttestationError,
   AttestationErrorCode,
@@ -87,11 +88,7 @@ import {PREPARE_NEXT_SLOT_BPS} from "../../../chain/prepareNextSlot.js";
 import {BlockType, ProduceFullDeneb, ProduceFullGloas} from "../../../chain/produceBlock/index.js";
 import {RegenCaller} from "../../../chain/regen/index.js";
 import {CheckpointHex} from "../../../chain/stateCache/types.js";
-import {
-  InclusionListValidationResult,
-  validateApiAggregateAndProof,
-  validateGossipInclusionList,
-} from "../../../chain/validation/index.js";
+import {validateApiAggregateAndProof} from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
 import {ZERO_HASH} from "../../../constants/index.js";
@@ -1037,9 +1034,9 @@ export function getValidatorApi(
         ? Promise.resolve()
         : sleep(Math.min(chain.builderApiClient.bidDeadline, msToCutoff()));
 
-      let parentExecutionRequestsPromise: Promise<gloas.ExecutionRequests> | null = null;
-      const getParentExecutionRequests = (): Promise<gloas.ExecutionRequests> => {
-        parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex);
+      let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas>> | null = null;
+      const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas>> => {
+        parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex, slot);
         return parentExecutionRequestsPromise;
       };
 
@@ -1155,7 +1152,7 @@ export function getValidatorApi(
         const parentExecutionRequests =
           isBuildingOnFull && isStatePostGloas(parentState)
             ? await getParentExecutionRequests()
-            : ssz.gloas.ExecutionRequests.defaultValue();
+            : sszTypesFor(fork).ExecutionRequests.defaultValue();
         // When building on EMPTY there is nothing to apply, so it stays the same view as parentState
         // (the availability bit for parentSlot stays false, which is correct).
         const parentStateWithPayload =
@@ -1376,8 +1373,8 @@ export function getValidatorApi(
         }
         const {executionPayload, executionRequests, blobsBundle, parentBlockRoot} = produceResult as ProduceFullGloas;
 
-        const blockContents: gloas.BlockContents = {
-          block: block as gloas.BeaconBlock,
+        const blockContents = {
+          block: block as BeaconBlock<ForkPostGloas>,
           executionPayloadEnvelope: {
             payload: executionPayload,
             executionRequests,
@@ -1387,7 +1384,7 @@ export function getValidatorApi(
           },
           kzgProofs: blobsBundle.proofs,
           blobs: blobsBundle.blobs,
-        };
+        } as BlockContents<ForkPostGloas>;
 
         if (chain.opts.persistProducedPayloadEnvelopes) {
           chain.persistExecutionPayloadEnvelope(blockContents.executionPayloadEnvelope);
@@ -1688,7 +1685,8 @@ export function getValidatorApi(
       const pubkeys = getPubkeysForIndices(state, indexes);
 
       const duties: routes.validator.ProposerDuty[] = [];
-      for (let i = 0; i < SLOTS_PER_EPOCH; i++) {
+      // The genesis block is not proposed. Keep the original offsets into the proposer lookahead.
+      for (let i = startSlot === GENESIS_SLOT ? 1 : 0; i < SLOTS_PER_EPOCH; i++) {
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
@@ -1996,10 +1994,19 @@ export function getValidatorApi(
         contributionAndProofs.map(async (contributionAndProof, i) => {
           try {
             // TODO: Validate in batch
-            const {syncCommitteeParticipantIndices} = await validateSyncCommitteeGossipContributionAndProof(
+            const {slot, beaconBlockRoot} = contributionAndProof.message.contribution;
+            const validateFn = () =>
+              validateSyncCommitteeGossipContributionAndProof(
+                chain,
+                contributionAndProof,
+                true /* skip known participants */
+              );
+            const {syncCommitteeParticipantIndices} = await validateGossipFnRetryUnknownRoot(
+              validateFn,
+              network,
               chain,
-              contributionAndProof,
-              true // skip known participants check
+              slot,
+              beaconBlockRoot
             );
             const insertOutcome = chain.syncContributionAndProofPool.add(
               contributionAndProof.message,
@@ -2174,7 +2181,7 @@ export function getValidatorApi(
         if (validatorIndex === null || validatorIndex >= headState.validatorCount) return false;
 
         const validator = headState.getValidator(validatorIndex);
-        const status = getValidatorStatus(validator, currentEpoch);
+        const status = getValidatorStatus(validator, headState.getBalance(validatorIndex), currentEpoch);
         return (
           status === "active_exiting" ||
           status === "active_ongoing" ||
@@ -2281,120 +2288,6 @@ export function getValidatorApi(
       }
     },
 
-    async produceInclusionList({slot}) {
-      notWhileSyncing(chain, sync.state);
-
-      if (!isForkPostHeze(chain.config.getForkName(slot))) {
-        throw new ApiError(400, `Producing inclusion list for pre-heze slot: ${slot}`);
-      }
-
-      await waitForSlot(slot); // Must never request for a future slot > currentSlot
-
-      const timer = metrics?.getInclusionListV1RequestsDuration.startTimer();
-      const transactions = await chain.executionEngine.getInclusionList();
-      timer?.();
-      metrics?.getInclusionListV1Requests.inc();
-
-      return {data: transactions, meta: {version: chain.config.getForkName(slot)}};
-    },
-
-    async getInclusionListCommitteeDuties({epoch, indices}) {
-      notWhileSyncing(chain, sync.state);
-
-      if (indices.length === 0) {
-        throw new ApiError(400, "No validator to get inclusion list committee duties");
-      }
-
-      if (!isForkPostHeze(chain.config.getForkName(computeStartSlotAtEpoch(epoch)))) {
-        throw new ApiError(400, `Requesting pre-heze inclusion list committee duties epoch: ${epoch}`);
-      }
-
-      // May request for an epoch that's in the future
-      await waitForNextClosestEpoch();
-
-      if (epoch > chain.clock.currentEpoch + 1) {
-        throw new ApiError(400, "Cannot get duties for epoch more than one ahead");
-      }
-
-      const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
-
-      const pubkeys = getPubkeysForIndices(state, indices);
-      const requestedIndices = new Set(indices);
-      const epochStartSlot = computeStartSlotAtEpoch(epoch);
-      const shuffling = state.getShufflingAtEpoch(epoch);
-
-      // Validators set this as `dependent_root` on their inclusion lists
-      const dependentRoot = fromHex(state.getShufflingDecisionRoot(epoch));
-
-      // A validator can be on several slots' committees in an epoch; report the earliest, as for attester duties
-      const dutySlotByValidator = new Map<ValidatorIndex, Slot>();
-      for (let i = 0; i < SLOTS_PER_EPOCH; i++) {
-        const slot = epochStartSlot + i;
-        for (const validatorIndex of getInclusionListCommittee(shuffling, slot).validatorIndices) {
-          if (requestedIndices.has(validatorIndex) && !dutySlotByValidator.has(validatorIndex)) {
-            dutySlotByValidator.set(validatorIndex, slot);
-          }
-        }
-      }
-
-      const duties: routes.validator.InclusionListDuty[] = [];
-      for (let i = 0; i < indices.length; i++) {
-        const validatorIndex = indices[i];
-        const slot = dutySlotByValidator.get(validatorIndex);
-        if (slot !== undefined) {
-          duties.push({pubkey: pubkeys[i], validatorIndex, slot, dependentRoot});
-        }
-      }
-
-      return {
-        data: duties,
-        meta: {
-          dependentRoot: toRootHex(dependentRoot),
-          executionOptimistic: isOptimisticBlock(head),
-        },
-      };
-    },
-
-    async publishInclusionList({signedInclusionList}) {
-      notWhileSyncing(chain, sync.state);
-
-      const {slot} = signedInclusionList.message;
-      if (!isForkPostHeze(chain.config.getForkName(slot))) {
-        throw new ApiError(400, `Publishing pre-heze inclusion list slot: ${slot}`);
-      }
-
-      // Timeliness is judged on receipt, as for gossip, so a list submitted in time stays timely if validation is slow
-      const secFromSlot = chain.clock.secFromSlot(slot, Date.now() / 1000);
-      metrics?.inclusionListsReceived.inc({source: InclusionListSource.api});
-      metrics?.inclusionListTransactionsReceived.inc(
-        {source: InclusionListSource.api},
-        signedInclusionList.message.transactions.length
-      );
-
-      const timer = metrics?.inclusionListsValidationTime.startTimer();
-      let validationResult: InclusionListValidationResult;
-      try {
-        validationResult = await validateGossipInclusionList(chain, signedInclusionList);
-      } finally {
-        timer?.({source: InclusionListSource.api});
-      }
-      const {committeeIndices, totalBytes} = validationResult;
-      metrics?.inclusionListsValid.inc({source: InclusionListSource.api});
-      metrics?.inclusionListsValidSize.inc(totalBytes);
-
-      const isTimely = secFromSlot * 1000 < chain.config.getInclusionListDueMs(chain.config.getForkName(slot));
-      chain.inclusionListStore.process(signedInclusionList, committeeIndices, isTimely);
-
-      chain.emitter.emit(routes.events.EventType.inclusionList, {
-        version: chain.config.getForkName(slot),
-        data: signedInclusionList,
-      });
-
-      await network.publishInclusionList(signedInclusionList);
-      metrics?.inclusionListsPublished.inc();
-    },
-
     async getExecutionPayloadEnvelope({slot, beaconBlockRoot}) {
       const fork = config.getForkName(slot);
 
@@ -2432,7 +2325,7 @@ export function getValidatorApi(
         );
       }
 
-      const envelope: gloas.ExecutionPayloadEnvelope = {
+      const envelope: ExecutionPayloadEnvelope = {
         payload: executionPayload,
         executionRequests: executionRequests,
         builderIndex: BUILDER_INDEX_SELF_BUILD,

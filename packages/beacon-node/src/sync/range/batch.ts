@@ -366,9 +366,13 @@ export class Batch {
         }
 
         const needsEnvelope = !parentPayloadInput?.hasPayloadEnvelope();
+        // The parent precedes the batch, so it can be outside the DA window even when the batch is inside it
+        const parentPayload = this.getParentPayload();
         const missingColumns = parentPayloadInput
           ? parentPayloadInput.getMissingSampledColumnMeta().missing
-          : this.custodyConfig.sampledColumns;
+          : isDaOutOfRange(this.config, parentPayload.forkName, parentPayload.slot, this.clock.currentEpoch)
+            ? []
+            : this.custodyConfig.sampledColumns;
 
         if (needsEnvelope || missingColumns.length > 0) {
           requests.parentPayloadRequest = {
@@ -881,6 +885,8 @@ function isPeerAttributableFailure(code: BlockErrorCode | PayloadErrorCode | nul
     case PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR:
     // the peer served a block we have explicitly blacklisted
     case BlockErrorCode.BLACKLISTED_BLOCK:
+    // the peer served a block with attester slashings while they are disabled (EIP-8560)
+    case BlockErrorCode.ATTESTER_SLASHINGS_DISABLED:
       return true;
     default:
       return false;

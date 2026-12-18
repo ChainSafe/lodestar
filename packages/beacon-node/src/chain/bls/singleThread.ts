@@ -13,7 +13,7 @@ export class BlsSingleThreadVerifier implements IBlsVerifier {
   async verifySignatureSets(sets: ISignatureSet[]): Promise<boolean> {
     this.metrics?.bls.aggregatedPubkeys.inc(getAggregatedPubkeysCount(sets));
 
-    const timer = this.metrics?.blsThreadPool.mainThreadDurationInThreadPool.startTimer();
+    const timer = this.metrics?.blsSingleThread.singleThreadDuration.startTimer();
     const isValid = verifySignatureSetsInBatches(sets);
 
     // Don't use a try/catch, only count run without exceptions
@@ -25,7 +25,7 @@ export class BlsSingleThreadVerifier implements IBlsVerifier {
   }
 
   async verifySignatureSetsSameMessage(sets: SameMessageSignatureSet[], message: Uint8Array): Promise<boolean[]> {
-    const timer = this.metrics?.blsThreadPool.mainThreadDurationInThreadPool.startTimer();
+    const timer = this.metrics?.blsSingleThread.singleThreadDuration.startTimer();
     const result: boolean[] = [];
     for (const setsChunk of chunkSameMessageSignatureSets(sets)) {
       result.push(...verifySignatureSetsSameMessage(setsChunk, message));

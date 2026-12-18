@@ -108,7 +108,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             comptime filename: []const u8,
         ) !void {
             var deltas = try Self.loadDeltas(allocator, dir, filename);
-            defer DeltasType.deinit(allocator, &deltas);
+            defer DeltasType.value.deinit(allocator, &deltas);
             try Self.accumulateDeltas(expected_rewards, expected_penalties, &deltas);
         }
 
@@ -121,7 +121,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         ) !void {
             if (try Self.loadOptionalDeltas(allocator, dir, filename)) |deltas_value| {
                 var deltas = deltas_value;
-                defer DeltasType.deinit(allocator, &deltas);
+                defer DeltasType.value.deinit(allocator, &deltas);
                 try Self.accumulateDeltas(expected_rewards, expected_penalties, &deltas);
             }
         }
@@ -133,8 +133,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         ) !DeltasType.Type {
             var deltas = DeltasType.default_value;
             errdefer {
-                if (comptime @hasDecl(DeltasType, "deinit")) {
-                    DeltasType.deinit(allocator, &deltas);
+                if (comptime @hasDecl(DeltasType.value, "deinit")) {
+                    DeltasType.value.deinit(allocator, &deltas);
                 }
             }
             try loadSszValue(DeltasType, allocator, dir, filename, &deltas);
@@ -148,8 +148,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         ) !?DeltasType.Type {
             var deltas = DeltasType.default_value;
             errdefer {
-                if (comptime @hasDecl(DeltasType, "deinit")) {
-                    DeltasType.deinit(allocator, &deltas);
+                if (comptime @hasDecl(DeltasType.value, "deinit")) {
+                    DeltasType.value.deinit(allocator, &deltas);
                 }
             }
             loadSszValue(DeltasType, allocator, dir, filename, &deltas) catch |err| switch (err) {
@@ -191,6 +191,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 &epoch_transition_cache,
                 epoch_transition_cache.validator_scratch,
                 epoch_transition_cache.penalties,
+                null,
             );
 
             self.actual_rewards = epoch_transition_cache.validator_scratch;

@@ -24,7 +24,7 @@ const test_template =
     \\test "{s} sanity {s} {s}" {{
     \\    const pool = try test_case.acquirePool(allocator, pool_size);
     \\    defer test_case.releasePool();
-    \\    const test_dir_name = try std.fs.path.join(allocator, &[_][]const u8{{
+    \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
     \\        spec_test_options.spec_test_out_dir,
     \\        spec_test_options.spec_test_version,
     \\        @tagName(active_preset) ++ "/tests/" ++ @tagName(active_preset) ++ "/{s}/sanity/{s}/pyspec_tests/{s}",
@@ -53,8 +53,8 @@ pub fn writeTest(
     test_case_name: []const u8,
 ) !void {
     const execute_call = switch (handler) {
-        .slots => std.fmt.allocPrint(std.heap.page_allocator, "try Sanity.SlotsTestCase(.{s}).execute(allocator, pool, test_dir);", .{@tagName(fork)}) catch unreachable,
-        .blocks => std.fmt.allocPrint(std.heap.page_allocator, "try Sanity.BlocksTestCase(.{s}).execute(allocator, pool, test_dir);", .{@tagName(fork)}) catch unreachable,
+        .slots => std.heap.page_allocator.print("try Sanity.SlotsTestCase(.{s}).execute(allocator, pool, test_dir);", .{@tagName(fork)}) catch unreachable,
+        .blocks => std.heap.page_allocator.print("try Sanity.BlocksTestCase(.{s}).execute(allocator, pool, test_dir);", .{@tagName(fork)}) catch unreachable,
     };
     defer std.heap.page_allocator.free(execute_call);
     try writer.print(test_template, .{

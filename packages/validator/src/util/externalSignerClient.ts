@@ -7,12 +7,12 @@ import {
   BeaconBlock,
   BlindedBeaconBlock,
   Epoch,
+  ExecutionPayloadEnvelope,
   Root,
   RootHex,
   Slot,
   altair,
   gloas,
-  heze,
   phase0,
   ssz,
   sszTypesFor,
@@ -38,7 +38,6 @@ export enum SignableMessageType {
   PAYLOAD_ATTESTATION_MESSAGE = "PAYLOAD_ATTESTATION_MESSAGE",
   PROPOSER_PREFERENCES = "PROPOSER_PREFERENCES",
   BUILDER_REQUEST_AUTH = "BUILDER_REQUEST_AUTH",
-  INCLUSION_LIST = "INCLUSION_LIST",
 }
 
 const AggregationSlotType = new ContainerType({
@@ -88,11 +87,10 @@ export type SignableMessage =
   | {type: SignableMessageType.SYNC_COMMITTEE_SELECTION_PROOF; data: ValueOf<typeof SyncAggregatorSelectionDataType>}
   | {type: SignableMessageType.SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF; data: altair.ContributionAndProof}
   | {type: SignableMessageType.VALIDATOR_REGISTRATION; data: ValidatorRegistrationV1}
-  | {type: SignableMessageType.EXECUTION_PAYLOAD_ENVELOPE; data: gloas.ExecutionPayloadEnvelope}
+  | {type: SignableMessageType.EXECUTION_PAYLOAD_ENVELOPE; data: ExecutionPayloadEnvelope}
   | {type: SignableMessageType.PAYLOAD_ATTESTATION_MESSAGE; data: gloas.PayloadAttestationData}
   | {type: SignableMessageType.PROPOSER_PREFERENCES; data: gloas.ProposerPreferences}
-  | {type: SignableMessageType.BUILDER_REQUEST_AUTH; data: gloas.BuilderRequestAuth}
-  | {type: SignableMessageType.INCLUSION_LIST; data: heze.InclusionList};
+  | {type: SignableMessageType.BUILDER_REQUEST_AUTH; data: gloas.BuilderRequestAuth};
 
 const requiresForkInfo: Record<SignableMessageType, boolean> = {
   [SignableMessageType.AGGREGATION_SLOT]: true,
@@ -111,7 +109,6 @@ const requiresForkInfo: Record<SignableMessageType, boolean> = {
   [SignableMessageType.PAYLOAD_ATTESTATION_MESSAGE]: true,
   [SignableMessageType.PROPOSER_PREFERENCES]: true,
   [SignableMessageType.BUILDER_REQUEST_AUTH]: false,
-  [SignableMessageType.INCLUSION_LIST]: true,
 };
 
 type Web3SignerSerializedRequest = {
@@ -323,9 +320,6 @@ function serializerSignableMessagePayload(config: BeaconConfig, payload: Signabl
         },
       };
     }
-
-    case SignableMessageType.INCLUSION_LIST:
-      return {inclusion_list: ssz.heze.InclusionList.toJson(payload.data)};
   }
 }
 
@@ -337,11 +331,12 @@ function getForkInfoForSigning(
   const forkInfo = config.getForkInfo(signingSlot);
 
   if (messageType === SignableMessageType.VOLUNTARY_EXIT && isForkPostDeneb(forkInfo.name)) {
-    // Always uses Capella fork post-Deneb (EIP-7044)
+    // Always uses Capella fork post-Deneb (EIP-7044). Previous version is Capella too, as the signer picks
+    // previous_version for an exit epoch before the fork epoch
     const capellaFork = config.forks[ForkName.capella];
     return {
       version: capellaFork.version,
-      prevVersion: capellaFork.prevVersion,
+      prevVersion: capellaFork.version,
       epoch: capellaFork.epoch,
     };
   }

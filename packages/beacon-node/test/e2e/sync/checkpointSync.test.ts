@@ -155,7 +155,7 @@ describe("sync / checkpoint sync optimistic flow for gloas", () => {
       params: testParams,
       options: {
         sync: {isSingleNode: true},
-        network: {allowPublishToZeroPeers: true, useWorker: false},
+        network: {allowPublishToZeroPeers: true},
         chain: {blsVerifyAllMainThread: true, forkchoiceConstructor: ReorgedForkChoice},
       },
       validatorCount,
@@ -240,7 +240,6 @@ describe("sync / checkpoint sync optimistic flow for gloas", () => {
       params: testParams,
       options: {
         api: {rest: {enabled: false}},
-        network: {useWorker: false},
         chain: {blsVerifyAllMainThread: true},
         executionEngine: {mode: "mock", eth1BlockHash},
       },
@@ -302,7 +301,7 @@ describe("sync / checkpoint sync optimistic flow for gloas", () => {
       params: testParams,
       options: {
         sync: {isSingleNode: true},
-        network: {allowPublishToZeroPeers: true, useWorker: false},
+        network: {allowPublishToZeroPeers: true},
         chain: {blsVerifyAllMainThread: true},
       },
       validatorCount,
@@ -365,7 +364,6 @@ describe("sync / checkpoint sync optimistic flow for gloas", () => {
       params: testParams,
       options: {
         api: {rest: {enabled: false}},
-        network: {useWorker: false},
         chain: {blsVerifyAllMainThread: true},
         executionEngine: {mode: "mock", eth1BlockHash},
       },

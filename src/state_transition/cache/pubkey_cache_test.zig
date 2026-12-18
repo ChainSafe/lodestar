@@ -240,6 +240,10 @@ test "batch lookups preserve order and validate inputs" {
         error.InvalidIndex,
         cache.getPubkeys(testing.io, &.{ 0, 4, 1 }, &affine_pubkeys),
     );
+    var diagnostic: @import("../diagnostics.zig").Diagnostics = .{};
+    try testing.expectError(error.PubkeyNotFound, cache.getParticipantPubkeys(testing.io, &.{ 0, 4, 1 }, &affine_pubkeys, &diagnostic));
+    var message: [128]u8 = undefined;
+    try testing.expectEqualStrings("PubkeyNotFound validator_index=4 cached_validators=4 position=1", try std.fmt.bufPrint(&message, "{f}", .{&diagnostic.detail.?}));
     for (affine_pubkeys) |affine| {
         const compressed = affine.compress();
         try testing.expectEqualSlices(u8, &pubkeys[1], &compressed);

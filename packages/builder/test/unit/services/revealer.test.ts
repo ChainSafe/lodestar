@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {ApiError} from "@lodestar/api";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
@@ -37,6 +37,10 @@ describe("Revealer", () => {
     clock = new ClockMock();
     payloadStore = new PayloadStore();
     ({ledger, revealer} = createModules());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   function createModules(requestTimeout?: number): ReturnType<typeof createBiddingModules> {
@@ -116,6 +120,10 @@ describe("Revealer", () => {
     });
     expect(ledger.hasPublishedReveal(observed.blockRoot)).toBe(true);
     expect(ledger.getUnsettledValueGwei(0)).toBe(5);
+    expect(logger.info).toHaveBeenCalledWith(
+      "Execution payload bid selected",
+      expect.objectContaining({slot, builderIndex})
+    );
   });
 
   it("ignores a block that selected another builder", async () => {
@@ -307,6 +315,28 @@ describe("Revealer", () => {
     api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(await mockApiErrorResponse(503));
 
     await expect(revealer.onBlock(observed)).rejects.toThrow();
+
+    expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+    expect(ledger.hasPublishedReveal(observed.blockRoot)).toBe(false);
+  });
+
+  it("does not start a retry after a delayed timer crosses the cutoff", async () => {
+    vi.useFakeTimers();
+    const observed = selectedBlock();
+    const cutoffMs = config.getSlotComponentDurationMs(ForkName.gloas, config.PAYLOAD_ATTESTATION_DUE_BPS);
+    // Within the window when the retry is scheduled, past the cutoff once its timer fires
+    const msFromSlot = vi.spyOn(clock, "msFromSlot").mockReturnValue(cutoffMs - 250);
+    api.beacon.publishExecutionPayloadEnvelope.mockResolvedValue(await mockApiErrorResponse(503));
+
+    // The failure that caused the retry is kept in the error
+    const result = expect(revealer.onBlock(observed)).rejects.toThrow(
+      /Reveal retry cutoff passed, lastError=.*status 503/
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+    msFromSlot.mockReturnValue(cutoffMs + 1);
+    await vi.advanceTimersByTimeAsync(200);
+    await result;
 
     expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
     expect(ledger.hasPublishedReveal(observed.blockRoot)).toBe(false);

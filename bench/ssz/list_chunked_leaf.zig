@@ -2,7 +2,7 @@
 //! on representative balances-scale workloads.
 //!
 //! Run with:
-//!   zig build run:bench_list_chunked_leaf -Doptimize=ReleaseSafe -Dcpu=baseline
+//!   zig build run:bench_list_chunked_leaf -Doptimize=safe -Dcpu=baseline
 //!
 //! Every workload is registered as a pair — `... leaf` vs `... chunked_leaf` —
 //! so each line in the output is a direct A/B comparison of the two layouts.
@@ -261,6 +261,13 @@ const ProofChunkedLeaf = struct {
         std.mem.doNotOptimizeAway(single.leaf[0]);
     }
 };
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;

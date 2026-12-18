@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const BeaconConfig = @import("config").BeaconConfig;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
@@ -17,6 +18,7 @@ pub fn upgradeStateToFulu(
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     electra_state: *BeaconState(.electra),
+    diag: ?*Diagnostics,
 ) !BeaconState(.fulu) {
     var state = try electra_state.upgradeUnsafe();
     errdefer state.deinit();
@@ -36,6 +38,7 @@ pub fn upgradeStateToFulu(
         epoch_cache,
         &state,
         proposer_lookahead[0..],
+        diag,
     );
     try state.setProposerLookahead(&proposer_lookahead);
 
@@ -52,10 +55,11 @@ fn initializeProposerLookahead(
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     out: []ValidatorIndex,
+    diag: ?*Diagnostics,
 ) !void {
     const lookahead_epochs = preset.MIN_SEED_LOOKAHEAD + 1;
     const expected_len = lookahead_epochs * preset.SLOTS_PER_EPOCH;
-    if (out.len != expected_len) return error.InvalidProposerLookaheadLength;
+    if (out.len != expected_len) try Diagnostics.fail(diag, error.InvalidProposerLookaheadLength, "expected={d} actual={d}", .{ expected_len, out.len });
 
     const current_epoch = epoch_cache.epoch;
     const effective_balance_increments = epoch_cache.getEffectiveBalanceIncrements();
@@ -66,7 +70,12 @@ fn initializeProposerLookahead(
         const offset = i * preset.SLOTS_PER_EPOCH;
 
         // Get active indices from the epoch cache
-        const active_indices = epoch_cache.getActiveIndicesAtEpoch(epoch) orelse return error.ActiveIndicesNotFound;
+        const active_indices = epoch_cache.getActiveIndicesAtEpoch(epoch) orelse try Diagnostics.fail(
+            diag,
+            error.ActiveIndicesNotFound,
+            "requested_epoch={d} cache_epoch={d}",
+            .{ epoch, current_epoch },
+        );
 
         var seed: [32]u8 = undefined;
         try getSeed(fork, state, epoch, c.DOMAIN_BEACON_PROPOSER, &seed);
@@ -79,6 +88,7 @@ fn initializeProposerLookahead(
             active_indices,
             effective_balance_increments,
             out[offset .. offset + preset.SLOTS_PER_EPOCH],
+            diag,
         );
     }
 }

@@ -14,6 +14,7 @@ import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from 
 import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
+import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
 
 export type GossipBlockValidationResult = {
@@ -76,8 +77,17 @@ export async function validateGossipBlock(
   const proposerIndex = block.proposerIndex;
   if (chain.seenBlockProposers.isKnown(blockSlot, proposerIndex)) {
     if (chain.seenBlockProposers.isRepeatProposal(blockSlot, proposerIndex, blockRoot)) {
-      const hasBlockRoot = chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot);
-      if (!hasBlockRoot && !chain.seenBlockProposers.isEquivocating(blockSlot, proposerIndex)) {
+      if (chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot)) {
+        // The root is known with a verified signature, e.g. from the header of a data column sidecar, and a valid
+        // BLS signature of the same message by the same proposer is unique
+        if (!chain.seenBlockProposers.hasBlockSignature(blockSlot, proposerIndex, blockRoot, signedBlock.signature)) {
+          throw new BlockGossipError(GossipAction.REJECT, {
+            code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID,
+            slot: blockSlot,
+            root: blockRoot,
+          });
+        }
+      } else if (!chain.seenBlockProposers.isEquivocating(blockSlot, proposerIndex)) {
         await verifyBlockProposerSignature(chain, signedBlock, blockRoot, {verifyOnMainThread: false});
         chain.seenBlockProposers.observeBlockRoot(blockSlot, proposerIndex, blockRoot, signedBlockHeader);
       }
@@ -90,6 +100,16 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
   }
 
+  // [REJECT] The block contains no attester slashings (EIP-8560). Does not depend on the parent, so a block that can
+  // never be imported is not retained for unknown parent sync
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
+  ) {
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
+  }
+
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
   // get_ancestor(store, block.parent_root, compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)) == store.finalized_checkpoint.root
   const parentRoot = toRootHex(block.parentRoot);
@@ -98,13 +118,16 @@ export async function validateGossipBlock(
     // If fork choice does *not* consider the parent to be a descendant of the finalized block,
     // then there are two more cases:
     //
-    // 1. We have the parent stored in our database. Because fork-choice has confirmed the
-    //    parent is *not* in our post-finalization DAG, all other blocks must be either
-    //    pre-finalization or conflicting with finalization.
+    // 1. Fork choice still holds the parent. Because it is *not* in our post-finalization DAG,
+    //    the parent is either pre-finalization or conflicting with finalization, so the
+    //    finalized checkpoint is not an ancestor of the block: REJECT.
     // 2. The parent is unknown to us, we probably want to download it since it might actually
     //    descend from the finalized root.
-    // (Non-Lighthouse): Since we prune all blocks non-descendant from finalized checking the `db.block` database won't be useful to guard
-    // against known bad fork blocks, so we throw PARENT_BLOCK_UNKNOWN for cases (1) and (2)
+    // Blocks that fork choice has already pruned fall into case (2), as the `db.block` database
+    // does not keep non-descendants of the finalized block either.
+    if (chain.forkChoice.hasBlockHexUnsafe(parentRoot)) {
+      throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.NOT_FINALIZED_DESCENDANT, parentRoot});
+    }
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot});
   }
 

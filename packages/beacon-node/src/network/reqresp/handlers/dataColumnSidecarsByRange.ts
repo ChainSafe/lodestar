@@ -226,5 +226,8 @@ export function validateDataColumnSidecarsByRangeRequest(
     count = config.MAX_REQUEST_BLOCKS_DENEB;
   }
 
-  return {startSlot, count, columns};
+  // Spec: sidecars MUST be sent in (slot, column_index) order, so serve each requested column once, ascending
+  const sortedColumns = Array.from(new Set(columns)).sort((a, b) => a - b);
+
+  return {startSlot, count, columns: sortedColumns};
 }

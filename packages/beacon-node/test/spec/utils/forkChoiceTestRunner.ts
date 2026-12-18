@@ -6,7 +6,7 @@ import {getConfig} from "@lodestar/config/test-utils";
 import {CheckpointWithHex, ExecutionStatus, ForkChoice} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkPostFulu, ForkPostGloas, ForkPreFulu, ForkPreGloas, ForkSeq} from "@lodestar/params";
+import {ForkPostFulu, ForkPostGloas, ForkPreFulu, ForkPreGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
@@ -27,9 +27,9 @@ import {
   BeaconBlock,
   RootHex,
   SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   deneb,
   fulu,
-  gloas,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -80,6 +80,9 @@ const logger = testLogger("spec-test");
 const executionEngineLogger = testLogger("executionEngine");
 const mockedDb = getMockedBeaconDb();
 
+/** `LODESTAR_NATIVE_FORK_CHOICE=true` runs the vectors against the native (Zig) fork choice */
+const nativeForkChoice = process.env.LODESTAR_NATIVE_FORK_CHOICE === "true";
+
 export const forkChoiceTestRunner =
   (opts: {onlyPredefinedResponses: boolean}): TestRunnerFn<ForkChoiceTestCase, void> =>
   (fork) => {
@@ -123,6 +126,8 @@ export const forkChoiceTestRunner =
         const chain = new BeaconChain(
           {
             ...defaultChainOptions,
+            // Disable non-spec rejection of attester slashings for conformance tests
+            rejectAttesterSlashings: false,
             // Do not start workers
             blsVerifyAllMainThread: true,
             // Do not run any archiver tasks
@@ -138,6 +143,7 @@ export const forkChoiceTestRunner =
             disablePrepareNextSlot: true,
             proposerBoost: true,
             proposerBoostReorg: true,
+            nativeForkChoice,
           },
           {
             privateKey: await generateKeyPair("secp256k1"),
@@ -524,9 +530,6 @@ export const forkChoiceTestRunner =
                   validationError: null,
                 });
 
-                // The vectors carry no inclusion lists, so every payload satisfies the empty constraint set
-                (chain.forkChoice as ForkChoice).recordPayloadInclusionListSatisfaction(beaconBlockRoot, true);
-
                 (chain.forkChoice as ForkChoice).onExecutionPayload(
                   beaconBlockRoot,
                   blockHash,
@@ -711,7 +714,9 @@ export const forkChoiceTestRunner =
           [BLOCK_FILE_NAME]: ssz[fork].SignedBeaconBlock,
           [BLOBS_FILE_NAME]: ssz.deneb.Blobs,
           [COLUMN_FILE_NAME]: ssz.fulu.DataColumnSidecar,
-          [EXECUTION_PAYLOAD_ENVELOPE_FILE_NAME]: ssz.gloas.SignedExecutionPayloadEnvelope,
+          [EXECUTION_PAYLOAD_ENVELOPE_FILE_NAME]: isForkPostGloas(fork)
+            ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+            : ssz.gloas.SignedExecutionPayloadEnvelope,
           [ATTESTATION_FILE_NAME]: sszTypesFor(fork).Attestation,
           [ATTESTER_SLASHING_FILE_NAME]: sszTypesFor(fork).AttesterSlashing,
           [PAYLOAD_ATTESTATION_MESSAGE_FILE_NAME]: ssz.gloas.PayloadAttestationMessage,
@@ -721,7 +726,7 @@ export const forkChoiceTestRunner =
           const blocks = new Map<string, SignedBeaconBlock>();
           const blobs = new Map<string, deneb.Blobs>();
           const columns = new Map<string, fulu.DataColumnSidecar>();
-          const executionPayloadEnvelopes = new Map<string, gloas.SignedExecutionPayloadEnvelope>();
+          const executionPayloadEnvelopes = new Map<string, SignedExecutionPayloadEnvelope>();
           const attestations = new Map<string, Attestation>();
           const attesterSlashings = new Map<string, AttesterSlashing>();
           const payloadAttestationMessages = new Map<string, PayloadAttestationMessage>();
@@ -912,7 +917,7 @@ type ForkChoiceTestCase = {
   blocks: Map<string, SignedBeaconBlock>;
   blobs: Map<string, deneb.Blobs>;
   columns: Map<string, fulu.DataColumnSidecar>;
-  executionPayloadEnvelopes: Map<string, gloas.SignedExecutionPayloadEnvelope>;
+  executionPayloadEnvelopes: Map<string, SignedExecutionPayloadEnvelope>;
   attestations: Map<string, Attestation>;
   attesterSlashings: Map<string, AttesterSlashing>;
   payloadAttestationMessages: Map<string, PayloadAttestationMessage>;

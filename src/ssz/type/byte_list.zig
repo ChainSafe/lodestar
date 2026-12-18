@@ -2,6 +2,7 @@ const std = @import("std");
 const TypeKind = @import("type_kind.zig").TypeKind;
 const UintType = @import("uint.zig").UintType;
 const hexToBytes = @import("hex").hexToBytes;
+const hasOxPrefix = @import("hex").hasOxPrefix;
 const hexByteLen = @import("hex").hexByteLen;
 const hexLenFromBytes = @import("hex").hexLenFromBytes;
 const bytesToHex = @import("hex").bytesToHex;
@@ -18,20 +19,21 @@ pub fn isByteListType(ST: type) bool {
 
 pub fn ByteListType(comptime _limit: comptime_int) type {
     comptime {
-        if (_limit <= 0) {
-            @compileError("limit must be greater than 0");
+        if (_limit < 0) {
+            @compileError("limit must not be negative");
         }
     }
     return struct {
+        const Self = @This();
         pub const kind = TypeKind.list;
         pub const Element: type = UintType(8);
         pub const limit: usize = _limit;
         pub const opts: @import("list.zig").TypeOpts = .{};
         pub const Type: type = std.ArrayList(Element.Type);
-        pub const TreeView: type = ListBasicTreeView(@This());
+        pub const TreeView: type = ListBasicTreeView(Self);
         pub const min_size: usize = 0;
         pub const max_size: usize = Element.fixed_size * limit;
-        pub const max_chunk_count: usize = std.math.divCeil(usize, max_size, 32) catch unreachable;
+        pub const max_chunk_count: usize = @divCeil(@as(usize, max_size), 32);
         pub const chunk_depth: Depth = maxChunksToDepth(max_chunk_count);
         const GenericList = @import("list.zig").FixedListType(Element, limit, .{});
 
@@ -44,46 +46,57 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
             break :blk buf;
         };
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            return std.mem.eql(u8, a.items, b.items);
-        }
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                return std.mem.eql(u8, a.items, b.items);
+            }
 
-        pub fn deinit(allocator: std.mem.Allocator, value: *Type) void {
-            value.deinit(allocator);
-        }
+            pub fn deinit(allocator: std.mem.Allocator, list: *Type) void {
+                list.deinit(allocator);
+            }
 
-        pub fn chunkCount(value: *const Type) usize {
-            return (value.items.len + 31) / 32;
-        }
+            pub fn chunkCount(list: *const Type) usize {
+                return (list.items.len + 31) / 32;
+            }
 
-        pub const hashTreeRoot = GenericList.hashTreeRoot;
+            pub const hashTreeRoot = GenericList.value.hashTreeRoot;
 
-        /// The caller initializes `out` with `default_value`; this uses `cloneInto`'s contract.
-        pub fn clone(allocator: std.mem.Allocator, value: *const Type, out: *Type) !void {
-            return cloneInto(@This(), allocator, value, out);
-        }
+            /// The caller initializes `out` with `default_value`; this uses `cloneInto`'s contract.
+            pub fn clone(allocator: std.mem.Allocator, list: *const Type, out: *Type) !void {
+                return cloneInto(Self, allocator, list, out);
+            }
 
-        /// The caller initializes `out` with `DestinationST.default_value` and deinitializes it
-        /// after success or error. Errors leave `out` safe to deinitialize.
-        pub fn cloneInto(
-            comptime DestinationST: type,
-            allocator: std.mem.Allocator,
-            value: *const Type,
-            out: *DestinationST.Type,
-        ) !void {
-            out.* = try value.clone(allocator);
-        }
+            /// The caller initializes `out` with `DestinationST.default_value` and deinitializes it
+            /// after success or error. Errors leave `out` safe to deinitialize.
+            pub fn cloneInto(
+                comptime DestinationST: type,
+                allocator: std.mem.Allocator,
+                list: *const Type,
+                out: *DestinationST.Type,
+            ) !void {
+                out.* = try list.clone(allocator);
+            }
 
-        pub fn serializedSize(value: *const Type) usize {
-            return value.items.len * Element.fixed_size;
-        }
+            pub fn serializedSize(list: *const Type) usize {
+                return list.items.len * Element.fixed_size;
+            }
 
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            @memcpy(out[0..value.items.len], value.items);
-            return value.items.len;
-        }
+            pub fn toBytes(list: *const Type, out: []u8) usize {
+                @memcpy(out[0..list.items.len], list.items);
+                return list.items.len;
+            }
+        };
 
-        pub const serialized = struct {
+        pub const bytes = struct {
+            pub fn toValue(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
+                if (data.len > limit) {
+                    return error.invalidLength;
+                }
+
+                try out.resize(allocator, data.len);
+                @memcpy(out.items, data);
+            }
+
             pub fn validate(data: []const u8) !void {
                 if (data.len > limit) {
                     return error.gtLimit;
@@ -97,14 +110,14 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 return data.len;
             }
 
-            pub const hashTreeRoot = GenericList.serialized.hashTreeRoot;
+            pub const hashTreeRoot = GenericList.bytes.hashTreeRoot;
         };
 
         pub const tree = struct {
             pub fn default(pool: *Node.Pool) !Node.Id {
                 return try pool.createBranch(
-                    @enumFromInt(chunk_depth),
-                    @enumFromInt(0),
+                    @fromBackingInt(chunk_depth),
+                    @fromBackingInt(0),
                 );
             }
 
@@ -116,12 +129,12 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 errdefer pool.unref(len_mixin);
 
                 return try pool.createBranch(
-                    @enumFromInt(chunk_depth),
+                    @fromBackingInt(chunk_depth),
                     len_mixin,
                 );
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
                 if (data.len > limit) {
                     return error.gtLimit;
                 }
@@ -130,8 +143,8 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 const chunk_count = (len + 31) / 32;
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @enumFromInt(chunk_depth),
-                        @enumFromInt(0),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -145,7 +158,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 }
                 {
                     // last chunk may be partial
-                    var chunk = [_]u8{0} ** 32;
+                    var chunk = @as([32]u8, @splat(0));
                     const i = chunk_count - 1;
                     const remaining_bytes = len - i * 32;
                     @memcpy(chunk[0..remaining_bytes], data[i * 32 ..][0..remaining_bytes]);
@@ -168,12 +181,12 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
 
             pub const toValue = GenericList.tree.toValue;
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                const chunk_count = chunkCount(value);
+            pub fn fromValue(pool: *Node.Pool, list: *const Type) !Node.Id {
+                const chunk_count = value.chunkCount(list);
                 if (chunk_count == 0) {
                     return try pool.createBranch(
-                        @enumFromInt(chunk_depth),
-                        @enumFromInt(0),
+                        @fromBackingInt(chunk_depth),
+                        @fromBackingInt(0),
                     );
                 }
 
@@ -181,16 +194,16 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 errdefer it.deinit();
 
                 for (0..chunk_count) |i| {
-                    var leaf_buf = [_]u8{0} ** 32;
+                    var leaf_buf = @as([32]u8, @splat(0));
                     const start_idx = i * 32;
-                    const remaining_bytes = value.items.len - start_idx;
+                    const remaining_bytes = list.items.len - start_idx;
 
                     // Determine how many bytes to copy for this chunk
                     const bytes_to_copy = @min(remaining_bytes, 32);
 
                     // Copy data if there are bytes to copy
                     if (bytes_to_copy > 0) {
-                        @memcpy(leaf_buf[0..bytes_to_copy], value.items[start_idx..][0..bytes_to_copy]);
+                        @memcpy(leaf_buf[0..bytes_to_copy], list.items[start_idx..][0..bytes_to_copy]);
                     }
 
                     try it.append(try pool.createLeaf(&leaf_buf));
@@ -198,13 +211,13 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
 
                 const content_root = try it.finish();
                 errdefer pool.unref(content_root);
-                const len_mixin = try pool.createLeafFromUint(value.items.len);
+                const len_mixin = try pool.createLeafFromUint(list.items.len);
                 errdefer pool.unref(len_mixin);
 
                 return try pool.createBranch(content_root, len_mixin);
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 const len = try length(node, pool);
                 const chunk_count = (len + 31) / 32;
                 if (chunk_count == 0) {
@@ -229,15 +242,6 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
             }
         };
 
-        pub fn deserializeFromBytes(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
-            if (data.len > limit) {
-                return error.invalidLength;
-            }
-
-            try out.resize(allocator, data.len);
-            @memcpy(out.items, data);
-        }
-
         pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, in: *const Type) !void {
             const byte_str = try allocator.alloc(u8, hexLenFromBytes(in.*.items));
             defer allocator.free(byte_str);
@@ -251,6 +255,7 @@ pub fn ByteListType(comptime _limit: comptime_int) type {
                 .string => |v| v,
                 else => return error.InvalidJson,
             };
+            if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
 
             const hex_bytes_len = hexByteLen(hex_bytes);
             if (hex_bytes_len > limit) {

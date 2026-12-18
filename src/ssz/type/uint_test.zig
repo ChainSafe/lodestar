@@ -14,16 +14,16 @@ fn testFixed(
     expected_root: []const u8,
 ) !void {
     var serialized: [ST.fixed_size]u8 = undefined;
-    const written = ST.serializeIntoBytes(&value, &serialized);
+    const written = ST.value.toBytes(&value, &serialized);
     try std.testing.expectEqual(ST.fixed_size, written);
     try std.testing.expectEqualSlices(u8, expected_serialized, &serialized);
 
     var root: [32]u8 = undefined;
-    try ST.hashTreeRoot(&value, &root);
+    try ST.value.hashTreeRoot(&value, &root);
     try std.testing.expectEqualSlices(u8, expected_root, &root);
 
     var value_from_serialized: ST.Type = undefined;
-    try ST.deserializeFromBytes(&serialized, &value_from_serialized);
+    try ST.bytes.toValue(&serialized, &value_from_serialized);
     try std.testing.expectEqual(value, value_from_serialized);
 
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
@@ -37,13 +37,13 @@ fn testFixed(
     try std.testing.expectEqual(value, value_from_tree);
 
     var tree_serialized: [ST.fixed_size]u8 = undefined;
-    _ = try ST.tree.serializeIntoBytes(tree_from_value, &pool, &tree_serialized);
+    _ = try ST.tree.toBytes(tree_from_value, &pool, &tree_serialized);
     try std.testing.expectEqualSlices(u8, expected_serialized, &tree_serialized);
 
-    const tree_from_serialized = try ST.tree.deserializeFromBytes(&pool, expected_serialized);
+    const tree_from_serialized = try ST.tree.fromBytes(&pool, expected_serialized);
     try std.testing.expectEqualSlices(u8, expected_root, tree_from_serialized.getRoot(&pool));
 
-    try std.testing.expectError(error.InvalidSize, ST.tree.deserializeFromBytes(&pool, &[_]u8{}));
+    try std.testing.expectError(error.InvalidSize, ST.tree.fromBytes(&pool, &[_]u8{}));
 }
 
 test "UintType - sanity" {
@@ -51,9 +51,9 @@ test "UintType - sanity" {
 
     var u: Uint8.Type = undefined;
     var u_buf: [Uint8.fixed_size]u8 = undefined;
-    _ = Uint8.serializeIntoBytes(&u, &u_buf);
+    _ = Uint8.value.toBytes(&u, &u_buf);
     var u_decoded = Uint8.default_value;
-    try Uint8.deserializeFromBytes(&u_buf, &u_decoded);
+    try Uint8.bytes.toValue(&u_buf, &u_decoded);
 
     // Deserialize "255" into u;
     const input_json = "\"255\"";
@@ -68,7 +68,7 @@ test "UintType - sanity" {
     var write_stream: std.json.Stringify = .{ .writer = &aw.writer };
     try Uint8.serializeIntoJson(&write_stream, &u);
     var cloned: Uint8.Type = undefined;
-    try Uint8.clone(&u, &cloned);
+    try Uint8.value.clone(&u, &cloned);
     try expectEqualRoots(Uint8, u, cloned);
     try expectEqualSerialized(Uint8, u, cloned);
 
@@ -84,7 +84,7 @@ test "UintType(8) - 0x00" {
         UintType(8),
         0,
         &[_]u8{0x00},
-        &[_]u8{0x00} ++ [_]u8{0x00} ** 31,
+        &[_]u8{0x00} ++ @as([31]u8, @splat(0x00)),
     );
 }
 
@@ -94,7 +94,7 @@ test "UintType(8) - 0xff" {
         UintType(8),
         255,
         &[_]u8{0xff},
-        &[_]u8{0xff} ++ [_]u8{0x00} ** 31,
+        &[_]u8{0xff} ++ @as([31]u8, @splat(0x00)),
     );
 }
 
@@ -104,7 +104,7 @@ test "UintType(16) - 2^8" {
         UintType(16),
         256,
         &[_]u8{ 0x00, 0x01 },
-        &[_]u8{ 0x00, 0x01 } ++ [_]u8{0x00} ** 30,
+        &[_]u8{ 0x00, 0x01 } ++ @as([30]u8, @splat(0x00)),
     );
 }
 
@@ -114,7 +114,7 @@ test "UintType(16) - 0xffff" {
         UintType(16),
         65535,
         &[_]u8{ 0xff, 0xff },
-        &[_]u8{ 0xff, 0xff } ++ [_]u8{0x00} ** 30,
+        &[_]u8{ 0xff, 0xff } ++ @as([30]u8, @splat(0x00)),
     );
 }
 
@@ -124,7 +124,7 @@ test "UintType(32) - 0x00000000" {
         UintType(32),
         0,
         &[_]u8{ 0x00, 0x00, 0x00, 0x00 },
-        &[_]u8{ 0x00, 0x00, 0x00, 0x00 } ++ [_]u8{0x00} ** 28,
+        &[_]u8{ 0x00, 0x00, 0x00, 0x00 } ++ @as([28]u8, @splat(0x00)),
     );
 }
 
@@ -134,7 +134,7 @@ test "UintType(32) - 0xffffffff" {
         UintType(32),
         4294967295,
         &[_]u8{ 0xff, 0xff, 0xff, 0xff },
-        &[_]u8{ 0xff, 0xff, 0xff, 0xff } ++ [_]u8{0x00} ** 28,
+        &[_]u8{ 0xff, 0xff, 0xff, 0xff } ++ @as([28]u8, @splat(0x00)),
     );
 }
 
@@ -144,7 +144,7 @@ test "UintType(64) - 100000" {
         UintType(64),
         100000,
         &[_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 },
-        &[_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 } ++ [_]u8{0x00} ** 24,
+        &[_]u8{ 0xa0, 0x86, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 } ++ @as([24]u8, @splat(0x00)),
     );
 }
 
@@ -154,7 +154,7 @@ test "UintType(64) - max" {
         UintType(64),
         18446744073709551615,
         &[_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
-        &[_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } ++ [_]u8{0x00} ** 24,
+        &[_]u8{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } ++ @as([24]u8, @splat(0x00)),
     );
 }
 
@@ -163,8 +163,8 @@ test "UintType(128) - 0x01" {
         std.testing.allocator,
         UintType(128),
         0x01,
-        &[_]u8{0x01} ++ [_]u8{0x00} ** 15,
-        &[_]u8{0x01} ++ [_]u8{0x00} ** 31,
+        &[_]u8{0x01} ++ @as([15]u8, @splat(0x00)),
+        &[_]u8{0x01} ++ @as([31]u8, @splat(0x00)),
     );
 }
 
@@ -173,8 +173,8 @@ test "UintType(128) - max" {
         std.testing.allocator,
         UintType(128),
         0xffffffffffffffffffffffffffffffff,
-        &[_]u8{0xff} ** 16,
-        &[_]u8{0xff} ** 16 ++ [_]u8{0x00} ** 16,
+        &@as([16]u8, @splat(0xff)),
+        &@as([16]u8, @splat(0xff)) ++ @as([16]u8, @splat(0x00)),
     );
 }
 
@@ -183,8 +183,8 @@ test "UintType(256) - 0xaabb" {
         std.testing.allocator,
         UintType(256),
         0xaabb,
-        &[_]u8{ 0xbb, 0xaa } ++ [_]u8{0x00} ** 30,
-        &[_]u8{ 0xbb, 0xaa } ++ [_]u8{0x00} ** 30,
+        &[_]u8{ 0xbb, 0xaa } ++ @as([30]u8, @splat(0x00)),
+        &[_]u8{ 0xbb, 0xaa } ++ @as([30]u8, @splat(0x00)),
     );
 }
 
@@ -193,8 +193,8 @@ test "UintType(256) - max" {
         std.testing.allocator,
         UintType(256),
         0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff,
-        &[_]u8{0xff} ** 32,
-        &[_]u8{0xff} ** 32,
+        &@as([32]u8, @splat(0xff)),
+        &@as([32]u8, @splat(0xff)),
     );
 }
 
@@ -202,6 +202,6 @@ test "UintType - default_root" {
     const Uint16 = UintType(16);
     var expected_root: [32]u8 = undefined;
 
-    try Uint16.hashTreeRoot(&Uint16.default_value, &expected_root);
+    try Uint16.value.hashTreeRoot(&Uint16.default_value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &Uint16.default_root);
 }

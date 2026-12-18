@@ -1,4 +1,3 @@
-import path from "node:path";
 import {expect} from "vitest";
 import {ChainConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
@@ -165,6 +164,18 @@ function getTransitionConfig(fork: ForkName, forkEpoch: number): Partial<ChainCo
         GLOAS_FORK_EPOCH: 0,
         HEZE_FORK_EPOCH: forkEpoch,
       };
+    case ForkName.izar:
+      return {
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 0,
+        DENEB_FORK_EPOCH: 0,
+        ELECTRA_FORK_EPOCH: 0,
+        FULU_FORK_EPOCH: 0,
+        GLOAS_FORK_EPOCH: 0,
+        HEZE_FORK_EPOCH: 0,
+        IZAR_FORK_EPOCH: forkEpoch,
+      };
   }
 }
 
@@ -183,7 +194,7 @@ type TransitionTestCase = {
   post?: BeaconStateAllForks;
 };
 
-specTestIterator(path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET), {
+specTestIterator(ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET), {
   transition: {
     type: RunnerType.default,
     fn: transition(),

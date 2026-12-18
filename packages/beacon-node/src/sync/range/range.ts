@@ -1,6 +1,7 @@
 import {EventEmitter} from "node:events";
 import {StrictEventEmitter} from "strict-event-emitter-types";
 import {BeaconConfig} from "@lodestar/config";
+import {isForkPostGloas} from "@lodestar/params";
 import {IBeaconStateViewGloas, computeStartSlotAtEpoch, isStatePostGloas} from "@lodestar/state-transition";
 import {Epoch, Status, fulu, ssz} from "@lodestar/types";
 import {Logger, byteArrayEquals, prettyPrintIndices, toHex, toRootHex} from "@lodestar/utils";
@@ -289,6 +290,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
     const parentPayload = requests.parentPayloadRequest ? batch.getParentPayload() : undefined;
     const {result, warnings} = await downloadByRange({
       config: this.config,
+      rejectAttesterSlashings: this.chain.opts.rejectAttesterSlashings,
       network: this.network,
       logger: this.logger,
       peerIdStr: peer.peerId,
@@ -434,7 +436,12 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
       // the batch then downloads the head's payload as dangling parent and validates it against the bid
       const headState = this.chain.getHeadState();
       let parentPayload: ParentPayload | undefined;
-      if (isStatePostGloas(headState) && headState.latestBlockHeader.slot > 0) {
+      // A pre-Gloas head block in a state upgraded to Gloas carried its own payload, no envelope follows it
+      if (
+        isStatePostGloas(headState) &&
+        headState.latestBlockHeader.slot > 0 &&
+        isForkPostGloas(this.config.getForkName(headState.latestBlockHeader.slot))
+      ) {
         const header = ssz.phase0.BeaconBlockHeader.clone(headState.latestBlockHeader);
         if (byteArrayEquals(header.stateRoot, ssz.Root.defaultValue())) {
           header.stateRoot = headState.hashTreeRoot();

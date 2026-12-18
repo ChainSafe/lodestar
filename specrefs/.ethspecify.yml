@@ -1,4 +1,4 @@
-version: v1.7.0-beta.5
+version: v1.7.0
 style: full
 
 specrefs:
@@ -16,6 +16,10 @@ specrefs:
     - types.yml
 
 exceptions:
+  configs:
+    # izar (not implemented)
+    - UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY#izar
+
   constants:
     # phase0
     - UINT64_MAX#phase0
@@ -31,6 +35,25 @@ exceptions:
     - ATTESTATION_TIMELINESS_INDEX#gloas
     - NUM_BLOCK_TIMELINESS_DEADLINES#gloas
     - PTC_TIMELINESS_INDEX#gloas
+
+    # izar (not implemented)
+    - BUILDER_PREREGISTRATION_REQUEST_TYPE#izar
+    - LEGACY_DEPOSIT_PUBKEY_DOMAIN#izar
+    - LEGACY_VRF_ROOT_DOMAIN#izar
+    - LEGACY_XMSS_PUBKEY_DOMAIN#izar
+    - PARTICIPATION_FLAG_WEIGHTS_IZAR#izar
+    - SWEEP_THRESHOLD_REQUEST_TYPE#izar
+    - TIMELY_HEAD_WEIGHT_IZAR#izar
+    - TIMELY_SOURCE_WEIGHT_IZAR#izar
+    - VALIDATOR_PREREGISTRATION_REQUEST_TYPE#izar
+    - VOLUNTARY_EXIT_REQUEST_TYPE#izar
+    - VRF_LEAF_DOMAIN#izar
+    - VRF_SECRET_BATCH_SIZE#izar
+    - VRF_SECRET_DOMAIN#izar
+    - VRF_TREE_DEPTH#izar
+    - XMSS_DEPOSIT_PREFIX#izar
+    - XMSS_KEY_LEAVES#izar
+    - XMSS_SIGNATURE_SIZE#izar
 
   containers:
     # fulu (not implemented)
@@ -48,8 +71,42 @@ exceptions:
     - PartialDataColumnPartsMetadata#gloas
     - PartialDataColumnSidecar#gloas
 
-    # heze (InclusionListsByIndices streams each SignedInclusionList as its own chunk; no list type)
-    - SignedInclusionLists#heze
+    # izar (not implemented)
+    - Attestation#izar
+    - BeaconBlockBody#izar
+    - BeaconState#izar
+    - Builder#izar
+    - BuilderDepositRequest#izar
+    - BuilderExitRequest#izar
+    - BuilderPreregistration#izar
+    - BuilderPreregistrationRequest#izar
+    - BuilderPreregistrationRequests#izar
+    - BuilderPreregistrations#izar
+    - ConsolidationRequest#izar
+    - DepositRequest#izar
+    - ExecutionRequests#izar
+    - IndexedAttestation#izar
+    - PayloadAttestationMessage#izar
+    - PayloadTimelinessCommittee#izar
+    - PendingDeposit#izar
+    - SetSweepThresholdRequest#izar
+    - SignedBeaconBlock#izar
+    - SignedBeaconBlockHeader#izar
+    - SignedExecutionPayloadBid#izar
+    - SignedExecutionPayloadEnvelope#izar
+    - SignedProposerPreferences#izar
+    - SingleAttestation#izar
+    - SweepThresholdRequests#izar
+    - VRFProof#izar
+    - Validator#izar
+    - ValidatorPreregistration#izar
+    - ValidatorPreregistrationRequest#izar
+    - ValidatorPreregistrationRequests#izar
+    - ValidatorPreregistrations#izar
+    - VoluntaryExitRequest#izar
+    - VoluntaryExitRequests#izar
+    - WithdrawalRequest#izar
+    - XMSSSignature#izar
 
   dataclasses:
     # phase0
@@ -79,13 +136,23 @@ exceptions:
     - OptimisticStore#gloas
     - Seen#gloas
 
-    # heze
-    - Seen#heze
+    # izar (not implemented)
+    - XMSSLeafCounter#izar
 
-  presets: []
+  presets:
+    # izar (not implemented)
+    - MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD#izar
+    - MAX_EFFECTIVE_BALANCE_IZAR#izar
+    - MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD#izar
+    - MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD#izar
+    - MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD#izar
+    - PREREGISTRATIONS_LIMIT#izar
+    - PREREGISTRATION_EXPIRY_EPOCHS#izar
+    - PTC_SIZE_IZAR#izar
 
   functions:
     # phase0
+    - bls_aggregate_signatures#phase0
     - compute_time_at_slot_ms#phase0
     - is_future_epoch#phase0
     - get_attestation_component_deltas#phase0
@@ -125,7 +192,6 @@ exceptions:
     - latest_verified_ancestor#bellatrix
     - validate_merge_block#bellatrix
 
-    # deneb
     # Pre-fulu blob sidecar functions, replaced by data columns in fulu
     - compute_subnet_for_blob_sidecar#deneb
     - get_blob_sidecars#deneb
@@ -156,7 +222,111 @@ exceptions:
     - upgrade_attester_slashing_to_gloas#gloas
     - upgrade_indexed_attestation_to_gloas#gloas
 
-    # computed helpers replacing config vars (added in alpha.3)
+    # gloas (envelope backfill, not implemented)
+    - is_original_builder#gloas
+    - verify_backfilled_execution_payload_envelope#gloas
+    - verify_backfilled_execution_payload_envelope_signature#gloas
+
+    # izar (not implemented)
+    - add_builder_to_registry#izar
+    - add_validator_to_registry#izar
+    - apply_parent_execution_payload#izar
+    - apply_pending_deposit#izar
+    - apply_upgrade_consolidation#izar
+    - bytes_to_uint16#izar
+    - compute_balance_weighted_selection#izar
+    - compute_builder_pending_payments#izar
+    - compute_builder_pending_withdrawals#izar
+    - compute_builders#izar
+    - compute_deposit_pubkey#izar
+    - compute_deposit_vrf_root#izar
+    - compute_fork_version#izar
+    - compute_legacy_vrf_root#izar
+    - compute_legacy_xmss_pubkey#izar
+    - compute_new_state_root#izar
+    - compute_on_chain_aggregate#izar
+    - compute_pending_deposits#izar
+    - compute_pre_fork_execution_requests_root#izar
+    - compute_ptc#izar
+    - compute_signing_root#izar
+    - compute_validators#izar
+    - compute_vrf_leaf#izar
+    - compute_vrf_node#izar
+    - compute_vrf_proof#izar
+    - compute_vrf_root#izar
+    - compute_vrf_secret#izar
+    - get_attestation_signature#izar
+    - get_block_signature#izar
+    - get_builder_pq_registrations#izar
+    - get_builder_preregistration#izar
+    - get_consolidation_targets#izar
+    - get_execution_payload_bid_signature#izar
+    - get_execution_payload_envelope_signature#izar
+    - get_execution_requests#izar
+    - get_execution_requests_list#izar
+    - get_flag_index_deltas#izar
+    - get_forkchoice_store#izar
+    - get_head_state#izar
+    - get_indexed_attestation#izar
+    - get_next_xmss_leaf_index#izar
+    - get_payload_attestation_message_signature#izar
+    - get_pending_partial_withdrawals#izar
+    - get_signed_proposer_preferences#izar
+    - get_upgrade_sweep_threshold#izar
+    - get_validator_from_deposit#izar
+    - get_validator_pq_registrations#izar
+    - get_validator_preregistration#izar
+    - get_validators_sweep_withdrawals#izar
+    - initiate_builder_exit#izar
+    - initiate_validator_consolidation#izar
+    - initiate_validator_exit#izar
+    - is_fully_withdrawable_validator#izar
+    - is_legacy_pubkey#izar
+    - is_partially_withdrawable_validator#izar
+    - is_pending_validator#izar
+    - is_valid_indexed_attestation#izar
+    - is_valid_vrf_proof#izar
+    - on_block#izar
+    - on_payload_attestation_message#izar
+    - process_attestation#izar
+    - process_block#izar
+    - process_builder_deposit_request#izar
+    - process_builder_exit_request#izar
+    - process_builder_preregistration_request#izar
+    - process_consolidation_request#izar
+    - process_deposit_request#izar
+    - process_effective_balance_updates#izar
+    - process_epoch#izar
+    - process_execution_payload_bid#izar
+    - process_operations#izar
+    - process_parent_execution_payload#izar
+    - process_pending_deposits#izar
+    - process_preregistration_expiry#izar
+    - process_proposer_slashing#izar
+    - process_randao#izar
+    - process_set_sweep_threshold_request#izar
+    - process_validator_pq_registrations#izar
+    - process_validator_preregistration_request#izar
+    - process_voluntary_exit_request#izar
+    - process_withdrawal_request#izar
+    - remove_builder_preregistration#izar
+    - remove_unfinalized_pq_registrations#izar
+    - remove_validator_preregistration#izar
+    - shake256#izar
+    - upgrade_to_izar#izar
+    - validate_beacon_attestation_gossip#izar
+    - validate_beacon_block_gossip#izar
+    - validate_execution_payload_bid_gossip#izar
+    - validate_payload_attestation_message_gossip#izar
+    - validate_proposer_preferences_gossip#izar
+    - validate_proposer_slashing_gossip#izar
+    - verify_backfilled_execution_payload_envelope_signature#izar
+    - verify_block_signature#izar
+    - verify_execution_payload_bid_signature#izar
+    - verify_execution_payload_envelope_signature#izar
+    - xmss_sign#izar
+    - xmss_verify#izar
+
     # the following are hardcoded in config files rather than computed at runtime
     - compute_max_request_blob_sidecars#deneb
     - compute_max_request_blob_sidecars#electra
@@ -172,3 +342,7 @@ exceptions:
 
     # fulu
     - CellIndex#fulu
+
+    # izar (not implemented)
+    - VRFRoot#izar
+    - XMSSPubkey#izar

@@ -11,11 +11,18 @@ import {
   getHttpMetricsServer,
   initializeExecutionEngine,
 } from "@lodestar/beacon-node";
-import {Builder, EnginePayloadResult, EnginePayloadSource, ProportionalBidPolicy, getMetrics} from "@lodestar/builder";
+import {
+  Builder,
+  BuilderApi,
+  EnginePayloadResult,
+  EnginePayloadSource,
+  ProportionalBidPolicy,
+  getMetrics,
+} from "@lodestar/builder";
 import {ChainForkConfig} from "@lodestar/config";
 import {getNodeLogger} from "@lodestar/logger/node";
-import {ForkName} from "@lodestar/params";
-import {fromHex, toPrintableUrl} from "@lodestar/utils";
+import {ForkName, MAX_BUILDER_AUTH_DATA_SIZE} from "@lodestar/params";
+import {fromHex, isValidHttpUrl, toPrintableUrl} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/beaconParams.js";
 import {GlobalArgs} from "../../options/index.js";
 import {getGlobalPaths} from "../../paths/global.js";
@@ -28,6 +35,7 @@ import {
   parseLoggerArgs,
 } from "../../util/index.js";
 import {getVersionData} from "../../util/version.js";
+import {BuilderRestApiServer, getDeferredBuilderApi} from "./apiServer.js";
 import {loadBuilderKeypair} from "./loadKeypair.js";
 import {IBuilderCliArgs, builderMetricsDefaultOptions} from "./options.js";
 
@@ -62,6 +70,14 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
   // Before the keystore is loaded and the builder waits for genesis, the fork and its activation
   validateBiddingArgs(args, config);
 
+  const executionUrl = args["execution.url"];
+  if (!isValidHttpUrl(executionUrl)) {
+    throw new YargsError("--execution.url must be a valid http(s) URL, e.g. http://localhost:8551");
+  }
+  const jwtSecretHex = args["execution.jwtSecret"]
+    ? extractJwtHexSecret(fs.readFileSync(args["execution.jwtSecret"], "utf-8").trim())
+    : undefined;
+
   const keypair = await loadBuilderKeypair(logger, args.keystore, args.keystorePassword, args.builderPubkey);
 
   const onGracefulShutdownCbs: (() => Promise<void> | void)[] = [];
@@ -93,11 +109,6 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
 
   logger.info("Beacon node", {beaconNode: toPrintableUrl(args.beaconNodeUrl), timeoutMs: args.requestTimeout});
 
-  // Payload ids are local to the execution client that issued them, fallback urls can't be used
-  if (args["execution.urls"].length !== 1) {
-    throw Error("Exactly one execution client url is required");
-  }
-  const executionUrl = args["execution.urls"][0];
   const engine = initializeExecutionEngine(
     {
       mode: "http",
@@ -105,9 +116,7 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       timeout: args["execution.timeout"] ?? defaultExecutionEngineHttpOpts.timeout,
       retries: args["execution.retries"],
       retryDelay: args["execution.retryDelay"],
-      jwtSecretHex: args["execution.jwtSecret"]
-        ? extractJwtHexSecret(fs.readFileSync(args["execution.jwtSecret"], "utf-8").trim())
-        : undefined,
+      jwtSecretHex,
       version,
       commit,
     },
@@ -146,6 +155,19 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       (await engine.getPayload(fork, payloadId, signal)) as EnginePayloadResult,
   });
 
+  // The builder API is served before the builder is initialized. A port that is already in use then fails
+  // the startup, and clients can reach the status while the builder waits to become part of the registry
+  const builderApiOpts = args.builderApi ? {authData: getBuilderApiAuthData(args)} : undefined;
+  let builderApi: BuilderApi | null = null;
+  if (builderApiOpts !== undefined) {
+    const builderApiServer = new BuilderRestApiServer(
+      {address: args["builderApi.address"], port: args["builderApi.port"]},
+      {config, logger, api: getDeferredBuilderApi(() => builderApi), metrics: null}
+    );
+    onGracefulShutdownCbs.push(() => builderApiServer.close());
+    await builderApiServer.listen();
+  }
+
   const builder = await Builder.init({
     keypair,
     logger,
@@ -158,6 +180,8 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
     bidding: {
       shareBps: args["bidding.shareBps"],
       fixedCostGwei: args["bidding.fixedCostGwei"],
+      subsidyGwei: args["bidding.subsidyGwei"],
+      subsidyUntilSlot: args["bidding.subsidyUntilSlot"],
       minValueGwei: args["bidding.minValueGwei"],
       maxValueGwei: args["bidding.maxValueGwei"],
       deadlineBps: args["bidding.deadlineBps"],
@@ -165,9 +189,44 @@ export async function builderHandler(args: IBuilderCliArgs & GlobalArgs): Promis
       minOperatingBalanceGwei: args["bidding.minOperatingBalanceGwei"],
     },
     reveal: {cutoffBps: args["reveal.cutoffBps"], requestTimeout: args.requestTimeout},
+    builderApi: builderApiOpts,
   });
+  builderApi = builder.builderApi;
 
   onGracefulShutdownCbs.push(() => builder.close());
+}
+
+export function getBuilderApiAuthData(
+  args: Pick<IBuilderCliArgs, "builderApi.authData" | "builderApi.publicUrl">
+): Uint8Array {
+  if (args["builderApi.authData"] !== undefined) {
+    const authData = fromHex(args["builderApi.authData"]);
+    if (authData.length === 0) {
+      throw new YargsError("--builderApi.authData must not be empty");
+    }
+    // Proposers cannot sign request auth with more data, it does not fit into BuilderRequestAuth
+    if (authData.length > MAX_BUILDER_AUTH_DATA_SIZE) {
+      throw new YargsError(`--builderApi.authData must not be longer than ${MAX_BUILDER_AUTH_DATA_SIZE} bytes`);
+    }
+    return authData;
+  }
+  if (args["builderApi.publicUrl"] !== undefined) {
+    let hostname: string;
+    try {
+      hostname = new URL(args["builderApi.publicUrl"]).hostname;
+    } catch {
+      hostname = "";
+    }
+    // A URL without a scheme has no hostname, e.g. builder.example.com:18550 parses as scheme and path
+    if (hostname === "") {
+      throw new YargsError(
+        "--builderApi.publicUrl must be a URL with a scheme and a hostname, e.g. https://builder.example.com"
+      );
+    }
+    // Same derivation as the default auth data of the validator client
+    return new TextEncoder().encode(hostname);
+  }
+  throw new YargsError("--builderApi requires either --builderApi.publicUrl or --builderApi.authData");
 }
 
 /**
@@ -183,6 +242,14 @@ function validateBiddingArgs(args: IBuilderCliArgs, config: ChainForkConfig): vo
     if (!Number.isSafeInteger(value) || value <= 0 || value >= 10_000) {
       throw new YargsError(`Invalid ${option}=${value}, must be an integer within (0, 10000)`);
     }
+  }
+
+  // Nodes ignore bids received before the payload attestation deadline of the slot before the proposal slot
+  const deadlineBps = args["bidding.deadlineBps"];
+  if (deadlineBps < config.PAYLOAD_ATTESTATION_DUE_BPS) {
+    throw new YargsError(
+      `Invalid bidding.deadlineBps=${deadlineBps}, must not be below PAYLOAD_ATTESTATION_DUE_BPS=${config.PAYLOAD_ATTESTATION_DUE_BPS}, earlier bids are ignored on gossip`
+    );
   }
 
   const getPayloadTimeout = args["bidding.getPayloadTimeout"];
@@ -204,6 +271,8 @@ function validateBiddingArgs(args: IBuilderCliArgs, config: ChainForkConfig): vo
     new ProportionalBidPolicy({
       shareBps: args["bidding.shareBps"],
       fixedCostGwei: args["bidding.fixedCostGwei"],
+      subsidyGwei: args["bidding.subsidyGwei"],
+      subsidyUntilSlot: args["bidding.subsidyUntilSlot"],
       minValueGwei: args["bidding.minValueGwei"],
       maxValueGwei: args["bidding.maxValueGwei"],
     });

@@ -1,4 +1,12 @@
-import {ForkAll, ForkName, ForkPostAltair, ForkPostBellatrix, ForkPostDeneb, ForkSeq} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkName,
+  ForkPostAltair,
+  ForkPostBellatrix,
+  ForkPostDeneb,
+  ForkPostGloas,
+  ForkSeq,
+} from "@lodestar/params";
 import {Epoch, SSZTypesFor, Slot, UintNum64, Version} from "@lodestar/types";
 
 export type ForkInfo = {
@@ -52,6 +60,8 @@ export type ForkConfig = {
   getPostBellatrixForkTypes(slot: Slot): SSZTypesFor<ForkPostBellatrix>;
   /** Get post-deneb SSZ types by hard-fork*/
   getPostDenebForkTypes(slot: Slot): SSZTypesFor<ForkPostDeneb>;
+  /** Get post-gloas SSZ types by hard-fork*/
+  getPostGloasForkTypes(slot: Slot): SSZTypesFor<ForkPostGloas>;
   /** Get max blobs per block at a given epoch */
   getMaxBlobsPerBlock(epoch: Epoch): number;
   /** Get blob parameters at a given epoch */
@@ -68,7 +78,6 @@ export type ForkConfig = {
   getProposerReorgCutoffMs(fork: ForkName): number;
   getPayloadDueMs(fork: ForkName): number;
   getPayloadAttestationDueMs(fork: ForkName): number;
-  getInclusionListDueMs(fork: ForkName): number;
 
   /** Get slot duration in ms for a given fork */
   getSlotDurationMs(fork: ForkName): number;

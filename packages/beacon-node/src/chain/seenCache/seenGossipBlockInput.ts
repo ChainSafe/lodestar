@@ -378,7 +378,7 @@ export class SeenBlockInput {
       for (const [, blockInput] of sorted) {
         this.evictBlockInput(blockInput);
         itemsToDelete--;
-        if (itemsToDelete <= 0) return;
+        if (itemsToDelete <= 0) break;
       }
     }
     pruneSetToMax(this.verifiedProposerSignatures, MAX_BLOCK_INPUT_CACHE_SIZE);

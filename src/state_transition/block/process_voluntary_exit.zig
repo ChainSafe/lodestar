@@ -1,6 +1,8 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const BeaconState = @import("fork_types").BeaconState;
 const types = @import("consensus_types");
 const c = @import("constants");
@@ -18,16 +20,29 @@ pub fn processVoluntaryExit(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     signed_voluntary_exit: *const SignedVoluntaryExit,
     verify_signature: bool,
+    diag: ?*Diagnostics,
 ) !void {
-    if (!try isValidVoluntaryExit(fork, io, config, epoch_cache, state, signed_voluntary_exit, verify_signature)) {
-        return error.InvalidVoluntaryExit;
+    const validity = try getVoluntaryExitValidity(fork, io, config, epoch_cache, state, signed_voluntary_exit, verify_signature, diag);
+    if (validity != .valid) {
+        try Diagnostics.fail(
+            diag,
+            error.InvalidVoluntaryExit,
+            "reason={s} validator_index={d} exit_epoch={d} current_epoch={d}",
+            .{ @tagName(validity), signed_voluntary_exit.message.validator_index, signed_voluntary_exit.message.epoch, epoch_cache.epoch },
+        );
     }
 
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=initiate_voluntary_exit validator_index={d} exit_epoch={d}",
+        .{ signed_voluntary_exit.message.validator_index, signed_voluntary_exit.message.epoch },
+    );
     var validators = try state.validators();
     const validator = try validators.get(@intCast(signed_voluntary_exit.message.validator_index));
-    try initiateValidatorExit(fork, config, epoch_cache, state, validator);
+    try initiateValidatorExit(fork, config, epoch_cache, state, pq_registration_positions, validator, signed_voluntary_exit.message.validator_index, diag);
 }
 
 pub fn isValidVoluntaryExit(
@@ -38,8 +53,9 @@ pub fn isValidVoluntaryExit(
     state: *BeaconState(fork),
     signed_voluntary_exit: *const SignedVoluntaryExit,
     verify_signature: bool,
+    diag: ?*Diagnostics,
 ) !bool {
-    return try getVoluntaryExitValidity(fork, io, config, epoch_cache, state, signed_voluntary_exit, verify_signature) == .valid;
+    return try getVoluntaryExitValidity(fork, io, config, epoch_cache, state, signed_voluntary_exit, verify_signature, diag) == .valid;
 }
 
 pub const VoluntaryExitValidity = enum {
@@ -60,9 +76,15 @@ pub fn getVoluntaryExitValidity(
     state: *BeaconState(fork),
     signed_voluntary_exit: *const SignedVoluntaryExit,
     verify_signature: bool,
+    diag: ?*Diagnostics,
 ) !VoluntaryExitValidity {
     const voluntary_exit = signed_voluntary_exit.message;
 
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=validate_voluntary_exit validator_index={d} exit_epoch={d}",
+        .{ voluntary_exit.validator_index, voluntary_exit.epoch },
+    );
     var validators = try state.validators();
     const validators_len = try validators.length();
     if (voluntary_exit.validator_index >= validators_len) {
@@ -103,7 +125,12 @@ pub fn getVoluntaryExitValidity(
 
     // verify signature
     if (verify_signature) {
-        if (!try verifyVoluntaryExitSignature(io, config, epoch_cache, signed_voluntary_exit)) {
+        errdefer Diagnostics.fallback(
+            diag,
+            "operation=verify_voluntary_exit validator_index={d} exit_epoch={d}",
+            .{ voluntary_exit.validator_index, voluntary_exit.epoch },
+        );
+        if (!try verifyVoluntaryExitSignature(io, config, epoch_cache, signed_voluntary_exit, diag)) {
             return .invalid_signature;
         }
     }

@@ -14,6 +14,7 @@ for SSZ deserialization in Lodestar.
 | `ssz_bitvector`        | `fuzz-ssz_bitvector`        | BitVector(4/32/64/512)                                                                                                      |
 | `ssz_bytelist`         | `fuzz-ssz_bytelist`         | ByteList(32/256/1024)                                                                                                       |
 | `ssz_containers`       | `fuzz-ssz_containers`       | Fork, Checkpoint, Eth1Data, Attestation, etc.                                                                               |
+| `ssz_signed_block`     | `fuzz-ssz_signed_block`     | SignedBeaconBlock and SignedBlindedBeaconBlock of every fork: round trip, root from value equals root from bytes            |
 | `ssz_lists`            | `fuzz-ssz_lists`            | FixedList(Uint64/32/Bool), VariableList(ByteList)                                                                           |
 | `ssz_chunked_leaf_set` | `fuzz-ssz_chunked_leaf_set` | FixedList(Uint64, chunked_leaf=true): replay set/commit/get op stream, assert root equivalence against fromValue(reference) |
 
@@ -47,9 +48,11 @@ From this directory (`test/fuzz`):
 zig build
 ```
 
-This compiles Zig static libraries for each fuzz target, emits LLVM bitcode,
-then links each with `afl.c` using `afl-cc` to produce instrumented binaries
-at `zig-out/bin/fuzz-*`.
+This compiles instrumented Zig static libraries for each fuzz target. On Linux,
+Zig emits trace-pc-guard coverage and `afl-cc` links the native archives with
+`afl.c` without reading LLVM bitcode. On macOS the build still uses LLVM bitcode,
+instrumented by `afl-cc`, and requires compatible LLVM versions.
+Both write binaries to `zig-out/bin/fuzz-*`.
 
 ## Running the Fuzzer
 
@@ -138,6 +141,20 @@ cat afl-out/ssz_basic/default/crashes/<filename> | __AFL_DEFER_FORKSRV=1 zig-out
 `__AFL_DEFER_FORKSRV=1` is required outside `afl-fuzz`: the harness starts the
 fork server itself, and without it the binary aborts with "forkserver is
 already up" before reading any input.
+
+## Building libraries for fixture replay
+
+From `test/fuzz`, run the library-only build.
+
+```sh
+zig build -Dharness-libs-only=true
+```
+
+This installs the native harness archives, blst, and hashtree under
+`zig-out/lib/`. Each harness exports the C functions `zig_fuzz_init` and
+`zig_fuzz_test` for fixture replay. The library build does not require AFL++.
+When linking the Debug archives with Clang, pass `-fsanitize=undefined` for
+the sanitizer checks in the native dependencies.
 
 ## Corpus Management
 
@@ -322,7 +339,9 @@ docker run --rm -i --init --entrypoint /opt/fuzz/bin/fuzz-ssz_basic \
 ## Adding a New Target
 
 1. Create `src/fuzz_<name>.zig` exporting `zig_fuzz_init` and
-   `zig_fuzz_test` with `callconv(.c)`.
+   `zig_fuzz_test` with `callconv(.c)`, and declaring
+   `pub const panic = @import("panic.zig").panic;`. Allocate large buffers in
+   `zig_fuzz_init`, not as globals.
 2. Add the name to the `fuzzers` array in `build.zig`. If the target links
    against blst (i.e. it uses BLS operations), set extra_libs if you're facing similar situation that bls has: e.g., `.extra_libs = &.{dep_blst.artifact("blst")}`.
 3. Create `corpus/<name>-initial/` with hand-crafted seed files.
@@ -342,7 +361,7 @@ __sanitizer_cov_trace_pc_guard_init(&__start___sancov_guards,
 On Linux (ELF), the linker automatically synthesizes `__start___sancov_guards`
 and `__stop___sancov_guards` symbols for any custom section. On macOS (Mach-O),
 these symbols are not automatic — they only exist if the section is present and
-non-empty in the final binary. If the Zig-compiled bitcode does not produce the
+non-empty in the final binary. If the Zig-compiled archive does not produce the
 `__sancov_guards` section in the expected Mach-O layout, the symbols are absent
 and calling `__sanitizer_cov_trace_pc_guard_init` crashes at startup.
 

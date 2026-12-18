@@ -1,4 +1,3 @@
-import path from "node:path";
 import {ChainForkConfig, createChainForkConfig} from "@lodestar/config";
 import {ACTIVE_PRESET, ForkName} from "@lodestar/params";
 import {
@@ -47,6 +46,8 @@ const fork: TestRunnerFn<ForkStateCase, BeaconStateAllForks> = (forkNext) => {
           return slotFns.upgradeStateToGloas(preState as CachedBeaconStateFulu);
         case ForkName.heze:
           return slotFns.upgradeStateToHeze(preState as CachedBeaconStateGloas);
+        case ForkName.izar:
+          throw Error("Izar is not supported by the JS state transition");
       }
     },
     options: {
@@ -82,6 +83,6 @@ export function getPreviousFork(config: ChainForkConfig, fork: ForkName): ForkNa
   return config.forksAscendingEpochOrder[forkIndex - 1].name;
 }
 
-specTestIterator(path.join(ethereumConsensusSpecsTests.outputDir, "tests", ACTIVE_PRESET), {
+specTestIterator(ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET), {
   fork: {type: RunnerType.default, fn: fork},
 });

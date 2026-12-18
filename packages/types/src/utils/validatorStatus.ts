@@ -21,7 +21,7 @@ export type GeneralValidatorStatus = "active" | "pending" | "exited" | "withdraw
  * Get the status of the validator
  * based on conditions outlined in https://hackmd.io/ofFJ5gOmQpu1jjHilHbdQQ
  */
-export function getValidatorStatus(validator: phase0.Validator, currentEpoch: Epoch): ValidatorStatus {
+export function getValidatorStatus(validator: phase0.Validator, balance: number, currentEpoch: Epoch): ValidatorStatus {
   // pending
   if (validator.activationEpoch > currentEpoch) {
     if (validator.activationEligibilityEpoch === FAR_FUTURE_EPOCH) {
@@ -48,7 +48,7 @@ export function getValidatorStatus(validator: phase0.Validator, currentEpoch: Ep
   }
   // withdrawal
   if (validator.withdrawableEpoch <= currentEpoch) {
-    return validator.effectiveBalance !== 0 ? "withdrawal_possible" : "withdrawal_done";
+    return balance !== 0 ? "withdrawal_possible" : "withdrawal_done";
   }
   throw new Error("ValidatorStatus unknown");
 }

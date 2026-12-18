@@ -54,6 +54,9 @@ export type ChainConfig = {
   // HEZE
   HEZE_FORK_VERSION: Uint8Array;
   HEZE_FORK_EPOCH: number;
+  // IZAR
+  IZAR_FORK_VERSION: Uint8Array;
+  IZAR_FORK_EPOCH: number;
 
   // Time parameters
   /** @deprecated Use `SLOT_DURATION_MS` instead. */
@@ -77,8 +80,6 @@ export type ChainConfig = {
   CONTRIBUTION_DUE_BPS_GLOAS: number;
   PAYLOAD_ATTESTATION_DUE_BPS: number;
   PAYLOAD_DUE_BPS: number;
-
-  INCLUSION_LIST_DUE_BPS: number;
 
   // Validator cycle
   INACTIVITY_SCORE_BIAS: number;
@@ -143,11 +144,6 @@ export type ChainConfig = {
   // Gas Limit Scheduling
   GAS_LIMIT_SCHEDULE: GasLimitSchedule;
 
-  // HEZE
-  MAX_REQUEST_INCLUSION_LIST: number;
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: number;
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: number;
-
   // Fast Confirmation Rule
   CONFIRMATION_BYZANTINE_THRESHOLD: number;
 };
@@ -192,6 +188,9 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   // HEZE
   HEZE_FORK_VERSION: "bytes",
   HEZE_FORK_EPOCH: "number",
+  // IZAR
+  IZAR_FORK_VERSION: "bytes",
+  IZAR_FORK_EPOCH: "number",
 
   // Time parameters
   SECONDS_PER_SLOT: "number",
@@ -214,8 +213,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   CONTRIBUTION_DUE_BPS_GLOAS: "number",
   PAYLOAD_ATTESTATION_DUE_BPS: "number",
   PAYLOAD_DUE_BPS: "number",
-
-  INCLUSION_LIST_DUE_BPS: "number",
 
   // Validator cycle
   INACTIVITY_SCORE_BIAS: "number",
@@ -269,11 +266,6 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   CUSTODY_REQUIREMENT: "number",
   VALIDATOR_CUSTODY_REQUIREMENT: "number",
   BALANCE_PER_ADDITIONAL_CUSTODY_GROUP: "number",
-
-  // HEZE
-  MAX_REQUEST_INCLUSION_LIST: "number",
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: "number",
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: "number",
 
   // Gloas
   MAX_REQUEST_PAYLOADS: "number",

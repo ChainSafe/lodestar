@@ -59,19 +59,6 @@ describe("BidSelector", () => {
     );
   }
 
-  it("compares Heze inclusion list bits as part of the signed bid", () => {
-    const {ledger, observed, selector} = setup(ForkName.heze);
-    const bid = observed.block.message.body.signedExecutionPayloadBid.message;
-    if (!("inclusionListBits" in bid)) throw Error("Expected Heze bid");
-    bid.inclusionListBits.set(1, true);
-    observed.blockRoot = blockRoot(observed);
-
-    expect(() => selector.match(observed)).toThrowError(
-      expect.objectContaining({type: expect.objectContaining({code: BidSelectorErrorCode.UNKNOWN_BID})})
-    );
-    expect(ledger.getBidsForSlot(observed.slot)[0].wonBlockRoots).toEqual([]);
-  });
-
   it.each([builderIndex + 1, BUILDER_INDEX_SELF_BUILD])("ignores Builder %s before consulting the ledger", (index) => {
     const {ledger, observed, selector} = setup(ForkName.gloas);
     const recordWin = vi.spyOn(ledger, "recordWin");

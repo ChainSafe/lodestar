@@ -70,7 +70,7 @@ describe("sync / finalized sync for gloas", () => {
       params: testParams,
       options: {
         sync: {isSingleNode: true},
-        network: {allowPublishToZeroPeers: true, useWorker: false},
+        network: {allowPublishToZeroPeers: true},
         chain: {blsVerifyAllMainThread: true},
       },
       validatorCount,
@@ -113,7 +113,6 @@ describe("sync / finalized sync for gloas", () => {
       params: testParams,
       options: {
         api: {rest: {enabled: false}},
-        network: {useWorker: false},
         chain: {blsVerifyAllMainThread: true},
       },
       validatorCount,

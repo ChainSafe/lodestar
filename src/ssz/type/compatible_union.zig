@@ -23,7 +23,7 @@ fn validateAndExtractSelector(data: []const u8, comptime options: anytype) !u8 {
 
 /// Creates a 32-byte padded array with the selector in the first byte
 fn selectorPadded(selector: u8) [32]u8 {
-    var result = [_]u8{0} ** 32;
+    var result = @as([32]u8, @splat(0));
     result[0] = selector;
     return result;
 }
@@ -52,7 +52,7 @@ fn UnionDataType(comptime options: anytype) type {
     // Build union fields from options
     comptime var union_names: [fields_count][:0]const u8 = undefined;
     comptime var union_types: [fields_count]type = undefined;
-    comptime var union_attrs: [fields_count]std.builtin.Type.UnionField.Attributes = undefined;
+    comptime var union_attrs: [fields_count]std.lang.Type.Union.FieldAttributes = undefined;
     inline for (options, 0..) |option, i| {
         const selector = option.@"0";
         const option_type = option.@"1";
@@ -198,11 +198,6 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
             options[0].@"1".init,
         );
 
-        /// Get the selector value from a union value
-        pub fn getSelector(value: *const Type) u8 {
-            return @intFromEnum(std.meta.activeTag(value.*));
-        }
-
         /// Check if a selector is valid
         pub fn isValidSelectorValue(selector: u8) bool {
             inline for (options) |option| {
@@ -213,194 +208,190 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
             return false;
         }
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            const a_selector = getSelector(a);
-            const b_selector = getSelector(b);
-            if (a_selector != b_selector) {
+        pub const value = struct {
+            /// Get the selector value from a union value
+            pub fn getSelector(tagged: *const Type) u8 {
+                return @backingInt(std.meta.activeTag(tagged.*));
+            }
+
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                const a_selector = getSelector(a);
+                const b_selector = getSelector(b);
+                if (a_selector != b_selector) {
+                    return false;
+                }
+
+                // Compare data based on selector
+                inline for (options) |option| {
+                    if (a_selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
+                        return option_type.value.equals(&@field(a.*, field_name), &@field(b.*, field_name));
+                    }
+                }
                 return false;
             }
 
-            // Compare data based on selector
-            inline for (options) |option| {
-                if (a_selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
-                    return option_type.equals(&@field(a.*, field_name), &@field(b.*, field_name));
-                }
-            }
-            return false;
-        }
+            pub fn deinit(allocator: std.mem.Allocator, tagged: *Type) void {
+                const selector = getSelector(tagged);
+                inline for (options) |option| {
+                    if (selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
-        pub fn deinit(allocator: std.mem.Allocator, value: *Type) void {
-            const selector = getSelector(value);
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
-
-                    if (!comptime isFixedType(option_type)) {
-                        const data_ptr = &@field(value.*, field_name);
-                        option_type.deinit(allocator, data_ptr);
+                        if (!comptime isFixedType(option_type)) {
+                            const data_ptr = &@field(tagged.*, field_name);
+                            option_type.value.deinit(allocator, data_ptr);
+                        }
+                        return;
                     }
-                    return;
                 }
             }
-        }
 
-        /// The caller initializes `out` with `Self.init`; this uses `cloneInto`'s contract.
-        pub fn clone(
-            allocator: std.mem.Allocator,
-            value: *const Type,
-            out: *Type,
-        ) !void {
-            return cloneInto(Self, allocator, value, out);
-        }
+            /// Initialize `out` with `Self.init` and deinitialize it after success or error.
+            pub fn clone(
+                allocator: std.mem.Allocator,
+                tagged: *const Type,
+                out: *Type,
+            ) !void {
+                return cloneInto(Self, allocator, tagged, out);
+            }
 
-        /// The caller initializes `out` with `DestinationST.init` and deinitializes it
-        /// after success or error. Errors leave `out` unchanged.
-        pub fn cloneInto(
-            comptime DestinationST: type,
-            allocator: std.mem.Allocator,
-            value: *const Type,
-            out: *DestinationST.Type,
-        ) !void {
-            const selector = getSelector(value);
+            /// The caller initializes `out` with `DestinationST.init` and deinitializes it
+            /// after success or error. Errors leave `out` unchanged.
+            pub fn cloneInto(
+                comptime DestinationST: type,
+                allocator: std.mem.Allocator,
+                tagged: *const Type,
+                out: *DestinationST.Type,
+            ) !void {
+                const selector = getSelector(tagged);
 
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
+                inline for (options) |option| {
+                    if (selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
-                    inline for (DestinationST._union_options) |destination_option| {
-                        if (comptime destination_option.@"0" == option.@"0") {
-                            const DestinationOption = destination_option.@"1";
-                            const value_data_ptr = &@field(value.*, field_name);
-                            var replacement = @unionInit(
-                                DestinationST.Type,
-                                field_name,
-                                DestinationOption.init,
-                            );
-                            errdefer DestinationST.deinit(allocator, &replacement);
-                            const replacement_data_ptr = &@field(replacement, field_name);
-                            if (comptime isFixedType(option_type)) {
-                                try option_type.clone(value_data_ptr, replacement_data_ptr);
-                            } else {
-                                try option_type.cloneInto(
-                                    DestinationOption,
-                                    allocator,
-                                    value_data_ptr,
-                                    replacement_data_ptr,
+                        inline for (DestinationST._union_options) |destination_option| {
+                            if (comptime destination_option.@"0" == option.@"0") {
+                                const DestinationOption = destination_option.@"1";
+                                const value_data_ptr = &@field(tagged.*, field_name);
+                                var replacement = @unionInit(
+                                    DestinationST.Type,
+                                    field_name,
+                                    DestinationOption.init,
                                 );
+                                errdefer DestinationST.value.deinit(allocator, &replacement);
+                                const replacement_data_ptr = &@field(replacement, field_name);
+                                if (comptime isFixedType(option_type)) {
+                                    try option_type.value.clone(value_data_ptr, replacement_data_ptr);
+                                } else {
+                                    try option_type.value.cloneInto(
+                                        DestinationOption,
+                                        allocator,
+                                        value_data_ptr,
+                                        replacement_data_ptr,
+                                    );
+                                }
+                                out.* = replacement;
+                                return;
                             }
-                            out.* = replacement;
-                            return;
                         }
                     }
                 }
+                return error.InvalidSelector;
             }
-            return error.InvalidSelector;
-        }
 
-        /// Hash tree root: mix_in_selector(hash_tree_root(data), selector)
-        pub fn hashTreeRoot(allocator: std.mem.Allocator, value: *const Type, out: *[32]u8) !void {
-            var data_root: [32]u8 = undefined;
-            const selector = getSelector(value);
+            /// Hash tree root: mix_in_selector(hash_tree_root(data), selector)
+            pub fn hashTreeRoot(tagged: *const Type, out: *[32]u8) !void {
+                var data_root: [32]u8 = undefined;
+                const selector = getSelector(tagged);
 
-            // Hash the data based on selector
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
+                // Hash the data based on selector
+                inline for (options) |option| {
+                    if (selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
-                    const data_ptr = &@field(value.*, field_name);
+                        const data_ptr = &@field(tagged.*, field_name);
 
-                    if (comptime isFixedType(option_type)) {
-                        try option_type.hashTreeRoot(data_ptr, &data_root);
-                    } else {
-                        try option_type.hashTreeRoot(allocator, data_ptr, &data_root);
+                        try option_type.value.hashTreeRoot(data_ptr, &data_root);
+
+                        // Mix in selector: hash(data_root, selector_padded)
+                        const selector_bytes = selectorPadded(selector);
+                        hashOne(out, &data_root, &selector_bytes);
+                        return;
                     }
-
-                    // Mix in selector: hash(data_root, selector_padded)
-                    const selector_bytes = selectorPadded(selector);
-                    hashOne(out, &data_root, &selector_bytes);
-                    return;
                 }
+
+                return error.InvalidSelector;
             }
 
-            return error.InvalidSelector;
-        }
+            pub fn serializedSize(tagged: *const Type) usize {
+                const selector = getSelector(tagged);
 
-        pub fn serializedSize(value: *const Type) usize {
-            var size: usize = 1; // selector byte
-            const selector = getSelector(value);
+                inline for (options) |option| {
+                    if (selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
-
-                    if (comptime isFixedType(option_type)) {
-                        size += option_type.fixed_size;
-                    } else {
-                        const data_ptr = &@field(value.*, field_name);
-                        size += option_type.serializedSize(data_ptr);
+                        return 1 + option_type.value.serializedSize(&@field(tagged.*, field_name));
                     }
-                    return size;
                 }
+
+                return 1;
             }
 
-            return size;
-        }
+            /// Serialize: selector (1 byte) + serialize(data)
+            pub fn toBytes(tagged: *const Type, out: []u8) usize {
+                const selector = getSelector(tagged);
+                out[0] = selector;
 
-        /// Serialize: selector (1 byte) + serialize(data)
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            const selector = getSelector(value);
-            out[0] = selector;
+                inline for (options) |option| {
+                    if (selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
-
-                    // Access the union field properly using the active tag
-                    const data_ref = &@field(value.*, field_name);
-                    const bytes_written = option_type.serializeIntoBytes(data_ref, out[1..]);
-                    return 1 + bytes_written;
-                }
-            }
-
-            return 1;
-        }
-
-        /// Deserialize: read selector, then deserialize data using selected type
-        pub fn deserializeFromBytes(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
-            const selector = try validateAndExtractSelector(data, options);
-
-            // Deserialize data based on selector
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
-
-                    var replacement = @unionInit(Type, field_name, option_type.init);
-                    errdefer deinit(allocator, &replacement);
-                    const replacement_data_ptr = &@field(replacement, field_name);
-
-                    if (comptime isFixedType(option_type)) {
-                        try option_type.deserializeFromBytes(data[1..], replacement_data_ptr);
-                    } else {
-                        try option_type.deserializeFromBytes(allocator, data[1..], replacement_data_ptr);
+                        // Access the union field properly using the active tag
+                        const data_ref = &@field(tagged.*, field_name);
+                        const bytes_written = option_type.value.toBytes(data_ref, out[1..]);
+                        return 1 + bytes_written;
                     }
-
-                    out.* = replacement;
-                    return;
                 }
+
+                return 1;
+            }
+        };
+
+        pub const bytes = struct {
+            /// Deserialize: read selector, then deserialize data using selected type
+            pub fn toValue(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
+                const selector = try validateAndExtractSelector(data, options);
+
+                // Deserialize data based on selector
+                inline for (options) |option| {
+                    if (selector == option.@"0") {
+                        const option_type = option.@"1";
+                        const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
+
+                        var replacement = @unionInit(Type, field_name, option_type.init);
+                        errdefer value.deinit(allocator, &replacement);
+                        const replacement_data_ptr = &@field(replacement, field_name);
+
+                        if (comptime isFixedType(option_type)) {
+                            try option_type.bytes.toValue(data[1..], replacement_data_ptr);
+                        } else {
+                            try option_type.bytes.toValue(allocator, data[1..], replacement_data_ptr);
+                        }
+
+                        out.* = replacement;
+                        return;
+                    }
+                }
+
+                return error.InvalidSelector;
             }
 
-            return error.InvalidSelector;
-        }
-
-        pub const serialized = struct {
             pub fn validate(data: []const u8) !void {
                 const selector = try validateAndExtractSelector(data, options);
 
@@ -408,13 +399,13 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                 inline for (options) |option| {
                     if (selector == option.@"0") {
                         const option_type = option.@"1";
-                        try option_type.serialized.validate(data[1..]);
+                        try option_type.bytes.validate(data[1..]);
                         return;
                     }
                 }
             }
 
-            pub fn hashTreeRoot(allocator: std.mem.Allocator, data: []const u8, out: *[32]u8) !void {
+            pub fn hashTreeRoot(data: []const u8, out: *[32]u8) !void {
                 const selector = try validateAndExtractSelector(data, options);
                 var data_root: [32]u8 = undefined;
 
@@ -423,11 +414,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                     if (selector == option.@"0") {
                         const option_type = option.@"1";
 
-                        if (comptime isFixedType(option_type)) {
-                            try option_type.serialized.hashTreeRoot(data[1..], &data_root);
-                        } else {
-                            try option_type.serialized.hashTreeRoot(allocator, data[1..], &data_root);
-                        }
+                        try option_type.bytes.hashTreeRoot(data[1..], &data_root);
 
                         // Mix in selector
                         const selector_bytes = selectorPadded(selector);
@@ -437,37 +424,6 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                 }
             }
         };
-
-        /// JSON format: {"selector": "number", "data": type_json}
-        pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, value: *const Type) !void {
-            const selector = getSelector(value);
-            try writer.beginObject();
-
-            try writer.objectField("selector");
-            try writer.print("\"{d}\"", .{selector});
-
-            try writer.objectField("data");
-
-            inline for (options) |option| {
-                if (selector == option.@"0") {
-                    const option_type = option.@"1";
-                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
-
-                    const data_ptr = &@field(value.*, field_name);
-
-                    if (comptime isFixedType(option_type)) {
-                        try option_type.serializeIntoJson(writer, data_ptr);
-                    } else {
-                        try option_type.serializeIntoJson(allocator, writer, data_ptr);
-                    }
-
-                    try writer.endObject();
-                    return;
-                }
-            }
-
-            try writer.endObject();
-        }
 
         pub const tree = struct {
             pub fn toValue(allocator: std.mem.Allocator, node: Node.Id, pool: *Node.Pool, out: *Type) !void {
@@ -489,7 +445,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                         const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
                         var replacement = @unionInit(Type, field_name, option_type.init);
-                        errdefer deinit(allocator, &replacement);
+                        errdefer value.deinit(allocator, &replacement);
                         const replacement_data_ptr = &@field(replacement, field_name);
 
                         if (comptime isFixedType(option_type)) {
@@ -507,34 +463,34 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
 
             pub fn serializedSize(node: Node.Id, pool: *Node.Pool) !usize {
                 const allocator = pool.allocator;
-                var value: Type = undefined;
-                try toValue(allocator, node, pool, &value);
-                defer Self.deinit(allocator, &value);
+                var tagged: Type = undefined;
+                try toValue(allocator, node, pool, &tagged);
+                defer value.deinit(allocator, &tagged);
 
-                return Self.serializedSize(&value);
+                return value.serializedSize(&tagged);
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 const allocator = pool.allocator;
-                var value: Type = undefined;
-                try toValue(allocator, node, pool, &value);
-                defer Self.deinit(allocator, &value);
+                var tagged: Type = undefined;
+                try toValue(allocator, node, pool, &tagged);
+                defer value.deinit(allocator, &tagged);
 
-                return Self.serializeIntoBytes(&value, out);
+                return value.toBytes(&tagged, out);
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
                 const allocator = pool.allocator;
-                var value: Type = undefined;
-                try Self.deserializeFromBytes(allocator, data, &value);
-                defer Self.deinit(allocator, &value);
+                var tagged: Type = undefined;
+                try bytes.toValue(allocator, data, &tagged);
+                defer value.deinit(allocator, &tagged);
 
-                return fromValue(pool, &value);
+                return fromValue(pool, &tagged);
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
+            pub fn fromValue(pool: *Node.Pool, tagged: *const Type) !Node.Id {
                 var data_tree: Node.Id = undefined;
-                const selector = getSelector(value);
+                const selector = value.getSelector(tagged);
 
                 // Create tree for data based on selector
                 inline for (options) |option| {
@@ -542,7 +498,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                         const option_type = option.@"1";
                         const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
-                        const data_ptr = &@field(value.*, field_name);
+                        const data_ptr = &@field(tagged.*, field_name);
 
                         data_tree = try option_type.tree.fromValue(pool, data_ptr);
                         errdefer pool.unref(data_tree);
@@ -559,6 +515,37 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                 return error.InvalidSelector;
             }
         };
+
+        /// JSON format: {"selector": "number", "data": type_json}
+        pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, tagged: *const Type) !void {
+            const selector = value.getSelector(tagged);
+            try writer.beginObject();
+
+            try writer.objectField("selector");
+            try writer.print("\"{d}\"", .{selector});
+
+            try writer.objectField("data");
+
+            inline for (options) |option| {
+                if (selector == option.@"0") {
+                    const option_type = option.@"1";
+                    const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
+
+                    const data_ptr = &@field(tagged.*, field_name);
+
+                    if (comptime isFixedType(option_type)) {
+                        try option_type.serializeIntoJson(writer, data_ptr);
+                    } else {
+                        try option_type.serializeIntoJson(allocator, writer, data_ptr);
+                    }
+
+                    try writer.endObject();
+                    return;
+                }
+            }
+
+            try writer.endObject();
+        }
 
         pub fn deserializeFromJson(allocator: std.mem.Allocator, source: *std.json.Scanner, out: *Type) !void {
             // Start object "{"
@@ -602,7 +589,7 @@ pub fn CompatibleUnionType(comptime options: anytype) type {
                     const field_name = comptime std.fmt.comptimePrint("option_{d}", .{option.@"0"});
 
                     var replacement = @unionInit(Type, field_name, option_type.init);
-                    errdefer deinit(allocator, &replacement);
+                    errdefer value.deinit(allocator, &replacement);
                     const replacement_data_ptr = &@field(replacement, field_name);
 
                     if (comptime isFixedType(option_type)) {
@@ -660,16 +647,16 @@ test "CompatibleUnion - basic square" {
 
     // Test serialization
     var buf: [256]u8 = undefined;
-    const size = Shape.serializeIntoBytes(&square_value, &buf);
+    const size = Shape.value.toBytes(&square_value, &buf);
 
     try std.testing.expectEqual(@as(usize, 4), size); // 1 selector + 2 side + 1 color
     try std.testing.expectEqual(@as(u8, 1), buf[0]); // selector
 
     // Test deserialization
     var deserialized: Shape.Type = undefined;
-    try Shape.deserializeFromBytes(std.testing.allocator, buf[0..size], &deserialized);
+    try Shape.bytes.toValue(std.testing.allocator, buf[0..size], &deserialized);
 
-    try std.testing.expectEqual(@as(u8, 1), Shape.getSelector(&deserialized));
+    try std.testing.expectEqual(@as(u8, 1), Shape.value.getSelector(&deserialized));
     try std.testing.expectEqual(@as(u16, 10), deserialized.option_1.side);
     try std.testing.expectEqual(@as(u8, 5), deserialized.option_1.color);
 }
@@ -690,7 +677,7 @@ test "CompatibleUnion - hash tree root with selector mix-in" {
     var square_value: Shape.Type = @unionInit(Shape.Type, "option_1", square_data);
 
     var root: [32]u8 = undefined;
-    try Shape.hashTreeRoot(std.testing.allocator, &square_value, &root);
+    try Shape.value.hashTreeRoot(&square_value, &root);
 
     // The root should not be all zeros
     var all_zero = true;
@@ -716,17 +703,17 @@ test "CompatibleUnion - invalid selector rejected" {
     var buf = [_]u8{ 0, 10, 0 };
     var value: Shape.Type = undefined;
 
-    const result = Shape.deserializeFromBytes(std.testing.allocator, &buf, &value);
+    const result = Shape.bytes.toValue(std.testing.allocator, &buf, &value);
     try std.testing.expectError(error.InvalidSelector, result);
 
     // Try to deserialize with invalid selector (128)
     buf[0] = 128;
-    const result2 = Shape.deserializeFromBytes(std.testing.allocator, &buf, &value);
+    const result2 = Shape.bytes.toValue(std.testing.allocator, &buf, &value);
     try std.testing.expectError(error.InvalidSelector, result2);
 
     // Try to deserialize with selector not in options (2)
     buf[0] = 2;
-    const result3 = Shape.deserializeFromBytes(std.testing.allocator, &buf, &value);
+    const result3 = Shape.bytes.toValue(std.testing.allocator, &buf, &value);
     try std.testing.expectError(error.InvalidSelector, result3);
 }
 

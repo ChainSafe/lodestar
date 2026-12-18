@@ -7,6 +7,8 @@ export enum InvalidBlockCode {
   FINALIZED_SLOT = "FINALIZED_SLOT",
   NOT_FINALIZED_DESCENDANT = "NOT_FINALIZED_DESCENDANT",
   PARENT_EXECUTION_INVALID = "PARENT_EXECUTION_INVALID",
+  EXECUTION_INVALID = "EXECUTION_INVALID",
+  PAYLOAD_PARENT_MISMATCH = "PAYLOAD_PARENT_MISMATCH",
 }
 
 export type InvalidBlock =
@@ -14,7 +16,9 @@ export type InvalidBlock =
   | {code: InvalidBlockCode.FUTURE_SLOT; currentSlot: Slot; blockSlot: Slot}
   | {code: InvalidBlockCode.FINALIZED_SLOT; finalizedSlot: Slot; blockSlot: Slot}
   | {code: InvalidBlockCode.NOT_FINALIZED_DESCENDANT; finalizedRoot: RootHex; blockAncestor?: RootHex}
-  | {code: InvalidBlockCode.PARENT_EXECUTION_INVALID; root: RootHex; hash: RootHex | null};
+  | {code: InvalidBlockCode.PARENT_EXECUTION_INVALID; root: RootHex; hash: RootHex | null}
+  | {code: InvalidBlockCode.EXECUTION_INVALID; root: RootHex; hash: RootHex}
+  | {code: InvalidBlockCode.PAYLOAD_PARENT_MISMATCH; root: RootHex; hash: RootHex};
 
 export enum InvalidAttestationCode {
   /**

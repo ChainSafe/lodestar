@@ -1,7 +1,16 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkPostFulu} from "@lodestar/params";
-import {DataColumnSidecar, SignedBeaconBlock, Slot, gloas, isGloasDataColumnSidecar, ssz} from "@lodestar/types";
+import {ForkPostFulu, NUMBER_OF_COLUMNS} from "@lodestar/params";
+import {
+  ColumnIndex,
+  DataColumnSidecar,
+  SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadHeaderEnvelope,
+  Slot,
+  fulu,
+  isGloasDataColumnSidecar,
+} from "@lodestar/types";
 import {Logger, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource, IBlockInput} from "../chain/blocks/blockInput/types.js";
@@ -11,9 +20,10 @@ import {
   EnvelopeReconstructionError,
   EnvelopeReconstructionErrorCode,
 } from "../chain/errors/envelopeReconstructionError.js";
+import {SeenDataColumnSidecars} from "../chain/seenCache/seenDataColumnSidecars.js";
 import {IBeaconDb} from "../db/index.js";
 import {ArchivedEnvelope, decodeArchivedEnvelope} from "../db/repositories/index.js";
-import {IExecutionEngine} from "../execution/index.js";
+import {BlobCellsAndProofs, IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {
   getCellsAndProofs,
@@ -39,18 +49,19 @@ export enum DataColumnEngineResult {
 }
 
 /**
- * Call getBlobsV2 from execution engine once per slot to fetch blobs and compute data columns.
+ * Call getBlobsV4, or getBlobsV2 if the execution client does not serve it, to build the missing sampled columns.
  *
  * Post fulu, whenever we see either beacon_block or data_column_sidecar gossip message and data isn't complete.
  * Post gloas, immediately when beacon block is successfully imported and PayloadEnvelopeInput is created.
  */
 export async function getDataColumnSidecarsFromExecution(
   config: ChainForkConfig,
-  executionEngine: Pick<IExecutionEngine, "getBlobs">,
+  executionEngine: Pick<IExecutionEngine, "getBlobs" | "getBlobsV4" | "supportsGetBlobsV4">,
   emitter: ChainEventEmitter,
+  seenDataColumnSidecars: SeenDataColumnSidecars,
   input: IBlockInput | PayloadEnvelopeInput,
   metrics: Metrics | null,
-  blobAndProofBuffers?: Uint8Array[]
+  blobBuffers?: Uint8Array[]
 ): Promise<DataColumnEngineResult> {
   const isPayloadInput = input instanceof PayloadEnvelopeInput;
 
@@ -71,49 +82,75 @@ export async function getDataColumnSidecarsFromExecution(
     return DataColumnEngineResult.NotAttemptedNoBlobs;
   }
 
-  // Get blobs from execution engine
-  metrics?.peerDas.getBlobsV2Requests.inc();
-  const timer = metrics?.peerDas.getBlobsV2RequestDuration.startTimer();
-  const blobs = await executionEngine.getBlobs(input.forkName as ForkPostFulu, versionedHashes, blobAndProofBuffers);
-  timer?.();
+  let blobs: fulu.BlobAndProofV2[] | null = null;
+  let cellsAndProofs: {cells: Uint8Array[]; proofs: Uint8Array[]}[] | null = null;
+  let columns: ColumnIndex[];
+  if (executionEngine.supportsGetBlobsV4()) {
+    // The execution client answers in ascending column order
+    columns = [...input.getMissingSampledColumnMeta().missing].sort((a, b) => a - b);
+    metrics?.peerDas.getBlobsV4Requests.inc();
+    const timer = metrics?.peerDas.getBlobsV4RequestDuration.startTimer();
+    const blobCells = await executionEngine.getBlobsV4(versionedHashes, columns);
+    timer?.();
 
-  // Execution engine was unable to find one or more blobs
-  if (blobs === null) {
-    return DataColumnEngineResult.NullResponse;
+    cellsAndProofs = blobCells !== null ? toColumnIndexedCells(blobCells, columns) : null;
+    if (cellsAndProofs === null) {
+      return DataColumnEngineResult.NullResponse;
+    }
+    metrics?.peerDas.getBlobsV4Responses.inc();
+  } else {
+    metrics?.peerDas.getBlobsV2Requests.inc();
+    const timer = metrics?.peerDas.getBlobsV2RequestDuration.startTimer();
+    blobs = await executionEngine.getBlobs(input.forkName as ForkPostFulu, versionedHashes, blobBuffers);
+    timer?.();
+
+    // Execution engine was unable to find one or more blobs
+    if (blobs === null) {
+      return DataColumnEngineResult.NullResponse;
+    }
+    metrics?.peerDas.getBlobsV2Responses.inc();
+    columns = input.getMissingSampledColumnMeta().missing;
   }
-  metrics?.peerDas.getBlobsV2Responses.inc();
 
   // Return if we received all data columns while waiting for getBlobs
   if (input.hasAllData()) {
     return DataColumnEngineResult.SuccessLate;
   }
 
-  let dataColumnSidecars: DataColumnSidecar[];
+  let sampledColumns: DataColumnSidecar[];
   const compTimer = metrics?.peerDas.dataColumnSidecarComputationTime.startTimer();
   try {
-    const cellsAndProofs = await getCellsAndProofs(blobs);
+    cellsAndProofs ??= await getCellsAndProofs(blobs ?? []);
     if (isPayloadInput) {
-      dataColumnSidecars = getGloasDataColumnSidecars(input.slot, fromHex(input.blockRootHex), cellsAndProofs);
+      sampledColumns = getGloasDataColumnSidecars(input.slot, fromHex(input.blockRootHex), cellsAndProofs, columns);
     } else if (input.hasBlock()) {
-      dataColumnSidecars = getDataColumnSidecarsFromBlock(
+      sampledColumns = getDataColumnSidecarsFromBlock(
         config,
         input.getBlock() as SignedBeaconBlock<ForkPostFulu>,
-        cellsAndProofs
+        cellsAndProofs,
+        columns
       );
     } else {
       const firstSidecar = input.getAllColumns()[0];
-      dataColumnSidecars = getDataColumnSidecarsFromColumnSidecar(firstSidecar, cellsAndProofs);
+      sampledColumns = getDataColumnSidecarsFromColumnSidecar(firstSidecar, cellsAndProofs, columns);
     }
   } finally {
     compTimer?.();
   }
 
   // Publish columns if and only if subscribed to them
-  const previouslyMissingColumns = input.getMissingSampledColumnMeta().missing;
-  const sampledColumns = previouslyMissingColumns.map((columnIndex) => dataColumnSidecars[columnIndex]);
-
+  const columnsToPublish = sampledColumns.filter(
+    (columnSidecar) =>
+      isGloasDataColumnSidecar(columnSidecar) ||
+      !seenDataColumnSidecars.isRepeatProposal(
+        columnSidecar.signedBlockHeader.message.slot,
+        columnSidecar.signedBlockHeader.message.proposerIndex,
+        columnSidecar.index,
+        input.blockRootHex
+      )
+  );
   // for columns we have already seen, publishDataColumnSidecar() catches PublishError.Duplicate and marks alreadyPublished=true
-  emitter.emit(ChainEvent.publishDataColumns, sampledColumns);
+  emitter.emit(ChainEvent.publishDataColumns, columnsToPublish);
   // TODO: Can we record dataColumns.sentPeersPerSubnet metric here somehow
 
   // add all sampled columns to the input, even if we didn't sample them
@@ -145,6 +182,9 @@ export async function getDataColumnSidecarsFromExecution(
         source: BlockInputSource.engine,
         seenTimestampSec,
       });
+      // Columns from the execution layer count as received via gossip for the repeat proposal check
+      const {slot, proposerIndex} = columnSidecar.signedBlockHeader.message;
+      seenDataColumnSidecars.add(slot, proposerIndex, columnSidecar.index, input.blockRootHex);
     }
 
     if (emitter.listenerCount(routes.events.EventType.dataColumnSidecar)) {
@@ -160,9 +200,38 @@ export async function getDataColumnSidecarsFromExecution(
 
   metrics?.dataColumns.bySource.inc(
     {source: BlockInputSource.engine},
-    previouslyMissingColumns.length - alreadyAddedColumnsCount
+    sampledColumns.length - alreadyAddedColumnsCount
   );
   return DataColumnEngineResult.SuccessResolved;
+}
+
+/**
+ * Spreads the cells of a getBlobsV4 answer over column indices. Without partial columns a column needs
+ * the cell of every blob, so a missing blob or cell is a miss.
+ */
+function toColumnIndexedCells(
+  blobCells: (BlobCellsAndProofs | null)[],
+  columns: ColumnIndex[]
+): {cells: Uint8Array[]; proofs: Uint8Array[]}[] | null {
+  const cellsAndProofs: {cells: Uint8Array[]; proofs: Uint8Array[]}[] = [];
+  for (const blob of blobCells) {
+    if (blob === null) {
+      return null;
+    }
+    const cells = new Array<Uint8Array>(NUMBER_OF_COLUMNS);
+    const proofs = new Array<Uint8Array>(NUMBER_OF_COLUMNS);
+    for (let i = 0; i < columns.length; i++) {
+      const cell = blob.cells[i];
+      const proof = blob.proofs[i];
+      if (cell === null || proof === null) {
+        return null;
+      }
+      cells[columns[i]] = cell;
+      proofs[columns[i]] = proof;
+    }
+    cellsAndProofs.push({cells, proofs});
+  }
+  return cellsAndProofs;
 }
 
 /** engine_getPayloadBodiesByHashV2: every EL must accept requests of up to 32 hashes, larger ones may fail with -38004 */
@@ -194,6 +263,7 @@ export type RebuildMiss = {slot: Slot; reason: "unavailable" | "mismatch"; error
  * Throws ENGINE_UNAVAILABLE if the EL call fails. Either may surface after envelopes were yielded.
  */
 export async function* reconstructExecutionPayloadEnvelopesByRange(
+  config: ChainForkConfig,
   db: IBeaconDb,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   logger: Logger,
@@ -205,14 +275,18 @@ export async function* reconstructExecutionPayloadEnvelopesByRange(
   let batch: RangeEntry[] = [];
 
   for await (const {key, value: bytes} of archive.binaryEntriesStream({gte: startSlot, lt: endSlot})) {
-    batch.push({slot: archive.decodeKey(key), ...decodeArchivedEnvelope(bytes)});
+    const slot = archive.decodeKey(key);
+    batch.push({
+      slot,
+      ...decodeArchivedEnvelope(bytes, config.getPostGloasForkTypes(slot).SignedExecutionPayloadHeaderEnvelope),
+    });
     if (batch.length === MAX_BODIES_PER_REQUEST) {
-      yield* reconstructBatch(executionEngine, logger, metrics, batch);
+      yield* reconstructBatch(config, executionEngine, logger, metrics, batch);
       batch = [];
     }
   }
   if (batch.length > 0) {
-    yield* reconstructBatch(executionEngine, logger, metrics, batch);
+    yield* reconstructBatch(config, executionEngine, logger, metrics, batch);
   }
 }
 
@@ -221,16 +295,17 @@ export async function* reconstructExecutionPayloadEnvelopesByRange(
  * RANGE_UNSERVABLE for it
  */
 async function* reconstructBatch(
+  config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   logger: Logger,
   metrics: Metrics | null,
   batch: RangeEntry[]
 ): AsyncIterable<SlotEnvelopeBytes> {
-  const headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[] = [];
+  const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[] = [];
   for (const entry of batch) {
     if (entry.headerEnvelope !== undefined) headerEnvelopes.push(entry.headerEnvelope);
   }
-  const rebuilt = await reconstructEnvelopesBatch(executionEngine, metrics, headerEnvelopes);
+  const rebuilt = await reconstructEnvelopesBatch(config, executionEngine, metrics, headerEnvelopes);
 
   let rebuiltIdx = 0;
   for (const entry of batch) {
@@ -251,7 +326,8 @@ async function* reconstructBatch(
         `archived envelope range unservable from slot=${entry.slot}`
       );
     }
-    yield {slot: entry.slot, envelopeBytes: ssz.gloas.SignedExecutionPayloadEnvelope.serialize(result)};
+    const envelopeType = config.getPostGloasForkTypes(entry.slot).SignedExecutionPayloadEnvelope;
+    yield {slot: entry.slot, envelopeBytes: envelopeType.serialize(result)};
   }
 }
 
@@ -261,14 +337,16 @@ async function* reconstructBatch(
  * on its path. Throws ENGINE_UNAVAILABLE only.
  */
 export async function reconstructExecutionPayloadEnvelopes(
+  config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   metrics: Metrics | null,
-  headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[]
-): Promise<(gloas.SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
-  const out: (gloas.SignedExecutionPayloadEnvelope | RebuildMiss)[] = [];
+  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[]
+): Promise<(SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
+  const out: (SignedExecutionPayloadEnvelope | RebuildMiss)[] = [];
   for (let i = 0; i < headerEnvelopes.length; i += MAX_BODIES_PER_REQUEST) {
     out.push(
       ...(await reconstructEnvelopesBatch(
+        config,
         executionEngine,
         metrics,
         headerEnvelopes.slice(i, i + MAX_BODIES_PER_REQUEST)
@@ -278,7 +356,7 @@ export async function reconstructExecutionPayloadEnvelopes(
   return out;
 }
 
-export function isRebuildMiss(result: gloas.SignedExecutionPayloadEnvelope | RebuildMiss): result is RebuildMiss {
+export function isRebuildMiss(result: SignedExecutionPayloadEnvelope | RebuildMiss): result is RebuildMiss {
   return "reason" in result;
 }
 
@@ -288,16 +366,30 @@ export function isRebuildMiss(result: gloas.SignedExecutionPayloadEnvelope | Reb
  * incremented once, in this function.
  */
 async function reconstructEnvelopesBatch(
+  config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   metrics: Metrics | null,
-  headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[]
-): Promise<(gloas.SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
+  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[]
+): Promise<(SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
   if (headerEnvelopes.length === 0) return [];
   const hashes = headerEnvelopes.map((headerEnvelope) => toRootHex(headerEnvelope.message.payloadHeader.blockHash));
+  const forks = headerEnvelopes.map((headerEnvelope) =>
+    config.getForkName(headerEnvelope.message.payloadHeader.slotNumber)
+  );
 
-  let bodies: Awaited<ReturnType<IExecutionEngine["getPayloadBodiesByHashV2"]>>;
+  const bodies: Awaited<ReturnType<IExecutionEngine["getPayloadBodiesByHashV2"]>> = [];
   try {
-    bodies = await executionEngine.getPayloadBodiesByHashV2(hashes);
+    // Bodies are fork-scoped over the REST engine API, so each fork is requested separately
+    for (const fork of new Set(forks)) {
+      const indices = forks.flatMap((f, i) => (f === fork ? [i] : []));
+      const forkBodies = await executionEngine.getPayloadBodiesByHashV2(
+        indices.map((i) => hashes[i]),
+        fork
+      );
+      for (const [j, index] of indices.entries()) {
+        bodies[index] = forkBodies[j];
+      }
+    }
   } catch (e) {
     metrics?.payloadEnvelopeReconstruction.engineErrors.inc();
     throw new EnvelopeReconstructionError(

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Allocator = std.mem.Allocator;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
 const types = @import("consensus_types");
@@ -12,7 +13,6 @@ const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
 const processAttestationPhase0 = @import("./process_attestation_phase0.zig").processAttestationPhase0;
 const Node = @import("persistent_merkle_tree").Node;
-const preset = @import("preset").preset;
 const processAttestationsAltair = @import("./process_attestation_altair.zig").processAttestationsAltair;
 
 pub fn processAttestations(
@@ -27,21 +27,26 @@ pub fn processAttestations(
     attestations: []const ForkTypes(fork).Attestation.Type,
     parent_slot: ?u64,
     verify_signatures: bool,
+    diag: ?*Diagnostics,
 ) !void {
-    if (comptime fork.gte(.gloas)) {
-        if (attestations.len > preset.MAX_ATTESTATIONS_ELECTRA) return error.TooManyBlockOperations;
-    }
+    errdefer Diagnostics.fallback(
+        diag,
+        "operation=processAttestations fork={s} epoch={d} attestations={d}",
+        .{ @tagName(fork), epoch_cache.epoch, attestations.len },
+    );
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     if (comptime fork == .phase0) {
-        for (attestations) |attestation| {
+        for (attestations, 0..) |*attestation, i| {
+            errdefer Diagnostics.fallback(diag, "operation=attestation index={d} slot={d}", .{ i, attestation.data.slot });
             try processAttestationPhase0(
                 allocator,
                 io,
                 config,
                 epoch_cache,
                 state,
-                &attestation,
+                attestation,
                 verify_signatures,
+                diag,
             );
         }
     } else {
@@ -57,6 +62,7 @@ pub fn processAttestations(
             attestations,
             parent_slot,
             verify_signatures,
+            diag,
         );
     }
 }
@@ -87,6 +93,7 @@ test "process attestations - sanity" {
             electra.items,
             null,
             true,
+            null,
         ),
     );
     electra.deinit(allocator);
