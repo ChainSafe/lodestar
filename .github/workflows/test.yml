@@ -476,6 +476,10 @@ jobs:
         run: |
           zig build test:lean_xmss
           zig build test:lean_xmss -Dcpu=baseline
+      - name: Run lean_xmss_signer tests
+        run: |
+          zig build test:lean_xmss_signer
+          zig build test:lean_xmss_signer -Dcpu=baseline
 
       - name: Add loopback addresses for the UDP source tests
         if: matrix.os == 'macos-latest'
