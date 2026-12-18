@@ -203,12 +203,6 @@ pub const Transport = struct {
         return handle;
     }
 
-    /// Ends the preceding turn's transport-event borrow and retires reported connections.
-    pub fn beginTurn(self: *Transport, now: Engine.Now) Progress {
-        self.engine.releaseReported();
-        return .{ .now = now };
-    }
-
     pub const Input = struct {
         now: Engine.Now,
         ready: [2]bool = @splat(false),
@@ -219,7 +213,8 @@ pub const Transport = struct {
     /// flush remain pending for the next turn. Consume event borrows before advancing again.
     pub fn advance(self: *Transport, io: std.Io, input: Input, events: []Engine.Event) AdvanceResult {
         const now = input.now;
-        var result = self.beginTurn(now);
+        self.engine.releaseReported();
+        var result = Progress{ .now = now };
         var cancelled = input.cancelled;
         var failure: ?AdvanceError = if (cancelled) error.Canceled else null;
         if (!cancelled) self.receive(io, &result, input.ready) catch |err| {
