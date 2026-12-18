@@ -529,7 +529,7 @@ test "transport bounds each turn's receive drain without active connections" {
     try std.testing.expectEqual(@as(u32, 2), result.datagrams_dropped);
     try std.testing.expectEqual(@as(usize, 0), node.transport.engine.registry.activeIndices().len);
     try std.testing.expect(!result.backlog);
-    try std.testing.expect(node.transport.nextDeadlineNs() == null);
+    try std.testing.expect(node.transport.schedule(0).deadline == null);
     const drained = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expectEqual(@as(u32, 1), drained.datagrams_received);
     try std.testing.expectEqual(@as(u32, 1), drained.datagrams_dropped);
@@ -561,8 +561,8 @@ test "transport drains dirty connections across small send budgets" {
         try std.testing.expect(result.datagrams_sent <= 2);
         sent += result.datagrams_sent;
         if (!result.backlog) {
-            const deadline = node.transport.nextDeadlineNs().?;
-            try std.testing.expect(deadline > result.now.nanos());
+            const deadline = node.transport.schedule(0).deadline.?;
+            try std.testing.expect(deadline.compare(.gt, result.now.monotonic));
             quiescent = true;
             break;
         }
@@ -576,10 +576,10 @@ fn quietConnectedNodes(client: *Node, server: *Node) !void {
     for (0..128) |_| {
         const a = try support.step(&client.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
         const b = try support.step(&server.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
-        const a_due = client.transport.nextDeadlineNs();
-        const b_due = server.transport.nextDeadlineNs();
+        const a_due = client.transport.schedule(0).deadline;
+        const b_due = server.transport.schedule(0).deadline;
         if (!a.backlog and !b.backlog and a.datagrams_sent == 0 and b.datagrams_sent == 0 and
-            (a_due == null or a_due.? > a.now.nanos()) and (b_due == null or b_due.? > b.now.nanos())) return;
+            (a_due == null or a_due.?.compare(.gt, a.now.monotonic)) and (b_due == null or b_due.?.compare(.gt, b.now.monotonic))) return;
     }
     return error.TestUnexpectedResult;
 }
@@ -663,7 +663,7 @@ test "transport keys quiche's timer from a clock read after the flush so it neve
     const fired = transport.engine.visits.timeouts;
     for (0..2) |_| {
         const now = try Now.read(io);
-        const deadline_ms = (transport.nextDeadlineNs().? + std.time.ns_per_ms - 1) / std.time.ns_per_ms;
+        const deadline_ms: u64 = @intCast(@divFloor(transport.schedule(0).deadline.?.raw.nanoseconds + std.time.ns_per_ms - 1, std.time.ns_per_ms));
         try std.testing.expect(deadline_ms > now.millis());
         try std.Io.sleep(io, .fromMilliseconds(@intCast(deadline_ms - now.millis())), .awake);
         const turn = try Now.read(io);
@@ -839,7 +839,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try std.testing.expectEqual(@as(u64, Prefix.dropped_bytes), node.transport.send_drops.bytes[reason]);
         try std.testing.expect(Prefix.dropped_bytes > 0);
         for (handles) |handle| try std.testing.expect(node.transport.engine.registry.getSendable(handle) != null);
-        try std.testing.expect(node.transport.nextDeadlineNs().? > now.nanos());
+        try std.testing.expect(node.transport.schedule(0).deadline.?.compare(.gt, now.monotonic));
         try std.testing.expect(!result.backlog);
         var idle: Transport.Progress = .{ .now = now };
         try node.transport.flush(io, now, &idle);
@@ -868,7 +868,7 @@ test "transport recovers a locally dropped first flight through QUIC loss recove
     try std.testing.expect(stats.sent > 0);
     try std.testing.expect(!client.transport.engine.backlog());
     const now = try Now.read(std.testing.io);
-    const deadline_ms = (client.transport.nextDeadlineNs().? + std.time.ns_per_ms - 1) / std.time.ns_per_ms;
+    const deadline_ms: u64 = @intCast(@divFloor(client.transport.schedule(0).deadline.?.raw.nanoseconds + std.time.ns_per_ms - 1, std.time.ns_per_ms));
     try std.testing.expect(deadline_ms > now.millis() and deadline_ms - now.millis() < 3_000);
     try std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(deadline_ms - now.millis())), .awake);
     const after = try Now.read(std.testing.io);
