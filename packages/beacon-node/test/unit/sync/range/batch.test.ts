@@ -537,6 +537,47 @@ describe("sync / range / batch", async () => {
         expect(batch.requests.columnsRequest?.columns).toEqual(sampledColumns);
       });
 
+      it("attributes partial envelope column downloads to the peers that supplied data", () => {
+        const {startSlot} = getBatchSlotRange(startEpoch);
+        const batch = new Batch(startEpoch, config, clock, custodyConfig, false, undefined, startSlot);
+        const sampledColumns = [0, 1];
+        const {blockInput, payloadInput} = buildGloasBlockWithEnvelope({
+          slot: startSlot,
+          blobCount: 1,
+          sampledColumns,
+          addAllColumns: false,
+        });
+        const envelopes = new Map([[startSlot, payloadInput]]);
+        const blocks = [blockInput];
+        batch.startDownloading(peerSyncMeta);
+        batch.downloadingSuccess(peer, blocks, envelopes);
+
+        const emptyPeer = {...peerSyncMeta, peerId: "empty-response"};
+        batch.startDownloading(emptyPeer);
+        batch.downloadingSuccess(emptyPeer.peerId, blocks, envelopes);
+        expect(batch.getMetadata().downloadAttempts).toBe(1);
+
+        const columnPeer = {...peerSyncMeta, peerId: "column-provider"};
+        for (const index of sampledColumns) {
+          batch.startDownloading(columnPeer);
+          const columnSidecar = ssz.gloas.DataColumnSidecar.defaultValue();
+          columnSidecar.slot = startSlot;
+          columnSidecar.index = index;
+          columnSidecar.beaconBlockRoot = sszTypesFor(blockInput.forkName).BeaconBlock.hashTreeRoot(
+            blockInput.getBlock().message
+          );
+          payloadInput.addColumn({
+            columnSidecar,
+            source: PayloadEnvelopeInputSource.byRange,
+            peerIdStr: columnPeer.peerId,
+            seenTimestampSec,
+          });
+          batch.downloadingSuccess(columnPeer.peerId, blocks, envelopes);
+          expect(batch.getMetadata().downloadAttempts, `column ${index}`).toBe(0);
+        }
+        expect(batch.startProcessing().peers).toEqual([peer, columnPeer.peerId]);
+      });
+
       it.each([
         {name: "processing error", err: new Error("processing failed")},
         {
@@ -678,7 +719,7 @@ describe("sync / range / batch", async () => {
         expect(batch.getBlocks()).toEqual([]);
         expect(batch.requests).toEqual(initialRequests);
         expect(batch.getFailedPeers()).toEqual(["attacker"]);
-        expect(batch.hasPeerSucceededCurrentRequest(peerSyncMeta)).toBe(false);
+        expect(batch.getTriedPeerCounts().has(peerSyncMeta.peerId)).toBe(false);
       });
     });
   });

@@ -53,15 +53,17 @@ export class ChainPeersBalancer {
   /**
    * Return the most suitable peer to retry
    * Sort peers by (1) fewer failed attempts for this batch (2) less active requests (3) most columns we need.
-   * Peers that failed this batch or already succeeded for the same request are excluded inside `filterPeers`.
+   * Peers that failed this batch are excluded inside `filterPeers`.
    */
   bestPeerToRetryBatch(batch: Batch): PeerSyncMeta | undefined {
     if (batch.state.status !== BatchStatus.AwaitingDownload) {
       return;
     }
-    const {columnsRequest} = batch.requests;
+    const {columnsRequest, parentPayloadRequest} = batch.requests;
     // TODO(fulu): This is fulu specific and hinders our peer selection PreFulu
-    const pendingDataColumns = columnsRequest?.columns ?? this.custodyConfig.sampledColumns;
+    const pendingDataColumns = parentPayloadRequest?.columns?.length
+      ? [...(columnsRequest?.columns ?? []), ...parentPayloadRequest.columns]
+      : (columnsRequest?.columns ?? this.custodyConfig.sampledColumns);
     const eligiblePeers = this.filterPeers(batch, pendingDataColumns, false);
     const triedPeerCounts = batch.getTriedPeerCounts();
 
@@ -119,13 +121,12 @@ export class ChainPeersBalancer {
       return eligiblePeers;
     }
 
-    // Skip peers that failed this batch, or that already returned the exact current request shape.
     const failedPeers = new Set<PeerIdStr>(batch.getFailedPeers());
 
     for (const peer of this.peers) {
       const {earliestAvailableSlot, target, peerId} = peer;
 
-      if (failedPeers.has(peerId) || batch.hasPeerSucceededCurrentRequest(peer)) {
+      if (failedPeers.has(peerId)) {
         continue;
       }
 
