@@ -6,9 +6,8 @@
 // have CPUID-based runtime dispatch to fall back on CPUs without AVX support
 // (e.g. Intel Atom/Celeron).
 //
-// The arm64 Linux binaries get the same check for the AES, SHA-1 and SHA-2
-// extensions, which ARMv8 does not require (e.g. Raspberry Pi 4). There the
-// runtime dispatch reads the CPU features with getauxval.
+// For arm64 Linux binaries, the
+// equivalent of CPUID-based runtime dispatch is  getauxval.
 //
 // Catches issues like https://github.com/ChainSafe/lodestar/issues/9042
 // where a dependency was compiled with hard-coded -C target-feature=+avx2.
