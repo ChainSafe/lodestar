@@ -729,6 +729,13 @@ jobs:
         with:
           node: 26
       - uses: ./.github/actions/setup-zig
+      # `Native portability` scans only the x86_64 Linux bindings, so pull requests skip the other
+      # targets. Pushes still build every target, so a broken cross-compile shows up once merged.
+      - name: Limit pull request builds to x86_64 Linux
+        if: github.event_name == 'pull_request'
+        run: |
+          jq '.zapi.targets = ["x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"]' bindings/package.json > "$RUNNER_TEMP/package.json"
+          mv "$RUNNER_TEMP/package.json" bindings/package.json
       - name: Build release artifacts
         run: |
           pnpm --filter @lodestar/native exec zapi build-artifacts --optimize ReleaseSafe --zig-cwd .. --artifacts-dir "$PWD/bindings/artifacts"
