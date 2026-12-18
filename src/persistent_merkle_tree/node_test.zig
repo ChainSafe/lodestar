@@ -812,6 +812,27 @@ fn treeZeroAfterIndexNaive(
     return try Node.fillWithContents(pool, contents, depth);
 }
 
+test "depth reads advance past the last u32 index without wrapping" {
+    var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 34 });
+    defer pool.deinit();
+    const start = std.math.maxInt(u32);
+    const zero: Node.Id = @fromBackingInt(0);
+    var last = Node.DepthIterator.init(&pool, @fromBackingInt(32), 32, start);
+    try std.testing.expectEqual(zero, try last.next());
+    try std.testing.expectError(error.InvalidLength, last.next());
+
+    const empty: Node.Id = @fromBackingInt(33);
+    const value = try pool.createLeafFromUint(17);
+    const root = try empty.setNode(&pool, Gindex.fromUint(3 << 32), value);
+    defer pool.unref(root);
+    var it = Node.DepthIterator.init(&pool, root, 33, start);
+    try std.testing.expectEqual(zero, try it.next());
+    try std.testing.expectEqual(value, try it.next());
+    var out: [2]Node.Id = undefined;
+    try root.getNodesAtDepth(&pool, 33, start, &out);
+    try std.testing.expectEqualSlices(Node.Id, &.{ zero, value }, &out);
+}
+
 test "DepthIterator matches getNodesAtDepth" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });

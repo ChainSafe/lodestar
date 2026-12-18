@@ -1288,6 +1288,7 @@ pub const Id = enum(u32) {
     /// Get multiple nodes in a single traversal.
     ///
     /// Stores `out.len` nodes at the specified `depth`, starting from `start_index`.
+    /// The output must be nonempty and the entire range must fit at that depth.
     pub fn getNodesAtDepth(root_node: Id, pool: *Pool, depth: Depth, start_index: usize, out: []Id) Error!void {
         std.debug.assert(out.len > 0);
 
@@ -1310,7 +1311,7 @@ pub const Id = enum(u32) {
         // For each index specified
         for (0..out.len) |i| {
             // Calculate the gindex bits for the current index
-            const index = start_index + i;
+            const index = @as(TraversalIndex, start_index) + i;
             const gindex: Gindex = @fromBackingInt(@as(Gindex.Uint, @intCast(@backingInt(base_gindex) | index)));
             const d = path_len - diffi;
 
@@ -1342,7 +1343,7 @@ pub const Id = enum(u32) {
             diffi = if (i == out.len - 1)
                 depth
             else
-                @intCast(@bitSizeOf(Gindex) - @clz(index ^ index + 1));
+                levelsToCommonAncestor(index, index + 1);
 
             // Navigate upwards depth diff times
             node_id = parents_buf[path_len - diffi];
@@ -1350,7 +1351,7 @@ pub const Id = enum(u32) {
     }
 
     /// Set multiple nodes in batch, editing and traversing nodes strictly once.
-    /// - indexes MUST be sorted in ascending order beforehand.
+    /// - Indices must be strictly increasing.
     /// - All indexes must be at the exact same depth.
     /// - Depth must be > 0, if 0 just replace the root node.
     /// - On error, inputs with refcount 0 may be freed; ref them to keep them.
@@ -1417,7 +1418,7 @@ pub const Id = enum(u32) {
                 // 0 because there is no next index, it also means node_id is now the new root
                 0
             else
-                path_len - @as(Depth, @intCast(@bitSizeOf(usize) - @clz(index ^ indices[i + 1])));
+                path_len - levelsToCommonAncestor(index, indices[i + 1]);
 
             try pool.alloc(path_parents[next_d_offset..path_len]);
             errdefer pool.free(path_parents[next_d_offset..path_len]);
@@ -1613,7 +1614,8 @@ pub const Id = enum(u32) {
     }
 
     /// Set multiple nodes in batch, editing and traversing nodes strictly once.
-    /// - gindexes MUST be sorted in ascending order beforehand.
+    /// - Generalized indices must be strictly increasing and at the same depth.
+    ///   Use `setNodesGrouped` for different depths.
     /// - On error, inputs with refcount 0 may be freed; ref them to keep them.
     pub fn setNodes(root_node: Id, pool: *Pool, gindices: []const Gindex, nodes_in: []Id) Error!Id {
         std.debug.assert(nodes_in.len == gindices.len);
@@ -1668,7 +1670,7 @@ pub const Id = enum(u32) {
                 // 0 because there is no next gindex, it also means node_id is now the new root
                 0
             else
-                path_len - @as(Depth, @intCast(@bitSizeOf(usize) - @clz(@backingInt(gindex) ^ @backingInt(gindices[i + 1]))));
+                path_len - levelsToCommonAncestor(@backingInt(gindex), @backingInt(gindices[i + 1]));
 
             try pool.alloc(path_parents_buf[next_d_offset..path_len]);
             errdefer pool.free(path_parents_buf[next_d_offset..path_len]);
@@ -1800,6 +1802,15 @@ pub const Id = enum(u32) {
     }
 };
 
+// A short read on a sparse tree can advance beyond maxInt(usize).
+const TraversalIndex = if (@bitSizeOf(Gindex.Uint) > @bitSizeOf(usize)) Gindex.Uint else usize;
+
+/// For two paths at the same depth, the highest differing bit determines
+/// how far to climb. Use the width of the operands for both counts.
+inline fn levelsToCommonAncestor(a: anytype, b: @TypeOf(a)) Depth {
+    return @intCast(@bitSizeOf(@TypeOf(a)) - @clz(a ^ b));
+}
+
 fn fillCountAtLevel(contents_count: usize, level: Depth) usize {
     var count = contents_count;
     for (0..level) |_| {
@@ -1891,7 +1902,7 @@ pub const DepthIterator = struct {
     parents_buf: [max_depth]Id,
     diffi: Depth,
     base_gindex: Gindex,
-    index: usize,
+    index: TraversalIndex,
 
     /// Initialize a depth iterator starting from `start_index` at the specified `depth`.
     ///
@@ -1907,6 +1918,7 @@ pub const DepthIterator = struct {
         };
     }
 
+    /// Returns error.InvalidLength after the last node at the requested depth.
     pub fn next(self: *DepthIterator) Error!Id {
         const path_len = self.base_gindex.pathLen();
         // Depth 0: only the root exists; yield once then finish.
@@ -1958,8 +1970,7 @@ pub const DepthIterator = struct {
             return out_id;
         }
 
-        // Same "depth diff" computation as getNodesAtDepth (underflow-safe: only used when there is a next index).
-        self.diffi = @intCast(@bitSizeOf(Gindex) - @clz(index ^ (index + 1)));
+        self.diffi = levelsToCommonAncestor(index, self.index);
         self.node_id = self.parents_buf[path_len - self.diffi];
 
         return out_id;
@@ -2085,4 +2096,6 @@ pub const SubtreeBuilder = struct {
 
 test {
     _ = @import("node_test.zig");
+    try std.testing.expectEqual(1, levelsToCommonAncestor(@as(u32, 4), 5));
+    try std.testing.expectEqual(1, levelsToCommonAncestor(@as(u64, 4), 5));
 }
