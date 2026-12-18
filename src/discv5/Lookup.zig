@@ -12,7 +12,6 @@ const message = @import("wire/message.zig");
 
 pub const result_max: usize = RoutingTable.bucket_size;
 pub const parallelism: usize = 3;
-const request_distance_count: usize = 3;
 pub const candidate_capacity: usize = RoutingTable.table_capacity;
 pub const discovered_port_min: u16 = 1_025;
 
@@ -332,28 +331,11 @@ fn activeCandidates(self: *const Lookup) []const Candidate {
 
 /// Returns the target's distance from `destination` together with the nearest distance on
 /// either side, so one query covers the bucket and its neighbours.
-pub fn requestDistances(
-    target: *const types.NodeId,
-    destination: *const types.NodeId,
-) [request_distance_count]u16 {
-    const center: usize = types.logDistance(target, destination);
-    var distances: [request_distance_count]u16 = undefined;
-    distances[0] = @intCast(center);
-    var count: usize = 1;
-    for (1..257) |offset| {
-        if (count == distances.len) break;
-        if (center + offset <= 256) {
-            distances[count] = @intCast(center + offset);
-            count += 1;
-        }
-        if (count == distances.len) break;
-        if (center > offset) {
-            distances[count] = @intCast(center - offset);
-            count += 1;
-        }
-    }
-    std.debug.assert(count == distances.len);
-    return distances;
+pub fn requestDistances(target: *const types.NodeId, destination: *const types.NodeId) [3]u16 {
+    const center = types.logDistance(target, destination);
+    if (center == types.distance_max) return .{ center, center - 1, center - 2 };
+    if (center <= 1) return .{ center, center + 1, center + 2 };
+    return .{ center, center + 1, center - 1 };
 }
 
 comptime {
@@ -361,8 +343,6 @@ comptime {
     std.debug.assert(candidate_capacity == 272);
     std.debug.assert(parallelism > 0);
     std.debug.assert(parallelism <= std.math.maxInt(u8));
-    std.debug.assert(request_distance_count > 0);
-    std.debug.assert(request_distance_count < types.distance_count);
     std.debug.assert(@sizeOf(Candidate) <= 512);
     std.debug.assert(@sizeOf(Lookup) <= 128);
 }
