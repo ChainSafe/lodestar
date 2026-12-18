@@ -2,7 +2,7 @@ const std = @import("std");
 const ct = @import("consensus_types");
 const t = @import("local_state.zig");
 pub const Protocol = @import("reqresp/protocol.zig").Protocol;
-pub const status_size_max = 92;
+pub const status_size_max = ct.fulu.StatusV2.fixed_size;
 pub const Error = t.ValidationError || error{
     InvalidLength,
     InvalidEncoding,
@@ -11,10 +11,8 @@ pub const Error = t.ValidationError || error{
 };
 
 /// Ping sequence numbers and Goodbye codes use the same fixed SSZ uint64 layout.
-pub fn encodeScalar(value: u64, out: []u8) Error!usize {
-    if (out.len < 8) return error.BufferTooSmall;
-    std.mem.writeInt(u64, out[0..8], value, .little);
-    return 8;
+pub fn encodeScalar(value: u64, out: *[8]u8) void {
+    std.mem.writeInt(u64, out, value, .little);
 }
 
 pub fn decodeScalar(bytes: []const u8) Error!u64 {
@@ -122,9 +120,6 @@ pub fn decodeMetadata(protocol: Protocol, bytes: []const u8, fork: t.ForkContext
 
 fn decodeMetadataType(comptime Schema: type, bytes: []const u8) Error!t.Metadata {
     if (bytes.len != Schema.fixed_size) return error.InvalidLength;
-    if (@hasField(Schema.Type, "syncnets")) {
-        if (bytes[16] & 0xf0 != 0) return error.InvalidSyncnets;
-    }
     var value: Schema.Type = undefined;
     Schema.bytes.toValue(bytes, &value) catch return error.InvalidEncoding;
     return .{

@@ -1,6 +1,7 @@
 const std = @import("std");
 const Histogram = @import("../metrics/histogram.zig").Duration;
 const rr = @import("events.zig");
+const constants = @import("constants.zig");
 
 pub const OutgoingTime = Histogram(&.{ 100, 200, 500, 1000, 5000, 10000, 15000, 60000 });
 pub const IncomingTime = Histogram(&.{ 100, 200, 500, 1000, 5000, 10000 });
@@ -29,9 +30,9 @@ pub const ErrorReason = enum {
             .invalid_response, .too_many_chunks, .unknown_context => .REQUEST_ERROR_INVALID_RESPONSE_SSZ,
             .empty_response => .REQUEST_ERROR_EMPTY_RESPONSE,
             .peer_error => |err| switch (err.code) {
-                1 => .REQUEST_ERROR_INVALID_REQUEST,
-                2 => .REQUEST_ERROR_SERVER_ERROR,
-                3 => .RESOURCE_UNAVAILABLE_ERROR,
+                constants.result_invalid_request => .REQUEST_ERROR_INVALID_REQUEST,
+                constants.result_server_error => .REQUEST_ERROR_SERVER_ERROR,
+                constants.result_resource_unavailable => .RESOURCE_UNAVAILABLE_ERROR,
                 else => .REQUEST_ERROR_UNKNOWN_ERROR_STATUS,
             },
             else => .REQUEST_ERROR_REQUEST_ERROR,
