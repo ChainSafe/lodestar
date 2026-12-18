@@ -93,14 +93,14 @@ test "FINDNODE skips out-of-range decoded distances and preserves valid values" 
 
 test "FINDNODE still rejects malformed and noncanonical distance encodings" {
     var scratch: message.DecodeScratch = .{};
-    for ([_][]const u8{
-        &.{ 0x03, 0xc3, 0x01, 0xc1, 0xc0 }, // A list is not an integer.
-        &.{ 0x03, 0xc5, 0x01, 0xc3, 0x82, 0x00, 0x01 }, // Leading zero.
-        &.{ 0x03, 0xc4, 0x01, 0xc2, 0x81, 0x01 }, // Noncanonical short string.
-        &.{ 0x03, 0xc4, 0x01, 0xc2, 0x82, 0x01 }, // Truncated integer.
-        &.{ 0x03, 0xc6, 0x01, 0xc4, 0x82, 0x01, 0x01, 0xc0 }, // 257 then malformed.
-        &.{ 0x03, 0xcc, 0x01, 0xca, 0x89, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 }, // Integer overflow.
-    }) |encoded| try std.testing.expectError(error.InvalidEncoding, message.Message.decode(encoded, &scratch));
+    for ([_]struct { anyerror, []const u8 }{
+        .{ error.UnexpectedType, &.{ 0x03, 0xc3, 0x01, 0xc1, 0xc0 } }, // A list is not an integer.
+        .{ error.InvalidEncoding, &.{ 0x03, 0xc5, 0x01, 0xc3, 0x82, 0x00, 0x01 } }, // Leading zero.
+        .{ error.InvalidEncoding, &.{ 0x03, 0xc4, 0x01, 0xc2, 0x81, 0x01 } }, // Noncanonical short string.
+        .{ error.InvalidEncoding, &.{ 0x03, 0xc4, 0x01, 0xc2, 0x82, 0x01 } }, // Truncated integer.
+        .{ error.UnexpectedType, &.{ 0x03, 0xc6, 0x01, 0xc4, 0x82, 0x01, 0x01, 0xc0 } }, // 257 then a list.
+        .{ error.Overflow, &.{ 0x03, 0xcc, 0x01, 0xca, 0x89, 0x01, 0, 0, 0, 0, 0, 0, 0, 0 } }, // Integer overflow.
+    }) |case| try std.testing.expectError(case[0], message.Message.decode(case[1], &scratch));
     const oversized = @as([constants.ordinary_plaintext_size_max + 1]u8, @splat(0));
     try std.testing.expectError(error.InvalidMessage, message.Message.decode(&oversized, &scratch));
 }
@@ -324,14 +324,14 @@ test "TALK messages fill the ordinary plaintext limit and no further" {
     const fitting = message.Message{ .talk_request = .{ .request_id = request_id, .protocol = "echo", .request = payload[0..1_172] } };
     try std.testing.expectEqual(constants.ordinary_plaintext_size_max, (try fitting.encode(&encoded)).len);
     const oversized = message.Message{ .talk_request = .{ .request_id = request_id, .protocol = "echo", .request = payload[0..1_173] } };
-    try std.testing.expectError(error.InvalidMessage, oversized.encode(&encoded));
+    try std.testing.expectError(error.BufferTooSmall, oversized.encode(&encoded));
 }
 
 test "message decoder rejects unknown codes and list-typed request IDs" {
     var scratch: message.DecodeScratch = .{};
     // Vectors from Consensys/discovery OrdinaryMessagePacketTest.
     try std.testing.expectError(error.UnsupportedMessage, message.Message.decode(hexBytes("6fc20101"), &scratch));
-    try std.testing.expectError(error.InvalidEncoding, message.Message.decode(hexBytes("01c2c001"), &scratch));
+    try std.testing.expectError(error.UnexpectedType, message.Message.decode(hexBytes("01c2c001"), &scratch));
 }
 
 fn expectMessageEqual(expected: *const message.Message, actual: *const message.Message) !void {

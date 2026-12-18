@@ -74,7 +74,7 @@ test "NODES packets are cut where one more record stops fitting" {
                     widened[fitted] = response.records[record_count].slice();
                     var overfull = packet;
                     overfull.nodes.enrs = widened[0 .. fitted + 1];
-                    try std.testing.expectError(error.InvalidMessage, overfull.encode(&encoded));
+                    try std.testing.expectError(error.BufferTooSmall, overfull.encode(&encoded));
                 }
             }
             try std.testing.expectEqual(response.records.len, record_count);
