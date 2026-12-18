@@ -781,7 +781,7 @@ test "protocol stack shutdown retains both instances terminals across graceful a
             try std.testing.expect(shared.client.control_reqresp.outbound[control.index].request.running());
         }
         shared.client.shutdown(&shared.pair.client, shared.pair.now);
-        try std.testing.expectEqual(@as(usize, 0), shared.client.router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 0), shared.client.router.negotiator.negotiatingCount());
         var applications: [1]Event = undefined;
         try std.testing.expectEqual(@as(usize, 1), shared.client.reqresp.pump(&shared.pair.client, &shared.client.router, shared.pair.now, &applications));
         try std.testing.expectEqual(@as(usize, 1), shared.client.control_reqresp.pump(&shared.pair.client, &shared.client.router, shared.pair.now, &controls));

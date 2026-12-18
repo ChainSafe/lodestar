@@ -209,14 +209,14 @@ test "protocol stack capabilities disabled outbound preserves stream and request
     defer protocols.deinit();
     const before = pair.client.resourceSnapshot();
     const requests = protocols.control_reqresp.pendingCounts();
-    const negotiations = protocols.router.negotiator.active();
+    const negotiations = protocols.router.negotiator.negotiatingCount();
     var sink: [8]u8 = undefined;
     try std.testing.expectError(error.ProtocolDisabled, protocols.control_reqresp.request(&pair.client, &protocols.router, handles.client, .ping_v1, &(@as([8]u8, @splat(0))), &sink, .{}, pair.now));
     try std.testing.expectError(error.ProtocolDisabled, protocols.router.beginOutbound(&pair.client, handles.client, .{ .reqresp = .status_v1 }, pair.now));
     try std.testing.expectError(error.ProtocolDisabled, protocols.router.beginMeshsub(&pair.client, handles.client, pair.now));
     try std.testing.expectEqualDeep(before, pair.client.resourceSnapshot());
     try std.testing.expectEqualDeep(requests, protocols.control_reqresp.pendingCounts());
-    try std.testing.expectEqual(negotiations, protocols.router.negotiator.active());
+    try std.testing.expectEqual(negotiations, protocols.router.negotiator.negotiatingCount());
 }
 
 test "protocol stack capabilities activation preserves negotiated response context and captured ceiling" {

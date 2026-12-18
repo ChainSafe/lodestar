@@ -470,7 +470,7 @@ test "reqresp available slots preserve admission rollback" {
         router.beginOutbound(&pair.client, handles.client, .{ .reqresp = .ping_v1 }, pair.now),
     );
     requests.cancelAll(&pair.client, &router, pair.now);
-    try std.testing.expectEqual(0, router.negotiator.active());
+    try std.testing.expectEqual(0, router.negotiator.negotiatingCount());
     var events: [4]rr.Event = undefined;
     try std.testing.expectEqual(4, requests.pump(&pair.client, &router, pair.now, &events));
     for (events) |event| try std.testing.expectEqual(rr.Failure.cancelled, event.failed.reason);

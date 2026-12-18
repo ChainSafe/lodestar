@@ -162,7 +162,7 @@ test "inbound negotiations of every failing shape return their stream credit" {
             for (0..4) |_| try setup.pumpOnce();
             setup.shared.pair.advance(1_000);
         }
-        try std.testing.expectEqual(@as(usize, 0), setup.shared.server.router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 0), setup.shared.server.router.negotiator.negotiatingCount());
         try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
     }
 }
