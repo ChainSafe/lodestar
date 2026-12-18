@@ -34,7 +34,6 @@
 pub const index_list = @import("index_list.zig");
 pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
-pub const transport_driver = @import("transport_driver.zig");
 pub const Schedule = types.Schedule;
 pub const constants = @import("constants.zig");
 pub const types = @import("types.zig");
@@ -67,7 +66,6 @@ test {
     _ = udp;
     _ = Transport;
     _ = @import("wait.zig");
-    _ = transport_driver;
     _ = @import("counting_allocator.zig");
     _ = @import("deadline_heap.zig");
     _ = index_list;
