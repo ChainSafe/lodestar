@@ -7,9 +7,6 @@ const advertisement = @import("advertisement.zig");
 const capabilities_mod = @import("capabilities.zig");
 pub const ForkSeq = @import("config").ForkSeq;
 
-/// Bits of the syncnets byte above the sync committee subnets, which must stay zero.
-const syncnets_padding: u8 = ~@as(u8, (1 << constants.SYNC_COMMITTEE_SUBNET_COUNT) - 1);
-
 pub const Status = struct {
     fork_digest: [4]u8 = @splat(0),
     finalized_root: [32]u8 = @splat(0),
@@ -70,7 +67,7 @@ pub const ValidationError = error{
 
 pub fn validateMetadata(metadata: *const Metadata, fork: ForkContext) ValidationError!void {
     try fork.validate();
-    if (metadata.syncnets & syncnets_padding != 0) return error.InvalidSyncnets;
+    if (metadata.syncnets >> constants.SYNC_COMMITTEE_SUBNET_COUNT != 0) return error.InvalidSyncnets;
     if (metadata.custody_group_count) |count| {
         if (count > fork.custody_groups) return error.InvalidCustodyCount;
     }
