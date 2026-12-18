@@ -124,12 +124,12 @@ pub const MemoryPlan = struct {
 
 pub const Transmit = struct {
     conn: ConnectionHandle,
-    sent: Sent,
+    datagram: Sent,
 };
 
-pub const SendFailure = enum { destination_unreachable, failed };
+pub const SendFailure = enum { destination_unreachable, other };
 
-pub const SendFailureAction = enum { dropped, failed, stale };
+pub const SendFailureOutcome = enum { dropped, closed, already_closed };
 
 pub const ConnectionCounters = struct {
     established: [@typeInfo(Direction).@"enum".field_names.len]u64 = @splat(0),
@@ -661,20 +661,20 @@ pub fn sent(self: *Engine, conn: ConnectionHandle, now: Now, drained: bool) void
 /// pass at a time and call `finish` exactly once.
 pub fn transmitIterator(self: *Engine, burst_max: u16) TransmitIterator {
     assert(burst_max > 0);
-    return .{ .engine = self, .burst_max = burst_max, .single_burst = false };
+    return .{ .engine = self, .burst_max = burst_max, .single_connection = false };
 }
 
 /// A send pass limited to `conn`, one burst. The burst stays open until `finish`, so its timer is
 /// keyed after the caller submits the datagrams.
 pub fn transmitIteratorFor(self: *Engine, conn: ConnectionHandle, burst_max: u16) TransmitIterator {
     assert(burst_max > 0);
-    return .{ .engine = self, .burst_max = burst_max, .single_burst = true, .burst = .{ .conn = conn } };
+    return .{ .engine = self, .burst_max = burst_max, .single_connection = true, .burst = .{ .conn = conn } };
 }
 
 pub const TransmitIterator = struct {
     engine: *Engine,
     burst_max: u16,
-    single_burst: bool,
+    single_connection: bool,
     burst: Burst = .{},
 
     const Burst = struct {
@@ -686,7 +686,7 @@ pub const TransmitIterator = struct {
     /// Next datagram, or null when the pass has nothing left to send.
     /// `now` must be read just before this call: it keys the timer of a burst that ends here.
     pub fn next(self: *TransmitIterator, now: Now, out: []u8) ?Transmit {
-        if (self.single_burst) {
+        if (self.single_connection) {
             if (self.burst.drained or self.burst.count == self.burst_max) return null;
             return self.sendInBurst(now, out);
         }
@@ -715,9 +715,9 @@ pub const TransmitIterator = struct {
 
     /// Destination unreachable on an authenticated connection drops the bytes for QUIC loss
     /// recovery. Any other failure fails the connection.
-    pub fn reportSendFailure(self: *TransmitIterator, conn: ConnectionHandle, failure: SendFailure) SendFailureAction {
+    pub fn reportSendFailure(self: *TransmitIterator, conn: ConnectionHandle, failure: SendFailure) SendFailureOutcome {
         if (failure == .destination_unreachable and self.engine.peerId(conn) != null) return .dropped;
-        return if (self.engine.failSend(conn)) .failed else .stale;
+        return if (self.engine.failSend(conn)) .closed else .already_closed;
     }
 
     fn sendInBurst(self: *TransmitIterator, now: Now, out: []u8) ?Transmit {
@@ -727,7 +727,7 @@ pub const TransmitIterator = struct {
             return null;
         };
         self.burst.count += 1;
-        return .{ .conn = conn, .sent = datagram };
+        return .{ .conn = conn, .datagram = datagram };
     }
 
     fn endBurst(self: *TransmitIterator, now: Now) void {

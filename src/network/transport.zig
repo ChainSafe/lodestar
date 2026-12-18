@@ -297,9 +297,9 @@ pub const Transport = struct {
     fn appendToBatch(self: *Transport, transmit: Engine.Transmit) void {
         const at = self.batch_len;
         assert(at < constants.send_batch_max);
-        assert(transmit.sent.bytes.len <= constants.datagram_size_max);
-        self.batch.outgoing[at] = .{ .to = transmit.sent.to, .bytes = transmit.sent.bytes, .from = transmit.sent.from };
-        self.batch.release_times[at] = transmit.sent.transmit_at_ns;
+        assert(transmit.datagram.bytes.len <= constants.datagram_size_max);
+        self.batch.outgoing[at] = .{ .to = transmit.datagram.to, .bytes = transmit.datagram.bytes, .from = transmit.datagram.from };
+        self.batch.release_times[at] = transmit.datagram.transmit_at_ns;
         self.batch.owners[at] = transmit.conn;
         self.batch_len += 1;
     }
@@ -332,14 +332,14 @@ pub const Transport = struct {
             const owner = self.batch.owners[begin];
             var end = begin + 1;
             while (end < count and std.meta.eql(self.batch.owners[end], owner)) : (end += 1) {}
-            const failure: Engine.SendFailure = if (SocketPair.destinationUnreachable(err)) .destination_unreachable else .failed;
+            const failure: Engine.SendFailure = if (SocketPair.destinationUnreachable(err)) .destination_unreachable else .other;
             switch (transmits.reportSendFailure(owner, failure)) {
                 .dropped => for (self.batch.outgoing[begin..end]) |unsent| self.send_drops.add(.destination_unreachable, unsent.bytes.len),
-                .failed => {
+                .closed => {
                     first = first orelse err;
                     result.send_failures += 1;
                 },
-                .stale => first = first orelse err,
+                .already_closed => first = first orelse err,
             }
             begin = end;
         }

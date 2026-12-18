@@ -141,9 +141,9 @@ test "reportSendFailure drops unreachable authenticated output and fails everyth
     const handshake = try pair.dial();
     var transmits = pair.client.transmitIterator(1);
     try std.testing.expectEqual(.dropped, transmits.reportSendFailure(handles.client, .destination_unreachable));
-    try std.testing.expectEqual(.failed, transmits.reportSendFailure(handles.client, .failed));
-    try std.testing.expectEqual(.stale, transmits.reportSendFailure(handles.client, .failed));
-    try std.testing.expectEqual(.failed, transmits.reportSendFailure(handshake, .destination_unreachable));
+    try std.testing.expectEqual(.closed, transmits.reportSendFailure(handles.client, .other));
+    try std.testing.expectEqual(.already_closed, transmits.reportSendFailure(handles.client, .other));
+    try std.testing.expectEqual(.closed, transmits.reportSendFailure(handshake, .destination_unreachable));
     _ = transmits.finish(pair.now);
 }
 
