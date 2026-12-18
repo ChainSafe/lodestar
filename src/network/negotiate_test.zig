@@ -189,6 +189,26 @@ test "negotiator refuses to track more negotiations than its table holds" {
     try std.testing.expectError(error.InvalidLimits, Negotiator.init(std.testing.allocator, .{ .negotiations_max = 0 }));
 }
 
+test "negotiator advances the release revision when a delivered outcome frees its row" {
+    var setup: Setup = .{};
+    try setup.init(1);
+    defer setup.deinit();
+
+    _ = try setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{});
+    try std.testing.expectError(
+        error.NegotiationTableFull,
+        setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{}),
+    );
+    const outcomes = try setup.run(16);
+    const accepted = outcomes.dialer orelse return error.TestUnexpectedResult;
+    try std.testing.expect(accepted.result == .ready);
+
+    const revision = setup.dialer.release_revision;
+    setup.dialer.releaseReported();
+    try std.testing.expectEqual(revision + 1, setup.dialer.release_revision);
+    _ = try setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{});
+}
+
 test "negotiator copies outbound preference and falls back on the same stream to meshsub v1.1" {
     var setup: Setup = .{};
     try setup.init(4);

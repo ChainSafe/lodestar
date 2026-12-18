@@ -319,6 +319,7 @@ pub const Negotiator = struct {
             assert(released < self.entries.len);
             assert(self.entries[row].state == .reported);
             self.entries[row].state = .free;
+            self.release_revision += 1;
         }
     }
 
