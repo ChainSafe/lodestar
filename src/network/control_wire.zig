@@ -53,7 +53,7 @@ fn encodeStatusType(comptime Schema: type, status: *const t.Status, out: []u8) E
         value.earliest_available_slot = status.earliest_available_slot orelse
             return error.MissingAvailability;
     }
-    return Schema.serializeIntoBytes(&value, out[0..Schema.fixed_size]);
+    return Schema.value.toBytes(&value, out[0..Schema.fixed_size]);
 }
 
 pub fn decodeStatus(protocol: Protocol, bytes: []const u8) Error!t.Status {
@@ -67,7 +67,7 @@ pub fn decodeStatus(protocol: Protocol, bytes: []const u8) Error!t.Status {
 fn decodeStatusType(comptime Schema: type, bytes: []const u8) Error!t.Status {
     if (bytes.len != Schema.fixed_size) return error.InvalidLength;
     var value: Schema.Type = undefined;
-    Schema.deserializeFromBytes(bytes, &value) catch return error.InvalidEncoding;
+    Schema.bytes.toValue(bytes, &value) catch return error.InvalidEncoding;
     return .{
         .fork_digest = value.fork_digest,
         .finalized_root = value.finalized_root,
@@ -106,7 +106,7 @@ fn encodeMetadataType(comptime Schema: type, metadata: *const t.Metadata, out: [
         value.custody_group_count = metadata.custody_group_count orelse
             return error.InvalidCustodyCount;
     }
-    return Schema.serializeIntoBytes(&value, out[0..Schema.fixed_size]);
+    return Schema.value.toBytes(&value, out[0..Schema.fixed_size]);
 }
 
 pub fn decodeMetadata(protocol: Protocol, bytes: []const u8, fork: t.ForkContext) Error!t.Metadata {
@@ -126,7 +126,7 @@ fn decodeMetadataType(comptime Schema: type, bytes: []const u8) Error!t.Metadata
         if (bytes[16] & 0xf0 != 0) return error.InvalidSyncnets;
     }
     var value: Schema.Type = undefined;
-    Schema.deserializeFromBytes(bytes, &value) catch return error.InvalidEncoding;
+    Schema.bytes.toValue(bytes, &value) catch return error.InvalidEncoding;
     return .{
         .seq_number = value.seq_number,
         .attnets = value.attnets.data,

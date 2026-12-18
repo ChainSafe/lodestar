@@ -301,7 +301,7 @@ pub fn statusBytes(seed: u8) [ct.phase0.Status.fixed_size]u8 {
         .head_slot = @as(u64, seed) * 32,
     };
     var bytes: [ct.phase0.Status.fixed_size]u8 = undefined;
-    _ = ct.phase0.Status.serializeIntoBytes(&status, &bytes);
+    _ = ct.phase0.Status.value.toBytes(&status, &bytes);
     return bytes;
 }
 
@@ -322,7 +322,7 @@ pub fn requestStatus(setup: *Pair, request_ssz: *[ct.phase0.Status.fixed_size]u8
 pub fn requestBlocks(setup: *Pair, request_ssz: *[24]u8, count: u64, sink: []u8) !reqresp.RequestHandle {
     const Request = ct.phase0.BeaconBlocksByRangeRequest;
     const request = Request.Type{ .start_slot = 1, .count = count, .step = 1 };
-    _ = Request.serializeIntoBytes(&request, request_ssz);
+    _ = Request.value.toBytes(&request, request_ssz);
     return setup.shared.client.reqresp.request(
         &setup.shared.pair.client,
         &setup.shared.client.router,

@@ -2,7 +2,6 @@ const std = @import("std");
 const constants = @import("constants.zig");
 const consensus = @import("constants");
 const ct = @import("consensus_types");
-const preset = @import("preset");
 const protocol = @import("protocol.zig");
 const policy_fixture = @import("policy_fixture.zig");
 const request_policy = @import("request_policy.zig");
@@ -51,7 +50,7 @@ test "protocol info sizes follow the consensus types" {
     try std.testing.expect(blocks.context_bytes);
     try std.testing.expectEqual(@as(u32, consensus.MAX_REQUEST_BLOCKS), blocks.chunks_max);
     try std.testing.expectEqual(ct.phase0.BeaconBlockRoots.max_size, Protocol.blocks_by_root_v2.info().request_max);
-    try std.testing.expectEqual(@as(u32, preset.MAX_REQUEST_DATA_COLUMN_SIDECARS), Protocol.data_column_sidecars_by_range_v1.info().chunks_max);
+    try std.testing.expectEqual(@as(u32, constants.MAX_REQUEST_DATA_COLUMN_SIDECARS), Protocol.data_column_sidecars_by_range_v1.info().chunks_max);
 }
 
 test "reqresp active head request bounds count before admission" {
