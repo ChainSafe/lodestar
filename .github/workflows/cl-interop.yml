@@ -48,8 +48,9 @@ jobs:
           - client: teku
             bn_image: ethpandaops/teku:master
             vc_image: ethpandaops/teku:master
-          # gloas waits for nimbus to take the fee recipient from the proposer preferences, until then its payloads pay
-          # 0x0 from the second gloas epoch on and the network splits, and for the sync duties period check
+          # gloas waits for nimbus to take the fee recipient from the proposer preferences: until then its payloads pay
+          # 0x0 from the second gloas epoch on, the Lodestar vc does not sign them, and nimbus disconnects every peer
+          # that cannot serve the withheld payloads (status-im/nimbus-eth2#9653). Also waits for the sync duties check
           - client: nimbus
             bn_image: ethpandaops/nimbus-eth2:unstable-minimal
             vc_image: ethpandaops/nimbus-validator-client:unstable-minimal
