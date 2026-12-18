@@ -13,7 +13,6 @@ const version: u16 = 1;
 
 pub const Error = error{
     BufferTooSmall,
-    DecryptionFailed,
     InvalidAuthdata,
     InvalidFlag,
     InvalidPacket,
@@ -127,15 +126,14 @@ pub fn decrypt(
     packet: *const Packet,
     read_key: *const [16]u8,
     scratch: *DecryptScratch,
-) Error![]const u8 {
-    if (packet.static_header.flag == .whoareyou) return error.InvalidPacket;
-    if (packet.ciphertext.len < constants.gcm_tag_size) return error.DecryptionFailed;
+) error{DecryptionFailed}![]const u8 {
+    std.debug.assert(packet.static_header.flag != .whoareyou);
+    std.debug.assert(packet.ciphertext.len >= constants.gcm_tag_size);
     const plaintext_length = packet.ciphertext.len - constants.gcm_tag_size;
-    if (plaintext_length > constants.ordinary_plaintext_size_max) return error.InvalidPacket;
+    std.debug.assert(plaintext_length <= constants.ordinary_plaintext_size_max);
     const ciphertext = packet.ciphertext[0..plaintext_length];
     const tag = packet.ciphertext[plaintext_length..][0..constants.gcm_tag_size].*;
     const plaintext = scratch.plaintext[0..plaintext_length];
-    errdefer std.crypto.secureZero(u8, plaintext);
     Aes128Gcm.decrypt(
         plaintext,
         ciphertext,
@@ -145,17 +143,6 @@ pub fn decrypt(
         read_key.*,
     ) catch return error.DecryptionFailed;
     return plaintext;
-}
-
-pub fn ordinaryPacketLength(plaintext_length: usize) Error!usize {
-    if (plaintext_length > constants.ordinary_plaintext_size_max)
-        return error.InvalidPacket;
-    return constants.ordinary_packet_overhead + plaintext_length;
-}
-
-pub fn handshakePlaintextCapacity(enr_length: usize) Error!usize {
-    if (enr_length > constants.enr_size_max) return error.InvalidAuthdata;
-    return constants.handshake_plaintext_size_max - enr_length;
 }
 
 /// Returns the unmasked WHOAREYOU packet, the spec's challenge-data.
@@ -192,13 +179,11 @@ pub fn encodeWhoareyou(
 }
 
 pub fn buildHandshakeAuthdata(
-    out: []u8,
+    out: *[constants.handshake_authdata_size_max]u8,
     args: HandshakeAuthdataArgs,
-) Error![]u8 {
-    if (args.enr.len > constants.enr_size_max) return error.InvalidAuthdata;
-    const total = constants.handshake_authdata_size_min + args.enr.len;
-    if (out.len < total) return error.BufferTooSmall;
-    const authdata = out[0..total];
+) []u8 {
+    std.debug.assert(args.enr.len <= constants.enr_size_max);
+    const authdata = out[0 .. constants.handshake_authdata_size_min + args.enr.len];
     @memcpy(authdata[0..constants.node_id_size], args.source_id);
     authdata[constants.node_id_size] = constants.id_signature_size;
     authdata[constants.node_id_size + 1] = constants.ephemeral_key_size;
@@ -223,13 +208,15 @@ pub fn encodeMessage(
     std.debug.assert(flag != .whoareyou);
     const header_size = constants.static_header_size + authdata.len;
     const message_offset = constants.masking_iv_size + header_size;
-    const tag_offset = std.math.add(usize, message_offset, args.plaintext.len) catch
-        return error.InvalidPacket;
-    const packet_size = std.math.add(usize, tag_offset, constants.gcm_tag_size) catch
-        return error.InvalidPacket;
-    const ciphertext_size = packet_size - message_offset;
-    try validatePacketSize(packet_size);
-    _ = try parseForm(flag, authdata, ciphertext_size);
+    switch (flag) {
+        .message => std.debug.assert(authdata.len == constants.node_id_size),
+        .handshake => std.debug.assert(authdata.len >= constants.handshake_authdata_size_min and
+            authdata.len <= constants.handshake_authdata_size_max),
+        .whoareyou => unreachable,
+    }
+    const tag_offset = message_offset + args.plaintext.len;
+    const packet_size = tag_offset + constants.gcm_tag_size;
+    std.debug.assert(packet_size <= constants.packet_size_max);
     if (out.len < packet_size) return error.BufferTooSmall;
 
     const encoded = out[0..packet_size];

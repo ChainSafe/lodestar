@@ -296,7 +296,7 @@ pub fn startCallFrom(
         remote_record,
         request,
         deadline_ms,
-        try self.channel.requestCapacity(peer),
+        self.channel.requestCapacity(peer),
     ) catch |err| switch (err) {
         // The request would fit an established session but not a handshake packet.
         error.RequestTooLarge => return if (self.channel.sessions.hasSession(peer))
