@@ -54,7 +54,7 @@ Events do not map directly to moves. Every relevant event triggers a recompute o
 
 Request timestamps are not exposed on pending requests. They are reconstructed from `REVIEW_REQUESTED_EVENT` and `REVIEW_REQUEST_REMOVED_EVENT` timeline items. A request remains a signal after its reviewer responds because an approval with another reviewer pending is a no-op. An explicit removal cancels only that reviewer's latest request signal. Request signals are ignored when no user-level requests remain pending.
 
-GraphQL connections use bounded windows sized above the board's observed usage. Every window requests `pageInfo`; if a limit is reached, reconciliation fails with `PROJECT_BOARD_GRAPHQL_CONNECTION_TRUNCATED` instead of computing from incomplete data.
+GraphQL connections use bounded windows sized above the board's observed usage. Reviews are paged backwards up to 1,000, since every inline review comment, including replies, is a separate review. Every window requests `pageInfo`; if a limit is reached, reconciliation fails with `PROJECT_BOARD_GRAPHQL_CONNECTION_TRUNCATED` instead of computing from incomplete data.
 
 ## Implementation
 

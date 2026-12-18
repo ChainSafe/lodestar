@@ -11,7 +11,7 @@
 //! ~2.43M validators has a vote and a queued slot, and all `MIN_COMPACT_AT` entries
 //! stay referenced, so each compaction scans and keeps the most it can.
 //!
-//! Run with: zig build run:bench_fork_choice_on_attestation -Doptimize=fast
+//! Run with: zig build run:bench_fork_choice_on_attestation -Doptimize=safe
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -38,7 +38,7 @@ const OnAttestationBench = struct {
     pub fn run(self: *OnAttestationBench, _: std.mem.Allocator) void {
         for (self.attestations) |*attestation| {
             var data_root: [32]u8 = undefined;
-            consensus_types.phase0.AttestationData.hashTreeRoot(&attestation.data, &data_root) catch unreachable;
+            consensus_types.phase0.AttestationData.value.hashTreeRoot(&attestation.data, &data_root) catch unreachable;
             std.mem.doNotOptimizeAway(data_root);
             self.bench.store.onAttestation(.{ .phase0 = attestation }, false) catch unreachable;
         }
@@ -150,6 +150,13 @@ fn setupBench(allocator: std.mem.Allocator) !OnAttestationBench {
     }
     std.debug.assert(count == TOTAL);
     return .{ .bench = bench, .attestations = attestations };
+}
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
 }
 
 pub fn main(init: std.process.Init) !void {

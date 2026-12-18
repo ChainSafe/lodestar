@@ -1,7 +1,6 @@
 // Round-trip fuzz for the opaque-node SSZ tree paths:
-//   chunked_leaf list/vector — tree.deserializeFromBytes / serializeIntoBytes /
-//                              toValue / fromValue
-//   container_struct         — the same four, plus tree.getValuePtr
+// Covers tree.fromBytes, tree.toBytes, tree.toValue and tree.fromValue on
+// chunked_leaf lists and vectors. Struct containers also exercise tree.getValuePtr.
 //
 // `fuzz_ssz_chunked_leaf_set` already covers the chunked_leaf TreeView ops
 // (set/get/push/clone/commit/sliceTo); this target covers the byte- and
@@ -19,9 +18,11 @@ const ssz = @import("ssz");
 const pmt = @import("persistent_merkle_tree");
 const Node = pmt.Node;
 const ChunkedLeaf = pmt.ChunkedLeaf;
+pub const panic = @import("panic.zig").panic;
 
 const fuzz_buffer_size: u32 = 64 * 1024 * 1024;
-var fuzz_buf: [fuzz_buffer_size]u8 = undefined;
+// Allocated at init: Zig's C backend writes out every byte of a static buffer.
+var fuzz_buf: []u8 = &.{};
 
 const Capacity: usize = 1 << 20;
 const selector_count: u8 = 4;
@@ -39,12 +40,14 @@ const ContainerT = ssz.StructContainerType(struct {
 // chunked_leaf is partial.
 const VecChunkedLeaf = ssz.FixedVectorType(ssz.UintType(64), ChunkedLeaf.K * 4 * 2 + 7, .{ .chunked_leaf = true });
 
-pub export fn zig_fuzz_init() callconv(.c) void {}
+pub export fn zig_fuzz_init() callconv(.c) void {
+    fuzz_buf = std.heap.page_allocator.alloc(u8, fuzz_buffer_size) catch @panic("OOM");
+}
 
 pub export fn zig_fuzz_test(buf: [*]const u8, len: usize) callconv(.c) void {
     if (len < 2) return;
 
-    var fba = std.heap.FixedBufferAllocator.init(&fuzz_buf);
+    var fba = std.heap.FixedBufferAllocator.init(fuzz_buf);
     const allocator = fba.allocator();
 
     const data = buf[1..len];
@@ -58,7 +61,7 @@ pub export fn zig_fuzz_test(buf: [*]const u8, len: usize) callconv(.c) void {
 }
 
 fn fuzzListRoundtrip(comptime ListT: type, allocator: std.mem.Allocator, raw: []const u8) void {
-    // deserializeFromBytes wants a whole number of elements; trim the tail.
+    // A valid list encoding ends on an element boundary.
     const elem_size = ListT.Element.fixed_size;
     const data = raw[0 .. raw.len - raw.len % elem_size];
 
@@ -79,7 +82,7 @@ fn fuzzListRoundtrip(comptime ListT: type, allocator: std.mem.Allocator, raw: []
         }
     }
 
-    const node = ListT.tree.deserializeFromBytes(&pool, data) catch return;
+    const node = ListT.tree.fromBytes(&pool, data) catch return;
     defer pool.unref(node);
     leak_check_armed = true;
 
@@ -88,7 +91,7 @@ fn fuzzListRoundtrip(comptime ListT: type, allocator: std.mem.Allocator, raw: []
     assert(size == data.len);
     const out = allocator.alloc(u8, size) catch return;
     defer allocator.free(out);
-    const written = ListT.tree.serializeIntoBytes(node, &pool, out) catch return;
+    const written = ListT.tree.toBytes(node, &pool, out) catch return;
     assert(written == size);
     assert(std.mem.eql(u8, out, data));
 
@@ -96,11 +99,11 @@ fn fuzzListRoundtrip(comptime ListT: type, allocator: std.mem.Allocator, raw: []
     var value: ListT.Type = .empty;
     defer value.deinit(allocator);
     ListT.tree.toValue(allocator, node, &pool, &value) catch return;
-    const value_size = ListT.serializedSize(&value);
+    const value_size = ListT.value.serializedSize(&value);
     assert(value_size == data.len);
     const value_out = allocator.alloc(u8, value_size) catch return;
     defer allocator.free(value_out);
-    const value_written = ListT.serializeIntoBytes(&value, value_out);
+    const value_written = ListT.value.toBytes(&value, value_out);
     assert(value_written == value_size);
     assert(std.mem.eql(u8, value_out, data));
 
@@ -128,13 +131,13 @@ fn fuzzContainerRoundtrip(allocator: std.mem.Allocator, data: []const u8) void {
         }
     }
 
-    const node = ContainerT.tree.deserializeFromBytes(&pool, data) catch return;
+    const node = ContainerT.tree.fromBytes(&pool, data) catch return;
     defer pool.unref(node);
     leak_check_armed = true;
 
     // tree -> bytes round-trips back to the input.
     var out: [ContainerT.fixed_size]u8 = undefined;
-    const written = ContainerT.tree.serializeIntoBytes(node, &pool, &out) catch return;
+    const written = ContainerT.tree.toBytes(node, &pool, &out) catch return;
     assert(written == ContainerT.fixed_size);
     assert(std.mem.eql(u8, &out, data));
 
@@ -142,13 +145,13 @@ fn fuzzContainerRoundtrip(allocator: std.mem.Allocator, data: []const u8) void {
     var value: ContainerT.Type = undefined;
     ContainerT.tree.toValue(node, &pool, &value) catch return;
     var value_out: [ContainerT.fixed_size]u8 = undefined;
-    const value_written = ContainerT.serializeIntoBytes(&value, &value_out);
+    const value_written = ContainerT.value.toBytes(&value, &value_out);
     assert(value_written == ContainerT.fixed_size);
     assert(std.mem.eql(u8, &value_out, data));
 
     // getValuePtr hands back the same struct toValue produced, with no copy.
     const value_ptr = ContainerT.tree.getValuePtr(node, &pool) catch return;
-    assert(ContainerT.equals(value_ptr, &value));
+    assert(ContainerT.value.equals(value_ptr, &value));
 
     // value -> tree rebuilds the same root.
     const rebuilt = ContainerT.tree.fromValue(&pool, &value) catch return;
@@ -176,13 +179,13 @@ fn fuzzVectorRoundtrip(comptime VecT: type, allocator: std.mem.Allocator, raw: [
         }
     }
 
-    const node = VecT.tree.deserializeFromBytes(&pool, data) catch return;
+    const node = VecT.tree.fromBytes(&pool, data) catch return;
     defer pool.unref(node);
     leak_check_armed = true;
 
     // tree -> bytes round-trips back to the input.
     var out: [VecT.fixed_size]u8 = undefined;
-    const written = VecT.tree.serializeIntoBytes(node, &pool, &out) catch return;
+    const written = VecT.tree.toBytes(node, &pool, &out) catch return;
     assert(written == VecT.fixed_size);
     assert(std.mem.eql(u8, &out, data));
 
@@ -190,7 +193,7 @@ fn fuzzVectorRoundtrip(comptime VecT: type, allocator: std.mem.Allocator, raw: [
     var value: VecT.Type = undefined;
     VecT.tree.toValue(node, &pool, &value) catch return;
     var value_out: [VecT.fixed_size]u8 = undefined;
-    const value_written = VecT.serializeIntoBytes(&value, &value_out);
+    const value_written = VecT.value.toBytes(&value, &value_out);
     assert(value_written == VecT.fixed_size);
     assert(std.mem.eql(u8, &value_out, data));
 

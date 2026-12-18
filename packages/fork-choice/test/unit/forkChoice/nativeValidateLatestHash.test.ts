@@ -49,6 +49,10 @@ describe("NativeForkChoice validateLatestHash", () => {
     const state = {
       currentJustifiedCheckpoint: genesisCheckpoint,
       finalizedCheckpoint: genesisCheckpoint,
+      computeUnrealizedCheckpoints: () => ({
+        justifiedCheckpoint: genesisCheckpoint,
+        finalizedCheckpoint: genesisCheckpoint,
+      }),
       getBlockRootAtSlot: () => genesisRoot,
       validatorCount: VALIDATOR_COUNT,
     } as unknown as IBeaconStateView;

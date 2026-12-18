@@ -15,6 +15,7 @@ pub const ForkSeq = enum(u8) {
     fulu = 6,
     gloas = 7,
     heze = 8,
+    izar = 9,
 
     /// Total number of fork variants.
     pub const count: u8 = @intCast(@typeInfo(ForkSeq).@"enum".field_names.len);

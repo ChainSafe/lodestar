@@ -13,6 +13,7 @@ describe("beacon-node / network / reqresp / score / onOutgoingReqRespError", () 
   const dialTimeout = (): RequestError => new RequestError({code: RequestErrorCode.DIAL_TIMEOUT});
   const dialError = (innerMessage: string): RequestError =>
     new RequestError({code: RequestErrorCode.DIAL_ERROR, error: new Error(innerMessage)});
+  const respTimeout = (): RequestError => new RequestError({code: RequestErrorCode.RESP_TIMEOUT});
 
   const testCases: {id: string; method: ReqRespMethod; error: RequestError; expected: PeerAction | null}[] = [
     // Dial timeouts are dominated by transient network congestion, not misbehavior, so every method
@@ -82,6 +83,46 @@ describe("beacon-node / network / reqresp / score / onOutgoingReqRespError", () 
       method: ReqRespMethod.Metadata,
       error: dialTimeout(),
       expected: PeerAction.HighToleranceError,
+    },
+    // A by-range response is a whole batch, so with large blocks an honest peer on a busy uplink can
+    // miss RESP_TIMEOUT. Range sync must not disconnect its own peers for that.
+    {
+      id: "BeaconBlocksByRange RESP_TIMEOUT -> HighToleranceError",
+      method: ReqRespMethod.BeaconBlocksByRange,
+      error: respTimeout(),
+      expected: PeerAction.HighToleranceError,
+    },
+    {
+      id: "ExecutionPayloadEnvelopesByRange RESP_TIMEOUT -> HighToleranceError",
+      method: ReqRespMethod.ExecutionPayloadEnvelopesByRange,
+      error: respTimeout(),
+      expected: PeerAction.HighToleranceError,
+    },
+    // By-root/by-head requests typically fetch less data, so they keep the stronger penalty
+    {
+      id: "BeaconBlocksByRoot RESP_TIMEOUT -> MidToleranceError",
+      method: ReqRespMethod.BeaconBlocksByRoot,
+      error: respTimeout(),
+      expected: PeerAction.MidToleranceError,
+    },
+    {
+      id: "ExecutionPayloadEnvelopesByRoot RESP_TIMEOUT -> MidToleranceError",
+      method: ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+      error: respTimeout(),
+      expected: PeerAction.MidToleranceError,
+    },
+    // Data column timeouts are not penalized at all, unchanged
+    {
+      id: "DataColumnSidecarsByRange RESP_TIMEOUT -> null",
+      method: ReqRespMethod.DataColumnSidecarsByRange,
+      error: respTimeout(),
+      expected: null,
+    },
+    {
+      id: "Status RESP_TIMEOUT -> LowToleranceError",
+      method: ReqRespMethod.Status,
+      error: respTimeout(),
+      expected: PeerAction.LowToleranceError,
     },
   ];
 

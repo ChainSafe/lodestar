@@ -19,7 +19,16 @@ export const DepositContractType = new ContainerType(
   {jsonCase: "eth2"}
 );
 
-export const ForkListType = ArrayOf(ssz.phase0.Fork);
+const ForkType = new ContainerType(
+  {
+    previousVersion: ssz.Version,
+    currentVersion: ssz.Version,
+    epoch: ssz.EpochInf,
+  },
+  {jsonCase: "eth2"}
+);
+
+export const ForkListType = ArrayOf(ForkType);
 
 export type DepositContract = ValueOf<typeof DepositContractType>;
 export type ForkList = ValueOf<typeof ForkListType>;

@@ -21,7 +21,8 @@ const HashOne_1 = struct {
 
     pub fn run(self: *HashOne_1, allocator: std.mem.Allocator) void {
         _ = allocator;
-        hashOne1(self.out, self.obj1, self.obj1);
+        hashOne1(self.out, self.obj1, self.obj2);
+        std.mem.doNotOptimizeAway(self.out.*);
     }
 };
 
@@ -33,8 +34,16 @@ const HashOne_2 = struct {
     pub fn run(self: *HashOne_2, allocator: std.mem.Allocator) void {
         _ = allocator;
         hashOne2(self.out, self.obj1, self.obj2);
+        std.mem.doNotOptimizeAway(self.out.*);
     }
 };
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.page_allocator;

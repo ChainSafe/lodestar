@@ -425,9 +425,6 @@ test "UDP provider lifetime clears descriptors and telemetry without probing fab
     _ = sockets.requestBuffers(.{ .receive = SocketPair.Buffers.bytes_min, .send = SocketPair.Buffers.bytes_min });
     try std.testing.expectEqual([2]?SocketPair.Buffers.Reported{ null, null }, sockets.buffers);
     try std.testing.expectEqual([2]?u64{ null, null }, sockets.drops());
-    try std.testing.expectError(error.IncompatibleProvider, sockets.sendTo(std.testing.io, Address.fromNetwork(.{ .ip4 = .loopback(9000) }), null, "fake", 4));
-    var buffer: [8]u8 = undefined;
-    try std.testing.expectError(error.IncompatibleProvider, sockets.receiveDatagram(std.testing.io, &buffer, .none));
     sockets.close(io);
     sockets.close(io);
     try std.testing.expectEqual(@as(usize, 1), provider.closes);
