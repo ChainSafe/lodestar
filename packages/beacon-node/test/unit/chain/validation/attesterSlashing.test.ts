@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
-import {BeaconStateView} from "@lodestar/state-transition";
+import {BeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
@@ -62,6 +62,33 @@ describe("GossipMessageValidator", () => {
         },
       };
 
+      await validateGossipAttesterSlashing(chainStub, attesterSlashing);
+    });
+
+    it("should ignore attester slashing with a target epoch of a future fork", async () => {
+      const attestationData = ssz.phase0.AttestationDataBigint.defaultValue();
+      attestationData.target.epoch = BigInt(config.ALTAIR_FORK_EPOCH);
+      const attesterSlashing: phase0.AttesterSlashing = {
+        attestation1: {
+          data: attestationData,
+          signature: Buffer.alloc(96, 0),
+          attestingIndices: [0],
+        },
+        attestation2: {
+          data: {...attestationData, slot: BigInt(1)},
+          signature: Buffer.alloc(96, 0),
+          attestingIndices: [0],
+        },
+      };
+
+      await expectRejectedWithLodestarError(
+        validateGossipAttesterSlashing(chainStub, attesterSlashing),
+        AttesterSlashingErrorCode.TARGET_EPOCH_IN_FUTURE_FORK
+      );
+
+      vi.spyOn(chainStub.clock, "currentSlot", "get").mockReturnValue(
+        computeStartSlotAtEpoch(config.ALTAIR_FORK_EPOCH)
+      );
       await validateGossipAttesterSlashing(chainStub, attesterSlashing);
     });
   });
