@@ -52,15 +52,13 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "MAX_REQUEST_INCLUSION_LIST" as keyof ChainConfig,
   "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS" as keyof ChainConfig,
   "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" as keyof ChainConfig,
-  // Izar is not implemented.
-  "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY" as keyof ChainConfig,
 ];
 
 /**
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant.
  */
-const ignoredLocalConfigFields: (keyof ChainConfig)[] = ["UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY"];
+const ignoredLocalConfigFields: (keyof ChainConfig)[] = [];
 
 describe("Ensure chainConfig is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});

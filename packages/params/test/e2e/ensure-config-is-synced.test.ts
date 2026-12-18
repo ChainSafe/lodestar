@@ -13,9 +13,18 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = ["MAX_EFFECTIVE_BALANCE_IZAR"];
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
 
-const ignoredRemotePresetFields: string[] = [];
+const ignoredRemotePresetFields: string[] = [
+  // Izar presets that are not implemented
+  "PTC_SIZE_IZAR",
+  "MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
+  "MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
+  "PREREGISTRATIONS_LIMIT",
+  "PREREGISTRATION_EXPIRY_EPOCHS",
+  "MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD",
+  "MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD",
+];
 
 describe("Ensure config is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});
@@ -67,9 +76,6 @@ async function downloadRemoteConfig(preset: "mainnet" | "minimal", commit: strin
   const downloadedParams: Record<string, unknown>[] = [];
 
   for (const forkName of Object.values(ForkName)) {
-    // Izar presets are not implemented
-    if (forkName === ForkName.izar) continue;
-
     const response = await axios({
       url: `https://raw.githubusercontent.com/ethereum/consensus-specs/${commit}/presets/${preset}/${forkName}.yaml`,
       timeout: 30 * 1000,
