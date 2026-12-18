@@ -41,6 +41,15 @@ export const BATCH_SLOT_OFFSET = 0;
 export const MIN_EPOCH_TO_START_GOSSIP = -1;
 
 /**
+ * How far the head may trail the clock and still be reported Synced because no connected peer is ahead of it, as
+ * during a network-wide halt. Serving duties and state requests on such a head makes regen process every empty slot
+ * and epoch transition up to the requested slot, the work `notWhileSyncing` holds back while syncing (lodestar#9641).
+ * Beyond the bound the node stays Stalled. 64 epochs is about 7h on mainnet. The regen cost of gaps this large (time,
+ * checkpoint state cache memory, see `SYNC_TOLERANCE_EPOCHS`) is unmeasured on mainnet-sized states.
+ */
+export const MAX_NETWORK_HEAD_GAP_EPOCHS = 64;
+
+/**
  * Blocks are downloaded in batches from peers. This constant specifies how many epochs worth of
  * blocks per batch are requested _at most_. A batch may request less blocks to account for
  * already requested slots. There is a timeout for each batch request. If this value is too high,

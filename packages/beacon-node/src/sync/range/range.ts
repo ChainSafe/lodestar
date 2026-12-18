@@ -177,7 +177,9 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
   get state(): RangeSyncState {
     const syncingHeadTargets: ChainTarget[] = [];
     for (const chain of this.chains.values()) {
-      if (chain.isSyncing) {
+      // A chain whose peers all left cannot download, it only counts while its next batch to import needs no peer. It
+      // is kept so a peer joining later resumes its progress, and update() drops it if it is still peer-empty
+      if (chain.isSyncing && (chain.peers > 0 || chain.canProgressWithoutPeers)) {
         if (chain.syncType === RangeSyncType.Finalized) {
           return {status: RangeSyncStatus.Finalized, target: chain.target};
         }
