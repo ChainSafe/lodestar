@@ -261,12 +261,17 @@ function getProposerConfigFromArgs(
     accountPaths,
   }: {persistedKeysBackend: IPersistedKeysBackend; accountPaths: {proposerDir: string}}
 ): ValidatorProposerConfig {
+  const {defaultGasLimit} = args;
+  if (defaultGasLimit !== undefined && (!Number.isSafeInteger(defaultGasLimit) || defaultGasLimit <= 0)) {
+    throw new YargsError("defaultGasLimit must be a positive integer");
+  }
+
   const defaultConfig = {
     graffiti: args.graffiti,
     strictFeeRecipientCheck: args.strictFeeRecipientCheck,
     feeRecipient: args.suggestedFeeRecipient ? parseFeeRecipient(args.suggestedFeeRecipient) : undefined,
     builder: {
-      gasLimit: args.defaultGasLimit,
+      gasLimit: defaultGasLimit,
       selection: parseBuilderSelection(
         args["builder.selection"] ?? (args.builder ? defaultOptions.builderAliasSelection : undefined)
       ),

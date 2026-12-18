@@ -7,7 +7,7 @@ import {
 import {AttesterSlashing, Domain} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
-import {getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
+import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
 
 export async function validateApiAttesterSlashing(
   chain: IBeaconChain,
@@ -29,6 +29,14 @@ export async function validateAttesterSlashing(
   attesterSlashing: AttesterSlashing,
   prioritizeBls = false
 ): Promise<[Domain, Domain]> {
+  // [IGNORE] Attester slashings are not disabled at the current slot (EIP-8560), checked first
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    attesterSlashingsDisabledAtSlot(chain.config, chain.clock.currentSlot)
+  ) {
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.DISABLED});
+  }
+
   // [IGNORE] At least one index in the intersection of the attesting indices of each attestation has not yet been seen
   // in any prior attester_slashing (i.e.
   //   attester_slashed_indices = set(attestation_1.attesting_indices).intersection(attestation_2.attesting_indices

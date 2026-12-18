@@ -19,7 +19,7 @@ test "ArrayCompositeTreeView fromValue should support variable vectors" {
     const VectorType = VariableVectorType(Bytes, 2);
 
     var value = VectorType.default_value;
-    defer VectorType.deinit(allocator, &value);
+    defer VectorType.value.deinit(allocator, &value);
     try value[0].appendSlice(allocator, &[_]u8{ 1, 2 });
     try value[1].appendSlice(allocator, &[_]u8{ 3, 4, 5 });
 
@@ -27,10 +27,31 @@ test "ArrayCompositeTreeView fromValue should support variable vectors" {
     defer view.deinit();
 
     var roundtrip = VectorType.default_value;
-    defer VectorType.deinit(allocator, &roundtrip);
+    defer VectorType.value.deinit(allocator, &roundtrip);
     try view.toValue(allocator, &roundtrip);
 
-    try std.testing.expect(VectorType.equals(&value, &roundtrip));
+    try std.testing.expect(VectorType.value.equals(&value, &roundtrip));
+}
+
+test "ArrayCompositeTreeView getValueAlloc copies variable-size elements into caller-owned values" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 64 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(8);
+    const VectorType = VariableVectorType(Bytes, 2);
+    var source = VectorType.default_value;
+    defer VectorType.value.deinit(allocator, &source);
+    try source[1].appendSlice(allocator, &[_]u8{ 3, 4, 5 });
+
+    var view = try VectorType.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+
+    var value = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &value);
+    try view.getValueAlloc(allocator, 1, &value);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 3, 4, 5 }, value.items);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValueAlloc(allocator, 2, &value));
 }
 
 test "TreeView vector composite element set/get/commit" {
@@ -73,7 +94,7 @@ test "TreeView vector composite element set/get/commit" {
 
     var expected: VectorType.Type = .{ v0, replacement };
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 
     var roundtrip: VectorType.Type = undefined;
@@ -140,7 +161,7 @@ test "TreeView vector composite clearCache does not break subsequent commits" {
 
     var expected: VectorType.Type = .{ replacement, v1 };
     var expected_root: [32]u8 = undefined;
-    try VectorType.hashTreeRoot(&expected, &expected_root);
+    try VectorType.value.hashTreeRoot(&expected, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 }
 
@@ -168,7 +189,7 @@ test "ArrayCompositeTreeView - get and set" {
     var elem0 = try view.get(0);
     // no need to deinit elem0 as it's borrowed from view
     var bytes0: [Root32.fixed_size]u8 = undefined;
-    const bytes0_written = try elem0.serializeIntoBytes(&bytes0);
+    const bytes0_written = try elem0.toBytes(&bytes0);
     try std.testing.expectEqual(bytes0.len, bytes0_written);
     try std.testing.expectEqualSlices(u8, &value[0], &bytes0);
 
@@ -180,7 +201,7 @@ test "ArrayCompositeTreeView - get and set" {
     var elem1 = try view.get(1);
     // no need to deinit elem1 as it's borrowed from view
     var bytes1: [Root32.fixed_size]u8 = undefined;
-    const bytes1_written = try elem1.serializeIntoBytes(&bytes1);
+    const bytes1_written = try elem1.toBytes(&bytes1);
     try std.testing.expectEqual(bytes1.len, bytes1_written);
     try std.testing.expectEqualSlices(u8, &new_val, &bytes1);
 }

@@ -61,12 +61,12 @@ describe("api - validator - produceAttestationData", () => {
       GLOAS_FORK_EPOCH: 0,
     });
 
-    function setup(config = modules.config, headStatus = ExecutionStatus.Syncing): void {
+    function setup(config = modules.config, headStatus = ExecutionStatus.Syncing, currentSlot = headSlot + 1): void {
       modules = getApiTestModules({config});
       modules.config = config;
       api = getValidatorApi(defaultApiOptions, modules);
 
-      vi.spyOn(modules.chain.clock, "currentSlot", "get").mockReturnValue(headSlot + 1);
+      vi.spyOn(modules.chain.clock, "currentSlot", "get").mockReturnValue(currentSlot);
       vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Synced);
       modules.chain.getHeadState.mockReturnValue({
         slot: headSlot,
@@ -119,6 +119,25 @@ describe("api - validator - produceAttestationData", () => {
       } as ProtoBlock);
 
       const {data} = await api.produceAttestationData({committeeIndex: 0, slot: headSlot + 1});
+      if (data instanceof Uint8Array) {
+        throw Error("Expected attestation data object");
+      }
+      expect(data.index).toBe(1);
+      expect(toRootHex(data.beaconBlockRoot)).toBe(toRootHex(headRoot));
+    });
+
+    it("Should vote index 1 for a Fulu head at a Gloas slot", async () => {
+      const slot = 2 * SLOTS_PER_EPOCH;
+      setup(createChainForkConfig({...gloasConfig, GLOAS_FORK_EPOCH: 2}), ExecutionStatus.Valid, slot);
+      modules.forkChoice.getCanonicalBlockByRoot.mockReturnValue({
+        slot: headSlot,
+        blockRoot: toRootHex(headRoot),
+        parentBlockHash: null,
+        payloadStatus: PayloadStatus.FULL,
+        executionStatus: ExecutionStatus.Valid,
+      } as ProtoBlock);
+
+      const {data} = await api.produceAttestationData({committeeIndex: 0, slot});
       if (data instanceof Uint8Array) {
         throw Error("Expected attestation data object");
       }

@@ -15,6 +15,10 @@ describe("NativeForkChoice onBlock", () => {
   const state = {
     currentJustifiedCheckpoint: genesisCheckpoint,
     finalizedCheckpoint: genesisCheckpoint,
+    computeUnrealizedCheckpoints: () => ({
+      justifiedCheckpoint: genesisCheckpoint,
+      finalizedCheckpoint: genesisCheckpoint,
+    }),
     getBlockRootAtSlot: () => genesisRoot,
     validatorCount: VALIDATOR_COUNT,
   } as unknown as IBeaconStateView;
@@ -51,13 +55,17 @@ describe("NativeForkChoice onBlock", () => {
     return block;
   }
 
-  function importBlock(forkChoice: NativeForkChoice, block: ReturnType<typeof gloasBlock>) {
+  function importBlock(
+    forkChoice: NativeForkChoice,
+    block: ReturnType<typeof gloasBlock>,
+    callerSlot: Slot = block.slot
+  ) {
     return forkChoice.onBlock(
       block,
       state,
       0,
       0,
-      block.slot,
+      callerSlot,
       ExecutionStatus.Syncing,
       DataAvailabilityStatus.Available
     );
@@ -82,5 +90,15 @@ describe("NativeForkChoice onBlock", () => {
     const child = importBlock(forkChoice, gloasBlock(genesisSlot + 2, fromHexString(parentRoot), parentPayload));
     expect(child.executionStatus).toBe(ExecutionStatus.Valid);
     expect(child).toEqual(forkChoice.getBlockHexDefaultStatus(child.blockRoot));
+  });
+
+  it("measures importedTimely against the store clock, not the caller's slot", () => {
+    const storeSlot = newForkChoice().getTime();
+
+    const current = gloasBlock(storeSlot, genesisRoot, anchorParentPayload);
+    expect(importBlock(newForkChoice(), current, storeSlot - 1).importedTimely).toBe(true);
+
+    const past = gloasBlock(storeSlot - 1, genesisRoot, anchorParentPayload);
+    expect(importBlock(newForkChoice(), past, storeSlot - 1).importedTimely).toBe(false);
   });
 });
