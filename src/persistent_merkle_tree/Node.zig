@@ -199,7 +199,7 @@ inline fn unpackRight(p: u64) Id {
 
 /// Reinterpret a `payload` as a heap pointer (chunked_leaf / container_struct).
 inline fn payloadAsPtr(p: u64) *anyopaque {
-    return @ptrFromInt(p);
+    return @ptrFromInt(@as(usize, @intCast(p)));
 }
 
 /// Encode a heap pointer as a `payload` value.
@@ -280,7 +280,7 @@ pub const Pool = struct {
     pub const InitOptions = struct {
         page_allocator: Allocator = std.heap.page_allocator,
         // Pure-Zig default keeps the pool libc-free; hot paths pin c_allocator.
-        allocator: Allocator = std.heap.smp_allocator,
+        allocator: Allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator,
         /// Usable user slots. The zero-hash sentinels are allocated in addition.
         pool_size: u32,
     };
