@@ -593,17 +593,17 @@ test "metrics export cumulative discovery lookups and datagram rejections" {
     coordinator.counters.lookup_time.observe(7_500);
     const d = @import("discv5");
     coordinator.datagram_rejections[@backingInt(d.types.RejectReason.invalid_handshake)] = 3;
-    _ = coordinator.consume(&.{ .datagram = .{ .rejected = .record_admission_limited } }, &.{}, &.{});
-    _ = coordinator.consume(&.{ .datagram = .{ .rejected = .admission_limited } }, &.{}, &.{});
+    _ = coordinator.consume(&.{ .datagram = .{ .rejected = .invalid_record } }, &.{});
+    _ = coordinator.consume(&.{ .datagram = .{ .rejected = .admission_limited } }, &.{});
     const output = try f.render();
     try contains(output, "lodestar_discovery_find_node_query_requests_total{action=\"start\"} 5\n");
     try contains(output, "lodestar_discovery_find_node_query_time_seconds_count 2\n");
     try contains(output, "lodestar_discovery_find_node_query_time_seconds_sum 10\n");
     try contains(output, "lodestar_discovery_find_node_query_time_seconds_bucket{le=\"5\"} 1\n");
     try contains(output, "lodestar_discovery_datagram_rejections_total{stage=\"handshake\",reason=\"invalid_handshake\"} 3\n");
-    try contains(output, "lodestar_discovery_datagram_rejections_total{stage=\"record\",reason=\"record_admission_limited\"} 1\n");
+    try contains(output, "lodestar_discovery_datagram_rejections_total{stage=\"record\",reason=\"invalid_record\"} 1\n");
     try contains(output, "lodestar_discovery_datagram_rejections_total{stage=\"admission\",reason=\"admission_limited\"} 1\n");
-    try contains(output, "lodestar_discovery_datagram_rejections_total{stage=\"record\",reason=\"invalid_record\"} 0\n");
+    try contains(output, "lodestar_discovery_datagram_rejections_total{stage=\"message\",reason=\"malformed_message\"} 0\n");
     try contains(try f.render(), "lodestar_discovery_find_node_query_requests_total{action=\"start\"} 5\n");
     try contains(try f.render(), "lodestar_discovery_find_node_query_time_seconds_count 2\n");
 }

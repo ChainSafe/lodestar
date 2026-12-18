@@ -23,7 +23,7 @@ const Peers = struct {
             var sockets = try SocketPair.bind(std.testing.io, .{ .ip4 = .{ .bytes = .{ 127, 1, @intCast(i), 1 }, .port = 0 } });
             errdefer sockets.close(std.testing.io);
             const record = try d.identity.enr.Record.initTrusted(&key, 1, d.types.Address.fromNetwork(sockets.primary().address));
-            try node.init(std.testing.allocator, sockets, key, record, .{});
+            try node.init(std.testing.allocator, std.testing.io, sockets, key, record, .{});
             initialized += 1;
         }
         return .{ .nodes = nodes };
@@ -34,24 +34,25 @@ const Peers = struct {
     }
     fn observe(self: *Peers, node: *NetworkCore, peers: usize, id: u8) !void {
         const owner = node.discovery.?;
+        // These direct PINGs drive the quorum one voter at a time. A concurrent
+        // revalidation could otherwise reserve a peer or contribute a separate vote.
+        for (&owner.transport.engine.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
         for (self.nodes[0..peers]) |*remote| {
             const record = remote.engine.localRecord();
             const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = remote.sockets.localAddress() };
-            const now_ms = try d.Transport.monotonicMilliseconds(std.testing.io);
-            const handle = try owner.transport.startCall(std.testing.io, peer, record, &.{ .ping = .{
+            const now_ms = d.Transport.monotonicMilliseconds(std.testing.io);
+            try owner.transport.startCall(std.testing.io, peer, record, &.{ .ping = .{
                 .request_id = try .init(&.{id}),
                 .enr_sequence = node.localRecord().?.sequence,
             } }, now_ms);
-            if (owner.storage.observations.canProbe(&peer, now_ms)) owner.storage.observations.attempted(&peer, handle, now_ms);
-            var expired: [d.CallTable.capacity_max]d.CallTable.Expired = undefined;
             var completed = false;
             for (0..100) |_| {
                 const now = try Now.read(std.testing.io);
-                const response = try d.driver.step(remote, std.testing.io, &expired, .{ .deadline = now.monotonic, .wait_max = .fromMilliseconds(10) });
+                const response = try d.driver.step(remote, std.testing.io, .{ .deadline = now.monotonic, .wait_max = .fromMilliseconds(10) });
                 if (response.failure) |failure| return failure.cause;
                 const result = driver.step(node, std.testing.io, now, .{}, .deadlineOnly(time.optionalMilliseconds(now.millis())));
                 if (result.failure) |err| return err;
-                if (owner.transport.engine.calls.count() == 0) {
+                if (!owner.transport.engine.calls.isPeerBusy(&peer.node_id)) {
                     completed = true;
                     break;
                 }
@@ -75,6 +76,8 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
+    const policy = node.discovery.?.transport.engine.config.address_votes;
+    try std.testing.expect(policy[0].enabled and !policy[1].enabled);
     try std.testing.expect(node.localRecord().?.ip4 == null);
     const initial = node.localRecord().?.sequence;
     try peers.observe(&node, 9, 1);
@@ -117,6 +120,27 @@ test "failed learned endpoint publication preserves the previous ENR and Identif
     try std.testing.expectEqualSlices(u8, before.slice(), node.localRecord().?.slice());
     try std.testing.expectEqualDeep(identify, node.protocols.identify.local);
     try std.testing.expect(node.advertisementEndpoints().?.ip4 == null);
+}
+
+test "discovery enables address votes only for unpinned listeners and preserves fixed UDP ports" {
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{95}));
+    for (0..2) |pinned| {
+        var opts = core_test.networkOptions(&key);
+        opts.startup.bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } };
+        opts.startup.discovery = .{ .bind = opts.startup.bind, .fixed = .{
+            .ip4 = if (pinned == 0) .{ 127, 0, 0, 1 } else null,
+            .ip6 = if (pinned == 1) std.Io.net.Ip6Address.loopback(0).bytes else null,
+            .udp = 19001,
+            .udp6 = 19002,
+        } };
+        var node: NetworkCore = undefined;
+        try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
+        defer node.deinit(std.testing.io);
+        const policy = node.discovery.?.transport.engine.config.address_votes;
+        try std.testing.expect(!policy[pinned].enabled);
+        try std.testing.expect(policy[1 - pinned].enabled);
+        try std.testing.expectEqual(@as(?u16, if (pinned == 0) 19002 else 19001), policy[1 - pinned].fixed_port);
+    }
 }
 
 test "core constructs complete dual-family Identify with existing address precedence" {
