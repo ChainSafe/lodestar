@@ -6,6 +6,10 @@
 // have CPUID-based runtime dispatch to fall back on CPUs without AVX support
 // (e.g. Intel Atom/Celeron).
 //
+// The arm64 Linux binaries get the same check for the AES, SHA-1 and SHA-2
+// extensions, which ARMv8 does not require (e.g. Raspberry Pi 4). There the
+// runtime dispatch reads the CPU features with getauxval.
+//
 // Catches issues like https://github.com/ChainSafe/lodestar/issues/9042
 // where a dependency was compiled with hard-coded -C target-feature=+avx2.
 
@@ -36,6 +40,10 @@ const knownMissingTargets = new Set([
 
 const vexInstructionPattern =
   /\b(vmov|vadd|vsub|vmul|vdiv|vxor|vpxor|vpand|vpor|vpcmp|vshuf|vperm|vbroadcast|vinsert|vextract|vzero|vfmadd|vfmsub|vfnmadd|vfnmsub|vcvt|vpack|vpunpck|vpalign|vblend|vround|vtest|vptest)[a-z]*\b/;
+
+// PMULL is left out: objdump prints the baseline NEON polynomial multiply with the same mnemonic.
+const armCryptoInstructionPattern =
+  /\t(?:aes(?:e|d|mc|imc)|sha1(?:c|p|m|h|su0|su1)|sha256(?:h2?|su[01])|sha512(?:h2?|su[01]))\t/;
 
 function resolveManifest(fromDir, packageName) {
   let currentDir = fromDir;
@@ -72,7 +80,7 @@ function findNodeFiles(dir, baseDir = dir) {
   return files;
 }
 
-function collectLinuxX64Binaries(dir, binaryFiles) {
+function collectLinuxBinaries(dir, x64BinaryFiles, arm64BinaryFiles) {
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
     if (entry.name === "node_modules") {
       continue;
@@ -80,18 +88,23 @@ function collectLinuxX64Binaries(dir, binaryFiles) {
 
     const entryPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      collectLinuxX64Binaries(entryPath, binaryFiles);
+      collectLinuxBinaries(entryPath, x64BinaryFiles, arm64BinaryFiles);
     } else if (entry.isFile() && entry.name.endsWith(".node")) {
       const normalizedPath = entryPath.split(path.sep).join("/");
       const isBundledPrebuild = normalizedPath.includes("/prebuilds/");
       const isLinuxX64Prebuild = normalizedPath.includes("/prebuilds/linux-x64/");
       const isTargetPackage = /(?:linux-x64-(?:gnu|musl)|x86_64-unknown-linux-(?:gnu|musl))/.test(normalizedPath);
+      const isLinuxArm64 =
+        normalizedPath.includes("/prebuilds/linux-arm64/") ||
+        /(?:linux-arm64-(?:gnu|musl)|aarch64-unknown-linux-(?:gnu|musl))/.test(normalizedPath);
       const isOtherTargetPackage = /(?:darwin|win32|windows|linux-(?:arm64|aarch64)|aarch64-(?:apple|unknown))/.test(
         normalizedPath
       );
 
-      if (isLinuxX64Prebuild || isTargetPackage || (!isBundledPrebuild && !isOtherTargetPackage)) {
-        binaryFiles.add(fs.realpathSync(entryPath));
+      if (isLinuxArm64) {
+        arm64BinaryFiles.add(fs.realpathSync(entryPath));
+      } else if (isLinuxX64Prebuild || isTargetPackage || (!isBundledPrebuild && !isOtherTargetPackage)) {
+        x64BinaryFiles.add(fs.realpathSync(entryPath));
       }
     }
   }
@@ -167,6 +180,7 @@ function validateNativePackageTargets(manifest, prebuildFiles) {
 function checkNativeTargetCoverage() {
   const visited = new Set();
   const binaryFiles = new Set();
+  const arm64BinaryFiles = new Set();
   let errorCount = 0;
   let nativePackageCount = 0;
 
@@ -182,7 +196,7 @@ function checkNativeTargetCoverage() {
     const dependencies = manifest.dependencies ?? {};
     const optionalDependencies = manifest.optionalDependencies ?? {};
     const prebuildFiles = findNodeFiles(path.join(manifestDir, "prebuilds"));
-    collectLinuxX64Binaries(manifestDir, binaryFiles);
+    collectLinuxBinaries(manifestDir, binaryFiles, arm64BinaryFiles);
 
     const validation = validateNativePackageTargets(manifest, prebuildFiles);
     if (validation.isNativePackage) {
@@ -255,7 +269,11 @@ function checkNativeTargetCoverage() {
     errorCount++;
   }
 
-  return {success: errorCount === 0, binaryFiles: [...binaryFiles].sort()};
+  return {
+    success: errorCount === 0,
+    binaryFiles: [...binaryFiles].sort(),
+    arm64BinaryFiles: [...arm64BinaryFiles].sort(),
+  };
 }
 
 function countMatchingLines(disassembly, pattern) {
@@ -280,8 +298,8 @@ function getBinaryName(binaryFile) {
   return relativePath.replace(/\/[^/]*\.node$/, "");
 }
 
-function disassemble(binaryFile) {
-  const result = spawnSync("objdump", ["-d", binaryFile], {
+function runObjdump(flag, binaryFile) {
+  const result = spawnSync("objdump", [flag, binaryFile], {
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -294,6 +312,41 @@ function disassemble(binaryFile) {
   }
 
   return {disassembly: result.stdout, error: null};
+}
+
+function disassemble(binaryFile) {
+  return runObjdump("-d", binaryFile);
+}
+
+function checkArm64Portability(binaryFiles) {
+  let success = true;
+  for (const binaryFile of binaryFiles) {
+    const name = getBinaryName(binaryFile);
+    const code = runObjdump("-d", binaryFile);
+    const dynamicSymbols = runObjdump("-T", binaryFile);
+    const error = code.error ?? dynamicSymbols.error;
+    if (error !== null) {
+      console.log(`FAIL: ${name}`);
+      console.log(`   Unable to read binary with objdump: ${error}`);
+      success = false;
+      continue;
+    }
+
+    const cryptoCount = countMatchingLines(code.disassembly, armCryptoInstructionPattern);
+    const readsCpuFeatures = /\*UND\*.*\bgetauxval\b/.test(dynamicSymbols.disassembly);
+    if (cryptoCount > 0 && !readsCpuFeatures) {
+      console.log(`FAIL: ${name}`);
+      console.log(`   ${cryptoCount} AES/SHA extension instructions, no getauxval import`);
+      console.log("   Binary will crash with SIGILL on CPUs without the extensions (e.g. Raspberry Pi 4)");
+      success = false;
+    } else if (cryptoCount > 0) {
+      console.log(`OK:   ${name} (${cryptoCount} AES/SHA extension insns, imports getauxval)`);
+    } else {
+      console.log(`OK:   ${name} (no AES/SHA extensions)`);
+    }
+  }
+
+  return {success};
 }
 
 function checkCpuPortability(binaryFiles, disassembleBinary = disassemble) {
@@ -358,18 +411,24 @@ function main() {
     console.log("");
 
     const cpuPortability = checkCpuPortability(targetCoverage.binaryFiles);
-    cpuPortabilitySuccess = cpuPortability.success;
+    const arm64Portability = checkArm64Portability(targetCoverage.arm64BinaryFiles);
+    cpuPortabilitySuccess = cpuPortability.success && arm64Portability.success;
 
     if (cpuPortability.found) {
       console.log("");
-      if (cpuPortability.success) {
+      if (cpuPortabilitySuccess) {
         console.log("All native modules have proper CPU feature detection");
-      } else {
+      } else if (!cpuPortability.success) {
         console.log("");
         console.log("Some native modules use AVX without runtime CPU detection.");
         console.log("These will crash with SIGILL (exit code 132) on CPUs without AVX support.");
         console.log("See: https://github.com/ChainSafe/lodestar/issues/9042");
       }
+    }
+    if (!arm64Portability.success) {
+      console.log("");
+      console.log("Some arm64 native modules use AES/SHA extensions without runtime CPU detection,");
+      console.log("or objdump could not read them (it needs aarch64 support, e.g. binutils-multiarch).");
     }
   }
 
