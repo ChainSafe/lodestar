@@ -1685,7 +1685,8 @@ export function getValidatorApi(
       const pubkeys = getPubkeysForIndices(state, indexes);
 
       const duties: routes.validator.ProposerDuty[] = [];
-      for (let i = 0; i < SLOTS_PER_EPOCH; i++) {
+      // The genesis block is not proposed. Keep the original offsets into the proposer lookahead.
+      for (let i = startSlot === GENESIS_SLOT ? 1 : 0; i < SLOTS_PER_EPOCH; i++) {
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
