@@ -1,7 +1,6 @@
 //! Owns inbound admission ordering and promotion; Server owns wire progress and ReqResp settles
 //! every slot transition. Each Server embeds its one admission record; no slot table is mirrored.
 const std = @import("std");
-const RequestIO = @import("RequestIO.zig");
 const ReqResp = @import("ReqResp.zig");
 const Server = @import("Server.zig");
 const admission = @import("admission.zig");
@@ -133,7 +132,6 @@ pub fn accept(self: *InboundAdmission, owner: *ReqResp, engine: *Engine, stream:
     try owner.validateTransportCapacity(engine);
     if (stream.conn.index >= owner.options.connections) return error.InvalidCapacity;
     const identity = engine.peerId(stream.conn) orelse return error.StaleHandle;
-    if (ready.leftover.len > RequestIO.read_buffer_length) return error.InvalidHandoff;
     const which = switch (ready.protocol) {
         .reqresp => |which| which,
         else => return error.UnknownProtocol,
@@ -157,7 +155,6 @@ pub fn accept(self: *InboundAdmission, owner: *ReqResp, engine: *Engine, stream:
         return error.SlotsExhausted;
     };
     const slot = &owner.inbound[index];
-    if (ready.leftover.len > slot.receive.read.len) return error.InvalidHandoff;
     const request_sink = slot.receive.sink;
     assert(request_sink.len >= bounds.request_max);
     // A responder rate-limits by withholding its response, never by closing the stream, so a

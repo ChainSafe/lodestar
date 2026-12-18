@@ -100,7 +100,6 @@ pub const AcceptError = error{
     ProtocolConcurrency,
     InvalidCapacity,
     StaleHandle,
-    InvalidHandoff,
     SlotsExhausted,
     ConnectionSlotsExhausted,
     UnknownProtocol,
