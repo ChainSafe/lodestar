@@ -93,12 +93,6 @@ pub const Transport = struct {
         backlog: bool = false,
     };
 
-    pub const AdvanceResult = struct {
-        progress: Progress,
-        cancelled: bool = false,
-        failure: ?AdvanceError = null,
-    };
-
     pub const Counters = struct {
         received_bytes: u64 = 0,
         sent_bytes: u64 = 0,
@@ -201,33 +195,6 @@ pub const Transport = struct {
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
         }
         return handle;
-    }
-
-    pub const Input = struct {
-        now: Engine.Now,
-        ready: [2]bool = @splat(false),
-        cancelled: bool = false,
-    };
-
-    /// Uses the same receive/process/flush ordering as NetworkCore. Events caused by
-    /// flush remain pending for the next turn. Consume event borrows before advancing again.
-    pub fn advance(self: *Transport, io: std.Io, input: Input, events: []Engine.Event) AdvanceResult {
-        const now = input.now;
-        self.engine.releaseReported();
-        var result = Progress{ .now = now };
-        var cancelled = input.cancelled;
-        var failure: ?AdvanceError = if (cancelled) error.Canceled else null;
-        if (!cancelled) self.receive(io, &result, input.ready) catch |err| {
-            cancelled = cancelled or err == error.Canceled;
-            failure = failure orelse err;
-        };
-        result.events = self.process(now, events);
-        result.events_pending = self.engine.eventsPending();
-        if (!cancelled) self.flush(io, now, &result) catch |err| {
-            cancelled = true;
-            failure = failure orelse err;
-        };
-        return .{ .progress = result, .cancelled = cancelled, .failure = failure };
     }
 
     /// Non-blocking drain of the QUIC sockets into the engine, up to the receive budget. Reads
@@ -361,10 +328,6 @@ pub const Transport = struct {
             begin = end;
         }
         return first;
-    }
-
-    pub fn schedule(self: *const Transport, event_capacity: usize) types.Schedule {
-        return self.engine.schedule(event_capacity);
     }
 
     fn receivePacket(self: *Transport, io: std.Io, result: *Progress, datagram: *const SocketPair.Datagram) AdvanceError!void {
