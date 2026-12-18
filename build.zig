@@ -35,6 +35,9 @@ pub fn build(b: *std.Build) !void {
     b.step("spec-test-version", "Print the pinned spec test cache key").dependOn(&print_spec_test_version.step);
 
     configureEreVerifier(b, result);
+    configureVerification(b, result, "verify", "Check Zig invariants with Owi (-- --list, --filter=NAME or --replay=FILE)");
+    configureVerification(b, result, "verify:extended", "Include slower Zig verification checks");
+    configureVerification(b, result, "verify:test", "Test the Zig verification workflow");
 }
 
 /// `LODESTAR_TEST_DATA_DIR` moves the downloaded spec tests and era files out of the checkout so
@@ -77,4 +80,51 @@ fn configureEreVerifier(b: *std.Build, result: zbuild.BuildResult) void {
         const install = b.addInstallLibFile(dylib, "libere_verifier_c.dylib");
         b.top_level_steps.get("build-lib:bindings").?.step.dependOn(&install.step);
     }
+}
+
+fn configureVerification(b: *std.Build, result: zbuild.BuildResult, comptime step: []const u8, description: []const u8) void {
+    const suite_path = if (std.mem.eql(u8, step, "verify:test")) "scripts/verify/test/fixtures.zig" else "test/verify/root.zig";
+    const options = b.addOptions();
+    options.addOption(bool, "extended", std.mem.eql(u8, step, "verify:extended"));
+
+    const run = b.addSystemCommand(&.{"node"});
+    run.addFileArg(b.path("scripts/verify/run.mjs"));
+    run.addArgs(&.{ step, @import("builtin").zig_version_string });
+    inline for (.{ true, false }) |wasm| {
+        const root = b.createModule(.{
+            .root_source_file = b.path(if (wasm) "scripts/verify/wasm.zig" else "scripts/verify/native.zig"),
+            .target = if (wasm) b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }) else b.graph.host,
+            .optimize = if (wasm) .safe else .debug,
+            .strip = wasm,
+        });
+        const proof = b.createModule(.{ .root_source_file = b.path("scripts/verify/proof.zig") });
+        const suite = b.createModule(.{ .root_source_file = b.path(suite_path) });
+        root.addImport("proof", proof);
+        root.addImport("suite", suite);
+        root.addImport("build_options", result.optionsModule("build_options").?);
+        suite.addImport("proof", proof);
+        suite.addOptions("suite_options", options);
+        // Reuse Lodestar's module roots and import edges with the verifier's target
+        // and safety mode. Lazy analysis stops at unused native dependencies.
+        const names = std.meta.fieldNames(@TypeOf(@import("build.zig.zon").modules));
+        suite.addImport("build_options", result.optionsModule("build_options").?);
+        for (names) |name| {
+            const source = result.module(name).?.root_source_file;
+            suite.addImport(name, b.createModule(.{ .root_source_file = source }));
+        }
+        for (names) |name| {
+            const module = suite.import_table.get(name).?;
+            for (result.module(name).?.import_table.keys()) |dep| {
+                if (suite.import_table.get(dep)) |import| module.addImport(dep, import);
+            }
+        }
+        const exe = b.addExecutable(.{ .name = if (wasm) "properties" else "replay", .root_module = root });
+        if (wasm) {
+            exe.entry = .disabled;
+            exe.rdynamic = true;
+        }
+        run.addArtifactArg(exe);
+    }
+    run.addPassthruArgs();
+    b.step(step, description).dependOn(&run.step);
 }
