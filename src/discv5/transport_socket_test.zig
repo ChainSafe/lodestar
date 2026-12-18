@@ -28,7 +28,7 @@ test "revalidation passes a member that answers through Transport" {
     test_support.pauseRevalidation(&pair.transport_a.engine);
     try waitForDatagram(pair.transport_b.sockets.primary());
     const answered = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
+    try std.testing.expect(answered.datagram.accepted == .request);
     try waitForDatagram(pair.transport_a.sockets.primary());
     const completed = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(completed.datagram.accepted.response.response == .pong);
@@ -55,7 +55,7 @@ test "transport completes a cold call through challenge and handshake" {
     try std.testing.expect((try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
     try waitForDatagram(pair.transport_b.sockets.primary());
     const request_step = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), request_step.datagram.accepted.answered);
+    try std.testing.expect(request_step.datagram.accepted == .request);
     try waitForDatagram(pair.transport_a.sockets.primary());
     const response_step = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(response_step.datagram.accepted.response.response == .pong);
@@ -75,7 +75,7 @@ test "transport answers TALKREQ with an empty TALKRESP" {
     } };
     try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
     const answered = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
+    try std.testing.expect(answered.datagram.accepted == .request);
     const completed = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqualSlices(u8, request.talk_request.request_id.slice(), completed.datagram.accepted.response.response.talk_response.request_id.slice());
     try std.testing.expectEqual(@as(usize, 0), completed.datagram.accepted.response.response.talk_response.response.len);
@@ -103,7 +103,7 @@ test "transport releases a malformed datagram before the next step" {
     } };
     try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, Transport.monotonicMilliseconds(std.testing.io));
     const answered = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
-    try std.testing.expectEqual(@as(u8, 1), answered.datagram.accepted.answered);
+    try std.testing.expect(answered.datagram.accepted == .request);
     const completed = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqualSlices(u8, request.ping.request_id.slice(), completed.datagram.accepted.response.response.pong.request_id.slice());
 }
@@ -131,7 +131,7 @@ test "transport drops replies its destination refuses and keeps the step's expir
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle } };
         const result = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
-        try std.testing.expect(if (established) result.datagram.accepted.answered == 0 else result.datagram.accepted == .handshake);
+        try std.testing.expect(if (established) result.datagram.accepted == .request else result.datagram.accepted == .handshake);
         try std.testing.expectEqual(@as(usize, 1), host.send_calls);
         try std.testing.expectEqual(@as(usize, 1), result.expired_calls);
     }

@@ -49,7 +49,7 @@ const Node = struct {
             .accepted => |*accepted| {
                 log.debug("accepted now_ms={d} outcome={s}", .{ result.now_ms, @tagName(accepted.*) });
                 switch (accepted.*) {
-                    .handshake, .answered => {},
+                    .handshake, .request => {},
                     .response => |*response| logResponse(response, result.now_ms),
                     .call_failed => |*failed| logCallFailed(failed, result.now_ms),
                 }

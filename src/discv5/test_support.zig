@@ -14,6 +14,7 @@ pub const ManualIo = struct {
     receive_failure: ?std.Io.Batch.AwaitConcurrentError = null,
     datagram: ?struct { from: types.Address, bytes: []const u8, truncated: bool = false } = null,
     poll_ms: ?i64 = null,
+    sent_packets: usize = 0,
 
     pub fn io(self: *ManualIo) std.Io {
         const vtable = comptime blk: {
@@ -66,6 +67,8 @@ pub const ManualIo = struct {
 
     fn send(context: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
         if (operation != .net_send) return std.Io.failingOperate(context, operation);
+        const self: *ManualIo = @ptrCast(@alignCast(context.?));
+        self.sent_packets += operation.net_send.messages.len;
         return .{ .net_send = .{ null, operation.net_send.messages.len } };
     }
 

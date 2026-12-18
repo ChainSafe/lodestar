@@ -95,7 +95,7 @@ test "a wildcard node answers every packet from the address its request was sent
     try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
     try std.testing.expect(result.datagram.accepted == .handshake);
     _ = try nodes.step(io, 1, &result);
-    try std.testing.expectEqual(@as(u8, 1), result.datagram.accepted.answered);
+    try std.testing.expect(result.datagram.accepted == .request);
     try std.testing.expectEqualDeep(local, (try nodes.step(io, 0, &result)).from);
     try std.testing.expect(result.datagram.accepted.response.response == .pong);
 }

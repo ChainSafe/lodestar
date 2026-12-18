@@ -53,7 +53,7 @@ test "transport authenticates ordinary traffic before admission" {
     var host = fault_io{ .base = setup_io.io() };
     const received = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(received.failure == null);
-    try std.testing.expectEqual(@as(u8, 1), received.datagram.accepted.answered);
+    try std.testing.expect(received.datagram.accepted == .request);
     try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
     try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 
@@ -65,7 +65,7 @@ test "transport authenticates ordinary traffic before admission" {
     try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 }
 
-test "transport reports no packets for a request it fails to answer" {
+test "transport reports a process failure when answering a request fails" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, true);
@@ -79,7 +79,9 @@ test "transport reports no packets for a request it fails to answer" {
     const result = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.process, result.failure.?.stage);
-    try std.testing.expectEqual(@as(u8, 0), result.datagram.accepted.answered);
+    try std.testing.expect(result.datagram.accepted == .request);
+    try std.testing.expectEqual(@as(usize, 1), host.send_calls);
+    try std.testing.expectEqual(@as(usize, 0), setup_io.sent_packets);
 }
 
 test "transport reports truncation alongside already produced expiries" {
@@ -280,7 +282,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..handshake.accepted.packet_length] };
     const authenticated = try driver.step(&pair.transport_b, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(authenticated.failure == null);
-    try std.testing.expectEqual(@as(u8, 1), authenticated.datagram.accepted.answered);
+    try std.testing.expect(authenticated.datagram.accepted == .request);
 }
 
 test "transport seeds once and leaves sockets with the caller if seeding fails" {
