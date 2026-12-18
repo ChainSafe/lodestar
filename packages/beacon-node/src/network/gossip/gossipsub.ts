@@ -199,6 +199,10 @@ export class Eth2Gossipsub {
       maxInboundDataLength: getMaxInboundDataLength(config),
       // serialize message once and send to all peers when publishing
       batchPublish: true,
+      // mesh tags rewrite the peer store record on every graft and prune of every topic, which contributed to a
+      // network thread stall of over a second when leaving the previous fork's topics. The peer manager does not use
+      // them, libp2p only weighs them when pruning above its own connection limit
+      tagMeshPeers: false,
       // if this is false, only publish to mesh peers. If there is not enough GOSSIP_D mesh peers,
       // publish to some more topic peers to make sure we always publish to at least GOSSIP_D peers
       floodPublish: !opts?.disableFloodPublish,
