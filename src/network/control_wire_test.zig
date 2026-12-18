@@ -146,14 +146,11 @@ test "control wire Ping and Goodbye use independent exact uint64 vectors" {
     };
     for (cases) |case| {
         var output: [9]u8 = @splat(0xab);
-        try std.testing.expectEqual(@as(usize, 8), try w.encodeScalar(case.value, &output));
+        w.encodeScalar(case.value, output[0..8]);
         try std.testing.expectEqualSlices(u8, &case.bytes, output[0..8]);
         try std.testing.expectEqual(@as(u8, 0xab), output[8]);
         try std.testing.expectEqual(case.value, try w.decodeScalar(&case.bytes));
         try std.testing.expectError(error.InvalidLength, w.decodeScalar(output[0..7]));
         try std.testing.expectError(error.InvalidLength, w.decodeScalar(&output));
-        const before = output;
-        try std.testing.expectError(error.BufferTooSmall, w.encodeScalar(case.value, output[0..7]));
-        try std.testing.expectEqualSlices(u8, &before, &output);
     }
 }
