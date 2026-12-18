@@ -1323,6 +1323,7 @@ export class BlockInputSync {
             return;
           case DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES:
             this.logger.debug("Downloaded block exceeds the attester slashing limit", logCtx, res.err);
+            this.metrics?.blockInputSync.downloadedBlocksError.inc();
             this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
             return;
         }
