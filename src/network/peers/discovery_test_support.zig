@@ -19,6 +19,7 @@ pub const Node = struct {
         fork: types.ForkContext = context,
         bootstrap: []const d.identity.enr.Record = &.{},
         discovery: discovery.Discovery.Options = .{},
+        address_votes: [2]d.Engine.AddressVotesPolicy = .{ .{}, .{} },
         bindings: SocketPair.Bindings = .{ .ip4 = .loopback(0) },
         alternate_ip4: ?[4]u8 = null,
     };
@@ -41,11 +42,12 @@ pub const Node = struct {
             .quic = quic,
         };
         const record = try adapter.build(&key, 1, &local, &options.fork);
-        const now = try d.Transport.monotonicMilliseconds(io);
-        try self.owner.initBound(std.testing.allocator, sockets, &key, &record, &options.fork, options.bootstrap, now, options.discovery, .{
+        const now = d.Transport.monotonicMilliseconds(io);
+        try self.owner.initBound(std.testing.allocator, io, sockets, &key, &record, &options.fork, options.bootstrap, now, options.discovery, .{
             .session_capacity = 8,
             .challenge_capacity = 8,
             .call_capacity = 8,
+            .address_votes = options.address_votes,
         });
         self.transport = &self.owner.transport;
     }

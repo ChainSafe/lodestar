@@ -82,7 +82,7 @@ pub const NetworkCore = struct {
         peers: []t.Event = &.{},
         application: []rr.ReqResp.Event = &.{},
     };
-    pub const OperationalError = Transport.AdvanceError || Transport.DialError || peers.Discovery.Error || wait.Error;
+    pub const OperationalError = Transport.AdvanceError || Transport.DialError || peers.Discovery.Error || wait.Error || error{ClockOutOfRange};
     pub const Counts = struct { peers: usize, application: usize };
     pub const Result = struct {
         counts: Counts = .{ .peers = 0, .application = 0 },
@@ -777,7 +777,7 @@ pub const NetworkCore = struct {
         owned.request(need.query()) catch unreachable;
         const candidates = &owned.candidates;
         var eligible: [2]bool = if (result.readiness.failure == null) result.readiness.discovery else @splat(true);
-        const progress = owned.advance(io, tick.millis(), &eligible, candidates) catch |err| peers.Discovery.Result{ .cancelled = err == error.Canceled, .failure = .{ .cause = err, .stage = .coordinator } };
+        const progress = owned.advance(io, tick.millis(), &eligible, candidates) catch |err| peers.Discovery.Result{ .cancelled = err == error.Canceled, .failure = .{ .cause = err, .stage = .outbound } };
         const endpoints = owned.learnedEndpoints(progress.learned);
         if (!std.meta.eql(endpoints, owned.endpoints)) {
             _ = self.updateLocalWithEndpoints(&self.peer_manager.local, self.fork_schedule, endpoints, tick) catch |err| {
