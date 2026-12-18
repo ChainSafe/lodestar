@@ -48,23 +48,20 @@ pub const Record = struct {
     ) Error!Record {
         if (!endpoint_value.isUsable()) return error.InvalidRecord;
         const public_key = crypto.compressedPublicKey(key_pair);
-
-        var content_buffer: [constants.enr_size_max]u8 = undefined;
-        var content_writer = rlp.Writer.init(&content_buffer);
-        const content = try content_writer.beginList();
-        try writeFields(&content_writer, sequence, endpoint_value, &public_key);
-        content_writer.finishList(content);
-        var digest: [32]u8 = undefined;
-        Keccak256.hash(content_writer.bytes(), &digest, .{});
-        const signature = try crypto.sign(&digest, key_pair);
-
-        var record_buffer: [constants.enr_size_max]u8 = undefined;
-        var record_writer = rlp.Writer.init(&record_buffer);
-        const record = try record_writer.beginList();
-        try record_writer.writeBytes(&signature);
-        try writeFields(&record_writer, sequence, endpoint_value, &public_key);
-        record_writer.finishList(record);
-        return fromSigned(record_writer.bytes(), key_pair);
+        return switch (endpoint_value) {
+            .ip4 => |address| initFieldsTrusted(key_pair, sequence, &.{
+                .{ .key = "id", .value = .{ .bytes = "v4" } },
+                .{ .key = "ip", .value = .{ .bytes = &address.octets } },
+                .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+                .{ .key = "udp", .value = .{ .uint = address.port } },
+            }),
+            .ip6 => |address| initFieldsTrusted(key_pair, sequence, &.{
+                .{ .key = "id", .value = .{ .bytes = "v4" } },
+                .{ .key = "ip6", .value = .{ .bytes = &address.octets } },
+                .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
+                .{ .key = "udp6", .value = .{ .uint = address.port } },
+            }),
+        };
     }
 
     /// Borrows a complete sorted field list, including id and secp256k1, for this call.
@@ -238,39 +235,6 @@ fn writeGenericFields(writer: *rlp.Writer, sequence: u64, fields: []const Field)
             .uint => |value| try writer.writeUint(value),
             .raw => |value| try writer.writeRawItem(value),
         }
-    }
-}
-
-fn writeFields(
-    writer: *rlp.Writer,
-    sequence: u64,
-    endpoint_value: types.Address,
-    public_key: *const [33]u8,
-) rlp.Error!void {
-    try writer.writeUint(sequence);
-    try writer.writeBytes("id");
-    try writer.writeBytes("v4");
-    switch (endpoint_value) {
-        .ip4 => |address| {
-            try writer.writeBytes("ip");
-            try writer.writeBytes(&address.octets);
-        },
-        .ip6 => |address| {
-            try writer.writeBytes("ip6");
-            try writer.writeBytes(&address.octets);
-        },
-    }
-    try writer.writeBytes("secp256k1");
-    try writer.writeBytes(public_key);
-    switch (endpoint_value) {
-        .ip4 => |address| {
-            try writer.writeBytes("udp");
-            try writer.writeUint(address.port);
-        },
-        .ip6 => |address| {
-            try writer.writeBytes("udp6");
-            try writer.writeUint(address.port);
-        },
     }
 }
 
