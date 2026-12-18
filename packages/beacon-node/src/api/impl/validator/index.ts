@@ -288,11 +288,9 @@ export function getValidatorApi(
       throw Error(`Requested slot ${slot} is in the future`);
     }
 
-    if (msToSlot > 0) {
-      await chain.clock.waitForSlot(slot);
-    }
-
-    // else, clock already in slot or slot is in the past
+    // Also if the slot already started, the clock timer may not have fired yet. Waiting on the clock processes the
+    // slot first, so fork choice applies the votes of the previous slot before the request is served
+    await chain.clock.waitForSlot(slot);
   }
 
   /**
