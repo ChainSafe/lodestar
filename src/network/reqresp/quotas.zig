@@ -1,3 +1,4 @@
+const std = @import("std");
 const Protocol = @import("protocol.zig").Protocol;
 const ForkSeq = @import("config").ForkSeq;
 const constants = @import("constants.zig");
@@ -9,8 +10,9 @@ pub const Quota = struct {
     tokens: u32,
     period_ms: u64,
 
+    /// The quota must already be validated, so its period is not zero.
     pub fn maximumDuring(self: Quota, duration_ms: u64) u128 {
-        return self.tokens + (@as(u128, self.tokens) * duration_ms + self.period_ms - 1) / self.period_ms;
+        return self.tokens + (std.math.divCeil(u128, @as(u128, self.tokens) * duration_ms, self.period_ms) catch unreachable);
     }
 };
 
