@@ -3,15 +3,14 @@ const Allocator = std.mem.Allocator;
 const hashing = @import("hashing");
 const Depth = hashing.Depth;
 const Node = @import("persistent_merkle_tree").Node;
-const Gindex = @import("persistent_merkle_tree").Gindex;
 const isBasicType = @import("../type/type_kind.zig").isBasicType;
 const isFixedType = @import("../type/type_kind.zig").isFixedType;
 
 const type_root = @import("../type/root.zig");
 const chunkDepth = type_root.chunkDepth;
 
-const tree_view_root = @import("root.zig");
 const CompositeChunks = @import("chunks.zig").CompositeChunks;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -48,6 +47,9 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
         const base_chunk_depth: Depth = @intCast(ST.chunk_depth);
         const chunk_depth: Depth = chunkDepth(Depth, base_chunk_depth, ST);
         const Chunks = CompositeChunks(ST, chunk_depth);
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -101,12 +103,6 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             return self.chunks.state.root.getRoot(self.chunks.state.pool);
         }
 
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
             try self.commit();
             try ST.tree.toValue(allocator, self.chunks.state.root, self.chunks.state.pool, out);
@@ -143,10 +139,19 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             return self.chunks.getReadonly(index);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+        pub fn getValue(self: *Self, index: usize, out: *ST.Element.Type) !void {
+            try self.checkIndex(index);
+            return self.chunks.getValue(index, out);
+        }
+
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+            try self.checkIndex(index);
+            return self.chunks.getValueAlloc(allocator, index, out);
+        }
+
+        fn checkIndex(self: *Self, index: usize) !void {
             const list_length = try self.length();
             if (index >= list_length) return error.IndexOutOfBounds;
-            return self.chunks.getValue(allocator, index, out);
         }
 
         /// Returns a fixed-size element and its root, including pending element changes.
@@ -219,10 +224,11 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             try self.push(child_view);
         }
 
-        /// Read-only iterator over committed elements. Pending `set`/`push`
-        /// writes are not visible — call `commit()` first if they matter.
+        /// Read-only iterator over committed elements. Commit before creating the iterator.
+        /// Every `next*` method returns null when exhausted.
         pub fn iteratorReadonly(self: *const Self, start_index: usize) ReadonlyIterator {
             std.debug.assert(self.chunks.state.changed.count() == 0);
+            std.debug.assert(self._len == self._orig_len);
             return ReadonlyIterator.init(self, start_index);
         }
 
@@ -246,10 +252,16 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
                 };
             }
 
-            /// Get the hash tree root of the next element without constructing a TreeView.
-            pub fn nextRoot(self: *ReadonlyIterator) !*const [32]u8 {
+            fn nextNode(self: *ReadonlyIterator) !?Node.Id {
+                if (self.elem_index >= self.tree_view._orig_len) return null;
                 const node = try self.depth_iterator.next();
                 self.elem_index += 1;
+                return node;
+            }
+
+            /// Get the hash tree root of the next element without constructing a TreeView.
+            pub fn nextRoot(self: *ReadonlyIterator) !?*const [32]u8 {
+                const node = try self.nextNode() orelse return null;
                 return node.getRoot(self.tree_view.chunks.state.pool);
             }
 
@@ -262,20 +274,18 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
                 nextValueAlloc;
 
             /// Inner function to get the next element as an SSZ value type.
-            fn nextValueFixed(self: *ReadonlyIterator) !ST.Element.Type {
-                const node = try self.depth_iterator.next();
+            fn nextValueFixed(self: *ReadonlyIterator) !?ST.Element.Type {
+                const node = try self.nextNode() orelse return null;
                 var value: ST.Element.Type = undefined;
                 try ST.Element.tree.toValue(node, self.tree_view.chunks.state.pool, &value);
-                self.elem_index += 1;
                 return value;
             }
 
-            pub fn nextValueWithRoot(self: *ReadonlyIterator) !Self.ValueWithRoot {
+            pub fn nextValueWithRoot(self: *ReadonlyIterator) !?Self.ValueWithRoot {
                 if (comptime !isFixedType(ST.Element)) @compileError("nextValueWithRoot requires a fixed-size element type");
-                const node = try self.depth_iterator.next();
+                const node = try self.nextNode() orelse return null;
                 var value: ST.Element.Type = undefined;
                 try ST.Element.tree.toValue(node, self.tree_view.chunks.state.pool, &value);
-                self.elem_index += 1;
                 return .{
                     .value = value,
                     .root = node.getRoot(self.tree_view.chunks.state.pool).*,
@@ -285,17 +295,16 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             /// Inner function to get the next element as an SSZ value type.
             ///
             /// Requires an allocator for `toValue`.
-            fn nextValueAlloc(self: *ReadonlyIterator, allocator: Allocator) !ST.Element.Type {
-                const node = try self.depth_iterator.next();
+            fn nextValueAlloc(self: *ReadonlyIterator, allocator: Allocator) !?ST.Element.Type {
+                const node = try self.nextNode() orelse return null;
                 // Variable-size elements: toValue reads `out` (it resizes embedded ArrayLists),
                 // so initialize it before the call.
                 var value = ST.Element.init;
-                errdefer if (comptime @hasDecl(ST.Element, "deinit")) {
-                    ST.Element.deinit(allocator, &value);
+                errdefer if (comptime @hasDecl(ST.Element.value, "deinit")) {
+                    ST.Element.value.deinit(allocator, &value);
                 };
 
                 try ST.Element.tree.toValue(allocator, node, self.tree_view.chunks.state.pool, &value);
-                self.elem_index += 1;
                 return value;
             }
 
@@ -307,12 +316,11 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
             /// The pointer is valid as long as the iterator's pool retains
             /// the node (CoW mutation invalidates it). Use only for
             /// transient read passes that don't mutate the list.
-            pub fn nextValuePtr(self: *ReadonlyIterator) !*const ST.Element.Type {
+            pub fn nextValuePtr(self: *ReadonlyIterator) !?*const ST.Element.Type {
                 if (comptime !@hasDecl(ST.Element.tree, "getValuePtr")) {
                     @compileError("nextValuePtr requires ST.Element to be a StructContainerType");
                 }
-                const node = try self.depth_iterator.next();
-                self.elem_index += 1;
+                const node = try self.nextNode() orelse return null;
                 return ST.Element.tree.getValuePtr(node, self.tree_view.chunks.state.pool);
             }
         };
@@ -386,9 +394,9 @@ pub fn ListCompositeTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.chunks.state.root, self.chunks.state.pool, out);
+            return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.

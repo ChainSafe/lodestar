@@ -25,6 +25,7 @@ import {
   SLOTS_PER_EPOCH,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostHeze,
 } from "@lodestar/params";
 import {
   EffectiveBalanceIncrements,
@@ -33,6 +34,7 @@ import {
   computeEndSlotAtEpoch,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
+  getBlobDataRetentionStartEpoch,
   getEffectiveBalancesFromStateBytes,
   isStatePostAltair,
   isStatePostElectra,
@@ -45,16 +47,19 @@ import {
   BlindedBeaconBlockBody,
   DataColumnSidecar,
   Epoch,
+  ExecutionPayloadEnvelope,
+  ExecutionRequests,
   Root,
   RootHex,
   SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadHeaderEnvelope,
   Slot,
   Status,
   UintNum64,
   ValidatorIndex,
   Wei,
   deneb,
-  gloas,
   isBlindedBeaconBlock,
   phase0,
   rewards,
@@ -266,6 +271,8 @@ export class BeaconChain implements IBeaconChain {
   private abortController = new AbortController();
   private processShutdownCallback: ProcessShutdownCallback;
   private _earliestAvailableSlot: Slot;
+  /** First slot from which data columns of the current custody groups are persisted */
+  private custodyUpdateSlot: Slot;
 
   get earliestAvailableSlot(): Slot {
     return this._earliestAvailableSlot;
@@ -276,6 +283,20 @@ export class BeaconChain implements IBeaconChain {
       this._earliestAvailableSlot = slot;
       this.emitter.emit(ChainEvent.updateStatus);
     }
+  }
+
+  /**
+   * What Status advertises as `earliest_available_slot`: the earliest slot from which the node holds the blocks
+   * and the data columns of all its custody groups, or the earliest available block once it holds all custody
+   * columns throughout the data column retention period
+   */
+  get earliestCustodiedSlot(): Slot {
+    const retentionStartSlot = computeStartSlotAtEpoch(
+      Math.max(getBlobDataRetentionStartEpoch(this.config, this.clock.currentEpoch), this.config.FULU_FORK_EPOCH)
+    );
+    return this.custodyUpdateSlot > retentionStartSlot
+      ? Math.max(this._earliestAvailableSlot, this.custodyUpdateSlot)
+      : this._earliestAvailableSlot;
   }
 
   constructor(
@@ -296,6 +317,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState,
       isAnchorStateFinalized,
       earliestAvailableSlot,
+      custodyUpdateSlot,
       executionEngine,
       executionBuilder,
       builderApiClientOpts,
@@ -316,6 +338,7 @@ export class BeaconChain implements IBeaconChain {
       anchorState: IBeaconStateView;
       isAnchorStateFinalized: boolean;
       earliestAvailableSlot: Slot;
+      custodyUpdateSlot?: Slot;
       executionEngine: IExecutionEngine;
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
@@ -350,7 +373,7 @@ export class BeaconChain implements IBeaconChain {
     this.syncContributionAndProofPool = new SyncContributionAndProofPool(config, clock, metrics, logger);
     this.executionPayloadBidPool = new ExecutionPayloadBidPool();
     this.payloadAttestationPool = new PayloadAttestationPool(config, clock, metrics);
-    this.opPool = new OpPool(config);
+    this.opPool = new OpPool(config, opts.rejectAttesterSlashings);
     this.deferredVoluntaryExitPool = new DeferredVoluntaryExitPool(logger);
 
     this.seenAggregatedAttestations = new SeenAggregatedAttestations(metrics);
@@ -369,7 +392,6 @@ export class BeaconChain implements IBeaconChain {
     });
 
     this.beaconProposerCache = new BeaconProposerCache(opts);
-    this.checkpointBalancesCache = new CheckpointBalancesCache();
     this.serializedCache = new SerializedCache();
     this.seenBlockInputCache = new SeenBlockInput({
       config,
@@ -383,6 +405,7 @@ export class BeaconChain implements IBeaconChain {
     });
 
     this._earliestAvailableSlot = earliestAvailableSlot;
+    this.custodyUpdateSlot = custodyUpdateSlot ?? 0;
 
     this.shufflingCache = new ShufflingCache(metrics, logger, this.opts, [
       {
@@ -424,6 +447,7 @@ export class BeaconChain implements IBeaconChain {
     blockStateCache.add(anchorState);
     blockStateCache.setHeadState(anchorState);
     checkpointStateCache.add(checkpoint, anchorState);
+    this.checkpointBalancesCache = new CheckpointBalancesCache(checkpointStateCache);
 
     const forkChoiceStateGetter: ForkChoiceStateGetter = ({stateRoot, checkpoint}) => {
       if (stateRoot) return blockStateCache.get(stateRoot);
@@ -453,6 +477,7 @@ export class BeaconChain implements IBeaconChain {
       checkpointStateCache,
       seenBlockInputCache: this.seenBlockInputCache,
       serializedCache: this.serializedCache,
+      shufflingCache: this.shufflingCache,
       db,
       metrics,
       validatorMonitor,
@@ -473,10 +498,13 @@ export class BeaconChain implements IBeaconChain {
     this.forkChoice = forkChoice;
     this.executionEngine = new ForkChoiceExecutionEngine(executionEngine, {
       forkChoice,
-      recomputeHeadAfterELInvalidResponse: () => this.recomputeHeadAfterELInvalidResponse(),
+      recomputeHeadAfterELInvalidResponse: () => this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid),
       logger,
       metrics,
     });
+    // Intentionally send sampledColumns (min SAMPLES_PER_SLOT) rather than custodyColumns (min CUSTODY_REQUIREMENT)
+    // so the EL blobpool fetches every column getBlobsV4 requests on a default non-validating node (8 vs 4)
+    this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
 
     this.builderCircuitBreaker = new BuilderCircuitBreaker(
       {faultInspectionWindow: opts.faultInspectionWindow, allowedFaults: opts.allowedFaults},
@@ -582,7 +610,6 @@ export class BeaconChain implements IBeaconChain {
     clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
-    emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
   }
 
   async init(): Promise<void> {
@@ -987,7 +1014,7 @@ export class BeaconChain implements IBeaconChain {
     onMiss: ReconstructMissPolicy = "throw"
   ): Promise<(Uint8Array | null)[]> {
     const out: (Uint8Array | null)[] = new Array(requests.length).fill(null);
-    const headerEnvelopes: gloas.SignedExecutionPayloadHeaderEnvelope[] = [];
+    const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[] = [];
     const headerEnvelopeIdxs: number[] = [];
 
     for (let i = 0; i < requests.length; i++) {
@@ -996,7 +1023,9 @@ export class BeaconChain implements IBeaconChain {
       const payloadInput = this.seenPayloadEnvelopeInputCache.get(blockRootHex);
       if (payloadInput?.hasPayloadEnvelope()) {
         const envelope = payloadInput.getPayloadEnvelope();
-        out[i] = this.serializedCache.get(envelope) ?? ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
+        out[i] =
+          this.serializedCache.get(envelope) ??
+          this.config.getPostGloasForkTypes(blockSlot).SignedExecutionPayloadEnvelope.serialize(envelope);
         continue;
       }
 
@@ -1009,7 +1038,10 @@ export class BeaconChain implements IBeaconChain {
       const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
       if (archivedBytes === null) continue;
 
-      const archived = decodeArchivedEnvelope(archivedBytes);
+      const archived = decodeArchivedEnvelope(
+        archivedBytes,
+        this.config.getPostGloasForkTypes(blockSlot).SignedExecutionPayloadHeaderEnvelope
+      );
       if (archived.envelopeBytes !== undefined) {
         out[i] = archived.envelopeBytes;
         continue;
@@ -1019,7 +1051,12 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (headerEnvelopes.length > 0) {
-      const rebuilt = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, headerEnvelopes);
+      const rebuilt = await reconstructExecutionPayloadEnvelopes(
+        this.config,
+        this.executionEngine,
+        this.metrics,
+        headerEnvelopes
+      );
       for (let j = 0; j < rebuilt.length; j++) {
         const result = rebuilt[j];
         if (isRebuildMiss(result)) {
@@ -1033,7 +1070,10 @@ export class BeaconChain implements IBeaconChain {
           );
           continue;
         }
-        out[headerEnvelopeIdxs[j]] = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(result);
+        const envelopeType = this.config.getPostGloasForkTypes(
+          result.message.payload.slotNumber
+        ).SignedExecutionPayloadEnvelope;
+        out[headerEnvelopeIdxs[j]] = envelopeType.serialize(result);
       }
     }
 
@@ -1043,7 +1083,7 @@ export class BeaconChain implements IBeaconChain {
   async getExecutionPayloadEnvelope(
     blockSlot: Slot,
     blockRootHex: string
-  ): Promise<gloas.SignedExecutionPayloadEnvelope | null> {
+  ): Promise<SignedExecutionPayloadEnvelope | null> {
     const payloadInput = this.seenPayloadEnvelopeInputCache.get(blockRootHex);
     if (payloadInput?.hasPayloadEnvelope()) {
       return payloadInput.getPayloadEnvelope();
@@ -1054,11 +1094,12 @@ export class BeaconChain implements IBeaconChain {
 
     const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
     if (archivedBytes === null) return null;
-    const archived = decodeArchivedEnvelope(archivedBytes);
+    const sszTypes = this.config.getPostGloasForkTypes(blockSlot);
+    const archived = decodeArchivedEnvelope(archivedBytes, sszTypes.SignedExecutionPayloadHeaderEnvelope);
     if (archived.envelopeBytes !== undefined) {
-      return ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
+      return sszTypes.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
     }
-    const [result] = await reconstructExecutionPayloadEnvelopes(this.executionEngine, this.metrics, [
+    const [result] = await reconstructExecutionPayloadEnvelopes(this.config, this.executionEngine, this.metrics, [
       archived.headerEnvelope,
     ]);
     if (isRebuildMiss(result)) throw result.error;
@@ -1067,29 +1108,50 @@ export class BeaconChain implements IBeaconChain {
 
   async getParentExecutionRequests(
     parentBlockSlot: Slot,
-    parentBlockRootHex: RootHex
-  ): Promise<gloas.ExecutionRequests> {
+    parentBlockRootHex: RootHex,
+    childSlot: Slot
+  ): Promise<ExecutionRequests<ForkPostGloas>> {
+    const parentFork = this.config.getForkName(parentBlockSlot);
+    const childFork = this.config.getForkName(childSlot);
+
     // at the fork boundary, parent is pre-gloas
-    if (!isForkPostGloas(this.config.getForkName(parentBlockSlot))) {
-      return ssz.gloas.ExecutionRequests.defaultValue();
+    if (!isForkPostGloas(parentFork)) {
+      return this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue();
     }
+
+    let parentRequests: ExecutionRequests<ForkPostGloas>;
     // executionRequests is kept in the header envelope, so read it without reconstructing
     const payloadInput = this.seenPayloadEnvelopeInputCache.get(parentBlockRootHex);
     if (payloadInput?.hasPayloadEnvelope()) {
-      return payloadInput.getPayloadEnvelope().message.executionRequests;
+      parentRequests = payloadInput.getPayloadEnvelope().message.executionRequests;
+    } else {
+      const hot = await this.db.executionPayloadEnvelope.get(fromHex(parentBlockRootHex));
+      if (hot !== null) {
+        parentRequests = hot.message.executionRequests;
+      } else {
+        const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(parentBlockSlot);
+        if (archivedBytes === null) {
+          throw Error(
+            `Parent execution payload envelope not found slot=${parentBlockSlot}, root=${parentBlockRootHex}`
+          );
+        }
+        const parentTypes = sszTypesFor(parentFork);
+        const archived = decodeArchivedEnvelope(archivedBytes, parentTypes.SignedExecutionPayloadHeaderEnvelope);
+        parentRequests =
+          archived.envelopeBytes !== undefined
+            ? parentTypes.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
+            : archived.headerEnvelope.message.executionRequests;
+      }
     }
 
-    const hot = await this.db.executionPayloadEnvelope.get(fromHex(parentBlockRootHex));
-    if (hot !== null) return hot.message.executionRequests;
-
-    const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(parentBlockSlot);
-    if (archivedBytes === null) {
-      throw Error(`Parent execution payload envelope not found slot=${parentBlockSlot}, root=${parentBlockRootHex}`);
+    if (isForkPostHeze(childFork) && !isForkPostHeze(parentFork)) {
+      return {
+        ...parentRequests,
+        validatorPqRegistrations: [],
+        builderPqRegistrations: [],
+      };
     }
-    const archived = decodeArchivedEnvelope(archivedBytes);
-    return archived.envelopeBytes !== undefined
-      ? ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes).message.executionRequests
-      : archived.headerEnvelope.message.executionRequests;
+    return parentRequests;
   }
 
   async getDataColumnSidecars(blockSlot: Slot, blockRootHex: string): Promise<DataColumnSidecar[]> {
@@ -1402,18 +1464,18 @@ export class BeaconChain implements IBeaconChain {
       // TODO: PERFORMANCE: Memoize to prevent re-computing every time
       headRoot: fromHex(head.blockRoot),
       headSlot: head.slot,
-      earliestAvailableSlot: this._earliestAvailableSlot,
+      earliestAvailableSlot: this.earliestCustodiedSlot,
     };
   }
 
-  recomputeForkChoiceHead(caller: ForkchoiceCaller): ProtoBlock {
+  recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock {
     this.metrics?.forkChoice.requests.inc();
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller});
 
     try {
       const prevHead = this.forkChoice.getHead();
       const head = this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head;
-      this.emitHeadEvents(prevHead, head);
+      this.processHeadChange(prevHead, head, headState);
       return head;
     } catch (e) {
       this.metrics?.forkChoice.errors.inc({entrypoint: UpdateHeadOpt.GetCanonicalHead});
@@ -1424,9 +1486,28 @@ export class BeaconChain implements IBeaconChain {
   }
 
   /**
+   * The single owner of chain side effects for a canonical head change observed around a fork choice operation.
+   */
+  processHeadChange(prevHead: ProtoBlock, newHead: ProtoBlock, headState?: IBeaconStateView): void {
+    const headRootChanged = newHead.blockRoot !== prevHead.blockRoot;
+    if (!headRootChanged && newHead.payloadStatus === prevHead.payloadStatus) {
+      return;
+    }
+
+    try {
+      this.emitHeadEvents(newHead, headRootChanged);
+      if (headRootChanged) {
+        this.onHeadChanged(prevHead, newHead, headState);
+      }
+    } catch (e) {
+      this.logger.error("Error processing head change", {slot: newHead.slot, root: newHead.blockRoot}, e as Error);
+    }
+  }
+
+  /**
    * Apply chain side effects of a fork choice head change: head state, head metrics, and reorg detection
    */
-  onHeadChanged(oldHead: ProtoBlock, newHead: ProtoBlock, maybeHeadState?: IBeaconStateView): void {
+  private onHeadChanged(oldHead: ProtoBlock, newHead: ProtoBlock, maybeHeadState?: IBeaconStateView): void {
     // Set head state as strong reference
     this.regen.updateHeadState(newHead, maybeHeadState);
 
@@ -1465,28 +1546,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  private recomputeHeadAfterELInvalidResponse(): void {
-    // validateLatestHash only re-scores proto-array, the cached head is still the old one
-    const oldHead = this.forkChoice.getHead();
-    const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.executionInvalid);
-    if (newHead.blockRoot === oldHead.blockRoot && newHead.payloadStatus === oldHead.payloadStatus) {
-      return;
-    }
-    this.onHeadChanged(oldHead, newHead);
-  }
-
-  /**
-   * Emit `head` and `head_v2` when the fork choice head differs between two observations. Every caller that
-   * can move the head, `updateAndGetHead()`, `updateTime()` and `onExecutionPayload()`, must capture the head before
-   * and pass both.
-   */
-  emitHeadEvents(prevHead: ProtoBlock, head: ProtoBlock): void {
-    const headRootChanged = head.blockRoot !== prevHead.blockRoot;
-
-    if (!headRootChanged && prevHead.payloadStatus === head.payloadStatus) {
-      return;
-    }
-
+  private emitHeadEvents(head: ProtoBlock, headRootChanged: boolean): void {
     try {
       const previousDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.previous);
       const currentDutyDependentRoot = this.forkChoice.getDependentRoot(head, EpochDifference.current);
@@ -1549,8 +1609,8 @@ export class BeaconChain implements IBeaconChain {
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller: FindHeadFnName.getProposerHead});
     const msFromSlot = this.clock.msFromSlot(slot);
 
+    const prevHead = this.forkChoice.getHead();
     try {
-      // Do not emit head event here, when proposing we rely on the one emitted when importing our own block
       const {head, isHeadTimely, notReorgedReason} = this.forkChoice.updateAndGetHead({
         mode: UpdateHeadOpt.GetProposerHead,
         msFromSlot,
@@ -1566,6 +1626,9 @@ export class BeaconChain implements IBeaconChain {
       throw e;
     } finally {
       timer?.();
+      // the head could be changed but error is thrown after that
+      // so we should call processHeadChange in this finally block
+      this.processHeadChange(prevHead, this.forkChoice.getHead());
     }
   }
 
@@ -1594,11 +1657,12 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  persistExecutionPayloadEnvelope(envelope: gloas.ExecutionPayloadEnvelope): void {
+  persistExecutionPayloadEnvelope(envelope: ExecutionPayloadEnvelope): void {
     const blockRoot = toRootHex(envelope.beaconBlockRoot);
+    const envelopeType = this.config.getPostGloasForkTypes(envelope.payload.slotNumber).ExecutionPayloadEnvelope;
     void this.persistSszObject(
       "ExecutionPayloadEnvelope",
-      ssz.gloas.ExecutionPayloadEnvelope.serialize(envelope),
+      envelopeType.serialize(envelope),
       blockRoot,
       "produced_execution_payload_envelope"
     ).catch((e) => {
@@ -1894,7 +1958,6 @@ export class BeaconChain implements IBeaconChain {
   private onClockSlot(slot: Slot): void {
     this.logger.verbose("Clock slot", {slot});
 
-    // updateTime() recomputes the head on epoch-boundary checkpoint pull-up and under fast confirmation
     const prevHead = this.forkChoice.getHead();
     try {
       this.forkChoice.updateTime(slot);
@@ -1906,7 +1969,7 @@ export class BeaconChain implements IBeaconChain {
       }
       throw e;
     }
-    this.emitHeadEvents(prevHead, this.forkChoice.getHead());
+    this.processHeadChange(prevHead, this.forkChoice.getHead());
     this.metrics?.clockSlot.set(slot);
 
     this.attestationPool.prune(slot);
@@ -2007,13 +2070,6 @@ export class BeaconChain implements IBeaconChain {
 
   private onForkChoiceJustified(this: BeaconChain, cp: CheckpointWithHex): void {
     this.logger.verbose("Fork choice justified", {epoch: cp.epoch, root: cp.rootHex});
-  }
-
-  private onCheckpoint(this: BeaconChain, _checkpoint: phase0.Checkpoint, state: IBeaconStateView): void {
-    // Defer to not block other checkpoint event handlers, which can cause lightclient update delays
-    callInNextEventLoop(() => {
-      this.shufflingCache.processState(state);
-    });
   }
 
   private async onForkChoiceFinalized(this: BeaconChain, cp: CheckpointWithHex): Promise<void> {
@@ -2165,14 +2221,31 @@ export class BeaconChain implements IBeaconChain {
     const targetCustodyGroupCount = getValidatorsCustodyRequirement(this.config, effectiveBalances);
     // Only update if target is increased
     if (targetCustodyGroupCount > this.custodyConfig.targetCustodyGroupCount) {
+      // No await between the check and the update, so an older result cannot lower the count
       this.custodyConfig.updateTargetCustodyGroupCount(targetCustodyGroupCount);
+      this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
+      // Block inputs keep the custody columns they were created with, inputs may already exist for the
+      // current slot and for the next slot if it is within gossip clock disparity
+      const nextSlot = this.clock.currentSlotWithGossipDisparity + 1;
+      const custodyUpdateSlot = isForkPostFulu(this.config.getForkName(nextSlot)) ? nextSlot : 0;
+      this.custodyUpdateSlot = custodyUpdateSlot;
+
       this.metrics?.peerDas.custodyGroupCount.set(targetCustodyGroupCount);
       this.logger.verbose("Updated target custody group count", {
         finalizedEpoch: finalizedCheckpoint.epoch,
         validatorCount: validatorIndices.length,
         targetCustodyGroupCount,
+        custodyUpdateSlot,
       });
       this.emitter.emit(ChainEvent.updateTargetCustodyGroupCount, targetCustodyGroupCount);
+      this.emitter.emit(ChainEvent.updateStatus);
+
+      // If this write fails, startup records a new slot as the ENR count is higher than the stored one
+      await this.db.custodyUpdate.set({
+        nodeId: this.custodyConfig.nodeId,
+        custodyGroupCount: targetCustodyGroupCount,
+        slot: custodyUpdateSlot,
+      });
     }
   }
 

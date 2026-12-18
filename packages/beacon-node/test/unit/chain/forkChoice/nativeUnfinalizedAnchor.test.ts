@@ -1,8 +1,10 @@
 import {describe, expect, it, vi} from "vitest";
 import {config} from "@lodestar/config/default";
-import {EpochDifference} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {getConfig} from "@lodestar/config/test-utils";
+import {EpochDifference, ExecutionStatus, UpdateHeadOpt} from "@lodestar/fork-choice";
+import {ForkName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
+  BeaconStateGloas,
   BeaconStateView,
   computeAnchorCheckpoint,
   getEffectiveBalanceIncrementsZeroed,
@@ -99,6 +101,57 @@ describe("native fork choice from an unfinalized state", () => {
     expect(forkChoice.getFinalizedCheckpoint().epoch).toBe(anchorEpoch);
     expect(forkChoice.getJustifiedCheckpoint().epoch).toBe(anchorEpoch);
     expect(forkChoice.forwarditerateAncestorBlocks().map((block) => block.blockRoot)).toEqual([anchorRoot]);
+  });
+});
+
+describe("native fork choice from an unfinalized Gloas state", () => {
+  const gloasConfig = getConfig(ForkName.gloas, 0);
+  const anchorSlot = 3 * SLOTS_PER_EPOCH + 2;
+  const parentPayload = new Uint8Array(32).fill(0x21);
+
+  it("validates the payload the anchor builds on", () => {
+    const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
+    latestBlockHeader.slot = anchorSlot;
+    latestBlockHeader.parentRoot = new Uint8Array(32).fill(0x0b);
+    const blockRoots = ssz.phase0.BeaconState.defaultValue().blockRoots;
+    blockRoots[3 * SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0c);
+    const state = generateState(
+      {
+        slot: anchorSlot,
+        latestBlockHeader,
+        blockRoots,
+        finalizedCheckpoint: {epoch: 1, root: new Uint8Array(32).fill(0x0f)},
+        currentJustifiedCheckpoint: {epoch: 2, root: new Uint8Array(32).fill(0x0a)},
+      },
+      gloasConfig
+    ) as BeaconStateGloas;
+    const bid = ssz.gloas.ExecutionPayloadBid.defaultValue();
+    bid.parentBlockHash = parentPayload;
+    bid.blockHash = new Uint8Array(32).fill(0x22);
+    state.latestBlockHash = parentPayload;
+    state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(bid);
+    const forkChoice = initializeForkChoice(
+      gloasConfig,
+      new ChainEventEmitter(),
+      anchorSlot,
+      new BeaconStateView(createCachedBeaconStateTest(state, gloasConfig)),
+      false,
+      {nativeForkChoice: true},
+      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
+      null
+    );
+
+    expect(forkChoice.getHead().executionStatus).toBe(ExecutionStatus.Syncing);
+    expect(
+      forkChoice.validateLatestHash({
+        executionStatus: ExecutionStatus.Valid,
+        latestValidExecHash: toRootHex(parentPayload),
+      })
+    ).toEqual({applied: true});
+    expect(forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head.executionStatus).toBe(
+      ExecutionStatus.Valid
+    );
   });
 });
 

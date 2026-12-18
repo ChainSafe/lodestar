@@ -227,7 +227,7 @@ jobs:
           node: ${{ matrix.node }}
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: spec-tests-warp-ubuntu-2204-x64
       - name: Read spec test cache key
@@ -278,7 +278,7 @@ jobs:
           node: ${{ matrix.node }}
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: spec-tests-warp-ubuntu-2204-x64
       - name: Read spec test cache key
@@ -318,7 +318,7 @@ jobs:
       - uses: ./.github/actions/restore-build
         with:
           node: ${{ matrix.node }}
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
       - name: Restore era files cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -375,14 +375,14 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ${{ matrix.os }}
 
       # Zig fmt is failing on windows and is redundant to run all platforms. So we run only on linux.
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest'
-        run: zig fmt --check .
+        run: zig fmt --check --exclude zig-pkg .
 
       # Repo-wide lint rules that `zig fmt` cannot express. Platform independent,
       # so it runs once rather than across the matrix.
@@ -493,7 +493,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -517,7 +517,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Read spec test cache key
@@ -574,7 +574,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -610,7 +610,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -665,7 +665,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Restore spec tests cache
@@ -695,7 +695,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: ./.github/actions/setup-zig
         with:
           cache-key: ubuntu-latest
       - name: Install AFL++ and LLVM
@@ -728,7 +728,7 @@ jobs:
       - uses: ./.github/actions/setup-node
         with:
           node: 26
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: ./.github/actions/setup-zig
       - name: Build release artifacts
         run: |
           pnpm --filter @lodestar/native exec zapi build-artifacts --optimize ReleaseSafe --zig-cwd .. --artifacts-dir "$PWD/bindings/artifacts"
