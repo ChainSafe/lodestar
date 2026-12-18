@@ -112,10 +112,10 @@ pub const Record = struct {
     /// covers the RLP list of everything after it.
     pub fn init(data: []const u8) Error!Record {
         var record: Record = undefined;
-        const signed = try record.parse(data);
+        const parsed = try record.parse(data);
         var digest: [32]u8 = undefined;
-        hashSignedPayload(signed.payload, &digest);
-        const key = try crypto.verifyAndDecode(&digest, &signed.signature, &record.public_key);
+        hashSignedPayload(parsed.signed_payload, &digest);
+        const key = try crypto.verifyAndDecode(&digest, &parsed.signature, &record.public_key);
         record.node_id = nodeIdOf(&key);
         return record;
     }
@@ -145,17 +145,15 @@ pub const Record = struct {
         return node_id;
     }
 
-    const Signed = struct { signature: [64]u8, payload: []const u8 };
-
     /// Fills every field except `node_id`, which needs the decoded key.
-    fn parse(self: *Record, data: []const u8) Error!Signed {
+    fn parse(self: *Record, data: []const u8) Error!struct { signature: [64]u8, signed_payload: []const u8 } {
         if (data.len > constants.enr_size_max) return error.InvalidRecord;
         var outer = rlp.Reader.init(data);
         var list = outer.readList() catch return error.InvalidRecord;
         if (!outer.atEnd()) return error.InvalidRecord;
         const signature = list.readBytes() catch return error.InvalidRecord;
         if (signature.len != 64) return error.InvalidRecord;
-        const payload = list.data[list.position..];
+        const signed_payload = list.data[list.position..];
         self.* = .{
             .bytes = @splat(0),
             .length = @intCast(data.len),
@@ -200,7 +198,7 @@ pub const Record = struct {
         if (!list.atEnd()) return error.TooManyFields;
         if (!saw_v4) return error.UnsupportedScheme;
         if (!saw_public_key) return error.InvalidRecord;
-        return .{ .signature = signature[0..64].*, .payload = payload };
+        return .{ .signature = signature[0..64].*, .signed_payload = signed_payload };
     }
 
     pub fn initText(text: []const u8) Error!Record {
