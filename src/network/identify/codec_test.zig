@@ -26,20 +26,30 @@ test "identify independent unknown protocol and empty agent publish only at FIN"
     try std.testing.expectEqualDeep(result, decoder.result().?);
 }
 
-test "identify independent fragmented noncanonical prefix and coalesced frames" {
+test "identify independent fragmented two byte prefix and coalesced frames" {
     const peer = try identity();
-    const bytes = [_]u8{ 0x82, 0, 0x32, 0, 2, 0x2a, 0 };
+    // A 131 byte frame, so its length prefix is the two bytes 0x83 0x01, then a 2 byte frame.
+    const agent: [128]u8 = @splat('a');
+    const bytes = [_]u8{ 0x83, 0x01, 0x32, 0x80, 0x01 } ++ agent ++ [_]u8{ 2, 0x2a, 0 };
     for (0..bytes.len + 1) |split| {
         var decoder = codec.Decoder.init(&peer);
         try decoder.feed(bytes[0..split], false);
         try std.testing.expect(decoder.result() == null);
         try decoder.feed(bytes[split..], true);
+        try std.testing.expectEqualStrings(&agent, decoder.result().?.agent.?.slice());
         try std.testing.expectEqualStrings("", decoder.result().?.protocol_version.?.slice());
     }
     var decoder = codec.Decoder.init(&peer);
     for (&bytes) |byte| try decoder.feed(&.{byte}, false);
     try decoder.feed(&.{}, true);
     try std.testing.expect(decoder.result() != null);
+}
+
+test "identify rejects a length prefix that is not minimally encoded" {
+    const peer = try identity();
+    var decoder = codec.Decoder.init(&peer);
+    try std.testing.expectError(error.Overflow, decoder.feed(&.{ 0x82, 0, 0x32, 0 }, true));
+    try std.testing.expect(decoder.result() == null);
 }
 
 test "identify rejects malformed framing and protobuf without publication" {
