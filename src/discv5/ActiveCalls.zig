@@ -1,8 +1,8 @@
-//! A CallTable holds one entry per in-flight request. The entry owns the encoded request, the
-//! deadline, and NODES accumulation. Handles carry a generation, so a stale handle can never
-//! touch a reused slot.
+//! Fixed-size, generationally indexed table (64 slots by default) that keeps track of every UDP
+//! request our node has sent and is still waiting for a reply to.
 
 const std = @import("std");
+const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const constants = @import("wire/constants.zig");
 const types = @import("types.zig");
@@ -19,19 +19,25 @@ pub const Error = message.Error || error{
     CallExpired,
     HandshakeAttempted,
     DuplicateResponse,
-    InvalidNodeCount,
     InvalidRequest,
     InvalidResponseCount,
-    NonceInUse,
     PeerBusy,
     RequestIdMismatch,
     RequestTooLarge,
-    StaleHandle,
     TableFull,
     UnexpectedResponse,
     UnknownCall,
 };
 
+pub const Source = enum {
+    direct,
+    lookup,
+    revalidation,
+};
+
+/// Generational handle identifying one call in `entries`. Slots are reused after a call completes
+/// or expires, so `generation` increments on every `begin` to ensure a stale handle does not match
+/// a newer call in the same slot.
 pub const Handle = struct {
     index: u16,
     generation: u64,
@@ -49,16 +55,9 @@ pub const Matched = struct {
     terminal: bool,
 };
 
-pub const AcceptedNodes = std.bit_set.Static(types.findnode_result_max);
-
-pub const MatchResult = struct {
-    matched: Matched,
-    accepted_nodes: AcceptedNodes = AcceptedNodes.empty,
-};
-
 pub const Expired = struct {
     handle: Handle,
-    peer: types.Endpoint,
+    source: Source,
 };
 
 const NodesState = struct {
@@ -83,17 +82,17 @@ const Entry = struct {
     expected: Expected,
     request: [constants.ordinary_plaintext_size_max]u8,
     request_length: u16,
-    sent_nonce: [constants.nonce_size]u8 = undefined,
-    sent: bool = false,
+    sent_nonce: [constants.nonce_size]u8 = @splat(0),
     deadline_ms: u64,
     handshake_attempted: bool = false,
-    remote_public_key: [33]u8,
+    source: Source,
+    remote_record: enr.Record,
 };
 
-const CallTable = @This();
+const ActiveCalls = @This();
 
 pub fn init(
-    self: *CallTable,
+    self: *ActiveCalls,
     allocator: std.mem.Allocator,
     capacity: usize,
 ) InitError!void {
@@ -104,27 +103,31 @@ pub fn init(
     self.* = .{ .entries = entries };
 }
 
-pub fn deinit(self: *CallTable, allocator: std.mem.Allocator) void {
-    for (self.entries) |*entry| clearEntry(entry);
+pub fn deinit(self: *ActiveCalls, allocator: std.mem.Allocator) void {
     allocator.free(self.entries);
     self.* = undefined;
 }
 
-/// Encodes and stores the request. The call takes part in matching only after `markSent`.
+/// Encodes and stores the request. Callers must call markSent after sealing or cancel on failure.
 pub fn begin(
-    self: *CallTable,
+    self: *ActiveCalls,
+    source_value: Source,
     peer: types.Endpoint,
-    remote_public_key: *const [33]u8,
+    remote_record: *const enr.Record,
     request: *const message.Message,
     deadline_ms: u64,
     request_capacity: usize,
 ) Error!Handle {
+    std.debug.assert(std.mem.eql(u8, &peer.node_id, &remote_record.node_id));
     if (self.isPeerBusy(&peer.node_id)) return error.PeerBusy;
-    const expected = try expectedResponse(request);
+    switch (request.*) {
+        .ping, .find_node, .talk_request => {},
+        else => return error.InvalidRequest,
+    }
     var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
-    defer std.crypto.secureZero(u8, &encoded);
     const request_bytes = try request.encode(&encoded);
     if (request_bytes.len > request_capacity) return error.RequestTooLarge;
+    const expected = expectedResponse(request);
     const index = try self.availableIndex();
     const generation = self.next_generation;
     std.debug.assert(generation < std.math.maxInt(u64));
@@ -136,7 +139,8 @@ pub fn begin(
         .request = undefined,
         .request_length = @intCast(request_bytes.len),
         .deadline_ms = deadline_ms,
-        .remote_public_key = remote_public_key.*,
+        .source = source_value,
+        .remote_record = remote_record.*,
     };
     @memcpy(entry.request[0..request_bytes.len], request_bytes);
     self.entries[index] = entry;
@@ -145,22 +149,31 @@ pub fn begin(
     return .{ .index = @intCast(index), .generation = generation };
 }
 
-pub fn remotePublicKey(self: *const CallTable, handle: Handle) ?[33]u8 {
+pub fn remoteRecord(self: *const ActiveCalls, handle: Handle) ?*const enr.Record {
     const entry = self.get(handle) orelse return null;
-    return entry.remote_public_key;
+    return &entry.remote_record;
 }
 
-pub fn requestBytes(self: *const CallTable, handle: Handle) ?[]const u8 {
+pub fn source(self: *const ActiveCalls, handle: Handle) ?Source {
+    const entry = self.get(handle) orelse return null;
+    return entry.source;
+}
+
+pub fn isFull(self: *const ActiveCalls) bool {
+    return self.availableIndex() == error.TableFull;
+}
+
+pub fn requestBytes(self: *const ActiveCalls, handle: Handle) ?[]const u8 {
     const entry = self.get(handle) orelse return null;
     return entry.request[0..entry.request_length];
 }
 
-pub fn endpoint(self: *const CallTable, handle: Handle) ?types.Endpoint {
+pub fn endpoint(self: *const ActiveCalls, handle: Handle) ?types.Endpoint {
     const entry = self.get(handle) orelse return null;
     return entry.peer;
 }
 
-pub fn isPeerBusy(self: *const CallTable, node_id: *const types.NodeId) bool {
+pub fn isPeerBusy(self: *const ActiveCalls, node_id: *const types.NodeId) bool {
     for (self.entries) |entry| {
         const stored = entry orelse continue;
         if (std.mem.eql(u8, &stored.peer.node_id, node_id)) return true;
@@ -168,22 +181,11 @@ pub fn isPeerBusy(self: *const CallTable, node_id: *const types.NodeId) bool {
     return false;
 }
 
-pub fn nextDeadlineMs(self: *const CallTable) ?u64 {
+pub fn nextDeadlineMs(self: *const ActiveCalls) ?u64 {
     return self.next_deadline_ms;
 }
 
-/// Endpoint matching grants only bounded receive admission; responses still need authentication
-/// and request matching. Unsent and expired calls grant no allowance.
-pub fn expectsResponseFrom(self: *const CallTable, address: *const types.Address, now_ms: u64) bool {
-    if (self.next_deadline_ms == null) return false;
-    for (self.entries) |slot| {
-        const entry = slot orelse continue;
-        if (entry.sent and now_ms < entry.deadline_ms and entry.peer.address.eql(address.*)) return true;
-    }
-    return false;
-}
-
-fn refreshDeadline(self: *CallTable) void {
+fn refreshDeadline(self: *ActiveCalls) void {
     var next: ?u64 = null;
     for (self.entries) |slot| {
         const entry = slot orelse continue;
@@ -194,29 +196,23 @@ fn refreshDeadline(self: *CallTable) void {
 
 /// Records the nonce the packet carried. A WHOAREYOU is matched back to its call by that nonce.
 pub fn markSent(
-    self: *CallTable,
+    self: *ActiveCalls,
     handle: Handle,
     sent_nonce: *const [constants.nonce_size]u8,
-    deadline_ms: u64,
-) Error!void {
-    const entry = self.getMut(handle) orelse return error.StaleHandle;
-    if (self.findNonce(entry.peer.address, sent_nonce, handle) != null)
-        return error.NonceInUse;
+) void {
+    const entry = self.getMut(handle).?;
     entry.sent_nonce = sent_nonce.*;
-    entry.sent = true;
-    entry.deadline_ms = deadline_ms;
-    self.refreshDeadline();
 }
 
 /// Finds the live call whose packet carried `nonce` without consuming its handshake attempt.
 /// Returns null when no live call matches.
 pub fn matchChallenge(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
     now_ms: u64,
 ) Error!?Handle {
-    const index = self.findNonce(address, nonce, null) orelse return null;
+    const index = self.findNonce(address, nonce) orelse return null;
     const entry = &self.entries[index].?;
     if (now_ms >= entry.deadline_ms) return null;
     if (entry.handshake_attempted) return error.HandshakeAttempted;
@@ -226,7 +222,7 @@ pub fn matchChallenge(
 /// Claims the live call whose packet carried `nonce` for one handshake attempt and extends its
 /// deadline to `deadline_ms`. Returns null when no live call matches.
 pub fn acceptChallenge(
-    self: *CallTable,
+    self: *ActiveCalls,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
     now_ms: u64,
@@ -243,9 +239,10 @@ pub fn acceptChallenge(
 /// Runs every check that can fail without touching state, so callers can validate NODES
 /// records between `match` and `accept`.
 pub fn match(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     peer: types.Endpoint,
     response: *const message.Message,
+    nonce: *const [constants.nonce_size]u8,
     now_ms: u64,
 ) Error!Handle {
     const index = self.findPeer(peer) orelse return error.UnknownCall;
@@ -257,70 +254,63 @@ pub fn match(
     if (!expectsResponse(entry.expected, response)) return error.UnexpectedResponse;
     if (response.* == .nodes) {
         _ = try validateNodesHeader(&entry.expected.nodes, response.nodes.total);
+        if (hasSeenNonce(&entry.expected.nodes, nonce)) return error.DuplicateResponse;
     }
     return .{ .index = @intCast(index), .generation = entry.generation };
 }
 
-/// Selects new identities at requested distances without advancing the call. Authenticate
-/// selected records before accept; unsigned claims may only exclude work.
-pub fn selectNodes(self: *const CallTable, handle: Handle, node_ids: []const types.NodeId) Error!AcceptedNodes {
-    const entry = self.get(handle) orelse return error.StaleHandle;
-    if (entry.expected != .nodes) return error.UnexpectedResponse;
-    if (node_ids.len > types.findnode_result_max) return error.InvalidNodeCount;
+/// Reports whether `node_id` is at a requested distance, has not been accepted yet for this
+/// call, is not already in `staged`, and fits within the per-exchange 16-record cap.
+pub fn wantsNode(
+    self: *const ActiveCalls,
+    handle: Handle,
+    node_id: *const types.NodeId,
+    staged: []const types.NodeId,
+) bool {
+    const entry = self.get(handle).?;
     const state = &entry.expected.nodes;
-    var selected = AcceptedNodes.empty;
-    for (node_ids, 0..) |*node_id, index| {
-        if (state.accepted + selected.count() == types.findnode_result_max) break;
-        if (!state.distances.isSet(types.logDistance(&entry.peer.node_id, node_id))) continue;
-        if (containsNode(state.seen[0..state.accepted], node_id)) continue;
-        if (containsNode(node_ids[0..index], node_id)) continue;
-        selected.set(index);
-    }
-    return selected;
+    if (state.accepted + staged.len >= types.findnode_result_max) return false;
+    if (!state.distances.isSet(types.logDistance(&entry.peer.node_id, node_id))) return false;
+    if (containsNode(state.seen[0..state.accepted], node_id)) return false;
+    if (containsNode(staged, node_id)) return false;
+    return true;
 }
 
-/// Applies a matched response. A non-terminal NODES fragment keeps the entry open, and
-/// `accepted_nodes` marks the records that were new and at a requested distance.
+/// Applies a matched response. A non-terminal NODES fragment keeps the entry open.
 pub fn accept(
-    self: *CallTable,
+    self: *ActiveCalls,
     handle: Handle,
     response: *const message.Message,
     node_ids: []const types.NodeId,
     nonce: *const [constants.nonce_size]u8,
-) Error!MatchResult {
-    const entry = self.getMut(handle) orelse return error.StaleHandle;
-    if (!expectsResponse(entry.expected, response)) return error.UnexpectedResponse;
+) Matched {
+    const entry = self.getMut(handle).?;
+    std.debug.assert(expectsResponse(entry.expected, response));
     return switch (response.*) {
         .pong => |pong| self.complete(handle, .{ .pong = pong }),
         .talk_response => |talk| self.complete(handle, .{ .talk_response = talk }),
-        .nodes => |nodes| try self.acceptNodes(handle, nodes, node_ids, nonce),
+        .nodes => |nodes| self.acceptNodes(handle, nodes, node_ids, nonce),
         else => unreachable,
     };
 }
 
-pub fn checkResponseNonce(
-    self: *const CallTable,
-    handle: Handle,
-    nonce: *const [constants.nonce_size]u8,
-) Error!void {
-    const entry = self.get(handle) orelse return error.StaleHandle;
-    if (entry.expected != .nodes) return;
-    const state = &entry.expected.nodes;
+fn hasSeenNonce(state: *const NodesState, nonce: *const [constants.nonce_size]u8) bool {
     for (state.nonces[0..state.received]) |*seen| {
-        if (std.mem.eql(u8, seen, nonce)) return error.DuplicateResponse;
+        if (std.mem.eql(u8, seen, nonce)) return true;
     }
+    return false;
 }
 
-pub fn cancel(self: *CallTable, handle: Handle) bool {
+pub fn cancel(self: *ActiveCalls, handle: Handle) bool {
     if (self.get(handle) == null) return false;
-    clearEntry(&self.entries[handle.index]);
+    self.entries[handle.index] = null;
     self.refreshDeadline();
     return true;
 }
 
 /// Removes calls past their deadline, at most `out.len` per invocation. The rest wait for the
 /// next tick.
-pub fn expire(self: *CallTable, now_ms: u64, out: []Expired) usize {
+pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
     if (now_ms < (self.next_deadline_ms orelse return 0)) return 0;
     var expired_count: usize = 0;
     for (self.entries, 0..) |*slot, index| {
@@ -332,16 +322,16 @@ pub fn expire(self: *CallTable, now_ms: u64, out: []Expired) usize {
                 .index = @intCast(index),
                 .generation = entry.generation,
             },
-            .peer = entry.peer,
+            .source = entry.source,
         };
         expired_count += 1;
-        clearEntry(slot);
+        slot.* = null;
     }
     self.refreshDeadline();
     return expired_count;
 }
 
-pub fn count(self: *const CallTable) usize {
+pub fn count(self: *const ActiveCalls) usize {
     var result: usize = 0;
     for (self.entries) |entry| if (entry != null) {
         result += 1;
@@ -350,27 +340,26 @@ pub fn count(self: *const CallTable) usize {
 }
 
 fn acceptNodes(
-    self: *CallTable,
+    self: *ActiveCalls,
     handle: Handle,
     nodes: message.Nodes,
     node_ids: []const types.NodeId,
     nonce: *const [constants.nonce_size]u8,
-) Error!MatchResult {
-    if (node_ids.len != nodes.enrs.len or node_ids.len > types.findnode_result_max)
-        return error.InvalidNodeCount;
+) Matched {
+    std.debug.assert(node_ids.len == nodes.enrs.len);
     const entry = &self.entries[handle.index].?;
     const state = &entry.expected.nodes;
-    try self.checkResponseNonce(handle, nonce);
-    const total = try validateNodesHeader(state, nodes.total);
+    std.debug.assert(!hasSeenNonce(state, nonce));
+    const total: u8 = @intCast(std.math.clamp(nodes.total, 1, types.findnode_response_packets_max));
+    std.debug.assert(state.total == 0 or state.total == total);
+    std.debug.assert(state.received < total);
+    std.debug.assert(state.accepted + node_ids.len <= types.findnode_result_max);
 
-    var accepted_nodes = AcceptedNodes.empty;
-    for (node_ids, 0..) |*node_id, node_index| {
-        if (state.accepted == types.findnode_result_max) break;
-        if (!state.distances.isSet(types.logDistance(&entry.peer.node_id, node_id))) continue;
-        if (containsNode(state.seen[0..state.accepted], node_id)) continue;
+    for (node_ids) |*node_id| {
+        std.debug.assert(state.distances.isSet(types.logDistance(&entry.peer.node_id, node_id)));
+        std.debug.assert(!containsNode(state.seen[0..state.accepted], node_id));
         state.seen[state.accepted] = node_id.*;
         state.accepted += 1;
-        accepted_nodes.set(node_index);
     }
 
     state.total = total;
@@ -378,37 +367,34 @@ fn acceptNodes(
     state.received += 1;
     const terminal = state.received == total or
         state.accepted == types.findnode_result_max;
-    const result = MatchResult{
-        .matched = .{
-            .handle = handle,
-            .response = .{ .nodes = nodes },
-            .terminal = terminal,
-        },
-        .accepted_nodes = accepted_nodes,
+    const result = Matched{
+        .handle = handle,
+        .response = .{ .nodes = nodes },
+        .terminal = terminal,
     };
     if (terminal) {
-        clearEntry(&self.entries[handle.index]);
+        self.entries[handle.index] = null;
         self.refreshDeadline();
     }
     return result;
 }
 
-fn complete(self: *CallTable, handle: Handle, response: Response) MatchResult {
-    clearEntry(&self.entries[handle.index]);
+fn complete(self: *ActiveCalls, handle: Handle, response: Response) Matched {
+    self.entries[handle.index] = null;
     self.refreshDeadline();
-    return .{ .matched = .{
+    return .{
         .handle = handle,
         .response = response,
         .terminal = true,
-    } };
+    };
 }
 
-fn availableIndex(self: *const CallTable) Error!usize {
+fn availableIndex(self: *const ActiveCalls) Error!usize {
     for (self.entries, 0..) |entry, index| if (entry == null) return index;
     return error.TableFull;
 }
 
-fn get(self: *const CallTable, handle: Handle) ?*const Entry {
+fn get(self: *const ActiveCalls, handle: Handle) ?*const Entry {
     const index: usize = handle.index;
     if (index >= self.entries.len) return null;
     const entry = if (self.entries[index]) |*value| value else return null;
@@ -416,53 +402,46 @@ fn get(self: *const CallTable, handle: Handle) ?*const Entry {
     return entry;
 }
 
-fn getMut(self: *CallTable, handle: Handle) ?*Entry {
+fn getMut(self: *ActiveCalls, handle: Handle) ?*Entry {
     if (self.get(handle) == null) return null;
     return &self.entries[handle.index].?;
 }
 
-fn findPeer(self: *const CallTable, peer: types.Endpoint) ?usize {
+fn findPeer(self: *const ActiveCalls, peer: types.Endpoint) ?usize {
     for (self.entries, 0..) |entry, index| {
         const stored = entry orelse continue;
-        if (!stored.sent) continue;
         if (stored.peer.eql(&peer)) return index;
     }
     return null;
 }
 
 fn findNonce(
-    self: *const CallTable,
+    self: *const ActiveCalls,
     address: types.Address,
     nonce: *const [constants.nonce_size]u8,
-    excluded: ?Handle,
 ) ?usize {
     for (self.entries, 0..) |entry, index| {
         const stored = entry orelse continue;
-        if (!stored.sent) continue;
-        if (excluded) |handle| {
-            if (index == handle.index and stored.generation == handle.generation) continue;
-        }
         if (!stored.peer.address.eql(address)) continue;
         if (std.mem.eql(u8, &stored.sent_nonce, nonce)) return index;
     }
     return null;
 }
 
-fn expectedResponse(request: *const message.Message) Error!Expected {
+fn expectedResponse(request: *const message.Message) Expected {
     return switch (request.*) {
         .ping => .pong,
         .find_node => |find_node| blk: {
-            if (find_node.distances.len > types.distance_count)
-                return error.InvalidMessage;
+            std.debug.assert(find_node.distances.len <= types.distance_count);
             var distances = std.bit_set.Static(types.distance_count).empty;
             for (find_node.distances) |distance| {
-                if (distance > types.distance_max) return error.InvalidMessage;
+                std.debug.assert(distance <= types.distance_max);
                 distances.set(distance);
             }
             break :blk .{ .nodes = .{ .distances = distances } };
         },
         .talk_request => .talk_response,
-        else => error.InvalidRequest,
+        else => unreachable,
     };
 }
 
@@ -483,22 +462,15 @@ fn containsNode(nodes: []const types.NodeId, target: *const types.NodeId) bool {
 fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
     const total: u8 = @intCast(std.math.clamp(total_value, 1, types.findnode_response_packets_max));
     if (state.total != 0 and state.total != total) return error.InvalidResponseCount;
-    if (state.received >= total) return error.InvalidResponseCount;
+    std.debug.assert(state.received < total);
     return total;
 }
 
-fn clearEntry(entry: *?Entry) void {
-    if (entry.*) |*stored| {
-        std.crypto.secureZero(u8, stored.request[0..stored.request_length]);
-    }
-    entry.* = null;
-}
-
 comptime {
-    std.debug.assert(@sizeOf(Entry) <= 2_304);
-    std.debug.assert(@sizeOf(CallTable) <= 48);
+    std.debug.assert(@sizeOf(Entry) <= 2_752);
+    std.debug.assert(@sizeOf(ActiveCalls) <= 48);
 }
 
 test {
-    _ = @import("call_table_test.zig");
+    _ = @import("active_calls_test.zig");
 }

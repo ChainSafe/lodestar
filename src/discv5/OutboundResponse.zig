@@ -1,5 +1,5 @@
-//! A PendingResponse is a PONG or NODES reply staged for sending. NODES fragments are cut by
-//! encoded size, so up to sixteen records go out in as few packets as fit.
+//! The reply to one inbound request, staged for sending. NODES fragments are cut by encoded
+//! size, so up to sixteen records go out in as few packets as fit.
 
 const std = @import("std");
 const enr = @import("identity/enr.zig");
@@ -10,12 +10,11 @@ const message = @import("wire/message.zig");
 peer: types.Endpoint = undefined,
 records: [types.findnode_result_max]enr.Record = undefined,
 boundaries: [types.findnode_response_packets_max + 1]u8 = undefined,
-encoded: u8 = 0,
 body: union(enum) {
-    none,
     pong: message.Pong,
     nodes: Nodes,
-} = .none,
+    talk_response: message.RequestId,
+} = undefined,
 
 const Nodes = struct {
     request_id: message.RequestId,
@@ -32,18 +31,24 @@ const request_id_size_max: usize = 1 + 8;
 /// A NODES total of 1 through 16 is a single byte.
 const total_size: usize = 1;
 
-const PendingResponse = @This();
+const OutboundResponse = @This();
+
+pub fn packetCount(self: *const OutboundResponse) u8 {
+    return switch (self.body) {
+        .pong, .talk_response => 1,
+        .nodes => |value| value.packet_count,
+    };
+}
 
 /// The returned NODES message borrows `raw` for its record slices.
-pub fn next(self: *const PendingResponse, raw: *RawRecords) ?message.Message {
+pub fn packetAt(self: *const OutboundResponse, index: u8, raw: *RawRecords) message.Message {
+    std.debug.assert(index < self.packetCount());
     return switch (self.body) {
-        .none => null,
-        .pong => |value| if (self.encoded == 0) .{ .pong = value } else null,
+        .pong => |value| .{ .pong = value },
+        .talk_response => |request_id| .{ .talk_response = .{ .request_id = request_id, .response = &.{} } },
         .nodes => |value| blk: {
-            if (self.encoded == value.packet_count) break :blk null;
-            std.debug.assert(self.encoded < value.packet_count);
-            const start = self.boundaries[self.encoded];
-            const end = self.boundaries[self.encoded + 1];
+            const start = self.boundaries[index];
+            const end = self.boundaries[index + 1];
             std.debug.assert(start <= end);
             std.debug.assert(end <= self.records.len);
             break :blk .{ .nodes = .{
@@ -55,27 +60,13 @@ pub fn next(self: *const PendingResponse, raw: *RawRecords) ?message.Message {
     };
 }
 
-pub fn advance(self: *PendingResponse) void {
-    std.debug.assert(!self.complete());
-    self.encoded += 1;
-}
-
-pub fn complete(self: *const PendingResponse) bool {
-    return switch (self.body) {
-        .none => true,
-        .pong => self.encoded == 1,
-        .nodes => |value| self.encoded == value.packet_count,
-    };
-}
-
 pub fn preparePong(
-    self: *PendingResponse,
+    self: *OutboundResponse,
     peer: types.Endpoint,
     request_id: message.RequestId,
     local_enr_sequence: u64,
 ) void {
     self.peer = peer;
-    self.encoded = 0;
     self.body = .{ .pong = .{
         .request_id = request_id,
         .enr_sequence = local_enr_sequence,
@@ -87,16 +78,20 @@ pub fn preparePong(
     } };
 }
 
+pub fn prepareTalkResponse(self: *OutboundResponse, peer: types.Endpoint, request_id: message.RequestId) void {
+    self.peer = peer;
+    self.body = .{ .talk_response = request_id };
+}
+
 /// Cuts `records[0..record_count]` into packets. The caller fills `records` in place first.
 pub fn prepareNodes(
-    self: *PendingResponse,
+    self: *OutboundResponse,
     peer: types.Endpoint,
     request_id: message.RequestId,
     record_count: usize,
 ) void {
     std.debug.assert(record_count <= types.findnode_result_max);
     self.peer = peer;
-    self.encoded = 0;
 
     const id = request_id.slice();
     const id_size: usize = if (id.len == 1 and id[0] < 0x80) 1 else 1 + id.len;
@@ -136,12 +131,12 @@ fn sliceRecords(records: []const enr.Record, raw: *RawRecords) []const []const u
 }
 
 comptime {
-    std.debug.assert(@sizeOf(PendingResponse) <= 8 * 1_024);
+    std.debug.assert(@sizeOf(OutboundResponse) <= 8 * 1_024);
     // One record always fits beside the largest fixed part, so no packet is cut empty.
     std.debug.assert(message_type_size + list_prefix_size_max + request_id_size_max + total_size +
         list_prefix_size_max + constants.enr_size_max <= constants.ordinary_plaintext_size_max);
 }
 
 test {
-    _ = @import("pending_response_test.zig");
+    _ = @import("outbound_response_test.zig");
 }

@@ -1,5 +1,4 @@
-//! A minimal RLP codec over caller-owned buffers. The writer reserves three bytes for each list
-//! prefix and shifts the payload back once the length is known, so nothing is encoded twice.
+//! A minimal RLP codec over caller-owned buffers.
 
 const std = @import("std");
 
@@ -86,11 +85,8 @@ pub const Writer = struct {
 
     pub fn writeUint(self: *Writer, value: u64) Error!void {
         var integer_bytes: [8]u8 = undefined;
-        if (value == 0) return self.writeBytes(integer_bytes[0..0]);
         std.mem.writeInt(u64, &integer_bytes, value, .big);
-        var first: usize = 0;
-        while (first < integer_bytes.len - 1 and integer_bytes[first] == 0) : (first += 1) {}
-        return self.writeBytes(integer_bytes[first..]);
+        return self.writeBytes(std.mem.trimStart(u8, &integer_bytes, &.{0}));
     }
 
     fn ensureUnused(self: *const Writer, count: usize) Error!void {
@@ -140,13 +136,9 @@ pub const Reader = struct {
 
     pub fn readUint(self: *Reader) Error!u64 {
         const bytes = try self.readBytes();
-        if (bytes.len == 0) return 0;
         if (bytes.len > @sizeOf(u64)) return error.Overflow;
-        if (bytes[0] == 0) return error.InvalidEncoding;
-
-        var value: u64 = 0;
-        for (bytes) |byte| value = (value << 8) | byte;
-        return value;
+        if (bytes.len > 0 and bytes[0] == 0) return error.InvalidEncoding;
+        return std.mem.readVarInt(u64, bytes, .big);
     }
 
     // Non-canonical forms are rejected. That covers a prefixed single byte, a long form for a
@@ -188,7 +180,7 @@ pub const Reader = struct {
         const length_bytes = self.data[length_start..][0..length_size];
         if (length_bytes[0] == 0) return error.InvalidEncoding;
 
-        const payload_length = readLength(length_bytes);
+        const payload_length = std.mem.readVarInt(usize, length_bytes, .big);
         if (payload_length < 56) return error.InvalidEncoding;
         const payload_start = length_start + length_size;
         if (payload_length > self.data.len - payload_start) return error.InvalidEncoding;
@@ -202,43 +194,6 @@ pub fn listPrefix(out: *[prefix_size_max]u8, payload_length: usize) usize {
     return encodeLengthPrefix(out, 0xc0, 0xf7, payload_length);
 }
 
-/// Validates a single canonical RLP item and all nested list contents iteratively using a stack of
-/// open-list end offsets. Each byte can trigger at most one item read and one list exit, so
-/// `2 * max_len + 1` iterations and a `max_len`-entry stack cover any valid item up to `max_len`
-/// bytes.
-pub fn validateItem(comptime max_len: usize, encoded: []const u8) Error!void {
-    comptime std.debug.assert(max_len <= std.math.maxInt(u16));
-    if (encoded.len == 0 or encoded.len > max_len) return error.InvalidEncoding;
-    var reader = Reader.init(encoded);
-    const root = try reader.readItem();
-    if (!reader.atEnd()) return error.InvalidEncoding;
-    if (root.kind == .string) return;
-
-    var ends: [max_len]u16 = undefined;
-    ends[0] = @intCast(root.payload_end);
-    var depth: usize = 1;
-    var position: usize = root.payload_start;
-    for (0..2 * max_len + 1) |_| {
-        if (depth == 0) return;
-        const end = ends[depth - 1];
-        std.debug.assert(position <= end);
-        if (position == end) {
-            depth -= 1;
-            continue;
-        }
-        const item_start = position;
-        var child_reader = Reader.init(encoded[item_start..end]);
-        const item = try child_reader.readItem();
-        position = item_start + item.payload_end;
-        if (item.kind == .string) continue;
-        if (depth == ends.len) return error.InvalidEncoding;
-        ends[depth] = @intCast(position);
-        depth += 1;
-        position = item_start + item.payload_start;
-    }
-    return error.InvalidEncoding;
-}
-
 fn encodeLengthPrefix(
     out: *[prefix_size_max]u8,
     short_base: u8,
@@ -250,30 +205,12 @@ fn encodeLengthPrefix(
         return 1;
     }
 
-    const length_size = encodedLengthSize(payload_length);
-    out[0] = long_base + @as(u8, @intCast(length_size));
-    var remaining = payload_length;
-    for (0..length_size) |index| {
-        out[length_size - index] = @intCast(remaining & 0xff);
-        remaining >>= 8;
-    }
-    return length_size + 1;
-}
-
-fn encodedLengthSize(payload_length: usize) usize {
-    std.debug.assert(payload_length > 0);
-    var value = payload_length;
-    var size: usize = 0;
-    while (value > 0) : (value >>= 8) size += 1;
-    return size;
-}
-
-fn readLength(bytes: []const u8) usize {
-    std.debug.assert(bytes.len > 0);
-    std.debug.assert(bytes.len <= @sizeOf(usize));
-    var value: usize = 0;
-    for (bytes) |byte| value = (value << 8) | byte;
-    return value;
+    var length_buffer: [@sizeOf(usize)]u8 = undefined;
+    std.mem.writeInt(usize, &length_buffer, payload_length, .big);
+    const length_bytes = std.mem.trimStart(u8, &length_buffer, &.{0});
+    out[0] = long_base + @as(u8, @intCast(length_bytes.len));
+    @memcpy(out[1..][0..length_bytes.len], length_bytes);
+    return length_bytes.len + 1;
 }
 
 test {

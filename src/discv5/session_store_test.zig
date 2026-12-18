@@ -4,9 +4,18 @@ const test_support = @import("test_support.zig");
 
 const fakeEndpoint = test_support.fakeEndpoint;
 
+fn config(session_capacity: usize, challenge_capacity: usize) SessionStore.Config {
+    return .{
+        .session_capacity = session_capacity,
+        .challenge_capacity = challenge_capacity,
+        .challenge_timeout_ms = 10,
+        .session_idle_timeout_ms = 10,
+    };
+}
+
 test "session store keeps key direction and bounded nonces" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 2, 2);
+    try table.init(std.testing.allocator, config(2, 2));
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const read_key = @as([16]u8, @splat(0x11));
@@ -28,21 +37,21 @@ test "session store rejects zero and excessive configured capacities" {
     var table: SessionStore = undefined;
     try std.testing.expectError(
         error.InvalidCapacity,
-        table.init(std.testing.allocator, 0, 1),
+        table.init(std.testing.allocator, config(0, 1)),
     );
     try std.testing.expectError(
         error.InvalidCapacity,
-        table.init(std.testing.allocator, SessionStore.session_capacity_max + 1, 1),
+        table.init(std.testing.allocator, config(SessionStore.session_capacity_max + 1, 1)),
     );
     try std.testing.expectError(
         error.InvalidCapacity,
-        table.init(std.testing.allocator, 1, SessionStore.challenge_capacity_max + 1),
+        table.init(std.testing.allocator, config(1, SessionStore.challenge_capacity_max + 1)),
     );
 }
 
 test "nonce counter wraps and keeps the session" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 1, 1);
+    try table.init(std.testing.allocator, config(1, 1));
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const key = @as([16]u8, @splat(0x11));
@@ -59,7 +68,7 @@ test "nonce counter wraps and keeps the session" {
 
 test "challenge churn preserves established sessions" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 1, 2);
+    try table.init(std.testing.allocator, config(1, 2));
     defer table.deinit(std.testing.allocator);
     const established = fakeEndpoint(1, 9_001);
     const key = @as([16]u8, @splat(0x11));
@@ -72,14 +81,14 @@ test "challenge churn preserves established sessions" {
 
     try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
     try std.testing.expectEqual(key, table.get(established).?.value.read_key);
-    try std.testing.expect(table.getChallenge(fakeEndpoint(2, 9_002)) == null);
-    try std.testing.expect(table.getChallenge(fakeEndpoint(3, 9_003)) != null);
-    try std.testing.expect(table.getChallenge(fakeEndpoint(4, 9_004)) != null);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(2, 9_002)) == null);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(3, 9_003)) != null);
+    try std.testing.expect(table.findChallenge(fakeEndpoint(4, 9_004)) != null);
 }
 
 test "install preserves a challenge until explicit consumption" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 2, 2);
+    try table.init(std.testing.allocator, config(2, 2));
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const challenge = @as([63]u8, @splat(0x55));
@@ -87,24 +96,24 @@ test "install preserves a challenge until explicit consumption" {
     var replacement = challenge;
     replacement[0] = 0x66;
     try std.testing.expect(!table.putChallenge(peer, &replacement, null, 11));
-    try std.testing.expectEqual(challenge, table.getChallenge(peer).?.data);
-    try std.testing.expectEqual(@as(usize, 0), table.expireChallenges(19, 10));
+    try std.testing.expectEqual(challenge, table.findChallenge(peer).?.data);
+    try std.testing.expectEqual(@as(usize, 0), table.expireChallenges(19));
     const key = @as([16]u8, @splat(0x11));
     const active = SessionStore.Session{ .read_key = key, .write_key = key };
     table.install(peer, &active, 20);
-    try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
-    table.removeChallenge(peer);
-    try std.testing.expectEqual(@as(usize, 0), table.challenge_count);
+    try std.testing.expectEqual(@as(usize, 1), table.challenges.items.len);
+    table.removeChallenge(table.findChallenge(peer).?);
+    try std.testing.expectEqual(@as(usize, 0), table.challenges.items.len);
 
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 30));
-    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(40, 10));
-    try std.testing.expectEqual(@as(usize, 0), table.challenge_count);
+    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(40));
+    try std.testing.expectEqual(@as(usize, 0), table.challenges.items.len);
     try std.testing.expectEqual(@as(usize, 1), table.sessions.count());
 }
 
 test "idle session expiration is independent from challenges" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 1, 1);
+    try table.init(std.testing.allocator, config(1, 1));
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const key = @as([16]u8, @splat(0x11));
@@ -113,14 +122,14 @@ test "idle session expiration is independent from challenges" {
     const challenge = @as([63]u8, @splat(0x55));
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 15));
     try std.testing.expectEqual(key, table.get(peer).?.value.read_key);
-    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(20, 10));
+    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(20));
     try std.testing.expectEqual(@as(usize, 0), table.sessions.count());
-    try std.testing.expectEqual(@as(usize, 1), table.challenge_count);
+    try std.testing.expectEqual(@as(usize, 1), table.challenges.items.len);
 }
 
 test "reinstalling the same key cannot reset the outbound nonce counter" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 1, 1);
+    try table.init(std.testing.allocator, config(1, 1));
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const active = SessionStore.Session{
@@ -137,7 +146,7 @@ test "reinstalling the same key cannot reset the outbound nonce counter" {
 
 test "session transitions retain only the previous distinct read key" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 1, 1);
+    try table.init(std.testing.allocator, config(1, 1));
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const first = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x11)), .write_key = @as([16]u8, @splat(0x21)) };
@@ -152,7 +161,7 @@ test "session transitions retain only the previous distinct read key" {
     table.install(peer, &third, 4);
     try std.testing.expectEqual(third.read_key, table.get(peer).?.value.read_key);
     try std.testing.expectEqual(second.read_key, table.get(peer).?.alternate_read_key.?);
-    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(14, 10));
+    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(14));
     try std.testing.expect(table.get(peer) == null);
     table.install(peer, &first, 15);
     try std.testing.expect(table.get(peer).?.alternate_read_key == null);
@@ -160,27 +169,30 @@ test "session transitions retain only the previous distinct read key" {
 
 test "next deadline chooses pending work and saturates at the clock limit" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 1, 1);
+    var timeouts = config(1, 1);
+    timeouts.challenge_timeout_ms = 20;
+    timeouts.session_idle_timeout_ms = 100;
+    try table.init(std.testing.allocator, timeouts);
     defer table.deinit(std.testing.allocator);
     const peer = fakeEndpoint(1, 9_001);
     const active = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x11)), .write_key = @as([16]u8, @splat(0x22)) };
     table.install(peer, &active, 40);
     try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &(@as([63]u8, @splat(0x55))), null, 10));
-    try std.testing.expectEqual(@as(?u64, 30), table.nextDeadlineMs(20, 100));
-    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(30, 20));
-    try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs(20, 100));
+    try std.testing.expectEqual(@as(?u64, 30), table.nextDeadlineMs());
+    try std.testing.expectEqual(@as(usize, 1), table.expireChallenges(30));
+    try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs());
     const last = std.math.maxInt(u64);
     try std.testing.expect(table.refresh(peer, last - 5));
-    try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs(20, 100));
-    try std.testing.expectEqual(@as(usize, 0), table.expireSessions(last - 1, 100));
-    try std.testing.expectEqual(@as(?u64, last), table.nextDeadlineMs(20, 100));
-    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(last, 100));
-    try std.testing.expect(table.nextDeadlineMs(20, 100) == null);
+    try std.testing.expectEqual(@as(?u64, 140), table.nextDeadlineMs());
+    try std.testing.expectEqual(@as(usize, 0), table.expireSessions(last - 1));
+    try std.testing.expectEqual(@as(?u64, last), table.nextDeadlineMs());
+    try std.testing.expectEqual(@as(usize, 1), table.expireSessions(last));
+    try std.testing.expect(table.nextDeadlineMs() == null);
 }
 
 test "a full session store evicts the least recently refreshed session" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 2, 1);
+    try table.init(std.testing.allocator, config(2, 1));
     defer table.deinit(std.testing.allocator);
     const active = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x11)), .write_key = @as([16]u8, @splat(0x22)) };
     table.install(fakeEndpoint(1, 9_001), &active, 1);
@@ -195,7 +207,7 @@ test "a full session store evicts the least recently refreshed session" {
 
 test "reading a session key does not protect it from eviction" {
     var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, 2, 1);
+    try table.init(std.testing.allocator, config(2, 1));
     defer table.deinit(std.testing.allocator);
     const active = SessionStore.Session{ .read_key = @as([16]u8, @splat(0x11)), .write_key = @as([16]u8, @splat(0x22)) };
     table.install(fakeEndpoint(1, 9_001), &active, 1);
@@ -206,4 +218,15 @@ test "reading a session key does not protect it from eviction" {
     try std.testing.expect(!table.hasSession(fakeEndpoint(1, 9_001)));
     try std.testing.expect(table.hasSession(fakeEndpoint(2, 9_002)));
     try std.testing.expect(table.hasSession(fakeEndpoint(3, 9_003)));
+}
+
+test "expiry removes adjacent expired challenges in one pass" {
+    var table: SessionStore = undefined;
+    try table.init(std.testing.allocator, config(1, 2));
+    defer table.deinit(std.testing.allocator);
+    const challenge = @as([63]u8, @splat(0x55));
+    try std.testing.expect(table.putChallenge(fakeEndpoint(1, 9_001), &challenge, null, 10));
+    try std.testing.expect(table.putChallenge(fakeEndpoint(2, 9_002), &challenge, null, 20));
+    try std.testing.expectEqual(@as(usize, 2), table.expireChallenges(30));
+    try std.testing.expectEqual(@as(usize, 0), table.challenges.items.len);
 }
