@@ -16,15 +16,21 @@ export type SeenBuilderBids = {
   limit: number;
 };
 
+type SeenBranchBids = {
+  /** Value of the highest valid bid */
+  highestValue: number;
+  byBuilder: Map<BuilderIndex, SeenBuilderBids>;
+};
+
 /**
- * Tracks the valid execution payload bids seen, the count per (slot, builder, parent block hash, parent block root)
- * and the highest value per (slot, parent block hash, parent block root).
+ * Tracks the valid execution payload bids seen per (slot, parent block hash, parent block root), the highest
+ * value and the bids of each builder. Bids are added to the ExecutionPayloadBidPool only after validation,
+ * so the pool cannot be used for these checks.
  */
 export class SeenExecutionPayloadBids {
-  private readonly bidsByBranchByBuilderBySlot = new MapDef<Slot, MapDef<BuilderIndex, Map<string, SeenBuilderBids>>>(
-    () => new MapDef<BuilderIndex, Map<string, SeenBuilderBids>>(() => new Map<string, SeenBuilderBids>())
+  private readonly bidsByBranchBySlot = new MapDef<Slot, Map<string, SeenBranchBids>>(
+    () => new Map<string, SeenBranchBids>()
   );
-  private readonly highestValueByBranchBySlot = new MapDef<Slot, Map<string, number>>(() => new Map<string, number>());
   private lowestPermissibleSlot: Slot = 0;
 
   get(
@@ -33,14 +39,14 @@ export class SeenExecutionPayloadBids {
     parentBlockHash: RootHex,
     parentBlockRoot: RootHex
   ): SeenBuilderBids | undefined {
-    return this.bidsByBranchByBuilderBySlot
+    return this.bidsByBranchBySlot
       .get(slot)
-      ?.get(builderIndex)
-      ?.get(branchKey(parentBlockHash, parentBlockRoot));
+      ?.get(branchKey(parentBlockHash, parentBlockRoot))
+      ?.byBuilder.get(builderIndex);
   }
 
   getHighestValue(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): number | undefined {
-    return this.highestValueByBranchBySlot.get(slot)?.get(branchKey(parentBlockHash, parentBlockRoot));
+    return this.bidsByBranchBySlot.get(slot)?.get(branchKey(parentBlockHash, parentBlockRoot))?.highestValue;
   }
 
   /** Record a valid bid, its value must be higher than any value seen for the same slot and parent */
@@ -55,22 +61,18 @@ export class SeenExecutionPayloadBids {
     if (slot < this.lowestPermissibleSlot) {
       throw Error(`slot ${slot} < lowestPermissibleSlot ${this.lowestPermissibleSlot}`);
     }
-    const bidsByBranch = this.bidsByBranchByBuilderBySlot.getOrDefault(slot).getOrDefault(builderIndex);
+    const bidsByBranch = this.bidsByBranchBySlot.getOrDefault(slot);
     const key = branchKey(parentBlockHash, parentBlockRoot);
-    bidsByBranch.set(key, {count: (bidsByBranch.get(key)?.count ?? 0) + 1, limit: bidLimit});
-    this.highestValueByBranchBySlot.getOrDefault(slot).set(key, value);
+    const byBuilder = bidsByBranch.get(key)?.byBuilder ?? new Map<BuilderIndex, SeenBuilderBids>();
+    byBuilder.set(builderIndex, {count: (byBuilder.get(builderIndex)?.count ?? 0) + 1, limit: bidLimit});
+    bidsByBranch.set(key, {highestValue: value, byBuilder});
   }
 
   prune(currentSlot: Slot): void {
     this.lowestPermissibleSlot = Math.max(currentSlot - SLOTS_RETAINED, 0);
-    for (const slot of this.bidsByBranchByBuilderBySlot.keys()) {
+    for (const slot of this.bidsByBranchBySlot.keys()) {
       if (slot < this.lowestPermissibleSlot) {
-        this.bidsByBranchByBuilderBySlot.delete(slot);
-      }
-    }
-    for (const slot of this.highestValueByBranchBySlot.keys()) {
-      if (slot < this.lowestPermissibleSlot) {
-        this.highestValueByBranchBySlot.delete(slot);
+        this.bidsByBranchBySlot.delete(slot);
       }
     }
   }
