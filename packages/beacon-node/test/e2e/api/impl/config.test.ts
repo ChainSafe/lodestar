@@ -13,18 +13,6 @@ const CONSTANT_NAMES_SKIP_LIST = new Set([
   "PAYLOAD_STATUS_VALID",
   "PAYLOAD_STATUS_INVALIDATED",
   "PAYLOAD_STATUS_NOT_VALIDATED",
-  // EIP-7805 is no longer part of Heze, see https://github.com/ethereum/consensus-specs/pull/5927
-  "DOMAIN_INCLUSION_LIST_COMMITTEE",
-  "INCLUSION_LIST_COMMITTEE_SIZE",
-  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE",
-  "MAX_SIGNED_INCLUSION_LIST_SIZE",
-  "MAX_REQUEST_INCLUSION_LIST",
-  "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS",
-  "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST",
-  // Replaced by SSZ type limits, see https://github.com/ethereum/consensus-specs/pull/5642
-  "MAX_ATTESTER_SLASHING_SIZE",
-  "MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE",
-  "MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE",
 ]);
 
 describe("api / impl / config", () => {
@@ -60,6 +48,9 @@ async function downloadRemoteConstants(commit: string): Promise<string[]> {
   const downloadedSpecs: Promise<string>[] = [];
 
   for (const forkName of Object.values(ForkName)) {
+    // Izar constants are not implemented
+    if (forkName === ForkName.izar) continue;
+
     // If some future fork does not specify one of this docs, refactor to fetch some docs only on some forks
     for (const docName of ["beacon-chain.md", "validator.md", "p2p-interface.md"]) {
       downloadedSpecs.push(

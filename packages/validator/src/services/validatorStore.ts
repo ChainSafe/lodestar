@@ -36,10 +36,12 @@ import {
   BeaconBlock,
   BlindedBeaconBlock,
   Epoch,
+  ExecutionPayloadEnvelope,
   Root,
   SignedAggregateAndProof,
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   SingleAttestation,
   Slot,
   ValidatorIndex,
@@ -716,10 +718,10 @@ export class ValidatorStore {
 
   async signExecutionPayloadEnvelope(
     pubkey: BLSPubkey,
-    envelope: gloas.ExecutionPayloadEnvelope,
+    envelope: ExecutionPayloadEnvelope,
     currentSlot: Slot,
     logger?: LoggerVc
-  ): Promise<gloas.SignedExecutionPayloadEnvelope> {
+  ): Promise<SignedExecutionPayloadEnvelope> {
     // Make sure the envelope slot is not higher than the current slot to avoid potential attacks.
     if (envelope.payload.slotNumber > currentSlot) {
       throw Error(
@@ -728,8 +730,9 @@ export class ValidatorStore {
     }
 
     const signingSlot = envelope.payload.slotNumber;
+    const envelopeType = this.config.getPostGloasForkTypes(signingSlot).ExecutionPayloadEnvelope;
     const domain = this.config.getDomain(signingSlot, DOMAIN_BEACON_BUILDER);
-    const signingRoot = computeSigningRoot(ssz.gloas.ExecutionPayloadEnvelope, envelope, domain);
+    const signingRoot = computeSigningRoot(envelopeType, envelope, domain);
 
     logger?.debug("Signing execution payload envelope", {
       slot: signingSlot,

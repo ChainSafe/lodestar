@@ -6,7 +6,7 @@
 //! queued outside the timed region; the `no queued votes` case shows what a tick costs
 //! when nothing waits.
 //!
-//! Run with: zig build run:bench_fork_choice_on_tick -Doptimize=fast
+//! Run with: zig build run:bench_fork_choice_on_tick -Doptimize=safe
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -94,6 +94,13 @@ const IdleTick = struct {
         idle_state.tick();
     }
 };
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     var debug_allocator: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});

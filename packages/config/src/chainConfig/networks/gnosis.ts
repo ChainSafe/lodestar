@@ -76,4 +76,7 @@ export const gnosisChainConfig: ChainConfig = {
 
   // Blob Scheduling
   BLOB_SCHEDULE: [],
+
+  // Gas Limit Scheduling
+  GAS_LIMIT_SCHEDULE: [],
 };

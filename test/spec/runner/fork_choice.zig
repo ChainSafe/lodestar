@@ -175,7 +175,8 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             try self.block_states.put(allocator, anchor_root, self.anchor.cached_state);
 
             self.store = try Store.init(allocator, self.io, self.anchor.config, self.anchor.cached_state, block, .valid, self.stateProvider());
-            self.fast_confirmation = .init(&self.store);
+            errdefer self.store.deinit();
+            self.fast_confirmation = try .init(&self.store);
         }
 
         fn deinit(self: *Self) void {
@@ -603,7 +604,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 } else blk: {
                     var builders = try typed.inner.getReadonly("builders");
                     var builder: ForkTypes.Builder.Type = undefined;
-                    try builders.getValue(self.allocator, envelope.builder_index, &builder);
+                    try builders.getValue(envelope.builder_index, &builder);
                     break :blk bls.PublicKey.uncompress(&builder.pubkey) catch return error.InvalidBuilderPubkey;
                 };
                 const domain = try state.config.getDomain(state_transition.computeEpochAtSlot(state_slot), constants.DOMAIN_BEACON_BUILDER, null);

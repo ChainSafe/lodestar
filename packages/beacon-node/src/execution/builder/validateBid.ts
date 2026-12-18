@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {MAX_EXECUTION_PAYMENT, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
+import {ForkPostGloas, MAX_EXECUTION_PAYMENT, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
@@ -9,7 +9,7 @@ import {
   isGasLimitTargetCompatible,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {RootHex, Slot, gloas} from "@lodestar/types";
+import {ExecutionRequests, RootHex, Slot, gloas} from "@lodestar/types";
 import {bigIntMin, byteArrayEquals, prettyGweiToEth, toHex, toRootHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../chain/index.js";
 import {RegenCaller} from "../../chain/regen/index.js";
@@ -37,7 +37,7 @@ export async function validateBuilderApiExecutionPayloadBid(
     parentBlockHash: RootHex;
     parentBlockRoot: RootHex;
     entry: routes.validator.BuilderEntry;
-    getParentExecutionRequests: () => Promise<gloas.ExecutionRequests>;
+    getParentExecutionRequests: () => Promise<ExecutionRequests<ForkPostGloas>>;
   }
 ): Promise<void> {
   const bid = signedExecutionPayloadBid.message;
@@ -115,6 +115,22 @@ export async function validateBuilderApiExecutionPayloadBid(
   if (bid.value > 0 && !state.canBuilderCoverBid(bid.builderIndex, bid.value)) {
     throw Error(
       `Builder cannot cover bid value=${prettyGweiToEth(bid.value)} ` + `balance=${prettyGweiToEth(builder.balance)}`
+    );
+  }
+
+  // The payment of a full parent older than the previous epoch has to be covered as well.
+  // Its payment entry was evicted, so the state does not count it until the parent payload is applied.
+  const parentBid = state.latestExecutionPayloadBid;
+  if (
+    bid.value > 0 &&
+    byteArrayEquals(bid.parentBlockHash, parentBid.blockHash) &&
+    bid.builderIndex === parentBid.builderIndex &&
+    computeEpochAtSlot(parentBlock.slot) < computeEpochAtSlot(slot) - 1 &&
+    !state.canBuilderCoverBid(bid.builderIndex, bid.value + parentBid.value)
+  ) {
+    throw Error(
+      `Builder cannot cover bid value=${prettyGweiToEth(bid.value)} and ` +
+        `parent payment=${prettyGweiToEth(parentBid.value)} balance=${prettyGweiToEth(builder.balance)}`
     );
   }
 

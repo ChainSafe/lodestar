@@ -156,6 +156,7 @@ fn ProcessOperationsBench(comptime fork: ForkSeq, comptime opts: BenchOpts) type
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &BenchState.cloned_cached_state.proposer_rewards,
                 &BenchState.cloned_cached_state.slashings_cache,
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 .full,
                 self.body,
                 .{ .verify_signature = opts.verify_signature },
@@ -202,6 +203,7 @@ fn ProcessBlockBench(comptime fork: ForkSeq, comptime opts: BenchOpts) type {
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &BenchState.cloned_cached_state.proposer_rewards,
                 &BenchState.cloned_cached_state.slashings_cache,
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 .full,
                 self.block,
                 external_data,
@@ -229,6 +231,7 @@ fn ProcessBlockRootBench(comptime fork: ForkSeq, comptime opts: BenchOpts) type 
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &BenchState.cloned_cached_state.proposer_rewards,
                 &BenchState.cloned_cached_state.slashings_cache,
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 .full,
                 self.block,
                 external_data,
@@ -392,6 +395,7 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 state,
                 &BenchState.cloned_cached_state.proposer_rewards,
                 &BenchState.cloned_cached_state.slashings_cache,
+                &BenchState.cloned_cached_state.pq_registration_positions,
                 .full,
                 self.body,
                 .{ .verify_signature = true },
@@ -428,6 +432,13 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
 }
 
 var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);

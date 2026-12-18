@@ -30,7 +30,7 @@ import {
   engineSszTypes,
   executionForkName,
 } from "../../../src/execution/engine/sszTypes.js";
-import {BLOB_AND_PROOF_V2_RPC_BYTES, serializeExecutionRequestsToBytes} from "../../../src/execution/engine/types.js";
+import {BLOB_BYTES, serializeExecutionRequestsToBytes} from "../../../src/execution/engine/types.js";
 import {numToQuantity} from "../../../src/execution/engine/utils.js";
 import {IExecutionEngine, initializeExecutionEngine} from "../../../src/execution/index.js";
 
@@ -528,12 +528,21 @@ describe("ExecutionEngine / rest", () => {
         ],
       });
 
-      const bodies = await engine.getPayloadBodiesByHashV2([hashHex, hashHex]);
+      const bodies = await engine.getPayloadBodiesByHashV2([hashHex, hashHex], ForkName.gloas);
 
       expect(bodies).toEqual([{transactions, withdrawals: [withdrawal], blockAccessList}, null]);
       const req = lastRequest("/engine/v1/bodies/hash");
       expect(req.headers["eth-execution-version"]).toBe("amsterdam");
       expect(BodiesByHashRequest.deserialize(req.body as Uint8Array)).toEqual({blockHashes: [hash, hash]});
+    });
+
+    it("getPayloadBodiesByHashV2 uses JSON-RPC for heze, which has no REST fork name", async () => {
+      const engine = createEngine();
+      jsonRpcResult = [null];
+
+      expect(await engine.getPayloadBodiesByHashV2([hashHex], ForkName.heze)).toEqual([null]);
+      expect(jsonRpcMethods()).toEqual(["engine_getPayloadBodiesByHashV2"]);
+      expect(requests.some((r) => r.url === "/engine/v1/bodies/hash")).toBe(false);
     });
   });
 
@@ -557,7 +566,7 @@ describe("ExecutionEngine / rest", () => {
       const engine = createEngine();
       const proofs = Array.from({length: 128}, () => proof);
       sszResponse.body = BlobsV2Response.serialize({entries: [{available: true, contents: {blob, proofs}}]});
-      const buffers = [new Uint8Array(BLOB_AND_PROOF_V2_RPC_BYTES)];
+      const buffers = [new Uint8Array(BLOB_BYTES)];
 
       const res = await engine.getBlobs(ForkName.fulu, [hash], buffers);
 

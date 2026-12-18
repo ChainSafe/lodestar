@@ -146,6 +146,14 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         .prev_fork_seq = .gloas,
     };
 
+    const izar = ForkInfo{
+        .fork_seq = .izar,
+        .epoch = chain_config.IZAR_FORK_EPOCH,
+        .version = chain_config.IZAR_FORK_VERSION,
+        .prev_version = chain_config.HEZE_FORK_VERSION,
+        .prev_fork_seq = .heze,
+    };
+
     const forks_ascending_epoch_order = [ForkSeq.count]ForkInfo{
         phase0,
         altair,
@@ -156,8 +164,10 @@ pub fn init(chain_config: ChainConfig, genesis_validator_root: Root) BeaconConfi
         fulu,
         gloas,
         heze,
+        izar,
     };
     const forks_descending_epoch_order = [ForkSeq.count]ForkInfo{
+        izar,
         heze,
         gloas,
         fulu,
@@ -240,7 +250,7 @@ pub fn getMaxBlobsPerBlock(self: *const BeaconConfig, epoch: Epoch) u64 {
     return switch (fork) {
         .deneb => self.chain.MAX_BLOBS_PER_BLOCK,
         .electra => self.chain.MAX_BLOBS_PER_BLOCK_ELECTRA,
-        .fulu, .gloas, .heze => self.getBlobParameters(epoch).max_blobs_per_block,
+        .fulu, .gloas, .heze, .izar => self.getBlobParameters(epoch).max_blobs_per_block,
         else =>
         // For forks before Deneb, we assume no blobs
         0,
@@ -301,7 +311,7 @@ pub fn getDomainForVoluntaryExit(self: *const BeaconConfig, state_epoch: Epoch, 
     }
 }
 
-fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validators_root: Root, out: *[32]u8) void {
+pub fn computeDomain(domain_type: DomainType, fork_version: Version, genesis_validators_root: Root, out: *[32]u8) void {
     var fork_data_root: [32]u8 = undefined;
     computeForkDataRoot(fork_version, genesis_validators_root, &fork_data_root);
     // 4 first bytes is domain_type

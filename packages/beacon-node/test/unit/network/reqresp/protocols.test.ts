@@ -8,7 +8,7 @@ import {computeMaxGloasDataColumnSidecarSize} from "../../../../src/util/sszByte
 import {DataColumnSidecarsByRootRequestType} from "../../../../src/util/types.js";
 
 describe("network / reqresp / protocols", () => {
-  const config = createBeaconConfig({...chainConfig, GLOAS_FORK_EPOCH: 700000}, ZERO_HASH);
+  const config = createBeaconConfig(chainConfig, ZERO_HASH);
 
   it("allows batched column requests larger than one sidecar", () => {
     const requestType = DataColumnSidecarsByRootRequestType(config);

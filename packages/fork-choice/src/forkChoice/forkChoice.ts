@@ -68,7 +68,13 @@ import {
   NotReorgedReason,
   ShouldOverrideForkChoiceUpdateResult,
 } from "./interface.js";
-import {CheckpointWithHex, IForkChoiceStore, JustifiedBalances, toCheckpointWithHex} from "./store.js";
+import {
+  CheckpointWithHex,
+  FinalizedBlockDependentRoots,
+  IForkChoiceStore,
+  JustifiedBalances,
+  toCheckpointWithHex,
+} from "./store.js";
 
 export type ForkChoiceOpts = {
   proposerBoost?: boolean;
@@ -151,7 +157,7 @@ export class ForkChoice implements IForkChoice {
   /** Cached head */
   private head: ProtoBlock;
   /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
-  private updateHeadSlot = 0;
+  private updateHeadSlot: Slot | null = null;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -964,6 +970,7 @@ export class ForkChoice implements IForkChoice {
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
+    this.updateHeadSlot = null;
 
     if (isProposerBoostBlock) {
       this.proposerBoostRoot = blockRootHex;
@@ -1663,6 +1670,7 @@ export class ForkChoice implements IForkChoice {
     }
 
     const finalizedSlot = this.getFinalizedBlock().slot;
+    const finalizedDependentRoots = this.fcStore.finalizedBlockDependentRoots;
     while (block.slot >= finalizedSlot) {
       // Dependant root must be in epoch less than `beforeSlot`
       if (block.slot < beforeSlot) {
@@ -1672,6 +1680,13 @@ export class ForkChoice implements IForkChoice {
       // Skip one last jump if there's no skipped slot at first slot of the epoch
       if (block.slot === beforeSlot) {
         return block.parentRoot;
+      }
+
+      // The dependent block is below the finalized block, which the proto-array does not hold
+      if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
+        const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
+        if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;
+        if (beforeSlot === epochStartSlot - SLOTS_PER_EPOCH) return finalizedDependentRoots.previous;
       }
 
       // For the first slot of the epoch, a block is it's own target
@@ -1688,6 +1703,22 @@ export class ForkChoice implements IForkChoice {
     }
 
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
+  }
+
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
+  // https://github.com/ChainSafe/lodestar/issues/11110
+  private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
+    const block = this.getBlockHexDefaultStatus(rootHex);
+    if (block === null) return null;
+    try {
+      return {
+        blockRoot: rootHex,
+        previous: this.getDependentRoot(block, EpochDifference.previous),
+        current: this.getDependentRoot(block, EpochDifference.current),
+      };
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -1984,9 +2015,14 @@ export class ForkChoice implements IForkChoice {
 
     // Update finalized checkpoint.
     if (finalizedCheckpoint.epoch > this.fcStore.finalizedCheckpoint.epoch) {
+      this.fcStore.finalizedBlockDependentRoots = this.computeFinalizedBlockDependentRoots(finalizedCheckpoint.rootHex);
       this.fcStore.finalizedCheckpoint = finalizedCheckpoint;
       this.justifiedProposerBoostScore = null;
       updated = true;
+    }
+
+    if (updated) {
+      this.updateHeadSlot = null;
     }
 
     return updated;
@@ -2159,18 +2195,19 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
-    if (isGloasBlock(block)) {
-      // For Gloas blocks, attestation index must be 0 or 1
-      if (attestationData.index !== 0 && attestationData.index !== 1) {
-        throw new ForkChoiceError({
-          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
-          err: {
-            code: InvalidAttestationCode.INVALID_DATA_INDEX,
-            index: attestationData.index,
-          },
-        });
-      }
+    // For Gloas blocks, attestation index must be 0 or 1
+    // Checked by the attestation slot, which also covers a Gloas attestation to a pre-Gloas block
+    if (isForkPostGloas(this.config.getForkName(slot)) && attestationData.index !== 0 && attestationData.index !== 1) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {
+          code: InvalidAttestationCode.INVALID_DATA_INDEX,
+          index: attestationData.index,
+        },
+      });
+    }
 
+    if (isGloasBlock(block)) {
       // Same-slot attestations can only vote for the PENDING variant
       if (block.slot === slot && attestationData.index !== 0) {
         throw new ForkChoiceError({
@@ -2432,14 +2469,14 @@ export class ForkChoice implements IForkChoice {
   }
 
   private createFastConfirmationContext(): FastConfirmationContext {
-    const confirmationByzantineThreshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (!confirmationByzantineThreshold) {
-      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be set to use fast confirmation");
+    const threshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
+    if (!threshold || threshold < 1 || threshold > 100) {
+      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
     }
 
     return {
       config: {
-        CONFIRMATION_BYZANTINE_THRESHOLD: confirmationByzantineThreshold,
+        CONFIRMATION_BYZANTINE_THRESHOLD: threshold,
         PROPOSER_SCORE_BOOST: this.config.PROPOSER_SCORE_BOOST,
       },
       getCurrentSlot: () => this.fcStore.currentSlot,

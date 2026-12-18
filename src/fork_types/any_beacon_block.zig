@@ -39,6 +39,7 @@ pub const AnySignedBeaconBlock = union(enum) {
     blinded_fulu: *ct.fulu.SignedBlindedBeaconBlock.Type,
     full_gloas: *ct.gloas.SignedBeaconBlock.Type,
     full_heze: *ct.heze.SignedBeaconBlock.Type,
+    full_izar: *ct.izar.SignedBeaconBlock.Type,
 
     pub fn deserialize(allocator: std.mem.Allocator, block_type: BlockType, fork_seq: ForkSeq, bytes: []const u8) !AnySignedBeaconBlock {
         switch (fork_seq) {
@@ -163,6 +164,15 @@ pub const AnySignedBeaconBlock = union(enum) {
                 );
                 return .{ .full_heze = signed_block };
             },
+            .izar => {
+                if (block_type != .full) return error.InvalidBlockTypeForFork;
+                const signed_block = try deserializeSignedBlock(
+                    ct.izar.SignedBeaconBlock,
+                    allocator,
+                    bytes,
+                );
+                return .{ .full_izar = signed_block };
+            },
         }
     }
 
@@ -222,6 +232,10 @@ pub const AnySignedBeaconBlock = union(enum) {
             },
             .full_heze => |signed_block| {
                 ct.heze.SignedBeaconBlock.value.deinit(allocator, signed_block);
+                allocator.destroy(signed_block);
+            },
+            .full_izar => |signed_block| {
+                ct.izar.SignedBeaconBlock.value.deinit(allocator, signed_block);
                 allocator.destroy(signed_block);
             },
         }
@@ -313,6 +327,12 @@ pub const AnySignedBeaconBlock = union(enum) {
                 _ = ct.heze.SignedBeaconBlock.value.toBytes(signed_block, out);
                 return out;
             },
+            .full_izar => |signed_block| {
+                const out = try allocator.alloc(u8, ct.izar.SignedBeaconBlock.value.serializedSize(signed_block));
+                errdefer allocator.free(out);
+                _ = ct.izar.SignedBeaconBlock.value.toBytes(signed_block, out);
+                return out;
+            },
         }
     }
 
@@ -350,10 +370,11 @@ pub const AnyBeaconBlock = union(enum) {
     blinded_fulu: *ct.fulu.BlindedBeaconBlock.Type,
     full_gloas: *ct.gloas.BeaconBlock.Type,
     full_heze: *ct.heze.BeaconBlock.Type,
+    full_izar: *ct.izar.BeaconBlock.Type,
 
     pub fn blockType(self: *const AnyBeaconBlock) BlockType {
         return switch (self.*) {
-            .phase0, .altair, .full_bellatrix, .full_capella, .full_deneb, .full_electra, .full_fulu, .full_gloas, .full_heze => .full,
+            .phase0, .altair, .full_bellatrix, .full_capella, .full_deneb, .full_electra, .full_fulu, .full_gloas, .full_heze, .full_izar => .full,
             .blinded_bellatrix, .blinded_capella, .blinded_deneb, .blinded_electra, .blinded_fulu => .blinded,
         };
     }
@@ -369,6 +390,7 @@ pub const AnyBeaconBlock = union(enum) {
             .full_fulu, .blinded_fulu => .fulu,
             .full_gloas => .gloas,
             .full_heze => .heze,
+            .full_izar => .izar,
         };
     }
 
@@ -414,6 +436,10 @@ pub const AnyBeaconBlock = union(enum) {
                 @ptrCast(self.full_heze)
             else
                 @compileError("heze doesn't have blinded blocks (ePBS)"),
+            .izar => if (block_type == .full)
+                @ptrCast(self.full_izar)
+            else
+                @compileError("izar doesn't have blinded blocks (ePBS)"),
         };
     }
 
@@ -433,6 +459,7 @@ pub const AnyBeaconBlock = union(enum) {
             .blinded_fulu => |block| try ct.fulu.BlindedBeaconBlock.value.hashTreeRoot(block, out),
             .full_gloas => |block| try ct.gloas.BeaconBlock.value.hashTreeRoot(block, out),
             .full_heze => |block| try ct.heze.BeaconBlock.value.hashTreeRoot(block, out),
+            .full_izar => |block| try ct.izar.BeaconBlock.value.hashTreeRoot(block, out),
         }
     }
 
@@ -488,6 +515,7 @@ pub const AnyBeaconBlockBody = union(enum) {
     blinded_fulu: *ct.fulu.BlindedBeaconBlockBody.Type,
     full_gloas: *ct.gloas.BeaconBlockBody.Type,
     full_heze: *ct.heze.BeaconBlockBody.Type,
+    full_izar: *ct.izar.BeaconBlockBody.Type,
 
     // bellatrix fields
     pub fn executionPayload(self: *const AnyBeaconBlockBody) !AnyExecutionPayload {
@@ -505,14 +533,14 @@ pub const AnyBeaconBlockBody = union(enum) {
     // gloas fields (ePBS)
     pub fn signedExecutionPayloadBidBlockHash(self: *const AnyBeaconBlockBody) !*const [32]u8 {
         return switch (self.*) {
-            inline .full_gloas, .full_heze => |body| &body.signed_execution_payload_bid.message.block_hash,
+            inline .full_gloas, .full_heze, .full_izar => |body| &body.signed_execution_payload_bid.message.block_hash,
             else => error.InvalidFork,
         };
     }
 
     pub fn signedExecutionPayloadBidParentBlockHash(self: *const AnyBeaconBlockBody) !*const [32]u8 {
         return switch (self.*) {
-            inline .full_gloas, .full_heze => |body| &body.signed_execution_payload_bid.message.parent_block_hash,
+            inline .full_gloas, .full_heze, .full_izar => |body| &body.signed_execution_payload_bid.message.parent_block_hash,
             else => error.InvalidFork,
         };
     }
