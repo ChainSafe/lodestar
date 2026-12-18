@@ -299,10 +299,6 @@ fn reply(self: *Transport, io: std.Io, destination: types.Address, from: types.A
     return true;
 }
 
-pub fn monotonicMilliseconds(io: std.Io) u64 {
-    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
-}
-
 comptime {
     std.debug.assert(@sizeOf(Transport) <= 32 * 1_024);
 }

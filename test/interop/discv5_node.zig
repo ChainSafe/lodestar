@@ -38,7 +38,7 @@ const Node = struct {
     verified_logged: usize,
 
     fn step(self: *Node, io: std.Io) !void {
-        const now_ms = Transport.monotonicMilliseconds(io);
+        const now_ms = discv5.driver.monotonicMilliseconds(io);
         self.logRouting(now_ms);
         try self.maybeStartLookup(io, now_ms);
 
@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) !void {
     });
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
-    const now_ms = Transport.monotonicMilliseconds(io);
+    const now_ms = discv5.driver.monotonicMilliseconds(io);
     node.lookup_active = false;
     node.bootnode = null;
     node.lookup_due_ms = null;

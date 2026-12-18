@@ -64,13 +64,13 @@ test "known routing contacts seed lookups and revalidation but require a respons
     try std.testing.expectEqual(@as(u32, 0), table.get(&id).?.liveness_checks);
     const local = fakeRecord(local_id, address4(203, 2, 1, 1, 9000), 1);
     var records: [1]enr.Record = undefined;
-    try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&local, null, &.{256}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 0), table.findNodes(&local, address, &.{256}, &records).len);
 
     try table.upsertVerified(&peer, &record, 0);
     try std.testing.expectEqual(@as(?u64, 0), table.get(&id).?.last_verified_ms);
     try std.testing.expect(!try table.addKnown(&peer, &record));
     try std.testing.expectEqual(@as(?u64, 0), table.get(&id).?.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 1), (try table.findNodes(&local, null, &.{256}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), table.findNodes(&local, address, &.{256}, &records).len);
     // A seed earns liveness only through revalidation, so its first miss evicts it.
     table.failed(&id, seat_random.random());
     try std.testing.expectEqual(@as(usize, 0), table.count());
@@ -130,21 +130,21 @@ test "routing table serves local ENR when either signed endpoint is relay eligib
     record.udp6 = public6.port();
     var out: [1]enr.Record = undefined;
     for ([_]types.Address{ public4, public6, private4 }) |requester| {
-        const found = try table.findNodes(&record, requester, &.{0}, &out);
+        const found = table.findNodes(&record, requester, &.{0}, &out);
         try std.testing.expectEqual(@as(usize, 1), found.len);
         try std.testing.expectEqualDeep(record, found[0]);
     }
     record.ip6 = private6.ip6.octets;
     for ([_]types.Address{ public4, public6 }) |requester| {
-        try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&record, requester, &.{0}, &out)).len);
+        try std.testing.expectEqual(@as(usize, 0), table.findNodes(&record, requester, &.{0}, &out).len);
     }
-    try std.testing.expectEqual(@as(usize, 1), (try table.findNodes(&record, private6, &.{0}, &out)).len);
+    try std.testing.expectEqual(@as(usize, 1), table.findNodes(&record, private6, &.{0}, &out).len);
     record.ip6 = public6.ip6.octets;
     record.udp6 = 0;
-    try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&record, public6, &.{0}, &out)).len);
+    try std.testing.expectEqual(@as(usize, 0), table.findNodes(&record, public6, &.{0}, &out).len);
     record.udp6 = null;
-    try std.testing.expectEqual(@as(usize, 1), (try table.findNodes(&record, public6, &.{0}, &out)).len);
-    try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&record, public6, &.{0}, out[0..0])).len);
+    try std.testing.expectEqual(@as(usize, 1), table.findNodes(&record, public6, &.{0}, &out).len);
+    try std.testing.expectEqual(@as(usize, 0), table.findNodes(&record, public6, &.{0}, out[0..0]).len);
 }
 
 test "a full bucket keeps newcomers on a bounded replacement list and seats one at random" {
@@ -465,13 +465,13 @@ test "an endpoint move without a response clears liveness and revalidates it on 
     try std.testing.expectEqual(@as(?u64, null), table.get(&id).?.last_verified_ms);
     try std.testing.expectEqual(RoutingTable.List.fast, table.get(&id).?.list);
     var out: [2]enr.Record = undefined;
-    const relayed = try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out);
+    const relayed = table.findNodes(&fakeRecord(@splat(0), ip4, 1), address4(10, 0, 0, 3, 9000), &.{256}, &out);
     try std.testing.expectEqual(@as(usize, 1), relayed.len);
     try std.testing.expectEqual(other.node_id, relayed[0].node_id);
 
     try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &moved, 3);
     try std.testing.expectEqual(@as(?u64, 3), table.get(&id).?.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 2), (try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out)).len);
+    try std.testing.expectEqual(@as(usize, 2), table.findNodes(&fakeRecord(@splat(0), ip4, 1), address4(10, 0, 0, 3, 9000), &.{256}, &out).len);
 }
 
 test "a request from another listed address leaves a verified entry at its endpoint" {
@@ -501,7 +501,7 @@ test "a request from another listed address leaves a verified entry at its endpo
         try std.testing.expectEqual(@as(u64, 2), kept.record.sequence);
         if (full_bucket) continue;
         var out: [1]enr.Record = undefined;
-        try std.testing.expectEqual(@as(usize, 1), (try table.findNodes(&fakeRecord(@splat(0), ip4, 1), null, &.{256}, &out)).len);
+        try std.testing.expectEqual(@as(usize, 1), table.findNodes(&fakeRecord(@splat(0), ip4, 1), ip4, &.{256}, &out).len);
 
         try table.upsertVerified(&.{ .node_id = id, .address = ip6 }, &newer, 2);
         try std.testing.expectEqualDeep(ip6, table.get(&id).?.peer.address);
@@ -713,7 +713,7 @@ test "routing FINDNODE selection filters exact distances and caps the aggregate"
     try table.init(std.testing.allocator, local_id);
     defer table.deinit(std.testing.allocator);
 
-    var local_record = fakeRecord(local_id, address4(127, 0, 0, 1, 9_000), 1);
+    var local_record = fakeRecord(local_id, address4(203, 0, 113, 1, 9_000), 1);
     for (0..RoutingTable.bucket_size) |index| {
         const node_id = nodeAtDistance(256, @intCast(index + 1));
         const address = address4(10, @intCast(index + 1), 0, 1, @intCast(9_001 + index));
@@ -731,35 +731,20 @@ test "routing FINDNODE selection filters exact distances and caps the aggregate"
     try table.upsertVerified(&distance_241_peer, &distance_241_record, 1);
 
     var out: [types.findnode_result_max + 4]enr.Record = undefined;
-    const selected = try table.findNodes(&local_record, null, &.{ 0, 241, 241, 256 }, &out);
+    const selected = table.findNodes(&local_record, distance_241_address, &.{ 0, 241, 256 }, &out);
     try std.testing.expectEqual(types.findnode_result_max, selected.len);
     try std.testing.expectEqualSlices(u8, &local_id, &selected[0].node_id);
     try std.testing.expectEqualSlices(u8, &distance_241_id, &selected[1].node_id);
     for (selected[2..]) |record| {
         try std.testing.expectEqual(@as(u16, 256), types.logDistance(&local_id, &record.node_id));
     }
-    const sparse = try table.findNodes(&local_record, null, &.{241}, &out);
+    const sparse = table.findNodes(&local_record, distance_241_address, &.{241}, &out);
     try std.testing.expectEqual(@as(usize, 1), sparse.len);
     try std.testing.expectEqualSlices(u8, &distance_241_id, &sparse[0].node_id);
 
-    const descending = try table.findNodes(&local_record, null, &.{ 256, 241, 256 }, &out);
-    try std.testing.expectEqual(types.findnode_result_max, descending.len);
-    for (descending) |record| try std.testing.expectEqual(@as(u16, 256), types.logDistance(&local_id, &record.node_id));
-    const self_last = try table.findNodes(&local_record, null, &.{ 256, 0, 241 }, &out);
-    try std.testing.expectEqual(types.findnode_result_max, self_last.len);
-    try std.testing.expectEqualSlices(u8, &local_id, &self_last[0].node_id);
-    for (self_last[1..]) |record| try std.testing.expectEqual(@as(u16, 256), types.logDistance(&local_id, &record.node_id));
-    try std.testing.expectError(error.InvalidDistance, table.findNodes(&local_record, null, &.{ 256, 257 }, &out));
-
-    try std.testing.expectError(
-        error.InvalidDistance,
-        table.findNodes(&local_record, null, &.{ 0, 257 }, &out),
-    );
-    var too_many = @as([types.distance_count + 1]u16, @splat(0));
-    try std.testing.expectError(
-        error.TooManyDistances,
-        table.findNodes(&local_record, null, &too_many, &out),
-    );
+    const request_order = table.findNodes(&local_record, distance_241_address, &.{ 256, 0, 241 }, &out);
+    try std.testing.expectEqual(types.findnode_result_max, request_order.len);
+    for (request_order) |record| try std.testing.expectEqual(@as(u16, 256), types.logDistance(&local_id, &record.node_id));
 }
 
 test "routing closest selection is sorted and bounded" {
@@ -816,7 +801,7 @@ test "routing FINDNODE does not relay special-scope addresses" {
     try table.upsertVerified(&public_peer, &public_record, 1);
 
     var out: [3]enr.Record = undefined;
-    const selected = try table.findNodes(
+    const selected = table.findNodes(
         &local_record,
         address4(203, 0, 113, 1, 9_003),
         &.{ 0, 255, 256 },
@@ -838,11 +823,11 @@ test "routing FINDNODE returns the local record before endpoint discovery" {
     defer table.deinit(std.testing.allocator);
     var out: [1]enr.Record = undefined;
     const requester = address4(203, 0, 113, 2, 9000);
-    const selected = try table.findNodes(&local, requester, &.{0}, &out);
+    const selected = table.findNodes(&local, requester, &.{0}, &out);
     try std.testing.expectEqual(@as(usize, 1), selected.len);
     try std.testing.expectEqualDeep(local, selected[0]);
-    try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&local, requester, &.{1}, &out)).len);
-    try std.testing.expectEqual(@as(usize, 0), (try table.findNodes(&local, requester, &.{0}, out[0..0])).len);
+    try std.testing.expectEqual(@as(usize, 0), table.findNodes(&local, requester, &.{1}, &out).len);
+    try std.testing.expectEqual(@as(usize, 0), table.findNodes(&local, requester, &.{0}, out[0..0]).len);
 }
 
 test "routing table rejects inconsistent records and unusable endpoints" {

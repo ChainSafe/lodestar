@@ -146,7 +146,7 @@ test "transport cancels a discovery call dropped by local pressure without recor
     defer pair.deinit();
     var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = error.SystemResources };
     const request: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
-    try std.testing.expectError(error.SystemResources, pair.transport_a.startCall(faults.io(), endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(faults.io())));
+    try std.testing.expectError(error.SystemResources, pair.transport_a.startCall(faults.io(), endpoint(&pair.record_b), &pair.record_b, &request, driver.monotonicMilliseconds(faults.io())));
     try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
     const pressure = @backingInt(SocketPair.SendDrops.Reason.system_resources);

@@ -48,7 +48,7 @@ test "transport completes a cold call through challenge and handshake" {
         .request_id = try message.RequestId.init(&.{0x42}),
         .enr_sequence = pair.record_a.sequence,
     } };
-    try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
+    try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, driver.monotonicMilliseconds(std.testing.io));
     try waitForDatagram(pair.transport_b.sockets.primary());
     try std.testing.expect((try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) })).datagram.accepted == .handshake);
     try waitForDatagram(pair.transport_a.sockets.primary());
@@ -73,7 +73,7 @@ test "transport answers TALKREQ with an empty TALKRESP" {
         .protocol = "test",
         .request = "request",
     } };
-    try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(std.testing.io));
+    try pair.transport_a.startCall(std.testing.io, endpoint(&pair.record_b), &pair.record_b, &request, driver.monotonicMilliseconds(std.testing.io));
     const answered = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(answered.datagram.accepted == .request);
     const completed = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
@@ -101,7 +101,7 @@ test "transport releases a malformed datagram before the next step" {
         .request_id = try message.RequestId.init(&.{0x44}),
         .enr_sequence = pair.record_b.sequence,
     } };
-    try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, Transport.monotonicMilliseconds(std.testing.io));
+    try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, driver.monotonicMilliseconds(std.testing.io));
     const answered = try driver.step(&pair.transport_a, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(answered.datagram.accepted == .request);
     const completed = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
@@ -125,7 +125,7 @@ test "transport drops replies its destination refuses and keeps the step's expir
             0,
             &output,
         );
-        try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, Transport.monotonicMilliseconds(std.testing.io));
+        try pair.transport_b.startCall(std.testing.io, endpoint(&pair.record_a), &pair.record_a, &request, driver.monotonicMilliseconds(std.testing.io));
         try waitForDatagram(pair.transport_a.sockets.primary());
         // A challenge answers the cold request and a PONG the established one.
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle } };
@@ -179,17 +179,17 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     } }, 0, &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
-    const result = try pair.transport_a.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
+    const result = try pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
     try std.testing.expect(result.failure == null);
     try std.testing.expectEqual(@as(usize, 1), result.expired_calls);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try pair.transport_b.sockets.sendTo(std.testing.io, pair.transport_a.sockets.localAddress(), null, &.{0xff}, 1280);
-    const late = try pair.transport_a.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
+    const late = try pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
     try std.testing.expect(late.datagram == .none and late.failure == null);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try waitForDatagram(pair.transport_a.sockets.primary());
     eligible = .{ true, false };
-    const next = try pair.transport_a.advance(std.testing.io, Transport.monotonicMilliseconds(std.testing.io), pair.transport_a.receive(std.testing.io, &eligible));
+    const next = try pair.transport_a.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), pair.transport_a.receive(std.testing.io, &eligible));
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
     try std.testing.expectEqual(@as(usize, 0), next.expired_calls);
 }
@@ -211,16 +211,16 @@ test "discovery ready steps retain one family mask through the drain" {
     }
     var faults: fault_io = .{ .receive = .{ .socket = transport.sockets.values[1].?.handle } };
     var eligible: [2]bool = .{ true, false };
-    const first = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    const first = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
     try std.testing.expect(first.datagram == .rejected and first.failure == null);
-    const empty = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    const empty = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
     try std.testing.expect(empty.datagram == .none and empty.failure == null);
     try std.testing.expectEqual([2]bool{ false, false }, eligible);
     const reads = faults.receive_calls;
-    _ = try transport.advance(faults.io(), Transport.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    _ = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
     try std.testing.expectEqual(reads, faults.receive_calls);
     eligible = .{ false, true };
-    const next = try transport.advance(std.testing.io, Transport.monotonicMilliseconds(std.testing.io), transport.receive(std.testing.io, &eligible));
+    const next = try transport.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), transport.receive(std.testing.io, &eligible));
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
 }
 

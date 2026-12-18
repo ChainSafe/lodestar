@@ -1,6 +1,7 @@
 const std = @import("std");
 const net = std.Io.net;
 const Transport = @import("Transport.zig");
+const driver = @import("driver.zig");
 const enr = @import("identity/enr.zig");
 const message = @import("wire/message.zig");
 const SocketPair = @import("udp").SocketPair;
@@ -49,7 +50,7 @@ const Nodes = struct {
         var ready: [2]bool = @splat(true);
         const input = transport.receive(through, &ready);
         const datagram = (try input).?;
-        result.* = try transport.advance(through, Transport.monotonicMilliseconds(io), input);
+        result.* = try transport.advance(through, driver.monotonicMilliseconds(io), input);
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(result.datagram == .accepted);
         return datagram;
@@ -86,7 +87,7 @@ test "a wildcard node answers every packet from the address its request was sent
     defer nodes.deinit();
     const local = endpoint(&nodes.records[1]).address;
     try std.testing.expectEqual(@as(u8, 2), local.ip4.octets[3]);
-    const now_ms = Transport.monotonicMilliseconds(io);
+    const now_ms = driver.monotonicMilliseconds(io);
     try nodes.transports[0].startCall(io, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x42, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
 
@@ -109,7 +110,7 @@ test "requests leave the source to the kernel and replies pin it" {
     var vtable = io.vtable.*;
     vtable.operate = Pins.send;
     const recorded: std.Io = .{ .userdata = &pins, .vtable = &vtable };
-    const now_ms = Transport.monotonicMilliseconds(io);
+    const now_ms = driver.monotonicMilliseconds(io);
     try nodes.transports[0].startCall(recorded, endpoint(&nodes.records[1]), &nodes.records[1], &try ping(0x44, 1), now_ms);
     var result: Transport.AdvanceResult = undefined;
     // Request, WHOAREYOU, handshake answering it, PONG.
@@ -130,7 +131,7 @@ test "a response arriving on another local address completes its call" {
     const other = loopback(3, caller.sockets.localAddress().port());
     const peer = endpoint(&nodes.records[1]);
     var output: [1_280]u8 = undefined;
-    const now_ms = Transport.monotonicMilliseconds(io);
+    const now_ms = driver.monotonicMilliseconds(io);
     const started = try caller.engine.startCall(peer, &nodes.records[1], &try ping(0x45, 1), now_ms, &output);
     try caller.transmit(io, peer.address, other, output[0..started.packet_length]);
     var result: Transport.AdvanceResult = undefined;
