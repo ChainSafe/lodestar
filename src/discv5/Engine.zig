@@ -69,15 +69,9 @@ pub const OutboundItem = union(enum) {
     lookup_finished: LookupResult,
 };
 
-pub const Request = union(enum) {
-    ping: message.Ping,
-    find_node: message.FindNode,
-    talk_request: message.TalkRequest,
-};
-
 pub const AuthenticatedRequest = struct {
     peer: types.Endpoint,
-    message: Request,
+    message: message.Message,
     /// The ENR update the handshake carried, if it carried one.
     record: ?enr.Record,
 };
@@ -364,25 +358,25 @@ pub fn prepareResponse(
             response.prepareNodes(request.peer, find_node.request_id, records.len);
         },
         .talk_request => |talk| response.prepareTalkResponse(request.peer, talk.request_id),
+        else => unreachable,
     }
 }
 
-pub fn encodeNextResponse(
+pub fn encodeResponsePacket(
     self: *Engine,
     out: []u8,
-    response: *OutboundResponse,
+    response: *const OutboundResponse,
+    index: u8,
     now_ms: u64,
-) Error!?u16 {
+) Error!u16 {
     var raw_records: OutboundResponse.RawRecords = undefined;
-    const message_response = response.next(&raw_records) orelse return null;
-    const packet_length = try self.encodeResponse(
+    const message_response = response.packetAt(index, &raw_records);
+    return self.encodeResponse(
         out,
         response.peer,
         &message_response,
         now_ms,
     );
-    response.advance();
-    return packet_length;
 }
 
 /// Decodes and processes one inbound datagram. Established ordinary packets authenticate without
@@ -545,17 +539,9 @@ fn dispatch(
     nonce: *const [constants.nonce_size]u8,
 ) Error!Event {
     return switch (decoded) {
-        .ping => |ping| {
+        .ping, .find_node, .talk_request => {
             self.routeContact(peer, record);
-            return requestEvent(peer, .{ .ping = ping }, record);
-        },
-        .find_node => |find_node| {
-            self.routeContact(peer, record);
-            return requestEvent(peer, .{ .find_node = find_node }, record);
-        },
-        .talk_request => |talk| {
-            self.routeContact(peer, record);
-            return requestEvent(peer, .{ .talk_request = talk }, record);
+            return .{ .request = .{ .peer = peer, .message = decoded, .record = record } };
         },
         .pong, .nodes, .talk_response => self.dispatchResponse(
             peer,
@@ -696,10 +682,6 @@ fn rejectReason(err: Error) ?types.RejectReason {
         error.DuplicateResponse => .duplicate_response,
         else => null,
     };
-}
-
-fn requestEvent(peer: types.Endpoint, request: Request, record: ?enr.Record) Event {
-    return .{ .request = .{ .peer = peer, .message = request, .record = record } };
 }
 
 fn deadline(now_ms: u64, timeout_ms: u64) Error!u64 {

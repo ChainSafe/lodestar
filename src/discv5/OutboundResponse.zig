@@ -10,13 +10,11 @@ const message = @import("wire/message.zig");
 peer: types.Endpoint = undefined,
 records: [types.findnode_result_max]enr.Record = undefined,
 boundaries: [types.findnode_response_packets_max + 1]u8 = undefined,
-encoded: u8 = 0,
 body: union(enum) {
-    none,
     pong: message.Pong,
     nodes: Nodes,
     talk_response: message.RequestId,
-} = .none,
+} = undefined,
 
 const Nodes = struct {
     request_id: message.RequestId,
@@ -35,20 +33,22 @@ const total_size: usize = 1;
 
 const OutboundResponse = @This();
 
-/// The returned NODES message borrows `raw` for its record slices.
-pub fn next(self: *const OutboundResponse, raw: *RawRecords) ?message.Message {
+pub fn packetCount(self: *const OutboundResponse) u8 {
     return switch (self.body) {
-        .none => null,
-        .pong => |value| if (self.encoded == 0) .{ .pong = value } else null,
-        .talk_response => |request_id| if (self.encoded == 0)
-            .{ .talk_response = .{ .request_id = request_id, .response = &.{} } }
-        else
-            null,
+        .pong, .talk_response => 1,
+        .nodes => |value| value.packet_count,
+    };
+}
+
+/// The returned NODES message borrows `raw` for its record slices.
+pub fn packetAt(self: *const OutboundResponse, index: u8, raw: *RawRecords) message.Message {
+    std.debug.assert(index < self.packetCount());
+    return switch (self.body) {
+        .pong => |value| .{ .pong = value },
+        .talk_response => |request_id| .{ .talk_response = .{ .request_id = request_id, .response = &.{} } },
         .nodes => |value| blk: {
-            if (self.encoded == value.packet_count) break :blk null;
-            std.debug.assert(self.encoded < value.packet_count);
-            const start = self.boundaries[self.encoded];
-            const end = self.boundaries[self.encoded + 1];
+            const start = self.boundaries[index];
+            const end = self.boundaries[index + 1];
             std.debug.assert(start <= end);
             std.debug.assert(end <= self.records.len);
             break :blk .{ .nodes = .{
@@ -60,19 +60,6 @@ pub fn next(self: *const OutboundResponse, raw: *RawRecords) ?message.Message {
     };
 }
 
-pub fn advance(self: *OutboundResponse) void {
-    std.debug.assert(!self.complete());
-    self.encoded += 1;
-}
-
-pub fn complete(self: *const OutboundResponse) bool {
-    return switch (self.body) {
-        .none => true,
-        .pong, .talk_response => self.encoded == 1,
-        .nodes => |value| self.encoded == value.packet_count,
-    };
-}
-
 pub fn preparePong(
     self: *OutboundResponse,
     peer: types.Endpoint,
@@ -80,7 +67,6 @@ pub fn preparePong(
     local_enr_sequence: u64,
 ) void {
     self.peer = peer;
-    self.encoded = 0;
     self.body = .{ .pong = .{
         .request_id = request_id,
         .enr_sequence = local_enr_sequence,
@@ -94,7 +80,6 @@ pub fn preparePong(
 
 pub fn prepareTalkResponse(self: *OutboundResponse, peer: types.Endpoint, request_id: message.RequestId) void {
     self.peer = peer;
-    self.encoded = 0;
     self.body = .{ .talk_response = request_id };
 }
 
@@ -107,7 +92,6 @@ pub fn prepareNodes(
 ) void {
     std.debug.assert(record_count <= types.findnode_result_max);
     self.peer = peer;
-    self.encoded = 0;
 
     const id = request_id.slice();
     const id_size: usize = if (id.len == 1 and id[0] < 0x80) 1 else 1 + id.len;

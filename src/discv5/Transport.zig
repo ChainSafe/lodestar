@@ -15,7 +15,7 @@ engine: Engine,
 sockets: SocketPair,
 send_drops: SocketPair.SendDrops = .{},
 scratch: Engine.Scratch = .{},
-response: OutboundResponse = .{},
+response: OutboundResponse = undefined,
 send_buffer: [constants.packet_size_max]u8 = undefined,
 receive_buffer: [constants.packet_size_max]u8 = undefined,
 
@@ -278,17 +278,17 @@ fn sendResponse(
     sent: *u8,
 ) Error!void {
     try self.engine.prepareResponse(request, &self.response);
-    for (0..types.findnode_response_packets_max) |_| {
-        const packet_length = try self.engine.encodeNextResponse(
+    for (0..self.response.packetCount()) |index| {
+        const packet_length = try self.engine.encodeResponsePacket(
             &self.send_buffer,
             &self.response,
+            @intCast(index),
             now_ms,
-        ) orelse break;
+        );
         // The destination refuses the remaining fragments too.
         if (!try self.reply(io, request.peer.address, to, self.send_buffer[0..packet_length])) return;
         sent.* += 1;
     }
-    std.debug.assert(self.response.complete());
 }
 
 /// Sends a packet this step produced and returns false when its destination refuses it. The

@@ -8,31 +8,22 @@ const test_support = @import("test_support.zig");
 
 const fakeEndpoint = test_support.fakeEndpoint;
 
-test "an unprepared response is complete and yields nothing" {
-    const response = OutboundResponse{};
-    var raw: OutboundResponse.RawRecords = undefined;
-    try std.testing.expect(response.complete());
-    try std.testing.expect(response.next(&raw) == null);
-}
-
 test "empty NODES response is one packet" {
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
         try message.RequestId.init(&.{0x01}),
         0,
     );
     var raw: OutboundResponse.RawRecords = undefined;
-    const next = response.next(&raw).?;
-    try std.testing.expectEqual(@as(u64, 1), next.nodes.total);
-    try std.testing.expectEqual(@as(usize, 0), next.nodes.enrs.len);
-    response.advance();
-    try std.testing.expect(response.complete());
-    try std.testing.expect(response.next(&raw) == null);
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const packet = response.packetAt(0, &raw);
+    try std.testing.expectEqual(@as(u64, 1), packet.nodes.total);
+    try std.testing.expectEqual(@as(usize, 0), packet.nodes.enrs.len);
 }
 
 test "maximum ENRs are fragmented by encoded size" {
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     for (&response.records) |*record| record.* = maximumRecord();
     response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
@@ -40,24 +31,21 @@ test "maximum ENRs are fragmented by encoded size" {
         response.records.len,
     );
 
-    var packet_count: usize = 0;
     var record_count: usize = 0;
     var raw: OutboundResponse.RawRecords = undefined;
     var retry_raw: OutboundResponse.RawRecords = undefined;
-    while (response.next(&raw)) |next| {
-        const retry = response.next(&retry_raw).?;
-        try std.testing.expectEqual(next.nodes.enrs.len, retry.nodes.enrs.len);
+    try std.testing.expectEqual(@as(u8, 6), response.packetCount());
+    for (0..response.packetCount()) |index| {
+        const packet = response.packetAt(@intCast(index), &raw);
+        const retry = response.packetAt(@intCast(index), &retry_raw);
+        try std.testing.expectEqual(packet.nodes.enrs.len, retry.nodes.enrs.len);
         var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
-        _ = try next.encode(&encoded);
-        try std.testing.expect(next.nodes.total > 1);
-        try std.testing.expect(next.nodes.enrs.len > 0);
-        packet_count += 1;
-        record_count += next.nodes.enrs.len;
-        response.advance();
+        _ = try packet.encode(&encoded);
+        try std.testing.expect(packet.nodes.total > 1);
+        try std.testing.expect(packet.nodes.enrs.len > 0);
+        record_count += packet.nodes.enrs.len;
     }
-    try std.testing.expect(response.complete());
     try std.testing.expectEqual(response.records.len, record_count);
-    try std.testing.expectEqual(@as(usize, 6), packet_count);
 }
 
 test "NODES packets are cut where one more record stops fitting" {
@@ -66,7 +54,7 @@ test "NODES packets are cut where one more record stops fitting" {
     for (request_ids) |id_bytes| {
         const request_id = try message.RequestId.init(id_bytes);
         for (0..sizes.len) |offset| {
-            var response: OutboundResponse = .{};
+            var response: OutboundResponse = undefined;
             for (&response.records, 0..) |*record, index| {
                 record.* = recordOfSize(sizes[(index * 3 + offset) % sizes.len]);
             }
@@ -75,19 +63,19 @@ test "NODES packets are cut where one more record stops fitting" {
             var raw: OutboundResponse.RawRecords = undefined;
             var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
             var record_count: usize = 0;
-            while (response.next(&raw)) |next| {
-                _ = try next.encode(&encoded);
-                record_count += next.nodes.enrs.len;
+            for (0..response.packetCount()) |index| {
+                const packet = response.packetAt(@intCast(index), &raw);
+                _ = try packet.encode(&encoded);
+                record_count += packet.nodes.enrs.len;
                 if (record_count < response.records.len) {
                     var widened: [types.findnode_result_max][]const u8 = undefined;
-                    const fitted = next.nodes.enrs.len;
-                    @memcpy(widened[0..fitted], next.nodes.enrs);
+                    const fitted = packet.nodes.enrs.len;
+                    @memcpy(widened[0..fitted], packet.nodes.enrs);
                     widened[fitted] = response.records[record_count].slice();
-                    var overfull = next;
+                    var overfull = packet;
                     overfull.nodes.enrs = widened[0 .. fitted + 1];
                     try std.testing.expectError(error.InvalidMessage, overfull.encode(&encoded));
                 }
-                response.advance();
             }
             try std.testing.expectEqual(response.records.len, record_count);
         }
@@ -95,7 +83,7 @@ test "NODES packets are cut where one more record stops fitting" {
 }
 
 test "small records share one NODES packet" {
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     for (&response.records) |*record| record.* = recordOfSize(12);
     response.prepareNodes(
         fakeEndpoint(0x11, 9_001),
@@ -103,15 +91,16 @@ test "small records share one NODES packet" {
         response.records.len,
     );
     var raw: OutboundResponse.RawRecords = undefined;
-    const next = response.next(&raw).?;
-    try std.testing.expectEqual(@as(u64, 1), next.nodes.total);
-    try std.testing.expectEqual(response.records.len, next.nodes.enrs.len);
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const packet = response.packetAt(0, &raw);
+    try std.testing.expectEqual(@as(u64, 1), packet.nodes.total);
+    try std.testing.expectEqual(response.records.len, packet.nodes.enrs.len);
     var encoded: [constants.ordinary_plaintext_size_max]u8 = undefined;
-    _ = try next.encode(&encoded);
+    _ = try packet.encode(&encoded);
 }
 
 test "PONG reports the authenticated source address" {
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     const peer = types.Endpoint{
         .node_id = @as([32]u8, @splat(0x11)),
         .address = .{ .ip6 = .{
@@ -125,25 +114,22 @@ test "PONG reports the authenticated source address" {
         7,
     );
     var raw: OutboundResponse.RawRecords = undefined;
-    const next = response.next(&raw).?;
-    try std.testing.expectEqual(@as(u64, 7), next.pong.enr_sequence);
-    try std.testing.expectEqual(@as(u16, 9_001), next.pong.recipient_port);
-    try std.testing.expectEqual(@as([16]u8, @splat(0x22)), next.pong.recipient_ip.ip6);
-    response.advance();
-    try std.testing.expect(response.complete());
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const packet = response.packetAt(0, &raw);
+    try std.testing.expectEqual(@as(u64, 7), packet.pong.enr_sequence);
+    try std.testing.expectEqual(@as(u16, 9_001), packet.pong.recipient_port);
+    try std.testing.expectEqual(@as([16]u8, @splat(0x22)), packet.pong.recipient_ip.ip6);
 }
 
 test "TALKRESP is one empty packet" {
-    var response: OutboundResponse = .{};
+    var response: OutboundResponse = undefined;
     const request_id = try message.RequestId.init(&.{0x01});
     response.prepareTalkResponse(fakeEndpoint(1, 9_000), request_id);
     var raw: OutboundResponse.RawRecords = undefined;
-    const next = response.next(&raw).?;
-    try std.testing.expectEqualSlices(u8, request_id.slice(), next.talk_response.request_id.slice());
-    try std.testing.expectEqual(@as(usize, 0), next.talk_response.response.len);
-    response.advance();
-    try std.testing.expect(response.complete());
-    try std.testing.expect(response.next(&raw) == null);
+    try std.testing.expectEqual(@as(u8, 1), response.packetCount());
+    const packet = response.packetAt(0, &raw);
+    try std.testing.expectEqualSlices(u8, request_id.slice(), packet.talk_response.request_id.slice());
+    try std.testing.expectEqual(@as(usize, 0), packet.talk_response.response.len);
 }
 
 fn maximumRecord() enr.Record {
