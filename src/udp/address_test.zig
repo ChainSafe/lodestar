@@ -11,17 +11,23 @@ test "parseIpText accepts hex groups after a mapped-looking prefix" {
     try std.testing.expect((try Address.parseIpText("10.0.0.1", 1)) == .ip4);
 }
 
-test "relay policy does not cross special address scopes" {
+test "relay policy follows geth loopback, LAN, and public scopes" {
     const public = address4(203, 0, 113, 1, 9_000);
     const other_public = address4(198, 51, 100, 1, 9_000);
     const private = address4(10, 0, 0, 1, 9_000);
     const other_private = address4(192, 168, 1, 1, 9_000);
+    const link_local = address4(169, 254, 1, 1, 9_000);
     const loopback = address4(127, 0, 0, 1, 9_000);
     const unspecified = address4(0, 0, 0, 0, 9_000);
     try std.testing.expect(Address.relayAllowed(public, other_public));
     try std.testing.expect(!Address.relayAllowed(public, private));
+    try std.testing.expect(!Address.relayAllowed(public, link_local));
+    try std.testing.expect(!Address.relayAllowed(public, loopback));
     try std.testing.expect(Address.relayAllowed(private, other_private));
+    try std.testing.expect(Address.relayAllowed(private, link_local));
     try std.testing.expect(Address.relayAllowed(loopback, loopback));
+    try std.testing.expect(Address.relayAllowed(loopback, private));
+    try std.testing.expect(Address.relayAllowed(loopback, link_local));
     try std.testing.expect(!Address.relayAllowed(private, loopback));
     try std.testing.expect(!Address.relayAllowed(public, unspecified));
 
@@ -31,10 +37,14 @@ test "relay policy does not cross special address scopes" {
     );
     const private6 = address6(.{ 0xfc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 9_000);
     const other_private6 = address6(.{ 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2 }, 9_000);
+    const loopback6 = address6(@as([15]u8, @splat(0)) ++ .{1}, 9_000);
     const multicast6 = address6(.{ 0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 9_000);
     try std.testing.expect(!Address.relayAllowed(public6, private6));
     try std.testing.expect(Address.relayAllowed(private6, other_private6));
-    try std.testing.expect(!Address.relayAllowed(private, private6));
+    try std.testing.expect(Address.relayAllowed(private, private6));
+    try std.testing.expect(Address.relayAllowed(loopback, private6));
+    try std.testing.expect(Address.relayAllowed(loopback, loopback6));
+    try std.testing.expect(!Address.relayAllowed(private6, loopback));
     try std.testing.expect(!Address.relayAllowed(public6, multicast6));
     const mapped_private = address6(@as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, 9000);
     try std.testing.expect(!Address.relayAllowed(private6, mapped_private));

@@ -185,17 +185,6 @@ pub fn nextDeadlineMs(self: *const ActiveCalls) ?u64 {
     return self.next_deadline_ms;
 }
 
-/// Endpoint matching grants only bounded receive admission; responses still need authentication
-/// and request matching. Expired calls do not grant an allowance.
-pub fn expectsResponseFrom(self: *const ActiveCalls, address: *const types.Address, now_ms: u64) bool {
-    if (self.next_deadline_ms == null) return false;
-    for (self.entries) |slot| {
-        const entry = slot orelse continue;
-        if (now_ms < entry.deadline_ms and entry.peer.address.eql(address.*)) return true;
-    }
-    return false;
-}
-
 fn refreshDeadline(self: *ActiveCalls) void {
     var next: ?u64 = null;
     for (self.entries) |slot| {

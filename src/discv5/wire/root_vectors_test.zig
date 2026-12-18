@@ -71,15 +71,12 @@ test "official ordinary PING packet vector" {
     try std.testing.expectEqual(@as(u64, 2), decoded_message.ping.enr_sequence);
 
     var encoded_buffer: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeOrdinary(&encoded_buffer, .{
-        .packet = .{
-            .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
-            .recipient_id = &node_b_id,
-            .nonce = &decoded.static_header.nonce,
-            .write_key = &read_key,
-            .plaintext = plaintext,
-        },
-        .source_id = &decoded.form.message.source_id,
+    const encoded = try packet.encodeMessage(&encoded_buffer, .message, &decoded.form.message.source_id, .{
+        .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
+        .recipient_id = &node_b_id,
+        .nonce = &decoded.static_header.nonce,
+        .write_key = &read_key,
+        .plaintext = plaintext,
     });
     try std.testing.expectEqualSlices(u8, &raw, encoded);
 }
@@ -177,15 +174,12 @@ fn expectHandshakeVector(
     try std.testing.expectEqual(expected_sequence, decoded_message.ping.enr_sequence);
 
     var encoded_buffer: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeHandshake(&encoded_buffer, .{
-        .packet = .{
-            .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
-            .recipient_id = &node_b_id,
-            .nonce = &decoded.static_header.nonce,
-            .write_key = read_key,
-            .plaintext = plaintext,
-        },
-        .authdata = decoded.associated_data[constants.masking_iv_size + constants.static_header_size ..],
+    const encoded = try packet.encodeMessage(&encoded_buffer, .handshake, decoded.associated_data[constants.masking_iv_size + constants.static_header_size ..], .{
+        .masking_iv = decoded.associated_data[0..constants.masking_iv_size],
+        .recipient_id = &node_b_id,
+        .nonce = &decoded.static_header.nonce,
+        .write_key = read_key,
+        .plaintext = plaintext,
     });
     try std.testing.expectEqualSlices(u8, raw, encoded);
 }

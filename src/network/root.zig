@@ -36,7 +36,6 @@ pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
 pub const identify = @import("identify/root.zig");
 pub const capabilities = @import("capabilities.zig");
-pub const transport_driver = @import("transport_driver.zig");
 pub const Schedule = types.Schedule;
 pub const advertisement = @import("advertisement.zig");
 pub const local_state = @import("local_state.zig");
@@ -83,7 +82,6 @@ test {
     _ = reqresp;
     _ = @import("wait.zig");
     _ = Router;
-    _ = transport_driver;
     _ = @import("counting_allocator.zig");
     _ = @import("deadline_heap.zig");
     _ = index_list;

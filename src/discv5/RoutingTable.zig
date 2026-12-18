@@ -42,7 +42,6 @@ num_nodes: [bucket_count]u8,
 replacements: []Node,
 /// Number of replacement nodes
 num_replacements: [bucket_count]u8,
-total: u16,
 
 pub const InitError = std.mem.Allocator.Error;
 
@@ -110,7 +109,6 @@ pub fn init(
         .replacements = replacements,
         .num_nodes = @as([bucket_count]u8, @splat(0)),
         .num_replacements = @as([bucket_count]u8, @splat(0)),
-        .total = 0,
     };
 }
 
@@ -121,8 +119,9 @@ pub fn deinit(self: *RoutingTable, allocator: std.mem.Allocator) void {
 }
 
 pub fn count(self: *const RoutingTable) usize {
-    std.debug.assert(self.total <= table_capacity);
-    return self.total;
+    var total: usize = 0;
+    for (self.num_nodes) |nodes| total += nodes;
+    return total;
 }
 
 pub fn contains(self: *const RoutingTable, node_id: *const types.NodeId) bool {
@@ -304,8 +303,6 @@ fn insert(self: *RoutingTable, index: usize, node: *const Node) void {
     @memmove(nodes[insertion + 1 ..], nodes[insertion..bucket_length]);
     nodes[insertion] = node.*;
     self.num_nodes[index] += 1;
-    self.total += 1;
-    std.debug.assert(self.total <= table_capacity);
 }
 
 /// Returns responsive records at the requested distances, most recently verified first, with the local
@@ -425,7 +422,6 @@ fn removeAt(self: *RoutingTable, bucket_index: usize, position: usize) void {
     std.debug.assert(position < nodes.len);
     @memmove(nodes[position .. nodes.len - 1], nodes[position + 1 ..]);
     self.num_nodes[bucket_index] -= 1;
-    self.total -= 1;
 }
 
 fn requireCapacity(

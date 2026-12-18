@@ -13,7 +13,6 @@ const version: u16 = 1;
 
 pub const Error = error{
     BufferTooSmall,
-    DecryptionFailed,
     InvalidAuthdata,
     InvalidFlag,
     InvalidPacket,
@@ -73,16 +72,6 @@ pub const MessageArgs = struct {
     plaintext: []const u8,
 };
 
-pub const OrdinaryArgs = struct {
-    packet: MessageArgs,
-    source_id: *const types.NodeId,
-};
-
-pub const HandshakeArgs = struct {
-    packet: MessageArgs,
-    authdata: []const u8,
-};
-
 pub const WhoareyouArgs = struct {
     masking_iv: *const [constants.masking_iv_size]u8,
     request_nonce: *const [constants.nonce_size]u8,
@@ -122,30 +111,31 @@ pub fn decode(
     aesCtr(masking_key, masking_iv, header);
     const authdata = header[constants.static_header_size..];
     const ciphertext = raw[message_offset..];
-    try validateForm(static_header.flag, authdata, ciphertext.len, raw.len);
+    const form = try parseForm(static_header.flag, authdata, ciphertext.len);
 
     return .{
         .associated_data = scratch.associated_data[0..message_offset],
         .static_header = static_header,
         .ciphertext = ciphertext,
-        .form = parseForm(static_header.flag, authdata),
+        .form = form,
     };
 }
 
+/// Decrypts a `.message` or `.handshake` packet returned by `decode` (`ciphertext.len` at least
+/// `constants.gcm_tag_size` and plaintext length at most `constants.ordinary_plaintext_size_max`).
 /// The result borrows `scratch`.
 pub fn decrypt(
     packet: *const Packet,
     read_key: *const [16]u8,
     scratch: *DecryptScratch,
-) Error![]const u8 {
-    if (packet.static_header.flag == .whoareyou) return error.InvalidPacket;
-    if (packet.ciphertext.len < constants.gcm_tag_size) return error.DecryptionFailed;
+) error{DecryptionFailed}![]const u8 {
+    std.debug.assert(packet.static_header.flag != .whoareyou);
+    std.debug.assert(packet.ciphertext.len >= constants.gcm_tag_size);
     const plaintext_length = packet.ciphertext.len - constants.gcm_tag_size;
-    if (plaintext_length > constants.ordinary_plaintext_size_max) return error.InvalidPacket;
+    std.debug.assert(plaintext_length <= constants.ordinary_plaintext_size_max);
     const ciphertext = packet.ciphertext[0..plaintext_length];
     const tag = packet.ciphertext[plaintext_length..][0..constants.gcm_tag_size].*;
     const plaintext = scratch.plaintext[0..plaintext_length];
-    errdefer std.crypto.secureZero(u8, plaintext);
     Aes128Gcm.decrypt(
         plaintext,
         ciphertext,
@@ -155,25 +145,6 @@ pub fn decrypt(
         read_key.*,
     ) catch return error.DecryptionFailed;
     return plaintext;
-}
-
-pub fn encodeOrdinary(out: []u8, args: OrdinaryArgs) Error![]u8 {
-    return encodeMessage(out, .message, args.source_id, args.packet);
-}
-
-pub fn ordinaryPacketLength(plaintext_length: usize) Error!usize {
-    if (plaintext_length > constants.ordinary_plaintext_size_max)
-        return error.InvalidPacket;
-    return constants.ordinary_packet_overhead + plaintext_length;
-}
-
-pub fn encodeHandshake(out: []u8, args: HandshakeArgs) Error![]u8 {
-    return encodeMessage(out, .handshake, args.authdata, args.packet);
-}
-
-pub fn handshakePlaintextCapacity(enr_length: usize) Error!usize {
-    if (enr_length > constants.enr_size_max) return error.InvalidAuthdata;
-    return constants.handshake_plaintext_size_max - enr_length;
 }
 
 /// Returns the unmasked WHOAREYOU packet, the spec's challenge-data.
@@ -209,14 +180,13 @@ pub fn encodeWhoareyou(
     return encoded;
 }
 
+/// Writes handshake authdata into `out`. `args.enr.len` must be at most `constants.enr_size_max`.
 pub fn buildHandshakeAuthdata(
-    out: []u8,
+    out: *[constants.handshake_authdata_size_max]u8,
     args: HandshakeAuthdataArgs,
-) Error![]u8 {
-    if (args.enr.len > constants.enr_size_max) return error.InvalidAuthdata;
-    const total = constants.handshake_authdata_size_min + args.enr.len;
-    if (out.len < total) return error.BufferTooSmall;
-    const authdata = out[0..total];
+) []u8 {
+    std.debug.assert(args.enr.len <= constants.enr_size_max);
+    const authdata = out[0 .. constants.handshake_authdata_size_min + args.enr.len];
     @memcpy(authdata[0..constants.node_id_size], args.source_id);
     authdata[constants.node_id_size] = constants.id_signature_size;
     authdata[constants.node_id_size + 1] = constants.ephemeral_key_size;
@@ -232,20 +202,28 @@ pub fn buildHandshakeAuthdata(
     return authdata;
 }
 
-fn encodeMessage(
+/// Encodes a `.message` or `.handshake` packet into `out`. `flag` must not be `.whoareyou`,
+/// `authdata` must be a 32-byte source ID (`.message`) or handshake authdata built by
+/// `buildHandshakeAuthdata` (`.handshake`), and the total encoded packet size must be at most
+/// `constants.packet_size_max`.
+pub fn encodeMessage(
     out: []u8,
     flag: Flag,
     authdata: []const u8,
     args: MessageArgs,
 ) Error![]u8 {
+    std.debug.assert(flag != .whoareyou);
     const header_size = constants.static_header_size + authdata.len;
     const message_offset = constants.masking_iv_size + header_size;
-    const tag_offset = std.math.add(usize, message_offset, args.plaintext.len) catch
-        return error.InvalidPacket;
-    const packet_size = std.math.add(usize, tag_offset, constants.gcm_tag_size) catch
-        return error.InvalidPacket;
-    const ciphertext_size = packet_size - message_offset;
-    try validateForm(flag, authdata, ciphertext_size, packet_size);
+    switch (flag) {
+        .message => std.debug.assert(authdata.len == constants.node_id_size),
+        .handshake => std.debug.assert(authdata.len >= constants.handshake_authdata_size_min and
+            authdata.len <= constants.handshake_authdata_size_max),
+        .whoareyou => unreachable,
+    }
+    const tag_offset = message_offset + args.plaintext.len;
+    const packet_size = tag_offset + constants.gcm_tag_size;
+    std.debug.assert(packet_size <= constants.packet_size_max);
     if (out.len < packet_size) return error.BufferTooSmall;
 
     const encoded = out[0..packet_size];
@@ -280,66 +258,47 @@ fn parseStaticHeader(bytes: *const [constants.static_header_size]u8) Error!Stati
     };
 }
 
-fn validateForm(
-    flag: Flag,
-    authdata: []const u8,
-    ciphertext_size: usize,
-    packet_size: usize,
-) Error!void {
-    try validatePacketSize(packet_size);
+fn parseForm(flag: Flag, authdata: []const u8, ciphertext_size: usize) Error!Form {
     switch (flag) {
         .message => {
             if (authdata.len != constants.node_id_size) return error.InvalidAuthdata;
             if (ciphertext_size < constants.gcm_tag_size) return error.InvalidPacket;
+            return .{ .message = .{ .source_id = authdata[0..constants.node_id_size].* } };
         },
         .whoareyou => {
             if (authdata.len != constants.whoareyou_authdata_size)
                 return error.InvalidAuthdata;
             if (ciphertext_size != 0) return error.InvalidPacket;
+            return .{ .whoareyou = .{
+                .id_nonce = authdata[0..constants.id_nonce_size].*,
+                .enr_sequence = std.mem.readInt(
+                    u64,
+                    authdata[constants.id_nonce_size..constants.whoareyou_authdata_size],
+                    .big,
+                ),
+            } };
         },
         .handshake => {
-            try validateHandshakeAuthdata(authdata);
+            if (authdata.len < constants.handshake_authdata_size_min)
+                return error.InvalidAuthdata;
+            if (authdata.len > constants.handshake_authdata_size_max)
+                return error.InvalidAuthdata;
+            if (authdata[constants.node_id_size] != constants.id_signature_size)
+                return error.InvalidAuthdata;
+            if (authdata[constants.node_id_size + 1] != constants.ephemeral_key_size)
+                return error.InvalidAuthdata;
             if (ciphertext_size < constants.gcm_tag_size) return error.InvalidPacket;
+            const signature_start = constants.handshake_authdata_head_size;
+            const signature_end = signature_start + constants.id_signature_size;
+            const ephemeral_key_end = signature_end + constants.ephemeral_key_size;
+            return .{ .handshake = .{
+                .source_id = authdata[0..constants.node_id_size].*,
+                .id_signature = authdata[signature_start..][0..constants.id_signature_size],
+                .ephemeral_key = authdata[signature_end..][0..constants.ephemeral_key_size],
+                .enr = if (authdata.len == ephemeral_key_end) null else authdata[ephemeral_key_end..],
+            } };
         },
     }
-}
-
-fn validateHandshakeAuthdata(authdata: []const u8) Error!void {
-    if (authdata.len < constants.handshake_authdata_size_min)
-        return error.InvalidAuthdata;
-    if (authdata.len > constants.handshake_authdata_size_max)
-        return error.InvalidAuthdata;
-    if (authdata[constants.node_id_size] != constants.id_signature_size)
-        return error.InvalidAuthdata;
-    if (authdata[constants.node_id_size + 1] != constants.ephemeral_key_size)
-        return error.InvalidAuthdata;
-}
-
-fn parseForm(flag: Flag, authdata: []const u8) Form {
-    return switch (flag) {
-        .message => .{ .message = .{ .source_id = authdata[0..constants.node_id_size].* } },
-        .whoareyou => .{ .whoareyou = .{
-            .id_nonce = authdata[0..constants.id_nonce_size].*,
-            .enr_sequence = std.mem.readInt(
-                u64,
-                authdata[constants.id_nonce_size..constants.whoareyou_authdata_size],
-                .big,
-            ),
-        } },
-        .handshake => .{ .handshake = parseHandshakeAuthdata(authdata) },
-    };
-}
-
-fn parseHandshakeAuthdata(authdata: []const u8) HandshakeAuthdata {
-    const signature_start = constants.handshake_authdata_head_size;
-    const signature_end = signature_start + constants.id_signature_size;
-    const ephemeral_key_end = signature_end + constants.ephemeral_key_size;
-    return .{
-        .source_id = authdata[0..constants.node_id_size].*,
-        .id_signature = authdata[signature_start..][0..constants.id_signature_size],
-        .ephemeral_key = authdata[signature_end..][0..constants.ephemeral_key_size],
-        .enr = if (authdata.len == ephemeral_key_end) null else authdata[ephemeral_key_end..],
-    };
 }
 
 fn validatePacketSize(packet_size: usize) Error!void {

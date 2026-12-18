@@ -6,9 +6,9 @@ const keys = @import("wire/keys.zig");
 const multiaddr = @import("wire/multiaddr.zig");
 const Transport = @import("transport.zig").Transport;
 const constants = @import("constants.zig");
-const transport_driver = @import("transport_driver.zig");
+const quic_test = @import("quic/test_support.zig");
 
-const step_options = transport_driver.Options{ .wait_max = .fromMilliseconds(10) };
+const step_options = support.Options{ .wait_max = .fromMilliseconds(10) };
 const payload_len = 64 * 1024;
 
 fn initTransport(target: *Transport, seed: u8) !void {
@@ -47,8 +47,8 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
     var connected = false;
     var rounds: usize = 0;
     while (rounds < 200 and !connected) : (rounds += 1) {
-        const dialed = try support.step(&dialer, std.testing.io, &dialer_events, step_options);
-        _ = try support.step(&listener, std.testing.io, &listener_events, step_options);
+        const dialed = try support.step(&dialer, std.testing.io, &dialer_events, step_options).unwrap();
+        _ = try support.step(&listener, std.testing.io, &listener_events, step_options).unwrap();
         for (dialer_events[0..dialed.events]) |event| {
             if (event == .connected) connected = true;
         }
@@ -69,11 +69,11 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
         if (written < payload_len) {
             written += try writeSome(&dialer.engine, stream, payload[written..]);
         }
-        const sent = try support.step(&dialer, std.testing.io, &dialer_events, step_options);
+        const sent = try support.step(&dialer, std.testing.io, &dialer_events, step_options).unwrap();
         try std.testing.expectEqual(@as(u32, 0), sent.send_failures);
         datagrams_sent += sent.datagrams_sent;
         send_calls += sent.send_calls;
-        const got = try support.step(&listener, std.testing.io, &listener_events, step_options);
+        const got = try support.step(&listener, std.testing.io, &listener_events, step_options).unwrap();
         for (listener_events[0..got.events]) |event| {
             if (event == .stream_opened) inbound = event.stream_opened;
         }
@@ -127,13 +127,13 @@ test "dual-stack transport authenticates both families through one connection bu
         var connected: [2]bool = .{ false, false };
         var events: [8]Engine.Event = undefined;
         for (0..400) |_| {
-            const result = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+            const result = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
             for (events[0..result.events]) |event| if (event == .connected) {
                 const peer = hub.engine.peerAddress(event.connected.conn).?;
                 connected[if (peer == .ip4) @as(usize, 0) else 1] = true;
             };
-            _ = try support.step(&peer4, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
-            _ = try support.step(&peer6, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+            _ = try support.step(&peer4, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
+            _ = try support.step(&peer6, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
             if (connected[0] and connected[1]) break;
         }
         try std.testing.expect(connected[0] and connected[1]);
@@ -208,4 +208,35 @@ test "transport memory plan accounts for its packet batches" {
     try std.testing.expectEqual(node.batch.buffers.len, plan.ready_batch_datagrams);
     try std.testing.expectEqual(@sizeOf(@TypeOf(node.batch)), plan.ready_batch_storage_bytes);
     try std.testing.expectEqual(@sizeOf(@TypeOf(node.receive_batch)), plan.receive_batch_storage_bytes);
+}
+
+test "transport schedule waits for event capacity but always retires delivered events" {
+    var node: support.Node = .{};
+    try node.init(41);
+    defer node.deinit();
+    const now = try Now.read(std.testing.io);
+    const handle = try node.transport.engine.dial(&quic_test.server_address, &node.transport.localAddress(), node.transport.peerId(), now);
+    try std.testing.expect(node.transport.engine.failSend(handle));
+    const before = node.transport.engine.resourceSnapshot();
+    const visits = node.transport.engine.visits;
+    for (0..3) |_| {
+        const blocked = node.transport.engine.schedule(0);
+        try std.testing.expect(!blocked.runnable);
+        try std.testing.expect(blocked.timeout(now.monotonic, .fromSeconds(1)).deadline.compare(.gt, now.monotonic));
+        try std.testing.expect(node.transport.engine.schedule(1).runnable);
+    }
+    try std.testing.expectEqualDeep(before, node.transport.engine.resourceSnapshot());
+    try std.testing.expectEqualDeep(visits, node.transport.engine.visits);
+    const blocked = support.advance(&node.transport, std.testing.io, .{ .now = now }, &.{});
+    try std.testing.expectEqual(@as(usize, 0), blocked.progress.events);
+    try std.testing.expect(blocked.progress.events_pending);
+    var events: [1]Engine.Event = undefined;
+    const delivered = support.advance(&node.transport, std.testing.io, .{ .now = now }, &events);
+    try std.testing.expectEqual(@as(usize, 1), delivered.progress.events);
+    try std.testing.expectEqual(handle, events[0].closed.conn);
+    try std.testing.expect(node.transport.engine.schedule(0).runnable);
+    const retired = support.advance(&node.transport, std.testing.io, .{ .now = now }, &.{});
+    try std.testing.expectEqual(@as(usize, 0), retired.progress.events);
+    try std.testing.expectEqual(@as(u16, 0), node.transport.engine.resourceSnapshot().active);
+    try std.testing.expect(!node.transport.engine.schedule(0).runnable);
 }

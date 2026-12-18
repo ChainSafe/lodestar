@@ -46,7 +46,6 @@ pub const Error = ActiveCalls.Error || Channel.Error || RoutingTable.Error || er
     ClockOverflow,
     HandshakeUnsent,
     LookupActive,
-    RecordAdmissionLimited,
     SessionRequired,
     UnexpectedChallenge,
 };
@@ -70,15 +69,9 @@ pub const OutboundItem = union(enum) {
     lookup_finished: LookupResult,
 };
 
-pub const Request = union(enum) {
-    ping: message.Ping,
-    find_node: message.FindNode,
-    talk_request: message.TalkRequest,
-};
-
 pub const AuthenticatedRequest = struct {
     peer: types.Endpoint,
-    message: Request,
+    message: message.Message,
     /// The ENR update the handshake carried, if it carried one.
     record: ?enr.Record,
 };
@@ -303,7 +296,7 @@ pub fn startCallFrom(
         remote_record,
         request,
         deadline_ms,
-        try self.channel.requestCapacity(peer),
+        self.channel.requestCapacity(peer),
     ) catch |err| switch (err) {
         // The request would fit an established session but not a handshake packet.
         error.RequestTooLarge => return if (self.channel.sessions.hasSession(peer))
@@ -365,29 +358,30 @@ pub fn prepareResponse(
             response.prepareNodes(request.peer, find_node.request_id, records.len);
         },
         .talk_request => |talk| response.prepareTalkResponse(request.peer, talk.request_id),
+        else => unreachable,
     }
 }
 
-pub fn encodeNextResponse(
+pub fn encodeResponsePacket(
     self: *Engine,
     out: []u8,
-    response: *OutboundResponse,
+    response: *const OutboundResponse,
+    index: u8,
     now_ms: u64,
-) Error!?u16 {
+) Error!u16 {
     var raw_records: OutboundResponse.RawRecords = undefined;
-    const message_response = response.next(&raw_records) orelse return null;
-    const packet_length = try self.encodeResponse(
+    const message_response = response.packetAt(index, &raw_records);
+    return self.encodeResponse(
         out,
         response.peer,
         &message_response,
         now_ms,
     );
-    response.advance();
-    return packet_length;
 }
 
-/// Decodes and processes one inbound datagram. Established ordinary packets authenticate before
-/// packet/response admission. `out` receives at most one immediate challenge or handshake reply;
+/// Decodes and processes one inbound datagram. Established ordinary packets authenticate without
+/// spending challenge admission; unknown ordinary packets require challenge admission before
+/// sending WHOAREYOU. `out` receives at most one immediate challenge or handshake reply;
 /// responses are staged separately.
 pub fn receive(
     self: *Engine,
@@ -397,23 +391,17 @@ pub fn receive(
     scratch: *Scratch,
     out: []u8,
 ) Error!Outcome {
-    const decoded = self.channel.decode(raw, &scratch.channel) catch {
-        if (!self.admitDatagram(&from, now_ms)) return .{ .rejected = .admission_limited };
-        return .{ .rejected = .malformed_packet };
-    };
+    const decoded = self.channel.decode(raw, &scratch.channel) catch return .{ .rejected = .malformed_packet };
     return switch (decoded.form) {
         .message => |ordinary| blk: {
             if (self.channel.openOrdinary(&decoded, from, now_ms, &scratch.channel)) |authenticated|
                 break :blk try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch));
-            if (!self.admitDatagram(&from, now_ms))
+            if (!self.admission.allow(&from, now_ms))
                 break :blk .{ .rejected = .admission_limited };
             const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
             if (try self.channel.resendChallenge(out, peer, now_ms)) |packet_length|
                 break :blk .{ .accepted = .{ .packet_length = packet_length } };
             const entry = self.routing.get(&peer.node_id);
-            const share: Admission.ChallengeShare = if (entry != null and entry.?.peer.eql(&peer)) .routed else .open;
-            if (!self.admission.allowChallenge(share, &from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
             const packet_length = try self.channel.challenge(
                 out,
                 peer,
@@ -424,29 +412,16 @@ pub fn receive(
             );
             break :blk .{ .accepted = .{ .packet_length = packet_length } };
         },
-        .whoareyou => |who| blk: {
-            if (!self.admitDatagram(&from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
-            break :blk try toOutcome(self.recoverCall(from, &decoded, who.enr_sequence, now_ms, out));
-        },
+        .whoareyou => |who| try toOutcome(self.recoverCall(from, &decoded, who.enr_sequence, now_ms, out)),
         .handshake => |authdata| blk: {
-            if (!self.admitDatagram(&from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
             const challenge = self.channel.liveChallenge(.{ .node_id = authdata.source_id, .address = from }, now_ms) orelse
                 break :blk .{ .rejected = .unexpected_handshake };
-            if (!self.admission.allow(.handshake, &from, now_ms))
-                break :blk .{ .rejected = .admission_limited };
             break :blk switch (self.channel.receiveHandshake(&decoded, challenge, now_ms, &scratch.channel)) {
                 .authenticated => |authenticated| try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch)),
                 .rejected => |reason| .{ .rejected = reason },
             };
         },
     };
-}
-
-fn admitDatagram(self: *Engine, from: *const types.Address, now_ms: u64) bool {
-    const stage: Admission.Stage = if (self.calls.expectsResponseFrom(from, now_ms)) .response else .packet;
-    return self.admission.allow(stage, from, now_ms);
 }
 
 /// Expires challenges, sessions, and calls, releasing expired calls to their sources internally.
@@ -564,17 +539,9 @@ fn dispatch(
     nonce: *const [constants.nonce_size]u8,
 ) Error!Event {
     return switch (decoded) {
-        .ping => |ping| {
+        .ping, .find_node, .talk_request => {
             self.routeContact(peer, record);
-            return requestEvent(peer, .{ .ping = ping }, record);
-        },
-        .find_node => |find_node| {
-            self.routeContact(peer, record);
-            return requestEvent(peer, .{ .find_node = find_node }, record);
-        },
-        .talk_request => |talk| {
-            self.routeContact(peer, record);
-            return requestEvent(peer, .{ .talk_request = talk }, record);
+            return .{ .request = .{ .peer = peer, .message = decoded, .record = record } };
         },
         .pong, .nodes, .talk_response => self.dispatchResponse(
             peer,
@@ -606,10 +573,6 @@ fn dispatchResponse(
                 // Only verified records enter `scratch.node_ids[0..count]`: an invalid record must
                 // not suppress a later valid record claiming the same identity.
                 if (!self.calls.wantsNode(handle, &node_id, scratch.node_ids[0..count])) continue;
-                if (!self.admission.allowRecords(&peer.address, 1, now_ms)) {
-                    if (count == 0) return error.RecordAdmissionLimited;
-                    break;
-                }
                 scratch.node_records[count] = enr.Record.init(raw) catch continue;
                 scratch.node_ids[count] = node_id;
                 scratch.message_decode.enrs[count] = raw;
@@ -699,7 +662,6 @@ fn toOutcome(result: Error!Outcome) Error!Outcome {
 
 fn rejectReason(err: Error) ?types.RejectReason {
     return switch (err) {
-        error.RecordAdmissionLimited => .record_admission_limited,
         error.InvalidMessage,
         error.UnsupportedMessage,
         error.InvalidEncoding,
@@ -720,10 +682,6 @@ fn rejectReason(err: Error) ?types.RejectReason {
         error.DuplicateResponse => .duplicate_response,
         else => null,
     };
-}
-
-fn requestEvent(peer: types.Endpoint, request: Request, record: ?enr.Record) Event {
-    return .{ .request = .{ .peer = peer, .message = request, .record = record } };
 }
 
 fn deadline(now_ms: u64, timeout_ms: u64) Error!u64 {

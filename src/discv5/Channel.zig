@@ -107,9 +107,9 @@ pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
 
 /// Returns the largest request `seal` can send to `peer` right now. With a session that is the
 /// full plaintext size, and without one it is what fits beside the local ENR in a handshake.
-pub fn requestCapacity(self: *const Channel, peer: types.Endpoint) Error!usize {
+pub fn requestCapacity(self: *const Channel, peer: types.Endpoint) usize {
     if (self.sessions.hasSession(peer)) return constants.ordinary_plaintext_size_max;
-    return packet.handshakePlaintextCapacity(self.local_record.length);
+    return constants.handshake_plaintext_size_max - self.local_record.length;
 }
 
 /// Encrypts with the session for `peer`. Without a session it sends random content instead of
@@ -122,8 +122,7 @@ pub fn seal(
     random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
-    if (out.len < try packet.ordinaryPacketLength(plaintext.len))
-        return error.BufferTooSmall;
+    if (out.len < constants.ordinary_packet_overhead + plaintext.len) return error.BufferTooSmall;
     if (self.sessions.hasSession(peer))
         return self.sealEstablished(out, peer, plaintext, random, now_ms);
     var nonce: [constants.nonce_size]u8 = undefined;
@@ -146,8 +145,7 @@ pub fn sealEstablished(
     random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
-    if (out.len < try packet.ordinaryPacketLength(plaintext.len))
-        return error.BufferTooSmall;
+    if (out.len < constants.ordinary_packet_overhead + plaintext.len) return error.BufferTooSmall;
     var nonce_tail: [8]u8 = undefined;
     random.bytes(&nonce_tail);
     var outbound = self.sessions.outbound(peer, &nonce_tail, now_ms) orelse
@@ -192,15 +190,9 @@ pub fn openOrdinary(
         decoded,
         &session.value.read_key,
         &scratch.packet_decrypt,
-    ) catch |err| retry: switch (err) {
-        error.DecryptionFailed => {
-            const alternate_key = if (session.alternate_read_key) |*key| key else return null;
-            break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch |alternate_err| switch (alternate_err) {
-                error.DecryptionFailed => return null,
-                else => unreachable,
-            };
-        },
-        else => unreachable,
+    ) catch retry: {
+        const alternate_key = if (session.alternate_read_key) |*key| key else return null;
+        break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch return null;
     };
     const refreshed = self.sessions.refresh(peer, now_ms);
     std.debug.assert(refreshed);
@@ -263,7 +255,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
         self.local_record.slice()
     else
         &.{};
-    if (args.plaintext.len > try packet.handshakePlaintextCapacity(local_enr.len))
+    if (args.plaintext.len > constants.handshake_plaintext_size_max - local_enr.len)
         return error.RequestTooLargeForHandshake;
     var ephemeral_secret: [32]u8 = undefined;
     defer std.crypto.secureZero(u8, &ephemeral_secret);
@@ -286,7 +278,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
         &args.peer.node_id,
     );
     var authdata_buffer: [constants.handshake_authdata_size_max]u8 = undefined;
-    const authdata = try packet.buildHandshakeAuthdata(&authdata_buffer, .{
+    const authdata = packet.buildHandshakeAuthdata(&authdata_buffer, .{
         .source_id = &self.local_record.node_id,
         .id_signature = &signature,
         .ephemeral_key = &ephemeral_public_key,
@@ -297,15 +289,12 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
     const nonce = SessionStore.makeNonce(SessionStore.first_nonce_counter, &nonce_tail);
     var masking_iv: [constants.masking_iv_size]u8 = undefined;
     args.random.bytes(&masking_iv);
-    const encoded = try packet.encodeHandshake(out, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &args.peer.node_id,
-            .nonce = &nonce,
-            .write_key = &keys.initiator,
-            .plaintext = args.plaintext,
-        },
-        .authdata = authdata,
+    const encoded = try packet.encodeMessage(out, .handshake, authdata, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &args.peer.node_id,
+        .nonce = &nonce,
+        .write_key = &keys.initiator,
+        .plaintext = args.plaintext,
     });
     var active = SessionStore.Session{
         .read_key = keys.recipient,
@@ -389,15 +378,12 @@ fn encodeOrdinary(
     write_key: *const [16]u8,
     plaintext: []const u8,
 ) Error!Sealed {
-    const encoded = try packet.encodeOrdinary(out, .{
-        .packet = .{
-            .masking_iv = masking_iv,
-            .recipient_id = &peer.node_id,
-            .nonce = nonce,
-            .write_key = write_key,
-            .plaintext = plaintext,
-        },
-        .source_id = &self.local_record.node_id,
+    const encoded = try packet.encodeMessage(out, .message, &self.local_record.node_id, .{
+        .masking_iv = masking_iv,
+        .recipient_id = &peer.node_id,
+        .nonce = nonce,
+        .write_key = write_key,
+        .plaintext = plaintext,
     });
     return .{ .packet_length = @intCast(encoded.len), .nonce = nonce.* };
 }

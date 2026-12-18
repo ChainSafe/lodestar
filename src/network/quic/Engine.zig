@@ -122,6 +122,15 @@ pub const MemoryPlan = struct {
     native_pacing_supported: bool,
 };
 
+pub const Transmit = struct {
+    conn: ConnectionHandle,
+    datagram: Sent,
+};
+
+pub const SendFailure = enum { destination_unreachable, other };
+
+pub const SendFailureOutcome = enum { dropped, closed, already_closed };
+
 pub const ConnectionCounters = struct {
     established: [@typeInfo(Direction).@"enum".field_names.len]u64 = @splat(0),
     closed: [@typeInfo(Direction).@"enum".field_names.len][@typeInfo(CloseReason).@"union".field_names.len]u64 = @splat(@splat(0)),
@@ -201,6 +210,7 @@ pub fn init(allocator: std.mem.Allocator, options: Options) Error!Engine {
         .outbound_reserved = wanted.outbound_reserved,
     });
     errdefer registry.deinit(allocator);
+    assert(registry.slots.len == wanted.connections_max);
 
     return .{
         .allocator = allocator,
@@ -292,6 +302,10 @@ pub fn stopAdmission(self: *Engine) void {
 /// Closes current connections without changing admission. Includes handshakes not yet admitted to the peer catalog.
 pub fn closeAll(self: *Engine) void {
     self.registry.closeAll();
+}
+
+pub fn localPeerId(self: *const Engine) peer_id.PeerId {
+    return self.tls.local_peer_id;
 }
 
 pub fn peerId(self: *const Engine, conn: ConnectionHandle) ?peer_id.PeerId {
@@ -488,6 +502,14 @@ pub fn nextDeadlineNs(self: *const Engine) ?u64 {
     return self.registry.nextDeadlineNs();
 }
 
+pub fn schedule(self: *const Engine, event_capacity: usize) types.Schedule {
+    const deadline = self.nextDeadlineNs();
+    return .{
+        .runnable = self.backlog() or (event_capacity > 0 and self.eventsPending()) or self.registry.releasesPending(),
+        .deadline = if (deadline) |ns| .{ .clock = .awake, .raw = .fromNanoseconds(ns) } else null,
+    };
+}
+
 /// `to` is the local address the datagram was sent to. A datagram for a connection with another
 /// local address is dropped: quiche would open a path for it and migrate.
 pub fn receive(
@@ -643,6 +665,85 @@ pub fn sent(self: *Engine, conn: ConnectionHandle, now: Now, drained: bool) void
     self.registry.noteEvents(slot);
 }
 
+/// One send pass over the dirty connections, round-robin in bursts of `burst_max`. Hold one
+/// pass at a time and call `finish` exactly once.
+pub fn transmitIterator(self: *Engine, burst_max: u16) TransmitIterator {
+    assert(burst_max > 0);
+    return .{ .engine = self, .burst_max = burst_max, .single_connection = false };
+}
+
+/// A send pass limited to `conn`, one burst. The burst stays open until `finish`, so its timer is
+/// keyed after the caller submits the datagrams.
+pub fn transmitIteratorFor(self: *Engine, conn: ConnectionHandle, burst_max: u16) TransmitIterator {
+    assert(burst_max > 0);
+    return .{ .engine = self, .burst_max = burst_max, .single_connection = true, .burst = .{ .conn = conn } };
+}
+
+pub const TransmitIterator = struct {
+    engine: *Engine,
+    burst_max: u16,
+    single_connection: bool,
+    burst: Burst = .{},
+
+    const Burst = struct {
+        conn: ?ConnectionHandle = null,
+        count: u16 = 0,
+        drained: bool = false,
+    };
+
+    /// Next datagram, or null when the pass has nothing left to send.
+    /// `now` must be read just before this call: it keys the timer of a burst that ends here.
+    pub fn next(self: *TransmitIterator, now: Now, out: []u8) ?Transmit {
+        if (self.single_connection) {
+            if (self.burst.drained or self.burst.count == self.burst_max) return null;
+            return self.sendInBurst(now, out);
+        }
+        // Each pass returns a datagram or ends a burst. Only the burst open on entry can end
+        // without leaving the dirty list, so dirtyCount + 1 passes suffice.
+        for (0..self.engine.registry.dirtyCount() + 1) |_| {
+            if (self.burst.conn != null) {
+                if (self.burst.count < self.burst_max) {
+                    if (self.sendInBurst(now, out)) |transmit| return transmit;
+                }
+                // Either quiche has nothing left for this connection, or its burst hit the limit
+                // and it moves to the dirty tail.
+                self.endBurst(now);
+            }
+            self.burst = .{ .conn = self.engine.registry.nextDirty() orelse return null };
+        }
+        unreachable;
+    }
+
+    /// Ends the pass and its open burst. Returns whether connections still have output.
+    pub fn finish(self: *TransmitIterator, now: Now) bool {
+        if (self.burst.conn != null) self.endBurst(now);
+        self.engine.finishFlush(now);
+        return self.engine.backlog();
+    }
+
+    /// Destination unreachable on an authenticated connection drops the bytes for QUIC loss
+    /// recovery. Any other failure fails the connection.
+    pub fn reportSendFailure(self: *TransmitIterator, conn: ConnectionHandle, failure: SendFailure) SendFailureOutcome {
+        if (failure == .destination_unreachable and self.engine.peerId(conn) != null) return .dropped;
+        return if (self.engine.failSend(conn)) .closed else .already_closed;
+    }
+
+    fn sendInBurst(self: *TransmitIterator, now: Now, out: []u8) ?Transmit {
+        const conn = self.burst.conn.?;
+        const datagram = self.engine.sendOne(conn, now, out) orelse {
+            self.burst.drained = true;
+            return null;
+        };
+        self.burst.count += 1;
+        return .{ .conn = conn, .datagram = datagram };
+    }
+
+    fn endBurst(self: *TransmitIterator, now: Now) void {
+        self.engine.sent(self.burst.conn.?, now, self.burst.drained);
+        self.burst = .{};
+    }
+};
+
 /// Ends a turn's flush pass. Test builds check the engine invariants here.
 pub fn finishFlush(self: *Engine, now: Now) void {
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkInvariants(now);
@@ -654,10 +755,6 @@ pub fn checkInvariants(self: *Engine, now: Now) void {
         .unanswered_dial_timeout_ms = self.limits.unanswered_dial_timeout_ms,
         .keep_alive_ms = self.limits.keep_alive_ms,
     });
-}
-
-pub fn releasesPending(self: *const Engine) bool {
-    return self.registry.releasesPending();
 }
 
 /// Retires the connections whose close event was delivered by an earlier pollEvents call.
@@ -816,4 +913,5 @@ test {
     _ = @import("engine_stream_test.zig");
     _ = @import("engine_retry_test.zig");
     _ = @import("engine_timer_test.zig");
+    _ = @import("engine_transmit_test.zig");
 }
