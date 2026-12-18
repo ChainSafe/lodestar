@@ -164,7 +164,7 @@ test "a PING missed at a member's old address does not count against its new one
     const call = try nextCall(&core, &out, &now_ms);
 
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 2, 9_002));
-    try core.routing.upsertContact(&test_support.endpoint(&moved), &moved);
+    try core.routing.upsertInbound(&test_support.endpoint(&moved), &moved);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
 
     const member = core.routing.get(&old.node_id) orelse return error.TestUnexpectedResult;

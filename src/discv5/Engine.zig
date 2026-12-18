@@ -650,7 +650,7 @@ fn routeContact(
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    self.routing.upsertContact(&peer, &record) catch {};
+    self.routing.upsertInbound(&peer, &record) catch {};
 }
 
 fn toOutcome(result: Error!Outcome) Error!Outcome {

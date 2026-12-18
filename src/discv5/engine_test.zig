@@ -1308,7 +1308,7 @@ test "Engine feeds AddressVotes only from outgoing routing entries on matched PO
     const incoming_key = try keyPair(0x50);
     const incoming_record = try enr.Record.initTrusted(&incoming_key, 1, test_support.address4(198, 51, 100, 1, 9_050));
     const incoming_peer = test_support.endpoint(&incoming_record);
-    try core.routing.upsertContact(&incoming_peer, &incoming_record);
+    try core.routing.upsertInbound(&incoming_peer, &incoming_record);
     try expectPongVote(&core, &incoming_key, &incoming_record, reported_ip, 9_001, 1, &out, &scratch, null);
     try std.testing.expectEqual(@as(usize, 0), core.votes.?.count(0, 1));
 

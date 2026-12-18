@@ -164,8 +164,9 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
     return true;
 }
 
-/// Retains authenticated inbound contact/record updates without claiming a response.
-pub fn upsertContact(
+/// Admits or updates a peer from an authenticated inbound request. New entries are marked
+/// `.incoming` and left unverified (not relayed in FINDNODE) until they answer an outbound call.
+pub fn upsertInbound(
     self: *RoutingTable,
     peer: *const types.Endpoint,
     record: *const enr.Record,
@@ -173,8 +174,9 @@ pub fn upsertContact(
     return self.upsert(peer, record, null);
 }
 
-/// Admits or refreshes a matched responder. Selection origin is immutable: probing an
-/// incoming contact does not make it an independently selected outgoing contact.
+/// Admits or refreshes a peer that answered an outbound request at `now_ms`, marking its endpoint
+/// verified for FINDNODE relay. New entries are marked `.outgoing`; an existing `.incoming` peer
+/// keeps its original direction.
 pub fn upsertVerified(
     self: *RoutingTable,
     peer: *const types.Endpoint,

@@ -20,13 +20,13 @@ test "inbound contacts preserve record freshness, replacements and the incoming 
     for (1..RoutingTable.bucket_size / 2 + 1) |i| {
         const record = fakeRecord(nodeAtDistance(256, @intCast(i)), address4(10, 0, 0, @intCast(i), 9000), 1);
         const peer = test_support.endpoint(&record);
-        try table.upsertContact(&peer, &record);
+        try table.upsertInbound(&peer, &record);
         try std.testing.expectEqual(@as(?u64, null), table.get(&peer.node_id).?.last_verified_ms);
         try table.upsertVerified(&peer, &record, 10);
         try std.testing.expectEqual(.incoming, table.get(&peer.node_id).?.direction);
     }
     const blocked = fakeRecord(nodeAtDistance(256, 9), address4(10, 0, 0, 9, 9000), 1);
-    try std.testing.expectError(error.IncomingLimit, table.upsertContact(&test_support.endpoint(&blocked), &blocked));
+    try std.testing.expectError(error.IncomingLimit, table.upsertInbound(&test_support.endpoint(&blocked), &blocked));
     for (9..RoutingTable.bucket_size + 1) |i| {
         const record = fakeRecord(nodeAtDistance(256, @intCast(i)), address4(10, 0, 0, @intCast(i), 9000), 1);
         try table.upsertVerified(&test_support.endpoint(&record), &record, 10);
@@ -36,8 +36,8 @@ test "inbound contacts preserve record freshness, replacements and the incoming 
     const incumbent = table.get(&nodeAtDistance(256, 1)).?.*;
     var updated = incumbent.record;
     updated.sequence = 2;
-    try table.upsertContact(&incumbent.peer, &updated);
-    try table.upsertContact(&incumbent.peer, &incumbent.record);
+    try table.upsertInbound(&incumbent.peer, &updated);
+    try table.upsertInbound(&incumbent.peer, &incumbent.record);
     try std.testing.expectEqual(@as(u64, 2), table.get(&incumbent.peer.node_id).?.record.sequence);
     try std.testing.expectEqual(incumbent.last_verified_ms, table.get(&incumbent.peer.node_id).?.last_verified_ms);
     try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&table));
@@ -457,10 +457,10 @@ test "an endpoint move without a response clears liveness and revalidates it on 
     table.passed(&.{ .node_id = id, .address = ip4 });
     try std.testing.expectEqual(RoutingTable.List.slow, table.get(&id).?.list);
 
-    try table.upsertContact(&.{ .node_id = id, .address = ip4 }, &record);
+    try table.upsertInbound(&.{ .node_id = id, .address = ip4 }, &record);
     try std.testing.expectEqual(@as(?u64, 1), table.get(&id).?.last_verified_ms);
     const moved = fakeRecord(id, ip6, 2);
-    try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &moved);
+    try table.upsertInbound(&.{ .node_id = id, .address = ip6 }, &moved);
     try std.testing.expectEqualDeep(ip6, table.get(&id).?.peer.address);
     try std.testing.expectEqual(@as(?u64, null), table.get(&id).?.last_verified_ms);
     try std.testing.expectEqual(RoutingTable.List.fast, table.get(&id).?.list);
@@ -491,10 +491,10 @@ test "a request from another listed address leaves a verified entry at its endpo
         record.udp6 = ip6.port();
         try table.upsertVerified(&.{ .node_id = id, .address = ip4 }, &record, 1);
 
-        try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &record);
+        try table.upsertInbound(&.{ .node_id = id, .address = ip6 }, &record);
         var newer = record;
         newer.sequence = 2;
-        try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &newer);
+        try table.upsertInbound(&.{ .node_id = id, .address = ip6 }, &newer);
         const kept = if (full_bucket) waiting(&table, &id).? else table.get(&id).?.*;
         try std.testing.expectEqualDeep(ip4, kept.peer.address);
         try std.testing.expectEqual(@as(?u64, 1), kept.last_verified_ms);
@@ -522,7 +522,7 @@ test "a late response from an endpoint a signed move dropped leaves the entry un
         const old = fakeRecord(id, address4(192, 0, 2, 1, 9000), 1);
         const moved = fakeRecord(id, address4(198, 51, 100, 1, 9000), 2);
         try table.upsertVerified(&test_support.endpoint(&old), &old, 1);
-        try table.upsertContact(&test_support.endpoint(&moved), &moved);
+        try table.upsertInbound(&test_support.endpoint(&moved), &moved);
 
         try table.upsertVerified(&test_support.endpoint(&old), &old, 2);
         const kept = if (full_bucket) waiting(&table, &id).? else table.get(&id).?.*;
@@ -541,9 +541,9 @@ test "a request from another listed address moves an entry that is not verified"
     var record = fakeRecord(id, ip4, 1);
     record.ip6 = ip6.ip6.octets;
     record.udp6 = ip6.port();
-    try table.upsertContact(&.{ .node_id = id, .address = ip4 }, &record);
+    try table.upsertInbound(&.{ .node_id = id, .address = ip4 }, &record);
 
-    try table.upsertContact(&.{ .node_id = id, .address = ip6 }, &record);
+    try table.upsertInbound(&.{ .node_id = id, .address = ip6 }, &record);
     try std.testing.expectEqualDeep(ip6, table.get(&id).?.peer.address);
     try std.testing.expectEqual(@as(?u64, null), table.get(&id).?.last_verified_ms);
 }
@@ -561,7 +561,7 @@ test "an endpoint move without a response sends the entry to the front of its bu
     try std.testing.expectEqual(first.node_id, iterator.next().?.peer.node_id);
 
     const moved = fakeRecord(second.node_id, address4(203, 0, 113, 2, 9000), 2);
-    try table.upsertContact(&test_support.endpoint(&moved), &moved);
+    try table.upsertInbound(&test_support.endpoint(&moved), &moved);
     cursor = 0;
     iterator = table.iterator(&cursor);
     const front = iterator.next().?;
@@ -1040,13 +1040,13 @@ test "a signed move into a full subnet leaves the entry as it was" {
         const residents = table.count();
         const waiting_count = test_support.replacementCount(&table);
         for ([_]u64{ 0, 1 }) |sequence| {
-            try table.upsertContact(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, sequence));
+            try table.upsertInbound(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, sequence));
             try std.testing.expectEqual(residents, table.count());
             try std.testing.expectEqual(waiting_count, test_support.replacementCount(&table));
         }
         try std.testing.expectError(
             error.AddressLimit,
-            table.upsertContact(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2)),
+            table.upsertInbound(&.{ .node_id = moved, .address = new_address }, &fakeRecord(moved, new_address, 2)),
         );
         const kept = if (role == .candidate) waiting(&table, &moved).? else table.get(&moved).?.*;
         try std.testing.expectEqualDeep(old_address, kept.peer.address);
@@ -1098,7 +1098,7 @@ test "randomized routing updates preserve membership and subnet quota invariants
         const record = fakeRecord(ids[index], addresses[index], sequences[index]);
         const put: RoutingTable.Error!void = switch (random.uintLessThan(u8, 6)) {
             0 => if (table.addKnown(&peer, &record)) |_| {} else |err| err,
-            1 => table.upsertContact(&peer, &record),
+            1 => table.upsertInbound(&peer, &record),
             2, 3 => table.upsertVerified(&peer, &record, now_ms),
             4 => {
                 const member = table.get(&ids[index]) != null;
