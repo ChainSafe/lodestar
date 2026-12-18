@@ -220,6 +220,17 @@ describe("validateGossipExecutionPayloadBid", () => {
     expect(chain.regen.getBlockSlotState).not.toHaveBeenCalled();
   });
 
+  it("ignores a bid whose builder got banned during validation", async () => {
+    chain.builderCircuitBreaker.isBuilderBanned.mockReturnValueOnce(false).mockReturnValue(true);
+    await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
+      type: {code: ExecutionPayloadBidErrorCode.BUILDER_BANNED},
+    });
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledOnce();
+    expect(
+      chain.seenExecutionPayloadBids.getHighestValue(2, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))
+    ).toBeUndefined();
+  });
+
   it("ignores a bid that does not exceed the current best bid", async () => {
     chain.seenExecutionPayloadBids.add(2, 1, toRootHex(parentBlockHash), toRootHex(parentBlockRoot), 1, 100);
     signedBid.message.value = 100;

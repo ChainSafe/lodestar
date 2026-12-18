@@ -430,8 +430,9 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // Repeat the bid limit and highest value checks after the awaited signature verification to prevent
-  // concurrent bids for the same tuple from all passing validation.
+  // Repeat the bid limit, ban and highest value checks after the awaited signature verification to prevent
+  // concurrent bids for the same tuple from all passing validation, and a builder banned meanwhile from
+  // raising the highest value again.
   if (
     (chain.seenExecutionPayloadBids.get(bid.slot, bid.builderIndex, bidParentBlockHash, bidParentBlockRoot)?.count ??
       0) >= bidLimit
@@ -443,6 +444,15 @@ async function validateExecutionPayloadBid(
       parentBlockRoot: bidParentBlockRoot,
       parentBlockHash: bidParentBlockHash,
       bidLimit,
+    });
+  }
+
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
     });
   }
 
