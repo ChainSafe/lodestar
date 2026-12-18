@@ -160,7 +160,8 @@ describe("computeGossipPeerScoreParams", () => {
               config.forkBoundary2ForkDigestHex(boundary)
             )
           );
-          for (const topic of getAllowedTopics(networkConfig)) {
+          const allowedTopics = getAllowedTopics(networkConfig);
+          for (const topic of allowedTopics) {
             const forkDigest = config.forkBoundary2ForkDigestHex(parseGossipTopic(config, topic).boundary);
             const topicParams = params.topics?.[topic];
             if (!activeForkDigests.has(forkDigest)) {
@@ -171,12 +172,15 @@ describe("computeGossipPeerScoreParams", () => {
             expect(() => validateTopicScoreParams(topicParams), topic).not.toThrow();
             expect(topicParams.topicWeight * topicParams.invalidMessageDeliveriesWeight, topic).toBeLessThan(0);
           }
+          for (const topic of Object.keys(params.topics ?? {})) {
+            expect(allowedTopics.has(topic), topic).toBe(true);
+          }
           expect(() => validatePeerScoreParams(createPeerScoreParams(params))).not.toThrow();
         });
       }
     }
 
-    it("only penalizes invalid messages on topics without topic specific params", () => {
+    it("only penalizes invalid messages on data column, sync committee and light client topics", () => {
       const config = createBeaconConfig(forksChainConfig, ZERO_HASH);
       const currentEpoch = 20;
       const topics =
