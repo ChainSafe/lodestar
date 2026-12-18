@@ -246,7 +246,7 @@ test "handshake without a record needs an identity captured at challenge time" {
         .plaintext = "ping",
         .challenge_data = &who.challenge_data,
         .enr_sequence = who.enr_sequence,
-        .random = random,
+        .random = fixedRandom(0x31),
         .now_ms = 3,
     });
     const recovered = try pair.receiveHandshakeB(retry.packet_length, 3);

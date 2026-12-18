@@ -124,24 +124,7 @@ test "idle session expiration is independent from challenges" {
     try std.testing.expectEqual(@as(usize, 1), table.challenges.items.len);
 }
 
-test "reinstalling the same key cannot reset the outbound nonce counter" {
-    var table: SessionStore = undefined;
-    try table.init(std.testing.allocator, config(1, 1));
-    defer table.deinit(std.testing.allocator);
-    const peer = fakeEndpoint(1, 9_001);
-    const active = SessionStore.Session{
-        .read_key = @as([16]u8, @splat(0x11)),
-        .write_key = @as([16]u8, @splat(0x22)),
-    };
-    table.install(peer, &active, 1);
-    const tail = @as([8]u8, @splat(0x33));
-    _ = table.outbound(peer, &tail, 2).?;
-    table.install(peer, &active, 3);
-    const outbound = table.outbound(peer, &tail, 4).?;
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 2 }, outbound.nonce[0..4]);
-}
-
-test "session transitions retain only the previous distinct read key" {
+test "session transitions retain only the previous read key" {
     var table: SessionStore = undefined;
     try table.init(std.testing.allocator, config(1, 1));
     defer table.deinit(std.testing.allocator);
@@ -152,8 +135,6 @@ test "session transitions retain only the previous distinct read key" {
     table.install(peer, &first, 1);
     try std.testing.expect(table.get(peer).?.alternate_read_key == null);
     table.install(peer, &second, 2);
-    try std.testing.expectEqual(first.read_key, table.get(peer).?.alternate_read_key.?);
-    table.install(peer, &second, 3);
     try std.testing.expectEqual(first.read_key, table.get(peer).?.alternate_read_key.?);
     table.install(peer, &third, 4);
     try std.testing.expectEqual(third.read_key, table.get(peer).?.value.read_key);

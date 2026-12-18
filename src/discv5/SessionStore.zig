@@ -125,6 +125,7 @@ pub fn outbound(
 
 /// Retains the preceding read key until replacement or session expiry. Crossed handshakes may
 /// select different write generations at each endpoint, so receiving never promotes old keys.
+/// A replacement must carry a new write key, because its nonce counter starts again.
 pub fn install(
     self: *SessionStore,
     peer: types.Endpoint,
@@ -132,17 +133,11 @@ pub fn install(
     now_ms: u64,
 ) void {
     if (self.sessions.getPtr(peer)) |stored| {
-        const counter = if (std.mem.eql(u8, &stored.value.write_key, &active.write_key))
-            @max(stored.value.nonce_counter, active.nonce_counter)
-        else
-            active.nonce_counter;
-        if (!std.mem.eql(u8, &stored.value.read_key, &active.read_key)) {
-            if (stored.alternate_read_key) |*key| std.crypto.secureZero(u8, key);
-            stored.alternate_read_key = stored.value.read_key;
-        }
+        std.debug.assert(!std.mem.eql(u8, &stored.value.write_key, &active.write_key));
+        if (stored.alternate_read_key) |*key| std.crypto.secureZero(u8, key);
+        stored.alternate_read_key = stored.value.read_key;
         std.crypto.secureZero(u8, std.mem.asBytes(&stored.value));
         stored.value = active.*;
-        stored.value.nonce_counter = counter;
         stored.last_used_ms = now_ms;
     } else {
         if (self.sessions.count() == self.session_capacity) self.evictOldestSession();
