@@ -43,7 +43,7 @@ pub const Negotiator = struct {
     pub const Error = error{ NegotiationTableFull, InvalidLimits } || multistream.Error ||
         StreamError || std.mem.Allocator.Error;
 
-    pub const Failure = enum { timeout, malformed, stream_closed, transport, overflow, exhausted };
+    pub const Failure = enum { timeout, malformed, stream_closed, transport, exhausted };
 
     /// The selection echo is queued in QUIC; resetting the write side can still discard it.
     pub const Ready = struct {
@@ -427,7 +427,8 @@ pub const Negotiator = struct {
             return null;
         }
         if (entry.selected != null) return readyOutcome(entry);
-        if (entry.inbox.free() == 0) return fail(engine, entry, .overflow);
+        // A pending message is at most 131 bytes and every complete one is consumed, so the inbox has room.
+        assert(entry.inbox.free() > 0);
         const read = entry.inbox.fill(engine, entry.stream) catch |err|
             return failStream(engine, entry, err);
         if (entry.inbox.len == 0 and !read.fin) return null;
