@@ -637,7 +637,7 @@ test "loadState scenarios" {
                 .append_one_validator_struct => |m| {
                     var validators = try state_ptr.validators();
                     var v: types.phase0.Validator.Type = undefined;
-                    try validators.getValue(allocator, 0, &v);
+                    try validators.getValue(0, &v);
                     v.pubkey = @as(@TypeOf(v.pubkey), @as([48]u8, @splat(m.pub_fill)));
                     try validators.pushValue(&v);
 

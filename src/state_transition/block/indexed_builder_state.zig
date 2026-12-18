@@ -36,7 +36,7 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
             try self.index_by_pubkey.ensureTotalCapacityContext(allocator, len, self.context);
             var it = builders.iteratorReadonly(0);
             for (0..len) |index| {
-                const builder = try it.nextValue();
+                const builder = (try it.nextValue()).?;
                 self.index_by_pubkey.putAssumeCapacityContext(requestPubkey(fork, &builder.pubkey), index, self.context);
                 if (canReuse(&builder, self.epoch)) try self.reuse_candidates.append(allocator, index);
             }
@@ -68,7 +68,7 @@ pub fn IndexedBuilderState(comptime fork: ForkSeq) type {
                 const index = self.reuse_candidates.items[self.reuse_cursor];
                 self.reuse_cursor += 1;
                 var old: ForkTypes(fork).Builder.Type = undefined;
-                try builders.getValue(undefined, index, &old);
+                try builders.getValue(index, &old);
                 if (!canReuse(&old, self.epoch)) continue;
                 try builders.setValue(index, &builder);
                 _ = self.index_by_pubkey.swapRemoveContext(requestPubkey(fork, &old.pubkey), self.context);

@@ -177,7 +177,7 @@ pub fn processAttestationsAltair(
         for (payment_weight, 0..) |weight, i| {
             if (weight == 0) continue;
             var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-            try payments.getValue(undefined, i, &payment);
+            try payments.getValue(i, &payment);
             if (payment.withdrawal.amount > 0) {
                 payment.weight += weight * preset.EFFECTIVE_BALANCE_INCREMENT;
                 try payments.setValue(i, &payment);

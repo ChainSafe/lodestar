@@ -51,12 +51,12 @@ test "Gloas settles a delayed parent payment before processing its builder exit"
     defer ct.gloas.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.builder_exits.append(allocator, .{ .pubkey = builder.pubkey, .source_address = builder.execution_address });
     try applyParentExecutionPayload(.gloas, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &requests, null);
-    try builders.getValue(undefined, 0, &builder);
+    try builders.getValue(0, &builder);
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builder.withdrawable_epoch);
     var pending = try state.inner.getReadonly("builder_pending_withdrawals");
     try std.testing.expectEqual(@as(usize, 1), try pending.length());
     var withdrawal: ct.gloas.BuilderPendingWithdrawal.Type = undefined;
-    try pending.getValue(undefined, 0, &withdrawal);
+    try pending.getValue(0, &withdrawal);
     try std.testing.expectEqual(@as(u64, 17), withdrawal.amount);
     try std.testing.expectEqualSlices(u8, &bid.block_hash, try state.inner.getFieldRoot("latest_block_hash"));
 }
@@ -183,8 +183,8 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     try std.testing.expectEqual(@as(usize, 2), try val_regs.length());
     var vr0: ct.heze.ValidatorPQRegistration.Type = undefined;
     var vr1: ct.heze.ValidatorPQRegistration.Type = undefined;
-    try val_regs.getValue(undefined, 0, &vr0);
-    try val_regs.getValue(undefined, 1, &vr1);
+    try val_regs.getValue(0, &vr0);
+    try val_regs.getValue(1, &vr1);
     try std.testing.expectEqual(@as(u64, 0), vr0.validator_index);
     try std.testing.expectEqualSlices(u8, &pq_a_other_key_tail, &vr0.pq_data);
     try std.testing.expectEqual(@as(u64, 1), vr1.validator_index);
@@ -200,14 +200,14 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     try initiateValidatorExit(.heze, &config, cache, state, &pq_registration_positions, v0, 0, null);
     var val_regs_after = try state.inner.getReadonly("validator_pq_registrations");
     try std.testing.expectEqual(@as(usize, 1), try val_regs_after.length());
-    try val_regs_after.getValue(undefined, 0, &vr0);
+    try val_regs_after.getValue(0, &vr0);
     try std.testing.expectEqual(@as(u64, 1), vr0.validator_index);
 
     try initiateBuilderExit(.heze, &config, state, 0);
     var bld_regs_after = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 1), try bld_regs_after.length());
     var br0: ct.heze.BuilderPQRegistration.Type = undefined;
-    try bld_regs_after.getValue(undefined, 0, &br0);
+    try bld_regs_after.getValue(0, &br0);
     try std.testing.expectEqualSlices(u8, &b1.pubkey, &br0.builder_pubkey);
 }
 

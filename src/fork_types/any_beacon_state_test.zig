@@ -240,7 +240,7 @@ test "state lists preserve borrowed mutations and concrete roots across forks" {
             try expectListRoot(State.getFieldType("validators"), &expected_validators, try state.castToFork(fork).inner.getFieldRoot("validators"));
             var iterator = validators.iteratorReadonly(0);
             if (comptime Validator == ct.phase0.Validator) {
-                try std.testing.expectEqualDeep(Validator.default_value, (try iterator.nextValuePtr()).*);
+                try std.testing.expectEqualDeep(Validator.default_value, (try iterator.nextValuePtr()).?.*);
             } else {
                 try std.testing.expectError(error.InvalidAtFork, iterator.nextValuePtr());
             }

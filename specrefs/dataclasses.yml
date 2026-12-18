@@ -534,3 +534,11 @@
         # [New in Gloas:EIP7732]
         payload_data_availability_vote: dict[Root, list[Boolean | None]]
     </spec>
+
+- name: XMSSLeafCounter#izar
+  sources: []
+  spec: |
+    <spec dataclass="XMSSLeafCounter" fork="izar" hash="b0a5ce54">
+    class XMSSLeafCounter:
+        next_leaf_index: Uint64
+    </spec>

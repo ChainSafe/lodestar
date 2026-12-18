@@ -790,7 +790,7 @@ pub fn getValidator(self: *BeaconStateView, index_arg: js.Number) !js_types.Vali
             const Validator = ForkTypes(f).Validator;
             var validators = try cached_state.state.castToFork(f).validators();
             var validator: Validator.Type = undefined;
-            try validators.getValue(cached_state.allocator, index_value, &validator);
+            try validators.getValue(index_value, &validator);
             return js_types.wrap(js_types.Validator, try sszValueToNapiValue(env, Validator, &validator));
         },
     }
@@ -810,7 +810,7 @@ pub fn getValidatorStatus(self: *BeaconStateView, index_arg: js.Number) !js.Stri
         inline else => |f| {
             var validators = try cached_state.state.castToFork(f).validators();
             var validator: ForkTypes(f).Validator.Type = undefined;
-            try validators.getValue(cached_state.allocator, index_value, &validator);
+            try validators.getValue(index_value, &validator);
             const status = st.getValidatorStatus(&validator, balance, current_epoch);
             return js.String.from(status.toString());
         },
@@ -1742,7 +1742,7 @@ pub fn getBuilder(self: *BeaconStateView, index_arg: js.Number) !js.Value {
             const Builder = ForkTypes(f).Builder;
             var builders = try cached_state.state.castToFork(f).inner.getReadonly("builders");
             var value: Builder.Type = undefined;
-            try builders.getValue(cached_state.allocator, index, &value);
+            try builders.getValue(index, &value);
             return js_types.wrap(js.Value, try sszValueToNapiValue(js.env(), Builder, &value));
         },
         else => return error.InvalidAtFork,

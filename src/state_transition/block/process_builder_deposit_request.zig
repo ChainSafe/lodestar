@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -16,17 +15,15 @@ const izar = @import("../utils/izar.zig");
 
 pub fn processBuilderDepositRequest(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderDepositRequest.Type,
 ) !void {
-    try processBuilderDepositRequestWithIndex(fork, allocator, config, state, request, null);
+    try processBuilderDepositRequestWithIndex(fork, config, state, request, null);
 }
 
 pub fn processBuilderDepositRequestWithIndex(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderDepositRequest.Type,
@@ -38,11 +35,11 @@ pub fn processBuilderDepositRequestWithIndex(
         izar.padXmssPubkey(&izar.computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials))
     else
         request.pubkey;
-    const builder_index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, allocator, state, &pubkey);
+    const builder_index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, state, &pubkey);
     if (builder_index) |idx| {
         var builders = try state.inner.get("builders");
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, idx, &builder);
+        try builders.getValue(idx, &builder);
 
         if (comptime fork.gte(.izar)) {
             // The derived key is bound to the credentials, but an upgraded builder could hold it under another address
@@ -79,7 +76,6 @@ pub fn processBuilderDepositRequestWithIndex(
     } else {
         try addBuilderToRegistry(
             fork,
-            allocator,
             state,
             &pubkey,
             c.PAYLOAD_BUILDER_VERSION,
@@ -91,7 +87,7 @@ pub fn processBuilderDepositRequestWithIndex(
 
     if (comptime fork.gte(.izar)) {
         if (izar.isLegacyPubkey(&request.pubkey)) {
-            const index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, allocator, state, &pubkey);
+            const index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, state, &pubkey);
             try gloas_utils.initiateBuilderExit(fork, config, state, index.?);
         }
     }

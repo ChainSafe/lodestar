@@ -454,7 +454,7 @@ fn upgradeBuilders(
     var withdrawals = try state.inner.get("builder_pending_withdrawals");
     for (0..ct.izar.BuilderPendingPayments.length) |slot_index| {
         var payment: ct.izar.BuilderPendingPayment.Type = undefined;
-        try payments.getValue(allocator, slot_index, &payment);
+        try payments.getValue(slot_index, &payment);
         if (payment.withdrawal.amount == 0) continue;
         const builder_index = payment.withdrawal.builder_index;
         if (builder_index >= pre_builders.len) return error.PendingPaymentOfUnknownBuilder;
