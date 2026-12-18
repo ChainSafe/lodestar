@@ -1757,9 +1757,13 @@ export function getValidatorApi(
       // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
       const pubkeys = getPubkeysForIndices(state, indices);
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      // A late head can require advancing the state across an epoch boundary. The checkpoint
-      // handler populates the shared cache on the next event loop, but the state already has the shuffling.
-      const shuffling = chain.shufflingCache.getSync(epoch, decisionRoot) ?? state.getShufflingAtEpoch(epoch);
+      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
+      if (!shuffling) {
+        throw new ApiError(
+          500,
+          `No shuffling found to calculate committee assignments for epoch: ${epoch} and decisionRoot: ${decisionRoot}`
+        );
+      }
       const committeeAssignments = calculateCommitteeAssignments(shuffling, indices);
       const duties: routes.validator.AttesterDuty[] = [];
       for (let i = 0, len = indices.length; i < len; i++) {
