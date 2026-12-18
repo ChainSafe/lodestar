@@ -33,7 +33,7 @@ fn Text(comptime capacity: usize) type {
 pub const Metadata = struct {
     agent: ?Text(256) = null,
     protocol_version: ?Text(64) = null,
-    protocols: Set = .initEmpty(),
+    protocols: Set = .{},
 };
 
 pub const Local = struct {
@@ -84,16 +84,16 @@ pub const Local = struct {
         var size = pb.bytesFieldSize(1, self.public_key.len) + pb.bytesFieldSize(5, self.protocol_version.len) + pb.bytesFieldSize(6, self.agent.len);
         if (observed_bytes) |bytes| size += pb.bytesFieldSize(4, bytes.len);
         for (self.addresses[0..self.address_count]) |address| size += pb.bytesFieldSize(2, address.len);
-        var protocols = receive.iterator();
-        while (protocols.next()) |protocol| size += pb.bytesFieldSize(3, protocol.id().len);
+        var protocols = receive.bits.iterator(.{});
+        while (protocols.next()) |index| size += pb.bytesFieldSize(3, Protocol.fromIndex(@intCast(index)).id().len);
         if (size > frame_max) return error.FrameLimit;
         if (out.len < pb.varintLen(size) + size) return error.BufferTooSmall;
         var writer = pb.Writer.init(out);
         writer.varint(size);
         writer.bytesField(1, &self.public_key);
         for (self.addresses[0..self.address_count]) |address| writer.bytesField(2, address.bytes[0..address.len]);
-        protocols = receive.iterator();
-        while (protocols.next()) |protocol| writer.bytesField(3, protocol.id());
+        protocols = receive.bits.iterator(.{});
+        while (protocols.next()) |index| writer.bytesField(3, Protocol.fromIndex(@intCast(index)).id());
         if (observed_bytes) |bytes| writer.bytesField(4, bytes);
         writer.bytesField(5, self.protocol_version.slice());
         writer.bytesField(6, self.agent.slice());
