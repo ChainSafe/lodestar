@@ -2,7 +2,7 @@ const std = @import("std");
 const ct = @import("consensus_types");
 const t = @import("local_state.zig");
 pub const Protocol = @import("reqresp/protocol.zig").Protocol;
-pub const status_size_max = 92;
+pub const status_size_max = ct.fulu.StatusV2.fixed_size;
 pub const Error = t.ValidationError || error{
     InvalidLength,
     InvalidEncoding,

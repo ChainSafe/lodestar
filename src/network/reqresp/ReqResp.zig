@@ -165,7 +165,7 @@ request_fork: config.ForkSeq,
 last_pump_ms: u64 = 0,
 protocol_counters: [Protocol.count]metrics.ProtocolCounters = @splat(.{}),
 outgoing_error_reasons: [metrics.error_reason_count]u64 = @splat(0),
-forks: [64]ForkEntry = undefined,
+forks: [options_mod.fork_table_max]ForkEntry = undefined,
 fork_count: u8 = 0,
 
 /// Occupied request slots and their undelivered events, inbound slots by phase, and serving
@@ -401,7 +401,7 @@ pub fn request(
 
 pub fn negotiationResult(self: *ReqResp, router: *Router, engine: *Engine, outcome: Router.Outcome, now: Now) void {
     if (outcome.direction == .outbound) {
-        if (!self.negotiated(engine, router, outcome, now)) engine.closeStream(outcome.stream, 0);
+        if (!self.negotiated(engine, router, outcome, now)) engine.closeStream(outcome.stream, types.app_error_normal);
         return;
     }
     switch (outcome.result) {
@@ -416,7 +416,7 @@ pub fn negotiationResult(self: *ReqResp, router: *Router, engine: *Engine, outco
                 const response = codec.encodeChunk(constants.result_rate_limited, null, message, &wire) catch unreachable;
                 if (router.finishSelected(engine, outcome.stream, response, now)) return;
             }
-            engine.closeStream(outcome.stream, 0);
+            engine.closeStream(outcome.stream, types.app_error_normal);
         },
         else => {},
     }
