@@ -4,6 +4,7 @@ import {chainConfig as chainConfigDef} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {RegenCaller} from "../../../../src/chain/regen/interface.js";
 import {processSlotsToNearestCheckpoint} from "../../../../src/chain/regen/regen.js";
 import {ShufflingCache} from "../../../../src/chain/shufflingCache.js";
@@ -118,27 +119,33 @@ describe("regen", () => {
       expect(fileApisBuffer.size).toEqual(0);
     });
 
-    it("should cache the shufflings of the checkpoint state before returning", async () => {
+    it("should cache the shufflings before emitting the checkpoint", async () => {
       const shufflingCache = new ShufflingCache();
+      const emitter = new ChainEventEmitter();
+      let cachedAtEmit: boolean | null = null;
+      emitter.on(ChainEvent.checkpoint, (_cp, state) => {
+        cachedAtEmit = shufflingCache.getSync(state.epoch + 1, state.nextDecisionRoot) !== null;
+      });
       const modules = {
         config,
         checkpointStateCache: cache,
         shufflingCache,
         metrics: null,
         validatorMonitor: null,
-        emitter: null,
+        emitter,
         logger: null,
       };
-      const postState = await processSlotsToNearestCheckpoint(
+      await processSlotsToNearestCheckpoint(
         modules,
         states["cp1"],
         startSlotEpoch22,
         RegenCaller.processBlocksInEpoch,
-        {dontTransferCache: true}
+        {
+          dontTransferCache: true,
+        }
       );
 
-      expect(postState.epoch).toBe(22);
-      expect(shufflingCache.getSync(23, postState.nextDecisionRoot)).not.toBeNull();
+      expect(cachedAtEmit).toBe(true);
     });
 
     /**
