@@ -445,6 +445,9 @@ pub const Pool = struct {
         return self.createLeaf(&hash);
     }
 
+    /// Both children must be live. The new branch owns one reference per
+    /// non-zero child edge, including two for an alias. Failure leaves both
+    /// children as they were, even when their initial count was zero.
     pub fn createBranch(self: *Pool, left_id: Id, right_id: Id) Error!Id {
         std.debug.assert(@backingInt(left_id) < self.nodes.len);
         std.debug.assert(@backingInt(right_id) < self.nodes.len);
@@ -688,9 +691,9 @@ pub const Pool = struct {
         }
     }
 
-    /// Rebinds nodes in the pool.
-    ///
-    /// It is assumed that `out` nodes have been freshly allocated and are not referenced elsewhere.
+    /// Bind freshly allocated, unreferenced slots to live children. On error the
+    /// failing pair retains its original counts. Earlier pairs remain bound until
+    /// the caller frees `out`.
     pub fn rebind(self: *Pool, out: []Id, left_ids: []Id, right_ids: []Id) Error!void {
         std.debug.assert(out.len == left_ids.len);
         std.debug.assert(out.len == right_ids.len);
@@ -703,18 +706,13 @@ pub const Pool = struct {
             const idx = @backingInt(out[i]);
             std.debug.assert(idx < self.nodes.len);
 
-            // Acquire both child refs BEFORE writing parent metadata. If
-            // `refUnsafe(right)` fails we mustn't leave the parent slot in
-            // `.branch` pointing at a child whose rc was never incremented;
-            // a later `unref(parent)` would then recursively dec the
-            // un-ref'd child. Note: parent's own rc is preserved — an
-            // earlier iteration may have already ref'd this slot (when
-            // out[i] is the child of an earlier out[j]).
+            // Publish only after both acquisitions. A fresh left child with
+            // no other references still belongs to the caller on failure.
             try self.refUnsafe(left_ids[i]);
-            errdefer self.unref(left_ids[i]);
+            errdefer self.unrefUnsafe(left_ids[i]);
             try self.refUnsafe(right_ids[i]);
-            errdefer self.unref(right_ids[i]);
 
+            // An earlier pair may already reference this parent.
             state_col[idx].setKind(.branch);
             payload_col[idx] = packChildren(left_ids[i], right_ids[i]);
             root_col[idx] = lazy_sentinel;
@@ -1208,6 +1206,9 @@ pub const Id = enum(u32) {
         );
     }
 
+    /// Path-copy a single update. On error the caller retains `node_id`,
+    /// including a fresh replacement with no references. Updating the root
+    /// itself returns `node_id` directly without taking a reference.
     pub fn setNode(root_node: Id, pool: *Pool, gindex: Gindex, node_id: Id) Error!Id {
         if (@backingInt(gindex) <= 1) {
             return node_id;
