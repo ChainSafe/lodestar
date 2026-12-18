@@ -1,6 +1,5 @@
 const std = @import("std");
 const constants = @import("constants.zig");
-const consensus = @import("constants");
 const snappy = @import("snappy").raw;
 const varint = @import("../wire/varint.zig");
 const constants_mod = @import("../constants.zig");
@@ -15,7 +14,8 @@ pub const frame_compressed_max: usize =
     constants.maxEncodedLength(constants.frame_uncompressed_max);
 pub const frame_body_max: usize = checksum_length + frame_compressed_max;
 pub const frame_scratch_max: usize = frame_header_length + frame_body_max;
-pub const error_message_max: usize = consensus.MAX_ERROR_MESSAGE_LENGTH;
+/// `ErrorMessage` is `List[byte, 256]` in the consensus p2p spec.
+pub const error_message_max: usize = 256;
 pub const header_max: usize = 1 + constants.context_bytes_length + constants.varint_length_max +
     identifier.len;
 

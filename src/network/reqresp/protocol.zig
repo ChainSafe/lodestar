@@ -2,7 +2,6 @@ const std = @import("std");
 const constants = @import("constants.zig");
 const consensus = @import("constants");
 const ct = @import("consensus_types");
-const preset = @import("preset");
 const config = @import("config");
 const codec = @import("codec.zig");
 const response_bounds = @import("response_bounds.zig");
@@ -201,12 +200,12 @@ fn entry(comptime protocol: Protocol) Info {
         .data_column_sidecars_by_range_v1 => chunked(
             ct.fulu.DataColumnSidecarsByRangeRequest.min_size,
             ct.fulu.DataColumnSidecarsByRangeRequest.max_size,
-            preset.MAX_REQUEST_DATA_COLUMN_SIDECARS,
+            constants.MAX_REQUEST_DATA_COLUMN_SIDECARS,
         ),
         .data_column_sidecars_by_root_v1 => chunked(
             0,
             ct.fulu.DataColumnsByRootIdentifiers.max_size,
-            preset.MAX_REQUEST_DATA_COLUMN_SIDECARS,
+            constants.MAX_REQUEST_DATA_COLUMN_SIDECARS,
         ),
     };
 }
