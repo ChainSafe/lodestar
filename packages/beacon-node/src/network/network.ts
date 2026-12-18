@@ -371,7 +371,10 @@ export class Network implements INetwork {
     try {
       const sentPeers = await this.publishGossip<GossipType.data_column_sidecar>(
         {type: GossipType.data_column_sidecar, boundary, subnet},
-        dataColumnSidecar
+        dataColumnSidecar,
+        // With the topic default (ignore), gossipsub returns 0 recipients for a duplicate instead of
+        // throwing, so the duplicate could not be told apart from a publish that reached no peers
+        {ignoreDuplicatePublishError: false}
       );
       return {sentPeers, alreadyPublished: false};
     } catch (e) {
