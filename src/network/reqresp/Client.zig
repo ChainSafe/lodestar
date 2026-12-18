@@ -264,12 +264,8 @@ pub fn negotiated(slot: *Client, owner: *ReqResp, engine: *Engine, router: *Rout
     request.stream_owner = .protocol;
     switch (outcome.result) {
         .ready => |ready| {
-            if (ready.protocol != .reqresp or ready.protocol.reqresp != request.protocol or
-                ready.leftover.len > request.io.read_buffer.len)
-            {
-                slot.fail(owner, engine, router, index, .transport, now);
-                return;
-            }
+            // The router proposed exactly this protocol, and every read buffer holds a full negotiator inbox.
+            assert(ready.protocol == .reqresp and ready.protocol.reqresp == request.protocol);
             // A stream that is already gone fails on the slot's first write.
             engine.bindStream(outcome.stream, .{ .owner = owner.options.routes.outbound, .row = index }) catch {};
             assert(ready.leftover.len <= request.io.read_buffer.len);
