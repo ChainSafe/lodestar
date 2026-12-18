@@ -50,13 +50,19 @@ jobs:
           - client: teku
             bn_image: ethpandaops/teku:master
             vc_image: ethpandaops/teku:master
+          # gloas waits for nimbus to take the fee recipient from the proposer preferences, until then its payloads pay
+          # 0x0 from the second gloas epoch on and the network splits, and for the sync duties period check
           - client: nimbus
             bn_image: ethpandaops/nimbus-eth2:unstable-minimal
             vc_image: ethpandaops/nimbus-validator-client:unstable-minimal
-          # the package cannot run grandine as a separate validator client yet, node 3 is Lodestar on both sides
+            gloas_blocked_by: status-im/nimbus-eth2#9644 status-im/nimbus-eth2#9647
+          # the package cannot run grandine as a separate validator client yet, node 3 is Lodestar on both sides.
+          # gloas waits for grandine to announce a payload only once fork choice has it, until then payload
+          # attestations right after the event vote it absent and the next block may not build on it
           - client: grandine
             bn_image: ethpandaops/grandine:develop-minimal
             vc_image: "-"
+            gloas_blocked_by: grandinetech/grandine#1157
           # validator client only, node 2 is Lodestar on both sides
           - client: vero
             bn_image: "-"
@@ -82,7 +88,7 @@ jobs:
         run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} fulu
 
       - name: Gloas at epoch 2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !matrix.gloas_blocked_by }}
         run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} gloas
 
       - name: Summary
@@ -92,6 +98,10 @@ jobs:
             echo "| client | beacon node (node 2) | validator client (node 3) | scenario | result | details |"
             echo "| --- | --- | --- | --- | --- | --- |"
             for scenario in fulu gloas; do
+              if [ "$scenario" = gloas ] && [ -n "${{ matrix.gloas_blocked_by }}" ]; then
+                echo "| ${{ matrix.client }} | \`${{ matrix.bn_image }}\` | \`${{ matrix.vc_image }}\` | gloas | ⏭️ skipped | waiting for ${{ matrix.gloas_blocked_by }} |"
+                continue
+              fi
               cat "temp/cl-interop/${{ matrix.client }}-$scenario/summary.md" 2>/dev/null \
                 || echo "| ${{ matrix.client }} | \`${{ matrix.bn_image }}\` | \`${{ matrix.vc_image }}\` | $scenario | ❌ fail | no verdict produced, see the run log |"
             done
