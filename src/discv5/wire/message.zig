@@ -191,8 +191,7 @@ fn encodePayload(message: *const Message, writer: *rlp.Writer) Error!void {
         .pong => |*pong| {
             try writer.writeUint(pong.enr_sequence);
             switch (pong.recipient_ip) {
-                .ip4 => |*octets| try writer.writeBytes(octets),
-                .ip6 => |*octets| try writer.writeBytes(octets),
+                inline else => |*octets| try writer.writeBytes(octets),
             }
             try writer.writeUint(pong.recipient_port);
         },
