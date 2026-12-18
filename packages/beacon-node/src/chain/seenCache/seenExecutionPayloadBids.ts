@@ -17,13 +17,14 @@ export type SeenBuilderBids = {
 };
 
 /**
- * Counts the valid execution payload bids seen per
- * (slot, builder, parent block hash, parent block root).
+ * Tracks the valid execution payload bids seen, the count per (slot, builder, parent block hash, parent block root)
+ * and the highest value per (slot, parent block hash, parent block root).
  */
 export class SeenExecutionPayloadBids {
   private readonly bidsByBranchByBuilderBySlot = new MapDef<Slot, MapDef<BuilderIndex, Map<string, SeenBuilderBids>>>(
     () => new MapDef<BuilderIndex, Map<string, SeenBuilderBids>>(() => new Map<string, SeenBuilderBids>())
   );
+  private readonly highestValueByBranchBySlot = new MapDef<Slot, Map<string, number>>(() => new Map<string, number>());
   private lowestPermissibleSlot: Slot = 0;
 
   get(
@@ -38,12 +39,18 @@ export class SeenExecutionPayloadBids {
       ?.get(branchKey(parentBlockHash, parentBlockRoot));
   }
 
+  getHighestValue(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): number | undefined {
+    return this.highestValueByBranchBySlot.get(slot)?.get(branchKey(parentBlockHash, parentBlockRoot));
+  }
+
+  /** Record a valid bid, its value must be higher than any value seen for the same slot and parent */
   add(
     slot: Slot,
     builderIndex: BuilderIndex,
     parentBlockHash: RootHex,
     parentBlockRoot: RootHex,
-    bidLimit: number
+    bidLimit: number,
+    value: number
   ): void {
     if (slot < this.lowestPermissibleSlot) {
       throw Error(`slot ${slot} < lowestPermissibleSlot ${this.lowestPermissibleSlot}`);
@@ -51,6 +58,7 @@ export class SeenExecutionPayloadBids {
     const bidsByBranch = this.bidsByBranchByBuilderBySlot.getOrDefault(slot).getOrDefault(builderIndex);
     const key = branchKey(parentBlockHash, parentBlockRoot);
     bidsByBranch.set(key, {count: (bidsByBranch.get(key)?.count ?? 0) + 1, limit: bidLimit});
+    this.highestValueByBranchBySlot.getOrDefault(slot).set(key, value);
   }
 
   prune(currentSlot: Slot): void {
@@ -58,6 +66,11 @@ export class SeenExecutionPayloadBids {
     for (const slot of this.bidsByBranchByBuilderBySlot.keys()) {
       if (slot < this.lowestPermissibleSlot) {
         this.bidsByBranchByBuilderBySlot.delete(slot);
+      }
+    }
+    for (const slot of this.highestValueByBranchBySlot.keys()) {
+      if (slot < this.lowestPermissibleSlot) {
+        this.highestValueByBranchBySlot.delete(slot);
       }
     }
   }
