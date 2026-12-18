@@ -731,7 +731,15 @@ export async function getShufflingForAttestationVerification(
   const blockEpoch = computeEpochAtSlot(attHeadBlock.slot);
   const shufflingDependentRoot = getShufflingDependentRoot(chain.forkChoice, attEpoch, blockEpoch, attHeadBlock);
 
-  const shuffling = await chain.shufflingCache.get(attEpoch, shufflingDependentRoot);
+  let shuffling: EpochShuffling | null;
+  try {
+    shuffling = await chain.shufflingCache.get(attEpoch, shufflingDependentRoot);
+  } catch (e) {
+    throw new AttestationError(GossipAction.IGNORE, {
+      code: AttestationErrorCode.MISSING_STATE_TO_VERIFY_ATTESTATION,
+      error: e as Error,
+    });
+  }
   if (shuffling) {
     // most of the time, we should get the shuffling from cache
     chain.metrics?.gossipAttestation.shufflingCacheHit.inc({caller: regenCaller});

@@ -7,6 +7,7 @@ import {
   SYNC_COMMITTEE_SUBNET_SIZE,
 } from "@lodestar/params";
 import {
+  EpochShuffling,
   IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
@@ -323,7 +324,15 @@ export function getBeaconStateApi({
       }
 
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
+      let shuffling: EpochShuffling | null;
+      try {
+        shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
+      } catch (e) {
+        throw new ApiError(
+          500,
+          `Failed to compute shuffling to calculate committees for epoch: ${epoch} and decisionRoot: ${decisionRoot}, error: ${(e as Error).message}`
+        );
+      }
       if (!shuffling) {
         throw new ApiError(
           500,

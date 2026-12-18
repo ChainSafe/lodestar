@@ -23,6 +23,7 @@ import {
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
+  EpochShuffling,
   IBeaconStateView,
   beaconBlockToBlinded,
   calculateCommitteeAssignments,
@@ -1653,9 +1654,6 @@ export function getValidatorApi(
           break;
 
         case stateEpoch + 1: {
-          // make sure shuffling is calculated and ready for next call to calculate nextProposers
-          const nextEpoch = state.epoch + 1;
-          await chain.shufflingCache.get(nextEpoch, state.nextDecisionRoot);
           // Requesting duties for next epoch is allowed since they can be predicted with high probabilities.
           // @see `epochCtx.getBeaconProposersNextEpoch` JSDocs for rationale.
           indexes = state.nextProposers;
@@ -1758,7 +1756,15 @@ export function getValidatorApi(
       // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
       const pubkeys = getPubkeysForIndices(state, indices);
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
+      let shuffling: EpochShuffling | null;
+      try {
+        shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
+      } catch (e) {
+        throw new ApiError(
+          500,
+          `Failed to compute shuffling to calculate committee assignments for epoch: ${epoch} and decisionRoot: ${decisionRoot}, error: ${(e as Error).message}`
+        );
+      }
       if (!shuffling) {
         throw new ApiError(
           500,
