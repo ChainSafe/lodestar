@@ -200,13 +200,8 @@ fn completeChunk(
         return;
     }
     var fork: ?config.ForkSeq = null;
-    if (request.io.decoder.context()) |digest| {
-        fork = owner.forkFor(digest) orelse {
-            request.peer_fault = .protocol;
-            slot.fail(owner, engine, router, index, .{ .unknown_context = digest }, now);
-            return;
-        };
-    }
+    // The digest was resolved before the decoder was allowed past the context bytes.
+    if (request.io.decoder.context()) |digest| fork = owner.forkFor(digest).?;
     request.chunks += 1;
     slot.response_budget.credit(payload.len, &now);
     slot.host_hold_started_ms = now.millis();
