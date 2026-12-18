@@ -65,7 +65,7 @@ pub const Result = struct {
     }
 };
 
-/// Uses the same receive/process/flush ordering as NetworkCore. Events caused by
+/// Uses the same receive/advance/flush ordering as NetworkCore. Events caused by
 /// flush remain pending for the next turn. Consume event borrows before advancing again.
 pub fn advance(transport: *Transport, io: std.Io, input: Input, events: []Event) Result {
     const now = input.now;
@@ -77,7 +77,8 @@ pub fn advance(transport: *Transport, io: std.Io, input: Input, events: []Event)
         cancelled = cancelled or err == error.Canceled;
         failure = failure orelse err;
     };
-    result.events = transport.process(now, events);
+    transport.engine.advance(now);
+    result.events = transport.engine.pollEvents(events);
     result.events_pending = transport.engine.eventsPending();
     if (!cancelled) transport.flush(io, now, &result) catch |err| {
         cancelled = true;

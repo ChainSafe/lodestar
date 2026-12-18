@@ -232,12 +232,6 @@ pub const Transport = struct {
         }
     }
 
-    /// Advances the receive batch and due timers, then drains connection and stream events.
-    pub fn process(self: *Transport, now: Engine.Now, events: []Engine.Event) usize {
-        self.engine.advance(now);
-        return self.engine.pollEvents(events);
-    }
-
     /// Polls the engine's dirty connections, round-robin in bursts of burst_per_connection
     /// datagrams, until none has output or the turn's send budget runs out. A connection its
     /// burst did not finish moves to the dirty tail, so busy connections share the budget. A
