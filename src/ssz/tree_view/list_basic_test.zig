@@ -569,9 +569,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly within first chunked_leaf
 
     var it = view.iteratorReadonly(0);
     for (0..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(src.items[i], got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: iteratorReadonly across chunked_leaf boundary" {
@@ -595,9 +596,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly across chunked_leaf bound
 
     var it = view.iteratorReadonly(0);
     for (0..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(src.items[i], got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 // Pushing across chunk boundaries must keep each ChunkedLeaf's `len` (valid
@@ -705,9 +707,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly with start_index mid-chun
     const start: usize = 4500;
     var it = view.iteratorReadonly(start);
     for (start..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(src.items[i], got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: iteratorReadonly on sparsely grown list" {
@@ -734,9 +737,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly on sparsely grown list" {
 
     var it = view.iteratorReadonly(0);
     for (0..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: sliceTo within first chunked_leaf" {
@@ -915,7 +919,7 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly handles zero-sentinel chu
     // First chunked_leaf: real data. Each chunk holds u256 (chunk_idx + 1) = 4
     // little-endian u64s, so item j in chunk c has value = (c+1) >> (j%4 * 64).
     for (0..items_in_cl0) |item_idx| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         const chunk_idx = item_idx / 4;
         const u64_idx = item_idx % 4;
         const u256_val: u256 = @intCast(chunk_idx + 1);
@@ -926,9 +930,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly handles zero-sentinel chu
     // Crossed into chunked_leaf 1 — zero sentinel. Iterator's `.zero` branch
     // should yield zero values without dereferencing payload.
     for (0..items_in_cl1) |_| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(@as(u64, 0), got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: sliceTo handles zero-sentinel boundary" {

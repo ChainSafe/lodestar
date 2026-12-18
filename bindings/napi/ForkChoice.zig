@@ -116,7 +116,8 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
         try Store.initFromUnfinalizedSummary(allocator, beacon_config, genesis, summary, state_slot, list, state_provider)
     else
         try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_slot, state_provider);
-    if (fast_confirmation) inner.fast_confirmation = .init(&inner.store);
+    errdefer inner.store.deinit();
+    if (fast_confirmation) inner.fast_confirmation = try .init(&inner.store);
     return .{ .inner = inner };
 }
 
@@ -343,13 +344,24 @@ fn anchorAncestors(array: js.Array, buffer: *[fork_choice.MAX_ANCHOR_ANCESTORS]f
     return buffer[0..len];
 }
 
-fn toAttestationData(object: napi.Value) !AttestationData {
+fn bigintToU64(value: napi.Value) !u64 {
+    return js_types.wrap(js.BigInt, value).toU64Exact();
+}
+
+fn toSlashingCheckpoint(value: napi.Value) !Checkpoint {
     return .{
-        .slot = try toU64(try object.getNamedProperty("slot")),
-        .index = try toU64(try object.getNamedProperty("index")),
+        .epoch = try bigintToU64(try value.getNamedProperty("epoch")),
+        .root = try toRoot(try value.getNamedProperty("root")),
+    };
+}
+
+fn toSlashingAttestationData(object: napi.Value) !AttestationData {
+    return .{
+        .slot = try bigintToU64(try object.getNamedProperty("slot")),
+        .index = try bigintToU64(try object.getNamedProperty("index")),
         .beacon_block_root = try toRoot(try object.getNamedProperty("beaconBlockRoot")),
-        .source = try toCheckpoint(try object.getNamedProperty("source")),
-        .target = try toCheckpoint(try object.getNamedProperty("target")),
+        .source = try toSlashingCheckpoint(try object.getNamedProperty("source")),
+        .target = try toSlashingCheckpoint(try object.getNamedProperty("target")),
     };
 }
 
@@ -453,8 +465,8 @@ pub fn onAttesterSlashing(
 ) !void {
     try self.enter();
     const limit = validatorLimit(self.inner);
-    const attestation_1 = try toAttestationData(data_1.toValue());
-    const attestation_2 = try toAttestationData(data_2.toValue());
+    const attestation_1 = try toSlashingAttestationData(data_1.toValue());
+    const attestation_2 = try toSlashingAttestationData(data_2.toValue());
     const wide_1 = try widenIndices(&self.inner.indices, try indices_1.toSlice(), limit);
     const wide_2 = try widenIndices(&self.inner.indices_2, try indices_2.toSlice(), limit);
     try self.inner.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
@@ -646,6 +658,11 @@ fn fastConfirmation(self: *ForkChoice) !*FastConfirmation {
 pub fn onFastConfirmation(self: *ForkChoice) !void {
     try self.enter();
     try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
+}
+
+pub fn resetConfirmedRoot(self: *ForkChoice) !void {
+    try self.enter();
+    (try self.fastConfirmation()).resetConfirmedRoot(&self.inner.store);
 }
 
 pub fn confirmedRoot(self: *ForkChoice) !js.Uint8Array {

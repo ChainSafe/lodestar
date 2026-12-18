@@ -157,7 +157,7 @@ export class ForkChoice implements IForkChoice {
   /** Cached head */
   private head: ProtoBlock;
   /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
-  private updateHeadSlot = 0;
+  private updateHeadSlot: Slot | null = null;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -970,6 +970,7 @@ export class ForkChoice implements IForkChoice {
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
+    this.updateHeadSlot = null;
 
     if (isProposerBoostBlock) {
       this.proposerBoostRoot = blockRootHex;
@@ -2020,6 +2021,10 @@ export class ForkChoice implements IForkChoice {
       updated = true;
     }
 
+    if (updated) {
+      this.updateHeadSlot = null;
+    }
+
     return updated;
   }
 
@@ -2464,14 +2469,14 @@ export class ForkChoice implements IForkChoice {
   }
 
   private createFastConfirmationContext(): FastConfirmationContext {
-    const confirmationByzantineThreshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (!confirmationByzantineThreshold) {
-      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be set to use fast confirmation");
+    const threshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
+    if (!threshold || threshold < 1 || threshold > 100) {
+      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
     }
 
     return {
       config: {
-        CONFIRMATION_BYZANTINE_THRESHOLD: confirmationByzantineThreshold,
+        CONFIRMATION_BYZANTINE_THRESHOLD: threshold,
         PROPOSER_SCORE_BOOST: this.config.PROPOSER_SCORE_BOOST,
       },
       getCurrentSlot: () => this.fcStore.currentSlot,

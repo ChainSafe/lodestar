@@ -61,7 +61,7 @@ pub fn processPendingDeposits(
     var deposits_to_apply: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]PendingDeposit = undefined;
     var deposits_to_apply_count: usize = 0;
     while (next_deposit_index < @min(pending_deposits_len, preset.MAX_PENDING_DEPOSITS_PER_EPOCH)) {
-        const deposit = try pending_deposits_it.nextValue();
+        const deposit = (try pending_deposits_it.nextValue()).?;
         if (eth1_bridge_pending and deposit.slot > GENESIS_SLOT) break;
         // Check if deposit has been finalized, otherwise, stop processing.
         if (deposit.slot > finalized_slot) break;

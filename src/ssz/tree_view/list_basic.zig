@@ -117,10 +117,10 @@ pub fn ListBasicTreeView(comptime ST: type) type {
             try ST.tree.toValue(allocator, self.chunks.state.root, self.chunks.state.pool, out);
         }
 
-        /// Read-only iterator over committed elements. Pending `set`/`push`
-        /// writes are not visible — call `commit()` first if they matter.
+        /// Read-only iterator over committed elements. Commit before creating the iterator.
         pub fn iteratorReadonly(self: *const Self, start_index: usize) ReadonlyIterator {
             std.debug.assert(self.chunks.state.changed.count() == 0);
+            std.debug.assert(self._len == self._orig_len);
             return ReadonlyIterator.init(self, start_index);
         }
 
@@ -175,8 +175,10 @@ pub fn ListBasicTreeView(comptime ST: type) type {
                 }
             }
 
-            pub fn next(self: *ReadonlyIterator) !Element {
+            /// Returns null when exhausted.
+            pub fn next(self: *ReadonlyIterator) !?Element {
                 const elem_index = self.elem_index;
+                if (elem_index >= self.tree_view._orig_len) return null;
                 const pool = self.tree_view.chunks.state.pool;
 
                 if (comptime ST.opts.chunked_leaf) {

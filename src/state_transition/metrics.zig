@@ -41,6 +41,8 @@ pub const EpochTransitionStepKind = enum {
     process_pending_deposits,
     process_pending_consolidations,
     process_proposer_lookahead,
+    process_builder_pending_payments,
+    process_ptc_window,
 };
 
 pub const ProcessBlockStepKind = enum {
