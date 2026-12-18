@@ -430,6 +430,8 @@ export async function runGossipValidationTest(
       ...defaultChainOptions,
       // Disable non-spec maxSkipSlots check for conformance tests
       maxSkipSlots: undefined,
+      // Disable non-spec rejection of attester slashings for conformance tests
+      rejectAttesterSlashings: false,
       blsVerifyAllMainThread: true,
       disableArchiveOnCheckpoint: true,
       disableLightClientServerOnImportBlockHead: true,
