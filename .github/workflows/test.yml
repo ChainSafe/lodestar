@@ -351,8 +351,9 @@ jobs:
           name: native-platform-bindings
           path: bindings/artifacts
 
+      # multiarch: the default objdump cannot disassemble the arm64 bindings
       - name: Install binutils
-        run: sudo apt-get install -y binutils
+        run: sudo apt-get install -y binutils-multiarch
 
       - name: Check native module portability
         run: node scripts/ci/check_native_portability.mjs
