@@ -466,6 +466,12 @@ jobs:
       - name: Run ere_verifier tests
         run: |
           zig build test:ere_verifier
+      # This module picks its engine at run time from what the runner's CPU has. Release builds
+      # are optimized and target the baseline CPU, so also test that.
+      - name: Run keccak tests
+        run: |
+          zig build test:keccak
+          zig build test:keccak -Doptimize=ReleaseSafe -Dcpu=baseline
 
       - name: Add loopback addresses for the UDP source tests
         if: matrix.os == 'macos-latest'

@@ -62,6 +62,10 @@ const inline_test_allowlist = [_][]const u8{
 /// Files that nothing imports on purpose. Entry points reached by the build
 /// system rather than by an `@import`, so the dead-file rule cannot see them.
 const unimported_file_allowlist = [_][]const u8{
+    // Built by `build.zig` as one module per row of `keccak_rows`: the module
+    // root, and the file that only that root imports.
+    "src/keccak/sponge.zig",
+    "src/keccak/permute.zig",
     // Narrow roots for running one subtree's tests without compiling the rest.
     "src/state_transition/block_test_root.zig",
     "src/state_transition/utils_test_root.zig",

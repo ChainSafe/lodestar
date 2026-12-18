@@ -337,6 +337,10 @@
             .root_source_file = "src/ere_verifier/root.zig",
             .imports = .{.ere},
         },
+        // build.zig adds an import per row of its `keccak_rows`.
+        .keccak = .{
+            .root_source_file = "src/keccak/root.zig",
+        },
     },
     .executables = .{
         .download_era_files = .{
@@ -524,6 +528,7 @@
         .fault_io = .{ .root_module = .fault_io },
         .udp = .{ .root_module = .udp },
         .ere_verifier = .{ .root_module = .ere_verifier },
+        .keccak = .{ .root_module = .keccak },
         .bindings_allocator = .{
             .root_module = .{
                 .root_source_file = "bindings/napi/tracked_allocator.zig",
