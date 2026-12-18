@@ -77,7 +77,6 @@ describe("validateGossipExecutionPayloadBid", () => {
     const proposerPreferences = ssz.gloas.SignedProposerPreferences.defaultValue();
     proposerPreferences.message.validatorIndex = proposerIndex;
     vi.mocked(chain.proposerPreferencesPool.get).mockReturnValue(proposerPreferences);
-    chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
     chain.regen.getBlockSlotState.mockResolvedValue(mockState({builder: activeBuilder(ETH_TO_GWEI)}));
     signedBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
     signedBid.message.slot = 2;
@@ -211,11 +210,7 @@ describe("validateGossipExecutionPayloadBid", () => {
   });
 
   it("ignores a bid that does not exceed the current best bid", async () => {
-    const bestBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
-    bestBid.message.value = 100;
-    chain.executionPayloadBidPool.getBestBid.mockReturnValue({signedBid: bestBid, receivedMs: 0} as ReturnType<
-      typeof chain.executionPayloadBidPool.getBestBid
-    >);
+    chain.seenExecutionPayloadBids.add(2, 1, toRootHex(parentBlockHash), toRootHex(parentBlockRoot), 1, 100);
     signedBid.message.value = 100;
     await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
       type: {code: ExecutionPayloadBidErrorCode.BID_TOO_LOW},
@@ -225,13 +220,34 @@ describe("validateGossipExecutionPayloadBid", () => {
   });
 
   it("accepts a bid 1 gwei above the current best bid", async () => {
-    const bestBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
-    bestBid.message.value = 100;
-    chain.executionPayloadBidPool.getBestBid.mockReturnValue({signedBid: bestBid, receivedMs: 0} as ReturnType<
-      typeof chain.executionPayloadBidPool.getBestBid
-    >);
+    chain.seenExecutionPayloadBids.add(2, 1, toRootHex(parentBlockHash), toRootHex(parentBlockRoot), 1, 100);
     signedBid.message.value = 101;
     expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
+    expect(
+      chain.seenExecutionPayloadBids.getHighestValue(2, toRootHex(parentBlockHash), toRootHex(parentBlockRoot))
+    ).toBe(101);
+  });
+
+  it("ignores a concurrent bid that is not higher than a bid validated before it", async () => {
+    chain.regen.getBlockSlotState.mockResolvedValue(mockState({builder: activeBuilder(3 * ETH_TO_GWEI)}));
+    const lowerBid = ssz.gloas.SignedExecutionPayloadBid.clone(signedBid);
+    const equalBid = ssz.gloas.SignedExecutionPayloadBid.clone(signedBid);
+    signedBid.message.value = 2;
+    lowerBid.message.value = 1;
+    equalBid.message.value = 2;
+    const [higher, lower, equal] = await Promise.allSettled([
+      validateGossipExecutionPayloadBid(chain, signedBid),
+      validateGossipExecutionPayloadBid(chain, lowerBid),
+      validateGossipExecutionPayloadBid(chain, equalBid),
+    ]);
+    expect(higher.status).toBe("fulfilled");
+    const tooLow = {
+      status: "rejected",
+      reason: {type: {code: ExecutionPayloadBidErrorCode.BID_TOO_LOW, currentHighestBid: 2}},
+    };
+    expect(lower).toMatchObject(tooLow);
+    expect(equal).toMatchObject(tooLow);
+    expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(3);
   });
 
   it("rejects a wrong randao mix", async () => {
