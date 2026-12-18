@@ -353,7 +353,7 @@ describe("slashing limits in block production", () => {
     expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual([first, second]);
   });
 
-  it("can propose an oversized attestation when the policy is disabled", () => {
+  it("includes an oversized list in a Gloas block when the limit is disabled", () => {
     const beaconConfig = forkTransitions[1].beaconConfig;
     const state = makeState(afterSlot, beaconConfig);
     vi.spyOn(state, "getValidator").mockReturnValue(state.getValidator(0));
