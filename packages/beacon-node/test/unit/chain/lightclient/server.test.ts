@@ -13,6 +13,7 @@ import {
   NEXT_SYNC_COMMITTEE_DEPTH_GLOAS,
   NEXT_SYNC_COMMITTEE_GINDEX_GLOAS,
   SLOTS_PER_EPOCH,
+  SYNC_COMMITTEE_SIZE,
 } from "@lodestar/params";
 import {BeaconStateGloas, createBeaconStateView, isStatePostAltair} from "@lodestar/state-transition";
 import {LightClientUpdate, altair, gloas, ssz} from "@lodestar/types";
@@ -277,6 +278,63 @@ describe("Gloas light client server", () => {
     const zeroUpdate = ssz.gloas.LightClientUpdate.defaultValue();
     expect(update.finalizedHeader).toEqual(zeroUpdate.finalizedHeader);
     expect(update.finalityBranch).toEqual(zeroUpdate.finalityBranch);
+  });
+});
+
+describe("light client server forwarded gossip updates", () => {
+  function finalityUpdate(finalizedSlot: number, participants: number): altair.LightClientFinalityUpdate {
+    const update = ssz.altair.LightClientFinalityUpdate.defaultValue();
+    update.finalizedHeader.beacon.slot = finalizedSlot;
+    for (let i = 0; i < participants; i++) update.syncAggregate.syncCommitteeBits.set(i, true);
+    return update;
+  }
+
+  function optimisticUpdate(attestedSlot: number): altair.LightClientOptimisticUpdate {
+    const update = ssz.altair.LightClientOptimisticUpdate.defaultValue();
+    update.attestedHeader.beacon.slot = attestedSlot;
+    return update;
+  }
+
+  // Supermajority is > 2/3 of the sync committee
+  const supermajority = Math.floor((SYNC_COMMITTEE_SIZE * 2) / 3) + 1;
+  const noSupermajority = Math.floor((SYNC_COMMITTEE_SIZE * 2) / 3);
+
+  it("accepts finality updates with a greater finalized slot", () => {
+    const {server} = createServerForFinalityTest();
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(64, supermajority))).toBe(true);
+
+    server.onFinalityUpdateForwarded(finalityUpdate(64, supermajority));
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(63, supermajority))).toBe(false);
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(64, supermajority))).toBe(false);
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(96, noSupermajority))).toBe(true);
+  });
+
+  it("accepts a finality update for the same finalized slot only when it first reaches supermajority", () => {
+    const {server} = createServerForFinalityTest();
+    server.onFinalityUpdateForwarded(finalityUpdate(64, noSupermajority));
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(64, noSupermajority))).toBe(false);
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(64, supermajority))).toBe(true);
+
+    server.onFinalityUpdateForwarded(finalityUpdate(64, supermajority));
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(64, supermajority))).toBe(false);
+
+    // Forwarding an older update does not lower the record
+    server.onFinalityUpdateForwarded(finalityUpdate(32, noSupermajority));
+    expect(server.isFinalityUpdateNewerThanForwarded(finalityUpdate(64, supermajority))).toBe(false);
+  });
+
+  it("accepts optimistic updates with a greater attested slot", () => {
+    const {server} = createServerForFinalityTest();
+    expect(server.isOptimisticUpdateNewerThanForwarded(optimisticUpdate(10))).toBe(true);
+
+    server.onOptimisticUpdateForwarded(optimisticUpdate(10));
+    expect(server.isOptimisticUpdateNewerThanForwarded(optimisticUpdate(9))).toBe(false);
+    expect(server.isOptimisticUpdateNewerThanForwarded(optimisticUpdate(10))).toBe(false);
+    expect(server.isOptimisticUpdateNewerThanForwarded(optimisticUpdate(11))).toBe(true);
+
+    // Forwarding an older update does not lower the record
+    server.onOptimisticUpdateForwarded(optimisticUpdate(5));
+    expect(server.isOptimisticUpdateNewerThanForwarded(optimisticUpdate(10))).toBe(false);
   });
 });
 

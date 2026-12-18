@@ -47,6 +47,7 @@ function newStore(): IForkChoiceStore {
     currentSlot: 0,
     justified: {checkpoint, balances, totalBalance: computeTotalBalance(balances)},
     unrealizedJustified: {checkpoint, balances},
+    finalizedBlockDependentRoots: null,
     finalizedCheckpoint: checkpoint,
     unrealizedFinalizedCheckpoint: checkpoint,
     justifiedBalancesGetter: () => balances,

@@ -45,7 +45,12 @@ const startSlot = 1024;
 const slotCount = 8;
 const blobsPerBlock = 8;
 const custodyColumns = Array.from({length: NUMBER_OF_COLUMNS}, (_, index) => index);
-const config = createChainForkConfig({DENEB_FORK_EPOCH: 0, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: Infinity});
+const config = createChainForkConfig({
+  DENEB_FORK_EPOCH: 0,
+  FULU_FORK_EPOCH: 0,
+  GLOAS_FORK_EPOCH: Infinity,
+  GAS_LIMIT_SCHEDULE: [],
+});
 const logger: Logger = {error() {}, warn() {}, info() {}, verbose() {}, debug() {}};
 const peerId = {toString: () => "benchmark-peer"} as PeerId;
 

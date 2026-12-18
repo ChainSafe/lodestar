@@ -37,32 +37,38 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
 
         pub const default_root: [32]u8 = getZeroHash(chunk_depth).*;
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            return a.equals(b);
-        }
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                return a.equals(b);
+            }
 
-        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
-            var chunks = @as([((chunk_count + 1) / 2 * 2)][32]u8, @splat(@as([32]u8, @splat(0))));
-            _ = serializeIntoBytes(value, @ptrCast(&chunks));
-            try merkleize(@ptrCast(&chunks), chunk_depth, out);
-        }
+            pub fn hashTreeRoot(bits: *const Type, out: *[32]u8) !void {
+                var chunks = @as([((chunk_count + 1) / 2 * 2)][32]u8, @splat(@as([32]u8, @splat(0))));
+                _ = toBytes(bits, @ptrCast(&chunks));
+                try merkleize(@ptrCast(&chunks), chunk_depth, out);
+            }
 
-        pub fn clone(value: *const Type, out: *Type) !void {
-            out.* = value.*;
-        }
+            pub fn clone(bits: *const Type, out: *Type) !void {
+                out.* = bits.*;
+            }
 
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            @memcpy(out[0..byte_length], &value.data);
-            return byte_length;
-        }
+            pub fn serializedSize(_: *const Type) usize {
+                return fixed_size;
+            }
 
-        pub fn deserializeFromBytes(data: []const u8, out: *Type) !void {
-            try serialized.validate(data);
+            pub fn toBytes(bits: *const Type, out: []u8) usize {
+                @memcpy(out[0..byte_length], &bits.data);
+                return byte_length;
+            }
+        };
 
-            @memcpy(&out.data, data[0..fixed_size]);
-        }
+        pub const bytes = struct {
+            pub fn toValue(data: []const u8, out: *Type) !void {
+                try validate(data);
 
-        pub const serialized = struct {
+                @memcpy(&out.data, data[0..fixed_size]);
+            }
+
             pub fn validate(data: []const u8) !void {
                 if (data.len != fixed_size) {
                     return error.invalidLength;
@@ -86,8 +92,8 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
                 return @fromBackingInt(chunk_depth);
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
-                try serialized.validate(data);
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+                try bytes.validate(data);
 
                 var chunks: [chunk_count][32]u8 = @as([chunk_count][32]u8, @splat(@as([32]u8, @splat(0))));
                 const chunk_bytes: []u8 = @ptrCast(&chunks);
@@ -122,7 +128,7 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
                 }
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
+            pub fn fromValue(pool: *Node.Pool, bits: *const Type) !Node.Id {
                 var nodes: [chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
                 errdefer pool.free(&nodes);
 
@@ -136,7 +142,7 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
 
                     // Copy data if there are bytes to copy
                     if (bytes_to_copy > 0) {
-                        @memcpy(leaf_buf[0..bytes_to_copy], value.data[start_idx..][0..bytes_to_copy]);
+                        @memcpy(leaf_buf[0..bytes_to_copy], bits.data[start_idx..][0..bytes_to_copy]);
                     }
 
                     nodes[i] = try pool.createLeaf(&leaf_buf);
@@ -145,7 +151,11 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
                 return try Node.fillWithContents(pool, &nodes, chunk_depth);
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn serializedSize(_: Node.Id, _: *Node.Pool) !usize {
+                return fixed_size;
+            }
+
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 var nodes: [chunk_count]Node.Id = undefined;
                 try node.getNodesAtDepth(pool, chunk_depth, 0, &nodes);
 
@@ -162,10 +172,9 @@ pub fn BitVectorType(comptime _length: comptime_int) type {
         };
 
         pub fn serializeIntoJson(writer: anytype, in: *const Type) !void {
-            const bytes = in.*.data;
             var byte_str: [2 + 2 * byte_length]u8 = undefined;
 
-            _ = try bytesToHex(&byte_str, &bytes);
+            _ = try bytesToHex(&byte_str, &in.data);
             try writer.print("\"{s}\"", .{byte_str});
         }
 

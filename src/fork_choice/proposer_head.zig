@@ -3,6 +3,8 @@
 
 const std = @import("std");
 const preset = @import("preset").preset;
+const state_transition = @import("state_transition");
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
 const store_mod = @import("store.zig");
 const head_mod = @import("head.zig");
 const Store = store_mod.Store;
@@ -11,11 +13,10 @@ const BlockIndex = store_mod.BlockIndex;
 const NO_BLOCK = store_mod.NO_BLOCK;
 const Slot = store_mod.Slot;
 const Root = store_mod.Root;
-const computeEpochAtSlot = store_mod.computeEpochAtSlot;
 
 pub const Error = error{ UnknownBlock, UnknownParent, ProposerBoostNotWornOff };
 
-/// Why `get_proposer_head` keeps the head, in the order a client reports them.
+/// Why `get_proposer_head` keeps the head, in the order `decide` checks them.
 pub const KeepReason = enum {
     head_timely,
     shuffling_not_stable,

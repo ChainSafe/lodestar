@@ -787,7 +787,9 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
     const epochBoundaryRoot =
       epochBoundarySlot === state.slot ? fromHex(blockRootHex) : state.getBlockRootAtSlot(epochBoundarySlot);
     const epochBoundaryHex = toRootHex(epochBoundaryRoot);
-    const prevEpochRoot = toRootHex(state.getBlockRootAtSlot(epochBoundarySlot - 1));
+    // The genesis checkpoint has no previous slot.
+    const prevEpochRoot =
+      epochBoundarySlot === 0 ? undefined : toRootHex(state.getBlockRootAtSlot(epochBoundarySlot - 1));
 
     // for each epoch, usually there are 2 rootHexes respective to the 2 checkpoint states: Previous Root Checkpoint State and Current Root Checkpoint State
     const cpRootHexes = this.epochIndex.get(epoch) ?? [];

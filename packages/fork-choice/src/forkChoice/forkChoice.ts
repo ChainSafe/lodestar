@@ -68,7 +68,13 @@ import {
   NotReorgedReason,
   ShouldOverrideForkChoiceUpdateResult,
 } from "./interface.js";
-import {CheckpointWithHex, IForkChoiceStore, JustifiedBalances, toCheckpointWithHex} from "./store.js";
+import {
+  CheckpointWithHex,
+  FinalizedBlockDependentRoots,
+  IForkChoiceStore,
+  JustifiedBalances,
+  toCheckpointWithHex,
+} from "./store.js";
 
 export type ForkChoiceOpts = {
   proposerBoost?: boolean;
@@ -135,6 +141,7 @@ export class ForkChoice implements IForkChoice {
   private readonly queuedAttestations: MapDef<Slot, MapDef<RootHex, Map<ValidatorIndex, PayloadStatus>>> = new MapDef(
     () => new MapDef(() => new Map())
   );
+  private readonly queuedValidators = new MapDef<Slot, Set<ValidatorIndex>>(() => new Set());
 
   /**
    * It's inconsistent to count number of queued attestations at different intervals of slot.
@@ -150,7 +157,7 @@ export class ForkChoice implements IForkChoice {
   /** Cached head */
   private head: ProtoBlock;
   /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
-  private updateHeadSlot = 0;
+  private updateHeadSlot: Slot | null = null;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -867,7 +874,7 @@ export class ForkChoice implements IForkChoice {
       block.body.proposerSlashings.length === 0 &&
       block.body.attesterSlashings.length === 0 &&
       parentBlock.unrealizedJustifiedEpoch === blockEpoch &&
-      parentBlock.unrealizedFinalizedEpoch + 1 >= blockEpoch
+      parentBlock.unrealizedFinalizedEpoch + 1 === blockEpoch
     ) {
       // reuse from parent, happens at 1/3 last blocks of epoch as monitored in mainnet
       unrealizedJustifiedCheckpoint = {
@@ -963,6 +970,7 @@ export class ForkChoice implements IForkChoice {
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
+    this.updateHeadSlot = null;
 
     if (isProposerBoostBlock) {
       this.proposerBoostRoot = blockRootHex;
@@ -1034,7 +1042,8 @@ export class ForkChoice implements IForkChoice {
     //
     // https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-get_supported_node
     let payloadStatus: PayloadStatus;
-    const block = this.getBlockHexDefaultStatus(blockRootHex);
+    // Unfiltered lookup to match validateAttestationData and processAttestationQueue for retained non-finalized-descendant blocks
+    const block = this.protoArray.getNodeDefaultStatus(blockRootHex);
 
     if (block && isGloasBlock(block)) {
       // Post-Gloas block: determine FULL/EMPTY/PENDING based on slot and committee index
@@ -1062,9 +1071,10 @@ export class ForkChoice implements IForkChoice {
     }
 
     if (slot < this.fcStore.currentSlot) {
+      const nextRoot = block ? blockRootHex : null;
       for (const validatorIndex of attestation.attestingIndices) {
         if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
-          this.addLatestMessage(validatorIndex, slot, blockRootHex, payloadStatus);
+          this.addLatestMessage(validatorIndex, slot, nextRoot, payloadStatus);
         }
       }
     } else {
@@ -1076,8 +1086,11 @@ export class ForkChoice implements IForkChoice {
       // ```
       const byRoot = this.queuedAttestations.getOrDefault(slot);
       const validatorVotes = byRoot.getOrDefault(blockRootHex);
+      const queuedValidators = this.queuedValidators.getOrDefault(slot);
       for (const validatorIndex of attestation.attestingIndices) {
-        if (!this.fcStore.equivocatingIndices.has(validatorIndex)) {
+        // Within a slot the first vote wins, as update_latest_messages applied in arrival order does
+        if (!this.fcStore.equivocatingIndices.has(validatorIndex) && !queuedValidators.has(validatorIndex)) {
+          queuedValidators.add(validatorIndex);
           validatorVotes.set(validatorIndex, payloadStatus);
         }
       }
@@ -1085,9 +1098,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Small different from the spec:
-   * We already call is_slashable_attestation_data() and is_valid_indexed_attestation
-   * in state transition so no need to do it again
+   * Spec `on_attester_slashing` without its checks. `is_slashable_attestation_data` and
+   * `is_valid_indexed_attestation` already run in the state transition for slashings in blocks
+   * and in gossip / API validation for all others.
    */
   onAttesterSlashing(attesterSlashing: AttesterSlashing): void {
     // TODO: we already call in in state-transition, find a way not to recompute it again
@@ -1657,6 +1670,7 @@ export class ForkChoice implements IForkChoice {
     }
 
     const finalizedSlot = this.getFinalizedBlock().slot;
+    const finalizedDependentRoots = this.fcStore.finalizedBlockDependentRoots;
     while (block.slot >= finalizedSlot) {
       // Dependant root must be in epoch less than `beforeSlot`
       if (block.slot < beforeSlot) {
@@ -1666,6 +1680,13 @@ export class ForkChoice implements IForkChoice {
       // Skip one last jump if there's no skipped slot at first slot of the epoch
       if (block.slot === beforeSlot) {
         return block.parentRoot;
+      }
+
+      // The dependent block is below the finalized block, which the proto-array does not hold
+      if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
+        const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
+        if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;
+        if (beforeSlot === epochStartSlot - SLOTS_PER_EPOCH) return finalizedDependentRoots.previous;
       }
 
       // For the first slot of the epoch, a block is it's own target
@@ -1682,6 +1703,22 @@ export class ForkChoice implements IForkChoice {
     }
 
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
+  }
+
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
+  // https://github.com/ChainSafe/lodestar/issues/11110
+  private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
+    const block = this.getBlockHexDefaultStatus(rootHex);
+    if (block === null) return null;
+    try {
+      return {
+        blockRoot: rootHex,
+        previous: this.getDependentRoot(block, EpochDifference.previous),
+        current: this.getDependentRoot(block, EpochDifference.current),
+      };
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -1978,9 +2015,14 @@ export class ForkChoice implements IForkChoice {
 
     // Update finalized checkpoint.
     if (finalizedCheckpoint.epoch > this.fcStore.finalizedCheckpoint.epoch) {
+      this.fcStore.finalizedBlockDependentRoots = this.computeFinalizedBlockDependentRoots(finalizedCheckpoint.rootHex);
       this.fcStore.finalizedCheckpoint = finalizedCheckpoint;
       this.justifiedProposerBoostScore = null;
       updated = true;
+    }
+
+    if (updated) {
+      this.updateHeadSlot = null;
     }
 
     return updated;
@@ -2248,6 +2290,7 @@ export class ForkChoice implements IForkChoice {
     for (const [slot, byRoot] of this.queuedAttestations.entries()) {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
+        this.queuedValidators.delete(slot);
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
@@ -2425,14 +2468,14 @@ export class ForkChoice implements IForkChoice {
   }
 
   private createFastConfirmationContext(): FastConfirmationContext {
-    const confirmationByzantineThreshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (!confirmationByzantineThreshold) {
-      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be set to use fast confirmation");
+    const threshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
+    if (!threshold || threshold < 1 || threshold > 100) {
+      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
     }
 
     return {
       config: {
-        CONFIRMATION_BYZANTINE_THRESHOLD: confirmationByzantineThreshold,
+        CONFIRMATION_BYZANTINE_THRESHOLD: threshold,
         PROPOSER_SCORE_BOOST: this.config.PROPOSER_SCORE_BOOST,
       },
       getCurrentSlot: () => this.fcStore.currentSlot,
