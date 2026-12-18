@@ -388,7 +388,7 @@ pub fn receive(
     scratch: *Scratch,
     out: *[constants.packet_size_max]u8,
 ) Error!Outcome {
-    const decoded = self.channel.decode(raw, &scratch.channel) catch return .{ .rejected = .malformed_packet };
+    const decoded = packet.decode(raw, &self.channel.local_record.node_id, &scratch.channel.associated_data) catch return .{ .rejected = .malformed_packet };
     return switch (decoded.form) {
         .message => |source_id| blk: {
             if (self.channel.openOrdinary(&decoded, from, now_ms, &scratch.channel)) |authenticated|

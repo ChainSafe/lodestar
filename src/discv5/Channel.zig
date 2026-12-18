@@ -28,8 +28,6 @@ const IdentityError = enr.Error || error{
     MissingIdentity,
 };
 
-pub const KnownIdentity = SessionStore.KnownIdentity;
-
 const sessionless_message: [28]u8 = @splat(0);
 
 pub const Sealed = struct {
@@ -161,16 +159,6 @@ pub fn sealEstablished(
     );
 }
 
-/// Unmasks and structurally validates one datagram. Never proves sender identity; the result
-/// borrows `raw` and `scratch.associated_data` until either is reused.
-pub fn decode(
-    self: *const Channel,
-    raw: []const u8,
-    scratch: *Scratch,
-) packet.Error!packet.Packet {
-    return packet.decode(raw, &self.local_record.node_id, &scratch.associated_data);
-}
-
 /// Attempts ordinary session authentication on a decoded `.message` packet using the primary
 /// or alternate read key. A miss performs no handshake work and creates no challenge.
 /// Plaintext borrows `scratch.plaintext` until the next decrypt; success refreshes the session.
@@ -223,7 +211,7 @@ pub fn challenge(
     out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     request_nonce: *const [constants.nonce_size]u8,
-    known: ?KnownIdentity,
+    known: ?SessionStore.KnownIdentity,
     random: std.Random,
     now_ms: u64,
 ) Error!u16 {
@@ -386,7 +374,7 @@ fn encodeOrdinary(
 
 fn selectIdentity(
     encoded: ?[]const u8,
-    known: ?KnownIdentity,
+    known: ?SessionStore.KnownIdentity,
     expected_id: *const types.NodeId,
 ) IdentityError!Identity {
     if (encoded) |raw| {
