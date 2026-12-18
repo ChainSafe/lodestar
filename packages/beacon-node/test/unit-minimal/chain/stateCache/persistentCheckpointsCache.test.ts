@@ -1,4 +1,4 @@
-import {beforeAll, beforeEach, describe, expect, it} from "vitest";
+import {beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
@@ -1092,6 +1092,21 @@ describe("PersistentCheckpointStateCache", () => {
       );
       return {cache, datastore, fileApisBuffer};
     }
+
+    it("persists the genesis checkpoint without reading a pre-genesis slot", async () => {
+      const {cache, fileApisBuffer} = createTieredCache();
+      const genesis = {epoch: 0, root: Buffer.alloc(32, 1)};
+      cache.add(genesis, new BeaconStateView(generateCachedState({slot: 0})));
+
+      const state = generateCachedState({slot: 1});
+      state.blockRoots.set(0, genesis.root);
+      const view = new BeaconStateView(state);
+      const getBlockRootAtSlot = vi.spyOn(view, "getBlockRootAtSlot");
+
+      expect(await cache.processState(toHex(root1), view)).toEqual(1);
+      expect(getBlockRootAtSlot).not.toHaveBeenCalledWith(-1);
+      expect(fileApisBuffer.has(toHex(checkpointToDatastoreKey(genesis)))).toBe(true);
+    });
 
     function rootHexForEpoch(epoch: number, variant = 0): RootHex {
       const buf = Buffer.alloc(32);
