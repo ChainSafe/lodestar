@@ -1,3 +1,4 @@
+import type {CellsAndProofs} from "@crate-crypto/node-eth-kzg";
 import {digest as sha256Digest} from "@chainsafe/as-sha256";
 import {Tree} from "@chainsafe/persistent-merkle-tree";
 import {
@@ -76,18 +77,16 @@ export async function dataColumnMatrixRecovery(
   );
   const blobProofs: Array<Uint8Array[]> = Array.from({length: blobCount});
   // https://github.com/ethereum/consensus-specs/blob/v1.6.0-alpha.4/specs/fulu/das-core.md#recover_matrix
-  const cellsAndProofs = await Promise.all(
-    blobProofs.map((_, blobIndex) => {
-      const cellIndices: number[] = [];
-      const cells: Uint8Array[] = [];
-      for (const dataColumn of partialSidecarsSorted) {
-        cellIndices.push(dataColumn.index);
-        cells.push(dataColumn.column[blobIndex]);
-      }
-      // recovered cells and proofs are of the same row/blob, their length should be NUMBER_OF_COLUMNS
-      return kzg.asyncRecoverCellsAndKzgProofs(cellIndices, cells);
-    })
-  );
+  // Recover one blob at a time: in node-eth-kzg each async recovery occupies a worker of its shared N-API runtime while
+  // the native recovery runs, so submitting every row together can saturate that runtime and delay gossip column
+  // verification. Each row is still recovered in parallel internally
+  const cellIndices = partialSidecarsSorted.map((dataColumn) => dataColumn.index);
+  const cellsAndProofs: CellsAndProofs[] = [];
+  for (let blobIndex = 0; blobIndex < blobCount; blobIndex++) {
+    const cells = partialSidecarsSorted.map((dataColumn) => dataColumn.column[blobIndex]);
+    // recovered cells and proofs are of the same row/blob, their length should be NUMBER_OF_COLUMNS
+    cellsAndProofs.push(await kzg.asyncRecoverCellsAndKzgProofs(cellIndices, cells));
+  }
 
   for (let blobIndex = 0; blobIndex < blobCount; blobIndex++) {
     const recoveredCells = cellsAndProofs[blobIndex].cells;
@@ -197,19 +196,14 @@ async function recoverBlobCells(
     return recoveredCells;
   }
 
-  await Promise.all(
-    blobIndices.map(async (blobIndex) => {
-      const cellIndices: number[] = [];
-      const cells: fulu.Cell[] = [];
-      for (const dataColumn of partialSidecarsSorted) {
-        cellIndices.push(dataColumn.index);
-        cells.push(dataColumn.column[blobIndex]);
-      }
-      // Recover cells for this specific blob row
-      const recovered = await kzg.asyncRecoverCellsAndKzgProofs(cellIndices, cells);
-      recoveredCells.set(blobIndex, recovered.cells);
-    })
-  );
+  // One blob at a time, see dataColumnMatrixRecovery
+  const cellIndices = partialSidecarsSorted.map((dataColumn) => dataColumn.index);
+  for (const blobIndex of blobIndices) {
+    const cells: fulu.Cell[] = partialSidecarsSorted.map((dataColumn) => dataColumn.column[blobIndex]);
+    // Recover cells for this specific blob row
+    const recovered = await kzg.asyncRecoverCellsAndKzgProofs(cellIndices, cells);
+    recoveredCells.set(blobIndex, recovered.cells);
+  }
 
   return recoveredCells;
 }
