@@ -1,6 +1,7 @@
 const std = @import("std");
 const Negotiator = @import("negotiate.zig").Negotiator;
 const Engine = @import("quic/Engine.zig");
+const limits = @import("quic/limits.zig");
 const types = @import("types.zig");
 const reqresp = @import("reqresp/protocol.zig");
 const capability = @import("capabilities.zig");
@@ -37,15 +38,13 @@ pub const Router = struct {
         capabilities: ?capability.Directional = null,
         negotiations_max: u16 = Negotiator.negotiations_max_default,
         outbound_control_reserved: u16 = 0,
-        outbound_reserved: ?u16 = null,
         inbound_per_connection_max: u16 = 16,
-        inbound_connections: u16 = 0,
+        inbound_connections: u16 = limits.connections_max_default,
 
         fn negotiation(options: Options) Negotiator.Options {
             return .{
                 .negotiations_max = options.negotiations_max,
                 .outbound_control_reserved = options.outbound_control_reserved,
-                .outbound_reserved = options.outbound_reserved,
                 .inbound_per_connection_max = options.inbound_per_connection_max,
                 .inbound_connections = options.inbound_connections,
             };

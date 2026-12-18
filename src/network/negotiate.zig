@@ -18,9 +18,8 @@ pub const Negotiator = struct {
     allocator: std.mem.Allocator,
     entries: []Entry,
     outbound_control_reserved: u16 = 0,
-    outbound_reserved: u16,
     inbound_per_connection_max: u16,
-    shared_capacity: u16,
+    outbound_capacity: u16,
     /// Negotiating entries that can progress now: new, handed a stream event, or cut short.
     ready: index_list.List = .{},
     /// Outcomes waiting for output capacity, in completion order.
@@ -45,7 +44,8 @@ pub const Negotiator = struct {
 
     pub const Failure = enum { timeout, malformed, stream_closed, transport, overflow, exhausted };
 
-    /// The selection echo is queued in QUIC; resetting the write side can still discard it.
+    /// For a listener, the selection reply is queued in QUIC but may not have been sent.
+    /// Resetting the write side can discard it; use `finishSelected` to end with a final response.
     pub const Ready = struct {
         leftover: []const u8,
         fin: bool,
@@ -98,9 +98,8 @@ pub const Negotiator = struct {
     pub const Options = struct {
         negotiations_max: u16 = negotiations_max_default,
         outbound_control_reserved: u16 = 0,
-        outbound_reserved: ?u16 = null,
         inbound_per_connection_max: u16 = 16,
-        inbound_connections: u16 = 0,
+        inbound_connections: u16 = limits.connections_max_default,
     };
 
     pub fn validateOptions(options: Options) Error!void {
@@ -108,9 +107,6 @@ pub const Negotiator = struct {
         if (options.outbound_control_reserved > negotiations_max) return error.InvalidLimits;
         if (options.inbound_per_connection_max == 0 or options.inbound_per_connection_max > limits.peer_streams_bidi or
             options.inbound_connections > limits.connections_max_ceiling) return error.InvalidLimits;
-        if (options.outbound_reserved) |reserved| {
-            if (reserved > negotiations_max or reserved < options.outbound_control_reserved) return error.InvalidLimits;
-        }
         if (negotiations_max == 0 or negotiations_max > negotiations_max_ceiling) {
             return error.InvalidLimits;
         }
@@ -127,9 +123,8 @@ pub const Negotiator = struct {
             .allocator = allocator,
             .entries = entries,
             .timeouts = timeouts,
-            .shared_capacity = negotiations_max,
+            .outbound_capacity = negotiations_max,
             .outbound_control_reserved = options.outbound_control_reserved,
-            .outbound_reserved = options.outbound_reserved orelse @min(negotiations_max, options.outbound_control_reserved + negotiations_max / 4),
             .inbound_per_connection_max = options.inbound_per_connection_max,
         };
     }
@@ -140,7 +135,7 @@ pub const Negotiator = struct {
         self.* = undefined;
     }
 
-    pub fn active(self: *const Negotiator) usize {
+    pub fn negotiatingCount(self: *const Negotiator) usize {
         var count: usize = 0;
         for (self.entries) |*entry| {
             if (entry.state == .negotiating) count += 1;
@@ -195,27 +190,14 @@ pub const Negotiator = struct {
         stream: StreamHandle,
         now: types.Now,
     ) Error!void {
-        if (self.entries.len > self.shared_capacity) {
-            const first = @as(usize, self.shared_capacity) + @as(usize, stream.conn.index) * self.inbound_per_connection_max;
-            if (first >= self.entries.len) return error.InvalidLimits;
-            for (first..first + self.inbound_per_connection_max) |index| {
-                if (self.entries[index].state != .free) continue;
-                self.initInbound(engine, index, stream, now);
-                return;
-            }
-            return error.NegotiationTableFull;
+        const first = @as(usize, self.outbound_capacity) + @as(usize, stream.conn.index) * self.inbound_per_connection_max;
+        if (first >= self.entries.len) return error.InvalidLimits;
+        for (first..first + self.inbound_per_connection_max) |index| {
+            if (self.entries[index].state != .free) continue;
+            self.initInbound(engine, index, stream, now);
+            return;
         }
-        var inbound: usize = 0;
-        var connection_inbound: usize = 0;
-        for (self.entries) |*entry| {
-            if (entry.state == .free or entry.role != .listener) continue;
-            inbound += 1;
-            if (std.meta.eql(entry.stream.conn, stream.conn)) connection_inbound += 1;
-        }
-        if (inbound >= self.entries.len - self.outbound_reserved or connection_inbound >= self.inbound_per_connection_max)
-            return error.NegotiationTableFull;
-        const index = self.claim(false) orelse return error.NegotiationTableFull;
-        self.initInbound(engine, index, stream, now);
+        return error.NegotiationTableFull;
     }
 
     fn initInbound(self: *Negotiator, engine: *Engine, index: usize, stream: StreamHandle, now: types.Now) void {
@@ -402,12 +384,12 @@ pub const Negotiator = struct {
     fn claim(self: *Negotiator, control: bool) ?usize {
         if (!control and self.outbound_control_reserved > 0) {
             var ordinary: usize = 0;
-            for (self.entries[0..self.shared_capacity]) |*entry| {
+            for (self.entries[0..self.outbound_capacity]) |*entry| {
                 if (entry.state != .free and !entry.control) ordinary += 1;
             }
-            if (ordinary >= self.shared_capacity - self.outbound_control_reserved) return null;
+            if (ordinary >= self.outbound_capacity - self.outbound_control_reserved) return null;
         }
-        for (self.entries[0..self.shared_capacity], 0..) |*entry, index| {
+        for (self.entries[0..self.outbound_capacity], 0..) |*entry, index| {
             if (entry.state == .free) return index;
         }
         return null;
