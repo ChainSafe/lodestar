@@ -109,7 +109,10 @@ fn configureVerification(b: *std.Build, result: zbuild.BuildResult, comptime ste
         const names = std.meta.fieldNames(@TypeOf(@import("build.zig.zon").modules));
         suite.addImport("build_options", result.optionsModule("build_options").?);
         for (names) |name| {
-            const source = result.module(name).?.root_source_file;
+            const source = if (std.mem.eql(u8, name, "state_transition"))
+                b.path("src/state_transition/verify_root.zig")
+            else
+                result.module(name).?.root_source_file;
             suite.addImport(name, b.createModule(.{ .root_source_file = source }));
         }
         for (names) |name| {
