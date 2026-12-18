@@ -121,6 +121,8 @@ pub fn decode(
     };
 }
 
+/// Decrypts a `.message` or `.handshake` packet returned by `decode` (`ciphertext.len` at least
+/// `constants.gcm_tag_size` and plaintext length at most `constants.ordinary_plaintext_size_max`).
 /// The result borrows `scratch`.
 pub fn decrypt(
     packet: *const Packet,
@@ -178,6 +180,7 @@ pub fn encodeWhoareyou(
     return encoded;
 }
 
+/// Writes handshake authdata into `out`. `args.enr.len` must be at most `constants.enr_size_max`.
 pub fn buildHandshakeAuthdata(
     out: *[constants.handshake_authdata_size_max]u8,
     args: HandshakeAuthdataArgs,
@@ -199,6 +202,10 @@ pub fn buildHandshakeAuthdata(
     return authdata;
 }
 
+/// Encodes a `.message` or `.handshake` packet into `out`. `flag` must not be `.whoareyou`,
+/// `authdata` must be a 32-byte source ID (`.message`) or handshake authdata built by
+/// `buildHandshakeAuthdata` (`.handshake`), and the total encoded packet size must be at most
+/// `constants.packet_size_max`.
 pub fn encodeMessage(
     out: []u8,
     flag: Flag,
