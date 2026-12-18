@@ -79,7 +79,7 @@ pub fn init(
     local_record: enr.Record,
     config: SessionStore.Config,
 ) InitError!void {
-    const public_key = crypto.compressedPublicKey(&local_key);
+    const public_key = local_key.public_key.toCompressedSec1();
     if (!std.mem.eql(u8, &public_key, &local_record.public_key))
         return error.InvalidLocalRecord;
     try self.sessions.init(allocator, config);
@@ -96,7 +96,7 @@ pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
 /// Replaces the local record with a newer one for the same key.
 pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
     std.debug.assert(record.length <= record.bytes.len);
-    const public_key = crypto.compressedPublicKey(&self.local_key);
+    const public_key = self.local_key.public_key.toCompressedSec1();
     if (!std.mem.eql(u8, &public_key, &record.public_key)) return error.InvalidLocalRecord;
     if (!std.mem.eql(u8, &record.node_id, &self.local_record.node_id)) return error.InvalidLocalRecord;
     if (record.sequence <= self.local_record.sequence) return error.StaleLocalRecord;
@@ -246,7 +246,7 @@ pub fn answerChallenge(self: *Channel, out: *[constants.packet_size_max]u8, args
     args.random.bytes(&ephemeral_secret);
     var ephemeral_key = try crypto.keyPairFromSecret(&ephemeral_secret);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&ephemeral_key));
-    const ephemeral_public_key = crypto.compressedPublicKey(&ephemeral_key);
+    const ephemeral_public_key = ephemeral_key.public_key.toCompressedSec1();
     var keys = try handshake.deriveKeys(
         &ephemeral_key,
         args.remote_public_key,

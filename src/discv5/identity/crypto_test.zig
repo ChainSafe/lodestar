@@ -9,12 +9,12 @@ test "secret keys of zero and the curve order are rejected while one and order m
     const one = try crypto.keyPairFromSecret(&scalarBytes(1));
     try std.testing.expectEqual(
         hexBytes(33, "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
-        crypto.compressedPublicKey(&one),
+        one.public_key.toCompressedSec1(),
     );
     const last = try crypto.keyPairFromSecret(&scalarBytes(curve_order - 1));
     try std.testing.expectEqual(
         hexBytes(33, "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
-        crypto.compressedPublicKey(&last),
+        last.public_key.toCompressedSec1(),
     );
 }
 
@@ -26,10 +26,10 @@ test "secret keys above the curve order are rejected at load" {
 
 test "verify rejects signature scalars outside the curve order and the high-S counterpart" {
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "fb757dc581730490a1d7a00deea65e9b1936924caaea8f44d476014856b68736"));
-    const public_key = crypto.compressedPublicKey(&key_pair);
+    const public_key = key_pair.public_key.toCompressedSec1();
     const digest: [32]u8 = @splat(0x42);
     const signature = try crypto.sign(&digest, &key_pair);
-    try crypto.verify(&digest, &signature, &public_key);
+    _ = try crypto.verify(&digest, &signature, &public_key);
 
     for ([_]u256{ 0, curve_order, std.math.maxInt(u256) }, 0..) |scalar, index| {
         errdefer std.debug.print("scalar case {d}\n", .{index});

@@ -173,7 +173,7 @@ pub fn main(init: std.process.Init) !void {
             .{ .key = "id", .value = .{ .bytes = "v4" } },
             .{ .key = "ip", .value = .{ .bytes = &local[0].?.ip4.octets } },
             .{ .key = "ip6", .value = .{ .bytes = &local[1].?.ip6.octets } },
-            .{ .key = "secp256k1", .value = .{ .bytes = &discv5.identity.crypto.compressedPublicKey(&key) } },
+            .{ .key = "secp256k1", .value = .{ .bytes = &key.public_key.toCompressedSec1() } },
             .{ .key = "udp", .value = .{ .uint = local[0].?.ip4.port } },
             .{ .key = "udp6", .value = .{ .uint = local[1].?.ip6.port } },
         })

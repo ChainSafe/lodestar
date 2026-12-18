@@ -54,7 +54,7 @@ test "official identity proof signature vector" {
         "fb757dc581730490a1d7a00deea65e9b1936924caaea8f44d476014856b68736",
     );
     const key_pair = try crypto.keyPairFromSecret(&secret);
-    const public_key = crypto.compressedPublicKey(&key_pair);
+    const public_key = key_pair.public_key.toCompressedSec1();
     const challenge = hexBytes(
         63,
         "000000000000000000000000000000006469736376350001010102030405060708" ++

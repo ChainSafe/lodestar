@@ -972,7 +972,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     pair.address_b = loopback(2, 9_002);
     const key_a = try keyPair(0x11);
     const key_b = try keyPair(0x22);
-    const public_a = crypto.compressedPublicKey(&key_a);
+    const public_a = key_a.public_key.toCompressedSec1();
     const other_a = test_support.address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9_003);
     pair.record_a = try enr.Record.initFieldsTrusted(&key_a, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },

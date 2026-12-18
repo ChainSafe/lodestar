@@ -446,7 +446,7 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{2}));
-    const public_key = crypto.compressedPublicKey(&key);
+    const public_key = key.public_key.toCompressedSec1();
     const ip4: [4]u8 = .{ 10, 0, 0, 1 };
     const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0x00 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const record = try enr.Record.initFieldsTrusted(&key, 1, &.{
@@ -520,7 +520,7 @@ test "IPv6 lookup selects the reachable endpoint before importing dual-stack see
 
 test "dual lookup chooses a relay-eligible endpoint before rejecting a signed record" {
     const remote_key = try keyPair(9);
-    const public_key = crypto.compressedPublicKey(&remote_key);
+    const public_key = remote_key.public_key.toCompressedSec1();
     const ip4: [4]u8 = .{ 10, 0, 0, 1 };
     const ip6: [16]u8 = .{ 0x26, 0x06, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{1};
     const remote = try enr.Record.initFieldsTrusted(&remote_key, 1, &.{
@@ -553,7 +553,7 @@ test "dual lookup chooses a relay-eligible endpoint before rejecting a signed re
 
 fn dualRecord(ip4: [4]u8, ip6: [16]u8, port6: u16) !enr.Record {
     const key = try keyPair(9);
-    const public_key = crypto.compressedPublicKey(&key);
+    const public_key = key.public_key.toCompressedSec1();
     return enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "ip", .value = .{ .bytes = &ip4 } },
@@ -682,7 +682,7 @@ test "lookup ignores a signed NODES record without an IP address" {
     operation.init(&candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &.{&seed}, .dual);
     defer operation.cancel(&core.calls);
     const key = try keyPair(0x44);
-    const public_key = crypto.compressedPublicKey(&key);
+    const public_key = key.public_key.toCompressedSec1();
     const unaddressed = try enr.Record.initFieldsTrusted(&key, 1, &.{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },

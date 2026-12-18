@@ -47,7 +47,7 @@ pub const Record = struct {
         endpoint_value: types.Address,
     ) Error!Record {
         if (!endpoint_value.isUsable()) return error.InvalidRecord;
-        const public_key = crypto.compressedPublicKey(key_pair);
+        const public_key = key_pair.public_key.toCompressedSec1();
         return switch (endpoint_value) {
             .ip4 => |address| initFieldsTrusted(key_pair, sequence, &.{
                 .{ .key = "id", .value = .{ .bytes = "v4" } },
@@ -115,7 +115,7 @@ pub const Record = struct {
         const parsed = try record.parse(data);
         var digest: [32]u8 = undefined;
         hashSignedPayload(parsed.signed_payload, &digest);
-        const key = try crypto.verifyAndDecode(&digest, &parsed.signature, &record.public_key);
+        const key = try crypto.verify(&digest, &parsed.signature, &record.public_key);
         record.node_id = nodeIdOf(&key);
         return record;
     }
@@ -132,7 +132,7 @@ pub const Record = struct {
     fn fromSigned(data: []const u8, key_pair: *const crypto.KeyPair) Error!Record {
         var record: Record = undefined;
         _ = try record.parse(data);
-        if (!std.mem.eql(u8, &record.public_key, &crypto.compressedPublicKey(key_pair)))
+        if (!std.mem.eql(u8, &record.public_key, &key_pair.public_key.toCompressedSec1()))
             return error.InvalidSignature;
         record.node_id = nodeIdOf(&key_pair.public_key);
         return record;

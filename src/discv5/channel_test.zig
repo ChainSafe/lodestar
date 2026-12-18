@@ -778,7 +778,7 @@ test "official handshake vector without ENR authenticates against the known iden
     try node.init();
     defer node.deinit();
     const key_a = try crypto.keyPairFromSecret(&vector_key_a);
-    const known: SessionStore.KnownIdentity = .{ .sequence = 1, .public_key = crypto.compressedPublicKey(&key_a) };
+    const known: SessionStore.KnownIdentity = .{ .sequence = 1, .public_key = key_a.public_key.toCompressedSec1() };
     try node.issueChallenge(known, vectorChallengeData(1));
     const decoded = try packet.decode(&raw, &node.channel.local_record.node_id, &node.scratch.associated_data);
     const inbound = node.channel.receiveHandshake(&decoded, node.channel.liveChallenge(vector_peer_a, 1).?, 1, &node.scratch);

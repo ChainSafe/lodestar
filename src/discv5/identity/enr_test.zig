@@ -97,7 +97,7 @@ test "EIP-778 record creation round-trips IPv4 and IPv6 endpoints" {
         try std.testing.expectEqual(@as(u64, 7), record.sequence);
         try std.testing.expectEqual(endpoint, record.endpoint().?);
         try std.testing.expectEqual(
-            crypto.compressedPublicKey(&key_pair),
+            key_pair.public_key.toCompressedSec1(),
             record.public_key,
         );
     }
@@ -120,7 +120,7 @@ fn hexBytes(comptime length: usize, comptime encoded: []const u8) [length]u8 {
 
 test "ENR generic fields preserve signed extensions and exact record boundary" {
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
-    const public_key = crypto.compressedPublicKey(&key);
+    const public_key = key.public_key.toCompressedSec1();
     const fields = [_]enr.Field{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
         .{ .key = "secp256k1", .value = .{ .bytes = &public_key } },
@@ -149,7 +149,7 @@ test "ENR generic fields preserve signed extensions and exact record boundary" {
 
 test "ENR mapped IPv6 remains signed content but is not an operational endpoint" {
     const key = try crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
-    const public_key = crypto.compressedPublicKey(&key);
+    const public_key = key.public_key.toCompressedSec1();
     const mapped = @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff, 192, 0, 2, 1 };
     const fields = [_]enr.Field{
         .{ .key = "id", .value = .{ .bytes = "v4" } },
@@ -211,7 +211,7 @@ test "Teku records keep signed eth, eth2 and quic fields beside their endpoints"
     try std.testing.expectEqualSlices(u8, &hexBytes(8, "0000000000000000"), (try attnets.fieldBytes("attnets")).?);
 
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
-    const public_key = crypto.compressedPublicKey(&key_pair);
+    const public_key = key_pair.public_key.toCompressedSec1();
     const eth = try enr.Record.initFieldsTrusted(&key_pair, 1, &.{
         .{ .key = "eth", .value = .{ .raw = &hexBytes(8, "c7c6847a739ef180") } },
         .{ .key = "id", .value = .{ .bytes = "v4" } },
@@ -260,7 +260,7 @@ test "EIP-778 example key signs the content of the example record" {
 
 test "decode rejects validly signed records with unsorted, duplicate or malformed keys" {
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "5d2908f3f09ea1ff2e327c3f623159639b00af406e9009de5fd4b910fc34049d"));
-    const public_key = crypto.compressedPublicKey(&key_pair);
+    const public_key = key_pair.public_key.toCompressedSec1();
     const uncompressed = try crypto.uncompressedPublicKey(&public_key);
     var long_key: [67]u8 = undefined;
     long_key[0..64].* = uncompressed[1..65].*;
@@ -323,7 +323,7 @@ test "decode rejects malformed RLP, empty text and invalid base64" {
 // Cases from @chainsafe/enr enr.test.ts and Consensys/discovery IdentitySchemaV4InterpreterTest.java.
 test "ENR UDP port shapes and family fallbacks select the matching endpoint" {
     const key_pair = try crypto.keyPairFromSecret(&hexBytes(32, "b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291"));
-    const public_key = crypto.compressedPublicKey(&key_pair);
+    const public_key = key_pair.public_key.toCompressedSec1();
     const port_cases = [_]struct { udp: []const u8, port: ?u16 }{
         .{ .udp = &.{80}, .port = 80 },
         .{ .udp = &.{53}, .port = 53 },

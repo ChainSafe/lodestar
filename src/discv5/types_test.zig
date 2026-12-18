@@ -74,7 +74,7 @@ test "log distance matches key-derived node IDs at distances 251 through 256" {
         var secret: [32]u8 = undefined;
         _ = try std.fmt.hexToBytes(&secret, case.secret);
         const key_pair = try crypto.keyPairFromSecret(&secret);
-        const public_key = try crypto.uncompressedPublicKey(&crypto.compressedPublicKey(&key_pair));
+        const public_key = try crypto.uncompressedPublicKey(&key_pair.public_key.toCompressedSec1());
         var node_id: types.NodeId = undefined;
         Keccak256.hash(public_key[1..], &node_id, .{});
         try std.testing.expectEqual(case.distance, types.logDistance(&target, &node_id));
