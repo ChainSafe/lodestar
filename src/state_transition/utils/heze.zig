@@ -9,7 +9,7 @@ const pq_registration_cache = @import("../cache/pq_registration_cache.zig");
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
 const PqRegistrationPositionsRc = pq_registration_cache.PqRegistrationPositionsRc;
 const PqRegistrationPositionsCache = pq_registration_cache.PqRegistrationPositionsCache;
-const PqPubkey = pq_registration_cache.PqPubkey;
+const PqPubkey = ct.primitive.PQPubkey.Type;
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 
 fn positionsRc(comptime fork: ForkSeq, cache: *PqRegistrationPositionsCache, state: *BeaconState(fork)) !*PqRegistrationPositionsRc {

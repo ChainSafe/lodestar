@@ -10,11 +10,10 @@
 //! public key and are not added.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const PqPubkey = @import("consensus_types").primitive.PQPubkey.Type;
 const RefCount = @import("../utils/ref_count.zig").RefCount;
 
 pub const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
-
-pub const PqPubkey = [40]u8;
 
 pub const PqPubkeyContext = struct {
     hash_key: HashKey,

@@ -26,7 +26,7 @@ const getBit = @import("bit_array").getBit;
 const types = @import("consensus_types");
 const Validator = types.phase0.Validator.Type;
 const pq_registration_cache = @import("./pq_registration_cache.zig");
-const PqPubkey = pq_registration_cache.PqPubkey;
+const PqPubkey = types.primitive.PQPubkey.Type;
 const PqPubkeyContext = pq_registration_cache.PqPubkeyContext;
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 
