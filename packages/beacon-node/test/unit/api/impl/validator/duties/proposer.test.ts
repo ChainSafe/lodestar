@@ -184,10 +184,14 @@ describe("get proposers api impl", () => {
       pubkey: state.validators.getReadonly(validatorIndex).pubkey,
     }));
     const genesisRoot = toRootHex(computeAnchorCheckpoint(config, state).checkpoint.root);
-    for (const result of [await api.getProposerDuties({epoch: 0}), await api.getProposerDutiesV2({epoch: 0})]) {
+    const results = {
+      v1: await api.getProposerDuties({epoch: 0}),
+      v2: await api.getProposerDutiesV2({epoch: 0}),
+    };
+    for (const [version, result] of Object.entries(results)) {
       const {data, meta} = result as {data: routes.validator.ProposerDutyList; meta: {dependentRoot: string}};
-      expect(meta.dependentRoot).toBe(genesisRoot);
-      expect(data).toEqual(expected);
+      expect(meta.dependentRoot, `${version} dependent root`).toBe(genesisRoot);
+      expect(data, `${version} proposer duties`).toEqual(expected);
     }
   });
 
