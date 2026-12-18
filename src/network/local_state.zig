@@ -72,7 +72,7 @@ pub fn validateMetadata(metadata: *const Metadata, fork: ForkContext) Validation
     }
 }
 
-pub fn validateLocalMetadata(metadata: *const Metadata, fork: ForkContext) ValidationError!void {
+fn validateLocalMetadata(metadata: *const Metadata, fork: ForkContext) ValidationError!void {
     try validateMetadata(metadata, fork);
     if (metadata.custody_group_count == 0) return error.InvalidCustodyCount;
 }

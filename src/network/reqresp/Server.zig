@@ -16,7 +16,6 @@ const ForkSeq = @import("config").ForkSeq;
 const ReceiveLayout = @import("ReceiveLayout.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const InboundAdmission = @import("InboundAdmission.zig");
-const control_wire = @import("../control_wire.zig");
 
 const Event = ReqResp.Event;
 const Failure = ReqResp.Failure;
@@ -199,12 +198,12 @@ pub fn closingGoodbye(self: *Server, owner: *ReqResp, engine: *Engine, router: *
     if (self.state == .receiving_request and request.pendingEvent() == null) readRequest(owner, engine, router, self, index, now);
     if (request.running() and self.state == .ready) {
         const bytes = request.io.decoder.payload();
-        const code = control_wire.decodeScalar(bytes) catch unreachable;
+        const code = std.mem.readInt(u64, bytes[0..8], .little);
         self.state = .serving;
         return code;
     }
     if (request.pendingEvent()) |event| if (event == .request) {
-        const code = control_wire.decodeScalar(event.request.bytes) catch unreachable;
+        const code = std.mem.readInt(u64, event.request.bytes[0..8], .little);
         request.notification = .none;
         self.state = .serving;
         return code;
