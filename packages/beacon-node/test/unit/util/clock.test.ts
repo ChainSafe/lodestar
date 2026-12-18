@@ -41,6 +41,44 @@ describe("Clock", () => {
     expect(spy).toBeCalledWith(clock.currentEpoch);
   });
 
+  it("Should deliver catch-up epochs in chronological order when a listener reads currentSlot", () => {
+    const startEpoch = clock.currentEpoch;
+    const before: number[] = [];
+    const observedEpochs: number[] = [];
+    const after: number[] = [];
+
+    clock.on(ClockEvent.epoch, (epoch) => before.push(epoch));
+    clock.on(ClockEvent.epoch, () => {
+      observedEpochs.push(clock.currentEpoch);
+    });
+    clock.on(ClockEvent.epoch, (epoch) => after.push(epoch));
+
+    vi.setSystemTime(Date.now() + 3 * SLOTS_PER_EPOCH * config.SLOT_DURATION_MS);
+    void clock.currentSlot;
+
+    expect(before).toEqual([startEpoch + 1, startEpoch + 2, startEpoch + 3]);
+    expect(observedEpochs).toEqual([startEpoch + 1, startEpoch + 2, startEpoch + 3]);
+    expect(after).toEqual([startEpoch + 1, startEpoch + 2, startEpoch + 3]);
+  });
+
+  it("Should deliver catch-up slots in chronological order when a listener reads currentSlot", () => {
+    const startSlot = clock.currentSlot;
+    const before: number[] = [];
+    const after: number[] = [];
+
+    clock.on(ClockEvent.slot, (slot) => before.push(slot));
+    clock.on(ClockEvent.slot, () => {
+      void clock.currentSlot;
+    });
+    clock.on(ClockEvent.slot, (slot) => after.push(slot));
+
+    vi.setSystemTime(Date.now() + 3 * config.SLOT_DURATION_MS);
+    void clock.currentSlot;
+
+    expect(before).toEqual([startSlot + 1, startSlot + 2, startSlot + 3]);
+    expect(after).toEqual([startSlot + 1, startSlot + 2, startSlot + 3]);
+  });
+
   describe("currentSlotWithGossipDisparity", () => {
     it("should be next slot", () => {
       vi.advanceTimersByTime(config.SLOT_DURATION_MS - (config.MAXIMUM_GOSSIP_CLOCK_DISPARITY - 50));
