@@ -63,7 +63,7 @@ test "identify rejects malformed framing and protobuf without publication" {
     }
 }
 
-test "identify canonical key and reordered uncompressed equivalent bind full identity" {
+test "identify binds the canonical key and rejects a reordered uncompressed equivalent" {
     const peer = try identity();
     const key = try peer.publicKey();
     const canonical = key.encodeProtobuf();
@@ -84,11 +84,16 @@ test "identify canonical key and reordered uncompressed equivalent bind full ide
     @memcpy(frame[5..70], &uncompressed);
     @memcpy(frame[70..74], &[_]u8{ 0x48, 0, 0x08, 2 });
     decoder = codec.Decoder.init(&peer);
-    try decoder.feed(frame[0..74], true);
+    try std.testing.expectError(error.InvalidKey, decoder.feed(frame[0..74], true));
+    try std.testing.expect(decoder.result() == null);
+    frame[0] = 39;
+    frame[1] = 0x0a;
+    frame[2] = 37;
+    @memcpy(frame[3..40], &canonical);
     var other = peer;
     other.bytes[6] = 3;
     decoder = codec.Decoder.init(&other);
-    try std.testing.expectError(error.IdentityMismatch, decoder.feed(frame[0..74], true));
+    try std.testing.expectError(error.IdentityMismatch, decoder.feed(frame[0..40], true));
     try std.testing.expect(decoder.result() == null);
 }
 
@@ -199,7 +204,7 @@ test "identify repeated scalar fields use last valid occurrence and merge known 
     try std.testing.expect(decoder.result() == null);
 }
 
-test "identify validates every key and bounds semantic key envelope" {
+test "identify validates every key and accepts only the canonical key encoding" {
     const peer = try identity();
     const key = (try peer.publicKey()).encodeProtobuf();
     var frame: [codec.encoded_frame_max]u8 = undefined;
@@ -213,23 +218,29 @@ test "identify validates every key and bounds semantic key envelope" {
     decoder = codec.Decoder.init(&peer);
     try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, &envelope, 1), true));
     const pb = @import("../wire/protobuf.zig");
+    // Fields out of tag order.
     var writer = pb.Writer.init(&envelope);
-    for (0..14) |_| writer.varintField(9, 0);
     writer.bytesField(2, key[4..]);
     writer.varintField(1, 2);
     decoder = codec.Decoder.init(&peer);
-    try decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true);
+    try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true));
+    // An additional field after the canonical two.
+    writer = pb.Writer.init(&envelope);
+    writer.bytes(&key);
     writer.varintField(9, 0);
     decoder = codec.Decoder.init(&peer);
-    try std.testing.expectError(error.FieldLimit, decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true));
+    try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true));
+    // A repeated field.
     writer = pb.Writer.init(&envelope);
     writer.varintField(1, 7);
-    writer.bytesField(2, "invalid");
-    writer.bytesField(2, key[4..]);
     writer.varintField(1, 2);
+    writer.bytesField(2, key[4..]);
     decoder = codec.Decoder.init(&peer);
-    try decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true);
+    try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true));
+    // A key type other than secp256k1.
+    writer = pb.Writer.init(&envelope);
     writer.varintField(1, 3);
+    writer.bytesField(2, key[4..]);
     decoder = codec.Decoder.init(&peer);
     try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true));
 }
@@ -254,7 +265,7 @@ test "identify encoder uses canonical identity copied binary QUIC addresses and 
     try std.testing.expectEqualDeep(previous, local);
 }
 
-test "identify maximum key envelope and advertisement respect all exact local bounds" {
+test "identify rejects a padded key envelope and advertisement respects all exact local bounds" {
     const peer = try identity();
     const key = (try peer.publicKey()).encodeProtobuf();
     var envelope: [256]u8 = undefined;
@@ -265,7 +276,7 @@ test "identify maximum key envelope and advertisement respect all exact local bo
     try std.testing.expectEqual(@as(usize, 256), writer.len);
     var frame: [codec.encoded_frame_max]u8 = undefined;
     var decoder = codec.Decoder.init(&peer);
-    try decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true);
+    try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, writer.written(), 1), true));
     const malformed = [_]u8{ 8, 2, 18, 33 } ++ @as([33]u8, @splat(0));
     decoder = codec.Decoder.init(&peer);
     try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, &malformed, 1), true));

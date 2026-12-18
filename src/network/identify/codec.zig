@@ -133,7 +133,7 @@ const Merge = struct {
             }
             const value = try reader.lenDelimited();
             switch (tag.field) {
-                1 => try self.publicKey(value, &fields),
+                1 => try self.publicKey(value),
                 // Address hints are not retained; frame and field budgets bound skipping them.
                 2, 4 => if (value.len > 1024) {
                     return error.StringLimit;
@@ -150,33 +150,10 @@ const Merge = struct {
         }
     }
 
-    fn publicKey(self: *Merge, bytes: []const u8, frame_fields: *usize) Error!void {
-        if (bytes.len > 256) return error.InvalidKey;
-        var reader = pb.Reader.init(bytes);
-        var key_type: ?u64 = null;
-        var data: ?[]const u8 = null;
-        for (0..16) |_| {
-            if (reader.atEnd()) break;
-            try self.visit(frame_fields);
-            const tag = try reader.tag();
-            if (tag.field == 0) return error.InvalidField;
-            switch (tag.field) {
-                1 => if (tag.wire == pb.wire_varint) {
-                    key_type = try reader.varint();
-                } else try reader.skip(tag.wire),
-                2 => if (tag.wire == pb.wire_len) {
-                    data = try reader.lenDelimited();
-                } else try reader.skip(tag.wire),
-                else => try reader.skip(tag.wire),
-            }
-        }
-        if (!reader.atEnd()) return error.FieldLimit;
-        if (key_type != 2) return error.InvalidKey;
-        const raw = data orelse return error.InvalidKey;
-        if (raw.len != 33 and raw.len != 65) return error.InvalidKey;
-        const point = std.crypto.sign.ecdsa.EcdsaSecp256k1Sha256.PublicKey.fromSec1(raw) catch return error.InvalidKey;
-        const canonical: keys.PublicKey = .{ .bytes = point.toCompressedSec1() };
-        const peer = PeerId.fromPublicKey(&canonical);
+    /// The key must be the deterministic protobuf encoding the libp2p peer id spec requires.
+    fn publicKey(self: *Merge, bytes: []const u8) Error!void {
+        const key = keys.PublicKey.decodeProtobuf(bytes) catch return error.InvalidKey;
+        const peer = PeerId.fromPublicKey(&key);
         if (!self.expected.eql(&peer)) return error.IdentityMismatch;
     }
 };
