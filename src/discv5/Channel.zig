@@ -297,15 +297,12 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
     const nonce = SessionStore.makeNonce(SessionStore.first_nonce_counter, &nonce_tail);
     var masking_iv: [constants.masking_iv_size]u8 = undefined;
     args.random.bytes(&masking_iv);
-    const encoded = try packet.encodeHandshake(out, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &args.peer.node_id,
-            .nonce = &nonce,
-            .write_key = &keys.initiator,
-            .plaintext = args.plaintext,
-        },
-        .authdata = authdata,
+    const encoded = try packet.encodeMessage(out, .handshake, authdata, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &args.peer.node_id,
+        .nonce = &nonce,
+        .write_key = &keys.initiator,
+        .plaintext = args.plaintext,
     });
     var active = SessionStore.Session{
         .read_key = keys.recipient,
@@ -389,15 +386,12 @@ fn encodeOrdinary(
     write_key: *const [16]u8,
     plaintext: []const u8,
 ) Error!Sealed {
-    const encoded = try packet.encodeOrdinary(out, .{
-        .packet = .{
-            .masking_iv = masking_iv,
-            .recipient_id = &peer.node_id,
-            .nonce = nonce,
-            .write_key = write_key,
-            .plaintext = plaintext,
-        },
-        .source_id = &self.local_record.node_id,
+    const encoded = try packet.encodeMessage(out, .message, &self.local_record.node_id, .{
+        .masking_iv = masking_iv,
+        .recipient_id = &peer.node_id,
+        .nonce = nonce,
+        .write_key = write_key,
+        .plaintext = plaintext,
     });
     return .{ .packet_length = @intCast(encoded.len), .nonce = nonce.* };
 }

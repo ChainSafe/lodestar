@@ -22,15 +22,12 @@ test "ordinary packets round-trip" {
     const nonce = @as([constants.nonce_size]u8, @splat(0x44));
     const key = @as([16]u8, @splat(0x55));
     var raw: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeOrdinary(&raw, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &recipient_id,
-            .nonce = &nonce,
-            .write_key = &key,
-            .plaintext = "bounded plaintext",
-        },
-        .source_id = &source_id,
+    const encoded = try packet.encodeMessage(&raw, .message, &source_id, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &recipient_id,
+        .nonce = &nonce,
+        .write_key = &key,
+        .plaintext = "bounded plaintext",
     });
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
@@ -83,15 +80,12 @@ test "handshake authdata and optional ENR round-trip" {
         .enr = &enr,
     });
     var raw: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeHandshake(&raw, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &recipient_id,
-            .nonce = &nonce,
-            .write_key = &key,
-            .plaintext = "handshake message",
-        },
-        .authdata = authdata,
+    const encoded = try packet.encodeMessage(&raw, .handshake, authdata, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &recipient_id,
+        .nonce = &nonce,
+        .write_key = &key,
+        .plaintext = "handshake message",
     });
 
     var decode_scratch: packet.DecodeScratch = .{};
@@ -112,15 +106,12 @@ test "authentication failure does not publish plaintext" {
     const key = @as([16]u8, @splat(0x55));
     const wrong_key = @as([16]u8, @splat(0x56));
     var raw: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeOrdinary(&raw, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &recipient_id,
-            .nonce = &nonce,
-            .write_key = &key,
-            .plaintext = "secret",
-        },
-        .source_id = &source_id,
+    const encoded = try packet.encodeMessage(&raw, .message, &source_id, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &recipient_id,
+        .nonce = &nonce,
+        .write_key = &key,
+        .plaintext = "secret",
     });
     var decode_scratch: packet.DecodeScratch = .{};
     const decoded = try packet.decode(encoded, &recipient_id, &decode_scratch);
@@ -168,15 +159,12 @@ test "packet size and handshake bounds fail before output mutation" {
     var raw = @as([constants.packet_size_max]u8, @splat(0xa5));
     const before = raw;
 
-    try std.testing.expectError(error.InvalidPacket, packet.encodeOrdinary(&raw, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &recipient_id,
-            .nonce = &nonce,
-            .write_key = &key,
-            .plaintext = &oversized,
-        },
-        .source_id = &source_id,
+    try std.testing.expectError(error.InvalidPacket, packet.encodeMessage(&raw, .message, &source_id, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &recipient_id,
+        .nonce = &nonce,
+        .write_key = &key,
+        .plaintext = &oversized,
     }));
     try std.testing.expectEqualSlices(u8, &before, &raw);
 }
@@ -241,15 +229,12 @@ test "packet decode rejects unsupported versions and unknown flags" {
     const nonce = @as([constants.nonce_size]u8, @splat(0xff));
     const key = @as([16]u8, @splat(0));
     var raw: [constants.packet_size_max]u8 = undefined;
-    const encoded = try packet.encodeOrdinary(&raw, .{
-        .packet = .{
-            .masking_iv = &masking_iv,
-            .recipient_id = &node_b_id,
-            .nonce = &nonce,
-            .write_key = &key,
-            .plaintext = hexBytes("01c20101"),
-        },
-        .source_id = &node_a_id,
+    const encoded = try packet.encodeMessage(&raw, .message, &node_a_id, .{
+        .masking_iv = &masking_iv,
+        .recipient_id = &node_b_id,
+        .nonce = &nonce,
+        .write_key = &key,
+        .plaintext = hexBytes("01c20101"),
     });
     var decode_scratch: packet.DecodeScratch = .{};
     const version_low = constants.masking_iv_size + 7;
