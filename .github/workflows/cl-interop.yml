@@ -45,9 +45,12 @@ jobs:
           - client: prysm
             bn_image: ethpandaops/prysm-beacon-chain:develop-minimal
             vc_image: ethpandaops/prysm-validator:develop-minimal
+          # gloas waits for teku to stop sending a Lodestar peer an early Goodbye (peer score too low) shortly after a
+          # blocks by root request, the check fails on that disconnect
           - client: teku
             bn_image: ethpandaops/teku:master
             vc_image: ethpandaops/teku:master
+            gloas_blocked_by: Consensys-Incorporated/teku#12031
           # gloas waits for nimbus to take the fee recipient from the proposer preferences: until then its payloads pay
           # 0x0 from the second gloas epoch on, the Lodestar vc does not sign them, and nimbus disconnects every peer
           # that cannot serve the withheld payloads (status-im/nimbus-eth2#9653). Also waits for the sync duties check

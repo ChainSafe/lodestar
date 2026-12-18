@@ -14,7 +14,7 @@ to each other on the p2p network. Every beacon node subscribes to all subnets, w
 otherwise not be published at all. A client without a beacon node (vero) gets a Lodestar beacon node and validator
 client as node 2, a client the package cannot run as a separate validator client (grandine) gets Lodestar on both
 sides of node 3. The nightly runs both scenarios one after the other, each with its own verdict. A client whose
-matrix entry has `gloas_blocked_by` skips `gloas` until the issues listed there are fixed (nimbus, grandine), the
+matrix entry has `gloas_blocked_by` skips `gloas` until the issues listed there are fixed (nimbus, grandine, teku), the
 summary shows the row as skipped. The Nimbus validator client runs with doppelganger detection off until
 status-im/nimbus-eth2#9278 is fixed, it would otherwise exit on its own epoch 0 block proposal:
 
