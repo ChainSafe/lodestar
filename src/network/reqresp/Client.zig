@@ -1,7 +1,6 @@
 const std = @import("std");
 const config = @import("config");
 const codec = @import("codec.zig");
-const constants = @import("constants.zig");
 const ReqResp = @import("ReqResp.zig");
 const RequestIO = @import("RequestIO.zig");
 const Engine = @import("../quic/Engine.zig");

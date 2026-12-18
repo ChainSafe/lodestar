@@ -7,7 +7,6 @@ const Engine = @import("../quic/Engine.zig");
 const types = @import("../types.zig");
 const assert = std.debug.assert;
 const StreamHandle = Engine.StreamHandle;
-const protocol = @import("protocol.zig");
 const Now = types.Now;
 const Router = @import("../router.zig").Router;
 const request_policy = @import("request_policy.zig");
