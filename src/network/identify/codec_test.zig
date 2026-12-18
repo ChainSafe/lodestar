@@ -20,7 +20,7 @@ test "identify independent unknown protocol and empty agent publish only at FIN"
     try decoder.feed(&.{}, true);
     const result = decoder.result().?;
     try std.testing.expectEqualStrings("", result.agent.?.slice());
-    try std.testing.expectEqual(@as(u8, 0), result.protocols.count());
+    try std.testing.expectEqual(0, result.protocols.bits.count());
     try std.testing.expect(result.protocol_version == null);
     try std.testing.expectError(error.Finished, decoder.feed(&.{0}, false));
     try std.testing.expectEqualDeep(result, decoder.result().?);
@@ -239,7 +239,7 @@ test "identify encoder uses canonical identity copied binary QUIC addresses and 
     var addresses = [_]types.Address{.{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } }};
     var local = try codec.Local.init(&peer, "stock", "ipfs/0.1.0", &addresses);
     addresses[0].ip4.port = 1;
-    var protocols: capabilities.Set = .initEmpty();
+    var protocols: capabilities.Set = .{};
     protocols.insert(.identify);
     var frame: [codec.encoded_frame_max]u8 = undefined;
     const bytes = try local.encode(protocols, null, &frame);
@@ -272,7 +272,7 @@ test "identify maximum key envelope and advertisement respect all exact local bo
     const address: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9000 } };
     const addresses: [9]types.Address = @splat(address);
     var local = try codec.Local.init(&peer, &(@as([256]u8, @splat('a'))), &(@as([64]u8, @splat('v'))), addresses[0..8]);
-    var protocols: capabilities.Set = .initEmpty();
+    var protocols: capabilities.Set = .{};
     protocols.insert(.identify);
     for (std.enums.values(protocol.Protocol)) |which| protocols.insert(.{ .reqresp = which });
     for (std.enums.values(protocol_mod.Version)) |version| protocols.insert(.{ .meshsub = version });
@@ -291,7 +291,7 @@ test "identify includes the current observed QUIC endpoint" {
     const local = try codec.Local.init(&peer, "stock", "ipfs/0.1.0", &.{});
     const endpoint: types.Address = .{ .ip4 = .{ .octets = .{ 192, 0, 2, 10 }, .port = 9010 } };
     var frame: [codec.encoded_frame_max]u8 = undefined;
-    const bytes = try local.encode(.initEmpty(), endpoint, &frame);
+    const bytes = try local.encode(.{}, endpoint, &frame);
     var reader = protobuf.Reader.init(bytes);
     _ = try reader.varint();
     var observed: usize = 0;
@@ -317,5 +317,5 @@ test "identify rejects scoped listen and observed addresses without changing loc
     try std.testing.expectError(error.InvalidAddress, local.setAddresses(&.{endpoint}));
     try std.testing.expectEqualDeep(previous, local);
     var frame: [codec.encoded_frame_max]u8 = undefined;
-    try std.testing.expectError(error.InvalidAddress, local.encode(.initEmpty(), endpoint, &frame));
+    try std.testing.expectError(error.InvalidAddress, local.encode(.{}, endpoint, &frame));
 }

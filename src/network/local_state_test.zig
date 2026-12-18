@@ -19,7 +19,7 @@ test "peer local state validated immutable copy leaves previous value on rejecti
 }
 
 test "peer control serving prerequisites follow receive protocols before Fulu" {
-    var receive: capabilities.Set = .initEmpty();
+    var receive: capabilities.Set = .{};
     receive.insert(.{ .reqresp = .status_v1 });
     receive.insert(.{ .reqresp = .metadata_v2 });
     var source: t.LocalState = .{};
@@ -46,7 +46,7 @@ test "peer control serving prerequisites follow receive protocols before Fulu" {
 }
 
 test "control values validate serving prerequisites before copying complete local state" {
-    var receive: capabilities.Set = .initEmpty();
+    var receive: capabilities.Set = .{};
     receive.insert(.{ .reqresp = .status_v2 });
     receive.insert(.{ .reqresp = .metadata_v3 });
     var out: t.LocalState = .{ .status = .{ .head_slot = 42 }, .metadata = .{ .seq_number = 8 } };

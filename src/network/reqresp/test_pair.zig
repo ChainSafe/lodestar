@@ -44,8 +44,8 @@ pub const Endpoint = struct {
         errdefer router.deinit();
         const configured = router.capabilities();
         var active = configured;
-        active.receive = .initEmpty();
-        active.request = .initEmpty();
+        active.receive = .{};
+        active.request = .{};
         for (std.enums.values(protocol.Protocol)) |which| {
             if (configured.receive.contains(.{ .reqresp = which })) active.receive.insert(.{ .reqresp = which });
             if (configured.request.contains(.{ .reqresp = which })) active.request.insert(.{ .reqresp = which });
