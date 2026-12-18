@@ -20,7 +20,7 @@ test "transport bounds an idle step by the requested wait" {
     try std.testing.expect(elapsed < 200);
     try std.testing.expectEqual(@as(usize, 0), result.events);
     try std.testing.expect(!result.backlog);
-    try std.testing.expect(node.transport.nextDeadlineNs() == null);
+    try std.testing.expect(node.transport.schedule(0).deadline == null);
 
     const floored = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expectEqual(@as(u32, 0), floored.datagrams_received);

@@ -173,11 +173,6 @@ pub const Transport = struct {
         return self.dialPeer(io, target.address, expected, now);
     }
 
-    /// Earliest engine timer key in monotonic nanoseconds. O(1).
-    pub fn nextDeadlineNs(self: *const Transport) ?u64 {
-        return self.engine.nextDeadlineNs();
-    }
-
     /// Produces the first flight before returning. Local pressure drops it for QUIC loss recovery;
     /// other send failures are dial errors. The connection keeps the source address the kernel
     /// routes `peer` from now.
@@ -245,7 +240,34 @@ pub const Transport = struct {
     /// A family found empty is not read again this turn; a later arrival keeps its
     /// socket readable for the owner's next poll.
     pub fn receive(self: *Transport, io: std.Io, result: *Progress, ready: [2]bool) AdvanceError!void {
-        return self.receiveBatch(io, result, ready);
+        assert(self.batch_len == 0);
+        var eligible = ready;
+        var count: u32 = 0;
+        defer {
+            self.counters.receive_turns +|= 1;
+            self.counters.receive_budget_exhausted +|= @intFromBool(count == self.work_limits.receive_per_turn_max);
+        }
+        while (count < self.work_limits.receive_per_turn_max) {
+            const room = @min(SocketPair.receive_batch_max, self.work_limits.receive_per_turn_max - count);
+            const slots = self.receive_batch.slots[0..room];
+            for (slots, self.receive_batch.buffers[0..room]) |*slot, *buffer|
+                slot.* = .{ .buffer = buffer };
+            const received = self.sockets.receiveManyReady(io, slots, &eligible, &self.receive_batch.scratch);
+            for (slots[0..received.received]) |*slot| {
+                count += 1;
+                const datagram = slot.datagram() catch |err| {
+                    try self.recordReceiveError(result, err);
+                    continue;
+                };
+                self.counters.received_datagrams +|= 1;
+                self.counters.received_bytes +|= datagram.bytes.len;
+                try self.receivePacket(io, result, &datagram);
+            }
+            if (received.failure) |err| {
+                count += 1;
+                try self.recordReceiveError(result, err);
+            } else if (received.received == 0) break;
+        }
     }
 
     /// Advances the receive batch and due timers, then drains connection and stream events.
@@ -348,37 +370,6 @@ pub const Transport = struct {
 
     pub fn schedule(self: *const Transport, event_capacity: usize) types.Schedule {
         return self.engine.schedule(event_capacity);
-    }
-
-    fn receiveBatch(self: *Transport, io: std.Io, result: *Progress, ready: [2]bool) AdvanceError!void {
-        assert(self.batch_len == 0);
-        var eligible = ready;
-        var count: u32 = 0;
-        defer {
-            self.counters.receive_turns +|= 1;
-            self.counters.receive_budget_exhausted +|= @intFromBool(count == self.work_limits.receive_per_turn_max);
-        }
-        while (count < self.work_limits.receive_per_turn_max) {
-            const room = @min(SocketPair.receive_batch_max, self.work_limits.receive_per_turn_max - count);
-            const slots = self.receive_batch.slots[0..room];
-            for (slots, self.receive_batch.buffers[0..room]) |*slot, *buffer|
-                slot.* = .{ .buffer = buffer };
-            const received = self.sockets.receiveManyReady(io, slots, &eligible, &self.receive_batch.scratch);
-            for (slots[0..received.received]) |*slot| {
-                count += 1;
-                const datagram = slot.datagram() catch |err| {
-                    try self.recordReceiveError(result, err);
-                    continue;
-                };
-                self.counters.received_datagrams +|= 1;
-                self.counters.received_bytes +|= datagram.bytes.len;
-                try self.receivePacket(io, result, &datagram);
-            }
-            if (received.failure) |err| {
-                count += 1;
-                try self.recordReceiveError(result, err);
-            } else if (received.received == 0) break;
-        }
     }
 
     fn receivePacket(self: *Transport, io: std.Io, result: *Progress, datagram: *const SocketPair.Datagram) AdvanceError!void {
