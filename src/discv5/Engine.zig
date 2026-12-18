@@ -246,11 +246,11 @@ pub fn cancelLookup(self: *Engine) ?LookupResult {
 
 /// Emits the next due revalidation or lookup call into `out`, or the finished lookup summary.
 pub fn pollOutbound(self: *Engine, now_ms: u64, out: *[constants.packet_size_max]u8) Error!?OutboundItem {
-    if (try self.revalidation.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
+    if (try self.revalidation.startNext(self, out, now_ms)) |call| {
         return .{ .call = call };
     }
     if (self.lookup) |*lookup| {
-        if (try lookup.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
+        if (try lookup.startNext(self, out, now_ms)) |call| {
             return .{ .call = call };
         }
         if (lookup.finish_reason != null) {

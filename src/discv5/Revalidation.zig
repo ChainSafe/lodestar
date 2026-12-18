@@ -73,14 +73,13 @@ pub fn startNext(
     self: *Revalidation,
     core: *Engine,
     out: *[constants.packet_size_max]u8,
-    request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
     for (&self.schedules, 0..) |*schedule, index| {
         // Is there a waiting fetch for a newer ENR? If yes, this passes and we attempt a fetch
         if (schedule.call) |call| if (call.handle == null) {
             schedule.call = null;
-            if (try start(core, &call.peer, .enr, out, request_id, now_ms)) |started| {
+            if (try start(core, &call.peer, .enr, out, now_ms)) |started| {
                 schedule.call = .{ .peer = call.peer, .kind = .enr, .handle = started.handle };
                 return started;
             }
@@ -96,7 +95,7 @@ pub fn startNext(
         if (schedule.call != null) continue;
 
         const peer = pick(core, core.ip_mode, kind) orelse continue;
-        const started = try start(core, &peer, .ping, out, request_id, now_ms) orelse continue;
+        const started = try start(core, &peer, .ping, out, now_ms) orelse continue;
         schedule.call = .{ .peer = peer, .kind = .ping, .handle = started.handle };
 
         return started;
@@ -204,11 +203,11 @@ fn start(
     peer: *const types.Endpoint,
     kind: Kind,
     out: *[constants.packet_size_max]u8,
-    request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
     const entry = core.routing.get(&peer.node_id) orelse return null;
     if (!entry.peer.eql(peer)) return null;
+    const request_id = core.randomRequestId();
     const request: message.Message = switch (kind) {
         .ping => .{ .ping = .{ .request_id = request_id, .enr_sequence = core.localRecord().sequence } },
         .enr => .{ .find_node = .{ .request_id = request_id, .distances = &.{0} } },

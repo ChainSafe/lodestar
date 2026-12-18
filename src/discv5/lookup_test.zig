@@ -54,7 +54,6 @@ test "lookup uses active calls for bounded parallel queries" {
         started[index] = (try operation.startNext(
             &core,
             &packet_buffer,
-            try message.RequestId.init(&.{@intCast(index + 1)}),
             1,
         )).?;
         try std.testing.expectEqualDeep(seeds[index].peer, started[index].peer);
@@ -63,7 +62,6 @@ test "lookup uses active calls for bounded parallel queries" {
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{9}),
         1,
     )) == null);
 
@@ -71,7 +69,6 @@ test "lookup uses active calls for bounded parallel queries" {
     started[3] = (try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{4}),
         2,
     )).?;
     try std.testing.expectEqual(Lookup.parallelism, operation.waiting_count);
@@ -79,7 +76,6 @@ test "lookup uses active calls for bounded parallel queries" {
         &core,
         &operation,
         started[index],
-        try message.RequestId.init(&.{@intCast(index + 1)}),
         &.{},
         3 + index,
     );
@@ -87,7 +83,6 @@ test "lookup uses active calls for bounded parallel queries" {
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{10}),
         10,
     )) == null);
     try std.testing.expect(operation.finish_reason != null);
@@ -123,7 +118,6 @@ test "lookup skips the busy closest peer and retries it after release" {
         const started = (try operation.startNext(
             &core,
             &packet_buffer,
-            try message.RequestId.init(&.{@intCast(id)}),
             2,
         )).?;
         try std.testing.expectEqual(nodeId(@intCast(id)), started.peer.node_id);
@@ -132,7 +126,6 @@ test "lookup skips the busy closest peer and retries it after release" {
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{4}),
         3,
     )) == null);
     try std.testing.expect(operation.finish_reason == null);
@@ -140,7 +133,6 @@ test "lookup skips the busy closest peer and retries it after release" {
     const retried = (try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{5}),
         4,
     )).?;
     try std.testing.expectEqual(nodeId(1), retried.peer.node_id);
@@ -157,11 +149,9 @@ test "lookup rejects relayed private and low-port candidates" {
     operation.init(&operation_candidates, core.localRecord().node_id, @as([32]u8, @splat(0)), &.{&seed}, .dual);
 
     var packet_buffer: [1_280]u8 = undefined;
-    const request_id = try message.RequestId.init(&.{1});
     const started = (try operation.startNext(
         &core,
         &packet_buffer,
-        request_id,
         1,
     )).?;
     var records = [_]enr.Record{
@@ -173,7 +163,6 @@ test "lookup rejects relayed private and low-port candidates" {
         &core,
         &operation,
         started,
-        request_id,
         &records,
         2,
     );
@@ -182,7 +171,6 @@ test "lookup rejects relayed private and low-port candidates" {
     const next = (try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{2}),
         3,
     )).?;
     try std.testing.expectEqual(nodeId(20), next.peer.node_id);
@@ -208,11 +196,9 @@ test "lookup stops after the closest sixteen successful peers" {
     farther_id[31] = 1;
     const farther = fakeRecord(farther_id, address4(198, 51, 100, 40, 9_040), 1);
     for (0..Lookup.result_max) |index| {
-        const request_id = try message.RequestId.init(&.{@intCast(index + 1)});
         const started = (try operation.startNext(
             &core,
             &packet_buffer,
-            request_id,
             @intCast(index + 1),
         )).?;
         try std.testing.expectEqualDeep(seeds[index].peer, started.peer);
@@ -221,7 +207,6 @@ test "lookup stops after the closest sixteen successful peers" {
             &core,
             &operation,
             started,
-            request_id,
             records,
             @intCast(index + 2),
         );
@@ -230,7 +215,6 @@ test "lookup stops after the closest sixteen successful peers" {
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{20}),
         20,
     )) == null);
     try std.testing.expect(operation.finish_reason != null);
@@ -259,19 +243,17 @@ test "filtered lookup continues past sixteen unrelated successes and prioritizes
     operation.filter = .{ .context = &wanted, .matches = matchesNode };
     var packet: [1280]u8 = undefined;
     for (0..Lookup.result_max) |i| {
-        const id = try message.RequestId.init(&.{@intCast(i + 1)});
-        const started = (try operation.startNext(&core, &packet, id, i + 1)).?;
+        const started = (try operation.startNext(&core, &packet, i + 1)).?;
         const records: []const enr.Record = if (i == Lookup.result_max - 1)
             &.{ fakeEntry(20).record, fakeEntry(40).record }
         else
             &.{};
-        try completeNodes(&core, &operation, started, id, records, i + 2);
+        try completeNodes(&core, &operation, started, records, i + 2);
     }
-    const id = try message.RequestId.init(&.{40});
     installSession(&core, fakeEntry(40).peer, 0x55);
-    const matching = (try operation.startNext(&core, &packet, id, 40)).?;
+    const matching = (try operation.startNext(&core, &packet, 40)).?;
     try std.testing.expectEqual(wanted, matching.peer.node_id);
-    try completeNodes(&core, &operation, matching, id, &.{}, 41);
+    try completeNodes(&core, &operation, matching, &.{}, 41);
     try std.testing.expectEqual(@as(u16, 17), operation.queries_started);
     try std.testing.expect(operation.finish_reason == null);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
@@ -291,11 +273,11 @@ test "filtered lookup stops at its query budget after retiring pending calls" {
     operation.query_limit = 2;
     var packet: [1280]u8 = undefined;
     var pending: [2]Engine.OutboundCall = undefined;
-    for (&pending, 1..) |*started, i| started.* = (try operation.startNext(&core, &packet, try message.RequestId.init(&.{@intCast(i)}), 1)).?;
-    try std.testing.expect((try operation.startNext(&core, &packet, try message.RequestId.init(&.{3}), 2)) == null);
+    for (&pending) |*started| started.* = (try operation.startNext(&core, &packet, 1)).?;
+    try std.testing.expect((try operation.startNext(&core, &packet, 2)) == null);
     try std.testing.expect(operation.finish_reason == null);
     for (pending) |started| try std.testing.expect(failCall(&core, &operation, started.handle));
-    try std.testing.expect((try operation.startNext(&core, &packet, try message.RequestId.init(&.{4}), 3)) == null);
+    try std.testing.expect((try operation.startNext(&core, &packet, 3)) == null);
     try std.testing.expectEqual(Lookup.FinishReason.budget_exhausted, operation.finish_reason.?);
     try std.testing.expectEqual(@as(u16, 2), operation.queries_started);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
@@ -311,7 +293,6 @@ test "empty lookup finishes without creating a call" {
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{1}),
         1,
     )) == null);
     try std.testing.expect(operation.finish_reason != null);
@@ -332,11 +313,9 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
     for (0..272) |index| {
         const current = budgetEntry(@intCast(272 - index));
         installSession(&core, current.peer, 0x55);
-        const request_id = try message.RequestId.init(&.{ @intCast(index >> 8), @truncate(index) });
         const started = (try operation.startNext(
             &core,
             &packet_buffer,
-            request_id,
             index * 2,
         )).?;
         try std.testing.expectEqual(current.peer.node_id, started.peer.node_id);
@@ -345,7 +324,6 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
             &core,
             &operation,
             started,
-            request_id,
             &.{ next.record, seed.record },
             index * 2 + 1,
         );
@@ -353,7 +331,6 @@ test "lookup reports candidate budget exhaustion after dropping a closer peer" {
     try std.testing.expect((try operation.startNext(
         &core,
         &packet_buffer,
-        try message.RequestId.init(&.{0xff}),
         600,
     )) == null);
     try std.testing.expectEqual(@as(usize, 272), operation.candidate_count);
@@ -392,13 +369,12 @@ fn completeNodes(
     core: *Engine,
     operation: *Lookup,
     started: Engine.OutboundCall,
-    request_id: message.RequestId,
     records: []const enr.Record,
     now_ms: u64,
 ) !void {
     const raw_records = [_][]const u8{};
     const response_message = message.Message{ .nodes = .{
-        .request_id = request_id,
+        .request_id = core.calls.get(started.handle).?.request_id,
         .total = 1,
         .enrs = &raw_records,
     } };
@@ -467,11 +443,10 @@ test "lookup confirmed result retains global IPv6 provenance over private IPv4 r
     operation.init(&candidates, core.localRecord().node_id, record.node_id, &.{core.routing.get(&record.node_id).?}, .dual);
     defer operation.cancel(&core.calls);
     var output: [1280]u8 = undefined;
-    const request_id = try message.RequestId.init(&.{1});
-    const started = (try operation.startNext(&core, &output, request_id, 1)).?;
+    const started = (try operation.startNext(&core, &output, 1)).?;
     try std.testing.expectEqualDeep(source, started.peer);
-    try completeNodes(&core, &operation, started, request_id, &.{}, 2);
-    try std.testing.expect((try operation.startNext(&core, &output, try message.RequestId.init(&.{2}), 3)) == null);
+    try completeNodes(&core, &operation, started, &.{}, 2);
+    try std.testing.expect((try operation.startNext(&core, &output, 3)) == null);
     try std.testing.expect(operation.finish_reason != null);
     const confirmed = core.routing.get(&record.node_id).?.*;
     try std.testing.expectEqualDeep(source, confirmed.peer);
@@ -495,8 +470,8 @@ test "lookup skips unreachable IPv6 candidates without consuming call capacity" 
         defer operation.cancel(&core.calls);
         var packet: [1280]u8 = undefined;
         var count: usize = 0;
-        for (0..3) |index| {
-            const started = (try operation.startNext(&core, &packet, try message.RequestId.init(&.{@intCast(index + 1)}), 1)) orelse break;
+        for (0..3) |_| {
+            const started = (try operation.startNext(&core, &packet, 1)) orelse break;
             if (!enabled) try std.testing.expect(started.peer.address == .ip4);
             count += 1;
             try std.testing.expect(failCall(&core, &operation, started.handle));
@@ -543,9 +518,8 @@ test "dual lookup chooses a relay-eligible endpoint before rejecting a signed re
         lookup.init(&candidates, core.localRecord().node_id, remote.node_id, &.{&seed}, mode);
         defer lookup.cancel(&core.calls);
         var output: [1280]u8 = undefined;
-        const id = try message.RequestId.init(&.{1});
-        const started = (try lookup.startNext(&core, &output, id, 1)).?;
-        try completeNodes(&core, &lookup, started, id, &.{remote}, 2);
+        const started = (try lookup.startNext(&core, &output, 1)).?;
+        try completeNodes(&core, &lookup, started, &.{remote}, 2);
         try std.testing.expectEqual(@as(usize, if (mode == .ip4) 1 else 2), lookup.candidate_count);
         if (mode != .ip4) try std.testing.expectEqualDeep(remote.endpointFor(.ip6).?, candidates[1].peer.address);
     }
@@ -580,12 +554,11 @@ test "a failed dual-stack seed is not queried on its other address family" {
         lookup.init(&candidates, core.localRecord().node_id, record.node_id, &.{&seed}, .dual);
         defer lookup.cancel(&core.calls);
         var out: [1280]u8 = undefined;
-        const id = try message.RequestId.init(&.{1});
-        const started = (try lookup.startNext(&core, &out, id, 1)).?;
+        const started = (try lookup.startNext(&core, &out, 1)).?;
         try std.testing.expectEqualDeep(seed.peer, started.peer);
         try std.testing.expect(failCall(&core, &lookup, started.handle));
         try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
-        try std.testing.expect((try lookup.startNext(&core, &out, id, 2)) == null);
+        try std.testing.expect((try lookup.startNext(&core, &out, 2)) == null);
         try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finish_reason.?);
         try std.testing.expectEqual(@as(u16, 1), lookup.queries_started);
     }
@@ -613,12 +586,12 @@ test "lookup evaluates each eligible filter once per selection and refreshes it 
     var filter: Filter = .{ .wanted = nodeId(1) };
     operation.filter = .{ .context = &filter, .matches = Filter.matches };
     var out: [1280]u8 = undefined;
-    const first = (try operation.startNext(&core, &out, try .init(&.{1}), 1)).?;
+    const first = (try operation.startNext(&core, &out, 1)).?;
     try std.testing.expectEqual(nodeId(1), first.peer.node_id);
     try std.testing.expectEqual([4]u8{ 0, 1, 1, 1 }, filter.calls);
     filter.wanted = nodeId(3);
     filter.calls = @splat(0);
-    const second = (try operation.startNext(&core, &out, try .init(&.{2}), 2)).?;
+    const second = (try operation.startNext(&core, &out, 2)).?;
     try std.testing.expectEqual(nodeId(3), second.peer.node_id);
     try std.testing.expectEqual([4]u8{ 0, 0, 1, 1 }, filter.calls);
 }
@@ -633,7 +606,7 @@ test "lookup ignores stale handles and releases owned calls on failure" {
     operation.init(&candidates, core.localRecord().node_id, seed.peer.node_id, &.{&seed}, .dual);
     defer operation.cancel(&core.calls);
     var out: [1280]u8 = undefined;
-    const started = (try operation.startNext(&core, &out, try .init(&.{1}), 1)).?;
+    const started = (try operation.startNext(&core, &out, 1)).?;
     var stale = started.handle;
     stale.generation += 1;
     try std.testing.expect(!operation.onFailure(stale));
@@ -659,10 +632,9 @@ test "lookup keeps one candidate for a record returned by two peers" {
     var output: [1_280]u8 = undefined;
     const shared = fakeRecord(nodeId(0x50), address4(23, 55, 1, 50, 9_050), 1);
     for (0..2) |index| {
-        const request_id = try message.RequestId.init(&.{@intCast(index + 1)});
-        const started = (try operation.startNext(&core, &output, request_id, @intCast(2 * index + 1))).?;
+        const started = (try operation.startNext(&core, &output, @intCast(2 * index + 1))).?;
         try std.testing.expectEqualDeep(seeds[index].peer, started.peer);
-        try completeNodes(&core, &operation, started, request_id, &.{shared}, @intCast(2 * index + 2));
+        try completeNodes(&core, &operation, started, &.{shared}, @intCast(2 * index + 2));
     }
     try std.testing.expectEqual(seeds.len + 1, operation.candidate_count);
     var copies: usize = 0;
@@ -692,9 +664,8 @@ test "lookup ignores a signed NODES record without an IP address" {
     try std.testing.expect(unaddressed.endpoints()[0] == null and unaddressed.endpoints()[1] == null);
     const addressed = fakeRecord(nodeId(0x51), address4(23, 55, 1, 51, 9_051), 1);
     var output: [1_280]u8 = undefined;
-    const request_id = try message.RequestId.init(&.{1});
-    const started = (try operation.startNext(&core, &output, request_id, 1)).?;
-    try completeNodes(&core, &operation, started, request_id, &.{ unaddressed, addressed }, 2);
+    const started = (try operation.startNext(&core, &output, 1)).?;
+    try completeNodes(&core, &operation, started, &.{ unaddressed, addressed }, 2);
     try std.testing.expectEqual(@as(usize, 2), operation.candidate_count);
     for (candidates[0..operation.candidate_count]) |candidate| {
         try std.testing.expect(!std.mem.eql(u8, &candidate.peer.node_id, &unaddressed.node_id));
@@ -712,12 +683,11 @@ test "an unqueried candidate adopts a newer record from NODES" {
     lookup.init(&candidates, core.localRecord().node_id, responder.peer.node_id, &.{ &responder, &unqueried }, .dual);
     defer lookup.cancel(&core.calls);
     var out: [1280]u8 = undefined;
-    const id = try message.RequestId.init(&.{1});
-    const asked = (try lookup.startNext(&core, &out, id, 1)).?;
+    const asked = (try lookup.startNext(&core, &out, 1)).?;
     try std.testing.expectEqualDeep(responder.peer, asked.peer);
 
     const newer = fakeRecord(unqueried.peer.node_id, address4(203, 3, 1, 9, 9_100), 2);
-    try completeNodes(&core, &lookup, asked, id, &.{newer}, 3);
-    const started = (try lookup.startNext(&core, &out, try .init(&.{2}), 4)).?;
+    try completeNodes(&core, &lookup, asked, &.{newer}, 3);
+    const started = (try lookup.startNext(&core, &out, 4)).?;
     try std.testing.expectEqualDeep(test_support.endpoint(&newer), started.peer);
 }

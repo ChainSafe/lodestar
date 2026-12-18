@@ -125,7 +125,6 @@ pub fn startNext(
     self: *Lookup,
     core: *Engine,
     out: *[constants.packet_size_max]u8,
-    request_id: message.RequestId,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
     if (self.finish_reason != null or self.waiting_count == parallelism) return null;
@@ -149,7 +148,7 @@ pub fn startNext(
     std.debug.assert(self.ip_mode.supports(candidate.peer.address));
     const distances = requestDistances(&self.target, &candidate.peer.node_id);
     const request = message.Message{ .find_node = .{
-        .request_id = request_id,
+        .request_id = core.randomRequestId(),
         .distances = &distances,
     } };
     const started = core.startCallFrom(
