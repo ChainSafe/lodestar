@@ -6,14 +6,14 @@
 //! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
 //! registered each PQ public key in a state processed since the last clear. Each state adds all of its
 //! registrations once per generation before using it, so it is a superset of that state's registrations
-//! and a uniqueness check confirms each candidate against the state's entry.
+//! and a uniqueness check confirms each candidate against the state's entry. Consolidations have no PQ
+//! public key and are not added.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const PqPubkey = @import("consensus_types").primitive.PQPubkey.Type;
 const RefCount = @import("../utils/ref_count.zig").RefCount;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
-
-pub const PqPubkey = [36]u8;
 
 const PqPubkeyContext = struct {
     hash_key: HashKey,
@@ -113,7 +113,7 @@ pub const PqPubkeyRegistrants = struct {
 pub const PqRegistrationPositions = struct {
     /// Position plus one of each validator's registration in `validator_pq_registrations`, 0 when it has none
     positions: []u32,
-    /// Generation of `PqPubkeyRegistrants` that holds every registration of this state, null until they are added
+    /// Generation of `PqPubkeyRegistrants` that holds every PQ public key of this state, null until they are added
     registrants_generation: ?u64 = null,
     /// Length of the registrations these positions describe; a state with another length rebuilds them
     registrations_len: usize = 0,

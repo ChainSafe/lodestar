@@ -25,9 +25,9 @@ fn address(validator_index: usize) [20]u8 {
     return @splat(@intCast(0x11 * (validator_index + 1)));
 }
 
-fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [72]u8 {
-    var pq_data: [72]u8 = @splat(suffix_byte);
-    @memset(pq_data[0..36], pq_pubkey_byte);
+fn pqData(pq_pubkey_byte: u8, suffix_byte: u8) [80]u8 {
+    var pq_data: [80]u8 = @splat(suffix_byte);
+    @memset(pq_data[0..40], pq_pubkey_byte);
     return pq_data;
 }
 
@@ -100,17 +100,36 @@ const Fixture = struct {
         self.pool.deinit();
     }
 
-    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [72]u8) !void {
-        const request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
+    fn register(self: *Fixture, cached: *CachedBeaconState, validator_index: usize, pq_data: [80]u8) !void {
+        const registration_request: ct.heze.ValidatorPQRegistrationRequest.Type = .{
             .source_address = address(validator_index),
             .validator_pubkey = self.validator_pubkeys[validator_index],
             .pq_data = pq_data,
+            .sweep_threshold = 0,
         };
-        try processValidatorPqRegistrationRequest(.heze, io, cached.epoch_cache, cached.state.castToFork(.heze), &cached.pq_registration_positions, &request);
+        try processValidatorPqRegistrationRequest(
+            .heze,
+            io,
+            cached.epoch_cache,
+            cached.state.castToFork(.heze),
+            &cached.pq_registration_positions,
+            &registration_request,
+        );
+    }
+
+    fn consolidate(self: *Fixture, cached: *CachedBeaconState, source_index: usize, target_index: usize) !void {
+        var pq_data: [80]u8 = @splat(0);
+        @memcpy(pq_data[32..80], &self.validator_pubkeys[target_index]);
+        try self.register(cached, source_index, pq_data);
     }
 };
 
-const Registration = ct.heze.ValidatorPQRegistration.Type;
+const Registration = struct {
+    validator_index: u64,
+    /// The validator itself unless set
+    target_index: ?u64 = null,
+    pq_data: [80]u8,
+};
 
 fn expectRegistrations(cached: *CachedBeaconState, expected: []const Registration) !void {
     var registrations = try cached.state.castToFork(.heze).inner.get("validator_pq_registrations");
@@ -120,6 +139,7 @@ fn expectRegistrations(cached: *CachedBeaconState, expected: []const Registratio
     try std.testing.expectEqual(expected.len, actual.len);
     for (expected, actual, 0..) |want, got, position| {
         try std.testing.expectEqual(want.validator_index, got.validator_index);
+        try std.testing.expectEqual(want.target_index orelse want.validator_index, got.target_index);
         try std.testing.expectEqualSlices(u8, &want.pq_data, &got.pq_data);
         const indexed = cached.pq_registration_positions.rc.?.instance.get(want.validator_index);
         try std.testing.expectEqual(@as(?usize, position), indexed);
@@ -190,6 +210,7 @@ test "Heze PQ registration positions are copied for a validator added after they
         .source_address = source_address,
         .validator_pubkey = pubkey,
         .pq_data = pqData(0xa4, 1),
+        .sweep_threshold = 0,
     };
     try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &child.pq_registration_positions, &request);
     try expectRegistrations(child, &.{
@@ -321,7 +342,7 @@ test "Heze PQ registrants are cleared once overwrites outgrow the registrations"
     // Only the parent keeps key 0xa0
     try fixture.register(child, 1, pqData(0xc0, 1));
     const generation = registrants.generation;
-    var first_key: [72]u8 = undefined;
+    var first_key: [80]u8 = undefined;
     for (0..max_count) |i| {
         var pq_data = pqData(0xb0, 1);
         std.mem.writeInt(u64, pq_data[0..8], i, .little);
@@ -344,6 +365,35 @@ test "Heze PQ registrants are cleared once overwrites outgrow the registrations"
         .{ .validator_index = 1, .pq_data = first_key },
         .{ .validator_index = 0, .pq_data = last_key },
     });
+}
+
+test "Heze PQ consolidations hold no PQ public key" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    const cached = fixture.cached;
+    const registrants = &fixture.pubkeys.pq_registrants;
+    const zeroed: [80]u8 = @splat(0);
+
+    try fixture.register(cached, 1, pqData(0xa1, 1));
+    try fixture.consolidate(cached, 2, 1);
+    try std.testing.expectEqual(@as(usize, 1), registrants.countUnlocked());
+
+    // Validator 0 replaces its registration with a consolidation, which releases its key
+    try fixture.register(cached, 0, pqData(0xa0, 1));
+    try fixture.consolidate(cached, 0, 1);
+    try fixture.register(cached, 3, pqData(0xa0, 2));
+    try expectRegistrations(cached, &.{
+        .{ .validator_index = 1, .pq_data = pqData(0xa1, 1) },
+        .{ .validator_index = 2, .target_index = 1, .pq_data = zeroed },
+        .{ .validator_index = 0, .target_index = 1, .pq_data = zeroed },
+        .{ .validator_index = 3, .pq_data = pqData(0xa0, 2) },
+    });
+
+    // The state adds validators 1 and 3 to the cleared registrants but not the consolidations
+    try registrants.clear(io);
+    try fixture.register(cached, 1, pqData(0xa1, 2));
+    try std.testing.expectEqual(@as(usize, 2), registrants.countUnlocked());
 }
 
 test "Heze PQ registration positions are changed in place when the state holds the only full copy" {
@@ -399,6 +449,7 @@ test "Heze PQ registration positions shared with a shorter parent are copied for
         .source_address = source_address,
         .validator_pubkey = pubkey,
         .pq_data = pqData(0xa4, 1),
+        .sweep_threshold = 0,
     };
     try processValidatorPqRegistrationRequest(.heze, io, child.epoch_cache, state, &child.pq_registration_positions, &request);
 
@@ -505,7 +556,13 @@ test "Heze PQ registration positions rebuild rejects a registration outside the 
     try fixture.register(cached, 0, pqData(0xa0, 1));
     const state = cached.state.castToFork(.heze);
     var registrations = try state.inner.get("validator_pq_registrations");
-    const outside: Registration = .{ .validator_index = validator_count, .pq_data = pqData(0xa9, 1) };
+    const outside: ct.heze.ValidatorPQRegistration.Type = .{
+        .validator_index = validator_count,
+        .pq_data = pqData(0xa9, 1),
+        .target_index = validator_count,
+        .sweep_threshold = 0,
+        .slot = 0,
+    };
     try registrations.pushValue(&outside);
     try state.commit();
 

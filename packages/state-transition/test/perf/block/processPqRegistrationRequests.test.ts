@@ -44,9 +44,13 @@ function address(validatorIndex: number): Uint8Array {
 }
 
 function pqData(seed: number): Uint8Array {
-  const bytes = new Uint8Array(72);
+  const bytes = new Uint8Array(80);
   new DataView(bytes.buffer).setUint32(0, seed + 1);
   return bytes;
+}
+
+function registration(validatorIndex: number): heze.ValidatorPQRegistration {
+  return {validatorIndex, pqData: pqData(validatorIndex), targetIndex: validatorIndex, sweepThreshold: 32, slot: 0};
 }
 
 /**
@@ -87,14 +91,11 @@ function getStateBytes(registrationCount: number): Uint8Array {
   state.nextSyncCommittee.pubkeys.fill(state.validators[0].pubkey);
 
   for (let i = 0; i < registrationCount; i++) {
-    state.validatorPqRegistrations.push({validatorIndex: validatorCount + i, pqData: pqData(validatorCount + i)});
+    state.validatorPqRegistrations.push(registration(validatorCount + i));
   }
   for (let i = 0; i < exitCount; i++) {
     const position = Math.floor(((i + 0.5) * registrationCount) / exitCount);
-    state.validatorPqRegistrations[position] = {
-      validatorIndex: registeredExiter(i),
-      pqData: pqData(registeredExiter(i)),
-    };
+    state.validatorPqRegistrations[position] = registration(registeredExiter(i));
   }
   pubkeyCache.ensureCapacity(pubkeys.length);
   return ssz.heze.BeaconState.serialize(state);
@@ -105,6 +106,7 @@ function registrationRequest(validatorIndex: number): heze.ValidatorPQRegistrati
     sourceAddress: address(validatorIndex),
     validatorPubkey: interopSecretKey(validatorIndex).toPublicKey().toBytes(),
     pqData: pqData(validatorIndex),
+    sweepThreshold: 32,
   };
 }
 
@@ -138,7 +140,9 @@ for (const registrationCount of [100_000]) {
       id: `TS ${requestCount} validator PQ registration requests`,
       beforeEach: () => warmState.clone(),
       fn: (state) => {
-        for (const request of requests) processValidatorPqRegistrationRequest(state, request);
+        for (const request of requests) {
+          processValidatorPqRegistrationRequest(state, request);
+        }
       },
     });
 

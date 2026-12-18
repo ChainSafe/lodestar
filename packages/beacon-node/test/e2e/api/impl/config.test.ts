@@ -48,6 +48,9 @@ async function downloadRemoteConstants(commit: string): Promise<string[]> {
   const downloadedSpecs: Promise<string>[] = [];
 
   for (const forkName of Object.values(ForkName)) {
+    // Izar constants are not implemented
+    if (forkName === ForkName.izar) continue;
+
     // If some future fork does not specify one of this docs, refactor to fetch some docs only on some forks
     for (const docName of ["beacon-chain.md", "validator.md", "p2p-interface.md"]) {
       downloadedSpecs.push(

@@ -38,6 +38,7 @@ import {
 } from "../../../src/chain/errors/executionPayloadEnvelope.js";
 import {GossipAction} from "../../../src/chain/errors/gossipValidation.js";
 import {ChainEvent, ChainEventEmitter, IBeaconChain} from "../../../src/chain/index.js";
+import {defaultChainOptions} from "../../../src/chain/options.js";
 import {SeenBlockProposers} from "../../../src/chain/seenCache/seenBlockProposers.js";
 import {SeenBlockInput} from "../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {validateGloasBlockDataColumnSidecars} from "../../../src/chain/validation/dataColumnSidecar.js";
@@ -464,6 +465,7 @@ describe("sync by UnknownBlockSync", {timeout: 20_000}, () => {
         clock: new ClockStopped(0),
         forkChoice: forkChoice as IForkChoice,
         genesisTime: 0,
+        opts: defaultChainOptions,
         pubkeyCache,
         custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
         processBlock: async (blockInput, opts) => {
@@ -738,6 +740,7 @@ describe("UnknownBlockSync", () => {
             getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
           } as unknown as IForkChoice,
           genesisTime: 0,
+          opts: defaultChainOptions,
           pubkeyCache,
           custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
           processBlock,
@@ -1326,13 +1329,18 @@ describe("UnknownBlockSync", () => {
       return toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block.message));
     }
 
-    function setupSignatureTest(servedBlocks: Map<PeerIdStr, phase0.SignedBeaconBlock[]>, finalizedSlot = 0) {
+    function setupSignatureTest(
+      servedBlocks: Map<PeerIdStr, phase0.SignedBeaconBlock[]>,
+      finalizedSlot = 0,
+      rejectAttesterSlashings = false,
+      config = sigConfig
+    ) {
       const emitter = new ChainEventEmitter();
       const networkEvents = new NetworkEventBus();
       const clock = new ClockStopped(1);
       const custodyConfig = {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig;
       const seenBlockInputCache = new SeenBlockInput({
-        config: sigConfig,
+        config,
         custodyConfig,
         clock,
         chainEvents: emitter,
@@ -1364,7 +1372,7 @@ describe("UnknownBlockSync", () => {
       } as unknown as INetwork;
 
       const chainForTest = {
-        config: sigConfig,
+        config,
         emitter,
         clock,
         genesisTime: 0,
@@ -1376,6 +1384,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
+        opts: {...defaultChainOptions, rejectAttesterSlashings},
         pubkeyCache,
         bls,
         seenBlockInputCache,
@@ -1388,7 +1397,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
       } as unknown as IBeaconChain;
 
-      const svc = new BlockInputSync(sigConfig, network, chainForTest, logger, null, defaultSyncOptions);
+      const svc = new BlockInputSync(config, network, chainForTest, logger, null, defaultSyncOptions);
       svc.subscribeToNetwork();
       const connect = (peer: PeerIdStr): void => {
         connectedPeers.add(peer);
@@ -1490,6 +1499,75 @@ describe("UnknownBlockSync", () => {
       } finally {
         svc.close();
       }
+    });
+
+    describe("Gloas block with an attester slashing", () => {
+      const gloasConfig = createBeaconConfig(
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0},
+        Buffer.alloc(32, 0x01)
+      );
+
+      function blockWithAttesterSlashing(signerIndex: number): {block: gloas.SignedBeaconBlock; rootHex: string} {
+        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+        block.message.slot = 1;
+        block.message.parentRoot = parentRoot;
+        block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+        const {signingRoot} = getBlockProposerSignatureSet(gloasConfig, block);
+        block.signature = interopSecretKey(signerIndex).sign(signingRoot).toBytes();
+        return {block, rootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message))};
+      }
+
+      it("bans the root of a block signed by its proposer and reports the peer", async () => {
+        const peer = await getRandPeerIdStr();
+        const {block, rootHex} = blockWithAttesterSlashing(0);
+        const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+          setupSignatureTest(new Map(), 0, true, gloasConfig);
+        sendBeaconBlocksByRoot.mockResolvedValue([block]);
+
+        try {
+          connect(peer);
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+          expect(processBlock).not.toHaveBeenCalled();
+          expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+            peer,
+            PeerAction.LowToleranceError,
+            DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
+          );
+          expect(pendingBlocks.has(rootHex)).toBe(false);
+
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+          expect(pendingBlocks.has(rootHex)).toBe(false);
+        } finally {
+          svc.close();
+        }
+      });
+
+      it("reports the peer serving a block not signed by its proposer and keeps searching the root", async () => {
+        const peer = await getRandPeerIdStr();
+        const {block, rootHex} = blockWithAttesterSlashing(1);
+        const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+          setupSignatureTest(new Map(), 0, true, gloasConfig);
+        sendBeaconBlocksByRoot.mockResolvedValue([block]);
+
+        try {
+          connect(peer);
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(0);
+          expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+            peer,
+            PeerAction.LowToleranceError,
+            DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID
+          );
+          expect(processBlock).not.toHaveBeenCalled();
+          expect(pendingBlocks.get(rootHex)?.status).toBe(PendingBlockInputStatus.pending);
+        } finally {
+          svc.close();
+        }
+      });
     });
 
     it("drops a block below the finalized slot, such as unsigned genesis, without reporting peers", async () => {
@@ -1613,6 +1691,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
+        opts: defaultChainOptions,
         pubkeyCache,
         bls,
         seenBlockInputCache,
@@ -1902,6 +1981,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
+        opts: defaultChainOptions,
         pubkeyCache,
         bls: new BlsSingleThreadVerifier({metrics: null}),
         columnReconstructionTracker: {triggerColumnReconstruction},
@@ -2225,6 +2305,7 @@ describe("UnknownBlockSync", () => {
         custodyConfig,
         genesisTime: 0,
         metrics: null,
+        opts: defaultChainOptions,
         pubkeyCache,
         serializedCache: {delete: vi.fn()} as unknown as IBeaconChain["serializedCache"],
         getBlockByRoot: vi.fn().mockResolvedValue(null),
@@ -4870,6 +4951,7 @@ describe("UnknownBlockSync", () => {
       custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
       genesisTime: 0,
       metrics: null,
+      opts: defaultChainOptions,
       pubkeyCache,
       processBlock,
       forkChoice: {

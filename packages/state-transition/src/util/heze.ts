@@ -1,5 +1,6 @@
+import {CompositeViewDU} from "@chainsafe/ssz";
 import {MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD} from "@lodestar/params";
-import {BLSPubkey, ValidatorIndex, ssz} from "@lodestar/types";
+import {BLSPubkey, ValidatorIndex, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
 import {CachedBeaconStateHeze} from "../types.js";
@@ -41,21 +42,39 @@ function addPqPubkeyRegistrants(state: CachedBeaconStateHeze, positions: PqRegis
   }
   state.validatorPqRegistrations.commit();
   for (const registration of state.validatorPqRegistrations.getAllReadonlyValues()) {
-    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 36)), registration.validatorIndex);
+    // Consolidations have no PQ data
+    if (registration.targetIndex !== registration.validatorIndex) {
+      continue;
+    }
+    pqPubkeyRegistrants.add(toHex(registration.pqData.subarray(0, 40)), registration.validatorIndex);
   }
   // Shared copies hold the same registrations, so this holds for all of them
   positions.registrantsGeneration = pqPubkeyRegistrants.generation;
 }
 
+export function getValidatorPqRegistration(
+  state: CachedBeaconStateHeze,
+  validatorIndex: ValidatorIndex
+): CompositeViewDU<typeof ssz.heze.ValidatorPQRegistration> | null {
+  const position = getPqRegistrationPositions(state).get(validatorIndex);
+  if (position === null) {
+    return null;
+  }
+  const registration = state.validatorPqRegistrations.getReadonly(position);
+  if (registration.validatorIndex !== validatorIndex) {
+    throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
+  }
+  return registration;
+}
+
 export function isPqPubkeyRegisteredByOther(
   state: CachedBeaconStateHeze,
   validatorIndex: ValidatorIndex,
-  pqPubkey: Uint8Array,
-  pqPubkeyHex: string
+  pqPubkey: Uint8Array
 ): boolean {
   const positions = getPqRegistrationPositions(state);
   addPqPubkeyRegistrants(state, positions);
-  for (const candidate of pqPubkeyRegistrants.get(pqPubkeyHex)) {
+  for (const candidate of pqPubkeyRegistrants.get(toHex(pqPubkey))) {
     if (candidate === validatorIndex) {
       continue;
     }
@@ -67,7 +86,7 @@ export function isPqPubkeyRegisteredByOther(
     if (registration.validatorIndex !== candidate) {
       throw Error(`PQ registration positions out of sync validatorIndex=${candidate} position=${position}`);
     }
-    if (byteArrayEquals(registration.pqData.subarray(0, 36), pqPubkey)) {
+    if (byteArrayEquals(registration.pqData.subarray(0, 40), pqPubkey)) {
       return true;
     }
   }
@@ -76,32 +95,40 @@ export function isPqPubkeyRegisteredByOther(
 
 export function upsertValidatorPqRegistration(
   state: CachedBeaconStateHeze,
-  validatorIndex: ValidatorIndex,
-  pqData: Uint8Array,
-  pqPubkeyHex: string
+  registration: heze.ValidatorPQRegistration
 ): void {
+  const {validatorIndex, targetIndex, pqData, sweepThreshold, slot} = registration;
   const positions = getMutablePqRegistrationPositions(state);
-  addPqPubkeyRegistrants(state, positions);
-  // Overwritten keys stay until a clear. Adding the registrations again costs one pass over them,
-  // which the additions since the last clear outnumber
-  if (pqPubkeyRegistrants.count > 2 * positions.registrationsLen + MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD) {
-    pqPubkeyRegistrants.clear();
+  // Consolidations have no PQ data
+  if (targetIndex === validatorIndex) {
     addPqPubkeyRegistrants(state, positions);
+    // Overwritten keys stay until a clear. Adding the registrations again costs one pass over them,
+    // which the additions since the last clear outnumber
+    if (
+      pqPubkeyRegistrants.count >
+      2 * positions.registrationsLen + MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD
+    ) {
+      pqPubkeyRegistrants.clear();
+      addPqPubkeyRegistrants(state, positions);
+    }
+    pqPubkeyRegistrants.add(toHex(pqData.subarray(0, 40)), validatorIndex);
   }
-  pqPubkeyRegistrants.add(pqPubkeyHex, validatorIndex);
 
   const registrations = state.validatorPqRegistrations;
   const position = positions.get(validatorIndex);
   if (position !== null) {
-    const registration = registrations.get(position);
-    if (registration.validatorIndex !== validatorIndex) {
+    const existing = registrations.get(position);
+    if (existing.validatorIndex !== validatorIndex) {
       throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
     }
-    registration.pqData = pqData;
+    existing.targetIndex = targetIndex;
+    existing.pqData = pqData;
+    existing.sweepThreshold = sweepThreshold;
+    existing.slot = slot;
     return;
   }
   const newPosition = registrations.length;
-  registrations.push(ssz.heze.ValidatorPQRegistration.toViewDU({validatorIndex, pqData}));
+  registrations.push(ssz.heze.ValidatorPQRegistration.toViewDU(registration));
   positions.set(validatorIndex, newPosition);
   positions.registrationsLen = newPosition + 1;
 }
