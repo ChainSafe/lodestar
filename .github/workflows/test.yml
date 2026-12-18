@@ -472,6 +472,10 @@ jobs:
         run: |
           zig build test:keccak
           zig build test:keccak -Doptimize=ReleaseSafe -Dcpu=baseline
+      - name: Run lean_xmss tests
+        run: |
+          zig build test:lean_xmss
+          zig build test:lean_xmss -Dcpu=baseline
 
       - name: Add loopback addresses for the UDP source tests
         if: matrix.os == 'macos-latest'

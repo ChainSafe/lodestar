@@ -341,6 +341,11 @@
         .keccak = .{
             .root_source_file = "src/keccak/root.zig",
         },
+        .lean_xmss = .{
+            .root_source_file = "src/lean_xmss/root.zig",
+            .imports = .{.keccak},
+            .optimize = .safe,
+        },
     },
     .executables = .{
         .download_era_files = .{
@@ -529,6 +534,7 @@
         .udp = .{ .root_module = .udp },
         .ere_verifier = .{ .root_module = .ere_verifier },
         .keccak = .{ .root_module = .keccak },
+        .lean_xmss = .{ .root_module = .lean_xmss },
         .bindings_allocator = .{
             .root_module = .{
                 .root_source_file = "bindings/napi/tracked_allocator.zig",
