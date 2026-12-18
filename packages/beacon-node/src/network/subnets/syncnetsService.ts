@@ -95,7 +95,12 @@ export class SyncnetsService implements SubnetsService {
     try {
       const slot = computeStartSlotAtEpoch(epoch);
       // Unsubscribe to a committee subnet from subscriptionsCommittee.
-      this.unsubscribeSubnets(this.subscriptionsCommittee.getExpired(slot));
+      const expired = this.subscriptionsCommittee.getExpired(slot);
+      this.unsubscribeSubnets(expired);
+      // Keep the METADATA/ENR syncnets bits in sync with the gossip subscriptions
+      if (expired.length > 0) {
+        this.updateMetadata();
+      }
     } catch (e) {
       this.logger.error("Error on SyncnetsService.onEpoch", {epoch}, e as Error);
     }
