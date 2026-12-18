@@ -1,0 +1,78 @@
+name: Zig invariants
+
+on:
+  pull_request:
+    branches: [unstable]
+    paths:
+      - ".github/actions/setup-zig/**"
+      - ".github/workflows/verify.yml"
+      - "build.zig"
+      - "build.zig.zon"
+      - "scripts/verify/**"
+      - "src/bit_array/**"
+      - "src/bls/**"
+      - "src/bounded_array.zig"
+      - "src/bounded_array_test.zig"
+      - "src/clock/**"
+      - "src/config/**"
+      - "src/consensus_types/**"
+      - "src/constants/**"
+      - "src/fork_choice/**"
+      - "src/fork_types/**"
+      - "src/hashing/**"
+      - "src/hex.zig"
+      - "src/hex_test.zig"
+      - "src/persistent_merkle_tree/**"
+      - "src/preset/**"
+      - "src/ssz/**"
+      - "src/state_transition/**"
+      - "src/swap_or_not_shuffle/**"
+      - "src/testing_allocators.zig"
+      - "src/time.zig"
+      - "test/verify/**"
+  schedule:
+    - cron: "29 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: github.event_name != 'schedule' || github.repository == 'ChainSafe/lodestar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OWI_CACHE_DIR: .zig-cache/owi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - uses: ./.github/actions/setup-zig
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .zig-cache/owi
+          key: owi-linux-x64-${{ hashFiles('scripts/verify/owi.sh') }}
+      - name: Test the verifier and native replay
+        shell: bash
+        run: |
+          mkdir -p zig-out/verify
+          zig build verify:test 2>&1 | tee zig-out/verify/self-test.log
+      - name: Verify production properties
+        shell: bash
+        env:
+          SUITE: ${{ github.event_name == 'pull_request' && 'verify' || 'verify:extended' }}
+        run: zig build "$SUITE" 2>&1 | tee zig-out/verify/verify.log
+      - name: Preserve verification evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zig-verification
+          path: zig-out/verify/
+          retention-days: 14
