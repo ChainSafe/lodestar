@@ -32,6 +32,7 @@ export {NativeForkChoice, type NativeForkChoiceAnchor} from "./forkChoice/native
 export * from "./forkChoice/safeBlocks.js";
 export {
   type CheckpointWithHex,
+  type FinalizedBlockDependentRoots,
   ForkChoiceStore,
   type IForkChoiceStore,
   type JustifiedBalancesGetter,

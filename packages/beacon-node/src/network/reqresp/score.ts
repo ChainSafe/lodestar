@@ -57,11 +57,14 @@ export function onOutgoingReqRespError(e: RequestError, method: ReqRespMethod): 
         case ReqRespMethod.Status:
         case ReqRespMethod.Metadata:
           return PeerAction.LowToleranceError;
+        // A by-range response is a whole batch, which an honest peer on a slow uplink can fail to
+        // send within RESP_TIMEOUT. Penalize leniently so range sync does not drop its own peers.
         case ReqRespMethod.BeaconBlocksByRange:
+        case ReqRespMethod.ExecutionPayloadEnvelopesByRange:
+          return PeerAction.HighToleranceError;
         case ReqRespMethod.BeaconBlocksByRoot:
         case ReqRespMethod.BeaconBlocksByHead:
         case ReqRespMethod.ExecutionPayloadEnvelopesByRoot:
-        case ReqRespMethod.ExecutionPayloadEnvelopesByRange:
           return PeerAction.MidToleranceError;
         default:
           return null;

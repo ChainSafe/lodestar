@@ -1,8 +1,12 @@
 const std = @import("std");
+const consensus = @import("constants");
+const preset = @import("preset");
 const constants = @import("../constants.zig");
 
 pub const MAX_PAYLOAD_SIZE = @import("../constants.zig").MAX_PAYLOAD_SIZE;
 pub const MAX_CONCURRENT_REQUESTS: u8 = 2;
+/// Compile-time ceiling for the chain config value of the same name (16384 on mainnet).
+pub const MAX_REQUEST_DATA_COLUMN_SIDECARS = consensus.MAX_REQUEST_BLOCKS_DENEB * preset.NUMBER_OF_COLUMNS;
 
 pub const outbound_max_default: u16 = 64;
 pub const serving_max_default: u16 = 64;
