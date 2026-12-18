@@ -548,13 +548,19 @@ export class NativeForkChoice implements IForkChoice {
     if (!this.fastConfirmation || paused === this.fastConfirmationPaused) return;
     this.fastConfirmationPaused = paused;
     if (paused) {
-      this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+      this.resetConfirmedRoot();
       this.notifyConfirmedRoot();
     }
     this.metrics?.fastConfirmation.paused.set(paused ? 1 : 0);
     this.logger?.info(paused ? "Paused fast confirmation" : "Resumed fast confirmation", {
       slot: this.fcStore.currentSlot,
     });
+  }
+
+  /** As the TypeScript rule does, the next run starts from the finalized root, not the last confirmed one */
+  private resetConfirmedRoot(): void {
+    this.store.resetConfirmedRoot();
+    this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
   }
 
   private notifyConfirmedRoot(): void {
@@ -564,11 +570,15 @@ export class NativeForkChoice implements IForkChoice {
       this.logger?.debug("Fast confirmation produced root not in fork choice", {confirmedRoot});
       return;
     }
-    this.fcStore.notifyFastConfirmation?.({
-      block: confirmedRoot,
-      slot: confirmedBlock.slot,
-      currentSlot: this.fcStore.currentSlot,
-    });
+    try {
+      this.fcStore.notifyFastConfirmation?.({
+        block: confirmedRoot,
+        slot: confirmedBlock.slot,
+        currentSlot: this.fcStore.currentSlot,
+      });
+    } catch (e) {
+      this.logger?.debug("Fast confirmation notify failed", {slot: this.fcStore.currentSlot}, e as Error);
+    }
   }
 
   /** Returns whether it recomputed the head */
@@ -576,7 +586,7 @@ export class NativeForkChoice implements IForkChoice {
     if (!this.fastConfirmation) return false;
 
     if (this.fastConfirmationPaused) {
-      this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+      this.resetConfirmedRoot();
       this.notifyConfirmedRoot();
       return false;
     }
@@ -597,7 +607,7 @@ export class NativeForkChoice implements IForkChoice {
       } catch (err) {
         const previousConfirmedRoot = this.fcStore.confirmedRoot;
         const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
-        this.fcStore.confirmedRoot = finalizedRoot;
+        this.resetConfirmedRoot();
         if (previousConfirmedRoot !== finalizedRoot) {
           this.metrics?.fastConfirmation.resets.inc();
           this.metrics?.fastConfirmation.fallbacks.inc();
@@ -1488,9 +1498,10 @@ export class NativeForkChoice implements IForkChoice {
 
   /**
    * `nonAncestors` are the EMPTY, FULL and pre-Gloas variants of every block that is neither on the
-   * start block's chain nor descends from it, the root block aside. Unlike proto-array, this includes
-   * blocks imported after the start block, since `prune` drops them. A PENDING start block's own
-   * EMPTY and FULL are left out: its payload is undecided, and the archiver deletes FULL non-ancestors.
+   * start block's chain nor descends from it. Unlike proto-array, this includes blocks imported after
+   * the start block, since `prune` drops them. A PENDING start block's own EMPTY and FULL are left
+   * out: its payload is undecided, and the archiver deletes FULL non-ancestors. The next run decides
+   * it, including once a prune has made that block the root.
    */
   getAllAncestorAndNonAncestorBlocks(
     blockRoot: RootHex,
@@ -1523,7 +1534,7 @@ export class NativeForkChoice implements IForkChoice {
         }
       }
     };
-    for (let blockIndex = firstBlock; blockIndex > 0; blockIndex--) {
+    for (let blockIndex = firstBlock; blockIndex >= 0; blockIndex--) {
       pushVariants(blockIndex);
     }
     const descendants = new Set<number>([startBlock]);
