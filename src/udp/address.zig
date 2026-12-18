@@ -77,17 +77,14 @@ pub const Address = union(enum) {
         };
     }
 
-    /// A public candidate may be relayed by anyone. A candidate in a special scope may be relayed
-    /// only by a source in that same scope and address family.
     pub fn relayAllowed(source: Address, candidate: Address) bool {
         const source_class = source.class();
-        const candidate_class = candidate.class();
         if (source_class == .invalid) return false;
-        return switch (candidate_class) {
-            .public => true,
-            .private, .loopback, .link_local => source_class == candidate_class and
-                std.meta.activeTag(source) == std.meta.activeTag(candidate),
+        return switch (candidate.class()) {
             .invalid => false,
+            .public => true,
+            .loopback => source_class == .loopback,
+            .private, .link_local => source_class != .public,
         };
     }
 
