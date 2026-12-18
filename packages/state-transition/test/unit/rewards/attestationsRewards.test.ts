@@ -75,7 +75,10 @@ function createState({fork, epoch, attesterCount, inactivityScore, finalizeOnTra
   for (const name of forkPostAltair) {
     forkEpochs[`${name.toUpperCase()}_FORK_EPOCH`] = ForkSeq[name] <= ForkSeq[fork] ? 0 : Infinity;
   }
-  const config = createBeaconConfig(createChainForkConfig(forkEpochs), state.genesisValidatorsRoot);
+  const config = createBeaconConfig(
+    createChainForkConfig({...forkEpochs, GAS_LIMIT_SCHEDULE: []}),
+    state.genesisValidatorsRoot
+  );
   return createCachedBeaconState(state, {config, pubkeyCache}, {skipSyncCommitteeCache: true});
 }
 

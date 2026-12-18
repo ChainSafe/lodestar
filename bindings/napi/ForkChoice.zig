@@ -116,7 +116,8 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
         try Store.initFromUnfinalizedSummary(allocator, beacon_config, genesis, summary, state_slot, list, state_provider)
     else
         try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_slot, state_provider);
-    if (fast_confirmation) inner.fast_confirmation = .init(&inner.store);
+    errdefer inner.store.deinit();
+    if (fast_confirmation) inner.fast_confirmation = try .init(&inner.store);
     return .{ .inner = inner };
 }
 
@@ -657,6 +658,11 @@ fn fastConfirmation(self: *ForkChoice) !*FastConfirmation {
 pub fn onFastConfirmation(self: *ForkChoice) !void {
     try self.enter();
     try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
+}
+
+pub fn resetConfirmedRoot(self: *ForkChoice) !void {
+    try self.enter();
+    (try self.fastConfirmation()).resetConfirmedRoot(&self.inner.store);
 }
 
 pub fn confirmedRoot(self: *ForkChoice) !js.Uint8Array {

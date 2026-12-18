@@ -2,7 +2,7 @@ import {mainnetChainConfig} from "@lodestar/config/configs";
 import {ssz} from "@lodestar/types";
 import {SecretKey} from "../src/blst.js";
 
-export const stfConfig = {...mainnetChainConfig, GLOAS_FORK_EPOCH: Infinity};
+export const stfConfig = {...mainnetChainConfig, GAS_LIMIT_SCHEDULE: [], GLOAS_FORK_EPOCH: Infinity};
 
 export function createStfState() {
   const state = ssz.fulu.BeaconState.defaultValue();
