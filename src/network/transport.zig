@@ -347,11 +347,7 @@ pub const Transport = struct {
     }
 
     pub fn schedule(self: *const Transport, event_capacity: usize) types.Schedule {
-        const deadline = self.engine.nextDeadlineNs();
-        return .{
-            .runnable = self.engine.backlog() or (event_capacity > 0 and self.engine.eventsPending()) or self.engine.releasesPending(),
-            .deadline = if (deadline) |ns| .{ .clock = .awake, .raw = .fromNanoseconds(ns) } else null,
-        };
+        return self.engine.schedule(event_capacity);
     }
 
     fn receiveBatch(self: *Transport, io: std.Io, result: *Progress, ready: [2]bool) AdvanceError!void {

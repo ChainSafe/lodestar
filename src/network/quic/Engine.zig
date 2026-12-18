@@ -502,6 +502,14 @@ pub fn nextDeadlineNs(self: *const Engine) ?u64 {
     return self.registry.nextDeadlineNs();
 }
 
+pub fn schedule(self: *const Engine, event_capacity: usize) types.Schedule {
+    const deadline = self.nextDeadlineNs();
+    return .{
+        .runnable = self.backlog() or (event_capacity > 0 and self.eventsPending()) or self.registry.releasesPending(),
+        .deadline = if (deadline) |ns| .{ .clock = .awake, .raw = .fromNanoseconds(ns) } else null,
+    };
+}
+
 /// `to` is the local address the datagram was sent to. A datagram for a connection with another
 /// local address is dropped: quiche would open a path for it and migrate.
 pub fn receive(
@@ -747,10 +755,6 @@ pub fn checkInvariants(self: *Engine, now: Now) void {
         .unanswered_dial_timeout_ms = self.limits.unanswered_dial_timeout_ms,
         .keep_alive_ms = self.limits.keep_alive_ms,
     });
-}
-
-pub fn releasesPending(self: *const Engine) bool {
-    return self.registry.releasesPending();
 }
 
 /// Retires the connections whose close event was delivered by an earlier pollEvents call.
