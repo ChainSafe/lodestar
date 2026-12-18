@@ -135,27 +135,22 @@ describe("downloadByRoot.ts", () => {
     });
 
     it.each([
-      {signed: true, code: DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES},
+      {signed: true, code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED},
       {signed: false, code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID},
-    ])(
-      "should throw $code for a gloas block over the attester slashing limit, signed=$signed",
-      async ({signed, code}) => {
-        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
-        block.message.slot = slots.gloas;
-        block.message.proposerIndex = proposerIndex;
-        const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-        slashing.attestation1.attestingIndices = [0, 1];
-        block.message.body.attesterSlashings = [slashing];
-        const blockRoot = signBlock(block, signed ? proposerIndex : proposerIndex + 1);
-        network = {
-          sendBeaconBlocksByRoot: vi.fn(() => [block]),
-        } as unknown as INetwork;
+    ])("should throw $code for a gloas block with an attester slashing, signed=$signed", async ({signed, code}) => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      block.message.proposerIndex = proposerIndex;
+      block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+      const blockRoot = signBlock(block, signed ? proposerIndex : proposerIndex + 1);
+      network = {
+        sendBeaconBlocksByRoot: vi.fn(() => [block]),
+      } as unknown as INetwork;
 
-        await expect(
-          fetchAndValidateBlock({config, chain: getChain(), network, peerIdStr, blockRoot})
-        ).rejects.toMatchObject({type: {code}});
-      }
-    );
+      await expect(
+        fetchAndValidateBlock({config, chain: getChain(), network, peerIdStr, blockRoot})
+      ).rejects.toMatchObject({type: {code}});
+    });
 
     it("should throw error when no block is returned from network", async () => {
       const {blockRoot} = generateSignedBlock(ForkName.capella);
@@ -174,14 +169,12 @@ describe("downloadByRoot.ts", () => {
       ).rejects.toThrow(DownloadByRootError);
     });
 
-    it("checks the requested root before applying the attester slashing limit", async () => {
+    it("checks the requested root before rejecting attester slashings", async () => {
       const block = ssz.gloas.SignedBeaconBlock.defaultValue();
       block.message.slot = slots.gloas;
-      const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [0, 1];
-      block.message.body.attesterSlashings = [slashing];
+      block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
       const chain = getChain();
-      chain.opts.limitAttesterSlashingIndices = true;
+      chain.opts.rejectAttesterSlashings = true;
       network = {
         sendBeaconBlocksByRoot: vi.fn(() => [block]),
       } as unknown as INetwork;

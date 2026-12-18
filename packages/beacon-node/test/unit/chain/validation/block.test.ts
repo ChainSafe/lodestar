@@ -80,19 +80,16 @@ describe("gossip block validation", () => {
     setupChain();
   });
 
-  it("rejects a Gloas block containing an oversized attester slashing", async () => {
+  it("rejects a Gloas block containing an attester slashing", async () => {
     setupChain(gloasConfig);
-    chain.opts.limitAttesterSlashingIndices = true;
+    chain.opts.rejectAttesterSlashings = true;
     const block = ssz.gloas.SignedBeaconBlock.defaultValue();
     block.message.slot = clockSlot;
-    const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-    slashing.attestation1.attestingIndices = [0];
-    slashing.attestation2.attestingIndices = [0, 1];
-    block.message.body.attesterSlashings = [slashing];
+    block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
 
     await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({
       action: GossipAction.REJECT,
-      type: {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES},
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
     });
   });
 

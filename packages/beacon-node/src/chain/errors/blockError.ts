@@ -55,7 +55,7 @@ export enum BlockErrorCode {
   KNOWN_BAD_BLOCK = "BLOCK_ERROR_KNOWN_BAD_BLOCK",
   /** Blacklisted blocks that should not pass processing */
   BLACKLISTED_BLOCK = "BLOCK_ERROR_BLACKLISTED_BLOCK",
-  ATTESTER_SLASHING_TOO_MANY_INDICES = "BLOCK_ERROR_ATTESTER_SLASHING_TOO_MANY_INDICES",
+  ATTESTER_SLASHINGS_DISABLED = "BLOCK_ERROR_ATTESTER_SLASHINGS_DISABLED",
   // Merge p2p
   /** executionPayload.timestamp is not the expected value */
   INCORRECT_TIMESTAMP = "BLOCK_ERROR_INCORRECT_TIMESTAMP",
@@ -139,7 +139,7 @@ export type BlockErrorType =
   | {code: BlockErrorCode.BEACON_CHAIN_ERROR; error: Error}
   | {code: BlockErrorCode.KNOWN_BAD_BLOCK}
   | {code: BlockErrorCode.BLACKLISTED_BLOCK}
-  | {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES}
+  | {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED}
   | {code: BlockErrorCode.INCORRECT_TIMESTAMP; slot: Slot; root: RootHex; timestamp: number; expectedTimestamp: number}
   | {code: BlockErrorCode.TOO_MUCH_GAS_USED; gasUsed: number; gasLimit: number}
   | {code: BlockErrorCode.SAME_PARENT_HASH; blockHash: RootHex}

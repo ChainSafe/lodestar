@@ -1332,7 +1332,7 @@ describe("UnknownBlockSync", () => {
     function setupSignatureTest(
       servedBlocks: Map<PeerIdStr, phase0.SignedBeaconBlock[]>,
       finalizedSlot = 0,
-      limitAttesterSlashingIndices = false,
+      rejectAttesterSlashings = false,
       config = sigConfig
     ) {
       const emitter = new ChainEventEmitter();
@@ -1384,7 +1384,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
-        opts: {...defaultChainOptions, limitAttesterSlashingIndices},
+        opts: {...defaultChainOptions, rejectAttesterSlashings},
         pubkeyCache,
         bls,
         seenBlockInputCache,
@@ -1501,19 +1501,17 @@ describe("UnknownBlockSync", () => {
       }
     });
 
-    describe("Gloas block with an oversized slashing", () => {
+    describe("Gloas block with an attester slashing", () => {
       const gloasConfig = createBeaconConfig(
         {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0},
         Buffer.alloc(32, 0x01)
       );
 
-      function oversizedBlock(signerIndex: number): {block: gloas.SignedBeaconBlock; rootHex: string} {
+      function blockWithAttesterSlashing(signerIndex: number): {block: gloas.SignedBeaconBlock; rootHex: string} {
         const block = ssz.gloas.SignedBeaconBlock.defaultValue();
         block.message.slot = 1;
         block.message.parentRoot = parentRoot;
-        const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-        slashing.attestation1.attestingIndices = [0, 1];
-        block.message.body.attesterSlashings = [slashing];
+        block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
         const {signingRoot} = getBlockProposerSignatureSet(gloasConfig, block);
         block.signature = interopSecretKey(signerIndex).sign(signingRoot).toBytes();
         return {block, rootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message))};
@@ -1521,7 +1519,7 @@ describe("UnknownBlockSync", () => {
 
       it("bans the root of a block signed by its proposer and reports the peer", async () => {
         const peer = await getRandPeerIdStr();
-        const {block, rootHex} = oversizedBlock(0);
+        const {block, rootHex} = blockWithAttesterSlashing(0);
         const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
           setupSignatureTest(new Map(), 0, true, gloasConfig);
         sendBeaconBlocksByRoot.mockResolvedValue([block]);
@@ -1535,7 +1533,7 @@ describe("UnknownBlockSync", () => {
           expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
             peer,
             PeerAction.LowToleranceError,
-            DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
+            DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
           );
           expect(pendingBlocks.has(rootHex)).toBe(false);
 
@@ -1550,7 +1548,7 @@ describe("UnknownBlockSync", () => {
 
       it("reports the peer serving a block not signed by its proposer and keeps searching the root", async () => {
         const peer = await getRandPeerIdStr();
-        const {block, rootHex} = oversizedBlock(1);
+        const {block, rootHex} = blockWithAttesterSlashing(1);
         const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
           setupSignatureTest(new Map(), 0, true, gloasConfig);
         sendBeaconBlocksByRoot.mockResolvedValue([block]);

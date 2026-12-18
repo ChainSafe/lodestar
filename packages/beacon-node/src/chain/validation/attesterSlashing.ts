@@ -1,4 +1,3 @@
-import {isForkPostGloas} from "@lodestar/params";
 import {
   assertValidAttesterSlashing,
   getAttesterSlashableIndices,
@@ -8,7 +7,7 @@ import {
 import {AttesterSlashing, Domain} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
-import {exceedsAttesterSlashingLimit, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
+import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
 
 export async function validateApiAttesterSlashing(
   chain: IBeaconChain,
@@ -30,13 +29,12 @@ export async function validateAttesterSlashing(
   attesterSlashing: AttesterSlashing,
   prioritizeBls = false
 ): Promise<[Domain, Domain]> {
-  // [IGNORE] Neither attestation lists more than MAX_ATTESTER_SLASHING_INDICES indices (EIP-8560), checked first
+  // [IGNORE] Attester slashings are not disabled at the current slot (EIP-8560), checked first
   if (
-    chain.opts.limitAttesterSlashingIndices !== false &&
-    isForkPostGloas(chain.config.getForkName(chain.clock.currentSlot)) &&
-    exceedsAttesterSlashingLimit(attesterSlashing)
+    chain.opts.rejectAttesterSlashings !== false &&
+    attesterSlashingsDisabledAtSlot(chain.config, chain.clock.currentSlot)
   ) {
-    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.TOO_MANY_INDICES});
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.DISABLED});
   }
 
   // [IGNORE] At least one index in the intersection of the attesting indices of each attestation has not yet been seen

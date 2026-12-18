@@ -1321,8 +1321,8 @@ export class BlockInputSync {
             this.logger.debug("Downloaded block is before finalized slot", logCtx, res.err);
             this.removeAllDescendants(block, DroppedItemReason.belowFinalized);
             return;
-          case DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES:
-            this.logger.debug("Downloaded block exceeds the attester slashing limit", logCtx, res.err);
+          case DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED:
+            this.logger.debug("Downloaded block contains attester slashings", logCtx, res.err);
             this.metrics?.blockInputSync.downloadedBlocksError.inc();
             this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
             return;
@@ -2199,14 +2199,14 @@ export class BlockInputSync {
             errorCode === DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID ||
             errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER ||
             errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
-            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
           }
           // The block matched the requested root, so every peer would serve the same invalid block
           if (
             errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
-            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
           ) {
             throw e;
           }

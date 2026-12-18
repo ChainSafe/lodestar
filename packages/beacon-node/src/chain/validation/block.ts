@@ -14,7 +14,7 @@ import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from 
 import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
-import {exceedsAttesterSlashingLimit} from "../opPools/utils.js";
+import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
 
 export type GossipBlockValidationResult = {
@@ -100,15 +100,14 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
   }
 
-  // [REJECT] No attester slashing lists more than MAX_ATTESTER_SLASHING_INDICES indices in either attestation
-  // (EIP-8560). Does not depend on the parent, so a block that can never be imported is not retained for unknown
-  // parent sync
+  // [REJECT] The block contains no attester slashings (EIP-8560). Does not depend on the parent, so a block that can
+  // never be imported is not retained for unknown parent sync
   if (
-    chain.opts.limitAttesterSlashingIndices !== false &&
-    isForkPostGloas(fork) &&
-    block.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
   ) {
-    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES});
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
   }
 
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.

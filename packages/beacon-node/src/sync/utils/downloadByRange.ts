@@ -26,7 +26,7 @@ import {LodestarError, Logger, byteArrayEquals, fromHex, prettyPrintIndices, toR
 import {BlockInputSource, DAType, IBlockInput, isBlockInputColumns} from "../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "../../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/types.js";
-import {exceedsAttesterSlashingLimit} from "../../chain/opPools/utils.js";
+import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {SeenBlockInput} from "../../chain/seenCache/seenGossipBlockInput.js";
 import {SeenPayloadEnvelopeInput} from "../../chain/seenCache/seenPayloadEnvelopeInput.js";
 import {
@@ -78,7 +78,7 @@ export type DownloadByRangeResponses = {
 
 export type DownloadAndCacheByRangeProps = DownloadByRangeRequests & {
   config: ChainForkConfig;
-  limitAttesterSlashingIndices?: boolean;
+  rejectAttesterSlashings?: boolean;
   network: INetwork;
   logger: Logger;
   peerIdStr: string;
@@ -314,7 +314,7 @@ export function cacheByRangeResponses({
 
 export async function downloadByRange({
   config,
-  limitAttesterSlashingIndices,
+  rejectAttesterSlashings,
   network,
   peerIdStr,
   batchBlocks,
@@ -352,7 +352,7 @@ export async function downloadByRange({
 
   return validateResponses({
     config,
-    limitAttesterSlashingIndices,
+    rejectAttesterSlashings,
     batchBlocks,
     blocksRequest,
     columnsRequest,
@@ -447,7 +447,7 @@ export async function requestByRange({
  */
 export async function validateResponses({
   config,
-  limitAttesterSlashingIndices,
+  rejectAttesterSlashings,
   batchBlocks,
   blocksRequest,
   columnsRequest,
@@ -462,7 +462,7 @@ export async function validateResponses({
 }: DownloadByRangeRequests &
   DownloadByRangeResponses & {
     config: ChainForkConfig;
-    limitAttesterSlashingIndices?: boolean;
+    rejectAttesterSlashings?: boolean;
     batchBlocks?: IBlockInput[];
     parentPayload?: ParentPayload;
     peerDasMetrics?: BeaconMetrics["peerDas"] | null;
@@ -494,7 +494,7 @@ export async function validateResponses({
   let warnings: DownloadByRangeError[] | null = null;
 
   if (blocksRequest) {
-    const result = validateBlockByRangeResponse(config, blocksRequest, blocks ?? [], limitAttesterSlashingIndices);
+    const result = validateBlockByRangeResponse(config, blocksRequest, blocks ?? [], rejectAttesterSlashings);
     if (result.warnings?.length) {
       warnings = result.warnings;
     }
@@ -657,7 +657,7 @@ export function validateBlockByRangeResponse(
   config: ChainForkConfig,
   blocksRequest: phase0.BeaconBlocksByRangeRequest,
   blocks: SignedBeaconBlock[],
-  limitAttesterSlashingIndices = true
+  rejectAttesterSlashings = true
 ): WarnResult<ValidatedBlock[], DownloadByRangeError> {
   const {startSlot, count} = blocksRequest;
 
@@ -723,11 +723,11 @@ export function validateBlockByRangeResponse(
     const slot = block.message.slot;
     const fork = config.getForkName(slot);
     if (
-      limitAttesterSlashingIndices &&
-      isForkPostGloas(fork) &&
-      block.message.body.attesterSlashings.some(exceedsAttesterSlashingLimit)
+      rejectAttesterSlashings &&
+      block.message.body.attesterSlashings.length > 0 &&
+      attesterSlashingsDisabledAtSlot(config, slot)
     ) {
-      throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES, slot});
+      throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot});
     }
     if (isForkPostDeneb(fork)) {
       const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
@@ -1065,7 +1065,7 @@ export enum DownloadByRangeErrorCode {
   PARENT_ROOT_MISMATCH = "DOWNLOAD_BY_RANGE_ERROR_PARENT_ROOT_MISMATCH",
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
-  ATTESTER_SLASHING_TOO_MANY_INDICES = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHING_TOO_MANY_INDICES",
+  ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHINGS_DISABLED",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1119,7 +1119,7 @@ export type DownloadByRangeErrorType =
       slot: number;
     }
   | {
-      code: DownloadByRangeErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES;
+      code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED;
       slot: number;
     }
   | {

@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
+import {ForkSeq} from "@lodestar/params";
 import {BeaconStateView} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
@@ -34,18 +34,16 @@ describe("GossipMessageValidator", () => {
 
   describe("validate attester slashing", () => {
     it.each([validateGossipAttesterSlashing, validateApiAttesterSlashing])(
-      "%p ignores an oversized proof from Gloas before touching the seen cache or verifying signatures",
+      "%p ignores attester slashings from Gloas before touching the seen cache or verifying signatures",
       async (validate) => {
-        chainStub.opts.limitAttesterSlashingIndices = true;
-        vi.spyOn(chainStub.config, "getForkName").mockReturnValue(ForkName.gloas);
+        const getForkSeq = vi.spyOn(chainStub.config, "getForkSeq").mockReturnValueOnce(ForkSeq.gloas);
         const slashing = ssz.electra.AttesterSlashing.defaultValue();
-        slashing.attestation1.attestingIndices = [0];
-        slashing.attestation2.attestingIndices = [0, 1];
 
         await expect(validate(chainStub, slashing)).rejects.toMatchObject({
           action: GossipAction.IGNORE,
-          type: {code: AttesterSlashingErrorCode.TOO_MANY_INDICES},
+          type: {code: AttesterSlashingErrorCode.DISABLED},
         });
+        expect(getForkSeq).toHaveBeenCalledWith(chainStub.clock.currentSlot);
         expect(opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
         expect(chainStub.bls.verifySignatureSets).not.toHaveBeenCalled();
       }

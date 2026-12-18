@@ -29,18 +29,15 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     vi.clearAllMocks();
   });
 
-  it("checks even later Gloas blocks of a segment for oversized attestations before BLS verification", async () => {
+  it("checks even later Gloas blocks of a segment for attester slashings before BLS verification", async () => {
     const config = createChainForkConfig({...configDef, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
     const chain = getMockedBeaconChain({config});
-    chain.opts.limitAttesterSlashingIndices = true;
+    chain.opts.rejectAttesterSlashings = true;
     const blocks = [1, 2].map((slot) => {
       const block = ssz.gloas.SignedBeaconBlock.defaultValue();
       block.message.slot = slot;
       if (slot === 2) {
-        const slashing = ssz.gloas.AttesterSlashing.defaultValue();
-        slashing.attestation1.attestingIndices = [0, 1];
-        slashing.attestation2.attestingIndices = [0];
-        block.message.body.attesterSlashings = [slashing];
+        block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
       }
       return BlockInputNoData.createFromBlock({
         block,
@@ -54,22 +51,19 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     await expect(
       verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), blocks, null, {})
     ).rejects.toMatchObject({
-      type: {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES},
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
       signedBlock: blocks[1].getBlock(),
     });
     expect(chain.regen.getPreState).not.toHaveBeenCalled();
     expect(verifyBlocksSignatures).not.toHaveBeenCalled();
   });
 
-  it("does not limit attester slashing indices before Gloas", async () => {
+  it("does not reject attester slashings before Gloas", async () => {
     const chain = getMockedBeaconChain();
-    chain.opts.limitAttesterSlashingIndices = true;
+    chain.opts.rejectAttesterSlashings = true;
     const block = ssz.electra.SignedBeaconBlock.defaultValue();
     block.message.slot = 1;
-    const slashing = ssz.electra.AttesterSlashing.defaultValue();
-    slashing.attestation1.attestingIndices = [0, 1];
-    slashing.attestation2.attestingIndices = [0];
-    block.message.body.attesterSlashings = [slashing];
+    block.message.body.attesterSlashings = [ssz.electra.AttesterSlashing.defaultValue()];
     const blockInput = BlockInputPreData.createFromBlock({
       block,
       blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
@@ -80,7 +74,7 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     });
     await expect(
       verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {})
-    ).rejects.not.toMatchObject({type: {code: BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES}});
+    ).rejects.not.toMatchObject({type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED}});
     expect(chain.regen.getPreState).toHaveBeenCalled();
   });
 

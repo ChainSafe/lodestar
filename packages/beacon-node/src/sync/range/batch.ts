@@ -885,8 +885,8 @@ function isPeerAttributableFailure(code: BlockErrorCode | PayloadErrorCode | nul
     case PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR:
     // the peer served a block we have explicitly blacklisted
     case BlockErrorCode.BLACKLISTED_BLOCK:
-    // the peer served a block over the attester slashing limit (EIP-8560)
-    case BlockErrorCode.ATTESTER_SLASHING_TOO_MANY_INDICES:
+    // the peer served a block with attester slashings while they are disabled (EIP-8560)
+    case BlockErrorCode.ATTESTER_SLASHINGS_DISABLED:
       return true;
     default:
       return false;
