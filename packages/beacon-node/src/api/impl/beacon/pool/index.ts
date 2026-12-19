@@ -390,13 +390,21 @@ export function getBeaconPoolApi({
             }
 
             failures.push({index: i, message: (e as Error).message});
-            logger.verbose(`Error on submitPayloadAttestationMessages [${i}]`, logCtx, e as Error);
+            logger.warn(`Error on submitPayloadAttestationMessages [${i}]`, logCtx, e as Error);
             if (e instanceof PayloadAttestationError && e.action === GossipAction.REJECT) {
-              chain.persistInvalidSszValue(
-                ssz.gloas.PayloadAttestationMessage,
-                payloadAttestationMessage,
-                "api_reject"
-              );
+              if (isForkPostIzar(chain.config.getForkName(payloadAttestationMessage.data.slot))) {
+                chain.persistInvalidSszValue(
+                  ssz.izar.PayloadAttestationMessage,
+                  payloadAttestationMessage as izar.PayloadAttestationMessage,
+                  "api_reject"
+                );
+              } else {
+                chain.persistInvalidSszValue(
+                  ssz.gloas.PayloadAttestationMessage,
+                  payloadAttestationMessage as gloas.PayloadAttestationMessage,
+                  "api_reject"
+                );
+              }
             }
           }
         })

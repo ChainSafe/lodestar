@@ -50,7 +50,8 @@ const PayloadAttestationListType = new ProgressiveListCompositeType(ssz.gloas.Pa
   typeName: "PayloadAttestations",
 });
 const PayloadAttestationMessageListType = ArrayOf(ssz.gloas.PayloadAttestationMessage, PTC_SIZE);
-const PayloadAttestationMessageListTypeIzar = ArrayOf(ssz.izar.PayloadAttestationMessage, PTC_SIZE_IZAR);
+// A request can hold the messages of more than one slot, bounded like those of earlier forks
+const PayloadAttestationMessageListTypeIzar = ArrayOf(ssz.izar.PayloadAttestationMessage, PTC_SIZE);
 
 type AttestationListPhase0 = ValueOf<typeof AttestationListTypePhase0>;
 type AttestationListElectra = ValueOf<typeof AttestationListTypeElectra>;
