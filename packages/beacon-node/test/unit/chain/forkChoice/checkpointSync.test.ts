@@ -8,6 +8,8 @@ import {
   BeaconStateView,
   DataAvailabilityStatus,
   IBeaconStateView,
+  computeEpochAtSlot,
+  computeStartSlotAtEpoch,
   createBeaconStateView,
 } from "@lodestar/state-transition";
 import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
@@ -16,6 +18,10 @@ import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {initializeForkChoice} from "../../../../src/chain/forkChoice/index.js";
 import {createCachedBeaconStateTest} from "../../../utils/cachedBeaconState.js";
 import {generateState} from "../../../utils/state.js";
+
+function range(from: number, to: number): number[] {
+  return Array.from({length: to - from}, (_, i) => from + i);
+}
 
 describe.each([
   {name: "proto-array", nativeForkChoice: false},
@@ -41,14 +47,18 @@ describe.each([
     return new BeaconStateView(createCachedBeaconStateTest(state, config));
   }
 
-  function initialize(anchorEpoch = 2, anchorState: IBeaconStateView = createState(anchorEpoch * SLOTS_PER_EPOCH)) {
+  function initialize(
+    anchorEpoch = 2,
+    anchorState: IBeaconStateView = createState(anchorEpoch * SLOTS_PER_EPOCH),
+    isFinalizedState = true
+  ) {
     const checkpoint = anchorState.computeAnchorCheckpoint().checkpoint;
     const forkChoice = initializeForkChoice(
       config,
       new ChainEventEmitter(),
       anchorState.slot,
       anchorState,
-      true,
+      isFinalizedState,
       {nativeForkChoice},
       (_checkpoint, state) => state.getEffectiveBalanceIncrementsZeroInactive(),
       () => null,
@@ -305,6 +315,337 @@ describe.each([
         );
       }
     });
+  });
+
+  describe.each([
+    {
+      name: "early chain finalized at genesis",
+      anchorSlot: 2 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 0,
+      justifiedEpoch: 1,
+      skippedSlots: [] as Slot[],
+      ancestorSlots: [0, ...range(1, 66)],
+      resolvedFromSlot: Number.NEGATIVE_INFINITY,
+      next: {finalizedEpoch: 1, justifiedEpoch: 2, childSlot: 3 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "early chain finalized one epoch after genesis",
+      anchorSlot: 3 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 1,
+      justifiedEpoch: 2,
+      skippedSlots: [] as Slot[],
+      ancestorSlots: [32, ...range(33, 98)],
+      next: {finalizedEpoch: 2, justifiedEpoch: 3, childSlot: 4 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "finalized and justified in the two epochs before the anchor",
+      anchorSlot: 6 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 4,
+      justifiedEpoch: 5,
+      skippedSlots: [] as Slot[],
+      // The finalized block, then every block after it
+      ancestorSlots: [128, ...range(129, 194)],
+      next: {finalizedEpoch: 5, justifiedEpoch: 6, childSlot: 7 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "earliest finalizable checkpoint and finalized checkpoint at skipped slots",
+      anchorSlot: 8 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 3,
+      justifiedEpoch: 7,
+      skippedSlots: [96, 160],
+      // The epoch 5 checkpoint block is at slot 159, so its previous dependent root is the finalized block at slot 95
+      ancestorSlots: [95, ...range(97, 160), ...range(161, 258)],
+      next: {finalizedEpoch: 5, justifiedEpoch: 8, childSlot: 9 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "finalized and justified before the earliest finalizable checkpoint's dependent root",
+      anchorSlot: 8 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 2,
+      justifiedEpoch: 3,
+      skippedSlots: [] as Slot[],
+      // The finalized and justified blocks, then every block since the dependent root of the epoch 5 checkpoint
+      ancestorSlots: [64, 96, ...range(127, 258)],
+      // Blocks between the justified block and slot 127 are not needed
+      resolvedFromSlot: 127,
+      next: {finalizedEpoch: 5, justifiedEpoch: 8, childSlot: 9 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "justified block in the finalized block's epoch and skipped anchor epoch boundaries",
+      anchorSlot: 8 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 6,
+      justifiedEpoch: 7,
+      skippedSlots: [224, 256],
+      // The justified checkpoint block is at slot 223, so its previous dependent root is below the finalized block
+      ancestorSlots: [192, ...range(193, 224), ...range(225, 256), 257],
+      next: {finalizedEpoch: 7, justifiedEpoch: 8, childSlot: 9 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "most ancestors, the earliest finalizable checkpoint block an epoch earlier",
+      anchorSlot: 10 * SLOTS_PER_EPOCH + 31,
+      finalizedEpoch: 2,
+      justifiedEpoch: 3,
+      skippedSlots: range(192, 225),
+      // The epoch 7 checkpoint block is at slot 191, so its previous dependent root is at slot 127
+      ancestorSlots: [64, 96, ...range(127, 192), ...range(225, 351)],
+      resolvedFromSlot: 127,
+      next: {finalizedEpoch: 7, justifiedEpoch: 10, childSlot: 11 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "anchor block before the state slot",
+      anchorSlot: 8 * SLOTS_PER_EPOCH - 3,
+      stateSlot: 8 * SLOTS_PER_EPOCH + 5,
+      finalizedEpoch: 6,
+      justifiedEpoch: 7,
+      skippedSlots: [] as Slot[],
+      ancestorSlots: [192, ...range(193, 253)],
+      next: {finalizedEpoch: 7, justifiedEpoch: 8, childSlot: 9 * SLOTS_PER_EPOCH},
+    },
+    {
+      name: "finalized block older than the state's block roots",
+      anchorSlot: SLOTS_PER_HISTORICAL_ROOT + 9 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 2,
+      justifiedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 8,
+      skippedSlots: [] as Slot[],
+      // The finalized block keeps its checkpoint slot, then every block since the dependent root of the epoch A-3
+      // checkpoint
+      ancestorSlots: [
+        64,
+        ...range(SLOTS_PER_HISTORICAL_ROOT + 5 * SLOTS_PER_EPOCH - 1, SLOTS_PER_HISTORICAL_ROOT + 290),
+      ],
+      resolvedFromSlot: SLOTS_PER_HISTORICAL_ROOT + 5 * SLOTS_PER_EPOCH - 1,
+      next: {
+        finalizedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 6,
+        justifiedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 9,
+        childSlot: SLOTS_PER_HISTORICAL_ROOT + 10 * SLOTS_PER_EPOCH,
+      },
+    },
+    {
+      name: "recent finalized checkpoint whose block is older than the state's block roots",
+      anchorSlot: SLOTS_PER_HISTORICAL_ROOT + 44 * SLOTS_PER_EPOCH - 1,
+      stateSlot: SLOTS_PER_HISTORICAL_ROOT + 44 * SLOTS_PER_EPOCH,
+      finalizedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 42,
+      justifiedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 43,
+      // The finalized block is at slot 63, then no block until the slot after the finalized checkpoint's
+      skippedSlots: range(64, SLOTS_PER_HISTORICAL_ROOT + 42 * SLOTS_PER_EPOCH + 1),
+      // The finalized block is at the lowest slot the block roots hold, an upper bound and an epoch start
+      ancestorSlots: [
+        44 * SLOTS_PER_EPOCH,
+        ...range(
+          SLOTS_PER_HISTORICAL_ROOT + 42 * SLOTS_PER_EPOCH + 1,
+          SLOTS_PER_HISTORICAL_ROOT + 44 * SLOTS_PER_EPOCH - 1
+        ),
+      ],
+      resolvedFromSlot: 44 * SLOTS_PER_EPOCH,
+      next: {
+        finalizedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 43,
+        justifiedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 44,
+        childSlot: SLOTS_PER_HISTORICAL_ROOT + 45 * SLOTS_PER_EPOCH,
+      },
+    },
+    {
+      name: "justified checkpoint whose block is older than the state's block roots",
+      anchorSlot: SLOTS_PER_HISTORICAL_ROOT + 44 * SLOTS_PER_EPOCH - 1,
+      stateSlot: SLOTS_PER_HISTORICAL_ROOT + 44 * SLOTS_PER_EPOCH,
+      finalizedEpoch: 1,
+      justifiedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 42,
+      // The justified block is at slot 127, then no block until the slot after the justified checkpoint's
+      skippedSlots: range(128, SLOTS_PER_HISTORICAL_ROOT + 42 * SLOTS_PER_EPOCH + 1),
+      // The finalized block keeps its checkpoint slot and the justified block the lowest slot the block roots hold,
+      // both upper bounds
+      ancestorSlots: [
+        32,
+        44 * SLOTS_PER_EPOCH,
+        ...range(
+          SLOTS_PER_HISTORICAL_ROOT + 42 * SLOTS_PER_EPOCH + 1,
+          SLOTS_PER_HISTORICAL_ROOT + 44 * SLOTS_PER_EPOCH - 1
+        ),
+      ],
+      resolvedFromSlot: 44 * SLOTS_PER_EPOCH,
+      next: {
+        finalizedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 42,
+        justifiedEpoch: SLOTS_PER_HISTORICAL_ROOT / SLOTS_PER_EPOCH + 44,
+        childSlot: SLOTS_PER_HISTORICAL_ROOT + 45 * SLOTS_PER_EPOCH,
+      },
+    },
+  ])(
+    "unfinalized anchor, $name",
+    ({
+      anchorSlot,
+      stateSlot = anchorSlot,
+      finalizedEpoch,
+      justifiedEpoch,
+      skippedSlots,
+      ancestorSlots,
+      resolvedFromSlot = 0,
+      next,
+    }) => {
+      const skipped = new Set(skippedSlots);
+      const blockSlotAt = (slot: Slot): Slot => {
+        while (skipped.has(slot)) slot--;
+        return slot;
+      };
+      const anchorHeader: phase0.BeaconBlockHeader = {
+        ...ssz.phase0.BeaconBlockHeader.defaultValue(),
+        slot: anchorSlot,
+        // A non-zero state root keeps the anchor root independent of the state
+        stateRoot: new Uint8Array(32).fill(0xaa),
+      };
+      const rootAt = (slot: Slot): Uint8Array => {
+        if (stateSlot !== anchorSlot && slot >= anchorSlot)
+          return ssz.phase0.BeaconBlockHeader.hashTreeRoot(anchorHeader);
+        const root = new Uint8Array(32).fill(0xee);
+        root[0] = blockSlotAt(slot) & 0xff;
+        root[1] = blockSlotAt(slot) >> 8;
+        return root;
+      };
+      const checkpointAt = (epoch: number): phase0.Checkpoint => ({epoch, root: rootAt(epoch * SLOTS_PER_EPOCH)});
+      const dependentSlotOf = (slot: Slot, epochDifference: EpochDifference): Slot =>
+        computeStartSlotAtEpoch(computeEpochAtSlot(slot) - epochDifference) - 1;
+      const dependentRootOf = (slot: Slot, epochDifference: EpochDifference): RootHex =>
+        // Spec-wise the shuffling of the first two epochs is decided by the genesis block
+        toRootHex(rootAt(Math.max(0, dependentSlotOf(slot, epochDifference))));
+
+      anchorHeader.parentRoot = rootAt(anchorSlot - 1);
+
+      function initializeUnfinalized() {
+        const anchorState = createState(stateSlot, checkpointAt(justifiedEpoch), checkpointAt(finalizedEpoch));
+        for (let slot = Math.max(0, stateSlot - SLOTS_PER_HISTORICAL_ROOT); slot < stateSlot; slot++) {
+          anchorState.cachedState.blockRoots.set(slot % SLOTS_PER_HISTORICAL_ROOT, rootAt(slot));
+        }
+        if (stateSlot === anchorSlot) {
+          anchorState.cachedState.latestBlockHeader.parentRoot = rootAt(anchorSlot - 1);
+        } else {
+          anchorState.cachedState.latestBlockHeader = ssz.phase0.BeaconBlockHeader.toViewDU(anchorHeader);
+        }
+        return initialize(undefined, anchorState, false).forkChoice;
+      }
+
+      it("holds every ancestor a dependent root can be asked for", () => {
+        const forkChoice = initializeUnfinalized();
+        const blocks = forkChoice.forwarditerateAncestorBlocks();
+        expect(blocks.slice(0, -1).map((block) => block.slot)).toEqual(ancestorSlots);
+        expect(blocks.slice(0, -1).map((block) => block.blockRoot)).toEqual(
+          ancestorSlots.map((slot) => toRootHex(rootAt(slot)))
+        );
+        // The finalized block resolves from its own fields and the record read from the anchor state
+        for (const block of blocks) {
+          for (const epochDifference of [EpochDifference.current, EpochDifference.previous]) {
+            if (dependentSlotOf(block.slot, epochDifference) < resolvedFromSlot) continue;
+            expect(
+              forkChoice.getDependentRoot(block, epochDifference),
+              `slot ${block.slot} epochDifference ${epochDifference}`
+            ).toBe(dependentRootOf(block.slot, epochDifference));
+          }
+        }
+      });
+
+      it("keeps the real target root of blocks that current attestations can vote for", () => {
+        const forkChoice = initializeUnfinalized();
+        const anchorEpoch = computeEpochAtSlot(stateSlot);
+        for (const block of forkChoice.forwarditerateAncestorBlocks().slice(0, -1)) {
+          const epoch = computeEpochAtSlot(block.slot);
+          if (epoch < anchorEpoch - 1) continue;
+          expect(block.targetRoot, `slot ${block.slot}`).toBe(toRootHex(rootAt(computeStartSlotAtEpoch(epoch))));
+        }
+      });
+
+      it("resolves the dependent roots of the first checkpoint finalized after the anchor", () => {
+        const forkChoice = initializeUnfinalized();
+        const nextFinalized = checkpointAt(next.finalizedEpoch);
+        const finalizedBlock = forkChoice.getBlockDefaultStatus(nextFinalized.root);
+        if (finalizedBlock === null) throw Error("No next finalized block");
+
+        const anchorRoot = forkChoice.getHead().blockRoot;
+        const state = createState(next.childSlot, checkpointAt(next.justifiedEpoch), nextFinalized);
+        const block = {
+          ...ssz.phase0.BeaconBlock.defaultValue(),
+          slot: next.childSlot,
+          parentRoot: fromHex(anchorRoot),
+          stateRoot: state.hashTreeRoot(),
+        };
+        forkChoice.updateTime(next.childSlot);
+        const child = forkChoice.onBlock(
+          block,
+          state,
+          0,
+          0,
+          next.childSlot,
+          ExecutionStatus.PreMerge,
+          DataAvailabilityStatus.PreData
+        );
+        expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(toRootHex(nextFinalized.root));
+
+        for (const pruned of [false, true]) {
+          if (pruned) forkChoice.prune(toRootHex(nextFinalized.root));
+          for (const epochDifference of [EpochDifference.current, EpochDifference.previous]) {
+            // Pruning drops the genesis block, which getDependentRoot needs for the first two epochs
+            if (pruned && dependentSlotOf(finalizedBlock.slot, epochDifference) < 0) continue;
+            if (dependentSlotOf(finalizedBlock.slot, epochDifference) < resolvedFromSlot) continue;
+            expect(
+              forkChoice.getDependentRoot(finalizedBlock, epochDifference),
+              `epochDifference ${epochDifference} pruned ${pruned}`
+            ).toBe(dependentRootOf(finalizedBlock.slot, epochDifference));
+          }
+          expect(forkChoice.getDependentRoot(child, EpochDifference.previous), `child pruned ${pruned}`).toBe(
+            dependentRootOf(next.childSlot, EpochDifference.previous)
+          );
+        }
+      });
+    }
+  );
+
+  it("resolves genesis dependent roots from a state whose finalized checkpoint is the genesis zero root", () => {
+    const stateSlot = 2 * SLOTS_PER_EPOCH + 2;
+    const rootAt = (slot: Slot): Uint8Array => {
+      const root = new Uint8Array(32).fill(0xee);
+      root[0] = slot & 0xff;
+      root[1] = slot >> 8;
+      return root;
+    };
+    // A real chain keeps the zero root in its finalized checkpoint until it finalizes epoch 1 or later
+    const anchorState = createState(
+      stateSlot,
+      {epoch: 1, root: rootAt(SLOTS_PER_EPOCH)},
+      ssz.phase0.Checkpoint.defaultValue()
+    );
+    for (let slot = 0; slot < stateSlot; slot++) {
+      anchorState.cachedState.blockRoots.set(slot, rootAt(slot));
+    }
+    anchorState.cachedState.latestBlockHeader.parentRoot = rootAt(stateSlot - 1);
+    const {forkChoice} = initialize(undefined, anchorState, false);
+
+    const head = forkChoice.getHead();
+    expect(forkChoice.getDependentRoot(head, EpochDifference.previous)).toBe(toRootHex(rootAt(SLOTS_PER_EPOCH - 1)));
+    expect(forkChoice.getDependentRoot(head, EpochDifference.current)).toBe(toRootHex(rootAt(2 * SLOTS_PER_EPOCH - 1)));
+    const epoch1Block = forkChoice.getBlockDefaultStatus(rootAt(SLOTS_PER_EPOCH + 8));
+    if (epoch1Block === null) throw Error("No epoch 1 block");
+    // Attestations of epoch 1 are still valid gossip in the anchor epoch and need the genesis decision root
+    expect(forkChoice.getDependentRoot(epoch1Block, EpochDifference.previous)).toBe(toRootHex(rootAt(0)));
+    expect(forkChoice.getDependentRoot(epoch1Block, EpochDifference.current)).toBe(
+      toRootHex(rootAt(SLOTS_PER_EPOCH - 1))
+    );
+  });
+
+  it("starts from an unfinalized genesis anchor advanced through an empty epoch", () => {
+    const anchorState = createState(SLOTS_PER_EPOCH);
+    const genesisHeader = {...ssz.phase0.BeaconBlockHeader.defaultValue(), stateRoot: new Uint8Array(32).fill(0xaa)};
+    anchorState.cachedState.latestBlockHeader = ssz.phase0.BeaconBlockHeader.toViewDU(genesisHeader);
+    const genesisRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisHeader);
+    for (let slot = 0; slot < SLOTS_PER_EPOCH; slot++) {
+      anchorState.cachedState.blockRoots.set(slot, genesisRoot);
+    }
+    const {forkChoice} = initialize(undefined, anchorState, false);
+
+    const head = forkChoice.getHead();
+    expect(head.slot).toBe(0);
+    expect(head.blockRoot).toBe(toRootHex(genesisRoot));
+    expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(head.blockRoot);
+    expect(forkChoice.forwarditerateAncestorBlocks().map((block) => block.blockRoot)).toEqual([head.blockRoot]);
+    for (const epochDifference of [EpochDifference.current, EpochDifference.previous]) {
+      expect(forkChoice.getDependentRoot(head, epochDifference), `epochDifference ${epochDifference}`).toBe(
+        head.blockRoot
+      );
+    }
   });
 
   it("initializes when the anchor state no longer holds the dependent roots", () => {
