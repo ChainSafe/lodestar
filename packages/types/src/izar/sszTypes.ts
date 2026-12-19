@@ -431,7 +431,7 @@ export const BeaconState = new ProgressiveContainerType(
     coreEntryBalance: UintNum64,
   },
   // [Modified in PQ:EIP8205:EIP8390:EIP8530:EIP8558] gaps keep the surviving generalized indices stable
-  activeFields(53, [8, 9, 10, 22, 23, 28, 46, 47, 50]),
+  activeFields(52, [8, 9, 10, 22, 23, 28, 46, 47]),
   {typeName: "BeaconState", jsonCase: "eth2"}
 );
 
