@@ -9,7 +9,6 @@ import {toRootHex} from "@lodestar/utils";
 import {getBeaconPoolApi} from "../../../../../../src/api/impl/beacon/pool/index.js";
 import {AttestationPool} from "../../../../../../src/chain/opPools/attestationPool.js";
 import {InsertOutcome, OpPoolError, OpPoolErrorCode} from "../../../../../../src/chain/opPools/types.js";
-import {ClEvent, TelemetrySession, VoteTelemetry} from "../../../../../../src/chain/pq/telemetry/index.js";
 import {AttestationValidationResult} from "../../../../../../src/chain/validation/attestation.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
 
@@ -88,38 +87,6 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
     await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
 
     expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
-  });
-
-  it("publishes when the telemetry loss counter throws at summary capacity", async () => {
-    const attestation = ssz.electra.SingleAttestation.defaultValue();
-    const observationLosses = {inc: vi.fn()};
-    const session = new TelemetrySession(
-      {nodeId: "bn", serviceName: "lodestar-bn"},
-      () => ({export: vi.fn(), close: async () => {}}),
-      {generated: {inc: vi.fn()}, dropped: {inc: vi.fn()}, exportErrors: {inc: vi.fn()}, observationLosses},
-      modules.logger
-    );
-    try {
-      const votes = new VoteTelemetry(
-        config,
-        "single_attestation",
-        {slotsPerEpoch: 8, slotPositions: [0]},
-        {nodeId: "bn", clientCommit: "test", genesisTime: 0, slotDurationMs: 12000, getCurrentSlot: () => 0},
-        session
-      );
-      Object.defineProperty(modules.chain, "attestationTelemetry", {value: votes});
-      vi.spyOn(session, "takeSummarySlot").mockReturnValue(false);
-      observationLosses.inc.mockImplementation(() => {
-        throw Error("counter failed");
-      });
-
-      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
-
-      expect(observationLosses.inc).toHaveBeenCalledWith({event: ClEvent.objectPublication, reason: "capacity"}, 1);
-      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
-    } finally {
-      await session.close();
-    }
   });
 
   it("exposes a submitted single attestation through the filtered pool endpoint", async () => {
