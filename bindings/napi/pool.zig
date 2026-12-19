@@ -10,8 +10,10 @@ const TrackedAllocator = @import("tracked_allocator.zig");
 const allocator = std.heap.page_allocator;
 
 const pool_size_environment_variable = "LODESTAR_Z_NODE_POOL_CAPACITY";
-// Arbitrary limit to avoid excessive memory usage.
-const default_pool_size: u32 = 10_000_000;
+// Room for the Izar upgrade at mainnet size, which builds the new validator tree next to the old one: about 12M nodes
+// with 2.4M validators and 1M registrations. A node takes memory only once used, apart from 4 bytes of state
+// written at start.
+const default_pool_size: u32 = 16_000_000;
 
 const PoolRc = RefCount(Owner);
 

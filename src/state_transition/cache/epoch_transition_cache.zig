@@ -469,6 +469,12 @@ pub fn deinitReusedEpochTransitionCache() void {
     }
 }
 
+/// Drops this thread's reference to the validators tree of the last epoch transition. A fork upgrade that rewrites
+/// every validator record would otherwise keep the whole old tree alive until the next epoch transition.
+pub fn releaseReusedValidatorTree() void {
+    if (_reused_cache) |cache| cache.validator_flat_cache.invalidate();
+}
+
 /// Borrows thread-local buffers. Callers must serialize cache lifetimes within each thread from
 /// `init` through `deinit` and exclude `deinitReusedEpochTransitionCache` throughout.
 pub const EpochTransitionCache = struct {

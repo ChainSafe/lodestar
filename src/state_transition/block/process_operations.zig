@@ -143,7 +143,7 @@ pub fn processOperations(
         );
     }
 
-    // [Modified in PQ:EIP8531] Izar takes voluntary exits as execution layer requests
+    // [Modified in Izar:EIP8530:EIP8531] Izar blocks carry no voluntary exits, BLS changes or payload attestations
     if (comptime fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {
@@ -156,7 +156,6 @@ pub fn processOperations(
         );
     }
 
-    // [Modified in PQ:EIP8530] Izar removes BLS to execution changes
     if (comptime fork.gte(.capella) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
@@ -169,7 +168,6 @@ pub fn processOperations(
         );
     }
 
-    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
     if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
         for (body.inner.payload_attestations.items, 0..) |*attestation, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=payload_attestations index={d}", .{i});

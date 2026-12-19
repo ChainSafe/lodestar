@@ -1770,27 +1770,20 @@ pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.
     };
 }
 
-/// Reads the PTC of `slot_value` into `out` and returns the part it fills: Izar has fewer members.
-fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: u64, out: *[preset.PTC_SIZE]u64) ![]u64 {
+/// Writes the committee to the front of `out` and returns it: `PTC_SIZE` members, `PTC_SIZE_IZAR` from Izar
+fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: u64, out: *[preset.PTC_SIZE]u64) ![]const u64 {
     const epoch_value = st.computeEpochAtSlot(slot_value);
     const current_epoch = cached_state.epoch_cache.epoch;
     if (epoch_value < cached_state.config.chain.GLOAS_FORK_EPOCH) return error.EpochBeforeGloas;
     if (epoch_value + 1 < current_epoch or epoch_value > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.EpochOutOfRange;
     const epoch_offset = epoch_value + 1 - current_epoch;
-    const position = epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH;
     switch (cached_state.state.*) {
-        inline .gloas, .heze => |state| {
+        inline .gloas, .heze, .izar => |state, f| {
             var window = try state.getReadonly("ptc_window");
-            var committee = try window.getReadonly(position);
-            try committee.toValue(cached_state.allocator, out);
-            return out[0..];
-        },
-        .izar => |state| {
-            var window = try state.getReadonly("ptc_window");
-            var committee = try window.getReadonly(position);
-            const members = out[0..preset.PTC_SIZE_IZAR];
-            try committee.toValue(cached_state.allocator, members);
-            return members;
+            var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
+            const committee_out = out[0..ForkTypes(f).PayloadTimelinessCommittee.length];
+            try committee.toValue(cached_state.allocator, committee_out);
+            return committee_out;
         },
         else => return error.InvalidAtFork,
     }

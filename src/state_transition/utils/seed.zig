@@ -135,13 +135,15 @@ pub fn getSeed(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, 
     Sha256.hash(buffer[0..], out, .{});
 }
 
-/// [Modified in PQ:EIP8530] Izar draws `PTC_SIZE_IZAR` members.
+/// [Modified in Izar] Izar draws `PTC_SIZE_IZAR` members.
 pub fn ptcSize(comptime fork: ForkSeq) usize {
     return if (comptime fork.gte(.izar)) preset.PTC_SIZE_IZAR else preset.PTC_SIZE;
 }
 
 fn PtcSlots(comptime ptc_size: usize) type {
     return struct {
+        const Self = @This();
+
         epoch_seed: [32]u8,
         start_slot: u64,
         shuffling: []const u32,
@@ -150,7 +152,7 @@ fn PtcSlots(comptime ptc_size: usize) type {
         out: *[preset.SLOTS_PER_EPOCH][ptc_size]ValidatorIndex,
         errors: *[preset.SLOTS_PER_EPOCH]?CommitteeIndicesError,
 
-        fn computeSlot(self: *const @This(), i: usize) void {
+        fn computeSlot(self: *const Self, i: usize) void {
             var seed_input: [40]u8 = undefined;
             @memcpy(seed_input[0..32], &self.epoch_seed);
             std.mem.writeInt(u64, seed_input[32..][0..8], self.start_slot + i, .little);
@@ -189,7 +191,8 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
     try getSeed(fork, state, epoch, c.DOMAIN_PTC_ATTESTER, &epoch_seed);
     var result: [preset.SLOTS_PER_EPOCH][ptcSize(fork)]ValidatorIndex = undefined;
     var errors: [preset.SLOTS_PER_EPOCH]?CommitteeIndicesError = @splat(null);
-    const slots: PtcSlots(ptcSize(fork)) = .{
+    const Slots = PtcSlots(ptcSize(fork));
+    const slots: Slots = .{
         .epoch_seed = epoch_seed,
         .start_slot = computeStartSlotAtEpoch(epoch),
         .shuffling = shuffling.shuffling,
@@ -199,7 +202,7 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
         .errors = &errors,
     };
     var group: std.Io.Group = .init;
-    for (0..preset.SLOTS_PER_EPOCH) |i| group.async(io, PtcSlots(ptcSize(fork)).computeSlot, .{ &slots, i });
+    for (0..preset.SLOTS_PER_EPOCH) |i| group.async(io, Slots.computeSlot, .{ &slots, i });
     try group.await(io);
     for (errors) |maybe_err| if (maybe_err) |err| return err;
     return result;

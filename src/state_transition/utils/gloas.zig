@@ -243,9 +243,9 @@ pub fn isParentBlockFull(comptime fork: ForkSeq, state: *BeaconState(fork)) !boo
     return std.mem.eql(u8, bid_block_hash, latest_block_hash);
 }
 
-/// The PTC window type of `fork`, also for the Fulu state that the Gloas upgrade fills one for
-fn PtcWindowAt(comptime fork: ForkSeq) type {
-    return if (comptime fork.gte(.izar)) ct.izar.PtcWindow else ct.gloas.PtcWindow;
+/// The window of the state that the upgrade of a `fork` state creates
+fn PtcWindow(comptime fork: ForkSeq) type {
+    return if (fork.gte(.izar)) ct.izar.PtcWindow else ct.gloas.PtcWindow;
 }
 
 pub fn initializePtcWindow(
@@ -255,8 +255,8 @@ pub fn initializePtcWindow(
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     diag: ?*Diagnostics,
-) !PtcWindowAt(fork).Type {
-    var window = PtcWindowAt(fork).default_value;
+) !PtcWindow(fork).Type {
+    var window = PtcWindow(fork).default_value;
     const current_epoch = computeEpochAtSlot(try state.slot());
     for (0..1 + preset.MIN_SEED_LOOKAHEAD) |epoch_offset| {
         const epoch = current_epoch + epoch_offset;
