@@ -279,7 +279,7 @@ describe("chain / validation / aggregateAndProof", () => {
           attestation: null,
           serializedData,
           attSlot: stateSlot,
-          attDataBase64: getAttDataFromSingleAttestationSerialized(serializedData) as string,
+          attDataBase64: getAttDataFromSingleAttestationSerialized(ForkName.gloas, serializedData) as string,
           subnet: state.epochCtx.computeSubnetForSlot(stateSlot, committeeIndex),
         },
       ]);
