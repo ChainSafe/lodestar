@@ -29,6 +29,7 @@ import {
   blindedOrFullBlockHashTreeRoot,
   computeDomain,
   computeEpochAtSlot,
+  computeProofChunksRoot,
   computeSigningRoot,
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
@@ -198,6 +199,8 @@ export const MAX_BUILDER_BOOST_FACTOR = 2n ** 64n - 1n;
 const XMSS_SIGNABLE_MESSAGE_TYPES = new Set<SignableMessageType>([
   SignableMessageType.BLOCK_V2,
   SignableMessageType.ATTESTATION,
+  // [New in PQ:EIP8530] the WOOF header of an aggregate
+  SignableMessageType.AGGREGATE_AND_PROOF_V2,
   SignableMessageType.EXECUTION_PAYLOAD_ENVELOPE,
   SignableMessageType.PAYLOAD_ATTESTATION_MESSAGE,
   SignableMessageType.PROPOSER_PREFERENCES,
@@ -890,6 +893,41 @@ export class ValidatorStore {
 
     return {
       message: aggregateAndProof,
+      signature: await this.getSignature(duty.pubkey, signingRoot, signingSlot, signableMessage),
+    };
+  }
+
+  /**
+   * [New in PQ:EIP8530] From Izar an aggregator signs a WOOF header (EIP-8529): its aggregate and the root of its
+   * proof's chunks, under the domain and at a leaf as an `AggregateAndProof`
+   */
+  async signPqAggregateHeader(
+    duty: routes.validator.AttesterDuty,
+    aggregate: izar.AggregatedAttestation
+  ): Promise<izar.SignedAggregateHeader> {
+    const {data} = aggregate.aggregate;
+    this.validateAttestationDuty(duty, data);
+
+    this.assertDoppelgangerSafe(duty.pubkey);
+
+    const header: izar.AggregateHeader = {
+      aggregatorIndex: duty.validatorIndex,
+      aggregate: aggregate.aggregate,
+      proofChunksRoot: computeProofChunksRoot(aggregate.proof),
+    };
+
+    const signingSlot = data.slot;
+    const domain = this.config.getDomain(signingSlot, DOMAIN_AGGREGATE_AND_PROOF);
+    const signingRoot = computeSigningRoot(ssz.izar.AggregateHeader, header, domain);
+
+    // Only local leanXMSS keys sign it, no remote signer reads this
+    const signableMessage = {
+      type: SignableMessageType.AGGREGATE_AND_PROOF_V2,
+      data: header,
+    } as unknown as SignableMessage;
+
+    return {
+      message: header,
       signature: await this.getSignature(duty.pubkey, signingRoot, signingSlot, signableMessage),
     };
   }

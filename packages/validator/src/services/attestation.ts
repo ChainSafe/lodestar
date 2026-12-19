@@ -1,8 +1,8 @@
-import {ApiClient} from "@lodestar/api";
+import {ApiClient, HttpStatusCode} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {ForkName, isForkPostElectra, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
 import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
-import {SignedAggregateAndProof, SingleAttestation, Slot, phase0, ssz} from "@lodestar/types";
+import {Attestation, SignedAggregateAndProof, SingleAttestation, Slot, izar, phase0, ssz} from "@lodestar/types";
 import {prettyBytes, sleep, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
@@ -95,8 +95,9 @@ export class AttestationService {
       // Step 1. Mutate, and sign `Attestation` for each validator. Then publish all `Attestations` in one go
       await this.signAndPublishAttestations(fork, slot, attestationNoCommittee, duties);
 
-      // Attestations are not aggregated from Izar on
+      // [Modified in PQ:EIP8530] From Izar the aggregators of a committee take turns
       if (isForkPostIzar(fork)) {
+        await this.produceAndPublishStaggeredAggregates(fork, slot, attestationNoCommittee, duties, signal);
         return;
       }
 
@@ -202,6 +203,39 @@ export class AttestationService {
   }
 
   /**
+   * From Izar the aggregators of a committee take turns, each publishing when the aggregate of its position in the
+   * aggregation committee is due. Of this client's aggregators of a committee only the first aggregates: its
+   * aggregate is the first a proposer can include.
+   *
+   * https://github.com/ethereum/consensus-specs/blob/4aa9b2e5dcb4062f6314ec48a780c80ff5673287/specs/_features/pq/validator.md#broadcast-aggregate
+   */
+  private async produceAndPublishStaggeredAggregates(
+    fork: ForkName,
+    slot: Slot,
+    attestation: phase0.AttestationData,
+    duties: AttDutyAndProof[],
+    signal: AbortSignal
+  ): Promise<void> {
+    await Promise.all(
+      Array.from(groupAttDutiesByCommitteeIndex(duties).entries()).map(async ([index, dutiesSameCommittee]) => {
+        let first: AttDutyAndProof | null = null;
+        for (const dutyAndProof of dutiesSameCommittee) {
+          if (dutyAndProof.selectionProof === null) continue;
+          if (first === null || dutyAndProof.duty.aggregatorPosition < first.duty.aggregatorPosition) {
+            first = dutyAndProof;
+          }
+        }
+        if (first === null) return;
+
+        const aggregateDueMs = this.config.getAggregateDueMs(fork, first.duty.aggregatorPosition);
+        await sleep(aggregateDueMs - this.clock.msFromSlot(slot), signal);
+        this.metrics?.attesterStepCallProduceAggregate.observe(this.clock.secFromSlot(slot) - aggregateDueMs / 1000);
+        await this.produceAndPublishAggregates(fork, attestation, index, [first], aggregateDueMs);
+      })
+    );
+  }
+
+  /**
    * Performs the second step of the attesting process: downloading an aggregated `Attestation`,
    * converting it into a `SignedAggregateAndProof` and returning it to the BN.
    *
@@ -215,7 +249,8 @@ export class AttestationService {
     fork: ForkName,
     attestation: phase0.AttestationData,
     committeeIndex: number,
-    duties: AttDutyAndProof[]
+    duties: AttDutyAndProof[],
+    aggregateDueMs = this.config.getAggregateDueMs(fork)
   ): Promise<void> {
     const logCtx = {slot: attestation.slot, index: committeeIndex};
 
@@ -225,15 +260,27 @@ export class AttestationService {
     }
 
     this.logger.verbose("Aggregating attestations", logCtx);
-    const aggregate = (
-      await this.api.validator.getAggregatedAttestationV2({
-        attestationDataRoot: ssz.phase0.AttestationData.hashTreeRoot(attestation),
-        slot: attestation.slot,
-        committeeIndex,
-      })
-    ).value();
-    const participants = aggregate.aggregationBits.getTrueBitIndexes().length;
+    const res = await this.api.validator.getAggregatedAttestationV2({
+      attestationDataRoot: ssz.phase0.AttestationData.hashTreeRoot(attestation),
+      slot: attestation.slot,
+      committeeIndex,
+    });
+    // From Izar the beacon node has none for an aggregator whose attesters are all in an aggregate it has seen
+    if (isForkPostIzar(fork) && res.status === HttpStatusCode.NOT_FOUND) {
+      this.logger.debug("No aggregate to publish", {...logCtx, reason: res.error()?.message});
+      return;
+    }
+    const aggregateOrProven = res.value();
+    const participants = (
+      "proof" in aggregateOrProven ? aggregateOrProven.aggregate : aggregateOrProven
+    ).aggregationBits.getTrueBitIndexes().length;
     this.metrics?.numParticipantsInAggregate.observe(participants);
+
+    if ("proof" in aggregateOrProven) {
+      await this.signAndPublishPqAggregates(aggregateOrProven, duties, {...logCtx, participants}, aggregateDueMs);
+      return;
+    }
+    const aggregate = aggregateOrProven as Attestation;
 
     const signedAggregateAndProofs: SignedAggregateAndProof[] = [];
 
@@ -255,7 +302,7 @@ export class AttestationService {
     );
 
     this.metrics?.attesterStepCallPublishAggregate.observe(
-      this.clock.secFromSlot(attestation.slot) - this.config.getAggregateDueMs(fork) / 1000
+      this.clock.secFromSlot(attestation.slot) - aggregateDueMs / 1000
     );
 
     if (signedAggregateAndProofs.length > 0) {
@@ -269,6 +316,46 @@ export class AttestationService {
         this.metrics?.publishedAggregates.inc(signedAggregateAndProofs.length);
       } catch (e) {
         this.logger.error("Error publishing aggregateAndProofs", logCtx, e as Error);
+      }
+    }
+  }
+
+  /**
+   * From Izar an aggregator signs a header committing to the chunks of the proof, and the beacon node gets the proof
+   * along with it to disseminate in chunks over waggle (WOOF, EIP-8529)
+   */
+  private async signAndPublishPqAggregates(
+    aggregate: izar.AggregatedAttestation,
+    duties: AttDutyAndProof[],
+    logCtx: {slot: Slot; index: number; participants: number},
+    aggregateDueMs: number
+  ): Promise<void> {
+    const signedPqAggregates: izar.SignedPqAggregate[] = [];
+
+    await Promise.all(
+      duties.map(async ({duty, selectionProof}) => {
+        const logCtxValidator = {...logCtx, validatorIndex: duty.validatorIndex};
+        try {
+          if (selectionProof !== null) {
+            const signedAggregateHeader = await this.validatorStore.signPqAggregateHeader(duty, aggregate);
+            signedPqAggregates.push({signedAggregateHeader, proof: aggregate.proof});
+            this.logger.debug("Signed aggregate header", logCtxValidator);
+          }
+        } catch (e) {
+          this.logger.error("Error signing aggregate header", logCtxValidator, e as Error);
+        }
+      })
+    );
+
+    this.metrics?.attesterStepCallPublishAggregate.observe(this.clock.secFromSlot(logCtx.slot) - aggregateDueMs / 1000);
+
+    if (signedPqAggregates.length > 0) {
+      try {
+        (await this.api.validator.publishPqAggregates({signedPqAggregates})).assertOk();
+        this.logger.info("Published aggregate headers", {...logCtx, count: signedPqAggregates.length});
+        this.metrics?.publishedAggregates.inc(signedPqAggregates.length);
+      } catch (e) {
+        this.logger.error("Error publishing aggregate headers", logCtx, e as Error);
       }
     }
   }

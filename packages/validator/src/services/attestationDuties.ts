@@ -435,9 +435,10 @@ export class AttestationDutiesService {
   }
 
   private async getDutyAndProof(duty: routes.validator.AttesterDuty): Promise<AttDutyAndProof> {
-    // Attestations are not aggregated from Izar on
+    // [Modified in PQ:EIP8530] From Izar the state names each committee's aggregators, and the duty says whether this
+    // is one. It has no selection proof: an empty one marks it as an aggregator.
     if (isForkPostIzar(this.config.getForkName(duty.slot))) {
-      return {duty, selectionProof: null};
+      return {duty, selectionProof: duty.isAggregator ? new Uint8Array(0) : null};
     }
 
     const selectionProof = await this.validatorStore.signAttestationSelectionProof(duty.pubkey, duty.slot);
