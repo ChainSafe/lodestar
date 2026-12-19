@@ -1,10 +1,12 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {ForkName, SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
-import {computeTimeAtSlot, isStatePostIzar} from "@lodestar/state-transition";
+import {computeEpochAtSlot, computeTimeAtSlot} from "@lodestar/state-transition";
 import {CommitteeIndex, Slot, ValidatorIndex} from "@lodestar/types";
 import {Logger, MapDef, isErrorAborted, sleep} from "@lodestar/utils";
 import {ClockEvent} from "../../util/clock.js";
 import {IBeaconChain} from "../interface.js";
+import {RegenCaller} from "../regen/index.js";
+import {getAggregationCommitteeAtSlot} from "./index.js";
 
 /** A validator client names its aggregators for the current epoch and the next */
 const MAX_SLOTS_AHEAD = 2 * SLOTS_PER_EPOCH;
@@ -68,18 +70,21 @@ export class PqAggregationScheduler {
     committeeIndex: CommitteeIndex,
     validatorIndices: Set<ValidatorIndex>
   ): Promise<void> {
-    const state = this.chain.getHeadState();
-    if (!isStatePostIzar(state)) return;
-    const position = state
-      .getAggregationCommittee(slot, committeeIndex)
-      .findIndex((validatorIndex) => validatorIndices.has(validatorIndex));
+    // Across the fork the head state is not Izar's until an Izar block is imported
+    const aggregators = await getAggregationCommitteeAtSlot(this.chain, slot, committeeIndex, RegenCaller.getDuties);
+    if (aggregators === null) return;
+    const position = aggregators.findIndex((validatorIndex) => validatorIndices.has(validatorIndex));
     if (position === -1) return;
-    this.chain.pqTelemetry?.committeeDuty(
-      slot,
-      committeeIndex,
-      state.getBeaconCommittee(slot, committeeIndex).length,
-      position
-    );
+    if (this.chain.pqTelemetry) {
+      const state = this.chain.getHeadState();
+      this.chain.pqTelemetry.committeeDuty(
+        slot,
+        committeeIndex,
+        state.getShufflingAtEpoch(computeEpochAtSlot(slot)).committees[slot % SLOTS_PER_EPOCH][committeeIndex]
+          ?.length ?? 0,
+        position
+      );
+    }
 
     const cutoffMs =
       computeTimeAtSlot(this.config, slot, this.chain.genesisTime) * 1000 +

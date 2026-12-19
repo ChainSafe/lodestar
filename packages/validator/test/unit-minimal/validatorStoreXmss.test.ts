@@ -227,11 +227,13 @@ describe("ValidatorStore with XMSS keys", () => {
 
     const signed = await store.signPqAggregateHeader(duty, aggregate);
 
-    expect(signed.message).toEqual({
-      aggregatorIndex: duty.validatorIndex,
-      aggregate: aggregate.aggregate,
-      proofChunksRoot: computeProofChunksRoot(aggregate.proof),
-    });
+    expect(
+      ssz.izar.AggregateHeader.equals(signed.message, {
+        aggregatorIndex: duty.validatorIndex,
+        aggregate: aggregate.aggregate,
+        proofChunksRoot: computeProofChunksRoot(aggregate.proof),
+      })
+    ).toBe(true);
     const signingRoot = computeSigningRoot(
       ssz.izar.AggregateHeader,
       signed.message,
