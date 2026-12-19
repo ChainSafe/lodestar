@@ -846,7 +846,11 @@ export class BeaconChain implements IBeaconChain {
   getHeadState(): IBeaconStateView {
     // head state should always exist
     const head = this.forkChoice.getHead();
-    const headState = this.regen.getClosestHeadState(head);
+    // [pq-devnet-5] The head is dialed into Izar an epoch ahead of the fork to learn the leanXMSS keys. That checkpoint
+    // state has the Izar records, so until the clock reaches the fork the head state is the latest one before it:
+    // duties and checks of the last Heze epoch need the BLS records.
+    const maxEpoch = this.clock.currentEpoch < this.config.IZAR_FORK_EPOCH ? this.config.IZAR_FORK_EPOCH - 1 : Infinity;
+    const headState = this.regen.getClosestHeadState(head, maxEpoch);
     if (!headState) {
       throw Error(`headState does not exist for head root=${head.blockRoot} slot=${head.slot}`);
     }
