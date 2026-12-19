@@ -105,8 +105,6 @@ export interface IBeaconStateView {
   getShufflingAtEpoch(epoch: Epoch): EpochShuffling;
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array;
   getBeaconCommitteeCountPerSlot(epoch: Epoch): number;
-  /** [New in PQ:EIP8558] The attesting set of an epoch from Izar: its core in rank order and its sorted orbit */
-  getAttestingSet(epoch: Epoch): {core: Uint32Array; orbit: Uint32Array};
   // Decision roots
   previousDecisionRoot: RootHex;
   currentDecisionRoot: RootHex;
@@ -320,6 +318,11 @@ export interface IBeaconStateViewHeze extends IBeaconStateViewGloas {
 /** Izar+ state fields, use isStatePostIzar() guard */
 export interface IBeaconStateViewIzar extends IBeaconStateViewHeze {
   forkName: ForkPostIzar;
+  /**
+   * [New in PQ:EIP8530] The aggregators of the beacon committee at `slot` for `index`, from the state's
+   * `aggregation_committee_window`: the previous, current and next epoch
+   */
+  getAggregationCommittee(slot: Slot, index: CommitteeIndex): Uint32Array;
 }
 
 /**
@@ -355,6 +358,7 @@ export type IBeaconStateViewNative = Omit<
   | "currentSyncCommitteeValidatorIndices"
   | "eth1Data"
   | "executionPayloadAvailability"
+  | "getAggregationCommittee"
   | "getBeaconCommittee"
   | "loadOtherState"
   | "pendingConsolidations"
@@ -366,6 +370,8 @@ export type IBeaconStateViewNative = Omit<
   | "withParentPayloadApplied"
 > & {
   pendingDeposits: Uint8Array;
+  /** Izar only, absent from native addons built before pq-devnet-5 */
+  getAggregationCommittee?(slot: Slot, index: CommitteeIndex): Uint32Array;
   /** Older native addons expose indices only through currentSyncCommitteeIndexed. */
   readonly currentSyncCommitteeValidatorIndices?: Uint32Array;
   pendingPartialWithdrawals: Uint8Array;

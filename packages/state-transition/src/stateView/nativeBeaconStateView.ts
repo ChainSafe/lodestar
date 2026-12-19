@@ -8,6 +8,7 @@ import {
   ForkSeq,
   XMSS_DEPOSIT_PREFIX_LENGTH,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   BeaconBlock,
@@ -46,6 +47,7 @@ import {EMPTY_SIGNATURE} from "../constants/constants.js";
 import {SyncCommitteeWitness} from "../lightClient/types.js";
 import {StateTransitionModules, StateTransitionOpts} from "../stateTransition.js";
 import {EpochShuffling} from "../util/epochShuffling.js";
+import {getAggregationCommitteeFromWindow, getAggregationCommitteeWindowFromState} from "../util/pq.js";
 import {PreVerifyBuilderDepositsResult} from "../util/preVerifyBuilderDeposits.js";
 import {computeNewStateRootStateTransitionOpts, getComputeNewStateRootResult} from "./computeNewStateRoot.js";
 import {
@@ -332,8 +334,18 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return cached;
   }
 
-  getAttestingSet(epoch: Epoch): {core: Uint32Array; orbit: Uint32Array} {
-    return this.binding.getAttestingSet(epoch);
+  getAggregationCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
+    if (!isForkPostIzar(this.forkName)) {
+      throw Error(`Aggregation committees are an Izar feature, got fork=${this.forkName}`);
+    }
+    // TODO pq-devnet-5: drop the fallback once the native binding exposes `getAggregationCommittee`
+    if (typeof this.binding.getAggregationCommittee === "function") {
+      return this.binding.getAggregationCommittee(slot, index);
+    }
+    const window = getAggregationCommitteeWindowFromState(`${this.epoch}:${this.nextDecisionRoot}`, () =>
+      this.binding.serialize()
+    );
+    return getAggregationCommitteeFromWindow(window, this.epoch, slot, index);
   }
 
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
