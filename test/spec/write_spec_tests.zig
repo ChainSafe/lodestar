@@ -13,7 +13,9 @@ const supported_forks = [_]ForkSeq{
     .fulu,
     .gloas,
     .heze,
-    .izar,
+    // Not Izar: pq-devnet-5 adds the PQ-Gasper aggregation of the consensus-specs `pq` branch to it (`proof` in the
+    // block body and indexed attestations, `aggregation_committee_window` in the state), which the reference tests of
+    // master Izar do not have
 };
 
 const supported_test_runners = [_]RunnerKind{

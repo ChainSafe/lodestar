@@ -1,3 +1,4 @@
+import {PTC_SIZE_IZAR} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
@@ -15,12 +16,17 @@ describe("Izar native state view", () => {
     } = createGloasState();
     const value = {
       ...heze,
+      aggregationCommitteeWindow: ssz.izar.AggregationCommitteeWindow.defaultValue(),
+      builderPreregistrations: [],
       builders: heze.builders.map((builder, index) => ({...builder, pubkey: new Uint8Array(40).fill(0x80 + index)})),
       fork: {
         currentVersion: gloasConfig.IZAR_FORK_VERSION,
         epoch: 0,
         previousVersion: gloasConfig.HEZE_FORK_VERSION,
       },
+      // The PTCs of Izar have PTC_SIZE_IZAR members
+      ptcWindow: heze.ptcWindow.map((committee) => committee.slice(0, PTC_SIZE_IZAR)),
+      validatorPreregistrations: [],
       validators: heze.validators.map(({withdrawalCredentials, ...validator}, index) => ({
         ...validator,
         executionAddress: withdrawalCredentials.slice(12),
