@@ -24,6 +24,7 @@ const Slot = ct.primitive.Slot.Type;
 const Validator = ct.phase0.Validator.Type;
 const ValidatorPQRegistration = ct.heze.ValidatorPQRegistration.Type;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const releaseReusedValidatorTree = @import("../cache/epoch_transition_cache.zig").releaseReusedValidatorTree;
 const pq_registration_cache = @import("../cache/pq_registration_cache.zig");
 const PqRegistrationPositionsCache = pq_registration_cache.PqRegistrationPositionsCache;
 const IndexedBuilderState = @import("../block/indexed_builder_state.zig").IndexedBuilderState;
@@ -107,6 +108,7 @@ pub fn upgradeStateToIzar(
     try epoch_cache.pubkey_cache.pq_registrants.clear(io);
 
     heze_state.deinit();
+    releaseReusedValidatorTree();
     return state;
 }
 
