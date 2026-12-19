@@ -414,9 +414,11 @@ test "resetActiveValidators leaves a usable epoch cache when an allocation fails
     const allocator = epoch_cache.allocator;
     defer epoch_cache.allocator = allocator;
 
+    // The shufflings of the successful call keep this allocator until the fixture is freed
+    var failing: std.testing.FailingAllocator = undefined;
     var failures: usize = 0;
     while (true) : (failures += 1) {
-        var failing: std.testing.FailingAllocator = .init(allocator, .{ .fail_index = failures });
+        failing = .init(allocator, .{ .fail_index = failures });
         epoch_cache.allocator = failing.allocator();
         const result = epoch_cache.resetActiveValidators(.izar, io, fixture.cached.state.castToFork(.izar));
         epoch_cache.allocator = allocator;
