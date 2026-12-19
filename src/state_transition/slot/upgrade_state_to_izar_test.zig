@@ -479,6 +479,29 @@ test "Izar epoch transition keeps a balance above 2048 ETH and applies a renamed
     try std.testing.expectEqual(0, try deposits.length());
 }
 
+test "Izar epoch transition lowers an effective balance above the maximum of its validator" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    var state = fixture.cached.state.castToFork(.izar);
+    var validators = try state.validators();
+    var target = try validators.get(target_index);
+    const effective_balance = try target.get("effective_balance");
+    try std.testing.expect(effective_balance > 2048 * eth);
+    try target.set("max_effective_balance", 2048 * eth);
+    // Only a balance past the upward hysteresis threshold updates the effective balance
+    var balances = try state.balances();
+    try balances.set(target_index, effective_balance + 2 * eth);
+
+    try processSlots(fixture.allocator, io, fixture.cached, upgrade_slot + preset.SLOTS_PER_EPOCH, null, null);
+    state = fixture.cached.state.castToFork(.izar);
+    validators = try state.validators();
+    target = try validators.get(target_index);
+    try std.testing.expectEqual(2048 * eth, try target.get("effective_balance"));
+    try std.testing.expectEqual(2048, fixture.cached.epoch_cache.getEffectiveBalanceIncrements().items[target_index]);
+}
+
 test "Izar deposits create validators with the VRF root of the deposit and refund deposits for BLS public keys" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
