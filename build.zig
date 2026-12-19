@@ -7,6 +7,22 @@ pub fn build(b: *std.Build) !void {
     const manifest = @import("build.zig.zon");
     try shareTestData(b);
     const result = try zbuild.configureBuild(b, manifest, .{});
+    const leveldb_artifact = result.dependency("leveldb_c").?.artifact("leveldb");
+    const leveldb = leveldb_artifact.root_module;
+    leveldb.pic = true;
+    const leveldb_headers = leveldb_artifact.getEmittedIncludeTree();
+    const leveldb_translated = b.addTranslateC(.{
+        .root_source_file = leveldb_headers.path(b, "leveldb/c.h"),
+        .target = leveldb.resolved_target.?,
+        .optimize = leveldb.optimize.?,
+    });
+    leveldb_translated.addIncludePath(leveldb_headers);
+    result.module("leveldb").?.addImport("leveldb_c", leveldb_translated.createModule());
+    // The addon is a shared library, so the static snappy that LevelDB links must be position independent too.
+    for (leveldb.link_objects.items) |link_object| switch (link_object) {
+        .other_step => |dependency| dependency.root_module.pic = true,
+        else => {},
+    };
 
     zapi.addAddonIdentity(
         b,
