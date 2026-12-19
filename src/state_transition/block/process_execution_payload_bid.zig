@@ -1,4 +1,5 @@
 const std = @import("std");
+const pq = @import("../utils/pq.zig");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
@@ -46,11 +47,13 @@ pub fn processExecutionPayloadBid(
         if (amount != 0) {
             try Diagnostics.fail(diag, error.SelfBuildNonZeroAmount, "expected=0 actual={d}", .{amount});
         }
-        if (!std.mem.eql(u8, &signed_bid.signature, &c.G2_POINT_AT_INFINITY)) {
+        // [Modified in Izar:EIP8530] From Izar a self-build carries the empty XMSS signature
+        const empty_signature = if (comptime fork.gte(.izar)) @as([c.XMSS_SIGNATURE_SIZE]u8, @splat(0)) else c.G2_POINT_AT_INFINITY;
+        if (!std.mem.eql(u8, &signed_bid.signature, &empty_signature)) {
             try Diagnostics.fail(
                 diag,
                 error.SelfBuildNonZeroSignature,
-                "slot={d} expected=point_at_infinity",
+                "slot={d} expected=empty_signature",
                 .{bid.slot},
             );
         }
@@ -88,11 +91,7 @@ pub fn processExecutionPayloadBid(
         }
 
         if (verify_signature) {
-            const is_valid = if (comptime fork.gte(.izar))
-                // TODO Izar: verify XMSS signatures
-                return error.XmssSignatureNotSupported
-            else
-                try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid);
+            const is_valid = try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid);
             if (!is_valid) {
                 try Diagnostics.fail(
                     diag,
@@ -171,10 +170,12 @@ pub fn processExecutionPayloadBid(
 fn verifyExecutionPayloadBidSignature(
     comptime fork: ForkSeq,
     config: *const BeaconConfig,
-    pubkey: *const [48]u8,
+    pubkey: *const @FieldType(ForkTypes(fork).Builder.Type, "pubkey"),
     signed_bid: *const ForkTypes(fork).SignedExecutionPayloadBid.Type,
 ) !bool {
     const signing_root = try getExecutionPayloadBidSigningRoot(fork, config, &signed_bid.message);
+    // [Modified in Izar:EIP8530] builders sign with leanXMSS
+    if (comptime fork.gte(.izar)) return pq.xmssVerify(pubkey, &signing_root, &signed_bid.signature);
 
     const public_key = bls.PublicKey.uncompress(pubkey) catch return false;
     const signature = bls.Signature.uncompress(&signed_bid.signature) catch return false;
