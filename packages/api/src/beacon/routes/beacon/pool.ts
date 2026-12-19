@@ -1,14 +1,6 @@
 import {ProgressiveListCompositeType, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {
-  ForkName,
-  ForkPostElectra,
-  ForkPreElectra,
-  PTC_SIZE,
-  PTC_SIZE_IZAR,
-  isForkPostElectra,
-  isForkPostIzar,
-} from "@lodestar/params";
+import {ForkName, ForkPostElectra, ForkPreElectra, PTC_SIZE, isForkPostElectra, isForkPostIzar} from "@lodestar/params";
 import {
   ArrayOf,
   AttesterSlashing,
