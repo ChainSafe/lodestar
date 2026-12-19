@@ -40,6 +40,16 @@ export enum BuilderBanReason {
   invalidPayload = "invalid_payload",
 }
 
+/** Outcome of checking whether the builder of the previous slot's block delivered its payload */
+export enum PayloadCheckResult {
+  delivered = "delivered",
+  unknownArrival = "unknown_arrival",
+  lateBlock = "late_block",
+  ptcNotAbsent = "ptc_not_absent",
+  belowQuorum = "below_quorum",
+  charged = "charged",
+}
+
 type BuilderBan = {
   /** Offenses counted towards the ban length */
   offenses: number;
@@ -167,7 +177,7 @@ export class BuilderCircuitBreaker {
     }
     this.prune(clockSlot);
 
-    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, logger} = this.modules;
+    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, logger, metrics} = this.modules;
     if (forkChoice.getTime() !== clockSlot) {
       return;
     }
@@ -191,31 +201,39 @@ export class BuilderCircuitBreaker {
       const {source, seenTimestampSec} = payloadInput.getPayloadEnvelopeSource();
       // Only gossip and API record when the envelope arrived
       if (source !== PayloadEnvelopeInputSource.gossip && source !== PayloadEnvelopeInputSource.api) {
+        metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.unknownArrival});
+        logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
         return;
       }
       // Same cutoff as the payload attestation of this node
       const payloadDueSec = config.getPayloadDueMs(config.getForkName(slot)) / 1000;
-      if (clock.secFromSlot(slot, seenTimestampSec) < payloadDueSec) {
+      const seenSec = clock.secFromSlot(slot, seenTimestampSec);
+      if (seenSec < payloadDueSec) {
         const ban = this.bans.get(builderIndex);
         if (ban !== undefined) {
           ban.offenses = 0;
         }
+        metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.delivered});
+        logger.debug("Builder delivered payload on time", {...logCtx, seenSec});
         return;
       }
     }
 
     // An honest builder may withhold the payload of a block that was late or not the head
     if (!block.timeliness || !block.importedTimely || forkChoice.isProposerEquivocation(block)) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.lateBlock});
       logger.debug("Builder not charged for missing payload, block was late", logCtx);
       return;
     }
     if (forkChoice.getPtcQuorum(block.blockRoot)?.payloadPresent !== false) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.ptcNotAbsent});
       logger.debug("Builder not charged for missing payload, no PTC majority voted it absent", logCtx);
       return;
     }
     const {attestationScore} = forkChoice.getAncestor(block.blockRoot, slot);
     const quorum = this.getBuilderPaymentQuorum();
     if (attestationScore < quorum) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.belowQuorum});
       logger.debug("Builder not charged for missing payload, block below payment quorum", {
         ...logCtx,
         attestationScore,
@@ -224,6 +242,7 @@ export class BuilderCircuitBreaker {
       return;
     }
 
+    metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.charged});
     this.banBuilder(builderIndex, slot, block.blockRoot, BuilderBanReason.missedReveal, {attestationScore, quorum});
   }
 

@@ -11,11 +11,13 @@ import {
   BuilderCircuitBreaker,
   BuilderCircuitBreakerModules,
   BuilderCircuitBreakerOpts,
+  PayloadCheckResult,
 } from "../../../src/chain/builderCircuitBreaker.js";
 import {ExecutionPayloadBidPool} from "../../../src/chain/opPools/executionPayloadBidPool.js";
 import {SeenExecutionPayloadBids} from "../../../src/chain/seenCache/seenExecutionPayloadBids.js";
 import {SeenPayloadEnvelopeInput} from "../../../src/chain/seenCache/seenPayloadEnvelopeInput.js";
 import {getFaultInspectionParams} from "../../../src/execution/builder/http.js";
+import {Metrics} from "../../../src/metrics/index.js";
 import {IClock} from "../../../src/util/clock.js";
 
 const config = createChainForkConfig({
@@ -182,56 +184,86 @@ describe("BuilderCircuitBreaker builder bans", () => {
     } as unknown as SeenPayloadEnvelopeInput;
     const executionPayloadBidPool = new ExecutionPayloadBidPool();
     const seenExecutionPayloadBids = new SeenExecutionPayloadBids();
+    const payloadChecks = vi.fn();
+    const metrics = {
+      builderCircuitBreaker: {
+        payloadChecks: {inc: payloadChecks},
+        bans: {inc: vi.fn()},
+        bannedBuilders: {set: vi.fn()},
+      },
+    } as unknown as Metrics;
     const breaker = createBreaker(opts, {
       clock,
       forkChoice,
       seenPayloadEnvelopeInputCache,
       executionPayloadBidPool,
       seenExecutionPayloadBids,
+      metrics,
     });
-    return {breaker, clock, executionPayloadBidPool, seenExecutionPayloadBids};
+    return {breaker, clock, executionPayloadBidPool, seenExecutionPayloadBids, payloadChecks};
   }
 
   it("bans the builder of a well attested block without payload for one epoch from the offending slot", () => {
-    const {breaker} = setup();
+    const {breaker, payloadChecks} = setup();
     breaker.updateBans(clockSlot);
+    expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.charged});
     expect(breaker.isBuilderBanned(builderIndex, slot + SLOTS_PER_EPOCH - 1)).toBe(true);
     expect(breaker.isBuilderBanned(builderIndex, slot + SLOTS_PER_EPOCH)).toBe(false);
     expect(breaker.isBuilderBanned(builderIndex + 1, clockSlot)).toBe(false);
   });
 
-  const notCharged: [string, (s: Scenario) => void][] = [
-    ["self-built block", (s) => (s.builderIndex = BUILDER_INDEX_SELF_BUILD)],
-    ["fork choice not at the clock slot", (s) => (s.forkChoiceTime = clockSlot - 1)],
-    ["no block at the previous slot", (s) => (s.block = null)],
-    ["block from an earlier slot", (s) => (s.block = {...(s.block as ProtoBlock), slot: slot - 1})],
-    ["late block", (s) => (s.block = {...(s.block as ProtoBlock), timeliness: false})],
-    ["block imported late", (s) => (s.block = {...(s.block as ProtoBlock), importedTimely: false})],
-    ["proposer equivocation", (s) => (s.equivocation = true)],
-    ["PTC voted the payload present", (s) => (s.ptcQuorum = {payloadPresent: true, blobDataAvailable: false})],
-    ["no PTC majority", (s) => (s.ptcQuorum = {payloadPresent: null, blobDataAvailable: null})],
-    ["no PTC votes", (s) => (s.ptcQuorum = null)],
-    ["block below the payment quorum", (s) => (s.attestationScore = quorum - 1n)],
+  const notCharged: [string, (s: Scenario) => void, PayloadCheckResult | null][] = [
+    ["self-built block", (s) => (s.builderIndex = BUILDER_INDEX_SELF_BUILD), null],
+    ["fork choice not at the clock slot", (s) => (s.forkChoiceTime = clockSlot - 1), null],
+    ["no block at the previous slot", (s) => (s.block = null), null],
+    ["block from an earlier slot", (s) => (s.block = {...(s.block as ProtoBlock), slot: slot - 1}), null],
+    ["late block", (s) => (s.block = {...(s.block as ProtoBlock), timeliness: false}), PayloadCheckResult.lateBlock],
+    [
+      "block imported late",
+      (s) => (s.block = {...(s.block as ProtoBlock), importedTimely: false}),
+      PayloadCheckResult.lateBlock,
+    ],
+    ["proposer equivocation", (s) => (s.equivocation = true), PayloadCheckResult.lateBlock],
+    [
+      "PTC voted the payload present",
+      (s) => (s.ptcQuorum = {payloadPresent: true, blobDataAvailable: false}),
+      PayloadCheckResult.ptcNotAbsent,
+    ],
+    [
+      "no PTC majority",
+      (s) => (s.ptcQuorum = {payloadPresent: null, blobDataAvailable: null}),
+      PayloadCheckResult.ptcNotAbsent,
+    ],
+    ["no PTC votes", (s) => (s.ptcQuorum = null), PayloadCheckResult.ptcNotAbsent],
+    ["block below the payment quorum", (s) => (s.attestationScore = quorum - 1n), PayloadCheckResult.belowQuorum],
     [
       "envelope seen via gossip before payload due",
       (s) => (s.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: payloadDueSec - 0.1}),
+      PayloadCheckResult.delivered,
     ],
     [
       "envelope seen via api before payload due",
       (s) => (s.envelope = {source: PayloadEnvelopeInputSource.api, seenSec: payloadDueSec - 0.1}),
+      PayloadCheckResult.delivered,
     ],
     [
       "envelope only received via req/resp",
       (s) => (s.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec + 1}),
+      PayloadCheckResult.unknownArrival,
     ],
   ];
 
-  for (const [name, modify] of notCharged) {
+  for (const [name, modify, result] of notCharged) {
     it(`does not ban the builder, ${name}`, () => {
       modify(scenario);
-      const {breaker} = setup();
+      const {breaker, payloadChecks} = setup();
       breaker.updateBans(clockSlot);
       expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(false);
+      if (result === null) {
+        expect(payloadChecks).not.toHaveBeenCalled();
+      } else {
+        expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result});
+      }
     });
   }
 
