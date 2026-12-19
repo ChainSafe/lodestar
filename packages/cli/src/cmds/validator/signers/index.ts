@@ -136,10 +136,20 @@ export async function getSignersFromArgs(
     signal,
   });
 
-  // Read local remote keys, imported via keymanager api
   const signerDefinitions = persistedKeysBackend.readAllRemoteKeys();
-  const remoteSigners = signerDefinitions.map(({url, pubkey}): Signer => ({type: SignerType.Remote, url, pubkey}));
+  if (keystoreSigners.length > 0 && signerDefinitions.length > 0) {
+    const remotePubkeys = new Set(signerDefinitions.map(({pubkey}) => pubkey.toLowerCase()));
+    for (const signer of keystoreSigners) {
+      const pubkey = getSignerPubkeyHex(signer);
+      if (remotePubkeys.has(pubkey)) {
+        throw new YargsError(
+          `Validator ${pubkey} has both a local keystore and a remote signer. Keep only one definition for this public key.`
+        );
+      }
+    }
+  }
 
+  const remoteSigners = signerDefinitions.map(({url, pubkey}): Signer => ({type: SignerType.Remote, url, pubkey}));
   return [...keystoreSigners, ...remoteSigners];
 }
 

@@ -52,6 +52,10 @@ The plaintext passphrase file import method will allow you to import all keystor
 
 Once imported with either method, these keystores will be automatically loaded when you start the validator. To list the imported keystores, use the [`validator list`](./validator-cli.md#validator-list) command.
 
+Lodestar can load local keystores and remote keys imported through the keymanager API together.
+If both sources contain the same public key, startup fails and reports the conflicting key.
+Keep only the intended signer definition for that key in the configured directories before restarting.
+
 ---
 
 #### Option 2: Import Keys When Starting the Validator
