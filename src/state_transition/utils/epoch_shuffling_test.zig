@@ -72,7 +72,7 @@ test "EpochShuffling committees match spec compute_committee and share one commi
     for ([_]usize{ 0, 1, 31, 256, 4097 }) |count| {
         const active_indices = try allocator.alloc(u32, count);
         for (active_indices, 0..) |*index, i| index.* = @intCast(i);
-        const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(3)), 0, active_indices) catch |err| {
+        const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(3)), 0, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT }) catch |err| {
             allocator.free(active_indices);
             return err;
         };
@@ -107,7 +107,7 @@ test "EpochShuffling slices multiple committees per slot up to MAX_COMMITTEES_PE
     for (counts, expected_committees_per_slot) |count, expected_per_slot| {
         const active_indices = try allocator.alloc(u32, count);
         for (active_indices, 0..) |*index, i| index.* = @intCast(i);
-        const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(9)), 0, active_indices) catch |err| {
+        const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(9)), 0, active_indices, .{ .at_most = preset.MAX_COMMITTEES_PER_SLOT }) catch |err| {
             allocator.free(active_indices);
             return err;
         };
@@ -189,7 +189,7 @@ test "memory_safety: EpochShuffling.init frees the shuffle output when canceled"
 
 test "committeeCountOf holds each committee count of a rotating pq devnet for eight epochs" {
     const rotating = minimal_chain_config.merge(.{
-        .PQ_FORK_EPOCH = 0,
+        .IZAR_FORK_EPOCH = 0,
         .X_MAX_COMMITTEE_COUNT_PER_SLOT = 4,
         .X_COMMITTEE_COUNTS = &.{ 4, 2, 1 },
     });
@@ -200,11 +200,11 @@ test "committeeCountOf holds each committee count of a rotating pq devnet for ei
         .{ 24, 4 }, .{ 47, 1 },
         .{ 48, 4 },
     }) |case| {
-        try std.testing.expectEqual(CommitteeCount{ .exactly = case[1] }, committeeCountOf(&rotating, .pq, case[0]));
+        try std.testing.expectEqual(CommitteeCount{ .exactly = case[1] }, committeeCountOf(&rotating, .izar, case[0]));
     }
 
     const static = rotating.merge(.{ .X_COMMITTEE_COUNTS = &.{} });
-    try std.testing.expectEqual(CommitteeCount{ .at_most = 4 }, committeeCountOf(&static, .pq, 8));
+    try std.testing.expectEqual(CommitteeCount{ .at_most = 4 }, committeeCountOf(&static, .izar, 8));
     try std.testing.expectEqual(CommitteeCount{ .at_most = preset.MAX_COMMITTEES_PER_SLOT }, committeeCountOf(&rotating, .gloas, 8));
 }
 
