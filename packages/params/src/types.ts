@@ -117,4 +117,5 @@ export type BeaconPreset = {
 
   // IZAR
   MAX_EFFECTIVE_BALANCE_IZAR: number;
+  PTC_SIZE_IZAR: number;
 };

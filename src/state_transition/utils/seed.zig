@@ -135,39 +135,48 @@ pub fn getSeed(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, 
     Sha256.hash(buffer[0..], out, .{});
 }
 
-const PtcSlots = struct {
-    epoch_seed: [32]u8,
-    start_slot: u64,
-    shuffling: []const u32,
-    effective_balance_increments: []const u16,
-    max_effective_balance: i64,
-    out: *[preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex,
-    errors: *[preset.SLOTS_PER_EPOCH]?CommitteeIndicesError,
+/// [Modified in Izar] Izar draws `PTC_SIZE_IZAR` members.
+pub fn ptcSize(comptime fork: ForkSeq) usize {
+    return if (comptime fork.gte(.izar)) preset.PTC_SIZE_IZAR else preset.PTC_SIZE;
+}
 
-    fn computeSlot(self: *const PtcSlots, i: usize) void {
-        var seed_input: [40]u8 = undefined;
-        @memcpy(seed_input[0..32], &self.epoch_seed);
-        std.mem.writeInt(u64, seed_input[32..][0..8], self.start_slot + i, .little);
-        var seed: [32]u8 = undefined;
-        Sha256.hash(&seed_input, &seed, .{});
-        // EpochShuffling partitions one contiguous array, so the slot slice needs no copy.
-        const start = self.shuffling.len * i / preset.SLOTS_PER_EPOCH;
-        const end = self.shuffling.len * (i + 1) / preset.SLOTS_PER_EPOCH;
-        var committee: [preset.PTC_SIZE]u32 = undefined;
-        computePtcIndicesInto(
-            &seed,
-            self.shuffling[start..end],
-            self.effective_balance_increments,
-            self.max_effective_balance,
-            preset.EFFECTIVE_BALANCE_INCREMENT,
-            &committee,
-        ) catch |err| {
-            self.errors[i] = err;
-            return;
-        };
-        for (committee, &self.out[i]) |index, *dest| dest.* = index;
-    }
-};
+fn PtcSlots(comptime ptc_size: usize) type {
+    return struct {
+        const Self = @This();
+
+        epoch_seed: [32]u8,
+        start_slot: u64,
+        shuffling: []const u32,
+        effective_balance_increments: []const u16,
+        max_effective_balance: i64,
+        out: *[preset.SLOTS_PER_EPOCH][ptc_size]ValidatorIndex,
+        errors: *[preset.SLOTS_PER_EPOCH]?CommitteeIndicesError,
+
+        fn computeSlot(self: *const Self, i: usize) void {
+            var seed_input: [40]u8 = undefined;
+            @memcpy(seed_input[0..32], &self.epoch_seed);
+            std.mem.writeInt(u64, seed_input[32..][0..8], self.start_slot + i, .little);
+            var seed: [32]u8 = undefined;
+            Sha256.hash(&seed_input, &seed, .{});
+            // EpochShuffling partitions one contiguous array, so the slot slice needs no copy.
+            const start = self.shuffling.len * i / preset.SLOTS_PER_EPOCH;
+            const end = self.shuffling.len * (i + 1) / preset.SLOTS_PER_EPOCH;
+            var committee: [ptc_size]u32 = undefined;
+            computePtcIndicesInto(
+                &seed,
+                self.shuffling[start..end],
+                self.effective_balance_increments,
+                self.max_effective_balance,
+                preset.EFFECTIVE_BALANCE_INCREMENT,
+                &committee,
+            ) catch |err| {
+                self.errors[i] = err;
+                return;
+            };
+            for (committee, &self.out[i]) |index, *dest| dest.* = index;
+        }
+    };
+}
 
 /// Computes the payload timeliness committee of every slot of `epoch`, one task per slot on `io`.
 pub fn computePayloadTimelinessCommitteesForEpoch(
@@ -177,12 +186,13 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
     epoch: Epoch,
     shuffling: *const EpochShuffling,
     effective_balance_increments: []const u16,
-) ![preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex {
+) ![preset.SLOTS_PER_EPOCH][ptcSize(fork)]ValidatorIndex {
     var epoch_seed: [32]u8 = undefined;
     try getSeed(fork, state, epoch, c.DOMAIN_PTC_ATTESTER, &epoch_seed);
-    var result: [preset.SLOTS_PER_EPOCH][preset.PTC_SIZE]ValidatorIndex = undefined;
+    var result: [preset.SLOTS_PER_EPOCH][ptcSize(fork)]ValidatorIndex = undefined;
     var errors: [preset.SLOTS_PER_EPOCH]?CommitteeIndicesError = @splat(null);
-    const slots: PtcSlots = .{
+    const Slots = PtcSlots(ptcSize(fork));
+    const slots: Slots = .{
         .epoch_seed = epoch_seed,
         .start_slot = computeStartSlotAtEpoch(epoch),
         .shuffling = shuffling.shuffling,
@@ -192,7 +202,7 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
         .errors = &errors,
     };
     var group: std.Io.Group = .init;
-    for (0..preset.SLOTS_PER_EPOCH) |i| group.async(io, PtcSlots.computeSlot, .{ &slots, i });
+    for (0..preset.SLOTS_PER_EPOCH) |i| group.async(io, Slots.computeSlot, .{ &slots, i });
     try group.await(io);
     for (errors) |maybe_err| if (maybe_err) |err| return err;
     return result;

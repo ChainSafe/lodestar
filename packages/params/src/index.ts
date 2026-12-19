@@ -125,6 +125,7 @@ export const {
   MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
 
   MAX_EFFECTIVE_BALANCE_IZAR,
+  PTC_SIZE_IZAR,
 } = activePreset;
 
 ////////////

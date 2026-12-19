@@ -353,6 +353,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
 
     // IZAR
     MAX_EFFECTIVE_BALANCE_IZAR: izarForkRelevant,
+    PTC_SIZE_IZAR: izarForkRelevant,
     UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: izarForkRelevant,
   };
 }

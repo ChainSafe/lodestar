@@ -17,7 +17,6 @@ const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
 
 const ignoredRemotePresetFields: string[] = [
   // Izar presets that are not implemented
-  "PTC_SIZE_IZAR",
   "MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
   "MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
   "PREREGISTRATIONS_LIMIT",

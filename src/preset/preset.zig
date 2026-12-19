@@ -88,6 +88,7 @@ const PresetMainnet = struct {
     pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
     pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
     pub const MAX_EFFECTIVE_BALANCE_IZAR = 8192000000000;
+    pub const PTC_SIZE_IZAR = 32;
 };
 
 const PresetMinimal = struct {
@@ -172,6 +173,7 @@ const PresetMinimal = struct {
     pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
     pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
     pub const MAX_EFFECTIVE_BALANCE_IZAR = 8192000000000;
+    pub const PTC_SIZE_IZAR = 8;
 };
 
 const PresetGnosis = struct {
@@ -256,6 +258,7 @@ const PresetGnosis = struct {
     pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD;
     pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD;
     pub const MAX_EFFECTIVE_BALANCE_IZAR = PresetMainnet.MAX_EFFECTIVE_BALANCE_IZAR;
+    pub const PTC_SIZE_IZAR = PresetMainnet.PTC_SIZE_IZAR;
 };
 
 const preset_str = @import("build_options").preset;

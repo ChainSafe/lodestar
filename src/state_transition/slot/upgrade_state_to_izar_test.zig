@@ -579,7 +579,7 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     defer std.testing.allocator.destroy(window);
     try state.inner.getValue(std.testing.allocator, "ptc_window", window);
     for (previous_committees, window[0..preset.SLOTS_PER_EPOCH]) |expected, actual| {
-        try std.testing.expectEqualSlices(u64, &expected, &actual);
+        try std.testing.expectEqualSlices(u64, expected[0..preset.PTC_SIZE_IZAR], &actual);
     }
     for (window[preset.SLOTS_PER_EPOCH..]) |committee| {
         for (committee) |member| try std.testing.expect(isRegistered(member));

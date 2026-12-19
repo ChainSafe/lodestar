@@ -155,4 +155,5 @@ export const mainnetPreset: BeaconPreset = {
 
   // IZAR
   MAX_EFFECTIVE_BALANCE_IZAR: 8192000000000, // 2**13 * 10**9
+  PTC_SIZE_IZAR: 32, // 2**5
 };

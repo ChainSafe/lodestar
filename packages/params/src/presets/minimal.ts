@@ -156,4 +156,5 @@ export const minimalPreset: BeaconPreset = {
 
   // IZAR
   MAX_EFFECTIVE_BALANCE_IZAR: 8192000000000, // 2**13 * 10**9
+  PTC_SIZE_IZAR: 8, // 2**3
 };

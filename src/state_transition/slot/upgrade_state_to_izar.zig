@@ -549,11 +549,14 @@ fn resetPtcWindow(
     defer allocator.destroy(window);
     window.* = try initializePtcWindow(.izar, allocator, io, epoch_cache, state, diag);
 
-    // The committees of the previous epoch were selected before the upgrade and can still vote
+    // The committees of the previous epoch were selected before the upgrade and can still vote. Their first
+    // PTC_SIZE_IZAR members are those that the selection draws for the smaller committee
     const previous = try allocator.create(ct.heze.PtcWindow.Type);
     defer allocator.destroy(previous);
     try heze_state.inner.getValue(allocator, "ptc_window", previous);
-    @memcpy(window[0..preset.SLOTS_PER_EPOCH], previous[0..preset.SLOTS_PER_EPOCH]);
+    for (window[0..preset.SLOTS_PER_EPOCH], previous[0..preset.SLOTS_PER_EPOCH]) |*committee, *previous_committee| {
+        committee.* = previous_committee[0..preset.PTC_SIZE_IZAR].*;
+    }
 
     try state.inner.setValue("ptc_window", window);
 }
