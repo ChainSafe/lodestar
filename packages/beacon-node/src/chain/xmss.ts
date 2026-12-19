@@ -1,8 +1,15 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {xmssVerify, xmssVerifyBatch} from "@lodestar/native/xmss";
-import {XMSS_MESSAGE_SIZE, XMSS_PUBKEY_SIZE, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
+import {
+  ForkName,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+  XMSS_MESSAGE_SIZE,
+  XMSS_PUBKEY_SIZE,
+  XMSS_SIGNATURE_SIZE,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {ISignatureSet, SignatureSetType} from "@lodestar/state-transition";
-import {Root, ValidatorIndex} from "@lodestar/types";
+import {BLSPubkey, Root, ValidatorIndex} from "@lodestar/types";
 
 /** [New in PQ:EIP8530] The message leanXMSS signs: the signing root followed by zero bytes */
 export function xmssMessage(signingRoot: Root): Uint8Array {
@@ -13,6 +20,23 @@ export function xmssMessage(signingRoot: Root): Uint8Array {
 
 export function getXmssPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): Uint8Array | null {
   return pubkeyCache.getXmssPubkey(index) ?? null;
+}
+
+/**
+ * The 48-byte key that names validator `index` at `fork`: its BLS key, or from Izar its XMSS key behind eight zero
+ * bytes. A node that crossed the fork still has the BLS keys of the validators from before it.
+ */
+export function getValidatorPubkeyAtFork(pubkeyCache: PubkeyCache, fork: ForkName, index: ValidatorIndex): BLSPubkey {
+  if (!isForkPostIzar(fork)) {
+    return pubkeyCache.getPubkeyBytesOrThrow(index);
+  }
+  const xmssPubkey = pubkeyCache.getXmssPubkey(index);
+  if (xmssPubkey === undefined) {
+    throw Error(`pubkeyCache: no XMSS key of index ${index}`);
+  }
+  const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE);
+  pubkey.set(xmssPubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
+  return pubkey;
 }
 
 /** Whether the cache has a key of validator `index`, BLS or, from Izar, XMSS */

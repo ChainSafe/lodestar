@@ -162,6 +162,7 @@ import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpoints
 import {CheckpointStateCache} from "./stateCache/types.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
+import {getValidatorPubkeyAtFork} from "./xmss.js";
 
 /**
  * The maximum number of cached produced results to keep in memory.
@@ -1374,7 +1375,7 @@ export class BeaconChain implements IBeaconChain {
   }> {
     const {slot, parentBlock, parentState} = blockAttributes;
     const proposerIndex = parentState.getBeaconProposer(slot);
-    const proposerPubKey = this.pubkeyCache.getPubkeyBytesOrThrow(proposerIndex);
+    const proposerPubKey = getValidatorPubkeyAtFork(this.pubkeyCache, this.config.getForkName(slot), proposerIndex);
 
     const {body, produceResult, executionPayloadValue, shouldOverrideBuilder} = await produceBlockBody.call(
       this,
