@@ -90,7 +90,6 @@ export function getMockedClock(): Mocked<IClock> {
     slotWithPastTolerance: vi.fn(),
     secFromSlot: vi.fn(),
     msFromSlot: vi.fn(),
-    waitForSlot: vi.fn().mockResolvedValue(undefined),
     // consumers may subscribe to ClockEvent.slot / ClockEvent.epoch
     on: vi.fn(),
     off: vi.fn(),
