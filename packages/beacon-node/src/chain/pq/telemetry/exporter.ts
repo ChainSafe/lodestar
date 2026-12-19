@@ -12,7 +12,7 @@ import {Logger} from "@lodestar/utils";
 import {
   ClEvent,
   DropReason,
-  OrbitEvent,
+  PqEvent,
   PqTelemetryExporter,
   RecordData,
   TelemetryEvent,
@@ -34,7 +34,7 @@ export type PqTelemetryMetrics = {
   generated: {inc(labels: {event: TelemetryEvent}, value?: number): void};
   dropped: {inc(labels: {event: TelemetryEvent; reason: DropReason}, value?: number): void};
   exportErrors: {inc(value?: number): void};
-  /** Measurements lost before a record could be generated */
+  /** Of `pq.aggregate_traffic`: windows, of every topic at once, that closed and were not taken in time */
   observationLosses: {
     inc(labels: {event: TelemetryEvent; reason: "capacity" | "other"}, value?: number): void;
   };
@@ -71,9 +71,7 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
     throw Error("Telemetry events need eth.node.id in OTEL_RESOURCE_ATTRIBUTES");
   }
 
-  // As the OpenTelemetry SDKs resolve it: OTEL_SERVICE_NAME wins over a service.name resource attribute
-  const serviceName = env.OTEL_SERVICE_NAME?.trim() || resourceAttributes["service.name"]?.trim() || "lodestar-bn";
-  return {nodeId, serviceName, protocol, resourceAttributes};
+  return {nodeId, serviceName: env.OTEL_SERVICE_NAME?.trim() || "lodestar-bn", protocol, resourceAttributes};
 }
 
 const PROCESSING_FAILURES = ["rejected", "error", "dropped", "decode_error"];
@@ -82,25 +80,36 @@ const PROCESSING_FAILURES = ["rejected", "error", "dropped", "decode_error"];
  * The `error.type` attribute of a record that tells of a failure, as the contract derives it: the
  * reason of the first of its outcomes that is a failure, or that outcome if it has no reason
  *
- * https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887e8869c4a4c8415082b25b15324648a5e/spec/common.md#failure-attribute
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/common.md#failure-attribute
  */
 export function getErrorType({event_name, data}: TelemetryRecord): string | null {
   let checks: [result: unknown, outcomeField: string, failures: string[], reasonField: string][];
   switch (event_name) {
+    case PqEvent.aggregateProcessed:
+      checks = [
+        [data, "pool_outcome", ["error"], "pool_reason"],
+        [data, "outcome", PROCESSING_FAILURES, "reason"],
+        [data.admission, "outcome", ["rejected"], "reason"],
+      ];
+      break;
     case ClEvent.objectProcessed:
       checks = [
         [data, "outcome", PROCESSING_FAILURES, "reason"],
         [data.admission, "outcome", ["rejected"], "reason"],
       ];
       break;
+    case PqEvent.aggregateReceiveIncomplete:
+      checks = [[data, "outcome", ["failed", "expired"], "reason"]];
+      break;
+    case PqEvent.aggregatePublication:
     case ClEvent.objectPublication:
       checks = [[data.result, "outcome", ["failed"], "reason"]];
       break;
-    case OrbitEvent.proposalAttempt:
-      checks = [[data, "outcome", ["failed"], "reason"]];
+    case PqEvent.operationCompleted:
+      checks = [[data, "outcome", ["failed", "expired"], "reason"]];
       break;
-    case OrbitEvent.blockVerification:
-      checks = [[data, "outcome", ["invalid", "failed"], "reason"]];
+    case PqEvent.dutyCompleted:
+      checks = [[data, "outcome", ["failed", "unavailable", "missed_deadline"], "reason"]];
       break;
     case ClEvent.objectStage:
       checks = [[data, "outcome", ["invalid", "error"], "reason"]];
@@ -125,7 +134,7 @@ export function toLogAttributes(record: TelemetryRecord): AnyValueMap {
     "eth.telemetry.context_id": record.context_id,
     "eth.telemetry.mode": record.mode,
   };
-  const prefix = record.event_name.startsWith("eth.cl.") ? "eth.cl." : "eth.orbit.";
+  const prefix = record.event_name.startsWith("eth.cl.") ? "eth.cl." : "pq.";
   for (const [field, value] of Object.entries(record.data)) {
     attributes[`${prefix}${field}`] = value;
   }
@@ -171,22 +180,15 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     }
     this.pending++;
 
-    try {
-      const unixNs = BigInt(record.timestamp_unix_ns);
-      this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
-        eventName: record.event_name,
-        // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
-        body: record.event_name,
-        timestamp: [Number(unixNs / 1_000_000_000n), Number(unixNs % 1_000_000_000n)],
-        severityNumber: SeverityNumber.INFO,
-        attributes: toLogAttributes(record),
-      });
-    } catch (e) {
-      this.pending--;
-      this.metrics?.exportErrors.inc();
-      this.drop(record.event_name, "export_failed");
-      this.logger.debug("Failed to emit pq telemetry", {event: record.event_name}, e as Error);
-    }
+    const unixNs = BigInt(record.timestamp_unix_ns);
+    this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
+      eventName: record.event_name,
+      // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
+      body: record.event_name,
+      timestamp: [Number(unixNs / 1_000_000_000n), Number(unixNs % 1_000_000_000n)],
+      severityNumber: SeverityNumber.INFO,
+      attributes: toLogAttributes(record),
+    });
   }
 
   async close(): Promise<void> {
@@ -214,24 +216,16 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private counting(exporter: LogRecordExporter): LogRecordExporter {
     return {
       export: (logs: ReadableLogRecord[], resultCallback) => {
-        let settled = false;
-        const finish: typeof resultCallback = (result) => {
-          if (settled) return;
-          settled = true;
+        exporter.export(logs, (result) => {
           this.pending -= logs.length;
-          resultCallback(result);
           // 0 is success
           if (result.code !== 0) {
             this.metrics?.exportErrors.inc();
             for (const log of logs) this.drop(log.eventName as TelemetryEvent, "export_failed");
             this.logger.debug("Failed to export pq telemetry", {records: logs.length}, result.error);
           }
-        };
-        try {
-          exporter.export(logs, finish);
-        } catch (e) {
-          finish({code: 1, error: e as Error});
-        }
+          resultCallback(result);
+        });
       },
       shutdown: () => exporter.shutdown(),
       forceFlush: () => exporter.forceFlush(),

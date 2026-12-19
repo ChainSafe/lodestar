@@ -6,6 +6,7 @@ import {
   DropReason,
   PqPublishObserver,
   PqTelemetryExporter,
+  RawTimePoint,
   RecordData,
   Ref,
   SCHEMA_VERSION,
@@ -24,6 +25,7 @@ const MAX_PENDING_SUMMARIES = 4096;
  */
 export class TelemetrySession {
   readonly processId = randomUUID();
+  private readonly originWallNs = BigInt(Date.now()) * 1_000_000n;
   private readonly originMonoNs = process.hrtime.bigint();
   private readonly exporter: PqTelemetryExporter;
   private readonly hooks: TelemetryGuard;
@@ -60,6 +62,28 @@ export class TelemetrySession {
     };
   }
 
+  /** Formats a clock reading taken on any thread of this process in this session's monotonic origin */
+  toTimePoint(raw: RawTimePoint): TimePoint {
+    return {
+      process_id: this.processId,
+      unix_ns: String(raw.unixNs),
+      mono_ns: String(raw.monoNs - this.originMonoNs),
+    };
+  }
+
+  /**
+   * The label of a nominal boundary on the monotonic clock of the process, `process.hrtime.bigint()`
+   * as any of its threads reads it. Its wall time is mapped from the one pair of readings this began
+   * with and does not follow a step of the wall clock: for the windows of traffic alone, which no
+   * clock was read at. Every other point is a reading, `now`.
+   *
+   * https://github.com/ethDreamer/pq-measurement-spec/blob/2644078e0afb5e9f3d5de3f77cbd3767ea3882a4/spec/pq.md#short-aggregate-traffic-buckets
+   */
+  timeAt(hrtimeNs: bigint): TimePoint {
+    const monoNs = hrtimeNs - this.originMonoNs;
+    return {process_id: this.processId, unix_ns: String(this.originWallNs + monoNs), mono_ns: String(monoNs)};
+  }
+
   /**
    * A reading of both clocks taken on another thread of the process, which shares them: the wall
    * clock in nanoseconds and `process.hrtime.bigint()`, read together where the observation was
@@ -82,6 +106,10 @@ export class TelemetrySession {
 
   newRef(kind: string): Ref {
     return {process_id: this.processId, id: `${kind}-${++this.refCount}`};
+  }
+
+  ref(id: string): Ref {
+    return {process_id: this.processId, id};
   }
 
   emit(event: TelemetryEvent, contextId: string, data: RecordData, at: TimePoint): TelemetryRecord {
@@ -116,7 +144,7 @@ export class TelemetrySession {
   }
 
   /** The observer `create` makes, kept from throwing into the publish it is told of: one of nothing if `create` throws */
-  publishObserver(hook: string, create: () => PqPublishObserver | undefined): PqPublishObserver {
+  publishObserver(hook: string, create: () => PqPublishObserver): PqPublishObserver {
     const observer = this.guard(hook, create);
     return {
       requested: (topic, data) => {

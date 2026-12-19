@@ -1,7 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
-import {ForkPostElectra, isForkPostElectra} from "@lodestar/params";
-import {computeEpochAtSlot} from "@lodestar/state-transition";
-import {SingleAttestation, Slot, phase0, sszTypesFor} from "@lodestar/types";
+import {Slot, gloas, phase0} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {TelemetrySession} from "./session.js";
@@ -21,6 +19,7 @@ const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
 const SUMMARY_TIMEOUT_SLOTS = 2;
 /** The contract fixes both per kind: the first-receipt window and the keys tracked at once */
 const DEDUP_SLOTS = 4;
+const MAX_TRACKED_PTC = 4096;
 const MAX_TRACKED_ATTESTATION = 16384;
 /** The epoch lengths the contract supports */
 const MAX_SLOTS_PER_EPOCH = 64;
@@ -28,7 +27,7 @@ const MAX_SLOTS_PER_EPOCH = 64;
 const LOSS_REASONS = ["capacity", "other"] as const;
 type LossReason = (typeof LOSS_REASONS)[number];
 
-export type VoteKind = "single_attestation";
+export type VoteKind = "payload_attestation_message" | "single_attestation";
 
 /** The effective vote slot sampling of a profile, as its context declares it */
 export type VoteSamplingPolicy = {slotsPerEpoch: number; slotPositions: number[]};
@@ -48,8 +47,15 @@ export type SingleAttestationValue = {
   data: phase0.AttestationData;
 };
 
+export type PayloadAttestationMessageValue = {
+  validatorIndex: number;
+  data: gloas.PayloadAttestationData;
+};
+
 /** The identity of a sampled vote: its decoded value and the root of the whole signed container */
-export type DecodedVote = {kind: VoteKind; value: SingleAttestationValue; signedVoteRoot: Uint8Array};
+export type DecodedVote =
+  | {kind: "single_attestation"; value: SingleAttestationValue; signedVoteRoot: Uint8Array}
+  | {kind: "payload_attestation_message"; value: PayloadAttestationMessageValue; signedVoteRoot: Uint8Array};
 
 /** What the subscription recorder of the network thread observed, clocks read where it ran */
 export type AttnetSubscriptionUpdate = {
@@ -62,7 +68,7 @@ export type AttnetSubscriptionUpdate = {
 };
 
 /**
- * Parses a `--telemetry-attestation-slots` value: zero-based slot
+ * Parses a `--telemetry-ptc-slots` or `--telemetry-attestation-slots` value: zero-based slot
  * positions in the epoch, comma-separated decimal digits, no duplicates, each below
  * `slotsPerEpoch`. Returns them sorted.
  */
@@ -93,18 +99,24 @@ export function getForkDigestFromTopic(topic: string): string | null {
 }
 
 /**
- * Publication and receipt of sampled single attestations, plus the effective attestation subnet history.
+ * The timing of individual signed votes of one kind: PTC votes under `cl-ptc`, single
+ * attestations under `cl-attestation`. Publication and receipt of the existing `eth.cl` events,
+ * on the vote slots the profile's sampling policy selects, plus the effective attestation subnet
+ * subscription history for the attestation kind.
  *
- * https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887e8869c4a4c8415082b25b15324648a5e/spec/cl-attestation.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/16faded61af4ca9f8073154cb8d1a0fc7c1a4bff/spec/cl-ptc.md
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/16faded61af4ca9f8073154cb8d1a0fc7c1a4bff/spec/cl-attestation.md
  */
 export class VoteTelemetry {
   private readonly context: TelemetryRecord;
-  private readonly contextId = "cl-attestation-context-1";
+  private readonly contextId: string;
   private readonly summaryTimeoutNs: bigint;
   private readonly slotPositions: Set<number>;
+  private readonly maxTrackedReceipts: number;
   private readonly getCurrentSlot: () => Slot;
-  private readonly receipts = new Map<string, {expires: Slot; suppressed: boolean}>();
-  private incompleteUntil = 0;
+  /** Receipts counted by the slot of the receiver's clock they arrived in, the declared budget */
+  private readonly receiptCounts = new Map<Slot, number>();
+  private receiptCountTotal = 0;
   private latestReceiptSlot = 0;
   /** What closes each open publication at a shutdown */
   private readonly openPublications = new Set<() => void>();
@@ -112,7 +124,7 @@ export class VoteTelemetry {
   private readonly subscriptionSeqs = new Map<string, number>();
 
   constructor(
-    private readonly config: BeaconConfig,
+    config: BeaconConfig,
     private readonly kind: VoteKind,
     private readonly sampling: VoteSamplingPolicy,
     opts: VoteTelemetryOpts,
@@ -121,18 +133,18 @@ export class VoteTelemetry {
     if (sampling.slotsPerEpoch < 1 || sampling.slotsPerEpoch > MAX_SLOTS_PER_EPOCH) {
       throw Error(`The telemetry contract supports epochs of 1 through ${MAX_SLOTS_PER_EPOCH} slots`);
     }
+    const isAttestation = kind === "single_attestation";
+    this.contextId = isAttestation ? "cl-attestation-context-1" : "cl-ptc-context-1";
     this.summaryTimeoutNs = BigInt(SUMMARY_TIMEOUT_SLOTS * opts.slotDurationMs) * 1_000_000n;
     this.slotPositions = new Set(sampling.slotPositions);
+    this.maxTrackedReceipts = isAttestation ? MAX_TRACKED_ATTESTATION : MAX_TRACKED_PTC;
     this.getCurrentSlot = opts.getCurrentSlot;
-    const events = [
-      ClEvent.context,
-      ClEvent.objectPublication,
-      ClEvent.objectReceived,
-      ClEvent.attestationSubscription,
-    ];
+    const events = isAttestation
+      ? [ClEvent.context, ClEvent.objectPublication, ClEvent.objectReceived, ClEvent.attestationSubscription]
+      : [ClEvent.context, ClEvent.objectPublication, ClEvent.objectReceived];
     session.registerEvents(events);
     for (const event of events) {
-      for (const reason of LOSS_REASONS) this.countLoss(event, reason, 0);
+      for (const reason of LOSS_REASONS) session.metrics?.observationLosses.inc({event, reason}, 0);
     }
 
     const samplingPolicy: RecordData = {
@@ -162,22 +174,26 @@ export class VoteTelemetry {
         coverage: [getVoteCoverage(kind)],
         limits: {
           dedup_slots: DEDUP_SLOTS,
-          max_tracked_receipts: MAX_TRACKED_ATTESTATION,
+          max_tracked_receipts: this.maxTrackedReceipts,
           summary_timeout_slots: SUMMARY_TIMEOUT_SLOTS,
         },
-        attestation_sampling: samplingPolicy,
-        attestation_subscriptions: {
-          status: "available",
-          description:
-            "The beacon_attestation subscribe and unsubscribe calls into gossipsub, of AttnetsService and " +
-            "of the core topics of a fork, on the network thread: each call that changed the effective set, " +
-            "and a snapshot of the fork digest's subscriptions read from the transport's own topic list when " +
-            "its stream begins and at the first subscription work of each epoch. Clocks are read on the " +
-            "network thread, which shares the process clocks. The sequence is assigned there, so a record " +
-            "lost on the way to the exporter leaves a gap, which is counted as an observation loss with " +
-            "reason other when seen. An epoch snapshot that corrects a drift from the tracked set " +
-            "skips one sequence number, so the correction is counted the same way.",
-        },
+        ...(isAttestation ? {attestation_sampling: samplingPolicy} : {ptc_sampling: samplingPolicy}),
+        ...(isAttestation
+          ? {
+              attestation_subscriptions: {
+                status: "available",
+                description:
+                  "The beacon_attestation subscribe and unsubscribe calls into gossipsub, of AttnetsService and " +
+                  "of the core topics of a fork, on the network thread: each call that changed the effective set, " +
+                  "and a snapshot of the fork digest's subscriptions read from the transport's own topic list when " +
+                  "its stream begins and at the first subscription work of each epoch. Clocks are read on the " +
+                  "network thread, which shares the process clocks. The sequence is assigned there, so a record " +
+                  "lost on the way to the exporter leaves a gap, which is counted as an observation loss with " +
+                  "reason other when seen. An epoch snapshot that corrects a drift from the tracked set " +
+                  "skips one sequence number, so the correction is counted the same way.",
+              },
+            }
+          : {}),
       },
       this.session.now()
     );
@@ -198,7 +214,7 @@ export class VoteTelemetry {
 
   /** A sampled delivery was observed and nothing could be made of it: an unreadable slot or route */
   countReceiptLoss(): void {
-    this.countLoss(ClEvent.objectReceived, "other");
+    this.session.metrics?.observationLosses.inc({event: ClEvent.objectReceived, reason: "other"});
   }
 
   /**
@@ -215,7 +231,10 @@ export class VoteTelemetry {
         this.countLoss(ClEvent.objectReceived, "other");
         return;
       }
-      if (!this.takeReceiptBudget(`${topic}:${gossipId}:${subnet}`)) return;
+      if (!this.takeReceiptBudget()) {
+        this.countLoss(ClEvent.objectReceived, "capacity");
+        return;
+      }
       let vote: DecodedVote;
       try {
         vote = decode();
@@ -232,29 +251,9 @@ export class VoteTelemetry {
           source: "gossip",
           received,
           object: getVoteObject(forkDigest, vote),
-          attestation_subnet: subnet ?? {missing: "not_exposed"},
+          ...(this.kind === "single_attestation" ? {attestation_subnet: subnet ?? {missing: "not_exposed"}} : {}),
         },
         received
-      );
-    });
-  }
-
-  attestationPublication(attestation: SingleAttestation, subnet: number): PqPublishObserver | undefined {
-    return this.session.guard("votes.publication", () => {
-      const slot = attestation.data.slot;
-      const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
-      const {fork} = boundary;
-      if (!isForkPostElectra(fork)) return undefined;
-      const single = attestation as SingleAttestation<ForkPostElectra>;
-      return this.votePublication(
-        slot,
-        this.config.forkBoundary2ForkDigestHex(boundary),
-        () => ({
-          kind: "single_attestation",
-          value: single,
-          signedVoteRoot: sszTypesFor(fork).SingleAttestation.hashTreeRoot(single),
-        }),
-        subnet
       );
     });
   }
@@ -271,26 +270,35 @@ export class VoteTelemetry {
     decode: () => DecodedVote,
     subnet?: number
   ): PqPublishObserver | undefined {
+    if (!this.isSampled(slot)) return undefined;
+    if (!this.session.takeSummarySlot()) {
+      this.countLoss(ClEvent.objectPublication, "capacity");
+      return undefined;
+    }
     const hook = "votes.publication";
-    return this.session.guard(hook, () => {
-      if (!this.isSampled(slot)) return undefined;
-      if (!this.session.takeSummarySlot()) {
-        this.countLoss(ClEvent.objectPublication, "capacity");
-        return undefined;
-      }
-      const observer = this.session.guard(hook, () => this.publication(`0x${forkDigestHex}`, decode, subnet ?? null));
-      if (observer === undefined) {
-        this.session.releaseSummarySlot();
-        this.countLoss(ClEvent.objectPublication, "other");
-        return undefined;
-      }
-      return this.session.publishObserver(hook, () => observer);
-    });
+    const observer = this.session.guard(hook, () => this.publication(`0x${forkDigestHex}`, decode(), subnet ?? null));
+    if (observer === undefined) {
+      this.session.releaseSummarySlot();
+      this.countLoss(ClEvent.objectPublication, "other");
+      return undefined;
+    }
+    return {
+      requested: (topic, data) => {
+        this.session.guard(hook, () => observer.requested(topic, data));
+      },
+      returned: (recipients) => {
+        this.session.guard(hook, () => observer.returned(recipients));
+      },
+      failed: (e) => {
+        this.session.guard(hook, () => observer.failed(e));
+      },
+    };
   }
 
   /** An effective attestation subnet subscription change or snapshot, observed on the network thread */
   attnetSubscription = (update: AttnetSubscriptionUpdate): void => {
     this.session.guard("votes.attnetSubscription", () => {
+      if (this.kind !== "single_attestation") return;
       const lastSeq = this.subscriptionSeqs.get(update.forkDigest);
       const expectedSeq = lastSeq === undefined ? 0 : lastSeq + 1;
       if (update.subscriptionSeq > expectedSeq) {
@@ -313,36 +321,34 @@ export class VoteTelemetry {
   };
 
   private countLoss(event: ClEvent, reason: LossReason, count = 1): void {
-    this.session.guard("votes.countLoss", () => this.session.metrics?.observationLosses.inc({event, reason}, count));
+    this.session.metrics?.observationLosses.inc({event, reason}, count);
   }
 
-  /** Expiry is in insertion order. After capacity loss we cannot prove a new key is a first delivery. */
-  private takeReceiptBudget(key: string): boolean {
-    const slot = Math.max(this.latestReceiptSlot, this.getCurrentSlot());
-    this.latestReceiptSlot = slot;
-    for (const [id, entry] of this.receipts) {
-      if (entry.expires > slot) break;
-      this.receipts.delete(id);
+  /**
+   * Books a receipt against the declared budget. The window is counted on the receiver's own
+   * clock, never on a slot a vote claims, so no claim can stop the pruning.
+   */
+  private takeReceiptBudget(): boolean {
+    const receiverSlot = this.getCurrentSlot();
+    if (receiverSlot > this.latestReceiptSlot) {
+      this.latestReceiptSlot = receiverSlot;
+      for (const [countedSlot, count] of this.receiptCounts) {
+        if (countedSlot <= this.latestReceiptSlot - DEDUP_SLOTS) {
+          this.receiptCounts.delete(countedSlot);
+          this.receiptCountTotal -= count;
+        }
+      }
     }
-    const previous = this.receipts.get(key);
-    if (previous && !previous.suppressed) return false;
-    const expires = slot + DEDUP_SLOTS;
-    if (!previous && this.receipts.size >= MAX_TRACKED_ATTESTATION) {
-      this.incompleteUntil = expires;
-      this.countLoss(ClEvent.objectReceived, "capacity");
-      return false;
-    }
-    const suppressed = previous !== undefined || slot < this.incompleteUntil;
-    if (previous) this.receipts.delete(key);
-    this.receipts.set(key, {expires, suppressed});
-    if (suppressed) this.countLoss(ClEvent.objectReceived, "other");
-    return !suppressed;
+    if (this.receiptCountTotal >= this.maxTrackedReceipts) return false;
+    this.receiptCounts.set(receiverSlot, (this.receiptCounts.get(receiverSlot) ?? 0) + 1);
+    this.receiptCountTotal++;
+    return true;
   }
 
-  private publication(forkDigest: string, decode: () => DecodedVote, subnet: number | null): PqPublishObserver {
+  private publication(forkDigest: string, vote: DecodedVote, subnet: number | null): PqPublishObserver {
     const publication = this.session.newRef("cl-vote-publication");
     const handoff = this.session.now();
-    const object = getVoteObject(forkDigest, decode());
+    const object = getVoteObject(forkDigest, vote);
     let invoked: Point = NOT_REACHED;
     let isClosed = false;
 
@@ -366,7 +372,7 @@ export class VoteTelemetry {
           invoked,
           result,
           closed: {at: closed, cause},
-          attestation_subnet: subnet ?? {missing: "not_exposed"},
+          ...(this.kind === "single_attestation" ? {attestation_subnet: subnet ?? {missing: "not_exposed"}} : {}),
         },
         closed
       );
@@ -374,6 +380,7 @@ export class VoteTelemetry {
     const interrupt = (): void => {
       close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "interrupted");
     };
+    this.openPublications.add(interrupt);
     const expiry = setTimeout(
       () =>
         this.session.guard("votes.publicationExpiry", () =>
@@ -382,7 +389,6 @@ export class VoteTelemetry {
       Number(this.summaryTimeoutNs / 1_000_000n)
     );
     expiry.unref();
-    this.openPublications.add(interrupt);
 
     return {
       requested: () => {
@@ -416,27 +422,45 @@ export class VoteTelemetry {
 }
 
 function getVoteObject(forkDigest: string, vote: DecodedVote): RecordData {
-  const {kind, value, signedVoteRoot} = vote;
+  if (vote.kind === "single_attestation") {
+    const {value, signedVoteRoot} = vote;
+    return {
+      kind: "single_attestation",
+      fork_digest: forkDigest,
+      slot: value.data.slot,
+      committee_index: String(value.committeeIndex),
+      attester_index: String(value.attesterIndex),
+      beacon_block_root: toRootHex(value.data.beaconBlockRoot),
+      signed_vote_root: toRootHex(signedVoteRoot),
+    };
+  }
+  const {value, signedVoteRoot} = vote;
   return {
-    kind,
+    kind: "payload_attestation_message",
     fork_digest: forkDigest,
     slot: value.data.slot,
-    committee_index: String(value.committeeIndex),
-    attester_index: String(value.attesterIndex),
+    validator_index: String(value.validatorIndex),
     beacon_block_root: toRootHex(value.data.beaconBlockRoot),
+    payload_present: value.data.payloadPresent,
+    blob_data_available: value.data.blobDataAvailable,
     signed_vote_root: toRootHex(signedVoteRoot),
   };
 }
 
 function getVoteCoverage(kind: VoteKind): RecordData {
+  const isAttestation = kind === "single_attestation";
   return {
     object_kind: kind,
     hooks: {
       handoff: hook(
         "available",
-        "The submitPoolAttestationsV2 API handler, on the main thread, one vote at a time, after the gossip " +
-          "checks of the vote and before Network.publishBeaconAttestation. The validator client submits over " +
-          "HTTP and its signing time is not captured."
+        isAttestation
+          ? "The submitPoolAttestationsV2 API handler, on the main thread, one vote at a time, after the gossip " +
+              "checks of the vote and before Network.publishBeaconAttestation. The validator client submits over " +
+              "HTTP; its signing time is not captured."
+          : "The submitPoolPayloadAttestations API handler, on the main thread, one vote at a time, after the " +
+              "gossip checks of the vote and before Network.publishPayloadAttestationMessage. The validator " +
+              "client submits over HTTP; its signing time is not captured."
       ),
       network_result: hook(
         "available",
@@ -465,7 +489,11 @@ function getVoteCoverage(kind: VoteKind): RecordData {
       ),
       validation: hook(
         "not_exposed",
-        "Gossip validation runs in the beacon_attestation handler. This profile emits no processing events."
+        isAttestation
+          ? "Gossip validation runs in the beacon_attestation handler and is not measured: this profile emits no " +
+              "processing events."
+          : "Gossip validation runs in the payload_attestation_message handler and is not measured: this profile " +
+              "emits no processing events."
       ),
       import: hook("not_applicable", "An individual vote is not imported on its own"),
       payload_available: hook("not_applicable", "A vote carries no payload data"),

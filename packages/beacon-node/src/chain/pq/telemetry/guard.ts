@@ -3,7 +3,10 @@ import {Logger} from "@lodestar/utils";
 /** A hook that keeps failing is logged once in this long, with how often it failed in between */
 const HOOK_FAILURE_LOG_INTERVAL_MS = 60_000;
 
-/** Instrumentation failures cannot block imports or publication. */
+/**
+ * Keeps what the telemetry throws from the code it measures: a block is imported, a message is
+ * taken and a proof is used whatever becomes of the record of it.
+ */
 export class TelemetryGuard {
   private readonly failures = new Map<string, {loggedMs: number; unlogged: number}>();
 

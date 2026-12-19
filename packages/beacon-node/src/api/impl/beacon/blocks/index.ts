@@ -228,10 +228,8 @@ export function getBeaconBlockApi(
       case routes.beacon.BroadcastValidation.consensus: {
         // check if this beacon node produced the block else run validations
         if (!blockLocallyProduced) {
-          const verifications = chain.orbitTelemetry?.verifications([blockForImport], chain.clTelemetry);
           const parentBlock = chain.forkChoice.getBlockDefaultStatus(signedBlock.message.parentRoot);
           if (parentBlock === null) {
-            verifications?.get(blockForImport)?.close("not_reached");
             chain.emitter.emit(ChainEvent.blockUnknownParent, {
               blockInput: blockForImport,
               peer: IDENTITY_PEER_ID,
@@ -250,21 +248,13 @@ export function getBeaconBlockApi(
           }
 
           try {
-            await verifyBlocksInEpoch.call(
-              chain as BeaconChain,
-              parentBlock,
-              [blockForImport],
-              null,
-              {
-                ...opts,
-                verifyOnly: true,
-                skipVerifyExecutionPayload: true,
-                seenTimestampSec,
-              },
-              verifications
-            );
+            await verifyBlocksInEpoch.call(chain as BeaconChain, parentBlock, [blockForImport], null, {
+              ...opts,
+              verifyOnly: true,
+              skipVerifyExecutionPayload: true,
+              seenTimestampSec,
+            });
           } catch (error) {
-            verifications?.get(blockForImport)?.close("not_reached");
             chain.logger.error("Consensus checks failed while publishing the block", valLogMeta, error as Error);
             chain.persistInvalidSszValue(
               chain.config.getForkTypes(slot).SignedBeaconBlock,

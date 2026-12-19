@@ -11,7 +11,6 @@ import {nextEventLoop} from "../../util/eventLoop.js";
 import {SerializedCache} from "../../util/serializedCache.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
 import {BlockProcessOpts} from "../options.js";
-import type {OrbitVerification} from "../pq/telemetry/index.js";
 import {ValidatorMonitor} from "../validatorMonitor.js";
 import {IBlockInput} from "./blockInput/index.js";
 import {ImportBlockOpts} from "./types.js";
@@ -33,8 +32,7 @@ export async function verifyBlocksStateTransitionOnly(
   metrics: Metrics | null,
   validatorMonitor: ValidatorMonitor | null,
   signal: AbortSignal,
-  opts: BlockProcessOpts & ImportBlockOpts,
-  verifications?: Map<IBlockInput, OrbitVerification>
+  opts: BlockProcessOpts & ImportBlockOpts
 ): Promise<{postStates: IBeaconStateView[]; proposerBalanceDeltas: number[]; verifyStateTime: number}> {
   const postStates: IBeaconStateView[] = [];
   const proposerBalanceDeltas: number[] = [];
@@ -50,7 +48,6 @@ export async function verifyBlocksStateTransitionOnly(
     // STFN - per_slot_processing() + per_block_processing()
     // NOTE: `regen.getPreState()` should have dialed forward the state already caching checkpoint states
     const useBlsBatchVerify = !opts?.disableBlsBatchVerify && !isForkPostIzar(blockInput.forkName);
-    const verification = verifications?.get(blockInput);
     let postState: IBeaconStateView;
     try {
       postState = preState.stateTransition(
@@ -70,15 +67,12 @@ export async function verifyBlocksStateTransitionOnly(
         {metrics: metrics?.stateTransition, validatorMonitor}
       );
     } catch (e) {
-      verification?.close(validSignatures ? "not_reached" : "error", e);
       throw new BlockError(block, {
         code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
         blockRoot: blocks[i].blockRootHex,
         error: e as Error,
       });
     }
-
-    verification?.close(validSignatures ? "not_reached" : "valid");
 
     const hashTreeRootTimer = metrics?.stateHashTreeRootTime.startTimer({
       source: StateHashTreeRootSource.blockTransition,

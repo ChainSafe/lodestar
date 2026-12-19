@@ -42,7 +42,6 @@ const BUILDER_INDEX_SELF_BUILD_UINT64 = "18446744073709551615";
 
 export type ClObjectKind = "beacon_block" | "execution_payload_envelope";
 type ClMessage = Message | Missing<"not_exposed" | "not_applicable">;
-type Receipt = Ref | Missing<"not_exposed">;
 type RelatedRef = Ref | Missing<"not_exposed" | "not_applicable">;
 
 const MESSAGE_NOT_EXPOSED: ClMessage = {missing: "not_exposed"};
@@ -61,7 +60,6 @@ export type ClTelemetryOpts = {
   clientCommit: string;
   genesisTime: number;
   slotDurationMs: number;
-  getCurrentSlot: () => number;
 };
 
 export function getBlockObject(block: SignedBeaconBlock<ForkAll>["message"], blockRoot: RootHex | null): RecordData {
@@ -102,17 +100,13 @@ export class ClTelemetry {
   private readonly attempts = new WeakMap<Uint8Array, ClGossipAttempt>();
   /** The attempts admitted and not closed, oldest first */
   private readonly open = new Set<ClGossipAttempt>();
-  private readonly openPublications = new Set<() => void>();
-  private readonly receipts = new Map<string, {expires: number; receipt: Receipt}>();
-  private latestReceiptSlot = 0;
-  private incompleteUntil = 0;
   /** By the signed object the chain imports */
   private readonly owners = new WeakMap<object, Owner>();
   private readonly submissions = new WeakMap<object, Submission>();
 
   constructor(
     config: BeaconConfig,
-    private readonly opts: ClTelemetryOpts,
+    opts: ClTelemetryOpts,
     private readonly session: TelemetrySession
   ) {
     this.summaryTimeoutNs = BigInt(SUMMARY_TIMEOUT_SLOTS * opts.slotDurationMs) * 1_000_000n;
@@ -157,8 +151,6 @@ export class ClTelemetry {
     session.onClose(() => {
       clearInterval(announce);
       clearInterval(expire);
-      for (const attempt of this.open) attempt.expire("interrupted");
-      for (const close of this.openPublications) close();
     });
   }
 
@@ -181,39 +173,7 @@ export class ClTelemetry {
   /** A message of `kind` came from gossip, with the bytes the gossip handler will be given */
   received(kind: ClObjectKind, topic: string, gossipId: string, data: Uint8Array): void {
     this.guard("cl.received", () => {
-      const received = this.now();
-      const message = {topic, gossip_id: gossipId};
-      const key = `${kind}:${topic}:${gossipId}`;
-      const slot = Math.max(this.latestReceiptSlot, this.opts.getCurrentSlot());
-      this.latestReceiptSlot = slot;
-      // Nondecreasing receiver slots keep the earliest expiry at the front of the map.
-      for (const [id, entry] of this.receipts) {
-        if (entry.expires > slot) break;
-        this.receipts.delete(id);
-      }
-      const previous = this.receipts.get(key);
-      let receipt: Receipt = {missing: "not_exposed"};
-      if (previous && "id" in previous.receipt) {
-        receipt = previous.receipt;
-      } else if (!previous && this.receipts.size >= MAX_TRACKED) {
-        this.incompleteUntil = slot + DEDUP_SLOTS;
-        this.session.metrics?.observationLosses.inc({event: ClEvent.objectReceived, reason: "capacity"});
-      } else {
-        const suppressed = previous !== undefined || slot < this.incompleteUntil;
-        if (previous) this.receipts.delete(key);
-        if (!suppressed) receipt = this.newRef("cl-receipt");
-        this.receipts.set(key, {expires: slot + DEDUP_SLOTS, receipt});
-        if (suppressed) {
-          this.session.metrics?.observationLosses.inc({event: ClEvent.objectReceived, reason: "other"});
-        } else {
-          this.emit(
-            ClEvent.objectReceived,
-            {receipt, object_kind: kind, message, source: "gossip", received},
-            received
-          );
-        }
-      }
-      this.attempts.set(data, new ClGossipAttempt(this, kind, message, receipt));
+      this.attempts.set(data, new ClGossipAttempt(this, kind, {topic, gossip_id: gossipId}));
     });
   }
 
@@ -239,10 +199,6 @@ export class ClTelemetry {
   /** What this node imports of `object` from here on belongs to this delivery and attempt */
   own(object: object, owner: Owner): void {
     this.owners.set(object, owner);
-  }
-
-  relatedAttempt(signedBlock: SignedBeaconBlock<ForkAll>): RelatedRef {
-    return this.owners.get(signedBlock)?.attempt ?? REF_NOT_EXPOSED;
   }
 
   /**
@@ -378,11 +334,7 @@ export class ClTelemetry {
     object: RecordData,
     slot: number,
     submission: Submission | undefined
-  ): PqPublishObserver | undefined {
-    if (!this.session.takeSummarySlot()) {
-      this.session.metrics?.observationLosses.inc({event: ClEvent.objectPublication, reason: "capacity"});
-      return undefined;
-    }
+  ): PqPublishObserver {
     const publication = this.newRef("cl-publication");
     const handoff = this.now();
     let invoked: Point = NOT_REACHED;
@@ -392,8 +344,6 @@ export class ClTelemetry {
       if (isClosed) return;
       isClosed = true;
       clearTimeout(expiry);
-      this.openPublications.delete(interrupt);
-      this.session.releaseSummarySlot();
       const closed = "at" in result ? result.at : this.now();
       this.emit(
         ClEvent.objectPublication,
@@ -415,12 +365,6 @@ export class ClTelemetry {
         closed
       );
     };
-    const interrupt = (): void => {
-      this.guard("cl.interrupt", () =>
-        close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "interrupted")
-      );
-    };
-    this.openPublications.add(interrupt);
     const expiry = setTimeout(
       () =>
         this.guard("cl.publicationExpiry", () =>
@@ -469,11 +413,12 @@ export class ClTelemetry {
 
 /**
  * A block or an envelope from gossip, from when the network hands it over to what its validation
- * makes of it. Copies share the first receipt. One never queued has no summary.
+ * makes of it. Its receipt is recorded as this is made. One never queued has no summary.
  */
 export class ClGossipAttempt {
   /** When the attempt began, which its expiry is counted from */
   admittedMonoNs = 0n;
+  private readonly receipt: Ref;
   private attempt: Ref | null = null;
   private submitted: Point = NOT_REACHED;
   private decodeStarted: Point = NOT_REACHED;
@@ -486,9 +431,16 @@ export class ClGossipAttempt {
   constructor(
     private readonly cl: ClTelemetry,
     private readonly kind: ClObjectKind,
-    private readonly message: Message,
-    private readonly receipt: Receipt
-  ) {}
+    private readonly message: Message
+  ) {
+    this.receipt = cl.newRef("cl-receipt");
+    const received = cl.now();
+    cl.emit(
+      ClEvent.objectReceived,
+      {receipt: this.receipt, object_kind: kind, message, source: "gossip", received},
+      received
+    );
+  }
 
   /** It went into the queue of its topic */
   onAdmitted(): void {
@@ -563,10 +515,10 @@ export class ClGossipAttempt {
   }
 
   /** Still open at its expiry: pending once its work began, unknown if it may have left the queue unseen */
-  expire(cause: "expired" | "interrupted" = "expired"): void {
+  expire(): void {
     this.cl.guard("cl.attempt.expire", () => {
       const hasBegun = this.decodeStarted !== NOT_REACHED || this.validationStarted !== NOT_REACHED;
-      this.close(hasBegun ? "pending" : "unknown", "none", cause);
+      this.close(hasBegun ? "pending" : "unknown", "none", "expired");
     });
   }
 
@@ -676,7 +628,10 @@ function getCoverage(kind: ClObjectKind): RecordData {
         "available",
         "Network.publishGossip around the call that hands the serialized message to the network worker thread: " +
           "invoked to the result holds the hop to the worker and back, snappy compression and gossipsub's publish. " +
-          "The call returns the number of recipients. Zero can also mean gossipsub suppressed a duplicate. " +
+          "The call returns the number of recipients, accepted_zero_recipients when it is zero" +
+          (isBlock
+            ? ", which is also what a duplicate gossipsub suppressed returns. "
+            : ". A duplicate gossipsub suppressed throws and is duplicate_suppressed. ") +
           "A call that throws is failed, no_peers when gossipsub says so. A failure of serialization is a local " +
           "encode_error with the call not reached. The gossip id is computed on the worker and is not exposed on " +
           "a publication."
@@ -699,11 +654,11 @@ function getCoverage(kind: ClObjectKind): RecordData {
         (isBlock
           ? "validateBeaconBlock in the beacon_block gossip handler, call to settlement, after decoding: the gossip " +
             "checks and the proposer signature, with their waits for the slot of an early block, the parent state " +
-            "and signature verification (inline XMSS at Izar, otherwise BLS). "
+            "and the BLS verifier queue. "
           : "From validateGossipExecutionPayloadEnvelopeSerialized, the transaction count against the gas limit " +
             "of the parent payload on the serialized bytes, through decoding to the settlement of " +
             "validateGossipExecutionPayloadEnvelope in the execution_payload gossip handler: the gossip checks and " +
-            "the builder signature, including the state lookup and inline XMSS at Izar or BLS before it. ") +
+            "the builder signature, with their waits for the state of the block and the BLS verifier queue. ") +
           "Decoding and validation run in the handler, after the queue. The first attempt of a message only: one " +
           "left to sync for an unknown block or parent closes as deferred and what sync later does with it is not " +
           "measured. submitted is NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every " +
