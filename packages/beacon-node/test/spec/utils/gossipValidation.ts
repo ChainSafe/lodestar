@@ -434,7 +434,7 @@ export async function runGossipValidationTest(
       rejectAttesterSlashings: false,
       blsVerifyAllMainThread: true,
       disableArchiveOnCheckpoint: true,
-      disableLightClientServerOnImportBlockHead: true,
+      disableLightClientServerCollection: true,
       disableOnBlockError: true,
       disablePrepareNextSlot: true,
       proposerBoost: true,
