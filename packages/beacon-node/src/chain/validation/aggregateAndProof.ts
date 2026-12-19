@@ -104,7 +104,7 @@ export async function validatePqAggregateHeader(
 export async function validateGossipAggregateAndProof(
   fork: ForkName,
   chain: IBeaconChain,
-  signedAggregateAndProof: SignedAggregateAndProof,
+  signedAggregateAndProof: SignedAggregateAndProof<ForkAll>,
   serializedData: Uint8Array
 ): Promise<AggregateAndProofValidationResult> {
   return validateAggregateAndProof(fork, chain, signedAggregateAndProof, serializedData);

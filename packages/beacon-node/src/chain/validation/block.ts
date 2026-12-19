@@ -24,7 +24,7 @@ import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js
 import {IBeaconChain} from "../interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
-import {verifyXmssSignatureSet} from "../xmss.js";
+import {verifyXmssSignatureSet, xmssPubkeyIndex} from "../xmss.js";
 
 export type GossipBlockValidationResult = {
   /** Number of skipped slots between the block and its parent (blockSlot - parentSlot - 1) */
@@ -308,6 +308,8 @@ export async function validateGossipBlock(
   }
 
   // [REJECT] The proposer signature, signed_beacon_block.signature, is valid with respect to the proposer_index pubkey.
+  // An Izar state knows the leanXMSS keys of validators the head may not know yet, across the fork
+  xmssPubkeyIndex.syncFromState(state);
   await verifyBlockProposerSignature(chain, signedBlock, blockRoot);
   chain.seenBlockProposers.observeBlockRoot(blockSlot, proposerIndex, blockRoot, signedBlockHeader);
 

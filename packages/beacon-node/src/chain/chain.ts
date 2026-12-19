@@ -42,6 +42,7 @@ import {
   isStatePostAltair,
   isStatePostElectra,
   isStatePostGloas,
+  isStatePostIzar,
   proposerShufflingDecisionRoot,
 } from "@lodestar/state-transition";
 import {
@@ -174,6 +175,7 @@ import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpoints
 import {CheckpointStateCache} from "./stateCache/types.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
+import {xmssPubkeyIndex} from "./xmss.js";
 
 /**
  * The maximum number of cached produced results to keep in memory.
@@ -551,6 +553,14 @@ export class BeaconChain implements IBeaconChain {
     // Global cache of validators pubkey/index mapping
     this.pubkeyCache = pubkeyCache;
     this.getXmssPubkey = getXmssPubkeyGetter(pubkeyCache);
+    // Across the fork the head state is not Izar's until an Izar block is imported, the checkpoint state of the clock
+    // epoch is, once the epoch transition into Izar ran
+    xmssPubkeyIndex.setStateProvider(() => {
+      const headState = this.getHeadState();
+      if (isStatePostIzar(headState)) return headState;
+      const head = this.forkChoice.getHead();
+      return this.regen.getCheckpointStateSync({rootHex: head.blockRoot, epoch: this.clock.currentEpoch}) ?? headState;
+    });
 
     const fileDataStore = opts.nHistoricalStatesFileDataStore ?? true;
     const blockStateCache = new FIFOBlockStateCache(this.opts, {metrics});
