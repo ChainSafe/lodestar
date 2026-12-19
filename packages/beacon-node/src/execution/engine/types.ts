@@ -17,6 +17,7 @@ import {
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   VALIDATOR_PREREGISTRATION_REQUEST_TYPE,
   VOLUNTARY_EXIT_REQUEST_TYPE,
+  SWEEP_THRESHOLD_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -602,7 +603,7 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
   }
 
   if (ForkSeq[fork] >= ForkSeq.izar) {
-    const {validatorPreregistrations, builderPreregistrations, voluntaryExits} =
+    const {validatorPreregistrations, builderPreregistrations, voluntaryExits, sweepThresholds} =
       executionRequests as izar.ExecutionRequests;
 
     if (validatorPreregistrations.length !== 0) {
@@ -630,6 +631,12 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
         serializePrefixedRequests(ssz.izar.VoluntaryExitRequests, voluntaryExits, VOLUNTARY_EXIT_REQUEST_TYPE)
       );
     }
+
+    if (sweepThresholds.length !== 0) {
+      result.push(
+        serializePrefixedRequests(ssz.izar.SweepThresholdRequests, sweepThresholds, SWEEP_THRESHOLD_REQUEST_TYPE)
+      );
+    }
   }
 
   return result;
@@ -653,6 +660,7 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
           validatorPreregistrations: [],
           builderPreregistrations: [],
           voluntaryExits: [],
+          sweepThresholds: [],
         }
       : ForkSeq[fork] >= ForkSeq.heze
         ? {
@@ -759,6 +767,13 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
           throw Error(`Voluntary exit request is not supported pre-izar fork=${fork}`);
         }
         (result as izar.ExecutionRequests).voluntaryExits = ssz.izar.VoluntaryExitRequests.deserialize(requests);
+        break;
+      }
+      case SWEEP_THRESHOLD_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.izar) {
+          throw Error(`Sweep threshold request is not supported pre-izar fork=${fork}`);
+        }
+        (result as izar.ExecutionRequests).sweepThresholds = ssz.izar.SweepThresholdRequests.deserialize(requests);
         break;
       }
     }

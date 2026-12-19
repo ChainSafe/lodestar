@@ -11,6 +11,7 @@ import {
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   VALIDATOR_PREREGISTRATION_REQUEST_TYPE,
   VOLUNTARY_EXIT_REQUEST_TYPE,
+  SWEEP_THRESHOLD_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -76,7 +77,8 @@ export type ExecutionRequestType =
   | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE
   | typeof VALIDATOR_PREREGISTRATION_REQUEST_TYPE
   | typeof BUILDER_PREREGISTRATION_REQUEST_TYPE
-  | typeof VOLUNTARY_EXIT_REQUEST_TYPE;
+  | typeof VOLUNTARY_EXIT_REQUEST_TYPE
+  | typeof SWEEP_THRESHOLD_REQUEST_TYPE;
 
 export function isExecutionRequestType(type: number): type is ExecutionRequestType {
   return (
@@ -89,7 +91,8 @@ export function isExecutionRequestType(type: number): type is ExecutionRequestTy
     type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE ||
     type === VALIDATOR_PREREGISTRATION_REQUEST_TYPE ||
     type === BUILDER_PREREGISTRATION_REQUEST_TYPE ||
-    type === VOLUNTARY_EXIT_REQUEST_TYPE
+    type === VOLUNTARY_EXIT_REQUEST_TYPE ||
+    type === SWEEP_THRESHOLD_REQUEST_TYPE
   );
 }
 
