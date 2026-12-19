@@ -13,7 +13,6 @@ import {
   pqXmssSeed,
   xmssInteropSeed,
 } from "@lodestar/native/xmss";
-import {GENESIS_EPOCH} from "@lodestar/params";
 import {Logger, toHex} from "@lodestar/utils";
 import {
   LodestarValidatorDatabaseController,
@@ -57,8 +56,9 @@ export function parseXmssKeyRange(value: string, flag: string): XmssKeyRange {
 }
 
 /**
- * The XMSS signers of a network that starts at Izar: the ERC-8517 accounts of a mnemonic, ERC-8519 keystores, or
- * INSECURE interop keys derived from the local BLS keys in `blsSigners`
+ * The XMSS signers of a network with Izar: the ERC-8517 accounts of a mnemonic, ERC-8519 keystores, or INSECURE
+ * interop keys derived from the local BLS keys in `blsSigners`. On a network that forks into Izar after genesis they
+ * sign from the fork on, the BLS keys before it.
  */
 export async function getXmssSignersFromArgs(
   args: IValidatorCliArgs,
@@ -66,8 +66,8 @@ export async function getXmssSignersFromArgs(
   blsSigners: Signer[],
   {db, logger, signal}: {db: LodestarValidatorDatabaseController; logger: Logger; signal: AbortSignal}
 ): Promise<Signer[]> {
-  if (config.IZAR_FORK_EPOCH !== GENESIS_EPOCH) {
-    throw new YargsError("XMSS keys are only supported on networks that start at Izar");
+  if (config.IZAR_FORK_EPOCH === Infinity) {
+    throw new YargsError("XMSS keys are only supported on networks with an Izar fork");
   }
 
   const mnemonicFile = args["pq.mnemonicFile"];

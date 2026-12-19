@@ -1851,7 +1851,7 @@ export function getValidatorApi(
         throw new ApiError(400, `PTC duties are not available before Gloas fork=${state.forkName}`);
       }
 
-      const pubkeys = getPubkeysForIndices(state, indices);
+      const pubkeys = getPubkeysForIndices(await getIzarStateForDuties(state, epoch), indices);
       const ptcs = state.getEpochPTCs(epoch);
       const duties: routes.validator.PtcDuty[] = [];
       for (let i = 0, len = indices.length; i < len; i++) {

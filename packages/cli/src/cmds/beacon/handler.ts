@@ -197,14 +197,29 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
       persistOrphanedBlocksDir: beaconPaths.persistOrphanedBlocksDir,
     },
   });
+  // An observer sees every committee
+  if (args.pqMeasurement) beaconNodeOptions.set({network: {subscribeAllSubnets: true}});
+  if (args.pqTimingOutput || args.pqMeasurement) {
+    beaconNodeOptions.set({
+      chain: {
+        pqTiming: {
+          output: args.pqTimingOutput ?? path.join(beaconPaths.dataDir, "pq-timing"),
+          observer: args.pqMeasurement === true,
+          version,
+        },
+      },
+    });
+  }
   if (args.telemetryEvents !== undefined) {
     if (Array.isArray(args.telemetryEvents)) {
       throw new YargsError("--telemetry-events may be given once");
     }
-    const families = new Set<"cl" | "cl-attestation" | "orbit">();
+    const families = new Set<"pq" | "cl" | "cl-ptc" | "cl-attestation">();
     for (const family of args.telemetryEvents.split(",")) {
-      if (family !== "cl" && family !== "cl-attestation" && family !== "orbit") {
-        throw new YargsError(`Unknown telemetry event family '${family}': cl, cl-attestation and orbit are supported`);
+      if (family !== "pq" && family !== "cl" && family !== "cl-ptc" && family !== "cl-attestation") {
+        throw new YargsError(
+          `Unknown telemetry event family '${family}': pq, cl, cl-ptc and cl-attestation are supported`
+        );
       }
       families.add(family);
     }
@@ -213,6 +228,12 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
         telemetry: {
           version,
           families: Array.from(families),
+          ptcSlotPositions: parseVoteSlotsArg(
+            args.telemetryPtcSlots,
+            "telemetry-ptc-slots",
+            families.has("cl-ptc"),
+            SLOTS_PER_EPOCH
+          ),
           attestationSlotPositions: parseVoteSlotsArg(
             args.telemetryAttestationSlots,
             "telemetry-attestation-slots",
@@ -222,8 +243,10 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
         },
       },
     });
-  } else if (args.telemetryAttestationSlots !== undefined) {
-    throw new YargsError("--telemetry-attestation-slots needs its event family in --telemetry-events");
+  } else if (args.telemetryPtcSlots !== undefined || args.telemetryAttestationSlots !== undefined) {
+    throw new YargsError(
+      "--telemetry-ptc-slots and --telemetry-attestation-slots need their family in --telemetry-events"
+    );
   }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});

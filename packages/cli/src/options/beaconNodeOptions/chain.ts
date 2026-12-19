@@ -37,7 +37,10 @@ export type ChainArgs = {
   "chain.disableProposerSlashings"?: boolean;
   "chain.rejectAttesterSlashings"?: boolean;
   emitPayloadAttributes?: boolean;
+  pqTimingOutput?: string;
+  pqMeasurement?: boolean;
   telemetryEvents?: string;
+  telemetryPtcSlots?: string;
   telemetryAttestationSlots?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
@@ -112,10 +115,31 @@ export const options: CliCommandOptions<ChainArgs> = {
     group: "chain",
   },
 
+  pqTimingOutput: {
+    type: "string",
+    description:
+      "Record when Izar attestations arrive and how long their proofs take, one directory per run under this one, in the format of Lighthouse's pq-measurement reports",
+    group: "chain",
+  },
+
+  pqMeasurement: {
+    type: "boolean",
+    description:
+      "Observe an Izar network: subscribe to every attestation subnet and, every three slots, prove and merge what arrived as an aggregator and a proposer would, publishing nothing. For a node without validators. Records as `pqTimingOutput` does, by default in the data directory",
+    group: "chain",
+  },
+
   telemetryEvents: {
     type: "string",
     description:
-      "Export a comma-separated list of measurement profiles over OTLP logs. Use `cl` for blocks and payload envelopes, `cl-attestation` for individual attestations and subnet subscriptions, and `orbit` for Izar packing and signature verification. Requires `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of Izar aggregates, proofs and duties, `cl`, the events of blocks and payload envelopes, `cl-ptc`, the publication and receipt of individual PTC votes, and `cl-attestation`, those of individual attestations with the subnet subscription history. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+    group: "chain",
+  },
+
+  telemetryPtcSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-ptc` telemetry measures, comma-separated. Without it, every slot is measured",
     group: "chain",
   },
 
