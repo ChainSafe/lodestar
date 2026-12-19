@@ -175,14 +175,16 @@ export class AttnetsService implements IAttnetsService {
    * Call ONLY ONCE: Two epoch before the fork, re-subscribe all existing random subscriptions to the new fork
    **/
   subscribeSubnetsNextBoundary(boundary: ForkBoundary): void {
-    if (isForkPostIzar(boundary.fork)) {
-      return;
-    }
+    // [Modified in PQ:EIP8530] Izar has fewer subnets, its long lived ones are those of its fork epoch
+    const subnets =
+      isForkPostIzar(boundary.fork) && this.nodeId !== null
+        ? computeSubscribedSubnet(this.config, this.nodeId, boundary.epoch)
+        : Array.from(this.longLivedSubscriptions).filter((subnet) => subnet < this.getSubnetCount(boundary));
     this.logger.info("Subscribing to long lived attnets for next fork boundary", {
       ...boundary,
-      subnets: Array.from(this.longLivedSubscriptions).join(","),
+      subnets: subnets.join(","),
     });
-    for (const subnet of this.longLivedSubscriptions) {
+    for (const subnet of subnets) {
       this.gossip.subscribeTopic({type: gossipType, subnet, boundary});
       this.recordAttnetSubscription(boundary, "subscribe", subnet);
     }
@@ -193,11 +195,8 @@ export class AttnetsService implements IAttnetsService {
    * Call  ONLY ONCE: Two epochs after the fork, un-subscribe all subnets from the old fork
    **/
   unsubscribeSubnetsPrevBoundary(boundary: ForkBoundary): void {
-    if (isForkPostIzar(boundary.fork)) {
-      return;
-    }
     this.logger.info("Unsubscribing from long lived attnets of previous fork boundary", boundary);
-    for (let subnet = 0; subnet < ATTESTATION_SUBNET_COUNT; subnet++) {
+    for (let subnet = 0; subnet < this.getSubnetCount(boundary); subnet++) {
       if (!this.opts.subscribeAllSubnets) {
         this.gossip.unsubscribeTopic({type: gossipType, subnet, boundary});
         this.recordAttnetSubscription(boundary, "unsubscribe", subnet);
@@ -543,11 +542,11 @@ export class AttnetsService implements IAttnetsService {
    * shortLivedSubscriptions or longLivedSubscriptions should be updated right AFTER this called
    **/
   private subscribeToSubnets(subnets: number[], src: SubnetSource): void {
-    const boundaries = this.getSubnetForkBoundaries();
+    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch);
 
     for (const subnet of subnets) {
       if (!this.shortLivedSubscriptions.has(subnet) && !this.longLivedSubscriptions.has(subnet)) {
-        for (const boundary of boundaries) {
+        for (const boundary of this.getSubnetForkBoundaries(boundaries, subnet)) {
           this.gossip.subscribeTopic({type: gossipType, subnet, boundary});
           this.recordAttnetSubscription(boundary, "subscribe", subnet);
         }
@@ -564,11 +563,11 @@ export class AttnetsService implements IAttnetsService {
     // No need to unsubscribeTopic(). Return early to prevent repetitive extra work
     if (this.opts.subscribeAllSubnets) return;
 
-    const boundaries = this.getSubnetForkBoundaries();
+    const boundaries = getActiveForkBoundaries(this.config, this.clock.currentEpoch);
 
     for (const subnet of subnets) {
       if (!this.shortLivedSubscriptions.isActiveAtSlot(subnet, slot) && !this.longLivedSubscriptions.has(subnet)) {
-        for (const boundary of boundaries) {
+        for (const boundary of this.getSubnetForkBoundaries(boundaries, subnet)) {
           this.gossip.unsubscribeTopic({type: gossipType, subnet, boundary});
           this.recordAttnetSubscription(boundary, "unsubscribe", subnet);
         }
@@ -577,11 +576,14 @@ export class AttnetsService implements IAttnetsService {
     }
   }
 
-  /** [Modified in PQ:EIP8558] Every node subscribes to the attestation subnets from Izar, as core topics */
-  private getSubnetForkBoundaries(): ForkBoundary[] {
-    return getActiveForkBoundaries(this.config, this.clock.currentEpoch).filter(
-      (boundary) => !isForkPostIzar(boundary.fork)
-    );
+  /** The boundaries of `boundaries` that have `subnet`: Izar has fewer subnets than the forks before */
+  private getSubnetForkBoundaries(boundaries: ForkBoundary[], subnet: SubnetID): ForkBoundary[] {
+    return boundaries.filter((boundary) => subnet < this.getSubnetCount(boundary));
+  }
+
+  /** [Modified in PQ:EIP8530] ATTESTATION_SUBNET_COUNT_PQ subnets from Izar */
+  private getSubnetCount(boundary: ForkBoundary): number {
+    return isForkPostIzar(boundary.fork) ? this.config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT;
   }
 
   private onScrapeLodestarMetrics(metrics: NetworkCoreMetrics): void {

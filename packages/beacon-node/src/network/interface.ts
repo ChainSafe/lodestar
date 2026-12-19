@@ -34,6 +34,7 @@ import {
   capella,
   fulu,
   gloas,
+  izar,
   phase0,
 } from "@lodestar/types";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
@@ -108,6 +109,8 @@ export interface INetwork extends INetworkCorePublic {
   // Gossip
   publishBeaconBlock(signedBlock: SignedBeaconBlock<ForkAll>): Promise<number>;
   publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number>;
+  /** [New in PQ:EIP8530] From Izar an aggregate travels over waggle (WOOF): a signed header and its proof's chunks */
+  publishPqAggregate(signedPqAggregate: izar.SignedPqAggregate): Promise<void>;
   publishBeaconAttestation(
     attestation: SingleAttestation,
     subnet: SubnetID,
@@ -126,7 +129,10 @@ export interface INetwork extends INetworkCorePublic {
   publishLightClientOptimisticUpdate(update: LightClientOptimisticUpdate): Promise<number>;
   publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number>;
   publishSignedExecutionPayloadBid(signedBid: gloas.SignedExecutionPayloadBid): Promise<number>;
-  publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number>;
+  publishPayloadAttestationMessage(
+    payloadAttestationMessage: gloas.PayloadAttestationMessage,
+    observer?: PqPublishObserver
+  ): Promise<number>;
   publishProposerPreferences(signedProposerPreferences: gloas.SignedProposerPreferences): Promise<number>;
 
   // Debug

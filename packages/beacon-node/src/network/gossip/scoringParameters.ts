@@ -267,8 +267,9 @@ function getAllTopicsScoreParams(
 
     const activeValidatorCount = eth2Context.activeValidatorCount;
     if (isPostIzar) {
-      // [Modified in PQ:EIP8558] the attesting set votes on one subnet without aggregation, every slot
-      const attesterCount = Math.min(activeValidatorCount, config.CORE_SIZE + config.ORBIT_SIZE);
+      // [Modified in PQ:EIP8530] every active validator attests once an epoch on ATTESTATION_SUBNET_COUNT_PQ subnets,
+      // aggregates travel over waggle, not gossipsub
+      const attesterCount = activeValidatorCount;
       if (attesterCount === 0) throw Error("attesterCount === 0");
       const beaconAttestationParams = getTopicScoreParams(config, precomputedParams, {
         topicWeight: 1 / config.ATTESTATION_SUBNET_COUNT_PQ,

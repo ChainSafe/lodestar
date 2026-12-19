@@ -1,3 +1,4 @@
+import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ExecutionStatus, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
@@ -13,6 +14,7 @@ import {
   ForkSeq,
   GENESIS_EPOCH,
   GENESIS_SLOT,
+  MAX_COMMITTEES_PER_SLOT_PQ,
   SLOTS_PER_EPOCH,
   SLOTS_PER_HISTORICAL_ROOT,
   SYNC_COMMITTEE_SUBNET_SIZE,
@@ -34,6 +36,7 @@ import {
   getCurrentSlot,
   isStatePostAltair,
   isStatePostGloas,
+  isStatePostIzar,
   proposerShufflingDecisionRoot,
 } from "@lodestar/state-transition";
 import {
@@ -54,6 +57,7 @@ import {
   bellatrix,
   getValidatorStatus,
   gloas,
+  izar,
   phase0,
   ssz,
   sszTypesFor,
@@ -86,11 +90,12 @@ import {
 } from "../../../chain/errors/index.js";
 import {ChainEvent, CommonBlockBody} from "../../../chain/index.js";
 import {PooledExecutionPayloadBid} from "../../../chain/opPools/index.js";
+import {addPqAggregate} from "../../../chain/pq/index.js";
 import {PREPARE_NEXT_SLOT_BPS} from "../../../chain/prepareNextSlot.js";
 import {BlockType, ProduceFullDeneb, ProduceFullGloas} from "../../../chain/produceBlock/index.js";
 import {RegenCaller} from "../../../chain/regen/index.js";
 import {CheckpointHex} from "../../../chain/stateCache/types.js";
-import {validateApiAggregateAndProof} from "../../../chain/validation/index.js";
+import {validateApiAggregateAndProof, validateApiPqAggregate} from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
 import {ZERO_HASH} from "../../../constants/index.js";
@@ -105,7 +110,14 @@ import {getBlockGraffiti, toGraffitiBytes} from "../../../util/graffiti.js";
 import {getLodestarClientVersion} from "../../../util/metadata.js";
 import {ApiOptions} from "../../options.js";
 import {getStateResponseWithRegen} from "../beacon/state/utils.js";
-import {ApiError, FailureList, IndexedError, NodeIsSyncing, OnlySupportedByDVT} from "../errors.js";
+import {
+  AggregateAlreadySeen,
+  ApiError,
+  FailureList,
+  IndexedError,
+  NodeIsSyncing,
+  OnlySupportedByDVT,
+} from "../errors.js";
 import {ApiModules} from "../types.js";
 import {notWhileSyncing} from "../utils.js";
 import {
@@ -316,6 +328,17 @@ export function getValidatorApi(
     const nextEpochSlot = computeStartSlotAtEpoch(nextEpoch);
     const nextEpochStartSec = computeTimeAtSlot(config, nextEpochSlot, chain.genesisTime);
     return nextEpochStartSec * 1000 - Date.now();
+  }
+
+  /**
+   * [Modified in PQ:EIP8530] The validator records become Izar's at the fork, with leanXMSS public keys and the
+   * aggregation committee window: duties of an Izar epoch are read from a state dialed to it if `state` is before
+   */
+  async function getIzarStateForDuties(state: IBeaconStateView, epoch: Epoch): Promise<IBeaconStateView> {
+    if (isStatePostIzar(state) || !isForkPostIzar(config.getForkName(computeStartSlotAtEpoch(epoch)))) {
+      return state;
+    }
+    return chain.getHeadStateAtEpoch(epoch, RegenCaller.getDuties);
   }
 
   function currentEpochWithDisparity(): Epoch {
@@ -1145,9 +1168,6 @@ export function getValidatorApi(
       // downstream consumers share a single state: the un-applied `parentState` (for `computeNewStateRoot`)
       // and the applied `parentStateWithPayload` (for attestation scoring and execution-payload prep).
       // Not awaited, the race below covers it and both blocks are produced from it
-      const orbitProposal = isForkPostIzar(fork)
-        ? chain.orbitTelemetry?.proposal(slot, parentBlockRootHex, () => chain.getHeadState().getBeaconProposer(slot))
-        : undefined;
       const baseAttrsPromise = (async () => {
         const parentState = await chain.regen.getBlockSlotState(
           parentBlock,
@@ -1155,7 +1175,6 @@ export function getValidatorApi(
           {dontTransferCache: true},
           RegenCaller.produceBlock
         );
-        orbitProposal?.setProposer(parentState);
         // Fetch the parent's execution requests once here and thread them via blockAttributes: they are
         // used both to apply the parent payload below and as the block's `parentExecutionRequests` field
         // (so both are guaranteed consistent). Only needed when building on FULL; empty parent has none.
@@ -1171,7 +1190,6 @@ export function getValidatorApi(
             : parentState;
 
         const commonBlockBodyPromise = chain.produceCommonBlockBody({
-          orbitProposal,
           slot,
           parentBlock,
           randaoReveal,
@@ -1347,7 +1365,6 @@ export function getValidatorApi(
           {...logCtx, engineReason: String(engineReason), bidReason: String(bidReason)},
           engineReason instanceof Error ? engineReason : undefined
         );
-        orbitProposal?.close();
         throw Error(`Block production failed: engine=${String(engineReason)} builder=${String(bidReason)}`);
       }
 
@@ -1359,7 +1376,6 @@ export function getValidatorApi(
       metrics?.blockProductionExecutionPayloadValue.observe({source}, Number(formatWeiToEth(executionPayloadValue)));
 
       const blockRoot = toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block));
-      orbitProposal?.close(blockRoot);
       logger.verbose("Produced block", {
         ...logCtx,
         executionPayloadValue: prettyWeiToEth(executionPayloadValue),
@@ -1695,7 +1711,7 @@ export function getValidatorApi(
       //       See benchmark -> packages/lodestar/test/perf/api/impl/validator/attester.test.ts
       // After dropping the flat caches attached to the CachedBeaconState it's no longer available.
       // TODO: Add a flag to just send 0x00 as pubkeys since the Lodestar validator does not need them.
-      const pubkeys = getPubkeysForIndices(state, indexes);
+      const pubkeys = getPubkeysForIndices(await getIzarStateForDuties(state, epoch), indexes);
 
       const duties: routes.validator.ProposerDuty[] = [];
       // The genesis block is not proposed. Keep the original offsets into the proposer lookahead.
@@ -1759,7 +1775,7 @@ export function getValidatorApi(
       }
 
       const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
+      const state = await getIzarStateForDuties(await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties), epoch);
 
       // TODO: Determine what the current epoch would be if we fast-forward our system clock by
       // `MAXIMUM_GOSSIP_CLOCK_DISPARITY`.
@@ -1779,6 +1795,8 @@ export function getValidatorApi(
         );
       }
       const committeeAssignments = calculateCommitteeAssignments(shuffling, indices);
+      // [Modified in PQ:EIP8530] Aggregators do not select themselves from Izar: the state names each committee's
+      const izarState = isStatePostIzar(state) ? state : null;
       const duties: routes.validator.AttesterDuty[] = [];
       for (let i = 0, len = indices.length; i < len; i++) {
         const validatorIndex = indices[i];
@@ -1787,6 +1805,12 @@ export function getValidatorApi(
           // Mutate existing object instead of re-creating another new object with spread operator
           // Should be faster and require less memory
           duty.pubkey = pubkeys[i];
+          const aggregatorPosition =
+            izarState !== null
+              ? izarState.getAggregationCommittee(duty.slot, duty.committeeIndex).indexOf(validatorIndex)
+              : -1;
+          duty.isAggregator = aggregatorPosition !== -1;
+          duty.aggregatorPosition = Math.max(aggregatorPosition, 0);
           duties.push(duty);
         }
       }
@@ -1920,6 +1944,41 @@ export function getValidatorApi(
       await waitForSlot(slot); // Must never request for a future slot > currentSlot
 
       const dataRootHex = toRootHex(attestationDataRoot);
+
+      // [Modified in PQ:EIP8530] From Izar aggregating is proving the signatures of the committee's attestations
+      if (isForkPostIzar(config.getForkName(slot))) {
+        const proven = await chain.pqAttestationPool.getAggregate(slot, dataRootHex, committeeIndex);
+        if (!proven) {
+          chain.pqTelemetry?.endCommitteeDuty(slot, committeeIndex, "no_inputs");
+          throw new ApiError(
+            404,
+            `No attestation to aggregate for slot=${slot}, dataRoot=${dataRootHex}, committeeIndex=${committeeIndex}`
+          );
+        }
+        const {aggregationBits, aggregate} = proven.aggregate;
+        // The check gossip ignores an aggregate by
+        if (
+          chain.seenAggregatedAttestations.isKnown(
+            proven.data.target.epoch,
+            committeeIndex,
+            dataRootHex,
+            aggregationBits
+          )
+        ) {
+          chain.pqTelemetry?.endCommitteeDuty(slot, committeeIndex, "suppressed");
+          throw new AggregateAlreadySeen(
+            `An aggregate seen includes every attester for slot=${slot}, dataRoot=${dataRootHex}, committeeIndex=${committeeIndex}`
+          );
+        }
+        metrics?.production.producedAggregateParticipants.observe(aggregationBits.getTrueBitIndexes().length);
+        const committeeBits = BitArray.fromSingleBit(MAX_COMMITTEES_PER_SLOT_PQ, committeeIndex);
+        const data: izar.AggregatedAttestation = {
+          aggregate: {aggregationBits, data: proven.data, committeeBits},
+          proof: aggregate.proof,
+        };
+        return {data, meta: {version: config.getForkName(slot)}};
+      }
+
       const aggregate = chain.attestationPool.getAggregate(slot, dataRootHex, committeeIndex);
 
       if (!aggregate) {
@@ -1943,6 +2002,10 @@ export function getValidatorApi(
       const seenTimestampSec = Date.now() / 1000;
       const failures: FailureList = [];
       const fork = chain.config.getForkName(chain.clock.currentSlot);
+
+      if (isForkPostIzar(fork)) {
+        throw new ApiError(400, "From Izar aggregates are published as signed headers with publishPqAggregates");
+      }
 
       await Promise.all(
         signedAggregateAndProofs.map(async (signedAggregateAndProof, i) => {
@@ -1988,6 +2051,68 @@ export function getValidatorApi(
 
       if (failures.length > 0) {
         throw new IndexedError("Error processing aggregate and proofs", failures);
+      }
+    },
+
+    async publishPqAggregates({signedPqAggregates}) {
+      notWhileSyncing(chain, sync.state);
+
+      const seenTimestampSec = Date.now() / 1000;
+      const failures: FailureList = [];
+
+      await Promise.all(
+        signedPqAggregates.map(async (signedPqAggregate, i) => {
+          const {message} = signedPqAggregate.signedAggregateHeader;
+          try {
+            const validateFn = () => validateApiPqAggregate(chain, signedPqAggregate);
+            const {slot, beaconBlockRoot} = message.aggregate.data;
+            const {indexedAttestation, attDataRootHex} = await validateGossipFnRetryUnknownRoot(
+              validateFn,
+              network,
+              chain,
+              slot,
+              beaconBlockRoot
+            );
+
+            try {
+              const insertOutcome = addPqAggregate(
+                chain.config,
+                chain.pqAttestationPool,
+                chain.getXmssPubkey,
+                {
+                  aggregatorIndex: message.aggregatorIndex,
+                  aggregate: message.aggregate,
+                  proof: signedPqAggregate.proof,
+                },
+                attDataRootHex,
+                indexedAttestation.attestingIndices
+              );
+              metrics?.opPool.aggregatedAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            } catch (e) {
+              logger.debug("Error adding Izar aggregate to pool", {slot}, e as Error);
+            }
+
+            await network.publishPqAggregate(signedPqAggregate);
+            chain.validatorMonitor?.onPoolSubmitAggregatedAttestation(seenTimestampSec, indexedAttestation, 0);
+          } catch (e) {
+            const logCtx = {slot: message.aggregate.data.slot, aggregatorIndex: message.aggregatorIndex};
+
+            if (e instanceof AttestationError && e.type.code === AttestationErrorCode.AGGREGATOR_ALREADY_KNOWN) {
+              logger.debug("Ignoring known Izar aggregate", logCtx);
+              return;
+            }
+
+            failures.push({index: i, message: (e as Error).message});
+            logger.verbose(`Error on publishPqAggregates [${i}]`, logCtx, e as Error);
+            if (e instanceof AttestationError && e.action === GossipAction.REJECT) {
+              chain.persistInvalidSszValue(ssz.izar.SignedPqAggregate, signedPqAggregate, "api_reject");
+            }
+          }
+        })
+      );
+
+      if (failures.length > 0) {
+        throw new IndexedError("Error processing Izar aggregates", failures);
       }
     },
 
@@ -2070,10 +2195,15 @@ export function getValidatorApi(
 
       notWhileSyncing(chain, sync.state);
 
+      // [New in PQ:EIP8530] For an aggregator the node proves its committee's signatures at the aggregator's cutoff
+      for (const {validatorIndex, slot, isAggregator, committeeIndex} of subscriptions) {
+        if (isAggregator) chain.pqAggregationScheduler.addAggregator(slot, committeeIndex, validatorIndex);
+      }
+
       await network.prepareBeaconCommitteeSubnets(
         subscriptions.map(({validatorIndex, slot, isAggregator, committeesAtSlot, committeeIndex}) => ({
           validatorIndex: validatorIndex,
-          // [Modified in PQ:EIP8558] One attestation subnet from Izar
+          // [Modified in PQ:EIP8530] ATTESTATION_SUBNET_COUNT_PQ attestation subnets from Izar
           subnet: computeSubnetForCommitteesAtSlot(
             slot,
             committeesAtSlot,

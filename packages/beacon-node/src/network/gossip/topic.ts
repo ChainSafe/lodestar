@@ -257,7 +257,8 @@ export function getCoreTopicsAtFork(
 ): GossipTopicTypeMap[keyof GossipTopicTypeMap][] {
   // Common topics for all forks
   const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [{type: GossipType.beacon_block}];
-  // [Modified in PQ:EIP8531:EIP8558] aggregation and voluntary exit messages are removed
+  // [Modified in PQ:EIP8530:EIP8531] voluntary exits are execution layer requests, and aggregates travel as chunked
+  // proofs on the waggle topic of the same name (WOOF, EIP-8529)
   if (!isForkPostIzar(fork)) {
     topics.push({type: GossipType.beacon_aggregate_and_proof}, {type: GossipType.voluntary_exit});
   }
@@ -277,9 +278,10 @@ export function getCoreTopicsAtFork(
 
   // [Modified in PQ:EIP8390:EIP8530] BLS changes, sync committees and the light client protocol are removed
   if (isForkPostIzar(fork)) {
-    // [Modified in PQ:EIP8558] every node subscribes to the attestation subnets
-    for (let subnet = 0; subnet < networkConfig.config.ATTESTATION_SUBNET_COUNT_PQ; subnet++) {
-      topics.push({type: GossipType.beacon_attestation, subnet});
+    if (opts.subscribeAllSubnets) {
+      for (let subnet = 0; subnet < networkConfig.config.ATTESTATION_SUBNET_COUNT_PQ; subnet++) {
+        topics.push({type: GossipType.beacon_attestation, subnet});
+      }
     }
     return topics;
   }

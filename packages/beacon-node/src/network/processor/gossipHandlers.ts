@@ -7,7 +7,6 @@ import {
   ForkPostDeneb,
   ForkPostElectra,
   ForkPostGloas,
-  ForkPostIzar,
   ForkPreElectra,
   ForkSeq,
   NUMBER_OF_COLUMNS,
@@ -67,6 +66,7 @@ import {
   SyncCommitteeErrorCode,
 } from "../../chain/errors/index.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import {addPqSingleAttestation, isIzarSingleAttestation} from "../../chain/pq/index.js";
 import {getBlockObject, getEnvelopeObject} from "../../chain/pq/telemetry/cl.js";
 import {
   validateGossipFuluDataColumnSidecar,
@@ -1561,30 +1561,32 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
               indexedAttestation
             );
 
-            if (isForkPostIzar(fork)) {
-              // [Modified in PQ:EIP8558] attestations are not aggregated, a proposer packs the single attestations
-              try {
-                chain.izarAttestationPool.add(attestation as SingleAttestation<ForkPostIzar>, attDataRootHex);
-              } catch (e) {
-                logger.debug(
-                  "Error adding gossip single attestation to pool",
-                  {slot: indexedAttestation.data.slot, committeeIndex, subnet, attDataRoot: attDataRootHex},
-                  e as Error
-                );
-              }
-            }
-
             try {
               // Node may be subscribe to extra subnets (long-lived random subnets). For those, validate the messages
-              // but don't add to attestation pool, to save CPU and RAM
-              if (!isForkPostIzar(fork) && aggregatorTracker.shouldAggregate(subnet, indexedAttestation.data.slot)) {
-                const insertOutcome = chain.attestationPool.add(
-                  committeeIndex,
-                  attestation,
-                  attDataRootHex,
-                  validatorCommitteeIndex,
-                  committeeSize
-                );
+              // but don't add to attestation pool, to save CPU and RAM. An observer proves what no validator of this
+              // node aggregates.
+              if (
+                (isIzarSingleAttestation(attestation) && chain.opts.pqTiming?.observer) ||
+                aggregatorTracker.shouldAggregate(subnet, indexedAttestation.data.slot)
+              ) {
+                // [Modified in PQ:EIP8530] From Izar the pool keeps each leanXMSS signature for an aggregator to prove
+                const insertOutcome = isIzarSingleAttestation(attestation)
+                  ? addPqSingleAttestation(
+                      chain.config,
+                      chain.pqAttestationPool,
+                      chain.getXmssPubkey,
+                      attestation,
+                      attDataRootHex,
+                      validatorCommitteeIndex,
+                      committeeSize
+                    )
+                  : chain.attestationPool.add(
+                      committeeIndex,
+                      attestation,
+                      attDataRootHex,
+                      validatorCommitteeIndex,
+                      committeeSize
+                    );
                 metrics?.opPool.attestationPool.gossipInsertOutcome.inc({insertOutcome});
               }
             } catch (e) {

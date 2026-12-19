@@ -2,7 +2,7 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
 import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {RootHex, Slot, SlotRootHex, sszTypesFor} from "@lodestar/types";
+import {RootHex, Slot, SlotRootHex, ssz, sszTypesFor} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
@@ -22,6 +22,7 @@ import {
   getParentRootFromSignedBeaconBlockSerialized,
   getPayloadPresentFromPayloadAttestationMessageSerialized,
   getSlotFromBeaconAttestationSerialized,
+  getSlotFromPayloadAttestationMessageSerialized,
 } from "../../util/sszBytes.js";
 import {INetworkCore} from "../core/index.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
@@ -32,6 +33,7 @@ import {
   GossipValidatorBatchFn,
   GossipValidatorFn,
 } from "../gossip/interface.js";
+import {getGossipSSZType} from "../gossip/topic.js";
 import {MAX_PEERS_PER_ROOT} from "./constants.js";
 import {createExtractBlockSlotRootFns} from "./extractSlotRootFns.js";
 import {GossipHandlerOpts, ValidatorFnsModules, getGossipHandlers} from "./gossipHandlers.js";
@@ -42,6 +44,7 @@ import {
   getGossipValidatorFn,
   rejectPeerAction,
 } from "./gossipValidatorFn.js";
+import {subscribePqAggregateEvents} from "./pqAggregateHandlers.js";
 import {PendingGossipsubMessage} from "./types.js";
 
 export * from "./types.js";
@@ -303,6 +306,8 @@ export class NetworkProcessor {
     );
 
     events.on(NetworkEvent.pendingGossipsubMessage, this.onPendingGossipsubMessage);
+    // [New in PQ:EIP8530] Aggregates from Izar arrive over waggle, which asks the chain to check them
+    subscribePqAggregateEvents({chain, events, logger});
     this.chain.emitter.on(routes.events.EventType.block, this.onBlockProcessed);
     this.chain.emitter.on(routes.events.EventType.executionPayload, this.onPayloadEnvelopeProcessed);
     this.chain.clock.on(ClockEvent.slot, this.onClockSlot);
@@ -474,6 +479,19 @@ export class NetworkProcessor {
             value,
             signedVoteRoot: type.hashTreeRoot(value),
           };
+        });
+      }
+    }
+    const ptcTelemetry = this.chain.ptcTelemetry;
+    if (topicType === GossipType.payload_attestation_message && ptcTelemetry) {
+      const slot = getSlotFromPayloadAttestationMessageSerialized(message.msg.data);
+      if (slot === null) {
+        ptcTelemetry.countReceiptLoss();
+      } else {
+        ptcTelemetry.voteReceived(message.msg.topic, message.msgId, slot, null, () => {
+          const type = getGossipSSZType(message.topic) as typeof ssz.gloas.PayloadAttestationMessage;
+          const value = type.deserialize(message.msg.data);
+          return {kind: "payload_attestation_message", value, signedVoteRoot: type.hashTreeRoot(value)};
         });
       }
     }

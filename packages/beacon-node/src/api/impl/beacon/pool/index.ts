@@ -2,15 +2,14 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {
   ForkPostElectra,
-  ForkPostIzar,
   ForkPreElectra,
   SYNC_COMMITTEE_SUBNET_SIZE,
   isForkPostElectra,
   isForkPostGloas,
   isForkPostIzar,
 } from "@lodestar/params";
-import {isStatePostAltair} from "@lodestar/state-transition";
-import {Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
+import {computeEpochAtSlot, isStatePostAltair} from "@lodestar/state-transition";
+import {Epoch, SingleAttestation, gloas, isElectraAttestation, izar, ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
   AttestationError,
@@ -21,6 +20,7 @@ import {
   SyncCommitteeError,
   SyncCommitteeErrorCode,
 } from "../../../../chain/errors/index.js";
+import {addPqSingleAttestation, isIzarSingleAttestation} from "../../../../chain/pq/index.js";
 import {validateApiAttesterSlashing} from "../../../../chain/validation/attesterSlashing.js";
 import {validateApiBlsToExecutionChange} from "../../../../chain/validation/blsToExecutionChange.js";
 import {toElectraSingleAttestation, validateApiAttestation} from "../../../../chain/validation/index.js";
@@ -107,13 +107,23 @@ export function getBeaconPoolApi({
             const {indexedAttestation, subnet, attDataRootHex, committeeIndex, validatorCommitteeIndex, committeeSize} =
               await validateGossipFnRetryUnknownRoot(validateFn, network, chain, slot, beaconBlockRoot);
 
-            if (isForkPostIzar(fork)) {
-              // [Modified in PQ:EIP8558] Izar attestations are not aggregated, the pool keeps each signature
-              const insertOutcome = chain.izarAttestationPool.add(
-                attestation as SingleAttestation<ForkPostIzar>,
-                attDataRootHex
-              );
-              metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
+            if (isIzarSingleAttestation(attestation)) {
+              // [Modified in PQ:EIP8530] Izar attestations carry leanXMSS signatures, the pool keeps each for an
+              // aggregator or a proposer to prove
+              try {
+                const insertOutcome = addPqSingleAttestation(
+                  chain.config,
+                  chain.pqAttestationPool,
+                  chain.getXmssPubkey,
+                  attestation,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize
+                );
+                metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                logger.debug("Error adding Izar attestation to pool", {subnet}, e as Error);
+              }
             } else {
               try {
                 // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
@@ -176,7 +186,25 @@ export function getBeaconPoolApi({
               );
             }
 
-            const voteObserver = chain.attestationTelemetry?.attestationPublication(attestation, subnet);
+            const voteObserver = isForkPostElectra(fork)
+              ? chain.attestationTelemetry?.votePublication(
+                  slot,
+                  chain.config.forkBoundary2ForkDigestHex(
+                    chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))
+                  ),
+                  () => {
+                    const single = attestation as SingleAttestation<ForkPostElectra>;
+                    return {
+                      kind: "single_attestation",
+                      value: single,
+                      signedVoteRoot: isIzarSingleAttestation(single)
+                        ? ssz.izar.SingleAttestation.hashTreeRoot(single)
+                        : ssz.electra.SingleAttestation.hashTreeRoot(single),
+                    };
+                  },
+                  subnet
+                )
+              : undefined;
             const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
@@ -330,7 +358,22 @@ export function getBeaconPoolApi({
               data: payloadAttestationMessage,
             });
 
-            await network.publishPayloadAttestationMessage(payloadAttestationMessage);
+            const voteObserver = chain.ptcTelemetry?.votePublication(
+              slot,
+              chain.config.forkBoundary2ForkDigestHex(chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))),
+              () => ({
+                kind: "payload_attestation_message",
+                value: payloadAttestationMessage,
+                signedVoteRoot: isForkPostIzar(chain.config.getForkName(slot))
+                  ? ssz.izar.PayloadAttestationMessage.hashTreeRoot(
+                      payloadAttestationMessage as izar.PayloadAttestationMessage
+                    )
+                  : ssz.gloas.PayloadAttestationMessage.hashTreeRoot(
+                      payloadAttestationMessage as gloas.PayloadAttestationMessage
+                    ),
+              })
+            );
+            await network.publishPayloadAttestationMessage(payloadAttestationMessage, voteObserver);
           } catch (e) {
             const logCtx = {
               slot: payloadAttestationMessage.data.slot,

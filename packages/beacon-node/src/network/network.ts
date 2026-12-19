@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkAll, ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkSeq, isForkPostIzar} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -28,12 +28,14 @@ import {
   fulu,
   gloas,
   isGloasDataColumnSidecar,
+  izar,
   phase0,
+  ssz,
 } from "@lodestar/types";
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
-import {PqPublishObserver} from "../chain/pq/telemetry/types.js";
+import {PqPublishObserver, WagglePublishResult, joinPublishObservers} from "../chain/pq/telemetry/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -140,6 +142,9 @@ export class Network implements INetwork {
     this.aggregatorTracker = modules.aggregatorTracker;
 
     this.events.on(NetworkEvent.peerConnected, this.onPeerConnected);
+    if (this.chain.pqTelemetry) {
+      this.events.on(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
     this.events.on(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
     this.chain.emitter.on(routes.events.EventType.head, this.onHead);
     this.chain.emitter.on(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
@@ -178,6 +183,7 @@ export class Network implements INetwork {
     const core = await WorkerNetworkCore.init({
       opts: {
         ...opts,
+        pqWaggleTelemetry: Boolean(chain.pqTelemetry),
         clAttnetSubscriptions: Boolean(chain.attestationTelemetry),
         peerStoreDir,
         metadataFile,
@@ -234,6 +240,9 @@ export class Network implements INetwork {
 
     this.events.off(NetworkEvent.peerConnected, this.onPeerConnected);
     this.events.off(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+    if (this.chain.pqTelemetry) {
+      this.events.off(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
     if (this.chain.attestationTelemetry) {
       this.events.off(NetworkEvent.clAttnetSubscription, this.chain.attestationTelemetry.attnetSubscription);
     }
@@ -368,7 +377,12 @@ export class Network implements INetwork {
       {type: GossipType.beacon_block, boundary},
       signedBlock,
       undefined,
-      this.chain.clTelemetry?.blockPublication(signedBlock)
+      joinPublishObservers(
+        isForkPostIzar(boundary.fork)
+          ? this.chain.pqTelemetry?.proposalPublication(signedBlock.message.slot)
+          : undefined,
+        this.chain.clTelemetry?.blockPublication(signedBlock)
+      )
     );
   }
 
@@ -404,6 +418,27 @@ export class Network implements INetwork {
       {type: GossipType.beacon_aggregate_and_proof, boundary},
       aggregateAndProof
     );
+  }
+
+  async publishPqAggregate(signedPqAggregate: izar.SignedPqAggregate): Promise<void> {
+    const observer = this.chain.pqTelemetry?.waggleAggregatePublication(signedPqAggregate);
+
+    let headerBytes: Uint8Array;
+    try {
+      headerBytes = ssz.izar.SignedAggregateHeader.serialize(signedPqAggregate.signedAggregateHeader);
+    } catch (e) {
+      observer?.("encode_error");
+      throw e;
+    }
+
+    let result: WagglePublishResult;
+    try {
+      result = await this.core.publishPqAggregate(headerBytes, signedPqAggregate.proof);
+    } catch (e) {
+      observer?.("network_error");
+      throw e;
+    }
+    observer?.(result);
   }
 
   async publishBeaconAttestation(
@@ -536,13 +571,18 @@ export class Network implements INetwork {
     );
   }
 
-  async publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number> {
+  async publishPayloadAttestationMessage(
+    payloadAttestationMessage: gloas.PayloadAttestationMessage,
+    observer?: PqPublishObserver
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(payloadAttestationMessage.data.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
     return this.publishGossip<GossipType.payload_attestation_message>(
       {type: GossipType.payload_attestation_message, boundary},
-      payloadAttestationMessage
+      payloadAttestationMessage,
+      undefined,
+      observer
     );
   }
 

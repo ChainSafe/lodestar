@@ -10,6 +10,7 @@ import {isForkPostFulu, isForkPostIzar} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {Epoch, Slot, Status, fulu, sszTypesFor} from "@lodestar/types";
 import {formatNodePeer} from "../../api/impl/node/utils.js";
+import {WagglePublishResult} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {ClockEvent, IClock} from "../../util/clock.js";
@@ -35,12 +36,14 @@ import {AttnetsService} from "../subnets/attnetsService.js";
 import {CommitteeSubscription, IAttnetsService, computeNodeId} from "../subnets/interface.js";
 import {SyncnetsService} from "../subnets/syncnetsService.js";
 import {getConnectionsMap} from "../util.js";
+import {Eth2Waggle} from "../waggle/eth2Waggle.js";
 import {NetworkCoreMetrics, createNetworkCoreMetrics} from "./metrics.js";
 import {INetworkCore, MultiaddrStr} from "./types.js";
 
 type Mods = {
   libp2p: Libp2p;
   gossip: Eth2Gossipsub;
+  waggle: Eth2Waggle;
   reqResp: ReqRespBeaconNode;
   attnetsService: IAttnetsService;
   syncnetsService: SyncnetsService;
@@ -105,6 +108,7 @@ export class NetworkCore implements INetworkCore {
   private readonly peersData: PeersData;
   private readonly reqResp: ReqRespBeaconNode;
   private readonly gossip: Eth2Gossipsub;
+  private readonly waggle: Eth2Waggle;
   // TODO: Review if here is best place, and best architecture
   private readonly metadata: MetadataController;
   private readonly logger: LoggerNode;
@@ -121,6 +125,7 @@ export class NetworkCore implements INetworkCore {
   constructor(modules: Mods) {
     this.libp2p = modules.libp2p;
     this.gossip = modules.gossip;
+    this.waggle = modules.waggle;
     this.reqResp = modules.reqResp;
     this.attnetsService = modules.attnetsService;
     this.syncnetsService = modules.syncnetsService;
@@ -209,12 +214,23 @@ export class NetworkCore implements INetworkCore {
       events,
     });
 
+    const waggle = new Eth2Waggle({
+      config,
+      libp2p,
+      logger,
+      clock,
+      events,
+      reportPeer: (peer, action, actionName) => peerRpcScores.applyAction(peerIdFromString(peer), action, actionName),
+      telemetryEnabled: opts.pqWaggleTelemetry,
+    });
+
     // Note: should not be necessary, already called in createNodeJsLibp2p()
     await libp2p.start();
 
     await reqResp.start();
     // should be called before AttnetsService constructor so that node subscribe to deterministic attnet topics
     await gossip.start();
+    await waggle.start();
 
     const attnetsService = new AttnetsService(
       config,
@@ -266,6 +282,7 @@ export class NetworkCore implements INetworkCore {
       libp2p,
       reqResp,
       gossip,
+      waggle,
       attnetsService,
       syncnetsService,
       peerManager,
@@ -294,6 +311,8 @@ export class NetworkCore implements INetworkCore {
     this.logger.debug("network peerManager closed");
     await this.gossip.stop();
     this.logger.debug("network gossip closed");
+    await this.waggle.stop();
+    this.logger.debug("network waggle closed");
     await this.reqResp.stop();
     await this.reqResp.unregisterAllProtocols();
     this.logger.debug("network reqResp closed");
@@ -385,6 +404,10 @@ export class NetworkCore implements INetworkCore {
   sendReqRespRequest(data: OutgoingRequestArgs): AsyncIterable<ResponseIncoming> {
     const peerId = peerIdFromString(data.peerId);
     return this.reqResp.sendRequestWithoutEncoding(peerId, data.method, data.versions, data.requestData);
+  }
+
+  async publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<WagglePublishResult> {
+    return this.waggle.publishPqAggregate(headerBytes, proofBytes);
   }
 
   async publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts | undefined): Promise<number> {
@@ -627,6 +650,11 @@ export class NetworkCore implements INetworkCore {
         this.attnetsService.recordAttnetSubscription(boundary, "subscribe", topic.subnet);
       }
     }
+
+    // [New in PQ:EIP8530] From Izar aggregates travel over waggle, its topic is subscribed with the core topics
+    this.waggle.subscribeTopicsAtBoundary(boundary).catch((e) => {
+      this.logger.error("Error subscribing waggle topics", {fork: boundary.fork}, e as Error);
+    });
   }
 
   private unsubscribeCoreTopicsAtBoundary(networkConfig: NetworkConfig, boundary: ForkBoundary): void {
@@ -643,5 +671,9 @@ export class NetworkCore implements INetworkCore {
         this.attnetsService.recordAttnetSubscription(boundary, "unsubscribe", topic.subnet);
       }
     }
+
+    this.waggle.unsubscribeTopicsAtBoundary(boundary).catch((e) => {
+      this.logger.error("Error unsubscribing waggle topics", {fork: boundary.fork}, e as Error);
+    });
   }
 }
