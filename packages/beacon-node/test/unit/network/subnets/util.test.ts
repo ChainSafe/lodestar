@@ -120,9 +120,17 @@ describe("computeSubscribedSubnet from izar", () => {
     IZAR_FORK_EPOCH: 0,
   });
 
-  for (const [index, nodeId] of nodeIds.entries()) {
-    it(`test case ${index}`, () => {
-      expect(computeSubscribedSubnet(izarConfig, bigIntToBytes(BigInt(nodeId), 32, "be"), 54321)).toEqual([0]);
-    });
-  }
+  it("subscribes each node to SUBNETS_PER_NODE_PQ of the Izar subnets", () => {
+    const subnets = new Set<number>();
+    for (const nodeId of nodeIds) {
+      const nodeSubnets = computeSubscribedSubnet(izarConfig, bigIntToBytes(BigInt(nodeId), 32, "be"), 54321);
+      expect(nodeSubnets).toHaveLength(izarConfig.SUBNETS_PER_NODE_PQ);
+      for (const subnet of nodeSubnets) {
+        expect(subnet).toBeLessThan(izarConfig.ATTESTATION_SUBNET_COUNT_PQ);
+        subnets.add(subnet);
+      }
+    }
+    // Nodes spread over the subnets
+    expect(subnets.size).toBeGreaterThan(1);
+  });
 });

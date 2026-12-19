@@ -515,13 +515,19 @@ describe("network / gossip / topic", () => {
     };
     const boundary = {fork: ForkName.izar, epoch: izarConfig.IZAR_FORK_EPOCH};
 
-    it("subscribes every node to the one attestation subnet and drops the removed topics", () => {
+    it("subscribes the attestation subnets only for subscribeAllSubnets and drops the removed topics", () => {
       for (const subscribeAllSubnets of [false, true]) {
         const topics = getCoreTopicsAtFork(networkConfig, ForkName.izar, {subscribeAllSubnets});
-        expect(topics.filter((topic) => topic.type === GossipType.beacon_attestation)).toEqual([
-          {type: GossipType.beacon_attestation, subnet: 0},
-        ]);
+        expect(topics.filter((topic) => topic.type === GossipType.beacon_attestation)).toEqual(
+          subscribeAllSubnets
+            ? Array.from({length: izarConfig.ATTESTATION_SUBNET_COUNT_PQ}, (_, subnet) => ({
+                type: GossipType.beacon_attestation,
+                subnet,
+              }))
+            : []
+        );
         const types = topics.map((topic) => topic.type);
+        // Aggregates travel over waggle, not gossipsub
         for (const removed of [
           GossipType.beacon_aggregate_and_proof,
           GossipType.voluntary_exit,
@@ -536,12 +542,13 @@ describe("network / gossip / topic", () => {
       }
     });
 
-    it("allows no attestation subnet beyond the one", () => {
+    it("allows no attestation subnet beyond ATTESTATION_SUBNET_COUNT_PQ", () => {
       const allowedTopics = getAllowedTopics(networkConfig);
       const topic = (subnet: number): string =>
         stringifyGossipTopic(izarConfig, {type: GossipType.beacon_attestation, subnet, boundary});
       expect(allowedTopics.has(topic(0))).toBe(true);
-      expect(allowedTopics.has(topic(1))).toBe(false);
+      expect(allowedTopics.has(topic(izarConfig.ATTESTATION_SUBNET_COUNT_PQ - 1))).toBe(true);
+      expect(allowedTopics.has(topic(izarConfig.ATTESTATION_SUBNET_COUNT_PQ))).toBe(false);
     });
 
     it("decodes the messages signed with leanXMSS keys with the izar types", () => {
