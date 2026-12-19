@@ -358,7 +358,7 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
 
     // IZAR
     MAX_EFFECTIVE_BALANCE_IZAR: izarForkRelevant,
-    PTC_SIZE_PQ: izarForkRelevant,
+    PTC_SIZE_IZAR: izarForkRelevant,
     ATTESTING_SET_EPOCHS: izarForkRelevant,
     ATTESTING_SET_LIMIT: izarForkRelevant,
     MAX_ATTESTATIONS_PQ: izarForkRelevant,

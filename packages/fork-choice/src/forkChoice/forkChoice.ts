@@ -3,7 +3,7 @@ import {
   EFFECTIVE_BALANCE_INCREMENT,
   ForkAll,
   MIN_SEED_LOOKAHEAD,
-  PTC_SIZE_PQ,
+  PTC_SIZE_IZAR,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
   isForkPostGloas,
@@ -971,7 +971,7 @@ export class ForkChoice implements IForkChoice {
       payloadStatus: isGloasBeaconBlock(block) ? PayloadStatus.PENDING : PayloadStatus.FULL,
       parentBlockHash: parentHashHex,
       ...(isForkPostIzar(this.config.getForkName(slot))
-        ? {ptcSize: PTC_SIZE_PQ, payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
+        ? {ptcSize: PTC_SIZE_IZAR, payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
         : {}),
     };
 

@@ -35,8 +35,9 @@ inline fn updatedEffectiveBalance(
     if (
     // too big
     effective_balance > balance + DOWNWARD_THRESHOLD or
-        // too small. Check effective_balance < limit to prevent unnecessary updates
-        (effective_balance < effective_balance_limit and effective_balance + UPWARD_THRESHOLD < balance))
+        // too small. Check effective_balance != limit to prevent unnecessary updates. From Izar a sweep threshold
+        // request can lower the limit below the effective balance, which then drops to the limit
+        (effective_balance != effective_balance_limit and effective_balance + UPWARD_THRESHOLD < balance))
     {
         return @min(balance - (balance % preset.EFFECTIVE_BALANCE_INCREMENT), effective_balance_limit);
     }

@@ -1797,8 +1797,7 @@ pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.
     };
 }
 
-/// Reads the payload timeliness committee of a slot into `out` and returns its members: `PTC_SIZE`
-/// of them, or `PTC_SIZE_PQ` from Izar.
+/// Writes the committee to the front of `out` and returns it: `PTC_SIZE` members, `PTC_SIZE_IZAR` from Izar
 fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: u64, out: *[preset.PTC_SIZE]u64) ![]const u64 {
     const epoch_value = st.computeEpochAtSlot(slot_value);
     const current_epoch = cached_state.epoch_cache.epoch;
@@ -1807,12 +1806,11 @@ fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: 
     const epoch_offset = epoch_value + 1 - current_epoch;
     switch (cached_state.state.*) {
         inline .gloas, .heze, .izar => |state, f| {
-            const Committee = fork_types.ForkTypes(f).PayloadTimelinessCommittee;
             var window = try state.getReadonly("ptc_window");
             var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
-            const members = out[0..Committee.length];
-            try committee.toValue(cached_state.allocator, members);
-            return members;
+            const committee_out = out[0..ForkTypes(f).PayloadTimelinessCommittee.length];
+            try committee.toValue(cached_state.allocator, committee_out);
+            return committee_out;
         },
         else => return error.InvalidAtFork,
     }
@@ -1822,9 +1820,9 @@ pub fn getPayloadTimelinessCommittee(self: *BeaconStateView, slot_arg: js.Number
     const cached_state = try self.acquireState();
     defer self.finishState();
     const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
-    var committee: [preset.PTC_SIZE]u64 = undefined;
-    const members = try readPayloadTimelinessCommittee(cached_state, slot_value, &committee);
-    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, members, .{ .typed_array = .uint32 }));
+    var buffer: [preset.PTC_SIZE]u64 = undefined;
+    const committee = try readPayloadTimelinessCommittee(cached_state, slot_value, &buffer);
+    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, committee, .{ .typed_array = .uint32 }));
 }
 
 pub fn getEpochPTCs(self: *BeaconStateView, epoch_arg: js.Number) !js.Array {
@@ -1835,10 +1833,10 @@ pub fn getEpochPTCs(self: *BeaconStateView, epoch_arg: js.Number) !js.Array {
     if (epoch_value != current_epoch and epoch_value != current_epoch + 1) return error.EpochOutOfRange;
     const start_slot = std.math.mul(u64, epoch_value, preset.SLOTS_PER_EPOCH) catch return error.InvalidEpoch;
     const result = try js.env().createArrayWithLength(preset.SLOTS_PER_EPOCH);
-    var committee: [preset.PTC_SIZE]u64 = undefined;
+    var buffer: [preset.PTC_SIZE]u64 = undefined;
     for (0..preset.SLOTS_PER_EPOCH) |i| {
-        const members = try readPayloadTimelinessCommittee(cached_state, start_slot + i, &committee);
-        const value = try numberSliceToNapiValue(js.env(), u64, members, .{ .typed_array = .uint32 });
+        const committee = try readPayloadTimelinessCommittee(cached_state, start_slot + i, &buffer);
+        const value = try numberSliceToNapiValue(js.env(), u64, committee, .{ .typed_array = .uint32 });
         try result.setElement(@intCast(i), value);
     }
     return js_types.wrap(js.Array, result);
@@ -1850,11 +1848,11 @@ pub fn getIndicesInPayloadTimelinessCommittee(self: *BeaconStateView, validator_
     defer self.finishState();
     const index = validator_index.toSafeInteger() catch return error.InvalidValidatorIndex;
     const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
-    var committee: [preset.PTC_SIZE]u64 = undefined;
-    const members = try readPayloadTimelinessCommittee(cached_state, slot_value, &committee);
+    var buffer: [preset.PTC_SIZE]u64 = undefined;
+    const committee = try readPayloadTimelinessCommittee(cached_state, slot_value, &buffer);
     const result = try js.env().createArray();
     var matches: u32 = 0;
-    for (members, 0..) |member, position| {
+    for (committee, 0..) |member, position| {
         if (member != index) continue;
         try result.setElement(matches, try js.env().createUint32(@intCast(position)));
         matches += 1;

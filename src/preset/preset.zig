@@ -87,7 +87,6 @@ const PresetMainnet = struct {
     pub const MAX_BUILDERS_PER_WITHDRAWALS_SWEEP = 16384;
     pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
     pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
-    pub const PTC_SIZE_PQ = 32;
     pub const ATTESTING_SET_EPOCHS = 3;
     pub const ATTESTING_SET_LIMIT = 16384;
     pub const MAX_ATTESTATIONS_PQ = 16;
@@ -101,6 +100,7 @@ const PresetMainnet = struct {
     pub const PREREGISTRATION_EXPIRY_EPOCHS = 8192;
     pub const MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD = 16;
     pub const MAX_EFFECTIVE_BALANCE_IZAR = 8192000000000;
+    pub const PTC_SIZE_IZAR = 32;
 };
 
 const PresetMinimal = struct {
@@ -184,7 +184,6 @@ const PresetMinimal = struct {
     pub const MAX_BUILDERS_PER_WITHDRAWALS_SWEEP = 16;
     pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
     pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = 1024;
-    pub const PTC_SIZE_PQ = 8;
     pub const ATTESTING_SET_EPOCHS = 3;
     pub const ATTESTING_SET_LIMIT = 16384;
     pub const MAX_ATTESTATIONS_PQ = 16;
@@ -198,6 +197,7 @@ const PresetMinimal = struct {
     pub const PREREGISTRATION_EXPIRY_EPOCHS = 8;
     pub const MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD = 16;
     pub const MAX_EFFECTIVE_BALANCE_IZAR = 8192000000000;
+    pub const PTC_SIZE_IZAR = 8;
 };
 
 const PresetGnosis = struct {
@@ -281,7 +281,6 @@ const PresetGnosis = struct {
     pub const MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD;
     pub const MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD;
     pub const MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD;
-    pub const PTC_SIZE_PQ = PresetMainnet.PTC_SIZE_PQ;
     pub const ATTESTING_SET_EPOCHS = PresetMainnet.ATTESTING_SET_EPOCHS;
     pub const ATTESTING_SET_LIMIT = PresetMainnet.ATTESTING_SET_LIMIT;
     pub const MAX_ATTESTATIONS_PQ = PresetMainnet.MAX_ATTESTATIONS_PQ;
@@ -295,6 +294,7 @@ const PresetGnosis = struct {
     pub const PREREGISTRATION_EXPIRY_EPOCHS = PresetMainnet.PREREGISTRATION_EXPIRY_EPOCHS;
     pub const MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD;
     pub const MAX_EFFECTIVE_BALANCE_IZAR = PresetMainnet.MAX_EFFECTIVE_BALANCE_IZAR;
+    pub const PTC_SIZE_IZAR = PresetMainnet.PTC_SIZE_IZAR;
 };
 
 const preset_str = @import("build_options").preset;

@@ -183,7 +183,7 @@ pub const Builder = ssz.FixedContainerType(struct {
 });
 pub const Builders = ssz.FixedProgressiveListType(Builder, .{});
 
-pub const PayloadTimelinessCommittee = ssz.FixedVectorType(p.ValidatorIndex, preset.PTC_SIZE_PQ, .{});
+pub const PayloadTimelinessCommittee = ssz.FixedVectorType(p.ValidatorIndex, preset.PTC_SIZE_IZAR, .{});
 pub const PtcWindow = ssz.FixedVectorType(
     PayloadTimelinessCommittee,
     (2 + preset.MIN_SEED_LOOKAHEAD) * preset.SLOTS_PER_EPOCH,

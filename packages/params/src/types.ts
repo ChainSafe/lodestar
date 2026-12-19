@@ -116,7 +116,6 @@ export type BeaconPreset = {
   MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: number;
 
   // IZAR
-  PTC_SIZE_PQ: number;
   ATTESTING_SET_EPOCHS: number;
   ATTESTING_SET_LIMIT: number;
   MAX_ATTESTATIONS_PQ: number;
@@ -130,4 +129,5 @@ export type BeaconPreset = {
   PREREGISTRATION_EXPIRY_EPOCHS: number;
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD: number;
   MAX_EFFECTIVE_BALANCE_IZAR: number;
+  PTC_SIZE_IZAR: number;
 };

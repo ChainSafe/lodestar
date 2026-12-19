@@ -8,7 +8,7 @@ import {BeaconConfig} from "@lodestar/config";
 import {
   ATTESTATION_SUBNET_COUNT,
   PTC_SIZE,
-  PTC_SIZE_PQ,
+  PTC_SIZE_IZAR,
   SLOTS_PER_EPOCH,
   TARGET_AGGREGATORS_PER_COMMITTEE,
   isForkPostIzar,
@@ -206,7 +206,7 @@ function getAllTopicsScoreParams(
       })
     ] = getTopicScoreParams(config, precomputedParams, {
       topicWeight: PAYLOAD_ATTESTATION_WEIGHT,
-      expectedMessageRate: isPostIzar ? PTC_SIZE_PQ : PTC_SIZE,
+      expectedMessageRate: isPostIzar ? PTC_SIZE_IZAR : PTC_SIZE,
       firstMessageDecayTime: epochDurationMs * 100,
     });
     topicsParams[

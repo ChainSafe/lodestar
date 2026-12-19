@@ -5,7 +5,7 @@ import {
   ForkPostElectra,
   ForkPreElectra,
   PTC_SIZE,
-  PTC_SIZE_PQ,
+  PTC_SIZE_IZAR,
   isForkPostElectra,
   isForkPostIzar,
 } from "@lodestar/params";
@@ -50,7 +50,7 @@ const PayloadAttestationListType = new ProgressiveListCompositeType(ssz.gloas.Pa
   typeName: "PayloadAttestations",
 });
 const PayloadAttestationMessageListType = ArrayOf(ssz.gloas.PayloadAttestationMessage, PTC_SIZE);
-const PayloadAttestationMessageListTypeIzar = ArrayOf(ssz.izar.PayloadAttestationMessage, PTC_SIZE_PQ);
+const PayloadAttestationMessageListTypeIzar = ArrayOf(ssz.izar.PayloadAttestationMessage, PTC_SIZE_IZAR);
 
 type AttestationListPhase0 = ValueOf<typeof AttestationListTypePhase0>;
 type AttestationListElectra = ValueOf<typeof AttestationListTypeElectra>;

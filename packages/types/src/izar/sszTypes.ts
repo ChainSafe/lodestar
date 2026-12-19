@@ -19,7 +19,7 @@ import {
   MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
   MIN_SEED_LOOKAHEAD,
-  PTC_SIZE_PQ,
+  PTC_SIZE_IZAR,
   SLOTS_PER_EPOCH,
   VRF_TREE_DEPTH,
   VRF_VALUE_SIZE,
@@ -182,7 +182,7 @@ export const Builder = new ContainerType(
 
 export const Builders = new ProgressiveListCompositeType(Builder, {typeName: "Builders"});
 
-export const PayloadTimelinessCommittee = new VectorBasicType(ValidatorIndex, PTC_SIZE_PQ);
+export const PayloadTimelinessCommittee = new VectorBasicType(ValidatorIndex, PTC_SIZE_IZAR);
 export const PayloadTimelinessCommitteeWindow = new VectorCompositeType(
   PayloadTimelinessCommittee,
   (2 + MIN_SEED_LOOKAHEAD) * SLOTS_PER_EPOCH
