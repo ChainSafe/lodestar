@@ -1875,7 +1875,8 @@ export function getValidatorApi(
       // fork epoch PTC again from the upgraded state, the same applies.
       const dependentRootEpoch =
         epoch === config.GLOAS_FORK_EPOCH || epoch === config.IZAR_FORK_EPOCH ? epoch + 1 : epoch;
-      const dependentRoot = fromHex(state.getShufflingDecisionRoot(dependentRootEpoch));
+      // The state dialed into the epoch of the duties also knows the root its fork epoch PTC depends on
+      const dependentRoot = fromHex(dutiesState.getShufflingDecisionRoot(dependentRootEpoch));
 
       return {
         data: duties,
