@@ -944,6 +944,16 @@ describe("sync / range / batch", async () => {
         expect(batch.getFailedPeers()).not.toContain(peer);
       });
 
+      it("blames the peer for a block with attester slashings while they are disabled", () => {
+        const batch = downloadedBatch();
+        batch.startProcessing();
+        batch.processingError(blockError({code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED}));
+
+        expect(batch.failedProcessingAttempts).toHaveLength(1);
+        expect(batch.failedProcessingAttempts[0].peerAttributable).toBe(true);
+        expect(batch.getFailedPeers()).toContain(peer);
+      });
+
       it("PARENT_BLOCK_UNKNOWN (segment-boundary gap) => failedProcessingAttempts, NOT peer attributable", () => {
         const batch = downloadedBatch();
         batch.startProcessing();

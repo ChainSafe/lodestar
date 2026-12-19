@@ -6,9 +6,14 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const preset = @import("preset").preset;
+const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const c = @import("constants");
+const ct = @import("consensus_types");
+const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const shuffle = @import("swap_or_not_shuffle");
+const getSeed = @import("seed.zig").getSeed;
+const isActiveValidator = @import("validator.zig").isActiveValidator;
 
 pub const AttestingSet = struct {
     epoch: u64,
@@ -87,7 +92,7 @@ pub const CoreRank = struct {
         var digest: [32]u8 = undefined;
         Sha256.hash(&preimage, &digest, .{});
         return .{
-            .balance_gap = preset.MAX_EFFECTIVE_BALANCE_ELECTRA - effective_balance,
+            .balance_gap = preset.MAX_EFFECTIVE_BALANCE_IZAR - effective_balance,
             .tie_breaker = std.mem.readInt(u64, digest[0..8], .little),
             .index = index,
         };
@@ -117,6 +122,66 @@ pub fn computeOrbitIndices(
     const orbit = try allocator.dupe(u64, shuffled[0..count]);
     std.mem.sortUnstable(u64, orbit, {}, std.sort.asc(u64));
     return orbit;
+}
+
+/// `get_attesting_candidates`: the active validators that are not slashed.
+pub fn isAttestingCandidate(validator: *const ct.izar.Validator.Type, epoch: u64) bool {
+    return isActiveValidator(validator, epoch) and !validator.slashed;
+}
+
+/// `initialize_attesting_sets`: an empty attesting set for the epoch before `epoch`, if any, and the sets of `epoch`
+/// and the next, which share a core of the highest ranked candidates that are not exiting.
+pub fn initializeAttestingSets(allocator: Allocator, config: *const BeaconConfig, state: *BeaconState(.izar), epoch: u64) !void {
+    var validators_view = try state.validators();
+    try validators_view.commit();
+    const validators = try validators_view.getAllReadonlyValues(allocator);
+    defer allocator.free(validators);
+
+    var sets = try state.inner.get("attesting_sets");
+    if (epoch > GENESIS_EPOCH) {
+        var previous: ct.izar.AttestingSet.Type = .{ .epoch = epoch - 1, .core = .empty, .orbit = .empty, .orbit_candidate_count = 0 };
+        try sets.setValue(@intCast((epoch - 1) % preset.ATTESTING_SET_EPOCHS), &previous);
+    }
+
+    var seed: [32]u8 = undefined;
+    try getSeed(.izar, state, epoch, c.DOMAIN_ORBIT, &seed);
+    var ranked: std.ArrayList(CoreRank) = .empty;
+    defer ranked.deinit(allocator);
+    for (validators, 0..) |*validator, index| {
+        if (isAttestingCandidate(validator, epoch) and validator.exit_epoch == c.FAR_FUTURE_EPOCH) {
+            try ranked.append(allocator, CoreRank.compute(&seed, index, validator.effective_balance));
+        }
+    }
+    std.mem.sortUnstable(CoreRank, ranked.items, {}, CoreRank.lessThan);
+
+    const core = try allocator.alloc(u64, @min(ranked.items.len, config.chain.CORE_SIZE));
+    defer allocator.free(core);
+    var in_core = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
+    defer in_core.deinit(allocator);
+    for (ranked.items[0..core.len], core) |rank, *index| {
+        index.* = rank.index;
+        in_core.set(@intCast(rank.index));
+    }
+
+    var orbit_candidates: std.ArrayList(u64) = .empty;
+    defer orbit_candidates.deinit(allocator);
+    for ([_]u64{ epoch, epoch + 1 }) |set_epoch| {
+        orbit_candidates.clearRetainingCapacity();
+        for (validators, 0..) |*validator, index| {
+            if (isAttestingCandidate(validator, set_epoch) and !in_core.isSet(index)) try orbit_candidates.append(allocator, index);
+        }
+        try getSeed(.izar, state, set_epoch, c.DOMAIN_ORBIT, &seed);
+        const orbit = try computeOrbitIndices(allocator, config.chain.ORBIT_SIZE, &seed, orbit_candidates.items);
+        defer allocator.free(orbit);
+
+        var set: ct.izar.AttestingSet.Type = .{
+            .epoch = set_epoch,
+            .core = .fromOwnedSlice(core),
+            .orbit = .fromOwnedSlice(orbit),
+            .orbit_candidate_count = orbit_candidates.items.len,
+        };
+        try sets.setValue(@intCast(set_epoch % preset.ATTESTING_SET_EPOCHS), &set);
+    }
 }
 
 test {

@@ -2,6 +2,7 @@ import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import type {BeaconConfig} from "@lodestar/config";
 import {
+  COMPOUNDING_WITHDRAWAL_PREFIX,
   ForkName,
   ForkPostElectra,
   ForkPostGloas,
@@ -33,6 +34,7 @@ import {
   fulu,
   gloas,
   isBlindedBeaconBlock,
+  izar,
   phase0,
   rewards,
   sszTypesFor,
@@ -982,12 +984,27 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 const BLS_PUBKEY_LENGTH = 48;
 
 /**
- * [New in PQ:EIP8530] An Izar validator has a leanXMSS public key, which consumers of `phase0.Validator` get in its
- * 48-byte deposit form behind `XMSS_DEPOSIT_PREFIX`, the form the pubkey cache keeps
+ * [New in PQ:EIP8530] An Izar validator has a leanXMSS public key and an execution address. Consumers of
+ * `phase0.Validator` get the key in its 48-byte deposit form behind `XMSS_DEPOSIT_PREFIX` and compounding withdrawal
+ * credentials for the address. A validator that had BLS withdrawal credentials at the upgrade has no address.
  */
-function toDepositFormValidator(validator: phase0.Validator): phase0.Validator {
-  if (validator.pubkey.length === BLS_PUBKEY_LENGTH) return validator;
+function toDepositFormValidator(validator: phase0.Validator | izar.Validator): phase0.Validator {
+  if (!("executionAddress" in validator)) return validator;
   const pubkey = new Uint8Array(BLS_PUBKEY_LENGTH);
   pubkey.set(validator.pubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
-  return {...validator, pubkey};
+  const withdrawalCredentials = new Uint8Array(32);
+  if (validator.executionAddress.some((byte) => byte !== 0)) {
+    withdrawalCredentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
+    withdrawalCredentials.set(validator.executionAddress, 12);
+  }
+  return {
+    activationEligibilityEpoch: validator.activationEligibilityEpoch,
+    activationEpoch: validator.activationEpoch,
+    effectiveBalance: validator.effectiveBalance,
+    exitEpoch: validator.exitEpoch,
+    pubkey,
+    slashed: validator.slashed,
+    withdrawableEpoch: validator.withdrawableEpoch,
+    withdrawalCredentials,
+  };
 }

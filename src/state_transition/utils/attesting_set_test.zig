@@ -34,7 +34,7 @@ test "orbit takes every candidate when there are fewer than its size" {
 }
 
 test "core rank orders by effective balance, then the per-epoch hash, then the index" {
-    const rank = attesting_set.CoreRank.compute(&seed, 5, preset.MAX_EFFECTIVE_BALANCE_ELECTRA);
+    const rank = attesting_set.CoreRank.compute(&seed, 5, preset.MAX_EFFECTIVE_BALANCE_IZAR);
     try std.testing.expectEqual(0, rank.balance_gap);
     try std.testing.expectEqual(14368694338812762208, rank.tie_breaker);
 

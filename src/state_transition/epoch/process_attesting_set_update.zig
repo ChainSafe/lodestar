@@ -15,6 +15,7 @@ const isActiveValidator = @import("../utils/validator.zig").isActiveValidator;
 const isInInactivityLeak = @import("inactivity_leak.zig").isInInactivityLeak;
 const attesting_set = @import("../utils/attesting_set.zig");
 const CoreRank = attesting_set.CoreRank;
+const isAttestingCandidate = attesting_set.isAttestingCandidate;
 
 const Validator = ct.izar.Validator.Type;
 
@@ -81,11 +82,6 @@ pub fn processAttestingSetUpdate(
     };
     if (cache.next_shuffling) |previous| previous.unref();
     cache.next_shuffling = shuffling_rc;
-}
-
-/// `get_attesting_candidates`: the active validators that are not slashed.
-pub fn isAttestingCandidate(validator: *const Validator, epoch: u64) bool {
-    return isActiveValidator(validator, epoch) and !validator.slashed;
 }
 
 /// `compute_core_indices_and_update_churn`: updates `state.core_entry_balance` and returns the

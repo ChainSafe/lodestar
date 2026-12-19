@@ -1,6 +1,6 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {xmssVerify, xmssVerifyBatch} from "@lodestar/native/xmss";
-import {XMSS_DEPOSIT_PREFIX_LENGTH, XMSS_MESSAGE_SIZE, XMSS_PUBKEY_SIZE, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
+import {XMSS_MESSAGE_SIZE, XMSS_PUBKEY_SIZE, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
 import {ISignatureSet, SignatureSetType} from "@lodestar/state-transition";
 import {Root, ValidatorIndex} from "@lodestar/types";
 
@@ -11,10 +11,8 @@ export function xmssMessage(signingRoot: Root): Uint8Array {
   return message;
 }
 
-/** The leanXMSS public key of a validator, kept by the pubkey cache in its deposit form behind a zero prefix */
 export function getXmssPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): Uint8Array | null {
-  const pubkey = pubkeyCache.getPubkeyBytes(index);
-  return pubkey ? pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH) : null;
+  return pubkeyCache.getXmssPubkey(index) ?? null;
 }
 
 /**

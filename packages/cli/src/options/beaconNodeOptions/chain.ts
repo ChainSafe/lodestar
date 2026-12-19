@@ -35,6 +35,7 @@ export type ChainArgs = {
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
+  "chain.rejectAttesterSlashings"?: boolean;
   emitPayloadAttributes?: boolean;
   telemetryEvents?: string;
   telemetryAttestationSlots?: string;
@@ -80,6 +81,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
+    rejectAttesterSlashings: args["chain.rejectAttesterSlashings"],
     emitPayloadAttributes: args.emitPayloadAttributes,
     minSameMessageSignatureSetsToBatch:
       args["chain.minSameMessageSignatureSetsToBatch"] ?? defaultOptions.chain.minSameMessageSignatureSetsToBatch,
@@ -292,6 +294,15 @@ Will double processing times. Use only for debugging purposes.",
     description:
       "Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks",
     defaultDescription: String(defaultOptions.chain.disableProposerSlashings),
+    group: "chain",
+  },
+
+  "chain.rejectAttesterSlashings": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "From Gloas until Izar, reject blocks that contain attester slashings and ignore attester slashings received outside of blocks (EIP-8560)",
+    defaultDescription: String(defaultOptions.chain.rejectAttesterSlashings),
     group: "chain",
   },
 

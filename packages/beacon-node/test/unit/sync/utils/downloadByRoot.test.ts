@@ -45,6 +45,7 @@ describe("downloadByRoot.ts", () => {
   function getChain(): IBeaconChain {
     return {
       config: beaconConfig,
+      opts: {},
       forkChoice: {getFinalizedBlock: () => ({slot: 0})},
       pubkeyCache,
       bls: new BlsSingleThreadVerifier({metrics: null}),
@@ -133,6 +134,24 @@ describe("downloadByRoot.ts", () => {
       expect(verifySignatureSets).not.toHaveBeenCalled();
     });
 
+    it.each([
+      {signed: true, code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED},
+      {signed: false, code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID},
+    ])("should throw $code for a gloas block with an attester slashing, signed=$signed", async ({signed, code}) => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      block.message.proposerIndex = proposerIndex;
+      block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+      const blockRoot = signBlock(block, signed ? proposerIndex : proposerIndex + 1);
+      network = {
+        sendBeaconBlocksByRoot: vi.fn(() => [block]),
+      } as unknown as INetwork;
+
+      await expect(
+        fetchAndValidateBlock({config, chain: getChain(), network, peerIdStr, blockRoot})
+      ).rejects.toMatchObject({type: {code}});
+    });
+
     it("should throw error when no block is returned from network", async () => {
       const {blockRoot} = generateSignedBlock(ForkName.capella);
       network = {
@@ -150,8 +169,12 @@ describe("downloadByRoot.ts", () => {
       ).rejects.toThrow(DownloadByRootError);
     });
 
-    it("should throw error when block root doesn't match requested root", async () => {
-      const {block} = generateSignedBlock(ForkName.capella);
+    it("checks the requested root before rejecting attester slashings", async () => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+      const chain = getChain();
+      chain.opts.rejectAttesterSlashings = true;
       network = {
         sendBeaconBlocksByRoot: vi.fn(() => [block]),
       } as unknown as INetwork;
@@ -161,12 +184,12 @@ describe("downloadByRoot.ts", () => {
       await expect(
         fetchAndValidateBlock({
           config,
-          chain: getChain(),
+          chain,
           network,
           peerIdStr,
           blockRoot: invalidRoot,
         })
-      ).rejects.toThrow(DownloadByRootError);
+      ).rejects.toMatchObject({type: {code: DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT}});
     });
   });
 

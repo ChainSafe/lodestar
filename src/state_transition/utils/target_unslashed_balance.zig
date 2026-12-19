@@ -1,6 +1,5 @@
 const std = @import("std");
 const types = @import("consensus_types");
-const Validator = types.phase0.Validator.Type;
 const Epoch = types.primitive.Epoch.Type;
 const preset = @import("preset").preset;
 const c = @import("constants");

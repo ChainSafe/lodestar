@@ -100,6 +100,7 @@ const PresetMainnet = struct {
     pub const PREREGISTRATIONS_LIMIT = 524288;
     pub const PREREGISTRATION_EXPIRY_EPOCHS = 8192;
     pub const MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD = 16;
+    pub const MAX_EFFECTIVE_BALANCE_IZAR = 8192000000000;
 };
 
 const PresetMinimal = struct {
@@ -196,6 +197,7 @@ const PresetMinimal = struct {
     pub const PREREGISTRATIONS_LIMIT = 64;
     pub const PREREGISTRATION_EXPIRY_EPOCHS = 8;
     pub const MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD = 16;
+    pub const MAX_EFFECTIVE_BALANCE_IZAR = 8192000000000;
 };
 
 const PresetGnosis = struct {
@@ -292,6 +294,7 @@ const PresetGnosis = struct {
     pub const PREREGISTRATIONS_LIMIT = PresetMainnet.PREREGISTRATIONS_LIMIT;
     pub const PREREGISTRATION_EXPIRY_EPOCHS = PresetMainnet.PREREGISTRATION_EXPIRY_EPOCHS;
     pub const MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD = PresetMainnet.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD;
+    pub const MAX_EFFECTIVE_BALANCE_IZAR = PresetMainnet.MAX_EFFECTIVE_BALANCE_IZAR;
 };
 
 const preset_str = @import("build_options").preset;

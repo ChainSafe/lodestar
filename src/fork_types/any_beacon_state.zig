@@ -379,7 +379,7 @@ pub const AnyBeaconState = union(ForkSeq) {
         };
     }
 
-    /// Returns a read-only slice of validators.
+    /// Returns a read-only slice of validators, for forks before Izar.
     /// This is read-only in the sense that modifications will not be reflected back to the state.
     /// Caller owns the returned slice and must free it with the same allocator.
     pub fn validatorsSlice(self: *AnyBeaconState, allocator: Allocator) ![]ct.phase0.Validator.Type {
@@ -410,7 +410,7 @@ pub const AnyBeaconState = union(ForkSeq) {
                 errdefer allocator.free(out);
                 var it = validators_view.iteratorReadonly(0);
                 for (0..len) |i| {
-                    out[i] = try it.nextValuePtr();
+                    out[i] = (try it.nextValuePtr()).?;
                 }
                 return out;
             },

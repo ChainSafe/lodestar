@@ -29,7 +29,6 @@ pub const Kind = enum {
 /// `get_validator_preregistration` and `get_builder_preregistration`.
 pub fn find(
     comptime kind: Kind,
-    allocator: Allocator,
     state: *BeaconState(.izar),
     pubkey: *const pq.XmssPubkey,
 ) !?kind.List().Element.Type {
@@ -38,10 +37,9 @@ pub fn find(
     const len = try view.length();
     var it = view.iteratorReadonly(0);
     for (0..len) |_| {
-        const entry = try it.nextValue();
+        const entry = (try it.nextValue()).?;
         if (std.mem.eql(u8, &entry.pubkey, pubkey)) return entry;
     }
-    _ = allocator;
     return null;
 }
 

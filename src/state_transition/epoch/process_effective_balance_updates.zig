@@ -26,21 +26,16 @@ inline fn updatedEffectiveBalance(
     effective_balance_increment: u16,
 ) ?u64 {
     const effective_balance = @as(u64, effective_balance_increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+    // from electra, effectiveBalanceLimit is per validator
     const effective_balance_limit: u64 = if (comptime fork.lt(.electra))
         preset.MAX_EFFECTIVE_BALANCE
-    else blk: {
-        // from electra, effectiveBalanceLimit is per validator
-        if (cache.isCompoundingValidator(i)) {
-            break :blk preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
-        } else {
-            break :blk preset.MIN_ACTIVATION_BALANCE;
-        }
-    };
+    else
+        cache.getEffectiveBalanceLimit(i);
 
     if (
     // too big
     effective_balance > balance + DOWNWARD_THRESHOLD or
-        // too small. Check effective_balance < MAX_EFFECTIVE_BALANCE to prevent unnecessary updates
+        // too small. Check effective_balance < limit to prevent unnecessary updates
         (effective_balance < effective_balance_limit and effective_balance + UPWARD_THRESHOLD < balance))
     {
         return @min(balance - (balance % preset.EFFECTIVE_BALANCE_INCREMENT), effective_balance_limit);

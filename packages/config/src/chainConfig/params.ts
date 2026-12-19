@@ -356,6 +356,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
     MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
 
+    // IZAR
+    MAX_EFFECTIVE_BALANCE_IZAR: izarForkRelevant,
     PTC_SIZE_PQ: izarForkRelevant,
     ATTESTING_SET_EPOCHS: izarForkRelevant,
     ATTESTING_SET_LIMIT: izarForkRelevant,

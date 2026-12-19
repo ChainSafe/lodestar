@@ -14,7 +14,6 @@ import {
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
   MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
-  XMSS_DEPOSIT_PREFIX_LENGTH,
   XMSS_PUBKEY_SIZE,
   XMSS_SIGNATURE_SIZE,
   ZERO_HASH,
@@ -80,16 +79,12 @@ function getIzarConfig(izarForkEpoch = 0): BeaconConfig {
   );
 }
 
-/** Validators 10 and 11 hold leanXMSS keys, kept by the pubkey cache in their deposit form */
+/** Validators 10 and 11 hold leanXMSS keys */
 const validatorIndices = [10, 11];
 const keys = new Map<ValidatorIndex, XmssSecretKey>();
 const pubkeyCache = {
-  getPubkeyBytes(index: ValidatorIndex): Uint8Array | undefined {
-    const key = keys.get(index);
-    if (key === undefined) return undefined;
-    const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + key.publicKey().length);
-    pubkey.set(key.publicKey(), XMSS_DEPOSIT_PREFIX_LENGTH);
-    return pubkey;
+  getXmssPubkey(index: ValidatorIndex): Uint8Array | undefined {
+    return keys.get(index)?.publicKey();
   },
 } as Partial<PubkeyCache> as PubkeyCache;
 
@@ -306,6 +301,7 @@ describe("izar gossip validation", () => {
     function getChain(): IBeaconChain {
       return {
         config,
+        opts: defaultChainOptions,
         clock: new ClockStatic(slot),
         pubkeyCache,
         opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,

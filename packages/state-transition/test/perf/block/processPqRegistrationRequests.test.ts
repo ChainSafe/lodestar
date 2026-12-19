@@ -49,9 +49,13 @@ function pqData(seed: number): Uint8Array {
   return bytes;
 }
 
+function registration(validatorIndex: number): heze.ValidatorPQRegistration {
+  return {validatorIndex, pqData: pqData(validatorIndex), targetIndex: validatorIndex, sweepThreshold: 32, slot: 0};
+}
+
 /**
- * Heze state with `registrationCount` registrations. Most belong to validator indices past the registry, since
- * only the list size matters, and the registered exiters are spread over the list.
+ * Heze state with `registrationCount` registrations. Most belong to validators that the benchmarks do not use,
+ * and the registered exiters are spread over the list.
  */
 function getStateBytes(registrationCount: number): Uint8Array {
   const state = ssz.heze.BeaconState.defaultValue();
@@ -61,12 +65,15 @@ function getStateBytes(registrationCount: number): Uint8Array {
     currentVersion: chainConfig.HEZE_FORK_VERSION,
     epoch: 0,
   };
-  for (let i = 0; i < validatorCount; i++) {
+  const pubkeys = Array.from({length: validatorCount + registrationCount}, (_, i) =>
+    interopSecretKey(i).toPublicKey().toBytes()
+  );
+  for (let i = 0; i < pubkeys.length; i++) {
     const withdrawalCredentials = new Uint8Array(32);
     withdrawalCredentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
     withdrawalCredentials.set(address(i), 12);
     state.validators.push({
-      pubkey: interopSecretKey(i).toPublicKey().toBytes(),
+      pubkey: pubkeys[i],
       withdrawalCredentials,
       effectiveBalance: 32e9,
       slashed: false,
@@ -84,16 +91,13 @@ function getStateBytes(registrationCount: number): Uint8Array {
   state.nextSyncCommittee.pubkeys.fill(state.validators[0].pubkey);
 
   for (let i = 0; i < registrationCount; i++) {
-    state.validatorPqRegistrations.push({validatorIndex: validatorCount + i, pqData: pqData(validatorCount + i)});
+    state.validatorPqRegistrations.push(registration(validatorCount + i));
   }
   for (let i = 0; i < exitCount; i++) {
     const position = Math.floor(((i + 0.5) * registrationCount) / exitCount);
-    state.validatorPqRegistrations[position] = {
-      validatorIndex: registeredExiter(i),
-      pqData: pqData(registeredExiter(i)),
-    };
+    state.validatorPqRegistrations[position] = registration(registeredExiter(i));
   }
-  pubkeyCache.ensureCapacity(validatorCount);
+  pubkeyCache.ensureCapacity(pubkeys.length);
   return ssz.heze.BeaconState.serialize(state);
 }
 
@@ -102,6 +106,7 @@ function registrationRequest(validatorIndex: number): heze.ValidatorPQRegistrati
     sourceAddress: address(validatorIndex),
     validatorPubkey: interopSecretKey(validatorIndex).toPublicKey().toBytes(),
     pqData: pqData(validatorIndex),
+    sweepThreshold: 32,
   };
 }
 
@@ -135,7 +140,9 @@ for (const registrationCount of [100_000]) {
       id: `TS ${requestCount} validator PQ registration requests`,
       beforeEach: () => warmState.clone(),
       fn: (state) => {
-        for (const request of requests) processValidatorPqRegistrationRequest(state, request);
+        for (const request of requests) {
+          processValidatorPqRegistrationRequest(state, request);
+        }
       },
     });
 

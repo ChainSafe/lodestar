@@ -11,9 +11,11 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const BoundedArray = @import("bounded_array").BoundedArray;
+const types = @import("consensus_types");
 const Node = @import("persistent_merkle_tree").Node;
 const max_depth = @import("persistent_merkle_tree").max_depth;
-const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const preset = @import("preset").preset;
+const isCompoundingValidator = @import("../utils/validator.zig").isCompoundingValidator;
 
 /// Fields that EpochTransitionCache.init needs to know about one validator.
 pub const ValidatorFields = struct {
@@ -22,6 +24,8 @@ pub const ValidatorFields = struct {
     exit_epoch: u64,
     withdrawable_epoch: u64,
     effective_balance: u64,
+    /// Zero before Izar
+    max_effective_balance_increments: u16,
     bits: Bits,
 
     pub const Bits = packed struct(u8) {
@@ -37,17 +41,19 @@ pub const ValidatorFields = struct {
             .exit_epoch = v.exit_epoch,
             .withdrawable_epoch = v.withdrawable_epoch,
             .effective_balance = v.effective_balance,
+            .max_effective_balance_increments = if (comptime @hasField(@TypeOf(v.*), "max_effective_balance")) @intCast(v.max_effective_balance / preset.EFFECTIVE_BALANCE_INCREMENT) else 0,
             .bits = .{
                 .slashed = v.slashed,
-                .compounding = hasCompoundingWithdrawalCredential(&v.withdrawal_credentials),
+                .compounding = isCompoundingValidator(v),
             },
         };
     }
 };
 
-const Layout = union(enum) {
-    bounded: usize,
-    progressive,
+const Layout = struct {
+    /// Null for a progressive list
+    bounded_depth: ?usize,
+    record_size: usize,
 };
 
 const ValidatorSubtree = struct {
@@ -124,11 +130,12 @@ pub const ValidatorFlatCache = struct {
     /// On error the cache is left empty and the next call refills it.
     pub fn sync(self: *ValidatorFlatCache, comptime Validators: type, root: Node.Id, new_len: usize) !void {
         comptime {
-            if (Validators.kind != .list and Validators.kind != .progressive_list) {
-                @compileError("validator cache requires a list of packed Validators");
-            }
+            if (Validators.kind != .list and Validators.kind != .progressive_list) @compileError("validator cache requires a list");
         }
-        const layout: Layout = if (Validators.kind == .progressive_list) .progressive else .{ .bounded = Validators.chunk_depth };
+        const layout: Layout = .{
+            .bounded_depth = if (Validators.kind == .progressive_list) null else Validators.chunk_depth,
+            .record_size = Validators.Element.fixed_size,
+        };
         self.last_patched = 0;
         errdefer self.invalidate();
         if (new_len > Validators.limit) return error.LengthOverLimit;
@@ -176,7 +183,7 @@ pub const ValidatorFlatCache = struct {
     /// checking if nodes changed, and patching the flat cache if so.
     fn diffAndPatch(
         self: *ValidatorFlatCache,
-        comptime V: type,
+        comptime Validator: type,
         old_root: Node.Id,
         new_root: Node.Id,
         depth: usize,
@@ -212,7 +219,7 @@ pub const ValidatorFlatCache = struct {
 
             if (f.depth == 0) {
                 // At a leaf, base is the validator index to patch
-                try self.patch(V, f.base, f.new);
+                try self.patch(Validator, f.base, f.new);
                 continue;
             }
 
@@ -236,8 +243,8 @@ pub const ValidatorFlatCache = struct {
     }
 
     /// Patches the cache at index `i` with validator values from the tree at `leaf`.
-    fn patch(self: *ValidatorFlatCache, comptime V: type, i: usize, leaf: Node.Id) !void {
-        const v = try V.tree.getValuePtr(leaf, self.pool);
+    fn patch(self: *ValidatorFlatCache, comptime Validator: type, i: usize, leaf: Node.Id) !void {
+        const v = try Validator.tree.getValuePtr(leaf, self.pool);
         self.fields.set(i, .fromValidator(v));
         self.last_patched += 1;
     }

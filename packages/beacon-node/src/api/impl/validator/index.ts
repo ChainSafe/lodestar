@@ -973,6 +973,10 @@ export function getValidatorApi(
 
       const parentBlock = chain.getProposerHead(slot);
       const {blockRoot: parentBlockRootHex, slot: parentSlot} = parentBlock;
+      if (slot <= parentSlot) {
+        throw new ApiError(400, `Requested slot ${slot} must be after parent slot ${parentSlot}`);
+      }
+
       const parentBlockRoot = fromHex(parentBlockRootHex);
       // An optimistic validator MUST NOT produce a block
       if (isOptimisticBlock(parentBlock)) {
@@ -1694,7 +1698,8 @@ export function getValidatorApi(
       const pubkeys = getPubkeysForIndices(state, indexes);
 
       const duties: routes.validator.ProposerDuty[] = [];
-      for (let i = 0; i < SLOTS_PER_EPOCH; i++) {
+      // The genesis block is not proposed. Keep the original offsets into the proposer lookahead.
+      for (let i = startSlot === GENESIS_SLOT ? 1 : 0; i < SLOTS_PER_EPOCH; i++) {
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
@@ -2002,10 +2007,19 @@ export function getValidatorApi(
         contributionAndProofs.map(async (contributionAndProof, i) => {
           try {
             // TODO: Validate in batch
-            const {syncCommitteeParticipantIndices} = await validateSyncCommitteeGossipContributionAndProof(
+            const {slot, beaconBlockRoot} = contributionAndProof.message.contribution;
+            const validateFn = () =>
+              validateSyncCommitteeGossipContributionAndProof(
+                chain,
+                contributionAndProof,
+                true /* skip known participants */
+              );
+            const {syncCommitteeParticipantIndices} = await validateGossipFnRetryUnknownRoot(
+              validateFn,
+              network,
               chain,
-              contributionAndProof,
-              true // skip known participants check
+              slot,
+              beaconBlockRoot
             );
             const insertOutcome = chain.syncContributionAndProofPool.add(
               contributionAndProof.message,

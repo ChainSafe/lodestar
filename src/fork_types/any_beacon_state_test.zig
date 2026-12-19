@@ -222,22 +222,27 @@ test "state lists preserve borrowed mutations and concrete roots across forks" {
             defer state.deinit();
             const validators = try state.validators();
             const balances = try state.balances();
+            const Validator = State.getFieldType("validators").Element;
+            if (comptime Validator == ct.phase0.Validator) {
+                try validators.pushValue(&Validator.default_value);
+            } else {
+                try std.testing.expectError(error.InvalidAtFork, validators.pushValue(&ct.phase0.Validator.default_value));
+                var fork_validators = try state.castToFork(fork).validators();
+                try fork_validators.pushValue(&Validator.default_value);
+            }
             try balances.push(123);
+            try std.testing.expectEqual(@as(usize, 1), try state.validatorsCount());
             try std.testing.expectEqual(@as(u64, 123), try (try state.balances()).get(0));
 
-            if (comptime fork == .izar) {
-                // An Izar validator has a leanXMSS key and a VRF root, which the shared list API does not take
-                try std.testing.expectError(error.InvalidAtFork, validators.pushValue(&ct.phase0.Validator.default_value));
+            var expected_validators = State.getFieldType("validators").default_value;
+            defer expected_validators.deinit(allocator);
+            try expected_validators.append(allocator, Validator.default_value);
+            try expectListRoot(State.getFieldType("validators"), &expected_validators, try state.castToFork(fork).inner.getFieldRoot("validators"));
+            var iterator = validators.iteratorReadonly(0);
+            if (comptime Validator == ct.phase0.Validator) {
+                try std.testing.expectEqualDeep(Validator.default_value, (try iterator.nextValuePtr()).?.*);
             } else {
-                try validators.pushValue(&ct.phase0.Validator.default_value);
-                try std.testing.expectEqual(@as(usize, 1), try state.validatorsCount());
-
-                var expected_validators = State.getFieldType("validators").default_value;
-                defer expected_validators.deinit(allocator);
-                try expected_validators.append(allocator, ct.phase0.Validator.default_value);
-                try expectListRoot(State.getFieldType("validators"), &expected_validators, try state.castToFork(fork).inner.getFieldRoot("validators"));
-                var iterator = validators.iteratorReadonly(0);
-                try std.testing.expectEqualDeep(ct.phase0.Validator.default_value, (try iterator.nextValuePtr()).*);
+                try std.testing.expectError(error.InvalidAtFork, iterator.nextValuePtr());
             }
 
             var expected_balances = State.getFieldType("balances").default_value;

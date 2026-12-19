@@ -1,3 +1,4 @@
+const std = @import("std");
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
 
@@ -9,6 +10,7 @@ const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const WithdrawalCredentials = types.primitive.Root.Type;
 const hasCompoundingWithdrawalCredential = @import("./electra.zig").hasCompoundingWithdrawalCredential;
+const hasExecutionWithdrawalCredential = @import("./electra.zig").hasExecutionWithdrawalCredential;
 
 pub fn isActiveValidator(validator: anytype, epoch: Epoch) bool {
     return validator.activation_epoch <= epoch and epoch < validator.exit_epoch;
@@ -77,15 +79,66 @@ pub fn getMaxEffectiveBalance(withdrawal_credentials: *const WithdrawalCredentia
     return preset.MIN_ACTIVATION_BALANCE;
 }
 
+/// Highest effective balance a validator can reach at `fork`.
+pub fn maxEffectiveBalanceAtFork(fork: ForkSeq) u64 {
+    if (fork.gte(.izar)) return preset.MAX_EFFECTIVE_BALANCE_IZAR;
+    if (fork.gte(.electra)) return preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
+    return preset.MAX_EFFECTIVE_BALANCE;
+}
+
+/// Sweep threshold requested by the withdrawal credentials of an Izar deposit, whatever their prefix. It can be out of
+/// range
+pub fn getRequestedSweepThreshold(withdrawal_credentials: *const WithdrawalCredentials) u64 {
+    return @as(u64, std.mem.readInt(u16, withdrawal_credentials[1..3], .little)) * preset.EFFECTIVE_BALANCE_INCREMENT;
+}
+
+pub fn isSweepThresholdInRange(threshold: u64) bool {
+    return threshold >= preset.MIN_ACTIVATION_BALANCE and threshold <= preset.MAX_EFFECTIVE_BALANCE_IZAR;
+}
+
+/// Effective balance limit of a validator record of `fork`: its sweep threshold from Izar, the max effective balance
+/// before
+pub fn getEffectiveBalanceLimit(comptime fork: ForkSeq, validator: anytype) u64 {
+    if (comptime fork.lt(.electra)) return preset.MAX_EFFECTIVE_BALANCE;
+    if (comptime fork.gte(.izar)) return validator.max_effective_balance;
+    return getMaxEffectiveBalance(&validator.withdrawal_credentials);
+}
+
+/// Izar validators have an execution address and a sweep threshold in place of withdrawal credentials
+fn hasWithdrawalCredentials(comptime Record: type) bool {
+    return @hasField(Record, "withdrawal_credentials");
+}
+
+/// Address that the balance of a validator is withdrawn to. Only meaningful if `hasWithdrawalAddress`
+pub fn getWithdrawalAddress(validator: anytype) [20]u8 {
+    if (comptime !hasWithdrawalCredentials(@TypeOf(validator.*))) return validator.execution_address;
+    return validator.withdrawal_credentials[12..32].*;
+}
+
+pub fn hasWithdrawalAddress(validator: anytype) bool {
+    if (comptime !hasWithdrawalCredentials(@TypeOf(validator.*))) return true;
+    return hasExecutionWithdrawalCredential(&validator.withdrawal_credentials);
+}
+
+/// Whether the sweep can withdraw from `validator`. An Izar validator that had BLS withdrawal credentials at the
+/// upgrade has no address, its balance stays in the state
+pub fn hasSweepAddress(validator: anytype) bool {
+    if (comptime hasWithdrawalCredentials(@TypeOf(validator.*))) return hasWithdrawalAddress(validator);
+    return !std.mem.allEqual(u8, &validator.execution_address, 0);
+}
+
+pub fn isCompoundingValidator(validator: anytype) bool {
+    if (comptime !hasWithdrawalCredentials(@TypeOf(validator.*))) return true;
+    return hasCompoundingWithdrawalCredential(&validator.withdrawal_credentials);
+}
+
 pub fn getPendingBalanceToWithdraw(comptime fork: ForkSeq, state: *BeaconState(fork), validator_index: ValidatorIndex) !u64 {
     var total: u64 = 0;
 
     var pending_partial_withdrawals = try state.pendingPartialWithdrawals();
     try pending_partial_withdrawals.commit();
-    const len = try pending_partial_withdrawals.length();
     var it = pending_partial_withdrawals.iteratorReadonly(0);
-    for (0..len) |_| {
-        const pending_partial_withdrawal = try it.nextValue();
+    while (try it.nextValue()) |pending_partial_withdrawal| {
         if (pending_partial_withdrawal.validator_index == validator_index) {
             total += pending_partial_withdrawal.amount;
         }

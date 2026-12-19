@@ -124,7 +124,7 @@ fn buildTransactions(arena: Allocator) ![]const []const u8 {
 /// and index, then one default request of every other type.
 fn buildExecutionRequests(allocator: Allocator, fork: ForkSeq) ![]u8 {
     // Izar's preregistration and voluntary exit lists stay empty, so its requests hash is Heze's
-    const request_bytes = [_]usize{ 2 * 192, 76, 116, 184, 68, 148, 108, 0, 0, 0 };
+    const request_bytes = [_]usize{ 2 * 192, 76, 116, 184, 68, 150, 108, 0, 0, 0 };
     const list_count: usize = if (fork.gte(.izar)) 10 else if (fork.gte(.heze)) 7 else if (fork.gte(.gloas)) 5 else 3;
     const lists = request_bytes[0..list_count];
 
@@ -191,9 +191,9 @@ test "computeBlockHash for each fork" {
         // Same payload and header layout as electra
         .{ .fulu, "1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45" },
         .{ .gloas, "0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f" },
-        .{ .heze, "eabc6595dda8e9dc2aab64f416cfed5dbd65554616765565be0a60c1095477ec" },
+        .{ .heze, "7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e" },
         // Same payload and header layout as heze
-        .{ .izar, "eabc6595dda8e9dc2aab64f416cfed5dbd65554616765565be0a60c1095477ec" },
+        .{ .izar, "7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e" },
     };
     for (vectors) |vector| {
         const fork, const expected = vector;

@@ -27,6 +27,7 @@ const attesting_set = @import("../utils/attesting_set.zig");
 const pq = @import("../utils/pq.zig");
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
+const participationFlagWeights = @import("../epoch/get_rewards_and_penalties.zig").participationFlagWeights;
 
 const PROPOSER_REWARD_DOMINATOR = ((c.WEIGHT_DENOMINATOR - c.PROPOSER_WEIGHT) * c.WEIGHT_DENOMINATOR) / c.PROPOSER_WEIGHT;
 
@@ -72,6 +73,7 @@ pub fn processAttestationsAltair(
 
     var payment_weight: [2 * preset.SLOTS_PER_EPOCH]u64 = @splat(0);
     var proposer_reward: u64 = 0;
+    const flag_weights = comptime participationFlagWeights(fork);
 
     var max_bit_len: usize = 0;
     for (attestations) |*attestation| {
@@ -167,11 +169,10 @@ pub fn processAttestationsAltair(
             // Spec:
             // baseReward = state.validators[index].effectiveBalance / EFFECTIVE_BALANCE_INCREMENT * baseRewardPerIncrement;
             // proposerRewardNumerator += baseReward * totalWeight
-            const weights = if (comptime fork.gte(.izar)) c.PARTICIPATION_FLAG_WEIGHTS_PQ else c.PARTICIPATION_FLAG_WEIGHTS;
             var total_weight: u64 = 0;
-            if ((flags_new_set & TIMELY_SOURCE) == TIMELY_SOURCE) total_weight += weights[c.TIMELY_SOURCE_FLAG_INDEX];
-            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) total_weight += weights[c.TIMELY_TARGET_FLAG_INDEX];
-            if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += weights[c.TIMELY_HEAD_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_SOURCE) == TIMELY_SOURCE) total_weight += flag_weights[c.TIMELY_SOURCE_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) total_weight += flag_weights[c.TIMELY_TARGET_FLAG_INDEX];
+            if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += flag_weights[c.TIMELY_HEAD_FLAG_INDEX];
 
             if (orbit) |set| {
                 // [Modified in PQ:EIP8558] `get_attester_base_reward`
@@ -219,7 +220,7 @@ pub fn processAttestationsAltair(
         for (payment_weight, 0..) |weight, i| {
             if (weight == 0) continue;
             var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-            try payments.getValue(undefined, i, &payment);
+            try payments.getValue(i, &payment);
             if (payment.withdrawal.amount > 0) {
                 payment.weight += weight * preset.EFFECTIVE_BALANCE_INCREMENT;
                 try payments.setValue(i, &payment);

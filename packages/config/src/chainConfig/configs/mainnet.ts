@@ -58,7 +58,7 @@ export const chainConfig: ChainConfig = {
 
   // GLOAS
   GLOAS_FORK_VERSION: b("0x07000000"),
-  GLOAS_FORK_EPOCH: Infinity,
+  GLOAS_FORK_EPOCH: 505600, // January 26, 2027, 02:40:23pm UTC
 
   // HEZE
   HEZE_FORK_VERSION: b("0x08000000"),
@@ -229,7 +229,12 @@ export const chainConfig: ChainConfig = {
 
   // Gas Limit Scheduling
   // ---------------------------------------------------------------
-  GAS_LIMIT_SCHEDULE: [],
+  GAS_LIMIT_SCHEDULE: [
+    {
+      EPOCH: 505600, // January 26, 2027, 02:40:23pm UTC
+      GAS_LIMIT: 200000000,
+    },
+  ],
 
   // Fast Confirmation Rule
   // ---------------------------------------------------------------

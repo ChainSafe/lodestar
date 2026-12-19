@@ -8,6 +8,7 @@ const status = @import("../utils/attester_status.zig");
 const processJustificationAndFinalization = @import("../epoch/process_justification_and_finalization.zig").processJustificationAndFinalization;
 const processInactivityUpdates = @import("../epoch/process_inactivity_updates.zig").processInactivityUpdates;
 const isInInactivityLeak = @import("../epoch/inactivity_leak.zig").isInInactivityLeak;
+const maxEffectiveBalanceAtFork = @import("../utils/validator.zig").maxEffectiveBalanceAtFork;
 
 pub const IdealAttestationsReward = struct {
     effective_balance: u64,
@@ -79,16 +80,16 @@ pub fn computeAttestationsRewards(
         },
     }
 
-    const max_balance: u64 = if (fork.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE;
+    const max_balance = maxEffectiveBalanceAtFork(fork);
     const ideal_rewards = try allocator.alloc(IdealAttestationsReward, max_balance / preset.EFFECTIVE_BALANCE_INCREMENT + 1);
     errdefer allocator.free(ideal_rewards);
-    var penalty_buffer: [preset.MAX_EFFECTIVE_BALANCE_ELECTRA / preset.EFFECTIVE_BALANCE_INCREMENT + 1]AttestationsPenalty = undefined;
+    var penalty_buffer: [preset.MAX_EFFECTIVE_BALANCE_IZAR / preset.EFFECTIVE_BALANCE_INCREMENT + 1]AttestationsPenalty = undefined;
     std.debug.assert(ideal_rewards.len <= penalty_buffer.len);
     const penalties = penalty_buffer[0..ideal_rewards.len];
 
     const leak = isInInactivityLeak(state.epoch_cache.epoch, try state.state.finalizedEpoch());
     for (ideal_rewards, 0..) |*reward, increment| {
-        const item = rewards_and_penalties.computeRewardPenaltyItem(&cache, increment);
+        const item = rewards_and_penalties.computeRewardPenaltyItem(fork, &cache, increment);
         reward.* = .{ .effective_balance = increment * preset.EFFECTIVE_BALANCE_INCREMENT };
         if (!leak) {
             reward.source = item.timely_source_reward;

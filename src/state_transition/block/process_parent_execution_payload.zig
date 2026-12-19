@@ -166,9 +166,9 @@ pub fn applyParentExecutionPayload(
     const current_epoch = computeEpochAtSlot(try state.slot());
 
     if (parent_epoch == current_epoch) {
-        try settleBuilderPayment(fork, allocator, state, preset.SLOTS_PER_EPOCH + (parent_slot % preset.SLOTS_PER_EPOCH), diag);
+        try settleBuilderPayment(fork, state, preset.SLOTS_PER_EPOCH + (parent_slot % preset.SLOTS_PER_EPOCH), diag);
     } else if (parent_epoch + 1 == current_epoch) {
-        try settleBuilderPayment(fork, allocator, state, parent_slot % preset.SLOTS_PER_EPOCH, diag);
+        try settleBuilderPayment(fork, state, parent_slot % preset.SLOTS_PER_EPOCH, diag);
     } else if (parent_bid_value > 0) {
         var withdrawal = ForkTypes(fork).BuilderPendingWithdrawal.Type{
             .fee_recipient = undefined,
@@ -196,7 +196,7 @@ pub fn applyParentExecutionPayload(
         try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation);
     }
 
-    const has_builder_pq_registrations = if (comptime fork.gte(.heze) and fork.lt(.izar))
+    const has_builder_pq_registrations = if (comptime fork == .heze)
         requests.builder_pq_registrations.items.len > 0
     else
         false;
@@ -215,31 +215,30 @@ pub fn applyParentExecutionPayload(
         }
         for (requests.builder_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderExitRequest(fork, allocator, config, state, request, indexed);
+            try processBuilderExitRequest(fork, config, state, request, indexed);
         }
     }
 
-    // [Modified in PQ:EIP8530] Izar no longer processes PQ registration requests, even those of a
-    // full parent from before the upgrade
-    if (comptime fork.gte(.heze) and fork.lt(.izar)) {
+    // The Izar upgrade consumes the registrations, requests after it are ignored
+    if (comptime fork == .heze) {
         for (requests.validator_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=validator_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
             try processValidatorPqRegistrationRequest(fork, io, epoch_cache, state, pq_registration_positions, request);
         }
         for (requests.builder_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderPqRegistrationRequest(fork, allocator, state, request, &indexed_builder.?);
+            try processBuilderPqRegistrationRequest(fork, state, request, &indexed_builder.?);
         }
     }
 
     if (comptime fork.gte(.izar)) {
         for (requests.validator_preregistrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=validator_preregistrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processValidatorPreregistrationRequest(allocator, io, epoch_cache, state, request);
+            try processValidatorPreregistrationRequest(io, epoch_cache, state, request);
         }
         for (requests.builder_preregistrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_preregistrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderPreregistrationRequest(allocator, epoch_cache, state, request);
+            try processBuilderPreregistrationRequest(epoch_cache, state, request);
         }
         for (requests.voluntary_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=voluntary_exits index={d} parent_slot={d}", .{ i, parent_slot });
@@ -253,7 +252,7 @@ pub fn applyParentExecutionPayload(
     try state.inner.setValue("latest_block_hash", &parent_block_hash);
 }
 
-fn settleBuilderPayment(comptime fork: ForkSeq, allocator: Allocator, state: *BeaconState(fork), payment_index: u64, diag: ?*Diagnostics) !void {
+fn settleBuilderPayment(comptime fork: ForkSeq, state: *BeaconState(fork), payment_index: u64, diag: ?*Diagnostics) !void {
     var builder_pending_payments = try state.inner.get("builder_pending_payments");
     if (payment_index >= 2 * preset.SLOTS_PER_EPOCH) {
         try Diagnostics.fail(
@@ -265,7 +264,7 @@ fn settleBuilderPayment(comptime fork: ForkSeq, allocator: Allocator, state: *Be
     }
 
     var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-    try builder_pending_payments.getValue(allocator, payment_index, &payment);
+    try builder_pending_payments.getValue(payment_index, &payment);
     if (payment.withdrawal.amount > 0) {
         var builder_pending_withdrawals = try state.inner.get("builder_pending_withdrawals");
         try builder_pending_withdrawals.pushValue(&payment.withdrawal);

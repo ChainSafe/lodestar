@@ -31,6 +31,7 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "FULU_FORK_EPOCH",
   "GLOAS_FORK_EPOCH",
   "HEZE_FORK_EPOCH",
+  "IZAR_FORK_EPOCH",
   // Terminal values are network-specific
   "TERMINAL_TOTAL_DIFFICULTY",
   "TERMINAL_BLOCK_HASH",

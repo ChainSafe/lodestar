@@ -285,6 +285,7 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
                   sourceAddress: new Uint8Array(20).fill(0x11),
                   validatorPubkey: new Uint8Array(48).fill(0x22),
                   pqData: new Uint8Array(80).fill(0x33),
+                  sweepThreshold: 32,
                 },
               ],
               builderPqRegistrations: [

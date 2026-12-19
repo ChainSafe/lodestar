@@ -1,6 +1,5 @@
 const std = @import("std");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -21,7 +20,6 @@ const pq = @import("../utils/pq.zig");
 
 pub fn processExecutionPayloadBid(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
@@ -62,7 +60,7 @@ pub fn processExecutionPayloadBid(
     } else {
         var builders = try state.inner.getReadonly("builders");
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, builder_index, &builder);
+        try builders.getValue(builder_index, &builder);
 
         const finalized_epoch = try state.finalizedEpoch();
         if (!isActiveBuilder(fork, &builder, finalized_epoch)) {
@@ -92,13 +90,20 @@ pub fn processExecutionPayloadBid(
             );
         }
 
-        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid))) {
-            try Diagnostics.fail(
-                diag,
-                error.InvalidBidSignature,
-                "builder_index={d} slot={d}",
-                .{ builder_index, bid.slot },
-            );
+        if (verify_signature) {
+            const is_valid = if (comptime fork.gte(.izar))
+                // TODO Izar: verify XMSS signatures
+                return error.XmssSignatureNotSupported
+            else
+                try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid);
+            if (!is_valid) {
+                try Diagnostics.fail(
+                    diag,
+                    error.InvalidBidSignature,
+                    "builder_index={d} slot={d}",
+                    .{ builder_index, bid.slot },
+                );
+            }
         }
     }
 

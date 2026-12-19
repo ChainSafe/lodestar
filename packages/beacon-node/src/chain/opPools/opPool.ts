@@ -41,6 +41,7 @@ import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
 import {
+  attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
@@ -70,7 +71,10 @@ export class OpPool {
   /** Map of validator index -> SignedBLSToExecutionChange */
   private readonly blsToExecutionChanges = new Map<ValidatorIndex, SignedBLSToExecutionChangeVersioned>();
 
-  constructor(private readonly config: BeaconConfig) {}
+  constructor(
+    private readonly config: BeaconConfig,
+    private readonly rejectAttesterSlashings = true
+  ) {}
 
   // Getters for metrics
 
@@ -293,10 +297,15 @@ export class OpPool {
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
     const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
+    const skipAttesterSlashings =
+      this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
     for (const [key, attesterSlashing] of this.attesterSlashings) {
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
       if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
         this.attesterSlashings.delete(key);
+        continue;
+      }
+      if (skipAttesterSlashings) {
         continue;
       }
       /** Indices slashable in this attester slashing */

@@ -6,6 +6,7 @@ const preset = @import("preset").preset;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
+const computeDepositPubkey = @import("../utils/izar.zig").computeDepositPubkey;
 const processBuilderDepositRequest = @import("process_builder_deposit_request.zig").processBuilderDepositRequestWithIndex;
 
 test "Gloas builder index rechecks reuse after topups and removes replaced keys" {
@@ -23,7 +24,7 @@ test "Gloas builder index rechecks reuse after topups and removes replaced keys"
     var indexed = try IndexedBuilderState(.gloas).init(allocator, std.testing.io, &state);
     defer indexed.deinit();
     var existing: ct.gloas.Builder.Type = undefined;
-    try builders.getValue(undefined, 0, &existing);
+    try builders.getValue(0, &existing);
     existing.balance = 1;
     try builders.setValue(0, &existing);
     const new_key: [48]u8 = @splat(3);
@@ -59,17 +60,58 @@ test "Gloas builder topups require builder credentials and only reset fully swep
     request.pubkey = builder.pubkey;
     request.amount = 5;
     try processBuilderDepositRequest(.gloas, allocator, &config, &state, &request, &indexed);
-    try builders.getValue(undefined, 0, &builder);
+    try builders.getValue(0, &builder);
     try std.testing.expectEqual(@as(u64, 10), builder.balance);
     request.withdrawal_credentials[0] = c.BUILDER_WITHDRAWAL_PREFIX;
     try processBuilderDepositRequest(.gloas, allocator, &config, &state, &request, &indexed);
-    try builders.getValue(undefined, 0, &builder);
+    try builders.getValue(0, &builder);
     try std.testing.expectEqual(@as(u64, 15), builder.balance);
     try std.testing.expectEqual(@as(u64, 3), builder.withdrawable_epoch);
     builder.balance = 0;
     try builders.setValue(0, &builder);
     try processBuilderDepositRequest(.gloas, allocator, &config, &state, &request, &indexed);
-    try builders.getValue(undefined, 0, &builder);
+    try builders.getValue(0, &builder);
     try std.testing.expectEqual(@as(u64, 5), builder.balance);
     try std.testing.expectEqual(@as(u64, 12), builder.withdrawable_epoch);
+}
+
+test "Izar builder deposits for a BLS public key create an exited builder and only top up their own address" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 350_000 });
+    defer pool.deinit();
+    var state = BeaconState(.izar){ .inner = try ct.izar.BeaconState.TreeView.fromValue(allocator, &pool, &ct.izar.BeaconState.default_value) };
+    defer state.deinit();
+    try state.setSlot(10 * preset.SLOTS_PER_EPOCH);
+    const config = BeaconConfig.init(@import("config").minimal.chain_config, c.ZERO_HASH);
+
+    var request = ct.izar.BuilderDepositRequest.default_value;
+    request.pubkey = @splat(0xa0);
+    request.withdrawal_credentials = [_]u8{c.BUILDER_WITHDRAWAL_PREFIX} ++ @as([31]u8, @splat(0x33));
+    request.amount = 5;
+    var foreign_request = request;
+    foreign_request.withdrawal_credentials[31] = 0x44;
+
+    // Registered before the upgrade to collect the deposit of somebody else
+    var builders = try state.inner.get("builders");
+    var foreign = ct.izar.Builder.default_value;
+    foreign.pubkey = computeDepositPubkey(&foreign_request.pubkey, &foreign_request.withdrawal_credentials);
+    foreign.execution_address = @splat(0x55);
+    foreign.balance = 10;
+    foreign.withdrawable_epoch = c.FAR_FUTURE_EPOCH;
+    try builders.pushValue(&foreign);
+
+    var indexed = try IndexedBuilderState(.izar).init(allocator, std.testing.io, &state);
+    defer indexed.deinit();
+    for ([_]*const ct.izar.BuilderDepositRequest.Type{ &foreign_request, &request, &request }) |deposit| {
+        try processBuilderDepositRequest(.izar, allocator, &config, &state, deposit, &indexed);
+    }
+
+    try std.testing.expectEqual(2, try builders.length());
+    var builder: ct.izar.Builder.Type = undefined;
+    try builders.getValue(0, &builder);
+    try std.testing.expectEqual(10, builder.balance);
+    try builders.getValue(1, &builder);
+    try std.testing.expectEqualSlices(u8, &computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials), &builder.pubkey);
+    try std.testing.expectEqual(10, builder.balance);
+    try std.testing.expectEqual(10 + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY, builder.withdrawable_epoch);
 }

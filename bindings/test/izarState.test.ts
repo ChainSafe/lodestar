@@ -21,9 +21,16 @@ function createIzarState() {
     epoch: 0,
     previousVersion: gloasConfig.HEZE_FORK_VERSION,
   };
-  value.validators = gloas.validators.map(({pubkey: _pubkey, ...validator}, i) => ({
+  value.builders = gloas.builders.map((builder, i) => ({
+    ...builder,
+    pubkey: new Uint8Array(ssz.izar.Builder.fields.pubkey.lengthBytes).fill(0x80 + i),
+  }));
+  value.validators = gloas.validators.map(({pubkey: _pubkey, withdrawalCredentials, ...validator}, i) => ({
     ...validator,
+    executionAddress: withdrawalCredentials.slice(12),
+    maxEffectiveBalance: validator.effectiveBalance,
     pubkey: new Uint8Array(ssz.izar.Validator.fields.pubkey.lengthBytes).fill(i + 1),
+    version: 0,
     vrfRoot: new Uint8Array(ssz.izar.Validator.fields.vrfRoot.lengthBytes),
   }));
   const indices = value.validators.map((_, i) => i);
@@ -54,6 +61,9 @@ describe("Izar native state view", () => {
       expect(state.forkSeq).toBe(9);
       expect(Buffer.compare(state.serialize(), bytes)).toBe(0);
       expect(state.hashTreeRoot()).toEqual(ssz.izar.BeaconState.hashTreeRoot(value));
+      expect(state.getAllValidators()).toEqual(value.validators);
+      expect(state.getValidator(1)).toEqual(value.validators[1]);
+      expect(state.getBuilder(0)).toEqual(value.builders[0]);
     } finally {
       state.release();
     }

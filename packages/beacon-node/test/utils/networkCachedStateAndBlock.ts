@@ -9,10 +9,8 @@ import {createCachedBeaconStateTest} from "./cachedBeaconState.js";
 export async function getNetworkCachedState(network: NetworkName, slot: number): Promise<CachedBeaconStateAllForks> {
   const {config, bytes} = await getNetworkCachedStateBytes(network, slot, testCachePath);
   pubkeyCache.reset();
-  return createCachedBeaconStateTest(
-    config.getForkTypes(slot).BeaconState.deserializeToViewDU(bytes) as BeaconStateAllForks,
-    config
-  );
+  const state = config.getForkTypes(slot).BeaconState.deserializeToViewDU(bytes) as BeaconStateAllForks;
+  return createCachedBeaconStateTest(state, config);
 }
 
 export async function getNetworkCachedBlock(network: NetworkName, slot: number): Promise<SignedBeaconBlock> {

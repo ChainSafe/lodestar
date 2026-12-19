@@ -12,7 +12,7 @@ import {
 import {AttesterSlashing, Domain, ssz} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
-import {getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
+import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
 import {verifyXmssSignatureSets} from "../xmss.js";
 
 export async function validateApiAttesterSlashing(
@@ -35,6 +35,14 @@ export async function validateAttesterSlashing(
   attesterSlashing: AttesterSlashing<ForkAll>,
   prioritizeBls = false
 ): Promise<[Domain, Domain]> {
+  // [IGNORE] Attester slashings are not disabled at the current slot (EIP-8560), checked first
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    attesterSlashingsDisabledAtSlot(chain.config, chain.clock.currentSlot)
+  ) {
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.DISABLED});
+  }
+
   // [Modified in PQ:EIP8558] an indexed attestation carries one signature for each attester from Izar
   if (isIzarAttesterSlashing(attesterSlashing)) {
     return validateIzarAttesterSlashing(chain, attesterSlashing);

@@ -11,8 +11,9 @@ const WithdrawalsResult = @import("process_withdrawals.zig").WithdrawalsResult;
 const withdrawnSoFar = @import("process_withdrawals.zig").withdrawnSoFar;
 const gloas = @import("../utils/gloas.zig");
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
-const hasExecutionWithdrawalCredential = @import("../utils/electra.zig").hasExecutionWithdrawalCredential;
-const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
+const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
+const getWithdrawalAddress = @import("../utils/validator.zig").getWithdrawalAddress;
+const hasSweepAddress = @import("../utils/validator.zig").hasSweepAddress;
 
 pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochCache, state: *BeaconState(fork), out: *WithdrawalsResult, diag: ?*Diagnostics) !void {
     std.debug.assert(out.withdrawals.capacity == preset.MAX_WITHDRAWALS_PER_PAYLOAD);
@@ -25,7 +26,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
     const pending_builders_len = try pending_builders.length();
     var pending_builder_it = pending_builders.iteratorReadonly(0);
     for (0..@min(pending_builders_len, preset.MAX_WITHDRAWALS_PER_PAYLOAD - 1)) |_| {
-        const withdrawal = try pending_builder_it.nextValue();
+        const withdrawal = (try pending_builder_it.nextValue()).?;
         out.withdrawals.appendAssumeCapacity(.{
             .index = next_index,
             .validator_index = gloas.convertBuilderIndexToValidatorIndex(withdrawal.builder_index),
@@ -45,7 +46,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
     const partial_bound = @min(out.withdrawals.items.len + preset.MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP, preset.MAX_WITHDRAWALS_PER_PAYLOAD - 1);
     for (0..partials_len) |i| {
         if (out.withdrawals.items.len >= partial_bound) break;
-        const partial = try partial_it.nextValue();
+        const partial = (try partial_it.nextValue()).?;
         if (partial.withdrawable_epoch > epoch) break;
         errdefer Diagnostics.fallback(
             diag,
@@ -53,14 +54,14 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
             .{ i, partial.validator_index },
         );
         var validator: ForkTypes(fork).Validator.Type = undefined;
-        try validators.getValue(undefined, partial.validator_index, &validator);
+        try validators.getValue(partial.validator_index, &validator);
         const balance = (try balances.get(partial.validator_index)) -| try withdrawnSoFar(out.withdrawals.items, partial.validator_index);
         if (validator.exit_epoch == c.FAR_FUTURE_EPOCH and validator.effective_balance >= preset.MIN_ACTIVATION_BALANCE and balance > preset.MIN_ACTIVATION_BALANCE) {
             const amount = @min(balance - preset.MIN_ACTIVATION_BALANCE, partial.amount);
             out.withdrawals.appendAssumeCapacity(.{
                 .index = next_index,
                 .validator_index = partial.validator_index,
-                .address = validator.withdrawal_credentials[12..32].*,
+                .address = getWithdrawalAddress(&validator),
                 .amount = amount,
             });
             next_index += 1;
@@ -83,7 +84,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
         const index = (next_builder + n) % builder_count;
         errdefer Diagnostics.fallback(diag, "operation=builder_withdrawal_sweep builder_index={d} builder_count={d}", .{ index, builder_count });
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(undefined, index, &builder);
+        try builders.getValue(index, &builder);
         const balance = builder.balance -| try withdrawnSoFar(out.withdrawals.items, gloas.convertBuilderIndexToValidatorIndex(index));
         if (builder.withdrawable_epoch <= epoch and balance > 0) {
             out.withdrawals.appendAssumeCapacity(.{
@@ -107,20 +108,27 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
             .{ next_validator, validator_count },
         );
     }
+    try validators.commit();
+    try balances.commit();
+    var validator_it = validators.iteratorReadonly(next_validator);
+    var balance_it = balances.iteratorReadonly(next_validator);
     for (0..@min(validator_count, preset.MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP)) |n| {
         if (out.withdrawals.items.len == preset.MAX_WITHDRAWALS_PER_PAYLOAD) break;
         const index = (next_validator + n) % validator_count;
+        if (index == 0 and n > 0) {
+            validator_it = validators.iteratorReadonly(0);
+            balance_it = balances.iteratorReadonly(0);
+        }
         errdefer Diagnostics.fallback(
             diag,
             "operation=validator_withdrawal_sweep validator_index={d} validator_count={d}",
             .{ index, validator_count },
         );
-        var validator: ForkTypes(fork).Validator.Type = undefined;
-        try validators.getValue(undefined, index, &validator);
-        const balance = (try balances.get(index)) -| try withdrawnSoFar(out.withdrawals.items, index);
+        const validator = (try validator_it.nextValuePtr()).?;
+        const balance = (try balance_it.next()).? -| try withdrawnSoFar(out.withdrawals.items, index);
         out.sampled_validators += 1;
-        if (balance == 0 or !hasExecutionWithdrawalCredential(&validator.withdrawal_credentials)) continue;
-        const max_balance = getMaxEffectiveBalance(&validator.withdrawal_credentials);
+        if (balance == 0 or !hasSweepAddress(validator)) continue;
+        const max_balance = getEffectiveBalanceLimit(fork, validator);
         const amount = if (validator.withdrawable_epoch <= epoch)
             balance
         else if (validator.effective_balance == max_balance and balance > max_balance)
@@ -130,7 +138,7 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
         out.withdrawals.appendAssumeCapacity(.{
             .index = next_index,
             .validator_index = index,
-            .address = validator.withdrawal_credentials[12..32].*,
+            .address = getWithdrawalAddress(validator),
             .amount = amount,
         });
         next_index += 1;
@@ -157,7 +165,7 @@ pub fn processWithdrawals(comptime fork: ForkSeq, state: *BeaconState(fork), res
                 );
             };
             var builder: ForkTypes(fork).Builder.Type = undefined;
-            try builders.getValue(undefined, index, &builder);
+            try builders.getValue(index, &builder);
             builder.balance -|= withdrawal.amount;
             try builders.setValue(index, &builder);
         } else {
@@ -204,4 +212,8 @@ pub fn processWithdrawals(comptime fork: ForkSeq, state: *BeaconState(fork), res
     else
         (try state.nextWithdrawalValidatorIndex()) + preset.MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP;
     try state.setNextWithdrawalValidatorIndex(next_validator % validator_count);
+}
+
+test {
+    _ = @import("process_withdrawals_gloas_test.zig");
 }

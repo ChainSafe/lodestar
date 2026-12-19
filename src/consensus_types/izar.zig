@@ -124,17 +124,19 @@ pub const VRFRoot = VRFValue;
 /// The secret of a slot followed by the Merkle branch of its leaf.
 pub const VRFProof = ssz.FixedVectorType(VRFValue, c.VRF_TREE_DEPTH + 1, .{});
 
-pub const Validator = ssz.StructContainerType(struct {
+pub const Validator = ssz.StructProgressiveContainerType(struct {
+    version: p.Uint8,
     pubkey: XMSSPubkey,
     vrf_root: VRFRoot,
-    withdrawal_credentials: p.Root,
+    execution_address: p.ExecutionAddress,
+    max_effective_balance: p.Gwei,
     effective_balance: p.Gwei,
     slashed: p.Boolean,
     activation_eligibility_epoch: p.Epoch,
     activation_epoch: p.Epoch,
     exit_epoch: p.Epoch,
     withdrawable_epoch: p.Epoch,
-});
+}, &@as([11]u1, @splat(1)));
 pub const Validators = ssz.FixedProgressiveListType(Validator, .{});
 
 pub const SignedBeaconBlockHeader = ssz.FixedContainerType(struct {

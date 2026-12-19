@@ -117,7 +117,7 @@ fn loadStateForFork(
     if (!canReuseField(seed_state, StateST, "validators")) {
         const migrated_view = try StateST.TreeView.fromBytes(allocator, pool, state_bytes);
         errdefer migrated_view.deinit();
-        const modified = try findModifiedAndAppendedValidators(allocator, seed_state, StateST.getFieldType("validators").Element.fixed_size, new_validators_bytes, seed_validators_bytes, diag);
+        const modified = try findModifiedAndAppendedValidators(allocator, StateST.getFieldType("validators").Element.fixed_size, seed_state, new_validators_bytes, seed_validators_bytes, diag);
         return .{ .state = @unionInit(AnyBeaconState, @tagName(out_fork), migrated_view), .modified_validators = modified };
     }
 
@@ -315,8 +315,8 @@ fn loadValidators(
 /// share roots, preserving the loadState result when switching layouts or branches.
 fn findModifiedAndAppendedValidators(
     allocator: Allocator,
-    seed_state: *AnyBeaconState,
     comptime element_size: usize,
+    seed_state: *AnyBeaconState,
     new_bytes: []const u8,
     seed_bytes_opt: ?[]const u8,
     diag: ?*Diagnostics,
@@ -327,15 +327,17 @@ fn findModifiedAndAppendedValidators(
         "field=validators element_size={d} bytes={d}",
         .{ element_size, new_bytes.len },
     );
-    // Validators of another record layout share no bytes with the seed's: all are new
-    if (seed_state.forkSeq() == .izar or element_size != types.phase0.Validator.fixed_size) {
-        const all = try allocator.alloc(ValidatorIndex, new_bytes.len / element_size);
-        for (all, 0..) |*index, i| index.* = @intCast(i);
-        return all;
-    }
     var validators = try seed_state.validators();
     const old_count = try validators.length();
     const new_count = new_bytes.len / element_size;
+    const seed_element_size = switch (seed_state.*) {
+        inline else => |state| @TypeOf(state.*).SszType.getFieldType("validators").Element.fixed_size,
+    };
+    if (seed_element_size != element_size) {
+        const all = try allocator.alloc(ValidatorIndex, new_count);
+        for (all, 0..) |*index, i| index.* = @intCast(i);
+        return all;
+    }
     const common_count = @min(old_count, new_count);
     var allocated: ?[]u8 = null;
     defer if (allocated) |bytes| allocator.free(bytes);
@@ -635,7 +637,7 @@ test "loadState scenarios" {
                 .append_one_validator_struct => |m| {
                     var validators = try state_ptr.validators();
                     var v: types.phase0.Validator.Type = undefined;
-                    try validators.getValue(allocator, 0, &v);
+                    try validators.getValue(0, &v);
                     v.pubkey = @as(@TypeOf(v.pubkey), @as([48]u8, @splat(m.pub_fill)));
                     try validators.pushValue(&v);
 

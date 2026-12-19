@@ -3,7 +3,6 @@ const diagnostics = @import("../diagnostics.zig");
 const Diagnostics = diagnostics.Diagnostics;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const BeaconState = @import("fork_types").BeaconState;
-const ForkTypes = @import("fork_types").ForkTypes;
 const types = @import("consensus_types");
 const Root = types.primitive.Root.Type;
 const preset = @import("preset").preset;
@@ -146,16 +145,14 @@ pub fn getExpectedWithdrawals(
         // also we may break early if withdrawableEpoch > epoch
         var pending_partial_withdrawals = try state.pendingPartialWithdrawals();
         var pending_partial_withdrawals_it = pending_partial_withdrawals.iteratorReadonly(0);
-        const pending_partial_withdrawals_len = try pending_partial_withdrawals.length();
 
-        for (0..pending_partial_withdrawals_len) |_| {
-            const withdrawal = try pending_partial_withdrawals_it.nextValue();
+        while (try pending_partial_withdrawals_it.nextValue()) |withdrawal| {
             if (withdrawal.withdrawable_epoch > epoch or withdrawals_result.withdrawals.items.len == preset.MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP) {
                 break;
             }
 
-            var validator: ForkTypes(fork).Validator.Type = undefined;
-            try validators.getValue(undefined, withdrawal.validator_index, &validator);
+            var validator: types.phase0.Validator.Type = undefined;
+            try validators.getValue(withdrawal.validator_index, &validator);
 
             const total_withdrawn = try withdrawnSoFar(withdrawals_result.withdrawals.items, withdrawal.validator_index);
             const balance = try balances.get(withdrawal.validator_index) - total_withdrawn;

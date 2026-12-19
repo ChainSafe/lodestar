@@ -27,27 +27,30 @@ pub fn getEffectiveBalanceIncrementsZeroInactiveInto(cached_state: *CachedBeacon
     if (cached_state.state.* == .izar) return getCoreEffectiveBalanceIncrementsInto(cached_state, out);
     const active_indices = cached_state.epoch_cache.getCurrentShuffling().active_indices;
 
-    var validators_view = try cached_state.state.validators();
-    try validators_view.commit();
-    const validator_count = try validators_view.length();
+    const validator_count = try cached_state.state.validatorsCount();
     if (out.len != validator_count) return error.InvalidOutputLength;
-    var validators_it = validators_view.iteratorReadonly(0);
 
     const effective_balance_increments = cached_state.epoch_cache.getEffectiveBalanceIncrements();
     @memcpy(out, effective_balance_increments.items[0..validator_count]);
 
-    var j: usize = 0;
-    for (0..validator_count) |i| {
-        const validator = try validators_it.nextValuePtr();
-        const slashed = validator.slashed;
-        if (j < active_indices.len and i == active_indices[j]) {
-            j += 1;
-            if (slashed) {
-                out[i] = 0;
+    switch ((try cached_state.state.validators()).inner) {
+        inline else => |validators_view| {
+            try validators_view.commit();
+            var validators_it = validators_view.iteratorReadonly(0);
+            var j: usize = 0;
+            for (0..validator_count) |i| {
+                const validator = (try validators_it.nextValuePtr()).?;
+                const slashed = validator.slashed;
+                if (j < active_indices.len and i == active_indices[j]) {
+                    j += 1;
+                    if (slashed) {
+                        out[i] = 0;
+                    }
+                } else {
+                    out[i] = 0;
+                }
             }
-        } else {
-            out[i] = 0;
-        }
+        },
     }
 }
 

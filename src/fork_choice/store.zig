@@ -49,6 +49,8 @@ const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const constants = @import("constants");
 const state_transition = @import("state_transition");
 const CachedBeaconState = state_transition.CachedBeaconState;
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const fork_types = @import("fork_types");
 const clock = @import("clock");
 const ClockConfig = clock.ClockConfig;
@@ -522,10 +524,11 @@ pub const Store = struct {
     unrealized_justified_balances: ?LoadedBalances,
     provider: StateProvider,
     head_cache: head_mod.Cache,
-    /// Execution status of the parent node the root block extends. A post-merge Gloas anchor
-    /// builds on its bid's parent payload, `.syncing` until the engine gives a verdict; for any
-    /// other anchor the ancestors count as validated. `prune` saves the dropped ancestors' status
-    /// here.
+    /// Status of the base payload: the parent payload of the anchor block, or of the new root
+    /// after a prune drops the anchor. `payloads` has no entry for it.
+    /// - Gloas anchor the engine has not validated: `.syncing` until the engine gives a verdict.
+    /// - Any other anchor: its ancestors count as validated.
+    /// - `prune` saves the status of the dropped blocks here.
     root_base_status: ExecutionStatus,
     /// The first blocks of the table are this many `AnchorAncestor`s.
     anchor_ancestor_count: BlockIndex,
@@ -1228,12 +1231,12 @@ pub const Store = struct {
         const epoch = self.currentEpoch();
         const head_dependent_root = self.getShufflingDependentRoot(head, epoch);
         const block_dependent_root = self.getShufflingDependentRoot(index, epoch);
-        // Both are null when the dependent slot is older than the store's first block,
-        // and then both chains share the dependent block.
+        // A root is null when the dependent slot is older than the store's first block. The boost
+        // is withheld then, as we can't confirm the proposer is from the canonical chain.
         const is_same_dependent_root = if (head_dependent_root) |head_root|
             if (block_dependent_root) |block_root| std.mem.eql(u8, &head_root, &block_root) else false
         else
-            block_dependent_root == null;
+            false;
         if (is_timely and is_first_block and is_same_dependent_root) {
             self.proposer_boost_root = self.blockRoot(index);
             self.head_cache.dirty = true;
@@ -1635,10 +1638,9 @@ pub const Store = struct {
         return .applied;
     }
 
-    /// A `VALID` verdict on the payload a Gloas root builds on, which has no row of its own.
+    /// A `VALID` verdict for the base payload (see `root_base_status`), which `onPayloadValid` cannot find by hash.
     fn onRootBaseValid(self: *Store, block_hash: *const Root) VerdictResult {
-        const root_parent_hash = &self.blocks.items(.bid_parent_block_hash)[0];
-        if (std.mem.eql(u8, block_hash, &constants.ZERO_HASH) or !std.mem.eql(u8, block_hash, root_parent_hash)) return .unknown_lvh;
+        if (!self.isRootBaseHash(block_hash)) return .unknown_lvh;
         switch (self.root_base_status) {
             .invalid => return .contradiction,
             .syncing => {},
@@ -1647,6 +1649,12 @@ pub const Store = struct {
         self.root_base_status = .valid;
         self.head_cache.dirty = true;
         return .applied;
+    }
+
+    /// Whether `hash` is the hash of the base payload (see `root_base_status`).
+    fn isRootBaseHash(self: *const Store, hash: *const Root) bool {
+        const base = &self.blocks.items(.bid_parent_block_hash)[self.anchor_ancestor_count];
+        return !std.mem.eql(u8, hash, &constants.ZERO_HASH) and std.mem.eql(u8, hash, base);
     }
 
     const ValidWalk = struct { count: usize, validates_root_base: bool };
@@ -1687,8 +1695,8 @@ pub const Store = struct {
     /// - The walk starts at the node of `from_root` whose payload chain starts at
     ///   `from_block_hash`, or fails with `error.UnknownBlock`, for example for a Gloas `.full`
     ///   node whose payload has not arrived.
-    /// - It marks payloads invalid from there down to `latest_valid_hash`, exclusive. A zero hash
-    ///   reaches down through the merge block.
+    /// - It marks payloads invalid from there down to `latest_valid_hash`, exclusive, which may be
+    ///   the payload a Gloas root builds on. A zero hash reaches down through the merge block.
     /// - With a null or unknown `latest_valid_hash`, `.from_block` invalidates only the start
     ///   node's own payload and `.child_payload` changes nothing.
     pub fn onPayloadInvalid(self: *Store, from_root: Root, from_block_hash: Root, latest_valid_hash: ?Root, judged: InvalidJudged) Error!VerdictResult {
@@ -1706,7 +1714,7 @@ pub const Store = struct {
         const lvh_found = if (latest_valid_hash) |lvh| while (chain.next()) |block| {
             if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) break true;
             count += 1;
-        } else false else false;
+        } else self.isRootBaseHash(&lvh) else false;
         if (!lvh_found) {
             if (judged == .child_payload) return .unusable_lvh;
             count = 1;
@@ -1956,16 +1964,9 @@ pub fn secondsToMilliseconds(seconds: u64) u64 {
     return seconds * 1000;
 }
 
-pub fn computeEpochAtSlot(slot: Slot) Epoch {
-    return slot / preset.SLOTS_PER_EPOCH;
-}
-
-pub fn computeStartSlotAtEpoch(epoch: Epoch) Slot {
-    return epoch * preset.SLOTS_PER_EPOCH;
-}
-
+/// Spec `compute_slots_since_epoch_start`.
 pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
+    return slot % preset.SLOTS_PER_EPOCH;
 }
 
 /// Spec `compute_shuffling_dependent_slot`.

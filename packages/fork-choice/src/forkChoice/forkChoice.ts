@@ -160,7 +160,7 @@ export class ForkChoice implements IForkChoice {
   /** Cached head */
   private head: ProtoBlock;
   /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
-  private updateHeadSlot = 0;
+  private updateHeadSlot: Slot | null = null;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -976,6 +976,7 @@ export class ForkChoice implements IForkChoice {
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
+    this.updateHeadSlot = null;
 
     if (isProposerBoostBlock) {
       this.proposerBoostRoot = blockRootHex;
@@ -2026,6 +2027,10 @@ export class ForkChoice implements IForkChoice {
       updated = true;
     }
 
+    if (updated) {
+      this.updateHeadSlot = null;
+    }
+
     return updated;
   }
 
@@ -2196,18 +2201,19 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
-    if (isGloasBlock(block)) {
-      // For Gloas blocks, attestation index must be 0 or 1
-      if (attestationData.index !== 0 && attestationData.index !== 1) {
-        throw new ForkChoiceError({
-          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
-          err: {
-            code: InvalidAttestationCode.INVALID_DATA_INDEX,
-            index: attestationData.index,
-          },
-        });
-      }
+    // For Gloas blocks, attestation index must be 0 or 1
+    // Checked by the attestation slot, which also covers a Gloas attestation to a pre-Gloas block
+    if (isForkPostGloas(this.config.getForkName(slot)) && attestationData.index !== 0 && attestationData.index !== 1) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {
+          code: InvalidAttestationCode.INVALID_DATA_INDEX,
+          index: attestationData.index,
+        },
+      });
+    }
 
+    if (isGloasBlock(block)) {
       // Same-slot attestations can only vote for the PENDING variant
       if (block.slot === slot && attestationData.index !== 0) {
         throw new ForkChoiceError({
@@ -2469,14 +2475,14 @@ export class ForkChoice implements IForkChoice {
   }
 
   private createFastConfirmationContext(): FastConfirmationContext {
-    const confirmationByzantineThreshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (!confirmationByzantineThreshold) {
-      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be set to use fast confirmation");
+    const threshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
+    if (!threshold || threshold < 1 || threshold > 100) {
+      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
     }
 
     return {
       config: {
-        CONFIRMATION_BYZANTINE_THRESHOLD: confirmationByzantineThreshold,
+        CONFIRMATION_BYZANTINE_THRESHOLD: threshold,
         PROPOSER_SCORE_BOOST: this.config.PROPOSER_SCORE_BOOST,
       },
       getCurrentSlot: () => this.fcStore.currentSlot,

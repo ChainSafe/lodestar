@@ -1,6 +1,5 @@
 import {
   ByteVectorType,
-  ContainerNodeStructType,
   ContainerType,
   ProgressiveContainerType,
   ProgressiveListBasicType,
@@ -59,11 +58,13 @@ export const VRFRoot = VRFValue;
 /** A secret committed to by a leaf of a VRF tree, then the leaf's Merkle branch */
 export const VRFProof = new VectorCompositeType(VRFValue, VRF_TREE_DEPTH + 1);
 
-export const Validator = new ContainerNodeStructType(
+export const Validator = new ProgressiveContainerType(
   {
+    version: Uint8,
     pubkey: XMSSPubkey,
     vrfRoot: VRFRoot,
-    withdrawalCredentials: Bytes32,
+    executionAddress: ExecutionAddress,
+    maxEffectiveBalance: UintNum64,
     effectiveBalance: UintNum64,
     slashed: Boolean,
     activationEligibilityEpoch: EpochInf,
@@ -71,6 +72,7 @@ export const Validator = new ContainerNodeStructType(
     exitEpoch: EpochInf,
     withdrawableEpoch: EpochInf,
   },
+  activeFields(11),
   {typeName: "Validator", jsonCase: "eth2"}
 );
 

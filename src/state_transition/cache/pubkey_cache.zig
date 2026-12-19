@@ -23,14 +23,13 @@ const std = @import("std");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const bls = @import("bls");
 const getBit = @import("bit_array").getBit;
-const c = @import("constants");
 const types = @import("consensus_types");
 const Validator = types.phase0.Validator.Type;
-const PqPubkeyRegistrants = @import("./pq_registration_cache.zig").PqPubkeyRegistrants;
+const pq_registration_cache = @import("./pq_registration_cache.zig");
+const PqPubkey = types.primitive.PQPubkey.Type;
+const PqPubkeyContext = pq_registration_cache.PqPubkeyContext;
+const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 
-/// From Izar a key is a leanXMSS public key, held as deposits name it: zero bytes, then the key.
-/// Its affine BLS form is unused and zeroed.
-const xmss_prefix: [c.XMSS_DEPOSIT_PREFIX_LENGTH]u8 = @splat(0);
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 pub const uncompress_batch_size = 1000;
 
@@ -49,6 +48,9 @@ fn uncompressBatch(
         };
     }
 }
+
+/// XMSS public key to validator index.
+const XmssPubkeyMap = std.HashMapUnmanaged(PqPubkey, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage);
 
 /// Keyed hashing prevents an untrusted set of compressed pubkeys from forcing
 /// pathological probe chains in the reverse lookup.
@@ -103,6 +105,13 @@ pub const PubkeyCache = struct {
     lock: std.Io.RwLock,
     /// Validators that registered each PQ public key, shared by all states like `entries`
     pq_registrants: PqPubkeyRegistrants,
+    /// Every XMSS public key a validator holds in an Izar state. Upgrades of different branches can give one
+    /// validator different keys, so a result must be confirmed against the record of the state. A key moves to another
+    /// index only by a registration that is finalized in the state, which rules out the branch with the old index, so
+    /// the last insert wins
+    xmss_indices: XmssPubkeyMap,
+    /// The XMSS public key of every validator index, with the same caveat as `xmss_indices`
+    xmss_pubkeys: std.ArrayList(PqPubkey),
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
         var hash_key: HashKey = undefined;
@@ -113,6 +122,8 @@ pub const PubkeyCache = struct {
             .hash_key = hash_key,
             .lock = .init,
             .pq_registrants = .init(allocator, io),
+            .xmss_indices = .empty,
+            .xmss_pubkeys = .empty,
         };
     }
 
@@ -133,6 +144,8 @@ pub const PubkeyCache = struct {
     pub fn deinit(self: *PubkeyCache) void {
         self.entries.deinit(self.allocator);
         self.pq_registrants.deinit();
+        self.xmss_indices.deinit(self.allocator);
+        self.xmss_pubkeys.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -160,6 +173,8 @@ pub const PubkeyCache = struct {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         self.entries.clearRetainingCapacity();
+        self.xmss_indices.clearRetainingCapacity();
+        self.xmss_pubkeys.clearRetainingCapacity();
         try self.pq_registrants.clear(io);
     }
 
@@ -182,6 +197,45 @@ pub const PubkeyCache = struct {
         const index = self.entries.getIndexContext(pubkey, self.hashContext()) orelse
             return null;
         return @intCast(index);
+    }
+
+    /// Add the XMSS public keys of all validators of an Izar state.
+    pub fn addXmssPubkeys(self: *PubkeyCache, io: std.Io, validators: []const *const types.izar.Validator.Type) !void {
+        try validateCapacity(validators.len);
+        try self.lock.lock(io);
+        defer self.lock.unlock(io);
+
+        const context: PqPubkeyContext = .{ .hash_key = self.hash_key };
+        try self.xmss_indices.ensureTotalCapacityContext(self.allocator, @intCast(validators.len), context);
+        if (self.xmss_pubkeys.items.len < validators.len) try self.xmss_pubkeys.resize(self.allocator, validators.len);
+        for (validators, 0..) |validator, index| {
+            try self.xmss_indices.putContext(self.allocator, validator.pubkey, @intCast(index), context);
+            self.xmss_pubkeys.items[index] = validator.pubkey;
+        }
+    }
+
+    pub fn addXmssPubkey(self: *PubkeyCache, io: std.Io, pubkey: PqPubkey, index: u64) !void {
+        try self.lock.lock(io);
+        defer self.lock.unlock(io);
+        if (index > self.xmss_pubkeys.items.len) return error.InvalidIndexToAppend;
+        try self.xmss_indices.putContext(self.allocator, pubkey, @intCast(index), .{ .hash_key = self.hash_key });
+        if (index == self.xmss_pubkeys.items.len) {
+            try self.xmss_pubkeys.append(self.allocator, pubkey);
+        } else {
+            self.xmss_pubkeys.items[@intCast(index)] = pubkey;
+        }
+    }
+
+    pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: PqPubkey) ?u64 {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+        return self.xmss_indices.getContext(pubkey, .{ .hash_key = self.hash_key }) orelse return null;
+    }
+
+    pub fn getXmssPubkey(self: *const PubkeyCache, io: std.Io, index: u64) ?PqPubkey {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+        return if (index < self.xmss_pubkeys.items.len) self.xmss_pubkeys.items[@intCast(index)] else null;
     }
 
     /// Get the affine pubkey for a validator index. A value is returned so no
@@ -399,60 +453,6 @@ pub const PubkeyCache = struct {
             affine,
             self.hashContext(),
         );
-    }
-
-    /// The leanXMSS public key of a validator from Izar on.
-    pub fn getXmssPubkey(self: *const PubkeyCache, io: std.Io, index: u64) ?[c.XMSS_PUBKEY_SIZE]u8 {
-        const key = self.getPubkeyBytes(io, index) orelse return null;
-        return key[c.XMSS_DEPOSIT_PREFIX_LENGTH..48].*;
-    }
-
-    /// The index of the validator with this leanXMSS public key.
-    pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: *const [c.XMSS_PUBKEY_SIZE]u8) ?u64 {
-        return self.get(io, xmss_prefix ++ pubkey.*);
-    }
-
-    /// `append` for a leanXMSS public key.
-    pub fn appendXmss(self: *PubkeyCache, io: std.Io, pubkey: *const [c.XMSS_PUBKEY_SIZE]u8, index: u64) !void {
-        const key = xmss_prefix ++ pubkey.*;
-
-        try self.lock.lock(io);
-        defer self.lock.unlock(io);
-
-        const current_len = self.entries.count();
-        if (index < current_len) {
-            if (!std.mem.eql(u8, &self.entries.keys()[@intCast(index)], &key)) return error.ConflictingPubkey;
-            return;
-        }
-        if (index > current_len) return error.InvalidIndexToAppend;
-        if (self.entries.getIndexContext(key, self.hashContext()) != null) return error.DuplicatePubkey;
-
-        try validateCapacity(current_len + 1);
-        try self.ensureTotalCapacityAmortizedUnlocked(current_len + 1);
-        self.entries.putAssumeCapacityNoClobberContext(key, std.mem.zeroes(bls.PublicKey), self.hashContext());
-    }
-
-    /// `syncPubkeys` for validators with leanXMSS public keys. `validators` holds pointers to
-    /// values with an XMSS `pubkey` field.
-    pub fn syncXmssPubkeys(self: *PubkeyCache, io: std.Io, validators: anytype) !void {
-        try validateCapacity(validators.len);
-
-        try self.lock.lock(io);
-        defer self.lock.unlock(io);
-
-        const old_len = self.entries.count();
-        if (validators.len <= old_len) return;
-        try self.ensureTotalCapacityAmortizedUnlocked(validators.len);
-
-        const context = self.hashContext();
-        for (validators[old_len..]) |validator| {
-            const result = self.entries.getOrPutAssumeCapacityContext(xmss_prefix ++ validator.pubkey, context);
-            if (result.found_existing) {
-                self.entries.shrinkRetainingCapacityContext(old_len, context);
-                return error.DuplicatePubkey;
-            }
-            result.value_ptr.* = std.mem.zeroes(bls.PublicKey);
-        }
     }
 
     /// Populate the cache from the missing suffix of a validator list. Existing

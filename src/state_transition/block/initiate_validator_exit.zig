@@ -3,6 +3,7 @@ const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
+const ForkTypes = @import("fork_types").ForkTypes;
 const types = @import("consensus_types");
 const c = @import("constants");
 const FAR_FUTURE_EPOCH = c.FAR_FUTURE_EPOCH;
@@ -36,7 +37,7 @@ pub fn initiateValidatorExit(
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     pq_registration_positions: *PqRegistrationPositionsCache,
-    validator: anytype,
+    validator: *ForkTypes(fork).Validator.TreeView,
     validator_index: types.primitive.ValidatorIndex.Type,
     diag: ?*Diagnostics,
 ) !void {
@@ -75,6 +76,5 @@ pub fn initiateValidatorExit(
         try Diagnostics.fail(diag, error.Overflow, "validator_index={d} exit_epoch={d} min_validator_withdrawability_delay={d}", .{ validator_index, exit_epoch, delay });
     try validator.set("withdrawable_epoch", withdrawable_epoch);
 
-    // [Modified in PQ:EIP8530] an exit no longer removes the PQ registration
-    if (comptime fork.lt(.izar)) try removeValidatorPqRegistration(fork, state, pq_registration_positions, validator_index);
+    try removeValidatorPqRegistration(fork, state, pq_registration_positions, validator_index);
 }

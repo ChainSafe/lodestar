@@ -3,12 +3,12 @@ import {ChainForkConfig} from "@lodestar/config";
 import {GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
 import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, gloas} from "@lodestar/types";
-import {fromHex, toPubkeyHex} from "@lodestar/utils";
+import {fromHex, toHex, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {LoggerVc} from "../util/index.js";
 import {BlockDutiesService} from "./blockDuties.js";
 import {SyncingStatusTracker} from "./syncingStatusTracker.js";
-import {ValidatorStore} from "./validatorStore.js";
+import {ResolvedBuilderEntry, ValidatorStore} from "./validatorStore.js";
 
 /**
  * Submit the preferences of next epoch's proposals from this slot of the current epoch on.
@@ -19,9 +19,14 @@ import {ValidatorStore} from "./validatorStore.js";
  */
 const NEXT_EPOCH_SUBMISSION_SLOT = Math.floor(SLOTS_PER_EPOCH / 2);
 
-/** Per-epoch tracking of preferences already submitted under the current dependent_root. */
-type SubmittedAtEpoch = {dependentRoot: RootHex; proposerSlots: Set<Slot>; builderSlots: Set<Slot>};
+/**
+ * Per-epoch tracking of preferences already submitted under the current dependent_root.
+ * Builder preferences are tracked per builder entry, `builderSlots` maps a proposal slot to the
+ * keys of the builder entries that accepted its preferences, see `getBuilderEntryKey`.
+ */
+type SubmittedAtEpoch = {dependentRoot: RootHex; proposerSlots: Set<Slot>; builderSlots: Map<Slot, Set<string>>};
 type PendingSubmission = {submission: SubmittedAtEpoch; slot: Slot};
+type PendingBuilderSubmission = PendingSubmission & {key: string; url: string};
 /** An upcoming local proposal along with the tracking of its epoch */
 type UpcomingProposal = {duty: routes.validator.ProposerDuty; submission: SubmittedAtEpoch};
 
@@ -128,7 +133,7 @@ export class ProposalPreferencesService {
           dependentRoot,
         });
       }
-      submission = {dependentRoot, proposerSlots: new Set(), builderSlots: new Set()};
+      submission = {dependentRoot, proposerSlots: new Set(), builderSlots: new Map()};
       this.submitted.set(epoch, submission);
     }
     return submission;
@@ -231,24 +236,25 @@ export class ProposalPreferencesService {
 
   private async submitBuilderPreferences(proposals: UpcomingProposal[], slot: Slot): Promise<void> {
     const builderPreferences: routes.validator.BuilderPreferencesEntry[] = [];
-    const pending: PendingSubmission[] = [];
-    // Index into `pending` of each entry in `builderPreferences`, a proposal has one entry per builder
-    const pendingIndexByEntry: number[] = [];
+    // One pending submission per entry in `builderPreferences`, a proposal has one entry per builder
+    const pending: PendingBuilderSubmission[] = [];
 
     for (const {duty, submission} of proposals) {
-      if (submission.builderSlots.has(duty.slot)) continue;
-
       // Builder request auths are BLS signatures, which an XMSS key can not make
       if (isForkPostIzar(this.config.getForkName(duty.slot))) continue;
 
-      const pubkeyHex = toPubkeyHex(duty.pubkey);
-      const {selection} = this.validatorStore.getBuilderSelectionParams(pubkeyHex, duty.slot);
-      if (selection === routes.validator.BuilderSelection.ExecutionOnly) continue;
-
-      const builderEntries = this.validatorStore.getResolvedBuilderEntries(pubkeyHex);
-      if (builderEntries.length === 0) continue;
-
       try {
+        const pubkeyHex = toPubkeyHex(duty.pubkey);
+        const {selection} = this.validatorStore.getBuilderSelectionParams(pubkeyHex, duty.slot);
+        if (selection === routes.validator.BuilderSelection.ExecutionOnly) continue;
+
+        // Only the builder entries that have not accepted the preferences of this proposal yet
+        const acceptedBuilders = submission.builderSlots.get(duty.slot);
+        const builderEntries = this.validatorStore
+          .getResolvedBuilderEntries(pubkeyHex)
+          .filter((entry) => !acceptedBuilders?.has(getBuilderEntryKey(entry)));
+        if (builderEntries.length === 0) continue;
+
         // Collect entries per duty and only add them to the batch if signing
         // succeeded for all builders, else the duty is retried on the next tick
         const dutyEntries: routes.validator.BuilderPreferencesEntry[] = [];
@@ -262,8 +268,14 @@ export class ProposalPreferencesService {
           });
         }
         builderPreferences.push(...dutyEntries);
-        pendingIndexByEntry.push(...dutyEntries.map(() => pending.length));
-        pending.push({submission, slot: duty.slot});
+        pending.push(
+          ...builderEntries.map((entry) => ({
+            submission,
+            slot: duty.slot,
+            key: getBuilderEntryKey(entry),
+            url: entry.url,
+          }))
+        );
       } catch (e) {
         this.logger.error(
           "Error signing builder preferences",
@@ -280,10 +292,9 @@ export class ProposalPreferencesService {
     try {
       (await this.api.validator.submitBuilderPreferences({builderPreferences})).assertOk();
       // Only mark as submitted after the API call succeeds; a thrown error, including per-entry
-      // failures reported by index, leaves all slots eligible for retry on the next tick.
-      // Re-submitting preferences a builder already accepted is harmless.
-      for (const {submission, slot: submittedSlot} of pending) {
-        submission.builderSlots.add(submittedSlot);
+      // failures reported by index, leaves the failed entries eligible for retry on the next tick.
+      for (const entry of pending) {
+        markBuilderAccepted(entry);
       }
       this.logger.debug("Submitted builder preferences", {count: builderPreferences.length});
     } catch (e) {
@@ -294,20 +305,34 @@ export class ProposalPreferencesService {
       }
 
       // Some entries were not accepted by their builder, reported by index into the batch. Mark the
-      // proposals whose entries were all accepted, the others are retried with all their builders.
-      const failedPendingIndices = new Set(failures.map(({index}) => pendingIndexByEntry[index]));
-      pending.forEach(({submission, slot: submittedSlot}, index) => {
-        if (!failedPendingIndices.has(index)) {
-          submission.builderSlots.add(submittedSlot);
+      // accepted entries, only the builders that rejected the preferences are retried.
+      const failedIndices = new Set(failures.map(({index}) => index));
+      pending.forEach((entry, index) => {
+        if (!failedIndices.has(index)) {
+          markBuilderAccepted(entry);
         }
       });
       for (const {index, message} of failures) {
         this.logger.warn("Error submitting builder preferences", {
-          slot: pending[pendingIndexByEntry[index]]?.slot,
-          builder: builderPreferences[index] ? new TextDecoder().decode(builderPreferences[index].url) : undefined,
+          slot: pending[index]?.slot,
+          builder: pending[index]?.url,
           message,
         });
       }
     }
   }
+}
+
+/** Builder entries of a validator are unique by their url and auth data */
+function getBuilderEntryKey(entry: ResolvedBuilderEntry): string {
+  return `${entry.url}|${toHex(entry.authData)}`;
+}
+
+function markBuilderAccepted({submission, slot, key}: PendingBuilderSubmission): void {
+  let acceptedBuilders = submission.builderSlots.get(slot);
+  if (acceptedBuilders === undefined) {
+    acceptedBuilders = new Set();
+    submission.builderSlots.set(slot, acceptedBuilders);
+  }
+  acceptedBuilders.add(key);
 }

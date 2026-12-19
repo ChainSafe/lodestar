@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {RootHex, Slot, gloas} from "@lodestar/types";
@@ -1135,6 +1135,14 @@ export class BlockInputSync {
       await sleep(Math.max(0, this.config.getPayloadDueMs(fork) - this.chain.clock.msFromSlot(slot)), signal);
 
       for (polls = 0; polls < tickCount; polls++) {
+        // Every gossip trigger of an optimistic search can be dropped before its block is known, e.g. when peers
+        // flood the slot with unknown roots, so the payload of the slot's head block is always watched.
+        // The genesis block has no payload envelope
+        const head = this.chain.forkChoice.getHead();
+        if (head.slot === slot && slot !== GENESIS_SLOT && !this.deferredPayloadRoots.has(head.blockRoot)) {
+          this.deferredPayloadRoots.set(head.blockRoot, {slot, source: BlockInputSource.gossip});
+        }
+
         let importedCount = 0;
         for (const [rootHex, {slot: deferredSlot, source, peer}] of this.deferredPayloadRoots) {
           if (this.chain.forkChoice.hasPayloadHexUnsafe(rootHex)) {
@@ -1307,12 +1315,28 @@ export class BlockInputSync {
         return;
       }
 
+      if (res.err instanceof DownloadByRootError) {
+        switch (res.err.type.code) {
+          case DownloadByRootErrorCode.BELOW_FINALIZED_SLOT:
+            this.logger.debug("Downloaded block is before finalized slot", logCtx, res.err);
+            this.removeAllDescendants(block, DroppedItemReason.belowFinalized);
+            return;
+          case DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED:
+            this.logger.debug("Downloaded block contains attester slashings", logCtx, res.err);
+            this.metrics?.blockInputSync.downloadedBlocksError.inc();
+            this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
+            return;
+        }
+      }
+
+      // The commitment count is part of the block root, unlike the signature, so no valid block has this root
       if (
         res.err instanceof DownloadByRootError &&
-        res.err.type.code === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT
+        res.err.type.code === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
       ) {
-        this.logger.debug("Downloaded block is before finalized slot", logCtx, res.err);
-        this.removeAllDescendants(block, DroppedItemReason.belowFinalized);
+        this.logger.debug("Downloaded block exceeds the blob limit", logCtx, res.err);
+        this.metrics?.blockInputSync.downloadedBlocksError.inc();
+        this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
         return;
       }
 
@@ -2174,9 +2198,17 @@ export class BlockInputSync {
             errorCode === DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT ||
             errorCode === DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID ||
             errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER ||
-            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
+            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
+          }
+          // The block matched the requested root, so every peer would serve the same invalid block
+          if (
+            errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
+          ) {
+            throw e;
           }
           excludedPeers.add(peerId);
         } else if (e instanceof DataColumnSidecarValidationError) {

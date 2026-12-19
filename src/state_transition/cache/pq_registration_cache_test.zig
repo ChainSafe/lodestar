@@ -2,7 +2,7 @@ const std = @import("std");
 const pq_registration_cache = @import("pq_registration_cache.zig");
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
-const PqPubkey = pq_registration_cache.PqPubkey;
+const PqPubkey = @import("consensus_types").primitive.PQPubkey.Type;
 
 fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: PqPubkey) ![]u64 {
     var out: std.ArrayListUnmanaged(u64) = .empty;
@@ -52,25 +52,65 @@ test "PqPubkeyRegistrants clear drops registrants and starts a new generation" {
     try std.testing.expectEqual(@as(usize, 0), of_key.len);
 }
 
-test "PqRegistrationPositions grows on set and keeps copies independent" {
+test "PqRegistrationPositions clone extends to the validator count and keeps copies independent" {
     const allocator = std.testing.allocator;
-    var positions: PqRegistrationPositions = .{};
+    var positions = try PqRegistrationPositions.init(allocator, 6, 2);
     defer positions.deinit(allocator);
 
     try std.testing.expectEqual(@as(?usize, null), positions.get(5));
-    try positions.set(allocator, 5, 0);
-    try positions.set(allocator, 2, 1);
-    try positions.set(allocator, 1_000, null);
-    try std.testing.expectEqual(@as(usize, 6), positions.positions.items.len);
+    try positions.set(5, 0);
+    try positions.set(2, 1);
     try std.testing.expectEqual(@as(?usize, 0), positions.get(5));
     try std.testing.expectEqual(@as(?usize, 1), positions.get(2));
     try std.testing.expectEqual(@as(?usize, null), positions.get(3));
+    try std.testing.expectEqual(@as(?usize, null), positions.get(6));
+    try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(6, 2));
+    try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(6, null));
 
     positions.registrants_generation = 4;
-    var copy = try positions.clone(allocator);
+    var copy = try positions.clone(allocator, 8);
     defer copy.deinit(allocator);
-    try copy.set(allocator, 5, null);
-    try std.testing.expectEqual(@as(?usize, null), copy.get(5));
-    try std.testing.expectEqual(@as(?usize, 0), positions.get(5));
+    try std.testing.expectEqual(@as(usize, 8), copy.positions.len);
+    try std.testing.expectEqual(@as(?usize, 0), copy.get(5));
+    try std.testing.expectEqual(@as(?usize, 1), copy.get(2));
+    try std.testing.expectEqual(@as(?usize, null), copy.get(6));
+    try std.testing.expectEqual(@as(?usize, null), copy.get(7));
     try std.testing.expectEqual(@as(?u64, 4), copy.registrants_generation);
+    try std.testing.expectEqual(@as(usize, 2), copy.registrations_len);
+
+    try copy.set(5, null);
+    try copy.set(7, 2);
+    try std.testing.expectEqual(@as(?usize, null), copy.get(5));
+    try std.testing.expectEqual(@as(?usize, 2), copy.get(7));
+    try std.testing.expectEqual(@as(usize, 6), positions.positions.len);
+    try std.testing.expectEqual(@as(?usize, 0), positions.get(5));
+}
+
+test "PqRegistrationPositions init is empty and clone at the same validator count copies exactly" {
+    const allocator = std.testing.allocator;
+    var positions = try PqRegistrationPositions.init(allocator, 3, 1);
+    defer positions.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), positions.positions.len);
+    try std.testing.expectEqual(@as(?u64, null), positions.registrants_generation);
+    try std.testing.expectEqual(@as(usize, 1), positions.registrations_len);
+    for (0..3) |i| try std.testing.expectEqual(@as(?usize, null), positions.get(i));
+
+    try positions.set(1, 0);
+    var copy = try positions.clone(allocator, 3);
+    defer copy.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 3), copy.positions.len);
+    try std.testing.expectEqualSlices(u32, positions.positions, copy.positions);
+    try std.testing.expect(copy.positions.ptr != positions.positions.ptr);
+}
+
+test "PqRegistrationPositions set rejects a position that does not fit in u32" {
+    const allocator = std.testing.allocator;
+    var positions = try PqRegistrationPositions.init(allocator, 2, 0);
+    defer positions.deinit(allocator);
+    try positions.set(0, 7);
+    try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(0, std.math.maxInt(u32)));
+    try std.testing.expectEqual(@as(?usize, 7), positions.get(0));
+    try positions.set(1, std.math.maxInt(u32) - 1);
+    try std.testing.expectEqual(@as(?usize, std.math.maxInt(u32) - 1), positions.get(1));
+    try std.testing.expectEqual(@as(?usize, null), positions.get(std.math.maxInt(u64)));
 }

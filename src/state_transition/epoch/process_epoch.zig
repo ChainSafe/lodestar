@@ -100,8 +100,10 @@ pub fn processEpoch(
     }
 
     if (comptime fork.gte(.gloas)) {
+        timer = time.start(io);
         step = "process_builder_pending_payments";
-        try processBuilderPendingPayments(fork, allocator, state, epoch_cache);
+        try processBuilderPendingPayments(fork, state, epoch_cache);
+        try observeEpochTransitionStep(.{ .step = .process_builder_pending_payments }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
     timer = time.start(io);
@@ -152,8 +154,10 @@ pub fn processEpoch(
         try processAttestingSetUpdate(allocator, io, config, epoch_cache, state, cache);
     }
     if (comptime fork.gte(.gloas)) {
+        timer = time.start(io);
         step = "process_ptc_window";
         try processPtcWindow(fork, allocator, io, epoch_cache, state, cache);
+        try observeEpochTransitionStep(.{ .step = .process_ptc_window }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
     if (comptime fork.gte(.izar)) {
         step = "process_preregistration_expiry";

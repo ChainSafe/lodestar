@@ -173,7 +173,15 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
                     cached_state.state.* = .{ .heze = upgraded.inner };
                 },
                 .izar => {
-                    const upgraded = try upgradeStateToIzar(config, try cached_state.state.tryCastToFork(.heze));
+                    const upgraded = try upgradeStateToIzar(
+                        self.pre.allocator,
+                        std.testing.io,
+                        config,
+                        epoch_cache,
+                        &cached_state.pq_registration_positions,
+                        try cached_state.state.tryCastToFork(.heze),
+                        diag,
+                    );
                     cached_state.state.* = .{ .izar = upgraded.inner };
                 },
                 else => unreachable,

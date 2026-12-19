@@ -9,6 +9,7 @@ import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {
+  computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getBlockProposerSignatureSet,
   interopSecretKey,
@@ -37,6 +38,7 @@ import {
 } from "../../../src/chain/errors/executionPayloadEnvelope.js";
 import {GossipAction} from "../../../src/chain/errors/gossipValidation.js";
 import {ChainEvent, ChainEventEmitter, IBeaconChain} from "../../../src/chain/index.js";
+import {defaultChainOptions} from "../../../src/chain/options.js";
 import {SeenBlockProposers} from "../../../src/chain/seenCache/seenBlockProposers.js";
 import {SeenBlockInput} from "../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {validateGloasBlockDataColumnSidecars} from "../../../src/chain/validation/dataColumnSidecar.js";
@@ -463,6 +465,7 @@ describe("sync by UnknownBlockSync", {timeout: 20_000}, () => {
         clock: new ClockStopped(0),
         forkChoice: forkChoice as IForkChoice,
         genesisTime: 0,
+        opts: defaultChainOptions,
         pubkeyCache,
         custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
         processBlock: async (blockInput, opts) => {
@@ -737,6 +740,7 @@ describe("UnknownBlockSync", () => {
             getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
           } as unknown as IForkChoice,
           genesisTime: 0,
+          opts: defaultChainOptions,
           pubkeyCache,
           custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
           processBlock,
@@ -1325,13 +1329,18 @@ describe("UnknownBlockSync", () => {
       return toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block.message));
     }
 
-    function setupSignatureTest(servedBlocks: Map<PeerIdStr, phase0.SignedBeaconBlock[]>, finalizedSlot = 0) {
+    function setupSignatureTest(
+      servedBlocks: Map<PeerIdStr, phase0.SignedBeaconBlock[]>,
+      finalizedSlot = 0,
+      rejectAttesterSlashings = false,
+      config = sigConfig
+    ) {
       const emitter = new ChainEventEmitter();
       const networkEvents = new NetworkEventBus();
       const clock = new ClockStopped(1);
       const custodyConfig = {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig;
       const seenBlockInputCache = new SeenBlockInput({
-        config: sigConfig,
+        config,
         custodyConfig,
         clock,
         chainEvents: emitter,
@@ -1363,7 +1372,7 @@ describe("UnknownBlockSync", () => {
       } as unknown as INetwork;
 
       const chainForTest = {
-        config: sigConfig,
+        config,
         emitter,
         clock,
         genesisTime: 0,
@@ -1375,6 +1384,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
+        opts: {...defaultChainOptions, rejectAttesterSlashings},
         pubkeyCache,
         bls,
         seenBlockInputCache,
@@ -1387,7 +1397,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
       } as unknown as IBeaconChain;
 
-      const svc = new BlockInputSync(sigConfig, network, chainForTest, logger, null, defaultSyncOptions);
+      const svc = new BlockInputSync(config, network, chainForTest, logger, null, defaultSyncOptions);
       svc.subscribeToNetwork();
       const connect = (peer: PeerIdStr): void => {
         connectedPeers.add(peer);
@@ -1489,6 +1499,75 @@ describe("UnknownBlockSync", () => {
       } finally {
         svc.close();
       }
+    });
+
+    describe("Gloas block with an attester slashing", () => {
+      const gloasConfig = createBeaconConfig(
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0},
+        Buffer.alloc(32, 0x01)
+      );
+
+      function blockWithAttesterSlashing(signerIndex: number): {block: gloas.SignedBeaconBlock; rootHex: string} {
+        const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+        block.message.slot = 1;
+        block.message.parentRoot = parentRoot;
+        block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+        const {signingRoot} = getBlockProposerSignatureSet(gloasConfig, block);
+        block.signature = interopSecretKey(signerIndex).sign(signingRoot).toBytes();
+        return {block, rootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message))};
+      }
+
+      it("bans the root of a block signed by its proposer and reports the peer", async () => {
+        const peer = await getRandPeerIdStr();
+        const {block, rootHex} = blockWithAttesterSlashing(0);
+        const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+          setupSignatureTest(new Map(), 0, true, gloasConfig);
+        sendBeaconBlocksByRoot.mockResolvedValue([block]);
+
+        try {
+          connect(peer);
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+          expect(processBlock).not.toHaveBeenCalled();
+          expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+            peer,
+            PeerAction.LowToleranceError,
+            DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
+          );
+          expect(pendingBlocks.has(rootHex)).toBe(false);
+
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+          expect(pendingBlocks.has(rootHex)).toBe(false);
+        } finally {
+          svc.close();
+        }
+      });
+
+      it("reports the peer serving a block not signed by its proposer and keeps searching the root", async () => {
+        const peer = await getRandPeerIdStr();
+        const {block, rootHex} = blockWithAttesterSlashing(1);
+        const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+          setupSignatureTest(new Map(), 0, true, gloasConfig);
+        sendBeaconBlocksByRoot.mockResolvedValue([block]);
+
+        try {
+          connect(peer);
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(0);
+          expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+            peer,
+            PeerAction.LowToleranceError,
+            DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID
+          );
+          expect(processBlock).not.toHaveBeenCalled();
+          expect(pendingBlocks.get(rootHex)?.status).toBe(PendingBlockInputStatus.pending);
+        } finally {
+          svc.close();
+        }
+      });
     });
 
     it("drops a block below the finalized slot, such as unsigned genesis, without reporting peers", async () => {
@@ -1612,6 +1691,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
+        opts: defaultChainOptions,
         pubkeyCache,
         bls,
         seenBlockInputCache,
@@ -1636,7 +1716,18 @@ describe("UnknownBlockSync", () => {
         });
       };
 
-      return {svc, emitter, connect, processBlock, reportPeer, verifySignatureSets, seenBlockInputCache};
+      const pendingBlocks = (svc as unknown as {pendingBlocks: Map<string, BlockInputSyncCacheItem>}).pendingBlocks;
+      return {
+        svc,
+        emitter,
+        connect,
+        processBlock,
+        reportPeer,
+        verifySignatureSets,
+        seenBlockInputCache,
+        network,
+        pendingBlocks,
+      };
     }
 
     beforeEach(() => {
@@ -1645,6 +1736,42 @@ describe("UnknownBlockSync", () => {
 
     afterEach(() => {
       vi.useRealTimers();
+    });
+
+    it("bans the root of a downloaded block over the blob limit without asking another peer", async () => {
+      const peers = await Promise.all([getRandPeerIdStr(), getRandPeerIdStr()]);
+      const generated = generateFuluBlock().block;
+      const limit = fuluConfig.getMaxBlobsPerBlock(computeEpochAtSlot(generated.message.slot));
+      generated.message.body.blobKzgCommitments = Array.from({length: limit + 1}, () => new Uint8Array(48));
+      const block = ssz.fulu.SignedBeaconBlock.clone(generated);
+      const rootHex = toRootHex(ssz.fulu.BeaconBlock.hashTreeRoot(block.message));
+      const {svc, emitter, connect, processBlock, reportPeer, network, pendingBlocks} = setupColumnTest(
+        block,
+        new Map()
+      );
+
+      try {
+        for (const peer of peers) connect(peer);
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peers[0], source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(network.sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+          vi.mocked(network.sendBeaconBlocksByRoot).mock.calls[0][0],
+          PeerAction.LowToleranceError,
+          DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS
+        );
+        expect(pendingBlocks.has(rootHex)).toBe(false);
+
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peers[1], source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(network.sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(pendingBlocks.has(rootHex)).toBe(false);
+        expect(processBlock).not.toHaveBeenCalled();
+      } finally {
+        svc.close();
+      }
     });
 
     it("imports a pending block once gossip completes its data during a retry backoff", async () => {
@@ -1854,6 +1981,7 @@ describe("UnknownBlockSync", () => {
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
+        opts: defaultChainOptions,
         pubkeyCache,
         bls: new BlsSingleThreadVerifier({metrics: null}),
         columnReconstructionTracker: {triggerColumnReconstruction},
@@ -2177,6 +2305,7 @@ describe("UnknownBlockSync", () => {
         custodyConfig,
         genesisTime: 0,
         metrics: null,
+        opts: defaultChainOptions,
         pubkeyCache,
         serializedCache: {delete: vi.fn()} as unknown as IBeaconChain["serializedCache"],
         getBlockByRoot: vi.fn().mockResolvedValue(null),
@@ -2194,6 +2323,8 @@ describe("UnknownBlockSync", () => {
           hasBlockHex: vi.fn().mockReturnValue(false),
           getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
           getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          // a head from before the polled slots, so the poll only watches roots the test defers
+          getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
         } as unknown as IForkChoice,
         ...chainOverrides,
       } as IBeaconChain;
@@ -2904,6 +3035,7 @@ describe("UnknownBlockSync", () => {
               .fn()
               .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
             getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
           } as unknown as IForkChoice,
         },
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
@@ -3081,6 +3213,39 @@ describe("UnknownBlockSync", () => {
       expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
 
       // the slot's poll loop moves the deferred root into pendingPayloads and searches at PAYLOAD_DUE
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("searches the missing payload of the slot's head block at PAYLOAD_DUE without a gossip trigger", async () => {
+      const peer = await getRandPeerIdStr();
+      const {blockRootHex, envelope} = buildPayloadFixture({blobCount: 1, sampledColumns: [0], slot: 1});
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const {chain} = setupPayloadSyncTest({
+        chainOverrides: {
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockReturnValue(false),
+            getBlockHexDefaultStatus: vi.fn().mockReturnValue(null),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: 1, blockRoot: blockRootHex} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: peer, custodyColumns: [0]}],
+      });
+
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 1);
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+
       const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
       (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
       await vi.advanceTimersByTimeAsync(payloadDueMs);
@@ -4786,6 +4951,7 @@ describe("UnknownBlockSync", () => {
       custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
       genesisTime: 0,
       metrics: null,
+      opts: defaultChainOptions,
       pubkeyCache,
       processBlock,
       forkChoice: {

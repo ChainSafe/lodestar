@@ -11,23 +11,38 @@ describe("Heze EIP-8483 SSZ types", () => {
       sourceAddress: new Uint8Array(20).fill(0x11),
       validatorPubkey: new Uint8Array(48).fill(0x22),
       pqData: new Uint8Array(80).fill(0x33),
+      sweepThreshold: 32,
     };
     const validatorRequestJson = ssz.heze.ValidatorPQRegistrationRequest.toJson(validatorRequest) as Record<
       string,
       unknown
     >;
-    expect(Object.keys(validatorRequestJson).sort()).toEqual(["pq_data", "source_address", "validator_pubkey"]);
+    expect(Object.keys(validatorRequestJson).sort()).toEqual([
+      "pq_data",
+      "source_address",
+      "sweep_threshold",
+      "validator_pubkey",
+    ]);
     expect(ssz.heze.ValidatorPQRegistrationRequest.fromJson(validatorRequestJson)).toEqual(validatorRequest);
 
     const validatorRegistration = {
       validatorIndex: 7,
       pqData: new Uint8Array(80).fill(0x44),
+      targetIndex: 8,
+      sweepThreshold: 64,
+      slot: 9,
     };
     const validatorRegistrationJson = ssz.heze.ValidatorPQRegistration.toJson(validatorRegistration) as Record<
       string,
       unknown
     >;
-    expect(Object.keys(validatorRegistrationJson).sort()).toEqual(["pq_data", "validator_index"]);
+    expect(Object.keys(validatorRegistrationJson).sort()).toEqual([
+      "pq_data",
+      "slot",
+      "sweep_threshold",
+      "target_index",
+      "validator_index",
+    ]);
     expect(ssz.heze.ValidatorPQRegistration.fromJson(validatorRegistrationJson)).toEqual(validatorRegistration);
 
     const builderRequest = {
@@ -42,12 +57,13 @@ describe("Heze EIP-8483 SSZ types", () => {
     const builderRegistration = {
       builderPubkey: new Uint8Array(48).fill(0x88),
       pqData: new Uint8Array(40).fill(0x99),
+      slot: 10,
     };
     const builderRegistrationJson = ssz.heze.BuilderPQRegistration.toJson(builderRegistration) as Record<
       string,
       unknown
     >;
-    expect(Object.keys(builderRegistrationJson).sort()).toEqual(["builder_pubkey", "pq_data"]);
+    expect(Object.keys(builderRegistrationJson).sort()).toEqual(["builder_pubkey", "pq_data", "slot"]);
     expect(ssz.heze.BuilderPQRegistration.fromJson(builderRegistrationJson)).toEqual(builderRegistration);
   });
 
@@ -57,6 +73,7 @@ describe("Heze EIP-8483 SSZ types", () => {
       sourceAddress: new Uint8Array(20).fill(0xaa),
       validatorPubkey: new Uint8Array(48).fill(0xbb),
       pqData: new Uint8Array(80).fill(0xcc),
+      sweepThreshold: 32,
     });
     envelope.executionRequests.builderPqRegistrations.push({
       sourceAddress: new Uint8Array(20).fill(0xdd),

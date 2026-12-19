@@ -38,22 +38,3 @@ test "VRF proof opens its slot only" {
     proof[0][0] ^= 1;
     try std.testing.expect(!pq.isValidVrfProof(&root, 2, &proof));
 }
-
-test "legacy keys are derived with SHAKE256" {
-    var bls_pubkey: [48]u8 = undefined;
-    for (&bls_pubkey, 0..) |*b, i| b.* = @intCast(i);
-    bls_pubkey[0] = 0xa0;
-    var withdrawal_credentials: [32]u8 = @splat(0);
-    withdrawal_credentials[0] = 2;
-    for (withdrawal_credentials[12..], 0..) |*b, i| b.* = @intCast(i);
-
-    try std.testing.expect(pq.isLegacyPubkey(&bls_pubkey));
-    try std.testing.expectEqualSlices(u8, &hex("b252831b81777106bf80818c04f7a210c93cc2102ef1eeef9716e0ab8a15e7e6c44eefeee9830f12"), &pq.computeDepositPubkey(&bls_pubkey));
-    try std.testing.expectEqualSlices(u8, &hex("b4173b0d987704d7d6c3fa0b66c37c57e93fd68eddfa6e15d219ca2458823df5a57e5630435ae6e1"), &pq.computeLegacyVrfRoot(&bls_pubkey));
-    try std.testing.expectEqualSlices(u8, &hex("1ebca8ca2b756376e0e44dadcfc25fecdc6847f48988c41bc64c22188423a65b17405a0273293a87"), &pq.computeValidatorDepositPubkey(&bls_pubkey, &withdrawal_credentials));
-
-    const xmss_pubkey: pq.XmssPubkey = @splat(7);
-    const request = pq.requestPubkey(&xmss_pubkey);
-    try std.testing.expect(!pq.isLegacyPubkey(&request));
-    try std.testing.expectEqualSlices(u8, &xmss_pubkey, &pq.computeValidatorDepositPubkey(&request, &withdrawal_credentials));
-}

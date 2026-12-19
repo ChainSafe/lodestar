@@ -117,6 +117,23 @@ describe("NativeForkChoice attestations", () => {
     expect(() => forkChoice.onAttesterSlashing(slashing(limit))).toThrow("ValidatorIndexOutOfRange");
   });
 
+  it("applies a slashing with slots and epochs above 2^53", () => {
+    const store = makeStore();
+    const forkChoice = createForkChoice(store);
+    const large = 2n ** 60n;
+    const slashing = ssz.electra.AttesterSlashing.defaultValue();
+    for (const [i, attestation] of [slashing.attestation1, slashing.attestation2].entries()) {
+      attestation.attestingIndices = [0];
+      attestation.data.slot = large;
+      attestation.data.index = large;
+      attestation.data.source.epoch = large + BigInt(i);
+      attestation.data.target.epoch = large + 3n - BigInt(i);
+    }
+
+    forkChoice.onAttesterSlashing(slashing);
+    expect(store.equivocatingIndices.has(0)).toBe(true);
+  });
+
   it("moves the head to the block voted for in the previous slot when the next slot starts", () => {
     const store = makeStore();
     const slot = store.currentSlot;
