@@ -67,7 +67,10 @@ pub const Negotiator = struct {
     /// For a listener, the selection reply is queued in QUIC but may not have been sent.
     /// Resetting the write side can discard it; use `finishSelected` to end with a final response.
     pub const Ready = struct {
+        /// Bytes read past the negotiation that belong to the selected protocol. Borrowed until
+        /// `releaseReported`, so copy or consume them before then.
         leftover: []const u8,
+        /// The peer has finished sending; nothing follows `leftover`.
         fin: bool,
     };
 
