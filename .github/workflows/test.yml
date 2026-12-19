@@ -457,6 +457,9 @@ jobs:
       - name: Run fork-choice tests
         run: |
           zig build test:fork_choice
+      - name: Run fork-choice differential tests
+        run: |
+          zig build test:fork_choice_differential -Doptimize=ReleaseSafe
       - name: Run clock tests
         run: |
           zig build test:clock

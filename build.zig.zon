@@ -519,6 +519,12 @@
         .state_transition = .{ .root_module = .state_transition },
         .era = .{ .root_module = .era },
         .fork_choice = .{ .root_module = .fork_choice },
+        .fork_choice_differential = .{
+            .root_module = .{
+                .root_source_file = "test/verify/fork_choice/differential.zig",
+                .imports = .{ .fork_choice, .config, .preset },
+            },
+        },
         .clock = .{ .root_module = .clock },
         .beacon_node = .{ .root_module = .beacon_node },
         .fault_io = .{ .root_module = .fault_io },
