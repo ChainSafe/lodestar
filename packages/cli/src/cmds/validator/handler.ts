@@ -118,8 +118,9 @@ export async function validatorHandler(
    *
    * Note: local signers are already locked once returned from this function.
    */
+  const izarAtGenesis = config.IZAR_FORK_EPOCH === GENESIS_EPOCH;
   let signers =
-    isXmssKeySourceSet(args) && !args["pq.insecureInteropKeys"]
+    izarAtGenesis && isXmssKeySourceSet(args) && !args["pq.insecureInteropKeys"]
       ? []
       : await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
 
@@ -127,10 +128,21 @@ export async function validatorHandler(
   onGracefulShutdownCbs.push(() => db.close());
 
   if (isXmssKeySourceSet(args)) {
-    signers = await getXmssSignersFromArgs(args, config, signers, {db, logger, signal: abortController.signal});
-    await prepareXmssLeafRecordsFromArgs(args, signers, {db, logger});
-  } else if (config.IZAR_FORK_EPOCH === GENESIS_EPOCH && signers.length > 0) {
+    const xmssSigners = await getXmssSignersFromArgs(args, config, signers, {
+      db,
+      logger,
+      signal: abortController.signal,
+    });
+    await prepareXmssLeafRecordsFromArgs(args, xmssSigners, {db, logger});
+    // Before an Izar fork a validator signs with its BLS key, after it with the XMSS key it registered, which names it
+    // from then on, so both are loaded
+    signers = izarAtGenesis ? xmssSigners : [...signers, ...xmssSigners];
+  } else if (izarAtGenesis && signers.length > 0) {
     throw new YargsError("Validators sign with XMSS keys on a network that starts at Izar, set --pq.mnemonicFile");
+  } else if (config.IZAR_FORK_EPOCH !== Infinity && signers.length > 0) {
+    logger.warn("No XMSS keys are loaded, the validators can not sign from the Izar fork on", {
+      izarForkEpoch: config.IZAR_FORK_EPOCH,
+    });
   }
 
   // Ensure the validator has at least one key
