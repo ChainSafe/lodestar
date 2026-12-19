@@ -64,6 +64,10 @@ describe("Izar native state view", () => {
       expect(state.getAllValidators()).toEqual(value.validators);
       expect(state.getValidator(1)).toEqual(value.validators[1]);
       expect(state.getBuilder(0)).toEqual(value.builders[0]);
+
+      const xmssPubkey = value.validators[1].pubkey;
+      expect(pubkeyCache.getXmssPubkey(1)).toEqual(xmssPubkey);
+      expect(pubkeyCache.getIndex(new Uint8Array([...new Uint8Array(8), ...xmssPubkey]))).toBe(1);
     } finally {
       state.release();
     }

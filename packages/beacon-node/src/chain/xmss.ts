@@ -15,6 +15,11 @@ export function getXmssPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): 
   return pubkeyCache.getXmssPubkey(index) ?? null;
 }
 
+/** Whether the cache has a key of validator `index`, BLS or, from Izar, XMSS */
+export function hasValidatorPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): boolean {
+  return index < pubkeyCache.size || pubkeyCache.getXmssPubkey(index) !== undefined;
+}
+
 /**
  * The public key of an indexed set, which names a validator, or of a single set, which carries the key, e.g. of a
  * builder. Null for other sets, an unknown validator and a key or signature of the wrong size.

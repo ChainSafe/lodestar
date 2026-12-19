@@ -119,7 +119,11 @@ pub fn getIndex(pubkey: js.Uint8Array) !js.Value {
     const pubkey_bytes = pubkey_slice[0..48].*;
 
     const io = js.io();
-    const index = state.cache.get(io, pubkey_bytes);
+    // From Izar a validator is named by its XMSS key behind eight zero bytes, which no compressed BLS key starts with
+    const index = if (std.mem.allEqual(u8, pubkey_bytes[0..8], 0))
+        state.cache.getXmss(io, pubkey_bytes[8..48].*)
+    else
+        state.cache.get(io, pubkey_bytes);
 
     const e = js.env();
     if (index) |validator_index| {
