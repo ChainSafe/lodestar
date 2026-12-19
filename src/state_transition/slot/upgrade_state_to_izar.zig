@@ -25,6 +25,8 @@ const Validator = ct.phase0.Validator.Type;
 const ValidatorPQRegistration = ct.heze.ValidatorPQRegistration.Type;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const releaseReusedValidatorTree = @import("../cache/epoch_transition_cache.zig").releaseReusedValidatorTree;
+const metrics = @import("../metrics.zig");
+const time = @import("time");
 const pq_registration_cache = @import("../cache/pq_registration_cache.zig");
 const PqRegistrationPositionsCache = pq_registration_cache.PqRegistrationPositionsCache;
 const IndexedBuilderState = @import("../block/indexed_builder_state.zig").IndexedBuilderState;
@@ -66,6 +68,7 @@ pub fn upgradeStateToIzar(
     heze_state: *BeaconState(.heze),
     diag: ?*Diagnostics,
 ) !BeaconState(.izar) {
+    var step_started = time.start(io);
     try heze_state.commit();
     var state = try heze_state.upgradeUnsafe();
     errdefer state.deinit();
@@ -86,24 +89,31 @@ pub fn upgradeStateToIzar(
     const upgraded_validators = try validators.upgraded(io, config.chain.UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY);
     defer allocator.free(upgraded_validators);
     try validators.writeTo(&state, upgraded_validators);
+    observeStep(io, .validators, &step_started);
 
     try upgradeBuilders(allocator, io, heze_state, &state, epoch, finalized_slot, builder_payment_quorum);
+    observeStep(io, .builders, &step_started);
     try upgradePendingDeposits(allocator, io, epoch_cache, heze_state, &state, upgraded_validators);
     try state.commit();
+    observeStep(io, .pending_deposits, &step_started);
 
     {
         const records = try state.validatorsPtrSlice(allocator);
         defer allocator.free(records);
         try epoch_cache.pubkey_cache.addXmssPubkeys(io, records);
     }
+    observeStep(io, .pubkeys, &step_started);
 
     try epoch_cache.dropSyncCommittees();
     try attesting_set.initializeAttestingSets(allocator, config, &state, epoch);
     try state.commit();
     try epoch_cache.resetActiveValidators(.izar, io, &state);
+    observeStep(io, .epoch_cache, &step_started);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
+    observeStep(io, .proposer_lookahead, &step_started);
     try resetPtcWindow(allocator, io, epoch_cache, heze_state, &state, diag);
     try state.commit();
+    observeStep(io, .ptc_window, &step_started);
 
     const positions_allocator = pq_registration_positions.allocator;
     pq_registration_positions.deinit();
@@ -112,7 +122,13 @@ pub fn upgradeStateToIzar(
 
     heze_state.deinit();
     releaseReusedValidatorTree();
+    observeStep(io, .free_pre_state, &step_started);
     return state;
+}
+
+fn observeStep(io: std.Io, step: metrics.IzarUpgradeStepKind, step_started: *std.Io.Timestamp) void {
+    metrics.state_transition.izar_upgrade_step.observe(.{ .step = step }, time.durationSeconds(time.since(io, step_started.*))) catch {};
+    step_started.* = time.start(io);
 }
 
 const ValidatorUpgrade = struct {
