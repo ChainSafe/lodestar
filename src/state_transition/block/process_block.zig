@@ -183,7 +183,8 @@ pub fn processBlock(
         .{ .step = .processOperations },
         time.durationSeconds(time.since(io, timer)),
     );
-    if (comptime fork.gte(.altair)) {
+    // TODO Izar: remove the sync aggregate from the block body
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         timer = time.start(io);
         step = "processSyncAggregate";
         try processSyncAggregate(

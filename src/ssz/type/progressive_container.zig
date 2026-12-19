@@ -3,6 +3,7 @@ const TypeKind = @import("type_kind.zig").TypeKind;
 const isFixedType = @import("type_kind.zig").isFixedType;
 const progressive = @import("progressive.zig");
 const hashOne = @import("hashing").hashOne;
+const StructContainerTreeView = @import("../tree_view/root.zig").StructContainerTreeView;
 const Node = @import("persistent_merkle_tree").Node;
 const Gindex = @import("persistent_merkle_tree").Gindex;
 
@@ -441,6 +442,7 @@ pub fn StructProgressiveContainerType(comptime ST: type, comptime active_fields:
         pub const fields: []const @import("fields.zig").Field = FixedCT.fields;
         pub const field_indices: [fields.len]usize = FixedCT.field_indices;
         pub const Type: type = FixedCT.Type;
+        pub const TreeView: type = StructContainerTreeView(@This());
         pub const fixed_size: usize = FixedCT.fixed_size;
         pub const field_offsets: [fields.len]usize = FixedCT.field_offsets;
         pub const chunk_count: usize = FixedCT.chunk_count;

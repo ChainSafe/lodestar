@@ -11,6 +11,7 @@ const addBuilderToRegistry = gloas_utils.addBuilderToRegistry;
 const findBuilderIndexByPubkey = gloas_utils.findBuilderIndexByPubkey;
 const isValidBuilderDepositSignature = gloas_utils.isValidBuilderDepositSignature;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
+const izar = @import("../utils/izar.zig");
 
 pub fn processBuilderDepositRequest(
     comptime fork: ForkSeq,
@@ -30,11 +31,20 @@ pub fn processBuilderDepositRequestWithIndex(
 ) !void {
     if (!gloas_utils.isBuilderWithdrawalCredential(&request.withdrawal_credentials)) return;
 
-    const builder_index = if (indexed) |cache| cache.find(&request.pubkey) else try findBuilderIndexByPubkey(fork, state, &request.pubkey);
+    const pubkey = if (comptime fork.gte(.izar))
+        izar.padXmssPubkey(&izar.computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials))
+    else
+        request.pubkey;
+    const builder_index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, state, &pubkey);
     if (builder_index) |idx| {
         var builders = try state.inner.get("builders");
         var builder: ForkTypes(fork).Builder.Type = undefined;
         try builders.getValue(idx, &builder);
+
+        if (comptime fork.gte(.izar)) {
+            // The derived key is bound to the credentials, but an upgraded builder could hold it under another address
+            if (izar.isLegacyPubkey(&request.pubkey) and !std.mem.eql(u8, &builder.execution_address, request.withdrawal_credentials[12..32])) return;
+        }
 
         if (builder.withdrawable_epoch != c.FAR_FUTURE_EPOCH and builder.balance == 0) {
             builder.withdrawable_epoch = computeEpochAtSlot(try state.slot()) + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
@@ -46,27 +56,39 @@ pub fn processBuilderDepositRequestWithIndex(
         return;
     }
 
-    if (!isValidBuilderDepositSignature(
-        config,
-        &request.pubkey,
-        &request.withdrawal_credentials,
-        request.amount,
-        request.signature,
-    )) {
-        return;
+    if (comptime fork.lt(.izar)) {
+        if (!isValidBuilderDepositSignature(
+            config,
+            &request.pubkey,
+            &request.withdrawal_credentials,
+            request.amount,
+            request.signature,
+        )) {
+            return;
+        }
     }
 
     var execution_address: types.primitive.ExecutionAddress.Type = undefined;
     @memcpy(&execution_address, request.withdrawal_credentials[12..32]);
 
-    if (indexed) |cache| return cache.addBuilder(&request.pubkey, &execution_address, request.amount);
-    try addBuilderToRegistry(
-        fork,
-        state,
-        &request.pubkey,
-        c.PAYLOAD_BUILDER_VERSION,
-        &execution_address,
-        request.amount,
-        try state.slot(),
-    );
+    if (indexed) |cache| {
+        try cache.addBuilder(&pubkey, &execution_address, request.amount);
+    } else {
+        try addBuilderToRegistry(
+            fork,
+            state,
+            &pubkey,
+            c.PAYLOAD_BUILDER_VERSION,
+            &execution_address,
+            request.amount,
+            try state.slot(),
+        );
+    }
+
+    if (comptime fork.gte(.izar)) {
+        if (izar.isLegacyPubkey(&request.pubkey)) {
+            const index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, state, &pubkey);
+            try gloas_utils.initiateBuilderExit(fork, config, state, index.?);
+        }
+    }
 }

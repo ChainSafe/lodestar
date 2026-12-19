@@ -69,7 +69,7 @@ export async function initStateFromDb(
   if (stateBytes == null) {
     throw new Error("No state exists in database");
   }
-  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes);
+  const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes) as BeaconStateAllForks;
 
   logger.info("Initializing beacon state from db", {
     slot: state.slot,

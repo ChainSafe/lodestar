@@ -200,7 +200,7 @@ function loadSszSnappy(testCaseDir: string, name: string): Uint8Array {
 
 function loadState(testCaseDir: string, fork: ForkName): BeaconStateAllForks {
   const bytes = loadSszSnappy(testCaseDir, "state");
-  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes);
+  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes) as BeaconStateAllForks;
 }
 
 type FinalizedCheckpoint = {epoch: number; rootHex: RootHex};

@@ -87,13 +87,20 @@ pub fn processExecutionPayloadBid(
             );
         }
 
-        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid))) {
-            try Diagnostics.fail(
-                diag,
-                error.InvalidBidSignature,
-                "builder_index={d} slot={d}",
-                .{ builder_index, bid.slot },
-            );
+        if (verify_signature) {
+            const is_valid = if (comptime fork.gte(.izar))
+                // TODO Izar: verify XMSS signatures
+                return error.XmssSignatureNotSupported
+            else
+                try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid);
+            if (!is_valid) {
+                try Diagnostics.fail(
+                    diag,
+                    error.InvalidBidSignature,
+                    "builder_index={d} slot={d}",
+                    .{ builder_index, bid.slot },
+                );
+            }
         }
     }
 

@@ -235,6 +235,13 @@ interface Validator {
   withdrawableEpoch: number;
 }
 
+interface IzarValidator extends Omit<Validator, "withdrawalCredentials"> {
+  version: number;
+  vrfRoot: Uint8Array;
+  executionAddress: Uint8Array;
+  maxEffectiveBalance: number;
+}
+
 type ValidatorStatus =
   | "pending_initialized"
   | "pending_queued"
@@ -354,11 +361,11 @@ export declare class BeaconStateView {
   effectiveBalanceIncrements: Uint16Array;
   getEffectiveBalanceIncrementsZeroInactive(): Uint16Array;
   getBalance(index: number): number;
-  getValidator(index: number): Validator;
-  getAllValidators(): Validator[];
+  getValidator(index: number): Validator | IzarValidator;
+  getAllValidators(): (Validator | IzarValidator)[];
   getBuildersLength(): number;
   getAllBalances(): number[];
-  getValidatorsByStatus(statuses: Set<string>, currentEpoch: number): Validator[];
+  getValidatorsByStatus(statuses: Set<string>, currentEpoch: number): (Validator | IzarValidator)[];
   // TODO wrong function
   getValidatorStatus(index: number): ValidatorStatus;
   validatorCount: number;

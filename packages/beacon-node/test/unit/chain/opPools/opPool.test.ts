@@ -5,6 +5,7 @@ import {SecretKey, aggregateSignatures} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
 import {
+  BeaconStateAllForks,
   BeaconStateView,
   ISignatureSet,
   assertValidAttesterSlashing,
@@ -68,7 +69,7 @@ function makeState(
   beaconConfig = config,
   validatorOverrides: Partial<phase0.Validator> = {}
 ): BeaconStateView {
-  const state = beaconConfig.getForkTypes(slot).BeaconState.defaultViewDU();
+  const state = beaconConfig.getForkTypes(slot).BeaconState.defaultViewDU() as BeaconStateAllForks;
   state.slot = slot;
   const validators = generateState({}, config, true).validators.getAllReadonlyValues();
   validators[0] = {...validators[0], ...validatorOverrides};

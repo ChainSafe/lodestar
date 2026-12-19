@@ -12,7 +12,6 @@ const c = @import("constants");
 const EFFECTIVE_BALANCE_INCREMENT = preset.EFFECTIVE_BALANCE_INCREMENT;
 const INACTIVITY_PENALTY_QUOTIENT_ALTAIR = preset.INACTIVITY_PENALTY_QUOTIENT_ALTAIR;
 const INACTIVITY_PENALTY_QUOTIENT_BELLATRIX = preset.INACTIVITY_PENALTY_QUOTIENT_BELLATRIX;
-const PARTICIPATION_FLAG_WEIGHTS = c.PARTICIPATION_FLAG_WEIGHTS;
 const TIMELY_HEAD_FLAG_INDEX = c.TIMELY_HEAD_FLAG_INDEX;
 const TIMELY_SOURCE_FLAG_INDEX = c.TIMELY_SOURCE_FLAG_INDEX;
 const TIMELY_TARGET_FLAG_INDEX = c.TIMELY_TARGET_FLAG_INDEX;
@@ -26,6 +25,7 @@ const hasMarkers = attester_status.hasMarkers;
 
 const isInInactivityLeak = @import("inactivity_leak.zig").isInInactivityLeak;
 const validator_chunks = @import("../utils/validator_chunks.zig");
+const maxEffectiveBalanceAtFork = @import("../utils/validator.zig").maxEffectiveBalanceAtFork;
 
 const RewardPenaltyItem = struct {
     base_reward: u64,
@@ -36,11 +36,16 @@ const RewardPenaltyItem = struct {
     timely_head_reward: u64,
 };
 
-pub fn computeRewardPenaltyItem(cache: *const EpochTransitionCache, effective_balance_increment: u64) RewardPenaltyItem {
+pub fn participationFlagWeights(fork: ForkSeq) [3]u8 {
+    return if (fork.gte(.izar)) c.PARTICIPATION_FLAG_WEIGHTS_IZAR else c.PARTICIPATION_FLAG_WEIGHTS;
+}
+
+pub fn computeRewardPenaltyItem(fork: ForkSeq, cache: *const EpochTransitionCache, effective_balance_increment: u64) RewardPenaltyItem {
     const base_reward = effective_balance_increment * cache.base_reward_per_increment;
-    const ts_weigh = PARTICIPATION_FLAG_WEIGHTS[TIMELY_SOURCE_FLAG_INDEX];
-    const tt_weigh = PARTICIPATION_FLAG_WEIGHTS[TIMELY_TARGET_FLAG_INDEX];
-    const th_weigh = PARTICIPATION_FLAG_WEIGHTS[TIMELY_HEAD_FLAG_INDEX];
+    const weights = participationFlagWeights(fork);
+    const ts_weigh = weights[TIMELY_SOURCE_FLAG_INDEX];
+    const tt_weigh = weights[TIMELY_TARGET_FLAG_INDEX];
+    const th_weigh = weights[TIMELY_HEAD_FLAG_INDEX];
     const ts_reward_numerator = base_reward * ts_weigh * cache.prev_epoch_unslashed_stake_source_by_increment;
     const tt_reward_numerator = base_reward * tt_weigh * cache.prev_epoch_unslashed_stake_target_by_increment;
     const th_reward_numerator = base_reward * th_weigh * cache.prev_epoch_unslashed_stake_head_by_increment;
@@ -82,13 +87,13 @@ pub fn getRewardsAndPenaltiesAltair(
     }
     std.debug.assert(cache.flags.len == validator_count);
 
-    // effectiveBalance is a multiple of EFFECTIVE_BALANCE_INCREMENT and bounded by max effective balance
-    // (32 ETH pre-Electra, 2048 ETH post-Electra). Use a fixed array for O(1) lookup.
-    const max_effective = comptime if (fork.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE;
+    // effectiveBalance is a multiple of EFFECTIVE_BALANCE_INCREMENT and bounded by the max effective balance
+    // of the fork. Use a fixed array for O(1) lookup.
+    const max_effective = comptime maxEffectiveBalanceAtFork(fork);
     const max_increment = comptime max_effective / EFFECTIVE_BALANCE_INCREMENT + 1;
     // Filled up front because the chunk tasks share it read-only.
     var reward_penalty_items: [max_increment]RewardPenaltyItem = undefined;
-    for (&reward_penalty_items, 0..) |*item, increment| item.* = computeRewardPenaltyItem(cache, increment);
+    for (&reward_penalty_items, 0..) |*item, increment| item.* = computeRewardPenaltyItem(fork, cache, increment);
 
     const non_target_counts = cache.chunk_counts[0..validator_chunks.count(validator_count)];
     const effective_balance_increments = epoch_cache.getEffectiveBalanceIncrements().items[0..validator_count];

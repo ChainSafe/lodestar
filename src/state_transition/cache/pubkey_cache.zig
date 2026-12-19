@@ -25,7 +25,10 @@ const bls = @import("bls");
 const getBit = @import("bit_array").getBit;
 const types = @import("consensus_types");
 const Validator = types.phase0.Validator.Type;
-const PqPubkeyRegistrants = @import("./pq_registration_cache.zig").PqPubkeyRegistrants;
+const pq_registration_cache = @import("./pq_registration_cache.zig");
+const PqPubkey = types.primitive.PQPubkey.Type;
+const PqPubkeyContext = pq_registration_cache.PqPubkeyContext;
+const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 pub const uncompress_batch_size = 1000;
@@ -45,6 +48,9 @@ fn uncompressBatch(
         };
     }
 }
+
+/// XMSS public key to validator index.
+const XmssPubkeyMap = std.HashMapUnmanaged(PqPubkey, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage);
 
 /// Keyed hashing prevents an untrusted set of compressed pubkeys from forcing
 /// pathological probe chains in the reverse lookup.
@@ -99,6 +105,11 @@ pub const PubkeyCache = struct {
     lock: std.Io.RwLock,
     /// Validators that registered each PQ public key, shared by all states like `entries`
     pq_registrants: PqPubkeyRegistrants,
+    /// Every XMSS public key a validator holds in an Izar state. Upgrades of different branches can give one
+    /// validator different keys, so a result must be confirmed against the record of the state. A key moves to another
+    /// index only by a registration that is finalized in the state, which rules out the branch with the old index, so
+    /// the last insert wins
+    xmss_indices: XmssPubkeyMap,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
         var hash_key: HashKey = undefined;
@@ -109,6 +120,7 @@ pub const PubkeyCache = struct {
             .hash_key = hash_key,
             .lock = .init,
             .pq_registrants = .init(allocator, io),
+            .xmss_indices = .empty,
         };
     }
 
@@ -129,6 +141,7 @@ pub const PubkeyCache = struct {
     pub fn deinit(self: *PubkeyCache) void {
         self.entries.deinit(self.allocator);
         self.pq_registrants.deinit();
+        self.xmss_indices.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -156,6 +169,7 @@ pub const PubkeyCache = struct {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         self.entries.clearRetainingCapacity();
+        self.xmss_indices.clearRetainingCapacity();
         try self.pq_registrants.clear(io);
     }
 
@@ -178,6 +192,29 @@ pub const PubkeyCache = struct {
         const index = self.entries.getIndexContext(pubkey, self.hashContext()) orelse
             return null;
         return @intCast(index);
+    }
+
+    /// Add the XMSS public keys of all validators of an Izar state.
+    pub fn addXmssPubkeys(self: *PubkeyCache, io: std.Io, validators: []const *const types.izar.Validator.Type) !void {
+        try validateCapacity(validators.len);
+        try self.lock.lock(io);
+        defer self.lock.unlock(io);
+
+        const context: PqPubkeyContext = .{ .hash_key = self.hash_key };
+        try self.xmss_indices.ensureTotalCapacityContext(self.allocator, @intCast(validators.len), context);
+        for (validators, 0..) |validator, index| try self.xmss_indices.putContext(self.allocator, validator.pubkey, @intCast(index), context);
+    }
+
+    pub fn addXmssPubkey(self: *PubkeyCache, io: std.Io, pubkey: PqPubkey, index: u64) !void {
+        try self.lock.lock(io);
+        defer self.lock.unlock(io);
+        try self.xmss_indices.putContext(self.allocator, pubkey, @intCast(index), .{ .hash_key = self.hash_key });
+    }
+
+    pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: PqPubkey) ?u64 {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+        return self.xmss_indices.getContext(pubkey, .{ .hash_key = self.hash_key }) orelse return null;
     }
 
     /// Get the affine pubkey for a validator index. A value is returned so no

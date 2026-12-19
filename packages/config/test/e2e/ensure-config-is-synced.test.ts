@@ -52,8 +52,6 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "MAX_REQUEST_INCLUSION_LIST" as keyof ChainConfig,
   "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS" as keyof ChainConfig,
   "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" as keyof ChainConfig,
-  // Izar is not implemented.
-  "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY" as keyof ChainConfig,
 ];
 
 /**
