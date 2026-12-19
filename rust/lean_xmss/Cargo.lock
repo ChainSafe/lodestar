@@ -5,12 +5,12 @@ version = 4
 [[package]]
 name = "keccak256"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=bf2fbc09607809b6f000755e0a2d435c1005b074#bf2fbc09607809b6f000755e0a2d435c1005b074"
+source = "git+https://github.com/leanEthereum/leanVM?rev=8b49ee6b722003675d0eaeeb6ff005c05075c0e9#8b49ee6b722003675d0eaeeb6ff005c05075c0e9"
 
 [[package]]
 name = "lean_xmss"
 version = "0.1.0"
-source = "git+https://github.com/leanEthereum/leanVM?rev=bf2fbc09607809b6f000755e0a2d435c1005b074#bf2fbc09607809b6f000755e0a2d435c1005b074"
+source = "git+https://github.com/leanEthereum/leanVM?rev=8b49ee6b722003675d0eaeeb6ff005c05075c0e9#8b49ee6b722003675d0eaeeb6ff005c05075c0e9"
 dependencies = [
  "keccak256",
 ]
