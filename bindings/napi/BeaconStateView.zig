@@ -1822,6 +1822,29 @@ pub fn getEpochPTCs(self: *BeaconStateView, epoch_arg: js.Number) !js.Array {
     return js_types.wrap(js.Array, result);
 }
 
+/// [New in PQ:EIP8530] The aggregators of the beacon committee at `slot` for `index`.
+pub fn getAggregationCommittee(self: *BeaconStateView, slot_arg: js.Number, index_arg: js.Number) !js.Uint32Array {
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+    const slot_value = slot_arg.toSafeInteger() catch return error.InvalidSlot;
+    const index = index_arg.toSafeInteger() catch return error.InvalidCommitteeIndex;
+    const state = switch (cached_state.state.*) {
+        .izar => |state| state,
+        else => return error.InvalidAtFork,
+    };
+    const epoch_value = st.computeEpochAtSlot(slot_value);
+    const current_epoch = cached_state.epoch_cache.epoch;
+    if (epoch_value + 1 < current_epoch or epoch_value > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.EpochOutOfRange;
+    const epoch_offset = epoch_value + 1 - current_epoch;
+    var window = try state.getReadonly("aggregation_committee_window");
+    var committees = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);
+    if (index >= try committees.length()) return error.CommitteeIndexOutOfRange;
+    var committee = try committees.getReadonly(index);
+    const members = try committee.getAll(cached_state.allocator);
+    defer cached_state.allocator.free(members);
+    return js_types.wrap(js.Uint32Array, try numberSliceToNapiValue(js.env(), u64, members, .{ .typed_array = .uint32 }));
+}
+
 /// Balance-weighted PTC sampling can place one validator at several positions.
 pub fn getIndicesInPayloadTimelinessCommittee(self: *BeaconStateView, validator_index: js.Number, slot_arg: js.Number) !js.Array {
     const cached_state = try self.acquireState();

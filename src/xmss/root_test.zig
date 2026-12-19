@@ -19,9 +19,12 @@ fn sha256(bytes: []const u8) [32]u8 {
     return out;
 }
 
-// Keys and signatures of `py-lean-pq` 0.24.0b1, the leanVM bindings-v0.24.0-beta.1 library the
-// pyspec signs with: the public key of `XmssSecretKey.from_seed_pruned(seed, first, last)`, and
-// the SHA-256 of its signature at `leaf` and of its `cache_to_bytes()`.
+// Keys and signatures of leanVM bindings-v0.25.0: the public key of the key of `seed` over
+// `first..=last`, and the SHA-256 of its signature at `leaf` and of its cache. The keys and caches
+// are those of `py-lean-pq` 0.24.0b1, which the pyspec signs with, the public keys with their
+// halves swapped to `P || root`. leanVM 0.25 signs with another context, so the signatures are
+// this build's; its signatures equal those of the Go bindings of leanVM 0.25 (eth2-val-tools'
+// proofs of possession).
 test "keys, signatures and caches are those of the pyspec's library" {
     const Vector = struct {
         seed: u8,
@@ -40,8 +43,8 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .first = first_leaf,
             .last = last_leaf,
             .leaf = first_leaf + 7,
-            .public_key = "b1980b7268e2fdd18d339125486cd62e4492a8b1ebca437c4df3c3e6cf2d7f5f56f72d62021a6ce5",
-            .signature_digest = "7a37abecb4f0ed2775fc7899caddd60630978d176518a4e0a871cdbaa485bc79",
+            .public_key = "ebca437c4df3c3e6cf2d7f5f56f72d62021a6ce5b1980b7268e2fdd18d339125486cd62e4492a8b1",
+            .signature_digest = "8a46e2104db01e5c358f9db51d32f5a077876ffdd07c1f58bb7005b0eb2bcecd",
             .cache_digest = "87b08de2be12d830f627151edf29a1d9e73e5f1b26714e7b798e97a0cb1a2101",
         },
         .{
@@ -50,8 +53,8 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .first = 0,
             .last = 15,
             .leaf = 3,
-            .public_key = "6852db0526b7f3fe67601bc02cf56bb642ccd43e13bb80d0acbf1419e2bc24cc8770229036f262b0",
-            .signature_digest = "ba4c074d78642eb5beb6b95af144ac81fb7db6c0e69e4af3142d534c0279895b",
+            .public_key = "13bb80d0acbf1419e2bc24cc8770229036f262b06852db0526b7f3fe67601bc02cf56bb642ccd43e",
+            .signature_digest = "9c47332a8b83a735bcfc4820752430841dd68eeef5d59a040ff13d6977add341",
             .cache_digest = "68a3779a9e4117f550d06fe3fa4dc8a819291da7afe90916ae8156b774904a36",
         },
         // A range over two of the subtrees a signature recomputes.
@@ -61,8 +64,8 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .first = 1020,
             .last = 1030,
             .leaf = 1024,
-            .public_key = "40d4a35eb16c3ea0b3b4e8931db558d536b269b26d0f963fd81d1d83efbca902dc75845340e7c892",
-            .signature_digest = "395ae0c8d4edf1d63c5cbff267041b558c546da3750547a8b1f945f8cf66c1f5",
+            .public_key = "6d0f963fd81d1d83efbca902dc75845340e7c89240d4a35eb16c3ea0b3b4e8931db558d536b269b2",
+            .signature_digest = "2e67006e9c3425aace150f6628f02fe5e3df2e990feb5a6ab37d42813ab499e5",
             .cache_digest = "0245d1c3009f55a68eb67841538090b27e583bbb2ec6844765035f5ff2244682",
         },
     };
@@ -88,19 +91,20 @@ test "keys, signatures and caches are those of the pyspec's library" {
 }
 
 // The leaves `0..=2^16 - 1` that orb-devnet-0 builds keys over: the public key `py-lean-pq` 0.24.0b1
-// gives for this seed.
+// gives for this seed, `P || root`.
 test "a key over the devnet's leaves is the pyspec library's" {
     var key = try xmss.SecretKey.generatePruned(&@as(xmss.Seed, @splat(7)), 0, (1 << 16) - 1);
     defer key.deinit();
     try std.testing.expectEqual(
-        hex(40, "9529fbd70a538b3ed774b126b98d058c1db2bab311ad9c542f1c42625beed45c251012a321f87c17"),
+        hex(40, "11ad9c542f1c42625beed45c251012a321f87c179529fbd70a538b3ed774b126b98d058c1db2bab3"),
         key.publicKey(),
     );
 }
 
-// The known answer the pyspec verifies with (`eth_consensus_specs/utils/xmss_kat.json` at
-// consensus-specs 03107a1c5). Its key cannot be generated here, so it is verified only.
-test "the pyspec's known answer verifies" {
+// leanVM bindings-v0.25.0's known answer (`crates/lean_xmss/tests/lean_xmss/known_answer.hex`), for
+// the seed, message and leaf of the pyspec's (`eth_consensus_specs/utils/xmss_kat.json`). Its key
+// spans every leaf and cannot be generated here, so it is verified only.
+test "leanVM's known answer verifies" {
     const Kat = struct {
         seed: []const u8,
         leaf_index: xmss.LeafIndex,
@@ -153,7 +157,7 @@ test "a signature verifies for its key, message and leaf only" {
 
     // The signature relabelled with another leaf.
     var relabelled = signature;
-    std.mem.writeInt(xmss.LeafIndex, relabelled[0..4], leaf + 1, .little);
+    std.mem.writeInt(xmss.LeafIndex, relabelled[0..4], leaf + 1, .big);
     try std.testing.expect(!xmss.verify(&public_key, &message, &relabelled));
     var flipped = signature;
     flipped[flipped.len - 1] ^= 1;
@@ -242,7 +246,7 @@ test "a batch verifies only if every set does" {
 
 // Interop validator 0, whose BLS secret key is the standard eth2 interop key 0. The seed is
 // Python's sha256 of the domain and the key, as Lighthouse's `genesis::interop_xmss_seed`, the
-// public key `py-lean-pq` 0.24.0b1's for that seed.
+// public key `py-lean-pq` 0.24.0b1's for that seed, `P || root`.
 test "interop keys come from the BLS secret key" {
     const bls_secret_key = hex(32, "25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866");
     try std.testing.expectEqual(
@@ -254,7 +258,7 @@ test "interop keys come from the BLS secret key" {
     defer key.deinit();
     try std.testing.expectEqual(xmss.interop_leaf_range, key.leafRange());
     try std.testing.expectEqual(
-        hex(40, "83771dd0212963fba206cffa6c08de5816b97d923d2084440bfe6ff8765883c73f0660539291185b"),
+        hex(40, "3d2084440bfe6ff8765883c73f0660539291185b83771dd0212963fba206cffa6c08de5816b97d92"),
         key.publicKey(),
     );
 

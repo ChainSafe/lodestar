@@ -5,6 +5,7 @@ const std = @import("std");
 const c = @import("constants");
 const Shake256 = std.crypto.hash.sha3.Shake256;
 const xmss = @import("xmss");
+const leanvm = @import("leanvm");
 
 pub const XmssPubkey = [c.XMSS_PUBKEY_SIZE]u8;
 pub const XmssSignature = [c.XMSS_SIGNATURE_SIZE]u8;
@@ -108,14 +109,7 @@ pub fn isValidVrfProof(vrf_root: *const VrfValue, slot: u64, proof: *const VrfPr
 }
 
 /// A claim that `public_key` signed `message`, the unit a leanVM proof of attestations proves.
-pub const Claim = extern struct {
-    public_key: XmssPubkey,
-    message: [c.XMSS_MESSAGE_SIZE]u8,
-
-    pub fn lessThan(_: void, a: Claim, b: Claim) bool {
-        return std.mem.order(u8, std.mem.asBytes(&a), std.mem.asBytes(&b)) == .lt;
-    }
-};
+pub const Claim = leanvm.xmss.Claim;
 
 /// The claim that the validator with `public_key` signed `signing_root`.
 pub fn attestationClaim(public_key: *const XmssPubkey, signing_root: *const [32]u8) Claim {
@@ -124,7 +118,6 @@ pub fn attestationClaim(public_key: *const XmssPubkey, signing_root: *const [32]
 
 /// Checks that `proof` proves a signature for every claim. Sorts `claims` and drops duplicates: a
 /// leanVM proof is of a set of claims, at leaves it does not record.
-/// TODO pq-devnet-5: verify with the leanVM 0.24 prover bindings
 pub fn verifyAttestationProof(claims: []Claim, proof: []const u8) error{Unavailable}!bool {
     std.mem.sortUnstable(Claim, claims, {}, Claim.lessThan);
     var len: usize = 0;
@@ -134,7 +127,17 @@ pub fn verifyAttestationProof(claims: []Claim, proof: []const u8) error{Unavaila
         len += 1;
     }
     if (len == 0) return proof.len == 0;
-    return error.Unavailable;
+
+    const decoded = leanvm.Proof.fromBytes(proof, claims[0..len]) catch |err| switch (err) {
+        error.Unavailable => return error.Unavailable,
+        else => return false,
+    };
+    defer decoded.deinit();
+    decoded.verify() catch |err| switch (err) {
+        error.Unavailable => return error.Unavailable,
+        else => return false,
+    };
+    return true;
 }
 
 test {

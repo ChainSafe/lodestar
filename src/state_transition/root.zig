@@ -159,8 +159,11 @@ pub const processAggregationCommitteeWindow = @import("epoch/process_aggregation
 pub const processStark = @import("block/process_stark.zig").processStark;
 pub const pq = @import("utils/pq.zig");
 
-// TODO pq-devnet-5: reference the `leanvm` module here once its bindings are wired, so that
-// every binary has the allocator symbols the leanVM library links against.
+// The leanVM library linked with this module allocates through symbols the
+// `leanvm` module exports: reference it so that every binary has them.
+comptime {
+    _ = @import("leanvm");
+}
 pub const applyParentExecutionPayload = @import("block/process_parent_execution_payload.zig").applyParentExecutionPayload;
 pub const processBuilderDepositRequest = @import("block/process_builder_deposit_request.zig").processBuilderDepositRequest;
 pub const processBuilderExitRequest = @import("block/process_builder_exit_request.zig").processBuilderExitRequest;

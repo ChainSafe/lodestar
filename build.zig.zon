@@ -311,6 +311,7 @@
                 .hashing,
                 .time,
                 .xmss,
+                .leanvm,
             },
         },
         .era = .{
@@ -342,6 +343,10 @@
         .xmss = .{
             .root_source_file = "src/xmss/root.zig",
             .imports = .{.constants},
+        },
+        .leanvm = .{
+            .root_source_file = "src/leanvm/root.zig",
+            .imports = .{.xmss},
         },
         .vrf = .{
             .root_source_file = "src/vrf/root.zig",
@@ -502,6 +507,7 @@
                     .hex,
                     .ere_verifier,
                     .xmss,
+                    .leanvm,
                     .vrf,
                     "zapi:zapi",
                 },
@@ -537,6 +543,7 @@
         .udp = .{ .root_module = .udp },
         .ere_verifier = .{ .root_module = .ere_verifier },
         .xmss = .{ .root_module = .xmss },
+        .leanvm = .{ .root_module = .leanvm },
         .vrf = .{ .root_module = .vrf },
         .bindings_allocator = .{
             .root_module = .{

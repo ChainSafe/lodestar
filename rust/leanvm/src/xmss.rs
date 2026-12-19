@@ -1,11 +1,9 @@
 //! leanVM's leanXMSS signatures, as the C functions `src/xmss/root.zig` declares. That file
 //! states each function's contract and is the only caller.
 
-#![allow(clippy::missing_safety_doc)]
+use lean_vm::lean_xmss::{self, LeafIndex, LeanXmssExpandedSecretKey, LeanXmssPublicKey, LeanXmssSignature};
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-use lean_xmss::{LeafIndex, LeanXmssExpandedSecretKey, LeanXmssPublicKey, LeanXmssSignature};
+use crate::slice;
 
 /// A decimal `usize` at compile time.
 const fn parse_size(digits: &str) -> usize {
@@ -37,9 +35,9 @@ const _: () = {
 };
 
 type Seed = [u8; SEED_SIZE];
-type PublicKey = [u8; PUBKEY_SIZE];
-type Message = [u8; MESSAGE_SIZE];
-type Signature = [u8; SIGNATURE_SIZE];
+pub(crate) type PublicKey = [u8; PUBKEY_SIZE];
+pub(crate) type Message = [u8; MESSAGE_SIZE];
+pub(crate) type Signature = [u8; SIGNATURE_SIZE];
 
 const OK: i32 = 0;
 const ERR_EMPTY_RANGE: i32 = 1;
@@ -56,9 +54,9 @@ const _: () = {
 };
 
 /// Upstream panics instead of returning an error in a few places, such as a signature for which
-/// no randomizer gives an admissible encoding. A panic must not unwind into Zig.
+/// no randomizer gives an admissible encoding.
 fn guard<T>(f: impl FnOnce() -> T) -> Result<T, i32> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|_| ERR_PANIC)
+    crate::guard(f).ok_or(ERR_PANIC)
 }
 
 fn boxed(key: LeanXmssExpandedSecretKey) -> *mut Key {
@@ -92,11 +90,7 @@ pub unsafe extern "C" fn lodestar_xmss_key_from_cache(
     out_key: *mut *mut Key,
 ) -> i32 {
     let (seed, public_key) = unsafe { (&*seed, LeanXmssPublicKey::from_bytes(&*public_key)) };
-    let cache = if cache_len == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(cache, cache_len) }
-    };
+    let cache = unsafe { slice(cache, cache_len) };
     match guard(|| LeanXmssExpandedSecretKey::from_cache_bytes(seed, &public_key, cache)) {
         Ok(Some(key)) => {
             unsafe { out_key.write(boxed(key)) };

@@ -1,5 +1,6 @@
 //! leanXMSS, the stateful hash-based signature scheme of the PQ consensus spec, from leanVM's
-//! `lean_xmss` crate over the Rust crate in `rust/lean_xmss`, which `build.zig` builds with cargo.
+//! `lean_xmss` crate over the Rust crate in `rust/leanvm`, which `build.zig` builds with cargo
+//! and links into this module. The `leanvm` module aggregates these signatures into proofs.
 //!
 //! A key signs once at each of its leaves. Signing two different messages at one leaf breaks the
 //! key, and nothing here records which leaves were used: the caller owns the leaf schedule.
@@ -15,10 +16,11 @@ const options = @import("xmss_options");
 pub const erc8517 = @import("erc8517.zig");
 
 comptime {
-    if (!options.lean_xmss_available) @compileError("rust/lean_xmss is not built for this target, see build.zig");
+    if (!options.lean_xmss_available) @compileError("rust/leanvm is not built for this target, see build.zig");
 }
 
 pub const Seed = [32]u8;
+/// A public key: its public parameter `P`, then the root of its Merkle tree.
 pub const PublicKey = [c.XMSS_PUBKEY_SIZE]u8;
 pub const Message = [c.XMSS_MESSAGE_SIZE]u8;
 pub const Signature = [c.XMSS_SIGNATURE_SIZE]u8;
@@ -54,7 +56,7 @@ fn check(status: Status) Error!void {
     };
 }
 
-/// `rust/lean_xmss/src/lib.rs`, which nothing checks these declarations against. The crate
+/// `rust/leanvm/src/xmss.rs`, which nothing checks these declarations against. The crate
 /// asserts that leanVM's sizes are those of `constants`.
 const ffi = struct {
     const Key = opaque {};
@@ -87,9 +89,9 @@ pub fn verify(
     return ffi.lodestar_xmss_verify(pubkey, message, signature);
 }
 
-/// The leaf `signature` claims to be made at: its first four bytes, little-endian.
+/// The leaf `signature` claims to be made at: its first four bytes, big-endian.
 pub fn signatureLeafIndex(signature: *const Signature) LeafIndex {
-    return std.mem.readInt(LeafIndex, signature[0..4], .little);
+    return std.mem.readInt(LeafIndex, signature[0..4], .big);
 }
 
 pub const LeafRange = struct {

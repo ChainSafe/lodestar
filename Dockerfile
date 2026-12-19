@@ -19,7 +19,7 @@ RUN case "${TARGETARCH}" in \
   rm /tmp/zig.tar.xz && \
   zig version
 
-# Install rustup, whose cargo fetches the toolchain `rust/lean_xmss/rust-toolchain.toml` pins.
+# Install rustup, whose cargo fetches the toolchain `rust/leanvm/rust-toolchain.toml` pins.
 # Required to build leanXMSS into the @lodestar/native workspace package
 ARG RUSTUP_VERSION=1.28.2
 RUN case "${TARGETARCH}" in \

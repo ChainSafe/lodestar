@@ -55,6 +55,10 @@
       "types": "./src/xmss.d.ts",
       "import": "./src/xmss.js"
     },
+    "./leanvm": {
+      "types": "./src/leanvm.d.ts",
+      "import": "./src/leanvm.js"
+    },
     "./vrf": {
       "types": "./src/vrf.d.ts",
       "import": "./src/vrf.js"
