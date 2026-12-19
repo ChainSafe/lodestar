@@ -229,9 +229,16 @@ pub const BuilderPreregistration = ssz.FixedContainerType(struct {
 pub const VoluntaryExitRequest = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
 });
+// [New in Izar:EIP8148]
+pub const SetSweepThresholdRequest = ssz.FixedContainerType(struct {
+    source_address: p.ExecutionAddress,
+    validator_pubkey: XMSSPubkey,
+    threshold: p.Gwei,
+});
 pub const ValidatorPreregistrationRequests = ssz.FixedProgressiveListType(ValidatorPreregistrationRequest, .{ .limit = preset.MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD });
 pub const BuilderPreregistrationRequests = ssz.FixedProgressiveListType(BuilderPreregistrationRequest, .{ .limit = preset.MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD });
 pub const VoluntaryExitRequests = ssz.FixedProgressiveListType(VoluntaryExitRequest, .{ .limit = preset.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD });
+pub const SweepThresholdRequests = ssz.FixedProgressiveListType(SetSweepThresholdRequest, .{ .limit = preset.MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD });
 // `PREREGISTRATIONS_LIMIT` is checked where a preregistration is stored
 pub const ValidatorPreregistrations = ssz.FixedProgressiveListType(ValidatorPreregistration, .{});
 pub const BuilderPreregistrations = ssz.FixedProgressiveListType(BuilderPreregistration, .{});
@@ -259,7 +266,8 @@ pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
     validator_preregistrations: ValidatorPreregistrationRequests,
     builder_preregistrations: BuilderPreregistrationRequests,
     voluntary_exits: VoluntaryExitRequests,
-}, &@as([10]u1, @splat(1)));
+    sweep_thresholds: SweepThresholdRequests,
+}, &@as([11]u1, @splat(1)));
 
 pub const NewPayloadRequest = ssz.VariableProgressiveContainerType(struct {
     execution_payload: ExecutionPayload,

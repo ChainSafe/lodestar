@@ -371,5 +371,6 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     PREREGISTRATIONS_LIMIT: izarForkRelevant,
     PREREGISTRATION_EXPIRY_EPOCHS: izarForkRelevant,
     MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD: izarForkRelevant,
+    MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD: izarForkRelevant,
   };
 }

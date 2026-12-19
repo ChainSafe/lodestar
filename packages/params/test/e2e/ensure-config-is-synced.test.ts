@@ -22,7 +22,6 @@ const ignoredRemotePresetFields: string[] = [
   "PREREGISTRATIONS_LIMIT",
   "PREREGISTRATION_EXPIRY_EPOCHS",
   "MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD",
-  "MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD",
 ];
 
 describe("Ensure config is synced", () => {

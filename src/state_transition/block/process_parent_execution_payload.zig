@@ -14,6 +14,7 @@ const processDepositRequestIzar = @import("./process_deposit_request.zig").proce
 const processValidatorPreregistrationRequest = @import("./process_preregistration_request.zig").processValidatorPreregistrationRequest;
 const processBuilderPreregistrationRequest = @import("./process_preregistration_request.zig").processBuilderPreregistrationRequest;
 const processVoluntaryExitRequest = @import("./process_voluntary_exit_request.zig").processVoluntaryExitRequest;
+const processSetSweepThresholdRequest = @import("./process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const processWithdrawalRequest = @import("./process_withdrawal_request.zig").processWithdrawalRequest;
 const processConsolidationRequest = @import("./process_consolidation_request.zig").processConsolidationRequest;
 const processBuilderDepositRequest = @import("./process_builder_deposit_request.zig").processBuilderDepositRequestWithIndex;
@@ -50,7 +51,7 @@ pub fn processParentExecutionPayload(
             requests.validator_pq_registrations.items.len == 0 and requests.builder_pq_registrations.items.len == 0
         else
             true) and (if (comptime fork.gte(.izar))
-            requests.validator_preregistrations.items.len == 0 and requests.builder_preregistrations.items.len == 0 and requests.voluntary_exits.items.len == 0
+            requests.validator_preregistrations.items.len == 0 and requests.builder_preregistrations.items.len == 0 and requests.voluntary_exits.items.len == 0 and requests.sweep_thresholds.items.len == 0
         else
             true);
         if (requests.deposits.items.len != 0 or
@@ -92,7 +93,7 @@ pub fn processParentExecutionPayload(
         const parent_bid_slot = try parent_bid.get("slot");
         if (computeEpochAtSlot(parent_bid_slot) < config.chain.IZAR_FORK_EPOCH) {
             // [Modified in PQ:EIP8530] A full parent from before the upgrade commits to the Heze type
-            if (requests.validator_preregistrations.items.len != 0 or requests.builder_preregistrations.items.len != 0 or requests.voluntary_exits.items.len != 0) {
+            if (requests.validator_preregistrations.items.len != 0 or requests.builder_preregistrations.items.len != 0 or requests.voluntary_exits.items.len != 0 or requests.sweep_thresholds.items.len != 0) {
                 try Diagnostics.fail(diag, error.PreIzarParentRequestsNotEmpty, "parent_bid_slot={d}", .{parent_bid_slot});
             }
             const heze_requests: ForkTypes(.heze).ExecutionRequests.Type = .{
@@ -243,6 +244,10 @@ pub fn applyParentExecutionPayload(
         for (requests.voluntary_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=voluntary_exits index={d} parent_slot={d}", .{ i, parent_slot });
             try processVoluntaryExitRequest(io, config, epoch_cache, state, pq_registration_positions, request, diag);
+        }
+        for (requests.sweep_thresholds.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=sweep_thresholds index={d} parent_slot={d}", .{ i, parent_slot });
+            try processSetSweepThresholdRequest(io, epoch_cache, state, request);
         }
     }
 

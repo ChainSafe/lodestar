@@ -15,6 +15,7 @@ import {
   MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_COMMITTEES_PER_SLOT,
   MAX_PROPOSER_SLASHINGS,
+  MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
   MAX_VALIDATORS_PER_COMMITTEE,
   MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
@@ -258,6 +259,21 @@ export const VoluntaryExitRequest = new ContainerType(
   {typeName: "VoluntaryExitRequest", jsonCase: "eth2"}
 );
 
+// [New in Izar:EIP8148]
+export const SetSweepThresholdRequest = new ContainerType(
+  {
+    sourceAddress: ExecutionAddress,
+    validatorPubkey: XMSSPubkey,
+    threshold: UintNum64,
+  },
+  {typeName: "SetSweepThresholdRequest", jsonCase: "eth2"}
+);
+
+export const SweepThresholdRequests = new ProgressiveListCompositeType(SetSweepThresholdRequest, {
+  typeName: "SweepThresholdRequests",
+  limit: MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
+});
+
 export const ValidatorPreregistrationRequests = new ProgressiveListCompositeType(ValidatorPreregistrationRequest, {
   typeName: "ValidatorPreregistrationRequests",
   limit: MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
@@ -307,8 +323,9 @@ export const ExecutionRequests = new ProgressiveContainerType(
     validatorPreregistrations: ValidatorPreregistrationRequests,
     builderPreregistrations: BuilderPreregistrationRequests,
     voluntaryExits: VoluntaryExitRequests,
+    sweepThresholds: SweepThresholdRequests,
   },
-  activeFields(10),
+  activeFields(11),
   {typeName: "ExecutionRequests", jsonCase: "eth2"}
 );
 

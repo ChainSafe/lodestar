@@ -11,7 +11,7 @@ import {
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
-import {ExecutionRequests, gloas, heze, ssz} from "@lodestar/types";
+import {ExecutionRequests, gloas, heze, izar, ssz} from "@lodestar/types";
 import {fromHex, strip0xPrefix, toHex} from "@lodestar/utils";
 import {
   BLOB_BYTES,
@@ -294,6 +294,22 @@ describe("execution / engine / types", () => {
 
       expect(() => deserializeExecutionRequests(ForkName.gloas, serialized)).toThrow();
       expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
+    });
+
+    it("should reject sweep threshold requests pre-izar and deserialize them post-izar", () => {
+      const sweepThreshold = {
+        sourceAddress: new Uint8Array(20).fill(0x11),
+        validatorPubkey: new Uint8Array(40).fill(0x22),
+        threshold: 4096_000_000_000,
+      };
+      const serialized = ["0x0a" + toHex(ssz.izar.SweepThresholdRequests.serialize([sweepThreshold])).slice(2)];
+
+      const deserialized = deserializeExecutionRequests(ForkName.izar, serialized) as izar.ExecutionRequests;
+      expect(deserialized.sweepThresholds).toEqual([sweepThreshold]);
+      expect(deserialized.voluntaryExits).toEqual([]);
+      expect(serializeExecutionRequests(ForkName.izar, deserialized)).toEqual(serialized);
+
+      expect(() => deserializeExecutionRequests(ForkName.heze, serialized)).toThrow();
     });
 
     it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {

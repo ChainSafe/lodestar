@@ -136,6 +136,7 @@ export const {
   PREREGISTRATIONS_LIMIT,
   PREREGISTRATION_EXPIRY_EPOCHS,
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
+  MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
   MAX_EFFECTIVE_BALANCE_IZAR,
   PTC_SIZE_IZAR,
 } = activePreset;
@@ -383,6 +384,7 @@ export const BUILDER_PQ_REGISTRATION_REQUEST_TYPE = 0x06;
 export const VALIDATOR_PREREGISTRATION_REQUEST_TYPE = 0x07;
 export const BUILDER_PREREGISTRATION_REQUEST_TYPE = 0x08;
 export const VOLUNTARY_EXIT_REQUEST_TYPE = 0x09;
+export const SWEEP_THRESHOLD_REQUEST_TYPE = 0x0a;
 // leanXMSS sizes: a public key, the message it signs (a signing root padded with zero bytes) and a signature
 export const XMSS_PUBKEY_SIZE = 40;
 export const XMSS_MESSAGE_SIZE = 40;
