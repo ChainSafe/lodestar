@@ -176,8 +176,13 @@ fn leanvmArchiveKey(
     hasher.update(rust_triple);
     hasher.update(&.{0});
     hasher.update(rustflags);
-    // `native` is this machine's CPU, which a cache carried to another machine would not know.
-    if (std.mem.indexOf(u8, rustflags, "native") != null) hasher.update(b.graph.host.result.cpu.model.name);
+    // `native` is this machine's CPU, which a cache carried to another machine would not know. Its features too: a
+    // machine of the same model may lack some, e.g. a VM that masks AVX-512.
+    if (std.mem.indexOf(u8, rustflags, "native") != null) {
+        const cpu = b.graph.host.result.cpu;
+        hasher.update(cpu.model.name);
+        hasher.update(std.mem.asBytes(&cpu.features.ints));
+    }
     for (env) |pair| {
         hasher.update(&.{0});
         hasher.update(pair);
