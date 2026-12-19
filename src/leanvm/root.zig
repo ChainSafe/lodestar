@@ -13,16 +13,22 @@
 const std = @import("std");
 const options = @import("leanvm_options");
 const scheme = @import("xmss");
-pub const rust_allocator = @import("allocator.zig");
 
 pub const available: bool = options.leanvm_available;
 
-comptime {
-    if (available) {
-        @export(&rust_allocator.alloc, .{ .name = "lodestar_leanvm_alloc" });
-        @export(&rust_allocator.free, .{ .name = "lodestar_leanvm_free" });
+/// The allocator `xmss` gives the library. A target without the library has nothing to count.
+pub const rust_allocator = if (available) scheme.leanvm_allocator else struct {
+    pub const Stats = struct {
+        live_bytes: usize = 0,
+        retained_bytes: usize = 0,
+        reused_blocks: u64 = 0,
+        mapped_blocks: u64 = 0,
+        unmapped_blocks: u64 = 0,
+    };
+    pub fn stats() Stats {
+        return .{};
     }
-}
+};
 
 // `rust/leanvm` asserts these limits against leanVM's.
 pub const max_recursions = 16;
@@ -248,6 +254,5 @@ pub fn aggregate(inputs: Inputs, log_inv_rate: u32) Error!*Proof {
 }
 
 test {
-    _ = @import("allocator.zig");
     _ = @import("root_test.zig");
 }

@@ -14,9 +14,14 @@ const std = @import("std");
 const c = @import("constants");
 const options = @import("xmss_options");
 pub const erc8517 = @import("erc8517.zig");
+/// Rust's global allocator in `rust/leanvm`, which this module links: whatever leanVM allocates, keys, signatures
+/// and proofs alike.
+pub const leanvm_allocator = @import("leanvm_allocator.zig");
 
 comptime {
     if (!options.lean_xmss_available) @compileError("rust/leanvm is not built for this target, see build.zig");
+    @export(&leanvm_allocator.alloc, .{ .name = "lodestar_leanvm_alloc" });
+    @export(&leanvm_allocator.free, .{ .name = "lodestar_leanvm_free" });
 }
 
 pub const Seed = [32]u8;
@@ -250,5 +255,6 @@ pub fn generateInterop(bls_secret_key: *const [32]u8) Error!SecretKey {
 
 test {
     _ = @import("erc8517.zig");
+    _ = @import("leanvm_allocator.zig");
     _ = @import("root_test.zig");
 }

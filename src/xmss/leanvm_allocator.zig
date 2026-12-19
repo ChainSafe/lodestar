@@ -44,7 +44,7 @@ pub const Stats = struct {
     unmapped_blocks: u64 = 0,
 };
 
-// libc's, as the aggregate mutex in `root.zig`.
+// libc's, as the aggregate mutex of the `leanvm` module.
 var mutex: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER;
 /// The newest kept block of each class. Indexed by `Class.index`.
 var kept_blocks: [@bitSizeOf(usize)]SlotIndex = @splat(no_slot);
