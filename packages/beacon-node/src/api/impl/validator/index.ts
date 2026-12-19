@@ -1673,6 +1673,12 @@ export function getValidatorApi(
         }
       }
 
+      // [Modified in Izar] The upgrade draws the proposers of the fork epoch again from the upgraded state, which only the
+      // state dialed into Izar has
+      if (isForkPostIzar(config.getForkName(startSlot)) && !isStatePostIzar(state)) {
+        state = await getIzarStateForDuties(state, epoch);
+      }
+
       const stateEpoch = state.epoch;
       let indexes: ValidatorIndex[] = [];
 
@@ -1719,9 +1725,10 @@ export function getValidatorApi(
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
-      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead
+      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead. The proposers of the
+      // Izar fork epoch are drawn at the fork from the last block before it, as before fulu.
       let dependentRoot = proposerShufflingDecisionRoot(
-        opts?.v2 ? config.getForkName(startSlot) : ForkName.phase0,
+        opts?.v2 && epoch !== config.IZAR_FORK_EPOCH ? config.getForkName(startSlot) : ForkName.phase0,
         state,
         epoch
       );
