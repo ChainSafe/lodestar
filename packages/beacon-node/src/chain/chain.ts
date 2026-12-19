@@ -27,7 +27,6 @@ import {
   SLOTS_PER_EPOCH,
   isForkPostFulu,
   isForkPostGloas,
-  isForkPostHeze,
   isForkPostIzar,
 } from "@lodestar/params";
 import {
@@ -1306,11 +1305,12 @@ export class BeaconChain implements IBeaconChain {
       }
     }
 
-    if (isForkPostHeze(childFork) && !isForkPostHeze(parentFork)) {
+    // At a fork boundary the child's ExecutionRequests can have lists the parent's type lacks (Heze's PQ registrations,
+    // Izar's preregistrations, voluntary exits and sweep thresholds): a parent payload from before the fork has none
+    if (childFork !== parentFork) {
       return {
+        ...this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue(),
         ...parentRequests,
-        validatorPqRegistrations: [],
-        builderPqRegistrations: [],
       };
     }
     return parentRequests;
