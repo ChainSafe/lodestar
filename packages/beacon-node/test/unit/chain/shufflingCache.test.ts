@@ -1,7 +1,8 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {computeCommitteePubkeys, releaseCommitteePubkeys} from "@lodestar/native/committee-pubkeys";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {BeaconStateView, EpochShuffling} from "@lodestar/state-transition";
+import {ForkName} from "@lodestar/params";
+import {BeaconStateView, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
 import {ShufflingCache, ShufflingPromiseCancelReason} from "../../../src/chain/shufflingCache.js";
 
@@ -58,6 +59,30 @@ describe("ShufflingCache", () => {
     expect(previousSpy).not.toHaveBeenCalled();
     expect(currentSpy).not.toHaveBeenCalled();
     expect(nextSpy).not.toHaveBeenCalled();
+  });
+
+  it("processState should replace the pre-fork shuffling of the Izar fork epoch once", () => {
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [
+      {shuffling: state.epochCtx.currentShuffling, decisionRoot: currentDecisionRoot},
+    ]);
+    const izarShuffling = {...state.epochCtx.currentShuffling, activeIndices: new Uint32Array([1, 2, 3])};
+    const izarState = {
+      epoch: currentEpoch,
+      forkName: ForkName.izar,
+      fork: {previousVersion: new Uint8Array(4), currentVersion: new Uint8Array(4), epoch: currentEpoch},
+      previousDecisionRoot: state.epochCtx.previousDecisionRoot,
+      currentDecisionRoot,
+      nextDecisionRoot: state.epochCtx.nextDecisionRoot,
+      getPreviousShuffling: () => state.epochCtx.previousShuffling,
+      getCurrentShuffling: () => izarShuffling,
+      getNextShuffling: () => state.epochCtx.nextShuffling,
+    } as Partial<IBeaconStateView> as IBeaconStateView;
+    const currentSpy = vi.spyOn(izarState, "getCurrentShuffling");
+
+    shufflingCache.processState(izarState);
+    expect(shufflingCache.getSync(currentEpoch, currentDecisionRoot)).toBe(izarShuffling);
+    shufflingCache.processState(izarState);
+    expect(currentSpy).toHaveBeenCalledTimes(1);
   });
 
   it("should bound by maxSize(=1)", async () => {
