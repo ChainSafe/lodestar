@@ -809,6 +809,23 @@ describe("api/validator - produceBlockV4", () => {
     }
   });
 
+  it.each([slot, slot + 1])("rejects a slot at or before the proposer head (parent slot %i)", async (parentSlot) => {
+    modules.chain.getProposerHead.mockReturnValue({...parentBlock, slot: parentSlot});
+
+    await expect(
+      api.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: getBuilderConfig(),
+      })
+    ).rejects.toMatchObject({statusCode: 400});
+
+    expect(modules.chain.regen.getBlockSlotState).not.toHaveBeenCalled();
+  });
+
   it("rejects block production if parent block is optimistic", async () => {
     modules.chain.getProposerHead.mockReturnValue({
       ...parentBlock,
