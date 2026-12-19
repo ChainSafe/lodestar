@@ -553,13 +553,14 @@ export class BeaconChain implements IBeaconChain {
     // Global cache of validators pubkey/index mapping
     this.pubkeyCache = pubkeyCache;
     this.getXmssPubkey = getXmssPubkeyGetter(pubkeyCache);
-    // Across the fork the head state is not Izar's until an Izar block is imported, the checkpoint state of the clock
-    // epoch is, once the epoch transition into Izar ran
+    // Across the fork the head state is not Izar's until an Izar block is imported, the checkpoint state of the fork
+    // epoch is, once the epoch transition into Izar ran (onClockEpoch runs it an epoch ahead)
     xmssPubkeyIndex.setStateProvider(() => {
       const headState = this.getHeadState();
       if (isStatePostIzar(headState)) return headState;
       const head = this.forkChoice.getHead();
-      return this.regen.getCheckpointStateSync({rootHex: head.blockRoot, epoch: this.clock.currentEpoch}) ?? headState;
+      const epoch = Math.max(this.clock.currentEpoch, this.config.IZAR_FORK_EPOCH);
+      return this.regen.getCheckpointStateSync({rootHex: head.blockRoot, epoch}) ?? headState;
     });
 
     const fileDataStore = opts.nHistoricalStatesFileDataStore ?? true;
@@ -2225,6 +2226,14 @@ export class BeaconChain implements IBeaconChain {
     this.seenAggregatedAttestations.prune(epoch);
     this.seenBlockAttesters.prune(epoch);
     this.beaconProposerCache.prune(epoch);
+
+    // [New in PQ:EIP8530] Messages of the fork epoch, e.g. proposer preferences, are signed with leanXMSS keys before
+    // the head reaches the fork: dial the head into Izar an epoch ahead to learn them
+    if (epoch + 1 === this.config.IZAR_FORK_EPOCH) {
+      this.getHeadStateAtEpoch(epoch + 1, RegenCaller.precomputeEpoch)
+        .then((state) => xmssPubkeyIndex.syncFromState(state))
+        .catch((e) => this.logger.warn("Error dialing the head into Izar", {epoch}, e as Error));
+    }
   }
 
   protected onNewHead(head: ProtoBlock): void {
