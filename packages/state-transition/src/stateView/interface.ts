@@ -45,6 +45,7 @@ import {
   electra,
   fulu,
   gloas,
+  heze,
   phase0,
   rewards,
 } from "@lodestar/types";
@@ -312,6 +313,8 @@ export interface IBeaconStateViewGloas extends IBeaconStateViewFulu {
 /** Heze+ state fields — use isStatePostHeze() guard */
 export interface IBeaconStateViewHeze extends IBeaconStateViewGloas {
   forkName: ForkPostHeze;
+  validatorPqRegistrations: heze.ValidatorPQRegistrations;
+  builderPqRegistrations: heze.BuilderPQRegistrations;
 }
 
 /** Izar+ state fields, use isStatePostIzar() guard */
@@ -350,6 +353,7 @@ export type IBeaconStateViewNative = Omit<
   | "computeNewStateRoot"
   | "computeSyncCommitteeRewards"
   | "currentSyncCommitteeValidatorIndices"
+  | "builderPqRegistrations"
   | "eth1Data"
   | "executionPayloadAvailability"
   | "getBeaconCommittee"
@@ -360,6 +364,7 @@ export type IBeaconStateViewNative = Omit<
   | "processSlots"
   | "proposerLookahead"
   | "stateTransition"
+  | "validatorPqRegistrations"
   | "withParentPayloadApplied"
 > & {
   pendingDeposits: Uint8Array;
@@ -367,6 +372,8 @@ export type IBeaconStateViewNative = Omit<
   readonly currentSyncCommitteeValidatorIndices?: Uint32Array;
   pendingPartialWithdrawals: Uint8Array;
   pendingConsolidations: Uint8Array;
+  validatorPqRegistrations: Uint8Array;
+  builderPqRegistrations: Uint8Array;
   proposerLookahead: Uint32Array;
   eth1Data: phase0.Eth1Data;
   executionPayloadAvailability: {uint8Array: Uint8Array; bitLen: number};

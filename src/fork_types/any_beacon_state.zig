@@ -574,6 +574,14 @@ pub const AnyBeaconState = union(ForkSeq) {
         return self.getListField("pending_consolidations");
     }
 
+    pub fn validatorPqRegistrations(self: *AnyBeaconState) !AnyStateList("validator_pq_registrations") {
+        return self.getListField("validator_pq_registrations");
+    }
+
+    pub fn builderPqRegistrations(self: *AnyBeaconState) !AnyStateList("builder_pq_registrations") {
+        return self.getListField("builder_pq_registrations");
+    }
+
     /// Get proposer_lookahead
     pub fn proposerLookahead(self: *AnyBeaconState) !*ct.fulu.ProposerLookahead.TreeView {
         return switch (self.*) {

@@ -15,6 +15,7 @@ import {
   isStatePostElectra,
   isStatePostFulu,
   isStatePostGloas,
+  isStatePostHeze,
 } from "@lodestar/state-transition";
 import {
   BuilderIndex,
@@ -516,6 +517,42 @@ export function getBeaconStateApi({
         data: context?.returnBytes
           ? ssz.gloas.BuilderPendingWithdrawals.serialize(builderPendingWithdrawals)
           : builderPendingWithdrawals,
+        meta: {executionOptimistic, finalized, version: fork},
+      };
+    },
+
+    async getValidatorPQRegistrations({stateId}, context) {
+      const {state, executionOptimistic, finalized} = await getState(stateId);
+      const fork = state.forkName;
+
+      if (!isStatePostHeze(state)) {
+        throw new ApiError(400, `Cannot retrieve validator PQ registrations for pre-heze state fork=${fork}`);
+      }
+
+      const validatorPqRegistrations = state.validatorPqRegistrations;
+
+      return {
+        data: context?.returnBytes
+          ? ssz.heze.ValidatorPQRegistrations.serialize(validatorPqRegistrations)
+          : validatorPqRegistrations,
+        meta: {executionOptimistic, finalized, version: fork},
+      };
+    },
+
+    async getBuilderPQRegistrations({stateId}, context) {
+      const {state, executionOptimistic, finalized} = await getState(stateId);
+      const fork = state.forkName;
+
+      if (!isStatePostHeze(state)) {
+        throw new ApiError(400, `Cannot retrieve builder PQ registrations for pre-heze state fork=${fork}`);
+      }
+
+      const builderPqRegistrations = state.builderPqRegistrations;
+
+      return {
+        data: context?.returnBytes
+          ? ssz.heze.BuilderPQRegistrations.serialize(builderPqRegistrations)
+          : builderPqRegistrations,
         meta: {executionOptimistic, finalized, version: fork},
       };
     },
