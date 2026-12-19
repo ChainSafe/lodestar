@@ -534,7 +534,7 @@ export class BeaconChain implements IBeaconChain {
     this._earliestAvailableSlot = earliestAvailableSlot;
     this.custodyUpdateSlot = custodyUpdateSlot ?? 0;
 
-    this.shufflingCache = new ShufflingCache(metrics, logger, this.opts, [
+    this.shufflingCache = new ShufflingCache(metrics, logger, {...this.opts, izarForkEpoch: config.IZAR_FORK_EPOCH}, [
       {
         shuffling: anchorState.getPreviousShuffling(),
         decisionRoot: anchorState.previousDecisionRoot,
@@ -544,7 +544,8 @@ export class BeaconChain implements IBeaconChain {
         decisionRoot: anchorState.currentDecisionRoot,
       },
       {
-        shuffling: anchorState.getNextShuffling(),
+        // [New in Izar] Not the shuffling of the fork epoch if the anchor is before the upgrade
+        shuffling: anchorState.epoch + 1 === config.IZAR_FORK_EPOCH ? null : anchorState.getNextShuffling(),
         decisionRoot: anchorState.nextDecisionRoot,
       },
     ]);
@@ -1938,11 +1939,14 @@ export class BeaconChain implements IBeaconChain {
     this.shufflingCache.insertPromise(attEpoch, shufflingDependentRoot);
     const blockEpoch = computeEpochAtSlot(attHeadBlock.slot);
 
+    // [New in Izar] The upgrade changes the shuffling of the fork epoch, only a state of the fork epoch has the final one
+    const dialToAttEpoch = attEpoch === this.config.IZAR_FORK_EPOCH && blockEpoch < attEpoch;
+
     let state: IBeaconStateView;
     try {
-      if (blockEpoch < attEpoch - 1) {
+      if (dialToAttEpoch || blockEpoch < attEpoch - 1) {
         // thanks to one epoch look ahead, we don't need to dial up to attEpoch
-        const targetSlot = computeStartSlotAtEpoch(attEpoch - 1);
+        const targetSlot = computeStartSlotAtEpoch(dialToAttEpoch ? attEpoch : attEpoch - 1);
         this.metrics?.gossipAttestation.useHeadBlockStateDialedToTargetEpoch.inc({caller: regenCaller});
         state = await this.regen.getBlockSlotState(attHeadBlock, targetSlot, {dontTransferCache: true}, regenCaller);
       } else if (blockEpoch > attEpoch) {

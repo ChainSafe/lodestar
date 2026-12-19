@@ -32,6 +32,16 @@ describe("ShufflingCache", () => {
     expect(await shufflingCache.get(currentEpoch, currentDecisionRoot)).toEqual(state.epochCtx.currentShuffling);
   });
 
+  it("processState should not cache the shuffling of the Izar fork epoch from a state before the upgrade", () => {
+    const stateView = new BeaconStateView(state);
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4, izarForkEpoch: currentEpoch + 1});
+
+    shufflingCache.processState(stateView);
+
+    expect(shufflingCache.has(currentEpoch, state.epochCtx.currentDecisionRoot)).toBe(true);
+    expect(shufflingCache.has(currentEpoch + 1, state.epochCtx.nextDecisionRoot)).toBe(false);
+  });
+
   it("processState should not materialize already cached shufflings", () => {
     const stateView = new BeaconStateView(state);
     shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [

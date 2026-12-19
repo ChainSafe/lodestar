@@ -1794,7 +1794,11 @@ export function getValidatorApi(
       // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
       const pubkeys = getPubkeysForIndices(state, indices);
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
+      const shuffling =
+        (await chain.shufflingCache.get(epoch, decisionRoot)) ??
+        // [New in Izar] The cache has no shuffling of the fork epoch before a state of the fork epoch is processed, the
+        // state dialed into it has the final one
+        (epoch === config.IZAR_FORK_EPOCH && isStatePostIzar(state) ? state.getShufflingAtEpoch(epoch) : null);
       if (!shuffling) {
         throw new ApiError(
           500,
