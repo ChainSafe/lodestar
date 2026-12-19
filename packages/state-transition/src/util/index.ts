@@ -21,7 +21,6 @@ export * from "./heze.js";
 export * from "./interop.js";
 export * from "./loadState/index.js";
 export * from "./pendingDepositsLookup.js";
-export * from "./pq.js";
 export * from "./preVerifyBuilderDeposits.js";
 export * from "./proofChunks.js";
 export * from "./rootCache.js";

@@ -214,7 +214,6 @@ export async function verifyBlocksInEpoch(
       verifyBlocksSignatures(
         this.config,
         this.bls,
-        {verifier: this.pq, getXmssPubkey: this.getXmssPubkey},
         this.logger,
         this.metrics,
         preState0,

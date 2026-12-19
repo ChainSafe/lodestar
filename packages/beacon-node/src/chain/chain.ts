@@ -2104,13 +2104,11 @@ export class BeaconChain implements IBeaconChain {
     metrics.bls.pubkeyCacheSize.set(this.pubkeyCache.size);
     metrics.bls.pubkeyCacheCapacity.set(this.pubkeyCache.capacity);
     const leanvmAllocator = leanvmAllocatorStats();
-    if (leanvmAllocator !== null) {
-      metrics.leanvmAllocator.liveBytes.set(leanvmAllocator.liveBytes);
-      metrics.leanvmAllocator.retainedBytes.set(leanvmAllocator.retainedBytes);
-      metrics.leanvmAllocator.reusedBlocks.set(leanvmAllocator.reusedBlocks);
-      metrics.leanvmAllocator.mappedBlocks.set(leanvmAllocator.mappedBlocks);
-      metrics.leanvmAllocator.unmappedBlocks.set(leanvmAllocator.unmappedBlocks);
-    }
+    metrics.leanvmAllocator.liveBytes.set(leanvmAllocator.liveBytes);
+    metrics.leanvmAllocator.retainedBytes.set(leanvmAllocator.retainedBytes);
+    metrics.leanvmAllocator.reusedBlocks.set(leanvmAllocator.reusedBlocks);
+    metrics.leanvmAllocator.mappedBlocks.set(leanvmAllocator.mappedBlocks);
+    metrics.leanvmAllocator.unmappedBlocks.set(leanvmAllocator.unmappedBlocks);
 
     const headState = this.getHeadState();
     if (isStatePostElectra(headState)) {

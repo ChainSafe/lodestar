@@ -1,4 +1,5 @@
 import {beforeAll, describe, expect, it, vi} from "vitest";
+import {LEANVM_AVAILABLE} from "@lodestar/native/leanvm";
 import {XmssSecretKey} from "@lodestar/native/xmss";
 import {MIN_ATTESTATION_INCLUSION_DELAY_PQ, XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
@@ -7,13 +8,6 @@ import {InsertOutcome} from "../../../../src/chain/opPools/types.js";
 import {XMSS_CLAIM_SIZE, XMSS_SIGNED_SIZE} from "../../../../src/chain/pq/leanvm.js";
 import {PqVerifier, canonicalClaims} from "../../../../src/chain/pq/verifier.js";
 import {xmssMessage} from "../../../../src/chain/xmss.js";
-
-// Proving needs the leanVM prover of the native bindings, which not every build has
-const LEANVM_MODULE: string = "@lodestar/native/leanvm";
-const leanvmAvailable = await import(LEANVM_MODULE).then(
-  (leanvm: {LEANVM_AVAILABLE?: boolean}) => leanvm.LEANVM_AVAILABLE === true,
-  () => false
-);
 
 describe("PqVerifier", () => {
   const verifier = new PqVerifier();
@@ -37,7 +31,8 @@ describe("PqVerifier", () => {
   });
 });
 
-describe.runIf(leanvmAvailable)("PqAttestationPool", () => {
+// Proving needs the leanVM prover of the native bindings, which not every build or CPU has
+describe.runIf(LEANVM_AVAILABLE)("PqAttestationPool", () => {
   const committeeSize = 4;
   const data = ssz.phase0.AttestationData.defaultValue();
   data.slot = 9;

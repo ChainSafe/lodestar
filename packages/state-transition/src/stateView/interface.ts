@@ -358,7 +358,6 @@ export type IBeaconStateViewNative = Omit<
   | "currentSyncCommitteeValidatorIndices"
   | "eth1Data"
   | "executionPayloadAvailability"
-  | "getAggregationCommittee"
   | "getBeaconCommittee"
   | "loadOtherState"
   | "pendingConsolidations"
@@ -370,8 +369,6 @@ export type IBeaconStateViewNative = Omit<
   | "withParentPayloadApplied"
 > & {
   pendingDeposits: Uint8Array;
-  /** Izar only, absent from native addons built before pq-devnet-5 */
-  getAggregationCommittee?(slot: Slot, index: CommitteeIndex): Uint32Array;
   /** Older native addons expose indices only through currentSyncCommitteeIndexed. */
   readonly currentSyncCommitteeValidatorIndices?: Uint32Array;
   pendingPartialWithdrawals: Uint8Array;

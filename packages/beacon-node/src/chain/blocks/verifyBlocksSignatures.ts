@@ -1,5 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
-import {ForkAll, ForkPostIzar, ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkSeq} from "@lodestar/params";
 import {
   EpochShuffling,
   IBeaconStateView,
@@ -13,13 +13,6 @@ import {Metrics} from "../../metrics/metrics.js";
 import {nextEventLoop} from "../../util/eventLoop.js";
 import {IBlsVerifier} from "../bls/index.js";
 import {BlockError, BlockErrorCode} from "../errors/blockError.js";
-import {
-  IPqVerifier,
-  XmssProofSet,
-  XmssPubkeyGetter,
-  getBlockAttestationsProofSet,
-  getIndexedAttestationProofSet,
-} from "../pq/index.js";
 import {ImportBlockOpts} from "./types.js";
 
 /**
@@ -32,7 +25,6 @@ import {ImportBlockOpts} from "./types.js";
 export async function verifyBlocksSignatures(
   config: BeaconConfig,
   bls: IBlsVerifier,
-  pq: {verifier: IPqVerifier; getXmssPubkey: XmssPubkeyGetter},
   logger: Logger,
   metrics: Metrics | null,
   preState0: IBeaconStateView,
@@ -41,26 +33,9 @@ export async function verifyBlocksSignatures(
   attestationShufflingsByBlock: EpochShuffling[][],
   opts: ImportBlockOpts
 ): Promise<{verifySignaturesTime: number}> {
-  // [Modified in PQ:EIP8530] Izar signatures are leanXMSS, which the native state transition verifies. The proofs
-  // of the attestations and attester slashings of a block are leanVM proofs, verified here.
-  // TODO pq-devnet-5: if the native process_stark verifies the proof once leanVM is linked there, drop this
+  // [Modified in PQ:EIP8530] Izar signatures are leanXMSS and the attestations of a block are proven by one leanVM
+  // proof (process_stark), which the native state transition verifies
   if (blocks.length > 0 && config.getForkSeq(blocks[0].message.slot) >= ForkSeq.izar) {
-    if (!opts.validSignatures) {
-      const isValid = await Promise.all(
-        blocks.map((block, i) =>
-          verifyIzarBlockProofs(
-            config,
-            pq,
-            block as SignedBeaconBlock<ForkPostIzar>,
-            indexedAttestationsByBlock[i] as IndexedAttestation<ForkPostIzar>[]
-          ).catch(() => false)
-        )
-      );
-      const invalidIndex = isValid.indexOf(false);
-      if (invalidIndex >= 0) {
-        throw new BlockError(blocks[invalidIndex], {code: BlockErrorCode.INVALID_SIGNATURE, state: preState0});
-      }
-    }
     return {verifySignaturesTime: Date.now()};
   }
 
@@ -131,32 +106,6 @@ export async function verifyBlocksSignatures(
   }
 
   return {verifySignaturesTime};
-}
-
-/**
- * [New in PQ:EIP8530] One proof covers the signatures of every attester of an Izar block's attestations, and each
- * indexed attestation of an attester slashing carries a proof of its attesters' signatures
- */
-async function verifyIzarBlockProofs(
-  config: BeaconConfig,
-  pq: {verifier: IPqVerifier; getXmssPubkey: XmssPubkeyGetter},
-  block: SignedBeaconBlock<ForkPostIzar>,
-  indexedAttestations: IndexedAttestation<ForkPostIzar>[]
-): Promise<boolean> {
-  const {body} = block.message;
-  const proofSets: XmssProofSet[] = [
-    getBlockAttestationsProofSet(
-      config,
-      pq.getXmssPubkey,
-      body,
-      indexedAttestations.map(({attestingIndices}) => attestingIndices)
-    ),
-  ];
-  for (const {attestation1, attestation2} of body.attesterSlashings) {
-    proofSets.push(getIndexedAttestationProofSet(config, pq.getXmssPubkey, attestation1));
-    proofSets.push(getIndexedAttestationProofSet(config, pq.getXmssPubkey, attestation2));
-  }
-  return pq.verifier.verifyProofSets(proofSets);
 }
 
 type AllValidRes = {allValid: true} | {allValid: false; index: number};

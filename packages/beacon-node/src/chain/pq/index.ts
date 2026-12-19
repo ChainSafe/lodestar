@@ -173,27 +173,6 @@ export async function verifyIzarAttesterSlashingProofs(
 }
 
 /**
- * The proof set of the attestations of an Izar block: one proof covers the signatures of every attester of
- * every attestation. `attestingIndices` holds the attesters of each attestation of the block, in order.
- */
-export function getBlockAttestationsProofSet(
-  config: BeaconConfig,
-  getPubkey: XmssPubkeyGetter,
-  body: izar.BeaconBlockBody,
-  attestingIndices: ValidatorIndex[][]
-): XmssProofSet {
-  if (attestingIndices.length !== body.attestations.length) {
-    throw Error(
-      `Attesting indices of ${attestingIndices.length} attestations, the block has ${body.attestations.length}`
-    );
-  }
-  const claims = body.attestations.map((attestation, i) =>
-    getAttestationClaims(config, getPubkey, attestation.data, attestingIndices[i])
-  );
-  return {claims: Buffer.concat(claims), proof: body.proof};
-}
-
-/**
  * [New in PQ:EIP8530] The aggregators of the beacon committee at `slot` for `index`, from the head state, dialed to
  * the epoch of `slot` if the head is behind it, e.g. still before the Izar fork. Null if no state at hand holds the
  * aggregation committees of that epoch.
