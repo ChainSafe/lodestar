@@ -138,6 +138,23 @@ describe("External signer sync", () => {
     expect(validatorStore.hasVotingPubkey(localPubkey)).toBe(true);
   });
 
+  it("skips a local key returned in a different case and adds the remaining keys once", async () => {
+    await validatorStore.addSigner({type: SignerType.Local, secretKey: secretKeys[0]});
+    const logger = {...loggerVc, info: vi.fn(), warn: vi.fn()};
+    externalSignerGetKeysStub.mockResolvedValueOnce([`0x${pubkeys[0].slice(2).toUpperCase()}`, pubkeys[1], pubkeys[1]]);
+
+    pollExternalSignerPubkeys(config, logger, controller.signal, validatorStore, opts);
+    await waitForFetchInterval();
+
+    expect(validatorStore.votingPubkeys()).toEqual(pubkeys.slice(0, 2));
+    expect(validatorStore.getSigner(pubkeys[0])?.type).toBe(SignerType.Local);
+    expect(logger.warn).toHaveBeenCalledOnce();
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith("Added remote signer", {
+      pubkey: pubkeys[1],
+      url: externalSignerUrl,
+    });
+  });
+
   it("should not remove remote signer with a different url as configured external signer", async () => {
     const diffUrlPubkey = pubkeys[0];
     await validatorStore.addSigner({type: SignerType.Remote, pubkey: diffUrlPubkey, url: "http://differentSigner"});
@@ -194,6 +211,18 @@ describe("External signer sync", () => {
     });
 
     afterEach(() => testController.abort());
+
+    it("does not replace a signer when two URLs report the same new key concurrently", async () => {
+      externalSignerGetKeysStub.mockResolvedValueOnce([pubkeys[0]]).mockResolvedValueOnce([pubkeys[0]]);
+      const logger = {...loggerVc, info: vi.fn(), warn: vi.fn()};
+      pollExternalSignerPubkeys(config, logger, testController.signal, testValidatorStore, optsMultiple);
+      await waitForFetchInterval();
+
+      expect(testValidatorStore.getRemoteSignerPubkeys(externalSignerUrl1)).toEqual([pubkeys[0]]);
+      expect(testValidatorStore.getRemoteSignerPubkeys(externalSignerUrl2)).toEqual([]);
+      expect(logger.info).toHaveBeenCalledOnce();
+      expect(logger.warn).toHaveBeenCalledOnce();
+    });
 
     it("should fetch keys from multiple external signers and associate them with correct URLs", async () => {
       const signer1Pubkeys = [pubkeys[0]];

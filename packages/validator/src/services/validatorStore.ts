@@ -214,6 +214,7 @@ export class ValidatorStore {
   private readonly metrics: Metrics | null;
 
   private readonly validators = new Map<PubkeyHex, ValidatorData>();
+  private readonly pendingSigners = new Set<PubkeyHex>();
   /** Initially true because there are no validators */
   private pubkeysToDiscover: PubkeyHex[] = [];
   private readonly defaultProposerConfig: DefaultProposerConfig;
@@ -627,16 +628,27 @@ export class ValidatorStore {
       throw Error(`Invalid builderBoostFactor=${builderBoostFactor} > MAX_BUILDER_BOOST_FACTOR for pubkey=${pubkey}`);
     }
 
-    if (!this.validators.has(pubkey)) {
-      // Doppelganger registration must be done before adding validator to signers
+    if (this.hasSignerOrPending(pubkey)) {
+      return;
+    }
+
+    // Reserve the key before yielding, but keep it out of voting duties until registration succeeds.
+    this.pendingSigners.add(pubkey);
+    try {
       await this.doppelgangerService?.registerValidator(pubkey);
 
       this.pubkeysToDiscover.push(pubkey);
       this.validators.set(pubkey, {
-        signer,
+        signer: signer.type === SignerType.Remote && signer.pubkey !== pubkey ? {...signer, pubkey} : signer,
         ...proposerConfig,
       });
+    } finally {
+      this.pendingSigners.delete(pubkey);
     }
+  }
+
+  hasSignerOrPending(pubkeyHex: PubkeyHex): boolean {
+    return this.validators.has(pubkeyHex) || this.pendingSigners.has(pubkeyHex);
   }
 
   getSigner(pubkeyHex: PubkeyHex): Signer | undefined {
@@ -1253,6 +1265,6 @@ function getSignerPubkeyHex(signer: Signer): PubkeyHex {
       if (!isValidatePubkeyHex(signer.pubkey)) {
         throw Error(`Bad format in RemoteSigner.pubkey ${signer.pubkey}`);
       }
-      return signer.pubkey;
+      return signer.pubkey.toLowerCase();
   }
 }

@@ -21,9 +21,17 @@ import {
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {bellatrix, ssz} from "@lodestar/types";
-import {ValidatorProposerConfig, ValidatorStore, defaultOptions} from "../../src/services/validatorStore.js";
+import {DoppelgangerService} from "../../src/services/doppelgangerService.js";
+import {IndicesService} from "../../src/services/indices.js";
+import {
+  SignerType,
+  ValidatorProposerConfig,
+  ValidatorStore,
+  defaultOptions,
+} from "../../src/services/validatorStore.js";
 import {InvalidAttestationErrorCode, InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
+import {ClockMock} from "../utils/clock.js";
 import {getMockedLogger} from "../utils/logger.js";
 import {SlashingProtectionMock} from "../utils/slashingProtectionMock.js";
 import {initValidatorStore} from "../utils/validatorStore.js";
@@ -63,6 +71,56 @@ describe("ValidatorStore", () => {
 
   afterEach(() => {
     vi.resetAllMocks();
+  });
+
+  it("keeps the first registration when a local and remote signer race for one key", async () => {
+    const store = await initValidatorStore([], api);
+    const pubkey = toHexString(pubkeys[0]);
+    await Promise.all([
+      store.addSigner({type: SignerType.Local, secretKey: secretKeys[0]}),
+      store.addSigner({
+        type: SignerType.Remote,
+        pubkey: `0x${pubkey.slice(2).toUpperCase()}`,
+        url: "http://signer:9000",
+      }),
+    ]);
+    expect(store.votingPubkeys()).toEqual([pubkey]);
+    expect(store.getSigner(pubkey)?.type).toBe(SignerType.Local);
+  });
+
+  it("releases a pending key if doppelganger registration fails", async () => {
+    const logger = getMockedLogger();
+    const indicesService = new IndicesService(logger, api, null);
+    const slashingProtection = new SlashingProtectionMock();
+    const doppelgangerService = new DoppelgangerService(
+      logger,
+      new ClockMock(),
+      api,
+      indicesService,
+      slashingProtection,
+      vi.fn(),
+      null
+    );
+    const store = await ValidatorStore.init(
+      {
+        config: createBeaconConfig(chainConfig, ZERO_HASH),
+        indicesService,
+        slashingProtection,
+        doppelgangerService,
+        metrics: null,
+      },
+      []
+    );
+    const pubkey = toHexString(pubkeys[0]);
+    const signer = {type: SignerType.Local, secretKey: secretKeys[0]} as const;
+    vi.spyOn(doppelgangerService, "registerValidator").mockRejectedValueOnce(new Error("registration failed"));
+    const registration = store.addSigner(signer);
+    expect(store.hasSignerOrPending(pubkey)).toBe(true);
+    expect(store.hasVotingPubkey(pubkey)).toBe(false);
+    await expect(registration).rejects.toThrow("registration failed");
+    expect(store.hasSignerOrPending(pubkey)).toBe(false);
+    await store.addSigner(signer);
+    expect(store.hasVotingPubkey(pubkey)).toBe(true);
   });
 
   describe.each([false, true])("signBlock blinded=%s", (blinded) => {
