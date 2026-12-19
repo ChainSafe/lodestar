@@ -34,7 +34,12 @@
 pub const index_list = @import("index_list.zig");
 pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
+pub const identify = @import("identify/root.zig");
+pub const capabilities = @import("capabilities.zig");
 pub const Schedule = types.Schedule;
+pub const advertisement = @import("advertisement.zig");
+pub const local_state = @import("local_state.zig");
+pub const control_wire = @import("control_wire.zig");
 pub const constants = @import("constants.zig");
 pub const types = @import("types.zig");
 pub const time = @import("time.zig");
@@ -43,8 +48,12 @@ pub const quic = @import("quic/root.zig");
 pub const tls = @import("tls/root.zig");
 pub const udp = @import("udp");
 pub const protocol = @import("protocol.zig");
+pub const Router = @import("router.zig").Router;
+pub const stream_io = @import("stream_io.zig");
+pub const reqresp = @import("reqresp/root.zig");
 
 pub const Transport = @import("transport.zig").Transport;
+pub const Negotiator = @import("negotiate.zig").Negotiator;
 pub const Engine = quic.Engine;
 pub const ConnectionHandle = types.ConnectionHandle;
 pub const StreamHandle = types.StreamHandle;
@@ -58,6 +67,9 @@ pub const Multiaddr = wire.multiaddr.Multiaddr;
 pub const KeyPair = wire.keys.KeyPair;
 
 test {
+    _ = advertisement;
+    _ = local_state;
+    _ = control_wire;
     _ = constants;
     _ = types;
     _ = wire;
@@ -65,10 +77,17 @@ test {
     _ = tls;
     _ = udp;
     _ = Transport;
+    _ = Negotiator;
+    _ = stream_io;
+    _ = reqresp;
     _ = @import("wait.zig");
+    _ = Router;
     _ = @import("counting_allocator.zig");
     _ = @import("deadline_heap.zig");
     _ = index_list;
+    _ = @import("capabilities.zig");
+    _ = identify;
     _ = logging;
     _ = @import("metrics/histogram.zig");
+    _ = @import("reqresp/metrics.zig");
 }
