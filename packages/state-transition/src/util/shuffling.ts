@@ -158,11 +158,12 @@ export function getIndexedAttestation(
 
   // sort in-place
   attestingIndices.sort((a, b) => a - b);
-  return {
-    attestingIndices: attestingIndices,
-    data: data,
-    signature: attestation.signature,
-  } as IndexedAttestation<ForkAll>;
+  // From Izar an attestation carries no signature: whoever holds the proof that covers it attaches it
+  return (
+    "signature" in attestation
+      ? {attestingIndices, data, signature: attestation.signature}
+      : {attestingIndices, data, proof: new Uint8Array(0)}
+  ) as IndexedAttestation<ForkAll>;
 }
 
 /**

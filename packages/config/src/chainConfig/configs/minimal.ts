@@ -53,6 +53,12 @@ export const chainConfig: ChainConfig = {
   // GLOAS
   GLOAS_FORK_VERSION: b("0x07000001"),
   GLOAS_FORK_EPOCH: Infinity,
+  // PQ-Gasper aggregation on Izar (pq-devnet-5)
+  AGGREGATION_CUTOFF_BPS: 4000,
+  AGGREGATE_DUE_BPS_PQ: 6000,
+  AGGREGATOR_DELAY_BPS: 500,
+  X_MAX_COMMITTEE_COUNT_PER_SLOT: 4,
+  X_COMMITTEE_COUNTS: [],
   // HEZE
   HEZE_FORK_VERSION: b("0x08000001"),
   HEZE_FORK_EPOCH: Infinity,
@@ -153,7 +159,7 @@ export const chainConfig: ChainConfig = {
   MESSAGE_DOMAIN_VALID_SNAPPY: b("0x01000000"),
   // 2 subnets per node
   SUBNETS_PER_NODE: 2,
-  ATTESTATION_SUBNET_COUNT_PQ: 1,
+  ATTESTATION_SUBNET_COUNT_PQ: 16,
   SUBNETS_PER_NODE_PQ: 1,
 
   // Deneb

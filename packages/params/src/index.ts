@@ -388,6 +388,13 @@ export const XMSS_SIGNATURE_SIZE = 2264;
 /** A secret, leaf or node of a VRF tree */
 export const VRF_VALUE_SIZE = 40;
 export const VRF_TREE_DEPTH = 32;
+/** Aggregators sampled per beacon committee (PQ-Gasper) */
+export const AGGREGATORS_PER_COMMITTEE = 4;
+/** WOOF (EIP-8529): an aggregate's proof is sent in this many chunks */
+export const TOTAL_PROOF_CHUNKS = 64;
+export const PROOF_CHUNK_INCLUSION_PROOF_DEPTH = 6;
+/** `MAX_STARK_PROOF_SIZE // TOTAL_PROOF_CHUNKS`, the same in every preset */
+export const MAX_PROOF_CHUNK_SIZE = 16384;
 /** Deposits and execution layer requests name an XMSS key in a 48-byte field after this many zero bytes */
 export const XMSS_DEPOSIT_PREFIX_LENGTH = 48 - XMSS_PUBKEY_SIZE;
 export const TIMELY_SOURCE_WEIGHT_PQ = 15;

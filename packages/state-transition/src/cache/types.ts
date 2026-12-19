@@ -1,5 +1,6 @@
 import {CompositeViewDU} from "@chainsafe/ssz";
 import {
+  ForkAll,
   ForkName,
   ForkPostBellatrix,
   ForkPostElectra,

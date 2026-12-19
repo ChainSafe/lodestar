@@ -197,6 +197,11 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     SUBNETS_PER_NODE: false,
     ATTESTATION_SUBNET_COUNT_PQ: izarForkRelevant,
     SUBNETS_PER_NODE_PQ: izarForkRelevant,
+    AGGREGATION_CUTOFF_BPS: izarForkRelevant,
+    AGGREGATE_DUE_BPS_PQ: izarForkRelevant,
+    AGGREGATOR_DELAY_BPS: izarForkRelevant,
+    X_MAX_COMMITTEE_COUNT_PER_SLOT: izarForkRelevant,
+    X_COMMITTEE_COUNTS: izarForkRelevant,
     MAX_REQUEST_BLOCKS: false,
     MAX_REQUEST_BLOCKS_DENEB: false,
     MIN_EPOCHS_FOR_BLOCK_REQUESTS: false,
@@ -356,7 +361,6 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
 
     // IZAR
     MAX_EFFECTIVE_BALANCE_IZAR: izarForkRelevant,
-    UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: izarForkRelevant,
     PTC_SIZE_IZAR: izarForkRelevant,
     MAX_ATTESTATIONS_PQ: izarForkRelevant,
     MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD: izarForkRelevant,

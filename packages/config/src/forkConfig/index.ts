@@ -13,6 +13,7 @@ import {
   isForkPostBellatrix,
   isForkPostDeneb,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {Epoch, SSZTypesFor, Slot, Version, sszTypesFor} from "@lodestar/types";
 import {ChainConfig} from "../chainConfig/index.js";
@@ -260,11 +261,23 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
       }
       return this.getSlotComponentDurationMs(fork, config.ATTESTATION_DUE_BPS);
     },
-    getAggregateDueMs(fork: ForkName): number {
+    getAggregateDueMs(fork: ForkName, position = 0): number {
+      if (isForkPostIzar(fork)) {
+        return (
+          this.getSlotComponentDurationMs(fork, config.AGGREGATE_DUE_BPS_PQ) +
+          position * this.getSlotComponentDurationMs(fork, config.AGGREGATOR_DELAY_BPS)
+        );
+      }
       if (isForkPostGloas(fork)) {
         return this.getSlotComponentDurationMs(fork, config.AGGREGATE_DUE_BPS_GLOAS);
       }
       return this.getSlotComponentDurationMs(fork, config.AGGREGATE_DUE_BPS);
+    },
+    getAggregationCutoffMs(fork: ForkName, position: number): number {
+      return (
+        this.getSlotComponentDurationMs(fork, config.AGGREGATION_CUTOFF_BPS) +
+        position * this.getSlotComponentDurationMs(fork, config.AGGREGATOR_DELAY_BPS)
+      );
     },
     getSyncMessageDueMs(fork: ForkName): number {
       if (isForkPostGloas(fork)) {
