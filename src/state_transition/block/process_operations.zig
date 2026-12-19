@@ -112,7 +112,8 @@ pub fn processOperations(
         );
     }
 
-    {
+    // TODO Izar: remove voluntary exits, BLS changes and payload attestations from the block body
+    if (comptime fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=voluntary_exits index={d}", .{i});
@@ -124,7 +125,6 @@ pub fn processOperations(
         );
     }
 
-    // TODO Izar: remove them from the block body
     if (comptime fork.gte(.capella) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
@@ -137,7 +137,7 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.gte(.gloas)) {
+    if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
         for (body.inner.payload_attestations.items, 0..) |*attestation, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=payload_attestations index={d}", .{i});
             try processPayloadAttestation(fork, io, config, epoch_cache, state, attestation, opts.verify_signature, opts.diagnostics);
