@@ -70,7 +70,7 @@ pub const Negotiator = struct {
         /// Bytes read past the negotiation that belong to the selected protocol. Borrowed until
         /// `releaseReported`, so copy or consume them before then.
         leftover: []const u8,
-        /// The peer has finished sending; nothing follows `leftover`.
+        /// The peer finished or reset its side; nothing follows `leftover`.
         fin: bool,
     };
 
@@ -107,9 +107,14 @@ pub const Negotiator = struct {
         candidates_len: u8 = 0,
         candidate: u8 = 0,
         pending_result: Outcome.Result = undefined,
+        /// The peer finished or reset its side, so it will send nothing more.
         fin_seen: bool = false,
+        /// `finishSelected` is sending the final response; the negotiation is released once QUIC has
+        /// accepted it, or on failure.
         finishing_selected: bool = false,
+        /// Send progress through `out_buffer`.
         outbox: stream_io.Outbox = .{},
+        /// Holds the bytes `outbox` is sending.
         out_buffer: [outbox_capacity]u8 = undefined,
         inbox: stream_io.Inbox(inbox_capacity) = .{},
         /// On `ready` while negotiating and able to progress without a new stream event.
@@ -185,8 +190,10 @@ pub const Negotiator = struct {
         const control = options.control;
         if (timeout_ms == 0) return error.InvalidLimits;
         if (protocols.len == 0 or protocols.len > candidates_max) return error.InvalidLimits;
-        for (protocols) |protocol| _ = try multistream.Dialer.init(protocol.id);
-        const index = self.claim(control) orelse return error.NegotiationTableFull;
+        for (protocols) |protocol| {
+            if (protocol.id.len > multistream.protocol_id_length_max) return error.TooLong;
+        }
+        const index = self.findFreeOutbound(control) orelse return error.NegotiationTableFull;
         const negotiation = &self.negotiations[index];
         assert(negotiation.state == .free);
         const dialer = try multistream.Dialer.init(protocols[0].id);
@@ -409,7 +416,7 @@ pub const Negotiator = struct {
         }
     }
 
-    fn claim(self: *Negotiator, control: bool) ?usize {
+    fn findFreeOutbound(self: *Negotiator, control: bool) ?usize {
         if (!control and self.outbound_control_reserved > 0) {
             var ordinary: usize = 0;
             for (self.negotiations[0..self.outbound_max]) |*negotiation| {
