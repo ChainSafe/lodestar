@@ -43,8 +43,12 @@ export function chainConfigFromJson(json: Record<string, unknown>): ChainConfig 
   const config = {} as ChainConfig;
 
   for (const [key, alias] of Object.entries(IZAR_CONFIG_ALIASES)) {
-    if (json[key] === undefined && alias !== undefined && json[alias] !== undefined) {
+    if (alias === undefined || json[alias] === undefined) continue;
+    if (json[key] === undefined) {
       json = {...json, [key]: json[alias]};
+    } else if (String(json[key]).toLowerCase() !== String(json[alias]).toLowerCase()) {
+      // A config may carry both names, they must then agree
+      throw Error(`Config ${key} ${json[key]} differs from its alias ${alias} ${json[alias]}`);
     }
   }
 
