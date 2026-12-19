@@ -36,14 +36,15 @@ pub const Router = struct {
     pub const Error = Negotiator.Error || error{ProtocolDisabled};
     pub const Options = struct {
         capabilities: ?capability.Directional = null,
-        negotiations_max: u16 = Negotiator.negotiations_max_default,
+        /// This and the next three options are passed to the negotiator; see `Negotiator.Options`.
+        outbound_max: u16 = Negotiator.outbound_max_default,
         outbound_control_reserved: u16 = 0,
         inbound_per_connection_max: u16 = 16,
         inbound_connections: u16 = limits.connections_max_default,
 
         fn negotiation(options: Options) Negotiator.Options {
             return .{
-                .negotiations_max = options.negotiations_max,
+                .outbound_max = options.outbound_max,
                 .outbound_control_reserved = options.outbound_control_reserved,
                 .inbound_per_connection_max = options.inbound_per_connection_max,
                 .inbound_connections = options.inbound_connections,

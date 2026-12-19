@@ -385,7 +385,7 @@ test "reqresp validates headroom and cleans every allocation prefix" {
         error.InvalidLimits,
         Router.init(
             std.testing.allocator,
-            .{ .negotiations_max = 4, .outbound_control_reserved = 5 },
+            .{ .outbound_max = 4, .outbound_control_reserved = 5 },
         ),
     );
 }
@@ -400,7 +400,7 @@ test "reqresp available slots preserve admission rollback" {
         .{ .outbound_max = 4, .serving_max = 4, .forks = &.{}, .admission = try rr.Options.Admission.defaults(&policy_fixture.config(), 1) },
     );
     defer requests.deinit();
-    var router = try Router.init(std.testing.allocator, .{ .negotiations_max = 4 });
+    var router = try Router.init(std.testing.allocator, .{ .outbound_max = 4 });
     defer router.deinit();
     const size = protocol.Protocol.blocks_by_root_v2.info().response_max;
     const sinks = try std.testing.allocator.alloc(u8, 4 * size);
