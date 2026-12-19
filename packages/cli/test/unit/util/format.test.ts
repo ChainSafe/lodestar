@@ -1,5 +1,9 @@
 import {describe, expect, it} from "vitest";
-import {isValidatePubkeyHex, parseRange} from "../../../src/util/index.js";
+import {getPubkeyHexFromKeystore, isValidatePubkeyHex, parseRange} from "../../../src/util/index.js";
+
+it("normalizes keystore pubkeys for duplicate checks and persistence", () => {
+  expect(getPubkeyHexFromKeystore({pubkey: "Ab".repeat(48)})).toBe(`0x${"ab".repeat(48)}`);
+});
 
 describe("util / format / parseRange", () => {
   const testCases: {range: string; res: number[]}[] = [

@@ -165,7 +165,7 @@ export class KeymanagerApi implements Api {
         const pubkeyHex = getPubkeyHexFromKeystore(keystore);
 
         // Check for duplicates and skip keystore before decrypting
-        if (this.validator.validatorStore.hasVotingPubkey(pubkeyHex)) {
+        if (this.validator.validatorStore.hasSignerOrPending(pubkeyHex)) {
           statuses[i] = {status: ImportStatus.duplicate};
           continue;
         }
@@ -174,6 +174,11 @@ export class KeymanagerApi implements Api {
           {keystoreStr, password},
           async (secretKeyBytes: Uint8Array) => {
             const secretKey = SecretKey.fromBytes(secretKeyBytes);
+            // Another import or signer poll may have registered the key during decryption.
+            if (this.validator.validatorStore.hasSignerOrPending(secretKey.toPublicKey().toHex())) {
+              statuses[i] = {status: ImportStatus.duplicate};
+              return;
+            }
 
             // Persist the key to disk for restarts, before adding to in-memory store
             // If the keystore exist and has a lock it will throw
@@ -309,15 +314,17 @@ export class KeymanagerApi implements Api {
     // Entries that repeat a key run one after another, so each sees whether the previous import succeeded
     const importsInRequest = new Map<PubkeyHex, Promise<void>>();
 
-    const importPromises = remoteSigners.map(async ({pubkey, url}): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
+    const importPromises = remoteSigners.map(async (remote): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
+      const {pubkey: rawPubkey, url} = remote;
       try {
-        if (!isValidatePubkeyHex(pubkey)) {
-          throw new ApiError(400, `Invalid pubkey ${pubkey}`);
+        if (!isValidatePubkeyHex(rawPubkey)) {
+          throw new ApiError(400, `Invalid pubkey ${rawPubkey}`);
         }
         if (!isValidHttpUrl(url)) {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
+        const pubkey = rawPubkey.toLowerCase();
         const previousImport = importsInRequest.get(pubkey) ?? Promise.resolve();
         let settle = (): void => {};
         const thisImport = new Promise<void>((resolve) => {
@@ -329,7 +336,7 @@ export class KeymanagerApi implements Api {
           await previousImport;
 
           // Check if key exists, including a key that an earlier entry of this request imported
-          if (this.validator.validatorStore.hasVotingPubkey(pubkey)) {
+          if (this.validator.validatorStore.hasSignerOrPending(pubkey)) {
             return {status: ImportRemoteKeyStatus.duplicate};
           }
 
