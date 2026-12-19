@@ -298,7 +298,7 @@ pub const Negotiator = struct {
         };
     }
 
-    /// Retains a selected listener's existing row until a bounded final response and FIN are queued.
+    /// Keeps a selected listener's negotiation open until a bounded final response and FIN are queued.
     /// Call before releasing the outcome borrow; `bytes` are copied and may be stack-owned.
     pub fn finishSelected(self: *Negotiator, engine: *Engine, stream: StreamHandle, bytes: []const u8, now: types.Now) bool {
         if (bytes.len > outbox_capacity) return false;
