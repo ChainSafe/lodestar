@@ -166,4 +166,17 @@ describe("format", () => {
       expect(prettyPrintIndices([127, 1, 113, 3, 111, 6, 112, 24])).toBe("[1, 3, 6, 24, 111-113, 127]");
     });
   });
+
+  it("formats negative bigint values", () => {
+    const ethToWei = BigInt("1000000000000000000");
+    const maxDecimalFactor = BigInt("100000");
+
+    expect(formatBigDecimal(BigInt("-100000000000000000"), ethToWei, maxDecimalFactor)).toBe("-0.10000");
+    expect(formatBigDecimal(BigInt("-1500000000000000000"), ethToWei, maxDecimalFactor)).toBe("-1.50000");
+    expect(formatBigDecimal(BigInt("-10000000000000000"), ethToWei, maxDecimalFactor)).toBe("-0.01000");
+    expect(formatBigDecimal(BigInt("-1010000000000000000"), ethToWei, maxDecimalFactor)).toBe("-1.01000");
+    expect(formatBigDecimal(BigInt("-1"), ethToWei, maxDecimalFactor)).toBe("0.00000");
+    expect(formatBigDecimal(BigInt("1500000000000000000"), -ethToWei, maxDecimalFactor)).toBe("-1.50000");
+    expect(formatBigDecimal(BigInt("-1500000000000000000"), -ethToWei, maxDecimalFactor)).toBe("1.50000");
+  });
 });

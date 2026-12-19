@@ -33,12 +33,17 @@ export function truncBytes(root: Uint8Array | string): string {
  * Format a bigint value as a decimal string
  */
 export function formatBigDecimal(numerator: bigint, denominator: bigint, maxDecimalFactor: bigint): string {
-  const full = numerator / denominator;
-  const fraction = ((numerator - full * denominator) * maxDecimalFactor) / denominator;
+  const isNegative = (numerator < 0n) !== (denominator < 0n);
+  const absNumerator = numerator < 0n ? -numerator : numerator;
+  const absDenominator = denominator < 0n ? -denominator : denominator;
 
-  // zeros to be added post decimal are number of zeros in maxDecimalFactor - number of digits in fraction
-  const zerosPostDecimal = String(maxDecimalFactor).length - 1 - String(fraction).length;
-  return `${full}.${"0".repeat(zerosPostDecimal)}${fraction}`;
+  const full = absNumerator / absDenominator;
+  const fraction = ((absNumerator - full * absDenominator) * maxDecimalFactor) / absDenominator;
+  const decimals = String(maxDecimalFactor).length - 1;
+  const fractionStr = String(fraction).padStart(decimals, "0");
+  const sign = isNegative && (full !== 0n || fraction !== 0n) ? "-" : "";
+
+  return `${sign}${full}.${fractionStr}`;
 }
 
 // display upto 5 decimal places
