@@ -31,7 +31,8 @@ const Slot = struct {
     next: SlotIndex,
 };
 
-pub const Stats = struct {
+/// Passed by pointer from `allocator_object.zig`, a compilation of its own
+pub const Stats = extern struct {
     /// Bytes of blocks handed out and not freed.
     live_bytes: usize = 0,
     /// Bytes of freed blocks kept for reuse.
@@ -44,7 +45,7 @@ pub const Stats = struct {
     unmapped_blocks: u64 = 0,
 };
 
-// libc's, as the aggregate mutex of the `leanvm` module.
+// libc's, as the aggregate mutex in `root.zig`.
 var mutex: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER;
 /// The newest kept block of each class. Indexed by `Class.index`.
 var kept_blocks: [@bitSizeOf(usize)]SlotIndex = @splat(no_slot);

@@ -13,20 +13,22 @@
 const std = @import("std");
 const options = @import("leanvm_options");
 const scheme = @import("xmss");
+const pool_allocator = @import("allocator.zig");
 
 pub const available: bool = options.leanvm_available;
 
-/// The allocator `xmss` gives the library. A target without the library has nothing to count.
-pub const rust_allocator = if (available) scheme.leanvm_allocator else struct {
-    pub const Stats = struct {
-        live_bytes: usize = 0,
-        retained_bytes: usize = 0,
-        reused_blocks: u64 = 0,
-        mapped_blocks: u64 = 0,
-        unmapped_blocks: u64 = 0,
-    };
+extern fn lodestar_leanvm_allocator_stats(out: *pool_allocator.Stats) void;
+
+/// The allocator the library calls, which `build.zig` links with it as its own object
+pub const rust_allocator = struct {
+    pub const Stats = pool_allocator.Stats;
+
+    /// Zero on a target without the library
     pub fn stats() Stats {
-        return .{};
+        if (!available) return .{};
+        var out: Stats = undefined;
+        lodestar_leanvm_allocator_stats(&out);
+        return out;
     }
 };
 
@@ -254,5 +256,6 @@ pub fn aggregate(inputs: Inputs, log_inv_rate: u32) Error!*Proof {
 }
 
 test {
+    _ = @import("allocator.zig");
     _ = @import("root_test.zig");
 }

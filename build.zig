@@ -140,6 +140,18 @@ fn configureLeanvm(b: *std.Build, result: zbuild.BuildResult) void {
     run.addArgs(&.{ rust_triple, rustflags });
     xmss_module.addObjectFile(run.addOutputFileArg("liblodestar_leanvm.a"));
     run.addArgs(&env);
+
+    // The allocator the archive calls, see the object's root
+    const allocator_object = b.addObject(.{
+        .name = "leanvm_allocator",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/leanvm/allocator_object.zig"),
+            .target = target,
+            .optimize = xmss_module.optimize orelse .Debug,
+            .link_libc = true,
+        }),
+    });
+    xmss_module.addObject(allocator_object);
 }
 
 /// A hash of everything that determines the archive: the crate's files, which pin leanVM and the
