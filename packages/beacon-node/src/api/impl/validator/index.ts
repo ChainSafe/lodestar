@@ -39,6 +39,7 @@ import {
   BeaconBlock,
   BlindedBeaconBlock,
   BlockContents,
+  BuilderIndex,
   Bytes32,
   CommitteeIndex,
   Epoch,
@@ -287,11 +288,9 @@ export function getValidatorApi(
       throw Error(`Requested slot ${slot} is in the future`);
     }
 
-    if (msToSlot > 0) {
-      await chain.clock.waitForSlot(slot);
-    }
-
-    // else, clock already in slot or slot is in the past
+    // Also if the slot already started, the clock timer may not have fired yet. Waiting on the clock processes the
+    // slot first, so fork choice applies the votes of the previous slot before the request is served
+    await chain.clock.waitForSlot(slot);
   }
 
   /**
@@ -995,6 +994,10 @@ export function getValidatorApi(
         throw new ApiError(500, `Unknown parent block hash for proposal parent ${parentBlockRootHex}`);
       }
       const circuitBreakerActive = chain.builderCircuitBreaker.isActive(slot, parentBlock);
+      // getProposerHead recomputed the head, so the builder of the previous slot's block can be checked now
+      chain.builderCircuitBreaker.updateBans(slot);
+      const isBuilderEligible = (builderIndex: BuilderIndex): boolean =>
+        !chain.builderCircuitBreaker.isBuilderBanned(builderIndex, slot);
 
       // Fire builder API bid requests while the local payload is built, one request per entry.
       // Any entry failure yields no bid and never fails block production.
@@ -1020,7 +1023,8 @@ export function getValidatorApi(
       const builderBidExpected =
         builderConfig.builders.length > 0 ||
         (!circuitBreakerActive &&
-          chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex) !== null);
+          chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex, isBuilderEligible) !==
+            null);
 
       // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
       // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
@@ -1054,7 +1058,7 @@ export function getValidatorApi(
 
         let p2pBid: PooledExecutionPayloadBid | null = circuitBreakerActive
           ? null
-          : chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex);
+          : chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex, isBuilderEligible);
         // Discard p2p bids below the proposer's configured floor on the total payment.
         // A p2p bid's total is just its value since gossip validation enforces executionPayment=0.
         if (p2pBid !== null && BigInt(p2pBid.signedBid.message.value) < builderConfig.minBid) {
@@ -1072,6 +1076,16 @@ export function getValidatorApi(
         const candidates = (
           await Promise.all(
             builderApiBids.map(async ({url, entry, signedBid, receivedMs}): Promise<BidCandidate | null> => {
+              const {builderIndex} = signedBid.message;
+              if (!isBuilderEligible(builderIndex)) {
+                metrics?.builderCircuitBreaker.filteredBids.inc({source: "api"});
+                logger.info("Ignoring builder API bid from banned builder", {
+                  slot,
+                  builder: toPrintableUrl(url),
+                  builderIndex,
+                });
+                return null;
+              }
               try {
                 await validateBuilderApiExecutionPayloadBid(chain, signedBid, {
                   slot,
@@ -1106,11 +1120,15 @@ export function getValidatorApi(
           });
         }
 
-        if (candidates.length === 0) {
+        // A builder may have been banned while the builder API bids were validated
+        const eligibleCandidates = candidates.filter((candidate) =>
+          isBuilderEligible(candidate.signedBid.message.builderIndex)
+        );
+        if (eligibleCandidates.length === 0) {
           return null;
         }
 
-        const rankedCandidates = candidates.toSorted(compareBidCandidates);
+        const rankedCandidates = eligibleCandidates.toSorted(compareBidCandidates);
         for (const [index, candidate] of rankedCandidates.entries()) {
           logger.debug("Builder bid candidate", {
             slot,

@@ -111,11 +111,34 @@ describe("api/validator - produceBlockV4", () => {
     expect(modules.chain.executionPayloadBidPool.getBestBid).toHaveBeenCalledWith(
       slot,
       parentBlock.executionPayloadBlockHash,
-      parentBlock.blockRoot
+      parentBlock.blockRoot,
+      expect.any(Function)
     );
     expect(modules.chain.produceBlock).toHaveBeenCalledTimes(2);
     expect(block).toEqual(bidBlock);
     expect(meta.version).toBe(ForkName.gloas);
+  });
+
+  it("checks builder bans before reading the pooled p2p bid of an eligible builder", async () => {
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+    modules.chain.builderCircuitBreaker.isBuilderBanned.mockImplementation((builderIndex) => builderIndex === 42);
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
+
+    const {data: block} = await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: getBuilderConfig(),
+    });
+
+    expect(modules.chain.builderCircuitBreaker.updateBans).toHaveBeenCalledWith(slot);
+    const isEligible = modules.chain.executionPayloadBidPool.getBestBid.mock.calls[0][3];
+    expect(isEligible?.(42)).toBe(false);
+    expect(isEligible?.(7)).toBe(true);
+    expect(modules.chain.builderCircuitBreaker.isBuilderBanned).toHaveBeenCalledWith(42, slot);
+    expect(block).toEqual(engineBlock);
   });
 
   it("picks local block when local payload value is higher", async () => {
@@ -630,6 +653,86 @@ describe("api/validator - produceBlockV4", () => {
       builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
     });
 
+    expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
+    expect(block).toEqual(bidBlock);
+  });
+
+  it("ignores a builder API bid from a banned builder", async () => {
+    const builderUrl = "https://builder.example.com";
+    const entry = {
+      url: new TextEncoder().encode(builderUrl),
+      auth: ssz.gloas.SignedBuilderRequestAuth.defaultValue(),
+      builderPubkeys: [],
+      maxExecutionPayment: 0n,
+      minBid: 0n,
+      builderBoostFactor: 100n,
+    };
+    const apiBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
+    apiBid.message.value = 2;
+    apiBid.message.builderIndex = 7;
+
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+    modules.chain.builderCircuitBreaker.isBuilderBanned.mockImplementation((builderIndex) => builderIndex === 7);
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
+    modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
+      {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
+    ]);
+
+    const {data: block} = await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
+    });
+
+    expect(validateBuilderApiExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
+    expect(block).toEqual(bidBlock);
+  });
+
+  it("does not select a builder banned while builder API bids were validated", async () => {
+    const builderUrl = "https://builder.example.com";
+    const entry = {
+      url: new TextEncoder().encode(builderUrl),
+      auth: ssz.gloas.SignedBuilderRequestAuth.defaultValue(),
+      builderPubkeys: [],
+      maxExecutionPayment: 0n,
+      minBid: 0n,
+      builderBoostFactor: 100n,
+    };
+    const apiBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
+    apiBid.message.value = 2;
+    apiBid.message.builderIndex = 7;
+
+    let banned = false;
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+    modules.chain.builderCircuitBreaker.isBuilderBanned.mockImplementation(
+      (builderIndex) => banned && builderIndex === 7
+    );
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
+    modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
+      {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
+    ]);
+    vi.mocked(validateBuilderApiExecutionPayloadBid).mockImplementationOnce(async () => {
+      banned = true;
+    });
+
+    const {data: block} = await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
+    });
+
+    expect(validateBuilderApiExecutionPayloadBid).toHaveBeenCalledOnce();
     expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
     expect(block).toEqual(bidBlock);
   });

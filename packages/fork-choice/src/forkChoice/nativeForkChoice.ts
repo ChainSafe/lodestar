@@ -665,6 +665,10 @@ export class NativeForkChoice implements IForkChoice {
     return this.fcStore.justified.checkpoint;
   }
 
+  getJustifiedTotalBalanceIncrements(): number {
+    return this.fcStore.justified.totalBalance;
+  }
+
   getUnrealizedJustifiedCheckpoint(): CheckpointWithHex {
     return this.fcStore.unrealizedJustified.checkpoint;
   }

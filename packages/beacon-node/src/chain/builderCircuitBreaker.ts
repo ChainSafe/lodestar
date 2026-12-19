@@ -1,18 +1,60 @@
+import {ChainForkConfig} from "@lodestar/config";
 import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
-import {Slot} from "@lodestar/types";
+import {
+  BUILDER_INDEX_SELF_BUILD,
+  BUILDER_PAYMENT_THRESHOLD_DENOMINATOR,
+  BUILDER_PAYMENT_THRESHOLD_NUMERATOR,
+  EFFECTIVE_BALANCE_INCREMENT,
+  SLOTS_PER_EPOCH,
+} from "@lodestar/params";
+import {BuilderIndex, RootHex, Slot} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
 import {getFaultInspectionParams} from "../execution/builder/http.js";
 import {Metrics} from "../metrics/index.js";
+import {IClock} from "../util/clock.js";
+import {PayloadEnvelopeInputSource} from "./blocks/payloadEnvelopeInput/index.js";
+import {ExecutionPayloadBidPool} from "./opPools/executionPayloadBidPool.js";
+import {SeenExecutionPayloadBids} from "./seenCache/seenExecutionPayloadBids.js";
+import {SeenPayloadEnvelopeInput} from "./seenCache/seenPayloadEnvelopeInput.js";
 
 export type BuilderCircuitBreakerOpts = {
   faultInspectionWindow?: number;
   allowedFaults?: number;
+  /** Length in slots of a builder's first ban, 0 disables builder bans */
+  builderBanSlots?: number;
 };
 
 export type BuilderCircuitBreakerModules = {
+  config: ChainForkConfig;
+  clock: IClock;
   forkChoice: IForkChoice;
+  seenPayloadEnvelopeInputCache: SeenPayloadEnvelopeInput;
+  executionPayloadBidPool: ExecutionPayloadBidPool;
+  seenExecutionPayloadBids: SeenExecutionPayloadBids;
   logger: Logger;
   metrics: Metrics | null;
+};
+
+export enum BuilderBanReason {
+  missedReveal = "missed_reveal",
+  invalidPayload = "invalid_payload",
+}
+
+/** Outcome of checking whether the builder of the previous slot's block delivered its payload */
+export enum PayloadCheckResult {
+  delivered = "delivered",
+  unknownArrival = "unknown_arrival",
+  lateBlock = "late_block",
+  ptcNotAbsent = "ptc_not_absent",
+  belowQuorum = "below_quorum",
+  charged = "charged",
+}
+
+type BuilderBan = {
+  /** Offenses counted towards the ban length */
+  offenses: number;
+  /** First slot at which the builder is no longer banned */
+  bannedUntilSlot: Slot;
 };
 
 /** Four observations is the minimum useful recovery sample for the default ~25% fault budget */
@@ -24,13 +66,28 @@ const MIN_BLOCKS_TO_DEACTIVATE = 4;
  * count canonical blocks selected as EMPTY. Activate when the proportion of EMPTY blocks exceeds
  * the fault budget, and resume selecting builder bids only when the observed blocks are within
  * budget and meet the minimum recovery sample size.
+ *
+ * In addition, a builder that won a well attested block and did not deliver its payload on time, or
+ * delivered an invalid payload, is banned. Its bids are ignored on gossip and not selected for block
+ * production until the ban expires. Each offense doubles the ban length, a timely delivery resets the
+ * offense count without lifting the current ban.
  */
 export class BuilderCircuitBreaker {
   readonly faultInspectionWindow: number;
   readonly allowedFaults: number;
+  readonly banSlots: number;
+  /**
+   * Bans are capped at half of `MIN_BUILDER_WITHDRAWABILITY_DELAY`, and offenses only count together if less than
+   * the cap after the previous ban ended. A builder index can only be reused by a new builder once the previous one
+   * exited and the delay passed, so neither a ban nor the offense count ever applies to another builder.
+   */
+  readonly maxBanSlots: number;
 
   private active = false;
   private lastUpdatedSlot = -1;
+  private readonly bans = new Map<BuilderIndex, BuilderBan>();
+  /** Offending block roots and their slots, a block is only charged once */
+  private readonly chargedRoots = new Map<RootHex, Slot>();
 
   constructor(
     opts: BuilderCircuitBreakerOpts,
@@ -39,7 +96,14 @@ export class BuilderCircuitBreaker {
     const {faultInspectionWindow, allowedFaults} = getFaultInspectionParams(opts);
     this.faultInspectionWindow = faultInspectionWindow;
     this.allowedFaults = allowedFaults;
-    this.modules.logger.info("Builder circuit breaker initialized", {faultInspectionWindow, allowedFaults});
+    this.maxBanSlots = Math.floor(modules.config.MIN_BUILDER_WITHDRAWABILITY_DELAY / 2) * SLOTS_PER_EPOCH;
+    this.banSlots = Math.min(opts.builderBanSlots ?? SLOTS_PER_EPOCH, this.maxBanSlots);
+    this.modules.logger.info("Builder circuit breaker initialized", {
+      faultInspectionWindow,
+      allowedFaults,
+      banSlots: this.banSlots,
+      maxBanSlots: this.maxBanSlots,
+    });
   }
 
   /** Whether builder bids must be ignored for a block produced at clockSlot */
@@ -94,5 +158,169 @@ export class BuilderCircuitBreaker {
     } else {
       this.modules.logger.verbose("Builder circuit breaker status", {active: this.active, ...logCtx});
     }
+  }
+
+  /** Whether bids of the builder must be ignored for a block at slot */
+  isBuilderBanned(builderIndex: BuilderIndex, slot: Slot): boolean {
+    const ban = this.bans.get(builderIndex);
+    return ban !== undefined && slot < ban.bannedUntilSlot;
+  }
+
+  /**
+   * Check whether the builder of the canonical block at `clockSlot - 1` delivered its payload. Must be called
+   * after the head was recomputed during clockSlot: votes of the block's slot are applied by then, while votes
+   * of clockSlot are still queued, so the block's attestation score only holds the support of its own slot.
+   */
+  updateBans(clockSlot: Slot): void {
+    if (this.banSlots === 0) {
+      return;
+    }
+    this.prune(clockSlot);
+
+    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, logger, metrics} = this.modules;
+    if (forkChoice.getTime() !== clockSlot) {
+      return;
+    }
+
+    const slot = clockSlot - 1;
+    const block = forkChoice.getCanonicalBlockAtSlot(slot);
+    if (block === null || block.slot !== slot || this.chargedRoots.has(block.blockRoot)) {
+      return;
+    }
+    const payloadInput = seenPayloadEnvelopeInputCache.get(block.blockRoot);
+    if (payloadInput === undefined) {
+      return;
+    }
+    const builderIndex = payloadInput.getBuilderIndex();
+    if (builderIndex === BUILDER_INDEX_SELF_BUILD) {
+      return;
+    }
+
+    const logCtx = {slot, blockRoot: block.blockRoot, builderIndex};
+    if (payloadInput.hasPayloadEnvelope()) {
+      const {source, seenTimestampSec} = payloadInput.getPayloadEnvelopeSource();
+      // Only gossip and API record when the envelope arrived
+      if (source !== PayloadEnvelopeInputSource.gossip && source !== PayloadEnvelopeInputSource.api) {
+        metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.unknownArrival});
+        logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
+        return;
+      }
+      // Same cutoff as the payload attestation of this node
+      const payloadDueSec = config.getPayloadDueMs(config.getForkName(slot)) / 1000;
+      const seenSec = clock.secFromSlot(slot, seenTimestampSec);
+      if (seenSec < payloadDueSec) {
+        const ban = this.bans.get(builderIndex);
+        if (ban !== undefined) {
+          ban.offenses = 0;
+        }
+        metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.delivered});
+        logger.debug("Builder delivered payload on time", {...logCtx, seenSec});
+        return;
+      }
+    }
+
+    // An honest builder may withhold the payload of a block that was late or not the head
+    if (!block.timeliness || !block.importedTimely || forkChoice.isProposerEquivocation(block)) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.lateBlock});
+      logger.debug("Builder not charged for missing payload, block was late", logCtx);
+      return;
+    }
+    if (forkChoice.getPtcQuorum(block.blockRoot)?.payloadPresent !== false) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.ptcNotAbsent});
+      logger.debug("Builder not charged for missing payload, no PTC majority voted it absent", logCtx);
+      return;
+    }
+    const {attestationScore} = forkChoice.getAncestor(block.blockRoot, slot);
+    const quorum = this.getBuilderPaymentQuorum();
+    if (attestationScore < quorum) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.belowQuorum});
+      logger.debug("Builder not charged for missing payload, block below payment quorum", {
+        ...logCtx,
+        attestationScore,
+        quorum,
+      });
+      return;
+    }
+
+    metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.charged});
+    this.banBuilder(builderIndex, slot, block.blockRoot, BuilderBanReason.missedReveal, {attestationScore, quorum});
+  }
+
+  /**
+   * Ban a builder for the block at `slot`. The ban is counted from the offending slot and doubles with each offense
+   * up to `maxBanSlots`, its bids are removed from the pool.
+   */
+  banBuilder(
+    builderIndex: BuilderIndex,
+    slot: Slot,
+    blockRoot: RootHex,
+    reason: BuilderBanReason,
+    logCtx: Record<string, bigint> = {}
+  ): void {
+    if (this.banSlots === 0 || builderIndex === BUILDER_INDEX_SELF_BUILD || this.chargedRoots.has(blockRoot)) {
+      return;
+    }
+    const {clock, executionPayloadBidPool, seenExecutionPayloadBids, logger, metrics} = this.modules;
+
+    const ban = this.bans.get(builderIndex);
+    const offenses = ban !== undefined && slot - ban.bannedUntilSlot < this.maxBanSlots ? ban.offenses + 1 : 1;
+    const banLength = Math.min(this.banSlots * 2 ** (offenses - 1), this.maxBanSlots);
+    const bannedUntilSlot = Math.max(ban?.bannedUntilSlot ?? 0, slot + banLength);
+    if (bannedUntilSlot <= clock.currentSlot) {
+      return;
+    }
+
+    this.chargedRoots.set(blockRoot, slot);
+    this.bans.set(builderIndex, {offenses, bannedUntilSlot});
+
+    // Drop the bids of the builder and lower the highest bid value, other bids can then be accepted again
+    for (const branch of executionPayloadBidPool.removeBuilderBids(builderIndex)) {
+      const {slot: bidSlot, parentBlockHash, parentBlockRoot} = branch;
+      const bestBid = executionPayloadBidPool.getBestBid(bidSlot, parentBlockHash, parentBlockRoot);
+      seenExecutionPayloadBids.setHighestValue(
+        bidSlot,
+        parentBlockHash,
+        parentBlockRoot,
+        bestBid?.signedBid.message.value
+      );
+    }
+
+    metrics?.builderCircuitBreaker.bans.inc({reason});
+    metrics?.builderCircuitBreaker.bannedBuilders.set(this.countBannedBuilders(clock.currentSlot));
+    logger.warn("Builder banned", {builderIndex, slot, blockRoot, reason, offenses, bannedUntilSlot, ...logCtx});
+  }
+
+  private getBuilderPaymentQuorum(): bigint {
+    const perSlotBalance =
+      (BigInt(this.modules.forkChoice.getJustifiedTotalBalanceIncrements()) * BigInt(EFFECTIVE_BALANCE_INCREMENT)) /
+      BigInt(SLOTS_PER_EPOCH);
+    return (
+      (perSlotBalance * BigInt(BUILDER_PAYMENT_THRESHOLD_NUMERATOR)) / BigInt(BUILDER_PAYMENT_THRESHOLD_DENOMINATOR)
+    );
+  }
+
+  private prune(clockSlot: Slot): void {
+    for (const [builderIndex, ban] of this.bans) {
+      if (
+        ban.bannedUntilSlot <= clockSlot &&
+        (ban.offenses === 0 || clockSlot - ban.bannedUntilSlot >= this.maxBanSlots)
+      ) {
+        this.bans.delete(builderIndex);
+      }
+    }
+    for (const [blockRoot, slot] of this.chargedRoots) {
+      if (clockSlot - slot >= this.maxBanSlots) {
+        this.chargedRoots.delete(blockRoot);
+      }
+    }
+    this.modules.metrics?.builderCircuitBreaker.bannedBuilders.set(this.countBannedBuilders(clockSlot));
+  }
+
+  private countBannedBuilders(slot: Slot): number {
+    let count = 0;
+    for (const ban of this.bans.values()) {
+      if (slot < ban.bannedUntilSlot) count++;
+    }
+    return count;
   }
 }

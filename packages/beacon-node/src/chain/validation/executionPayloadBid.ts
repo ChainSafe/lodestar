@@ -164,6 +164,17 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // [IGNORE] Local policy: the builder is not banned by the builder circuit breaker. Checked before the highest
+  // value so that bids of a banned builder do not hold back the bids of other builders.
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
+    });
+  }
+
   // [IGNORE] this bid is the highest value bid seen for the tuple
   // `(bid.slot, bid.parent_block_hash, bid.parent_block_root)`.
   const highestValue = chain.seenExecutionPayloadBids.getHighestValue(bid.slot, bidParentBlockHash, bidParentBlockRoot);
@@ -419,8 +430,9 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // Repeat the bid limit and highest value checks after the awaited signature verification to prevent
-  // concurrent bids for the same tuple from all passing validation.
+  // Repeat the bid limit, ban and highest value checks after the awaited signature verification to prevent
+  // concurrent bids for the same tuple from all passing validation, and a builder banned meanwhile from
+  // raising the highest value again.
   if (
     (chain.seenExecutionPayloadBids.get(bid.slot, bid.builderIndex, bidParentBlockHash, bidParentBlockRoot)?.count ??
       0) >= bidLimit
@@ -432,6 +444,15 @@ async function validateExecutionPayloadBid(
       parentBlockRoot: bidParentBlockRoot,
       parentBlockHash: bidParentBlockHash,
       bidLimit,
+    });
+  }
+
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
     });
   }
 
