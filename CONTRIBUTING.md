@@ -132,6 +132,11 @@ Use snake_case for test filenames (`Node.zig` pairs with `node_test.zig`). Keep 
 of private internals inline; do not make declarations public solely for testing.
 The tidy check uses `git ls-files`, so stage new files before running it.
 
+Run `zig build verify -- --list` to read each invariant and its scope, or
+`zig build verify` to check them with symbolic inputs. The
+[property guide](test/verify/README.md) shows how to state a claim, set its
+bounds and replay a counterexample.
+
 For changes affecting consensus behavior, download the fixtures and generate the
 spec test sources. Do not edit generated tests directly.
 
