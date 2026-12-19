@@ -140,7 +140,7 @@ describe("chain / processHeadChange", () => {
         blockProductionCache: new Map(),
         attestationPool: prunable,
         aggregatedAttestationPool: prunable,
-        izarAttestationPool: prunable,
+        pqAttestationPool: prunable,
         proposerTracker: prunable,
         singleAttestationPool: prunable,
         syncCommitteeMessagePool: prunable,

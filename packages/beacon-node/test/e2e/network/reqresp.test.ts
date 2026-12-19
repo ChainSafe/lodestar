@@ -233,13 +233,14 @@ describe("network / reqresp", () => {
     );
   });
 
+  // By root: the by-range protocols set their own response timeout, which overrides `respTimeoutMs`
   it("should trigger a RESP_TIMEOUT error if first response is delayed", async () => {
     const respTimeoutMs = 250;
 
     const [netA, _, _0, peerIdB] = await createAndConnectPeers(
       (method) =>
         async function* onRequest() {
-          if (method === ReqRespMethod.BeaconBlocksByRange) {
+          if (method === ReqRespMethod.BeaconBlocksByRoot) {
             // Wait for too long before sending first response chunk
             await sleep(respTimeoutMs * 10, controller.signal);
             yield wrapBlockAsEncodedPayload(
@@ -252,7 +253,7 @@ describe("network / reqresp", () => {
     );
 
     await expectRejectedWithLodestarError(
-      netA.sendBeaconBlocksByRange(peerIdB, {startSlot: 0, step: 1, count: 1}),
+      netA.sendBeaconBlocksByRoot(peerIdB, [new Uint8Array(32)]),
       new RequestError({code: RequestErrorCode.RESP_TIMEOUT})
     );
   });
@@ -263,7 +264,7 @@ describe("network / reqresp", () => {
     const [netA, _, _0, peerIdB] = await createAndConnectPeers(
       (method) =>
         async function* onRequest() {
-          if (method === ReqRespMethod.BeaconBlocksByRange) {
+          if (method === ReqRespMethod.BeaconBlocksByRoot) {
             yield getEmptyEncodedPayloadSignedBeaconBlock(config);
             // Wait for too long before sending second response chunk
             await sleep(respTimeoutMs * 5, controller.signal);
@@ -274,7 +275,7 @@ describe("network / reqresp", () => {
     );
 
     await expectRejectedWithLodestarError(
-      netA.sendBeaconBlocksByRange(peerIdB, {startSlot: 0, step: 1, count: 2}),
+      netA.sendBeaconBlocksByRoot(peerIdB, [new Uint8Array(32), new Uint8Array(32).fill(1)]),
       new RequestError({code: RequestErrorCode.RESP_TIMEOUT})
     );
   });

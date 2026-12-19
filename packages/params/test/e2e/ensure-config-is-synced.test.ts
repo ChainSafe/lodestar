@@ -13,17 +13,15 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
-
-const ignoredRemotePresetFields: string[] = [
-  // Izar presets that are not implemented
-  "MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
-  "MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
-  "PREREGISTRATIONS_LIMIT",
-  "PREREGISTRATION_EXPIRY_EPOCHS",
-  "MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD",
-  "MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD",
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [
+  // pq-devnet-5: the PQ-Gasper aggregation of the consensus-specs `pq` branch, not in the Izar presets
+  "MAX_ATTESTATIONS_PQ",
+  "MAX_COMMITTEES_PER_SLOT_PQ",
+  "MAX_STARK_PROOF_SIZE",
+  "MIN_ATTESTATION_INCLUSION_DELAY_PQ",
 ];
+
+const ignoredRemotePresetFields: string[] = [];
 
 describe("Ensure config is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});
