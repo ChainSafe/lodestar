@@ -72,6 +72,7 @@ Selecting any explicit source skips persisted keys, even if the selected source 
 Every selected source contributes validators. If several sources contain the same public key, startup fails and reports the conflicting key.
 This includes a key returned by two external signers. Keep only the intended definition for each key.
 Use `validator list` with the same configuration to check the full set before starting or performing a voluntary exit.
+When combining explicit sources, specify `--pubkeys` for `validator voluntary-exit` with `--yes` or `--saveExitsPath`.
 :::
 
 ### Configuring the fee recipient address

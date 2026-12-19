@@ -18,7 +18,7 @@ import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
 import {YargsError, ensure0xPrefix, wrapError, writeFile600Perm} from "../../util/index.js";
 import {IValidatorCliArgs} from "./options.js";
-import {getSignersFromArgs} from "./signers/index.js";
+import {countExplicitSignerSources, getSignersFromArgs} from "./signers/index.js";
 
 type VoluntaryExitArgs = {
   exitEpoch?: number;
@@ -32,7 +32,7 @@ export const voluntaryExit: CliCommand<VoluntaryExitArgs, IValidatorCliArgs & Gl
 
   describe:
     "Performs a voluntary exit for a given set of validators as identified via `pubkeys`. \
-If no `pubkeys` are provided, it will exit all validators that have been imported.",
+If no `pubkeys` are provided, it will exit all loaded validators. Unattended exits with multiple explicit key sources require `--pubkeys`.",
 
   examples: [
     {
@@ -75,6 +75,10 @@ If no `pubkeys` are provided, it will exit all validators that have been importe
   },
 
   handler: async (args) => {
+    if (!args.pubkeys && (args.yes || args.saveExitsPath) && countExplicitSignerSources(args) > 1) {
+      throw new YargsError("Specify --pubkeys for unattended voluntary exits with multiple key sources");
+    }
+
     // Fetch genesisValidatorsRoot always from beacon node
     // Do not use known networks cache, it defaults to mainnet for devnets
     const {config: chainForkConfig, network} = getBeaconConfigFromArgs(args);
@@ -238,7 +242,7 @@ function selectSignersToExit(args: VoluntaryExitArgs, signers: Signer[]): Signer
     const signersByPubkey = new Map<string, Signer>(signersWithPubkey.map(({pubkey, signer}) => [pubkey, signer]));
     const selectedSigners: SignerPubkey[] = [];
 
-    for (const pubkey of args.pubkeys) {
+    for (const pubkey of new Set(args.pubkeys.map((key) => key.toLowerCase()))) {
       const signer = signersByPubkey.get(pubkey);
       if (!signer) {
         throw new YargsError(`Unknown pubkey ${pubkey}`);
