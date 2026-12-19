@@ -1,8 +1,10 @@
 import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {
+  EpochDifference,
   ForkChoiceError,
   ForkChoiceErrorCode,
+  IForkChoice,
   InvalidBlockCode,
   NotReorgedReason,
   ProtoBlock,
@@ -33,6 +35,7 @@ import {
   BeaconBlock,
   Epoch,
   IndexedAttestation,
+  RootHex,
   altair,
   capella,
   isGloasBeaconBlock,
@@ -63,6 +66,33 @@ const FORK_CHOICE_ATT_EPOCH_LIMIT = 1;
 /**
  * Whether the attestations of a block at `blockEpoch` are imported into fork choice
  */
+/**
+ * The dependent root of the attester shuffling of `epoch` on the chain of `block`: the last block before the
+ * epoch preceding it (`get_shuffling_dependent_root`)
+ */
+function getAttesterShufflingDependentRoot(forkChoice: IForkChoice, block: ProtoBlock, epoch: Epoch): RootHex {
+  const epochDifference = computeEpochAtSlot(block.slot) - (epoch - 1);
+  if (epochDifference < 0) return block.blockRoot;
+  return forkChoice.getDependentRoot(block, epochDifference as EpochDifference);
+}
+
+/**
+ * [New in PQ:EIP8530] `on_attestation` with a `block_root`: whether the including block and the target of an
+ * attestation have the same shuffling for the target epoch
+ */
+export function hasSameAttesterShuffling(
+  forkChoice: IForkChoice,
+  includingBlock: ProtoBlock,
+  target: phase0.Checkpoint
+): boolean {
+  const targetBlock = forkChoice.getBlockHexDefaultStatus(toRootHex(target.root));
+  if (targetBlock === null) return false;
+  return (
+    getAttesterShufflingDependentRoot(forkChoice, includingBlock, target.epoch) ===
+    getAttesterShufflingDependentRoot(forkChoice, targetBlock, target.epoch)
+  );
+}
+
 export function importsBlockAttestations(opts: ImportBlockOpts, blockEpoch: Epoch, currentEpoch: Epoch): boolean {
   return (
     opts.importAttestations === AttestationImportOpt.Force ||
@@ -219,8 +249,11 @@ export async function importBlock(
         // Duplicated logic from fork-choice onAttestation validation logic.
         // Attestations outside of this range will be dropped as Errors, so no need to import
         if (
-          opts.importAttestations === AttestationImportOpt.Force ||
-          (target.epoch <= currentEpoch && target.epoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)
+          (opts.importAttestations === AttestationImportOpt.Force ||
+            (target.epoch <= currentEpoch && target.epoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)) &&
+          // [New in PQ:EIP8530] an Izar attestation carries no signature: the block's proof proves its attesters
+          // under the block's committees, so its votes count only if the target has the same shuffling
+          (fork < ForkSeq.izar || hasSameAttesterShuffling(this.forkChoice, blockSummary, target))
         ) {
           this.forkChoice.onAttestation(
             indexedAttestation,

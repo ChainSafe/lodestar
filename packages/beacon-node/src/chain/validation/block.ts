@@ -3,9 +3,6 @@ import {ExecutionStatus} from "@lodestar/fork-choice";
 import {
   ForkAll,
   ForkName,
-  ForkPostIzar,
-  MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MIN_SEED_LOOKAHEAD,
   isForkPostBellatrix,
   isForkPostDeneb,
@@ -21,16 +18,7 @@ import {
   isStatePostBellatrix,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
-import {
-  BeaconBlock,
-  BeaconBlockBody,
-  RootHex,
-  SignedBeaconBlock,
-  deneb,
-  gloas,
-  isGloasBeaconBlock,
-  ssz,
-} from "@lodestar/types";
+import {BeaconBlock, RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
 import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
@@ -360,25 +348,6 @@ export async function validateGossipBlock(
   chain.seenBlockProposers.add(blockSlot, proposerIndex, blockRoot);
 
   return {skippedSlots};
-}
-
-/**
- * [New in PQ:EIP8558] `has_valid_signature_counts`: no SSZ type bounds the signatures of a block, so a block carries
- * no more attestation signatures, and no more attester slashing signatures, than a block can.
- */
-export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): boolean {
-  let attesterSlashingSignatureCount = 0;
-  for (const {attestation1, attestation2} of body.attesterSlashings) {
-    attesterSlashingSignatureCount += attestation1.attestingIndices.length + attestation2.attestingIndices.length;
-  }
-  let attestationSignatureCount = attesterSlashingSignatureCount;
-  for (const attestation of body.attestations) {
-    attestationSignatureCount += attestation.aggregationBits.getTrueBitIndexes().length;
-  }
-  return (
-    attestationSignatureCount <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK &&
-    attesterSlashingSignatureCount <= MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-  );
 }
 
 export async function verifyBlockProposerSignature(

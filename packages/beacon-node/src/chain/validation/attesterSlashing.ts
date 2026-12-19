@@ -1,20 +1,16 @@
-import {ForkAll, ForkPostIzar, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
+import {ForkAll, ForkPostIzar} from "@lodestar/params";
 import {
   assertValidAttesterSlashing,
-  computeSigningRoot,
-  createIndexedSignatureSetFromComponents,
   getAttesterSlashableIndices,
   getAttesterSlashingSignatureSets,
   isSlashableAttestationData,
   isSlashableValidator,
-  isValidIndexedAttestationIndices,
 } from "@lodestar/state-transition";
-import {AttesterSlashing, Domain, ssz} from "@lodestar/types";
+import {AttesterSlashing, Domain} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
-import {getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
-import {verifyXmssSignatureSets} from "../xmss.js";
+import {isIzarAttesterSlashing, verifyIzarAttesterSlashingProofs} from "../pq/index.js";
 
 export async function validateApiAttesterSlashing(
   chain: IBeaconChain,
@@ -42,7 +38,8 @@ export async function validateAttesterSlashing(
     attesterSlashingsDisabledAtSlot(chain.config, chain.clock.currentSlot)
   ) {
     throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.DISABLED});
-  // [Modified in PQ:EIP8558] an indexed attestation carries one signature for each attester from Izar
+  }
+  // [Modified in PQ:EIP8530] an indexed attestation carries a proof of its attesters' signatures from Izar
   if (isIzarAttesterSlashing(attesterSlashing)) {
     return validateIzarAttesterSlashing(chain, attesterSlashing);
   }
@@ -91,27 +88,16 @@ export async function validateAttesterSlashing(
   return verifiedDomains;
 }
 
-function isIzarAttesterSlashing(
-  attesterSlashing: AttesterSlashing<ForkAll>
-): attesterSlashing is AttesterSlashing<ForkPostIzar> {
-  return Array.isArray(attesterSlashing.attestation1.signature);
-}
-
+/**
+ * The checks of an Izar attester slashing, cheapest first: the proofs are checked last
+ *
+ * https://github.com/ethereum/consensus-specs/blob/4aa9b2e5dcb4062f6314ec48a780c80ff5673287/specs/_features/pq/p2p-interface.md#modified-attester_slashing
+ */
 async function validateIzarAttesterSlashing(
   chain: IBeaconChain,
   attesterSlashing: AttesterSlashing<ForkPostIzar>
 ): Promise<[Domain, Domain]> {
   const {attestation1, attestation2} = attesterSlashing;
-
-  // [New in PQ:EIP8558]
-  // [REJECT] The attester slashing carries no more signatures than a block can
-  const signatureCount = attestation1.attestingIndices.length + attestation2.attestingIndices.length;
-  if (signatureCount > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK) {
-    throw new AttesterSlashingError(GossipAction.REJECT, {
-      code: AttesterSlashingErrorCode.TOO_MANY_SIGNATURES,
-      signatureCount,
-    });
-  }
 
   // [IGNORE] At least one index in the intersection has not yet been seen
   const intersectingIndices = getAttesterSlashableIndices(attesterSlashing);
@@ -131,15 +117,25 @@ async function validateIzarAttesterSlashing(
 
   const state = chain.getHeadState();
 
-  // [REJECT] The indices of each indexed attestation are valid, sorted and unique, with one signature for each
   for (const [i, attestation] of [attestation1, attestation2].entries()) {
-    if (
-      !isValidIndexedAttestationIndices(chain.config, state.slot, state.validatorCount, attestation.attestingIndices) ||
-      attestation.signature.length !== attestation.attestingIndices.length
-    ) {
+    const indices = attestation.attestingIndices;
+    // [REJECT] All validator indices in the indexed attestation are valid
+    // [New in PQ:EIP8530] [REJECT] The indexed attestation has at least one index
+    // [New in PQ:EIP8530] [REJECT] The indexed attestation indices are sorted and unique
+    let prev = -1;
+    for (const index of indices) {
+      if (index >= state.validatorCount || index <= prev) {
+        throw new AttesterSlashingError(GossipAction.REJECT, {
+          code: AttesterSlashingErrorCode.INVALID,
+          error: Error(`AttesterSlashing attestation${i + 1} indices are invalid, unsorted or repeated`),
+        });
+      }
+      prev = index;
+    }
+    if (indices.length === 0) {
       throw new AttesterSlashingError(GossipAction.REJECT, {
         code: AttesterSlashingErrorCode.INVALID,
-        error: Error(`AttesterSlashing attestation${i} is invalid`),
+        error: Error(`AttesterSlashing attestation${i + 1} has no indices`),
       });
     }
   }
@@ -153,17 +149,16 @@ async function validateIzarAttesterSlashing(
     });
   }
 
-  // [Modified in PQ:EIP8530]
-  // [REJECT] Both indexed attestations have a valid signature of each attester
+  // [New in PQ:EIP8530] [REJECT] The stark of each indexed attestation is valid
   const currentSlot = chain.clock.currentSlot;
   const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);
-  const signatureSets = [attestation1, attestation2].flatMap((attestation, i) => {
-    const signingRoot = computeSigningRoot(ssz.phase0.AttestationDataBigint, attestation.data, verifiedDomains[i]);
-    return attestation.attestingIndices.map((index, j) =>
-      createIndexedSignatureSetFromComponents(index, signingRoot, attestation.signature[j])
-    );
-  });
-  if (!(await verifyXmssSignatureSets(chain.pubkeyCache, signatureSets))) {
+  let valid: boolean;
+  try {
+    valid = await verifyIzarAttesterSlashingProofs(chain.config, chain.pq, chain.getXmssPubkey, attesterSlashing);
+  } catch (e) {
+    throw new AttesterSlashingError(GossipAction.REJECT, {code: AttesterSlashingErrorCode.INVALID, error: e as Error});
+  }
+  if (!valid) {
     throw new AttesterSlashingError(GossipAction.REJECT, {
       code: AttesterSlashingErrorCode.INVALID_SIGNATURE,
     });

@@ -164,9 +164,9 @@ export enum AttestationErrorCode {
    */
   PRE_IZAR_TARGET_EPOCH = "ATTESTATION_ERROR_PRE_IZAR_TARGET_EPOCH",
   /**
-   * Izar: the head state no longer holds the attesting set of the attestation's target epoch
+   * [New in PQ:EIP8530] The header's proofChunksRoot does not commit to the chunks of the proof.
    */
-  TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH = "ATTESTATION_ERROR_TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH",
+  PROOF_CHUNKS_ROOT_MISMATCH = "ATTESTATION_ERROR_PROOF_CHUNKS_ROOT_MISMATCH",
 }
 
 export type AttestationErrorType =
@@ -210,7 +210,7 @@ export type AttestationErrorType =
   | {code: AttestationErrorCode.EXECUTION_PAYLOAD_OPTIMISTIC; beaconBlockRoot: RootHex}
   | {code: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID; beaconBlockRoot: RootHex}
   | {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH; targetEpoch: Epoch}
-  | {code: AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH; targetEpoch: Epoch; headEpoch: Epoch};
+  | {code: AttestationErrorCode.PROOF_CHUNKS_ROOT_MISMATCH};
 
 export class AttestationError extends GossipActionError<AttestationErrorType> {
   getMetadata(): Record<string, string | number | null> {
