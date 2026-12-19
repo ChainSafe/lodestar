@@ -1,6 +1,9 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
+import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {IBeaconStateView} from "@lodestar/state-transition";
 import {getValidatorApi} from "../../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
@@ -43,5 +46,20 @@ describe("get attester duties api impl", () => {
         "Cannot get duties for epoch more than one ahead"
       );
     });
+  });
+
+  it("should serve the duties of the Izar fork epoch only from an upgraded state", async () => {
+    const izarConfig = createChainForkConfig({...config, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1});
+    vi.useFakeTimers({now: 0});
+    modules = getApiTestModules({clock: "real", config: izarConfig, genesisTime: 0});
+    api = getValidatorApi(defaultApiOptions, modules);
+    modules.forkChoice.getHead.mockReturnValue({blockRoot: "0x01"} as ProtoBlock);
+    modules.chain.getHeadStateAtCurrentEpoch.mockResolvedValue({forkName: ForkName.heze} as IBeaconStateView);
+    modules.chain.regen.getCheckpointStateSync.mockReturnValue(null);
+
+    await expect(api.getAttesterDuties({epoch: 1, indices: [0]})).rejects.toThrow(
+      "Duties of the Izar fork epoch 1 are served once its state exists"
+    );
+    expect(modules.chain.regen.getCheckpointStateSync).toHaveBeenCalledWith({rootHex: "0x01", epoch: 1});
   });
 });
