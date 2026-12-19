@@ -38,8 +38,8 @@ function setBoostRoot(forkChoice: ForkChoice, root: RootHex): void {
 }
 
 /** Queue a not-yet-applied vote, as onAttestation would, so updateHead() computes its delta */
-function setPendingVote(forkChoice: ForkChoice, validatorIndex: ValidatorIndex, nodeIndex: number): void {
-  (forkChoice as unknown as {voteNextIndices: number[]}).voteNextIndices[validatorIndex] = nodeIndex;
+function setPendingVote(forkChoice: ForkChoice, validatorIndex: ValidatorIndex, root: RootHex): void {
+  forkChoice["addLatestMessage"](validatorIndex, parentSlot, root, PayloadStatus.PENDING);
 }
 
 /** The boost currently held by a block = the gap between its total weight and its attestation score */
@@ -111,14 +111,6 @@ function setup({
   return {forkChoice, protoArray, parentRoot, childRoot};
 }
 
-function pendingNodeIndex(protoArray: ProtoArray, root: RootHex): number {
-  const index = protoArray.nodes.findIndex(
-    (node) => node.blockRoot === root && node.payloadStatus === PayloadStatus.PENDING
-  );
-  if (index < 0) throw Error(`missing PENDING node for ${root}`);
-  return index;
-}
-
 describe("Forkchoice / shouldApplyProposerBoost", () => {
   it("withholds boost when the parent is weak, adjacent, and its proposer equivocated PTC-timely", () => {
     const {forkChoice, protoArray, childRoot} = setup({sibling: {ptcTimeliness: true}});
@@ -170,7 +162,7 @@ describe("Forkchoice / shouldApplyProposerBoost", () => {
     // pending in this very updateHead() carries it over the threshold. The boost decision must see
     // the post-delta score and apply the boost, spec get_attestation_score being vote-current.
     const {forkChoice, protoArray, parentRoot, childRoot} = setup({sibling: {ptcTimeliness: true}});
-    setPendingVote(forkChoice, 0, pendingNodeIndex(protoArray, parentRoot));
+    setPendingVote(forkChoice, 0, parentRoot);
 
     forkChoice.updateHead();
 
@@ -188,7 +180,7 @@ describe("Forkchoice / shouldApplyProposerBoost", () => {
     const {forkChoice, protoArray, parentRoot, childRoot} = setup({sibling: {ptcTimeliness: true}, store});
 
     // First head update applies the vote, as a previous slot would have
-    setPendingVote(forkChoice, 0, pendingNodeIndex(protoArray, parentRoot));
+    setPendingVote(forkChoice, 0, parentRoot);
     forkChoice.updateHead();
     expect(appliedBoost(protoArray, childRoot)).toBe(BOOST_SCORE);
 
