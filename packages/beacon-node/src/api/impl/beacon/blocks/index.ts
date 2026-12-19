@@ -1097,6 +1097,12 @@ export function getBeaconBlockApi(
       if (!payloadFinalized && fullBlock === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
+      // Until the archiver migrates a finalized block, fork choice still holds it and the hot db can still
+      // hold the FULL envelope of a payload the canonical chain built EMPTY on
+      const canonical = payloadFinalized ? chain.forkChoice.getCanonicalBlockAtSlot(slot) : null;
+      if (canonical?.blockRoot === blockRootHex && canonical.payloadStatus === PayloadStatus.EMPTY) {
+        throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
+      }
 
       let data: Uint8Array | SignedExecutionPayloadEnvelope | null;
       try {

@@ -96,6 +96,43 @@ describe("Gloas execution payload responses", () => {
     expect(payload.data).toBe(envelope);
     expect(payload.meta).toMatchObject({executionOptimistic: false, finalized: true});
   });
+
+  describe("a finalized ancestor that is not archived yet", () => {
+    beforeEach(() => {
+      const finalizedRoot = new Uint8Array(32).fill(1);
+      modules.forkChoice.getFinalizedCheckpoint.mockReturnValue({
+        epoch: 2,
+        root: finalizedRoot,
+        rootHex: toRootHex(finalizedRoot),
+      });
+      modules.chain.getCanonicalBlockAtSlot.mockResolvedValue({block, executionOptimistic: false, finalized: true});
+    });
+
+    it.each([
+      ["root", blockId],
+      ["slot", String(block.message.slot)],
+    ])("returns 404 by %s for a FULL envelope the canonical chain built EMPTY on", async (_, id) => {
+      modules.forkChoice.getCanonicalBlockAtSlot.mockReturnValue(
+        generateProtoBlock({blockRoot: blockId, slot: block.message.slot, payloadStatus: PayloadStatus.EMPTY})
+      );
+      const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+      await expect(api.getSignedExecutionPayloadEnvelope({blockId: id})).rejects.toMatchObject({statusCode: 404});
+    });
+
+    it("serves the envelope the canonical chain built FULL on", async () => {
+      modules.forkChoice.getCanonicalBlockAtSlot.mockReturnValue(
+        generateProtoBlock({blockRoot: blockId, slot: block.message.slot, payloadStatus: PayloadStatus.FULL})
+      );
+
+      const payload = await getBeaconBlockApi(defaultApiOptions, modules).getSignedExecutionPayloadEnvelope({
+        blockId: String(block.message.slot),
+      });
+
+      expect(payload.data).toBe(envelope);
+      expect(payload.meta).toMatchObject({executionOptimistic: false, finalized: true});
+    });
+  });
 });
 
 describe("payload endpoint finalized metadata", () => {
