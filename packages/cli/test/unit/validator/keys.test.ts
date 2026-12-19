@@ -30,6 +30,18 @@ describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () =>
     expect(definitions.map((def) => def.keystorePath).sort()).toEqual(toReadFilepaths.sort());
   });
 
+  it("loads a keystore only once when both its directory and file are selected", () => {
+    tmpDir = fs.mkdtempSync("cli-keystores-import-test");
+    const keystorePath = inTmp("keystore.json");
+    fs.writeFileSync(keystorePath, "{}");
+
+    const definitions = importKeystoreDefinitionsFromExternalDir({
+      keystoresPath: [tmpDir, keystorePath],
+      password: "test",
+    });
+    expect(definitions).toEqual([{keystorePath, password: "test"}]);
+  });
+
   function inTmp(filepath: string): string {
     return path.join(tmpDir, filepath);
   }

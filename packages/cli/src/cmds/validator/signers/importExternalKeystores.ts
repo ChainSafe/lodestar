@@ -17,7 +17,7 @@ export function importKeystoreDefinitionsFromExternalDir(args: {
     recursiveLookup(keystorePath, allFiles);
   }
 
-  return allFiles
+  return Array.from(new Set(allFiles))
     .filter((filepath) => isVotingKeystore(filepath))
     .map((keystorePath) => ({
       keystorePath,
