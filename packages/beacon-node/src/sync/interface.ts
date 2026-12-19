@@ -22,7 +22,10 @@ export interface IBeaconSync {
 }
 
 export enum SyncState {
-  /** No useful peers are connected */
+  /**
+   * Head is behind the clock and range sync is idle, but no connected peer confirms it is the network head or it is
+   * more than `MAX_NETWORK_HEAD_GAP_EPOCHS` behind
+   */
   Stalled = "Stalled",
   /** The node is performing a long-range sync over a finalized chain */
   SyncingFinalized = "SyncingFinalized",

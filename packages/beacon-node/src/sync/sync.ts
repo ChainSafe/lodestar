@@ -12,7 +12,7 @@ import {INetwork, NetworkEvent, NetworkEventData, PeerAction} from "../network/i
 import {ClockEvent} from "../util/clock.js";
 import {isOptimisticBlock} from "../util/forkChoice.js";
 import {PeerIdStr} from "../util/peerId.js";
-import {MIN_EPOCH_TO_START_GOSSIP} from "./constants.js";
+import {MAX_NETWORK_HEAD_GAP_EPOCHS, MIN_EPOCH_TO_START_GOSSIP} from "./constants.js";
 import {IBeaconSync, SyncChainDebugState, SyncModules, SyncState, SyncingStatus, syncStateMetric} from "./interface.js";
 import {SyncOptions} from "./options.js";
 import {RangeSync, RangeSyncEvent, RangeSyncStatus} from "./range/range.js";
@@ -32,9 +32,15 @@ export class BeaconSync implements IBeaconSync {
 
   /** For metrics only */
   private readonly peerSyncType = new Map<string, PeerSyncType>();
+  /** Last Status of each connected peer, classified against our current head in `isAtNetworkHead()` */
+  private readonly peerStatus = new Map<PeerIdStr, Status>();
   private readonly slotImportTolerance: Slot;
   /** The requested subscription state, set while a change is being applied */
   private pendingGossipSubscribed: boolean | undefined;
+  /** Sync state check scheduled by the last slot tick */
+  private slotCheck: NodeJS.Immediate | null = null;
+  /** Fast confirmation and unknown block sync wait to be resumed, they are paused together with gossip when behind */
+  private localResumeNeeded = true;
 
   constructor(opts: SyncOptions, modules: SyncModules) {
     const {config, chain, db, metrics, network, logger} = modules;
@@ -56,6 +62,7 @@ export class BeaconSync implements IBeaconSync {
       this.network.events.on(NetworkEvent.peerConnected, this.addPeer);
       this.network.events.on(NetworkEvent.peerDisconnected, this.removePeer);
       this.chain.clock.on(ClockEvent.epoch, this.onClockEpoch);
+      this.chain.clock.on(ClockEvent.slot, this.onClockSlot);
     } else {
       // test code, this is needed for Unknown block sync sim test
       this.unknownBlockSync.subscribeToNetwork();
@@ -95,6 +102,11 @@ export class BeaconSync implements IBeaconSync {
     this.network.events.off(NetworkEvent.peerConnected, this.addPeer);
     this.network.events.off(NetworkEvent.peerDisconnected, this.removePeer);
     this.chain.clock.off(ClockEvent.epoch, this.onClockEpoch);
+    this.chain.clock.off(ClockEvent.slot, this.onClockSlot);
+    if (this.slotCheck !== null) {
+      clearImmediate(this.slotCheck);
+      this.slotCheck = null;
+    }
     this.rangeSync.close();
     this.unknownBlockSync.close();
   }
@@ -177,10 +189,38 @@ export class BeaconSync implements IBeaconSync {
       case RangeSyncStatus.Head:
         return SyncState.SyncingHead;
       case RangeSyncStatus.Idle:
-        return SyncState.Stalled;
+        // Nothing to range sync from. If no peer is ahead the network has no newer blocks (outage, run of empty
+        // slots, no proposer on our side of a partition). Report Synced so duties, gossip and unknown block sync keep
+        // running and the next proposal can move the head. Same rule as Lighthouse sync manager update_sync_state,
+        // bounded so a head far behind the clock is never served
+        return currentSlot - headSlot <= MAX_NETWORK_HEAD_GAP_EPOCHS * SLOTS_PER_EPOCH && this.isAtNetworkHead()
+          ? SyncState.Synced
+          : SyncState.Stalled;
       default:
         throw new Error("Unreachable code");
     }
+  }
+
+  /**
+   * Our head is the newest we know of: no connected peer is Advanced and at least one is FullySynced.
+   * Behind peers do not count either way. They are usually syncing themselves or on a fork we cannot switch to, so
+   * they say nothing about the network head. A node restarting far behind with only such peers stays Stalled instead
+   * of serving duties on its stale head. Lighthouse requires a synced peer too.
+   */
+  private isAtNetworkHead(): boolean {
+    if (this.network.getConnectedPeerCount() === 0) {
+      return this.opts.isSingleNode === true;
+    }
+
+    // Our head may have moved since each peer's last Status (import, reorg), classify against the current one
+    const localStatus = this.chain.getStatus();
+    let hasSyncedPeer = false;
+    for (const status of this.peerStatus.values()) {
+      const syncType = getPeerSyncType(localStatus, status, this.chain.forkChoice, this.slotImportTolerance);
+      if (syncType === PeerSyncType.Advanced) return false;
+      if (syncType === PeerSyncType.FullySynced) hasSyncedPeer = true;
+    }
+    return hasSyncedPeer;
   }
 
   /** Full debug state for lodestar API */
@@ -220,6 +260,7 @@ export class BeaconSync implements IBeaconSync {
       remoteHeadRoot: toRootHex(data.status.headRoot),
     });
 
+    this.peerStatus.set(data.peer, data.status);
     // For metrics only
     this.peerSyncType.set(data.peer, syncType);
 
@@ -287,6 +328,14 @@ export class BeaconSync implements IBeaconSync {
     this.rangeSync.removePeer(data.peer);
 
     this.peerSyncType.delete(data.peer.toString());
+    this.peerStatus.delete(data.peer);
+
+    // Losing the last Advanced peer can make us Synced (range sync ignores a peerless chain with nothing left to
+    // import), resubscribe gossip right away. Losing the last FullySynced peer is left to the next epoch tick or
+    // Status, a replacement peer arriving before then does not churn gossip subscriptions
+    if (this.state === SyncState.Synced) {
+      this.updateSyncState();
+    }
   };
 
   /**
@@ -306,6 +355,7 @@ export class BeaconSync implements IBeaconSync {
         this.unknownBlockSync.subscribeToNetwork();
         this.metrics?.blockInputSync.switchNetworkSubscriptions.inc({action: "subscribed"});
       }
+      this.localResumeNeeded = false;
     }
 
     // If we stopped being synced and fallen significantly behind, stop gossip
@@ -314,6 +364,7 @@ export class BeaconSync implements IBeaconSync {
       if (syncDiff > this.slotImportTolerance * 2) {
         // Same debounce as gossip: transient blips keep the rule running, only a real gap pauses it
         this.chain.forkChoice.pauseFastConfirmation();
+        this.localResumeNeeded = true;
 
         if (this.setGossipSubscription(false)) {
           this.logger.warn("Node sync has fallen behind", {slots: syncDiff});
@@ -371,6 +422,25 @@ export class BeaconSync implements IBeaconSync {
     // If the chain gets stuck or very overloaded it could helps to resolve the situation
     // by realizing it's way behind and turning gossip off.
     this.updateSyncState();
+  };
+
+  /**
+   * Range sync can make us Synced without a peer or chain event, when a peerless chain imports its last downloaded
+   * batch or its in-flight download fails. Resubscribe gossip by the next slot, falling behind keeps the epoch tick.
+   * The check runs after the clock is done emitting: reading the state reads `clock.currentSlot`, which emits missed
+   * slots synchronously and would re-enter a clock catching up
+   */
+  private onClockSlot = (): void => {
+    this.slotCheck ??= setImmediate(() => {
+      this.slotCheck = null;
+      // Subscribed or subscribing and nothing else paused. A failed gossip unsubscribe leaves gossip subscribed with
+      // fast confirmation and unknown block sync paused
+      const gossipSubscribed = this.pendingGossipSubscribed ?? this.network.isSubscribedToGossipCoreTopics();
+      if (gossipSubscribed && !this.localResumeNeeded) return;
+      if (this.state === SyncState.Synced) {
+        this.updateSyncState();
+      }
+    });
   };
 
   private scrapeMetrics(metrics: Metrics): void {

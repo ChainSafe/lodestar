@@ -303,6 +303,27 @@ export class SyncChain {
     return this.status === SyncChainStatus.Error || this.status === SyncChainStatus.Done;
   }
 
+  /**
+   * The next batch to import is being downloaded, waits to be imported or is being imported, work that finishes without
+   * a peer. Batches are imported in order, so if that batch must be downloaded again no later batch can be imported
+   */
+  get canProgressWithoutPeers(): boolean {
+    for (const batch of this.batches.values()) {
+      switch (batch.state.status) {
+        // Already imported, waits for the next batch to be validated
+        case BatchStatus.AwaitingValidation:
+          continue;
+        case BatchStatus.Downloading:
+        case BatchStatus.AwaitingProcessing:
+        case BatchStatus.Processing:
+          return true;
+        case BatchStatus.AwaitingDownload:
+          return false;
+      }
+    }
+    return false;
+  }
+
   get peers(): number {
     return this.peerset.size;
   }
