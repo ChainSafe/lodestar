@@ -29,6 +29,7 @@ const Gindex = @import("gindex.zig").Gindex;
 const ChunkedLeaf = @import("ChunkedLeaf.zig");
 const ChunkedLeafSlab = @import("ChunkedLeafSlab.zig");
 const FreeSlotBitmap = @import("FreeSlotBitmap.zig");
+const Reservation = @import("Reservation.zig");
 const expensive_safety_checks = @import("root.zig").expensive_safety_checks;
 
 // Flat node fields (file-as-struct). Order doesn't affect SoA layout.
@@ -47,7 +48,7 @@ pub const Error = error{
     InvalidPoolCapacity,
     /// Attempt to increment the reference count beyond `max_ref_count`.
     RefCountOverflow,
-    /// The fixed-capacity pool has no free user slots.
+    /// The pool has no free user slots and cannot commit more.
     PoolExhausted,
     /// Out of memory.
     OutOfMemory,
@@ -255,15 +256,23 @@ inline fn containerStructRef(payloads: []const u64, idx: u32) *ContainerStructRe
 
 /// Stores nodes in a fixed-capacity memory pool, with reference counting.
 ///
+/// The address space for every slot is reserved at `init` and never moves. Slots are
+/// committed `commit_step` at a time as the pool fills, so an unused slot costs no memory.
+/// Committed slots are never returned to the OS.
+///
 /// Allocation takes the lowest free slot to keep active nodes close together in memory.
 pub const Pool = struct {
     page_allocator: Allocator,
     allocator: Allocator,
+    reservation: Reservation,
+    /// Every reserved slot. Only `0..committed` may be read or written.
     nodes: std.MultiArrayList(Node).Slice,
+    committed: u32,
+    /// Covers every reserved slot. Slots at or above `committed` are marked in use.
     free_slots: FreeSlotBitmap,
     /// Optional; lazily created by the first chunked leaf. A pool without chunked leaves does not pay for it.
     chunked_leaf_slab: ?ChunkedLeafSlab,
-    /// Lowest free slot, or `nodes.len` when no slot is free.
+    /// Lowest free committed slot, or `nodes.len` when none is free.
     next_free_node: Id,
     nodes_in_use: usize,
     container_structs: AllocationStats,
@@ -274,6 +283,9 @@ pub const Pool = struct {
 
     /// Largest total slot count, zero-hash sentinels included.
     pub const max_capacity: u32 = 0x7FFF_FFFF;
+
+    /// Slots committed at a time: 1 << 18 slots * 44 bytes = 11 MiB.
+    pub const commit_step: u32 = 1 << 18;
 
     pub const InitOptions = struct {
         page_allocator: Allocator = std.heap.page_allocator,
@@ -316,30 +328,38 @@ pub const Pool = struct {
             return error.InvalidPoolCapacity;
         }
 
-        var free_slots = try FreeSlotBitmap.init(opts.page_allocator, total_capacity, max_depth);
-        errdefer free_slots.deinit(opts.page_allocator);
+        var free_slots = try FreeSlotBitmap.init(total_capacity, total_capacity);
+        errdefer free_slots.deinit();
+
+        var reservation = try Reservation.init(std.MultiArrayList(Node).capacityInBytes(total_capacity));
+        errdefer reservation.deinit();
+        const list: std.MultiArrayList(Node) = .{
+            .bytes = reservation.memory.ptr,
+            .len = total_capacity,
+            .capacity = total_capacity,
+        };
 
         var pool: Pool = .{
             .page_allocator = opts.page_allocator,
             .allocator = opts.allocator,
-            .nodes = undefined,
+            .reservation = reservation,
+            .nodes = list.slice(),
+            .committed = 0,
             .free_slots = free_slots,
             .chunked_leaf_slab = null,
-            .next_free_node = @fromBackingInt(max_depth),
-            .nodes_in_use = max_depth,
+            .next_free_node = @fromBackingInt(total_capacity),
+            .nodes_in_use = 0,
             .container_structs = .{},
             .struct_container_tree_views = .{},
             .chunked_leaf_scratch = undefined,
         };
 
-        var list = std.MultiArrayList(Node).empty;
-        try list.setCapacity(opts.page_allocator, total_capacity);
-        list.len = total_capacity;
-        pool.nodes = list.slice();
-        std.debug.assert(pool.nodes.capacity == total_capacity);
+        pool.commit() catch return error.OutOfMemory;
+        std.debug.assert(pool.committed >= max_depth);
 
         // Pre-populate zero-hash sentinels at indices 0..max_depth-1.
         for (0..max_depth) |i| {
+            _ = pool.createUnsafe();
             pool.nodes.set(@intCast(i), .{
                 .payload = 0,
                 .root = getZeroHash(@intCast(i)).*,
@@ -347,10 +367,32 @@ pub const Pool = struct {
             });
         }
 
-        // Mark the user slots free. `payload`/`root` are unused for free slots.
-        @memset(pool.nodes.items(.state)[max_depth..], .free);
-
         return pool;
+    }
+
+    /// Commits the next `commit_step` slots and marks them free.
+    fn commit(self: *Pool) error{PoolExhausted}!void {
+        @branchHint(.cold);
+        const capacity: u32 = @intCast(self.nodes.len);
+        std.debug.assert(self.committed <= capacity);
+        if (self.committed == capacity) return error.PoolExhausted;
+
+        const first = self.committed;
+        const end = first + @min(commit_step, capacity - first);
+        inline for (comptime std.enums.values(std.MultiArrayList(Node).Field)) |field| {
+            const column = std.mem.sliceAsBytes(self.nodes.items(field));
+            const offset = @intFromPtr(column.ptr) - @intFromPtr(self.reservation.memory.ptr);
+            const slot_bytes = column.len / capacity;
+            self.reservation.commit(offset + first * slot_bytes, offset + end * slot_bytes) catch {
+                return error.PoolExhausted;
+            };
+        }
+
+        // `payload`/`root` are unused for free slots.
+        @memset(self.nodes.items(.state)[first..end], .free);
+        for (first..end) |slot| self.free_slots.insert(@intCast(slot));
+        self.committed = end;
+        self.next_free_node = @fromBackingInt(self.free_slots.lowest());
     }
 
     pub fn deinit(self: *Pool) void {
@@ -359,7 +401,7 @@ pub const Pool = struct {
         // pointers are heap-allocated separately and become unreachable
         // when callers tear down the pool without first unref'ing every
         // root.
-        const states = self.nodes.items(.state);
+        const states = self.nodes.items(.state)[0..self.committed];
         const payloads = self.nodes.items(.payload);
         for (states, 0..) |s, i| {
             if (s.isFree()) continue;
@@ -370,9 +412,8 @@ pub const Pool = struct {
                 else => {},
             }
         }
-        var list = self.nodes.toMultiArrayList();
-        list.deinit(self.page_allocator);
-        self.free_slots.deinit(self.page_allocator);
+        self.reservation.deinit();
+        self.free_slots.deinit();
         if (self.chunked_leaf_slab) |*slab| slab.deinit(self.page_allocator);
         self.* = undefined;
     }
@@ -381,7 +422,7 @@ pub const Pool = struct {
     pub fn getNodesInUse(self: *const Pool) usize {
         if (builtin.is_test) {
             var actual: usize = 0;
-            for (self.nodes.items(.state)) |state| {
+            for (self.nodes.items(.state)[0..self.committed]) |state| {
                 if (!state.isFree()) actual += 1;
             }
             std.debug.assert(actual == self.nodes_in_use);
@@ -389,13 +430,14 @@ pub const Pool = struct {
         return self.nodes_in_use;
     }
 
-    /// Slot counts exclude zero-hash sentinels. Reserved bytes count allocator requests.
+    /// Slot counts exclude zero-hash sentinels. Reserved bytes count the memory of committed
+    /// slots, not the address space reserved for the rest.
     pub fn memoryStats(self: *const Pool) MemoryStats {
         return .{
             .capacity = self.nodes.len - max_depth,
             .nodes_in_use = self.getNodesInUse() - max_depth,
-            .reserved_bytes = std.MultiArrayList(Node).capacityInBytes(self.nodes.capacity) +
-                self.free_slots.words.len * @sizeOf(u64),
+            .reserved_bytes = std.MultiArrayList(Node).capacityInBytes(self.committed) +
+                FreeSlotBitmap.bytesForSlots(self.committed),
             .chunked_leaf_bytes_in_use = self.chunkedLeafBytesInUse(),
             .chunked_leaf_reserved_bytes = if (self.chunked_leaf_slab) |*slab| slab.reservedBytes() else 0,
             .container_structs = self.container_structs,
@@ -407,7 +449,7 @@ pub const Pool = struct {
     inline fn createUnsafe(self: *Pool) Id {
         const n: Id = self.next_free_node;
         const idx = @backingInt(n);
-        std.debug.assert(idx < self.nodes.len);
+        std.debug.assert(idx < self.committed);
         std.debug.assert(self.nodes.items(.state)[idx].isFree());
         self.free_slots.remove(idx);
         self.next_free_node = @fromBackingInt(self.free_slots.lowest());
@@ -425,9 +467,7 @@ pub const Pool = struct {
 
     fn create(self: *Pool) error{PoolExhausted}!Id {
         std.debug.assert(@backingInt(self.next_free_node) <= self.nodes.len);
-        if (@backingInt(self.next_free_node) == self.nodes.len) {
-            return error.PoolExhausted;
-        }
+        if (@backingInt(self.next_free_node) == self.nodes.len) try self.commit();
         return self.createUnsafe();
     }
 
@@ -446,8 +486,8 @@ pub const Pool = struct {
     }
 
     pub fn createBranch(self: *Pool, left_id: Id, right_id: Id) Error!Id {
-        std.debug.assert(@backingInt(left_id) < self.nodes.len);
-        std.debug.assert(@backingInt(right_id) < self.nodes.len);
+        std.debug.assert(@backingInt(left_id) < self.committed);
+        std.debug.assert(@backingInt(right_id) < self.committed);
         std.debug.assert(!self.nodes.items(.state)[@backingInt(left_id)].isFree());
         std.debug.assert(!self.nodes.items(.state)[@backingInt(right_id)].isFree());
 
@@ -666,8 +706,10 @@ pub const Pool = struct {
         for (0..out.len) |i| {
             std.debug.assert(@backingInt(self.next_free_node) <= self.nodes.len);
             if (@backingInt(self.next_free_node) == self.nodes.len) {
-                for (out[0..i]) |node_id| self.release(node_id);
-                return error.PoolExhausted;
+                self.commit() catch |err| {
+                    for (out[0..i]) |node_id| self.release(node_id);
+                    return err;
+                };
             }
             out[i] = self.createUnsafe();
 
@@ -701,7 +743,7 @@ pub const Pool = struct {
 
         for (0..out.len) |i| {
             const idx = @backingInt(out[i]);
-            std.debug.assert(idx < self.nodes.len);
+            std.debug.assert(idx < self.committed);
 
             // Acquire both child refs BEFORE writing parent metadata. If
             // `refUnsafe(right)` fails we mustn't leave the parent slot in
@@ -722,7 +764,7 @@ pub const Pool = struct {
     }
 
     pub fn ref(self: *Pool, node_id: Id) Error!void {
-        if (@backingInt(node_id) >= self.nodes.len) return;
+        if (@backingInt(node_id) >= self.committed) return;
         if (self.nodes.items(.state)[@backingInt(node_id)].isFree()) return;
         try self.refUnsafe(node_id);
     }
@@ -761,7 +803,7 @@ pub const Pool = struct {
             };
 
             // Continue if the node is out of bounds.
-            if (@backingInt(id) >= self.nodes.len) {
+            if (@backingInt(id) >= self.committed) {
                 current = null;
                 continue;
             }
@@ -856,7 +898,7 @@ pub const Id = enum(u32) {
         const payloads = pool.nodes.items(.payload);
 
         // Each uncached branch contributes at most two child visits, including shared subtrees.
-        var remaining_visits = 2 * @as(u64, pool.nodes.len) + 1;
+        var remaining_visits = 2 * @as(u64, pool.committed) + 1;
         while (remaining_visits > 0) : (remaining_visits -= 1) {
             const idx = @backingInt(current);
             switch (states[idx].kind()) {
@@ -975,7 +1017,7 @@ pub const Id = enum(u32) {
         var depth: usize = 0;
         var current = node_id;
 
-        var remaining_visits = 2 * @as(u64, pool.nodes.len) + 1;
+        var remaining_visits = 2 * @as(u64, pool.committed) + 1;
         while (remaining_visits > 0) : (remaining_visits -= 1) {
             const states = pool.nodes.items(.state);
             const roots = pool.nodes.items(.root);
