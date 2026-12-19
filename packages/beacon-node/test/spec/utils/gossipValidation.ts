@@ -30,7 +30,7 @@ import {
   createCachedBeaconState,
   isExecutionStateType,
 } from "@lodestar/state-transition";
-import {RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
+import {AttesterSlashing, RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
 import {fromHex, loadYaml, toHex, toRootHex} from "@lodestar/utils";
 import {
   BlockInputColumns,
@@ -518,7 +518,7 @@ export async function runGossipValidationTest(
           continue;
         }
 
-        const postState = computePostState(parentState, signedBlock, fork);
+        const postState = computePostState(parentState, signedBlock as SignedBeaconBlock, fork);
 
         if (blockEntry.failed) {
           // payload_status === "VALID" (filtered above)
@@ -770,7 +770,9 @@ async function validateMessageForTopic(
     }
 
     case GossipType.attester_slashing: {
-      const slashing = rejectOnInvalidSerializedBytes(() => sszTypesFor(fork).AttesterSlashing.deserialize(bytes));
+      const slashing = rejectOnInvalidSerializedBytes(
+        () => sszTypesFor(fork).AttesterSlashing.deserialize(bytes) as AttesterSlashing
+      );
       const verifiedDomains = await validateGossipAttesterSlashing(chain, slashing);
       // Mirror gossip handler: insert into opPool + fork choice
       chain.opPool.insertAttesterSlashing(fork, slashing, verifiedDomains);

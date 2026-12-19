@@ -1,7 +1,7 @@
 import {PeerId} from "@libp2p/interface";
 import {Libp2p} from "libp2p";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {ForkName, ForkSeq, GENESIS_EPOCH} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, GENESIS_EPOCH} from "@lodestar/params";
 import {
   Encoding,
   ProtocolDescriptor,
@@ -194,16 +194,19 @@ export class ReqRespBeaconNode extends ReqResp {
     );
   }
 
-  async sendMetadata(peerId: PeerId): Promise<Metadata> {
+  async sendMetadata(peerId: PeerId): Promise<Metadata<ForkAll>> {
     return collectExactOneTyped(
       this.sendReqRespRequest(
         peerId,
         ReqRespMethod.Metadata,
-        this.currentRegisteredFork >= ForkSeq.fulu
-          ? [Version.V3]
-          : this.currentRegisteredFork >= ForkSeq.altair
-            ? [Version.V3, Version.V2]
-            : [Version.V2, Version.V1],
+        // V3 stays a fallback from Izar for peers that do not serve V4 yet
+        this.currentRegisteredFork >= ForkSeq.izar
+          ? [Version.V4, Version.V3]
+          : this.currentRegisteredFork >= ForkSeq.fulu
+            ? [Version.V3]
+            : this.currentRegisteredFork >= ForkSeq.altair
+              ? [Version.V3, Version.V2]
+              : [Version.V2, Version.V1],
         null
       ),
       responseSszTypeByMethod[ReqRespMethod.Metadata]
@@ -248,7 +251,8 @@ export class ReqRespBeaconNode extends ReqResp {
       );
     }
 
-    if (ForkSeq[fork] >= ForkSeq.altair && !this.disableLightClientServer) {
+    // [Modified in PQ:EIP8390] the light client protocol is removed with the sync committees
+    if (ForkSeq[fork] >= ForkSeq.altair && ForkSeq[fork] < ForkSeq.izar && !this.disableLightClientServer) {
       // Should be okay to enable before altair, but for consistency only enable afterwards
       protocolsAtFork.push(
         [protocols.LightClientBootstrap(fork, this.config), this.getHandler(ReqRespMethod.LightClientBootstrap)],
@@ -289,6 +293,11 @@ export class ReqRespBeaconNode extends ReqResp {
           this.getHandler(ReqRespMethod.DataColumnSidecarsByRange),
         ]
       );
+    }
+
+    if (ForkSeq[fork] >= ForkSeq.izar) {
+      // [New in PQ:EIP8390]
+      protocolsAtFork.push([protocols.MetadataV4(fork, this.config), this.onMetadata.bind(this)]);
     }
 
     if (ForkSeq[fork] >= ForkSeq.gloas) {

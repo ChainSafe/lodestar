@@ -37,7 +37,8 @@ export type MetadataOpts = {
 export type MetadataModules = {
   networkConfig: NetworkConfig;
   logger: Logger;
-  onSetValue: (key: string, value: Uint8Array) => void;
+  /** Sets an ENR key, or deletes it if `value` is null */
+  onSetValue: (key: string, value: Uint8Array | null) => void;
 };
 
 /**
@@ -46,7 +47,7 @@ export type MetadataModules = {
  * https://github.com/ethereum/consensus-specs/blob/v1.1.10/specs/phase0/p2p-interface.md#metadata
  */
 export class MetadataController {
-  private onSetValue: (key: string, value: Uint8Array) => void;
+  private onSetValue: (key: string, value: Uint8Array | null) => void;
   private networkConfig: NetworkConfig;
   private logger: Logger;
   private metadata: fulu.Metadata;
@@ -77,13 +78,7 @@ export class MetadataController {
 
     this.onSetValue(ENRKey.attnets, ssz.phase0.AttestationSubnets.serialize(this.metadata.attnets));
 
-    const config = this.networkConfig.config;
-
-    if (config.getForkSeq(computeStartSlotAtEpoch(currentEpoch)) >= ForkSeq.altair) {
-      // Only persist syncnets if altair fork is already activated. If currentFork is altair but head is phase0
-      // adding syncnets to the ENR is not a problem, we will just have a useless field for a few hours.
-      this.onSetValue(ENRKey.syncnets, ssz.altair.SyncSubnets.serialize(this.metadata.syncnets));
-    }
+    this.updateSyncnetsField(currentEpoch);
 
     // Set CGC regardless of fork. It may be useful to clients before Fulu, and will be ignored otherwise.
     this.onSetValue(ENRKey.cgc, serializeCgc(this.metadata.custodyGroupCount));
@@ -130,6 +125,22 @@ export class MetadataController {
   /** Consumers that need the phase0.Metadata type can just ignore the .syncnets property */
   get json(): fulu.Metadata {
     return this.metadata;
+  }
+
+  /**
+   * Only persist syncnets if altair fork is already activated. If currentFork is altair but head is phase0
+   * adding syncnets to the ENR is not a problem, we will just have a useless field for a few hours.
+   *
+   * MUST be called with the clock epoch on start and on the Izar fork transition
+   */
+  updateSyncnetsField(epoch: Epoch): void {
+    const forkSeq = this.networkConfig.config.getForkSeq(computeStartSlotAtEpoch(epoch));
+    if (forkSeq >= ForkSeq.izar) {
+      // [Modified in PQ:EIP8390] sync committees are removed and with them the syncnets field
+      this.onSetValue(ENRKey.syncnets, null);
+    } else if (forkSeq >= ForkSeq.altair) {
+      this.onSetValue(ENRKey.syncnets, ssz.altair.SyncSubnets.serialize(this.metadata.syncnets));
+    }
   }
 
   /**

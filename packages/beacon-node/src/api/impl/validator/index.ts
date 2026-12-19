@@ -2,6 +2,7 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ExecutionStatus, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {
+  ATTESTATION_SUBNET_COUNT,
   BUILDER_INDEX_SELF_BUILD,
   ForkName,
   ForkPostBellatrix,
@@ -20,6 +21,7 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -1143,6 +1145,9 @@ export function getValidatorApi(
       // downstream consumers share a single state: the un-applied `parentState` (for `computeNewStateRoot`)
       // and the applied `parentStateWithPayload` (for attestation scoring and execution-payload prep).
       // Not awaited, the race below covers it and both blocks are produced from it
+      const orbitProposal = isForkPostIzar(fork)
+        ? chain.orbitTelemetry?.proposal(slot, parentBlockRootHex, () => chain.getHeadState().getBeaconProposer(slot))
+        : undefined;
       const baseAttrsPromise = (async () => {
         const parentState = await chain.regen.getBlockSlotState(
           parentBlock,
@@ -1150,6 +1155,7 @@ export function getValidatorApi(
           {dontTransferCache: true},
           RegenCaller.produceBlock
         );
+        orbitProposal?.setProposer(parentState);
         // Fetch the parent's execution requests once here and thread them via blockAttributes: they are
         // used both to apply the parent payload below and as the block's `parentExecutionRequests` field
         // (so both are guaranteed consistent). Only needed when building on FULL; empty parent has none.
@@ -1165,6 +1171,7 @@ export function getValidatorApi(
             : parentState;
 
         const commonBlockBodyPromise = chain.produceCommonBlockBody({
+          orbitProposal,
           slot,
           parentBlock,
           randaoReveal,
@@ -1335,11 +1342,12 @@ export function getValidatorApi(
       if (bestResult === null || bestResult.status !== "fulfilled") {
         const engineReason = engineResult.status === "rejected" ? engineResult.reason : engineResult.status;
         const bidReason = bidBlockResult.status === "rejected" ? bidBlockResult.reason : bidBlockResult.status;
-        logger.error("Block production failed", {
-          ...logCtx,
-          engineReason: String(engineReason),
-          bidReason: String(bidReason),
-        });
+        logger.error(
+          "Block production failed",
+          {...logCtx, engineReason: String(engineReason), bidReason: String(bidReason)},
+          engineReason instanceof Error ? engineReason : undefined
+        );
+        orbitProposal?.close();
         throw Error(`Block production failed: engine=${String(engineReason)} builder=${String(bidReason)}`);
       }
 
@@ -1351,6 +1359,7 @@ export function getValidatorApi(
       metrics?.blockProductionExecutionPayloadValue.observe({source}, Number(formatWeiToEth(executionPayloadValue)));
 
       const blockRoot = toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block));
+      orbitProposal?.close(blockRoot);
       logger.verbose("Produced block", {
         ...logCtx,
         executionPayloadValue: prettyWeiToEth(executionPayloadValue),
@@ -2064,7 +2073,13 @@ export function getValidatorApi(
       await network.prepareBeaconCommitteeSubnets(
         subscriptions.map(({validatorIndex, slot, isAggregator, committeesAtSlot, committeeIndex}) => ({
           validatorIndex: validatorIndex,
-          subnet: computeSubnetForCommitteesAtSlot(slot, committeesAtSlot, committeeIndex),
+          // [Modified in PQ:EIP8558] One attestation subnet from Izar
+          subnet: computeSubnetForCommitteesAtSlot(
+            slot,
+            committeesAtSlot,
+            committeeIndex,
+            isForkPostIzar(config.getForkName(slot)) ? config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT
+          ),
           slot: slot,
           isAggregator: isAggregator,
         }))

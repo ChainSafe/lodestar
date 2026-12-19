@@ -24,6 +24,7 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {
+  BeaconBlockBody,
   ProducedBlockSource,
   RootHex,
   SignedBeaconBlock,
@@ -227,8 +228,10 @@ export function getBeaconBlockApi(
       case routes.beacon.BroadcastValidation.consensus: {
         // check if this beacon node produced the block else run validations
         if (!blockLocallyProduced) {
+          const verifications = chain.orbitTelemetry?.verifications([blockForImport], chain.clTelemetry);
           const parentBlock = chain.forkChoice.getBlockDefaultStatus(signedBlock.message.parentRoot);
           if (parentBlock === null) {
+            verifications?.get(blockForImport)?.close("not_reached");
             chain.emitter.emit(ChainEvent.blockUnknownParent, {
               blockInput: blockForImport,
               peer: IDENTITY_PEER_ID,
@@ -247,13 +250,21 @@ export function getBeaconBlockApi(
           }
 
           try {
-            await verifyBlocksInEpoch.call(chain as BeaconChain, parentBlock, [blockForImport], null, {
-              ...opts,
-              verifyOnly: true,
-              skipVerifyExecutionPayload: true,
-              seenTimestampSec,
-            });
+            await verifyBlocksInEpoch.call(
+              chain as BeaconChain,
+              parentBlock,
+              [blockForImport],
+              null,
+              {
+                ...opts,
+                verifyOnly: true,
+                skipVerifyExecutionPayload: true,
+                seenTimestampSec,
+              },
+              verifications
+            );
           } catch (error) {
+            verifications?.get(blockForImport)?.close("not_reached");
             chain.logger.error("Consensus checks failed while publishing the block", valLogMeta, error as Error);
             chain.persistInvalidSszValue(
               chain.config.getForkTypes(slot).SignedBeaconBlock,
@@ -353,6 +364,7 @@ export function getBeaconBlockApi(
       }
     }
 
+    chain.clTelemetry?.noteSubmission(signedBlock, blockRoot, blockLocallyProduced);
     const publishPromises = [
       // Send the block, regardless of whether or not it is valid. The API
       // specification is very clear that this is the desired behavior.
@@ -962,6 +974,7 @@ export function getBeaconBlockApi(
         dataColumns: dataColumnSidecars.length,
       });
 
+      chain.clTelemetry?.noteSubmission(signedExecutionPayloadEnvelope, null, cachedGloasResult !== undefined);
       const publishPromises = [
         // Gossip the signed execution payload envelope first
         () => network.publishSignedExecutionPayloadEnvelope(signedExecutionPayloadEnvelope),
@@ -1194,7 +1207,7 @@ export function getBeaconBlockApi(
               const kzgProof = await kzg.asyncComputeBlobKzgProof(blob, kzgCommitment);
               const kzgCommitmentInclusionProof = computePreFuluKzgCommitmentsInclusionProof(
                 fork,
-                block.message.body,
+                block.message.body as BeaconBlockBody,
                 index
               );
               compTimer?.();

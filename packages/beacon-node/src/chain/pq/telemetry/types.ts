@@ -1,0 +1,89 @@
+export const SCHEMA_VERSION = "eth.telemetry/0.6";
+
+export enum OrbitEvent {
+  context = "eth.orbit.context",
+  proposalAttempt = "eth.orbit.proposal_attempt",
+  blockVerification = "eth.orbit.block_verification",
+}
+
+/**
+ * The events of the `cl` family, of blocks, payload envelopes and individual attestations:
+ * https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887e8869c4a4c8415082b25b15324648a5e/spec/cl.md
+ */
+export enum ClEvent {
+  context = "eth.cl.context",
+  objectPublication = "eth.cl.object_publication",
+  objectReceived = "eth.cl.object_received",
+  objectProcessed = "eth.cl.object_processed",
+  objectStage = "eth.cl.object_stage",
+  attestationSubscription = "eth.cl.attestation_subscription",
+}
+
+export type TelemetryEvent = ClEvent | OrbitEvent;
+
+/** A family of events `--telemetry-events` selects */
+export type TelemetryFamily = "cl" | "cl-attestation" | "orbit";
+
+/** Why a record this process made is not delivered */
+export type DropReason = "queue_full" | "export_failed" | "shutdown";
+
+export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
+export type Missing<R extends string> = {missing: R};
+export type Point = TimePoint | Missing<"not_reached" | "not_exposed" | "not_applicable">;
+export const NOT_EXPOSED: Point = {missing: "not_exposed"};
+export const NOT_REACHED: Point = {missing: "not_reached"};
+export const NOT_APPLICABLE: Point = {missing: "not_applicable"};
+export type Ref = {process_id: string; id: string};
+/** A gossip message of the `cl` family, by the topic it is on and its message id */
+export type Message = {topic: string; gossip_id: string};
+/**
+ * What the queue an attempt was submitted to made of it. Every gossip queue of this node takes what
+ * it is given, so an attempt is accepted or its submission is unknown: a later eviction to make
+ * room is not observed.
+ */
+export type Admission = {outcome: "accepted"; at: Missing<"not_exposed">} | {outcome: "unknown"};
+export const ADMISSION_ACCEPTED: Admission = {outcome: "accepted", at: {missing: "not_exposed"}};
+export const ADMISSION_UNKNOWN: Admission = {outcome: "unknown"};
+
+/** The summary of an attempt or a publication, closed with what came of it, at its expiry, or on shutdown */
+export type Closed = {at: TimePoint; cause: "resolved" | "expired" | "interrupted"};
+
+/**
+ * What came of a publish: refused on this node before the network was called (`local`), or what the
+ * call returned (`network`). `pending` when the call has not returned, `unknown` when it is not known
+ * whether it was made.
+ */
+export type PublicationResult =
+  | {outcome: "pending" | "unknown"}
+  | {outcome: "accepted"; stage: "network"; at: TimePoint; reason: "none" | "accepted_zero_recipients"}
+  | {outcome: "duplicate_suppressed"; stage: "network"; at: TimePoint; reason: "duplicate"}
+  | {outcome: "failed"; stage: "local" | "network"; at: TimePoint; reason: "encode_error" | "no_peers" | "other"};
+
+export type RecordData = Record<string, unknown>;
+
+export type TelemetryRecord = {
+  schema_version: typeof SCHEMA_VERSION;
+  event_name: TelemetryEvent;
+  node_id: string;
+  service_name: string;
+  process_id: string;
+  event_seq: number;
+  context_id: string;
+  timestamp_unix_ns: string;
+  mode: "production";
+  data: RecordData;
+};
+
+/** Takes the records of a process to their collector. It never blocks or throws. */
+export interface PqTelemetryExporter {
+  export(record: TelemetryRecord): void;
+  close(): Promise<void>;
+}
+
+/** Told of one publish to the network: when it is asked for, and what comes of it */
+export interface PqPublishObserver {
+  requested(topic: string, data: Uint8Array): void;
+  returned(recipients: number): void;
+  /** With what the publish threw. Without `requested` before it, the message could not be serialized. */
+  failed(e: unknown): void;
+}

@@ -902,7 +902,7 @@ fn runBenchmark(
         }, .{ .hooks = hooks });
     }
 
-    if (comptime fork.gte(.altair)) {
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         try bench.addParam("participation_flags", &ProcessParticipationFlagUpdatesBench(fork){}, .{ .hooks = hooks });
     }
 

@@ -329,6 +329,8 @@ export declare class BeaconStateView {
   canBuilderCoverBid(builderIndex: number, bidAmount: number): boolean;
   getBuilderBidLimit(builderIndex: number): number;
   getEpochPTCs(epoch: number): Uint32Array[];
+  /** The attesting set of an epoch from Izar: its core in rank order and its orbit sorted by index */
+  getAttestingSet(epoch: number): {core: Uint32Array; orbit: Uint32Array; orbitCandidateCount: number};
   getPayloadTimelinessCommittee(slot: number): Uint32Array;
   getIndicesInPayloadTimelinessCommittee(validatorIndex: number, slot: number): number[];
   /** Clone this view and apply serialized Gloas ExecutionRequests from the full parent. */
@@ -495,6 +497,9 @@ declare const bindings: {
 };
 
 export default bindings;
+
+export * from "./vrf.js";
+export * from "./xmss.js";
 
 export interface SyncCommitteeRewardsBlock {
   slot: number;

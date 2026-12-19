@@ -5,6 +5,8 @@ const observeEpochTransitionStep = metrics.observeEpochTransitionStep;
 const time = @import("time");
 const processBuilderPendingPayments = @import("process_builder_pending_payments.zig").processBuilderPendingPayments;
 const processPtcWindow = @import("process_ptc_window.zig").processPtcWindow;
+const processPreregistrationExpiry = @import("process_preregistration_expiry.zig").processPreregistrationExpiry;
+const processAggregationCommitteeWindow = @import("process_aggregation_committee_window.zig").processAggregationCommitteeWindow;
 
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -131,6 +133,7 @@ pub fn processEpoch(
         try observeEpochTransitionStep(.{ .step = .process_participation_flag_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
+    // [Modified in PQ:EIP8390] Izar removes the sync committees
     if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         timer = time.start(io);
         step = "process_sync_committee_updates";
@@ -149,5 +152,13 @@ pub fn processEpoch(
         step = "process_ptc_window";
         try processPtcWindow(fork, allocator, io, epoch_cache, state, cache);
         try observeEpochTransitionStep(.{ .step = .process_ptc_window }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
+    }
+    if (comptime fork.gte(.izar)) {
+        // [New in PQ:EIP8530]
+        step = "process_aggregation_committee_window";
+        try processAggregationCommitteeWindow(fork, allocator, io, epoch_cache, state, cache);
+        // [New in Izar:EIP8205]
+        step = "process_preregistration_expiry";
+        try processPreregistrationExpiry(allocator, state);
     }
 }

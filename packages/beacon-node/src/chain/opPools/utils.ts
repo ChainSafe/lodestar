@@ -1,7 +1,7 @@
 import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
 import {DbBatch, Id, Repository} from "@lodestar/db";
 import {Signature} from "@lodestar/native/blst";
-import {BLS_WITHDRAWAL_PREFIX, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkSeq} from "@lodestar/params";
+import {BLS_WITHDRAWAL_PREFIX, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkAll, ForkSeq} from "@lodestar/params";
 import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
@@ -23,7 +23,7 @@ export function getProposerSlashingSignatureDomain(
 export function getAttesterSlashingSignatureDomains(
   config: BeaconConfig,
   stateSlot: Slot,
-  slashing: AttesterSlashing
+  slashing: AttesterSlashing<ForkAll>
 ): [Domain, Domain] {
   return [
     config.getDomain(

@@ -19,6 +19,7 @@ import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
   type ForkPostFulu,
   type ForkPostGloas,
   GENESIS_SLOT,
@@ -26,6 +27,7 @@ import {
   isForkPostFulu,
   isForkPostGloas,
   isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   EffectiveBalanceIncrements,
@@ -110,6 +112,7 @@ import {
   AttestationPool,
   DeferredVoluntaryExitPool,
   ExecutionPayloadBidPool,
+  IzarAttestationPool,
   OpPool,
   PayloadAttestationPool,
   ProposerPreferencesPool,
@@ -118,6 +121,15 @@ import {
   SyncContributionAndProofPool,
 } from "./opPools/index.js";
 import {IChainOptions} from "./options.js";
+import {
+  ClTelemetry,
+  OrbitTelemetry,
+  OtlpPqTelemetryExporter,
+  TelemetrySession,
+  VoteTelemetry,
+  allVoteSlotPositions,
+  readOtlpEnv,
+} from "./pq/telemetry/index.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
 import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
 import {AssembledBlockType, BlockType, ProduceResult} from "./produceBlock/index.js";
@@ -207,12 +219,17 @@ export class BeaconChain implements IBeaconChain {
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
+  readonly izarAttestationPool = new IzarAttestationPool();
   readonly proposerTracker: ProposerTracker;
   /**
    * Head state epoch and decision root of its next epoch proposers when local proposals were last refreshed. The root
    * alone is not enough: a reorg onto a branch without blocks in a whole epoch keeps the root but moves the epoch
    */
   private localProposalsKey: string | null = null;
+  readonly telemetry: TelemetrySession | null = null;
+  readonly clTelemetry: ClTelemetry | null = null;
+  readonly attestationTelemetry: VoteTelemetry | null = null;
+  readonly orbitTelemetry: OrbitTelemetry | null = null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
@@ -352,6 +369,49 @@ export class BeaconChain implements IBeaconChain {
     this.metrics = metrics;
     this.validatorMonitor = validatorMonitor;
     this.genesisTime = anchorState.genesisTime;
+    const telemetryFamilies = (opts.telemetry?.families ?? []).filter(
+      (family) => family !== "orbit" || config.IZAR_FORK_EPOCH !== Infinity
+    );
+    if (opts.telemetry && telemetryFamilies.length > 0) {
+      const otlpEnv = readOtlpEnv();
+      const telemetryMetrics = metrics?.pqTelemetry ?? null;
+      this.telemetry = new TelemetrySession(
+        otlpEnv,
+        (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
+        telemetryMetrics,
+        logger
+      );
+      const telemetryOpts = {
+        nodeId: otlpEnv.nodeId,
+        clientCommit: opts.telemetry.version,
+        genesisTime: this.genesisTime,
+        slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
+        getCurrentSlot: () => this.clock.currentSlot,
+      };
+      if (telemetryFamilies.includes("cl")) {
+        this.clTelemetry = new ClTelemetry(config, telemetryOpts, this.telemetry);
+      }
+      if (telemetryFamilies.includes("orbit")) {
+        this.orbitTelemetry = new OrbitTelemetry(config, telemetryOpts, this.telemetry);
+      }
+      if (telemetryFamilies.includes("cl-attestation")) {
+        this.attestationTelemetry = new VoteTelemetry(
+          config,
+          "single_attestation",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          telemetryOpts,
+          this.telemetry
+        );
+      }
+      logger.info("Exporting telemetry events", {
+        families: telemetryFamilies.join(","),
+        nodeId: otlpEnv.nodeId,
+        protocol: otlpEnv.protocol,
+      });
+    }
     this.anchorStateLatestBlockSlot = anchorState.latestBlockHeader.slot;
     this.genesisValidatorsRoot = anchorState.genesisValidatorsRoot;
     this.executionBuilder = executionBuilder;
@@ -892,7 +952,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getCanonicalBlockAtSlot(
     slot: Slot
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const finalizedBlock = this.forkChoice.getFinalizedBlock();
     if (slot > finalizedBlock.slot) {
       // Unfinalized slot, attempt to find in fork-choice
@@ -923,7 +983,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getBlockByRoot(
     root: string
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const block = this.forkChoice.getBlockHexDefaultStatus(root);
     if (block) {
       // The finalized block stays in fork-choice and the hot db until the archiver has migrated it
@@ -1681,7 +1741,7 @@ export class BeaconChain implements IBeaconChain {
   async persistInvalidStateRoot(
     preState: IBeaconStateView,
     postState: IBeaconStateView,
-    block: SignedBeaconBlock
+    block: SignedBeaconBlock<ForkAll>
   ): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
@@ -1721,7 +1781,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock): Promise<void> {
+  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock<ForkAll>): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
     }
@@ -1974,6 +2034,7 @@ export class BeaconChain implements IBeaconChain {
 
     this.attestationPool.prune(slot);
     this.aggregatedAttestationPool.prune(slot);
+    this.izarAttestationPool.prune(slot);
     this.proposerTracker.prune(slot);
     this.singleAttestationPool.prune(this.proposerTracker);
     this.syncCommitteeMessagePool.prune(slot);
@@ -2274,7 +2335,10 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async getBlockRewards(block: BeaconBlock | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
+  async getBlockRewards(block: BeaconBlock<ForkAll> | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
+    if (isForkPostIzar(this.config.getForkName(block.slot))) {
+      throw Error("Block rewards are not computed for Izar blocks");
+    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2285,7 +2349,7 @@ export class BeaconChain implements IBeaconChain {
 
     const proposerRewards = this.regen.getStateSync(toRootHex(block.stateRoot))?.proposerRewards ?? undefined;
 
-    return preState.computeBlockRewards(block, proposerRewards);
+    return preState.computeBlockRewards(block as BeaconBlock | BlindedBeaconBlock, proposerRewards);
   }
 
   async getAttestationsRewards(
@@ -2315,9 +2379,12 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async getSyncCommitteeRewards(
-    block: BeaconBlock | BlindedBeaconBlock,
+    block: BeaconBlock<ForkAll> | BlindedBeaconBlock,
     validatorIds?: (ValidatorIndex | string)[]
   ): Promise<rewards.SyncCommitteeRewards> {
+    if (isForkPostIzar(this.config.getForkName(block.slot))) {
+      throw Error("Izar has no sync committee");
+    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2329,6 +2396,6 @@ export class BeaconChain implements IBeaconChain {
       throw new Error("Sync committee rewards are not supported before Altair");
     }
 
-    return preState.computeSyncCommitteeRewards(block, validatorIds ?? []);
+    return preState.computeSyncCommitteeRewards(block as BeaconBlock | BlindedBeaconBlock, validatorIds ?? []);
   }
 }

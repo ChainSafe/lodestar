@@ -6,7 +6,7 @@ import {multiaddr} from "@multiformats/multiaddr";
 import {routes} from "@lodestar/api";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
 import type {LoggerNode} from "@lodestar/logger/node";
-import {isForkPostFulu} from "@lodestar/params";
+import {isForkPostFulu, isForkPostIzar} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {Epoch, Slot, Status, fulu, sszTypesFor} from "@lodestar/types";
 import {formatNodePeer} from "../../api/impl/node/utils.js";
@@ -18,7 +18,7 @@ import {PeerIdStr, peerIdFromString, peerIdToString} from "../../util/peerId.js"
 import {Discv5Worker} from "../discv5/index.js";
 import {NetworkEventBus} from "../events.js";
 import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
-import {Eth2Gossipsub, getCoreTopicsAtFork} from "../gossip/index.js";
+import {Eth2Gossipsub, GossipType, getCoreTopicsAtFork} from "../gossip/index.js";
 import {getDataColumnSidecarTopics} from "../gossip/topic.js";
 import {Libp2p} from "../interface.js";
 import {createNodeJsLibp2p} from "../libp2p/index.js";
@@ -167,7 +167,7 @@ export class NetworkCore implements INetworkCore {
     // Bind discv5's ENR to local metadata
     // resolve circular dependency by setting `discv5` variable after the peer manager is instantiated
     let discv5: Discv5Worker | undefined;
-    const onMetadataSetValue = function onMetadataSetValue(key: string, value: Uint8Array): void {
+    const onMetadataSetValue = function onMetadataSetValue(key: string, value: Uint8Array | null): void {
       discv5?.setEnrValue(key, value).catch((e) => logger.error("error on setEnrValue", {key}, e));
     };
     const peerId = peerIdFromPrivateKey(privateKey);
@@ -224,7 +224,8 @@ export class NetworkCore implements INetworkCore {
       logger,
       metrics,
       networkConfig.nodeId,
-      opts
+      opts,
+      events
     );
     const syncnetsService = new SyncnetsService(config, clock, gossip, metadata, logger, metrics, opts);
 
@@ -588,6 +589,9 @@ export class NetworkCore implements INetworkCore {
           if (epoch === nextBoundaryEpoch) {
             // updateEth2Field() MUST be called with clock epoch, onEpoch event is emitted in response to clock events
             const {forkDigest} = this.metadata.updateEth2Field(epoch);
+            if (isForkPostIzar(nextBoundary.fork) && !isForkPostIzar(prevBoundary.fork)) {
+              this.metadata.updateSyncnetsField(epoch);
+            }
             // Update local status to reflect the new fork digest, otherwise we will disconnect peers that re-status us
             // right after the fork transition due to incompatible forks as our fork digest is stale since we only
             // update it once we import a new head or when emitting update status event.
@@ -619,6 +623,9 @@ export class NetworkCore implements INetworkCore {
       disableLightClientServer,
     })) {
       this.gossip.subscribeTopic({...topic, boundary});
+      if (topic.type === GossipType.beacon_attestation) {
+        this.attnetsService.recordAttnetSubscription(boundary, "subscribe", topic.subnet);
+      }
     }
   }
 
@@ -632,6 +639,9 @@ export class NetworkCore implements INetworkCore {
       disableLightClientServer,
     })) {
       this.gossip.unsubscribeTopic({...topic, boundary});
+      if (topic.type === GossipType.beacon_attestation) {
+        this.attnetsService.recordAttnetSubscription(boundary, "unsubscribe", topic.subnet);
+      }
     }
   }
 }

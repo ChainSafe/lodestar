@@ -126,10 +126,9 @@ export async function* sendRequest(
 
   const DIAL_TIMEOUT = opts?.dialTimeoutMs ?? DEFAULT_DIAL_TIMEOUT;
   const REQUEST_TIMEOUT = opts?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT;
-  const RESP_TIMEOUT = opts?.respTimeoutMs ?? DEFAULT_RESP_TIMEOUT;
-
   const peerIdStrShort = prettyPrintPeerId(peerId);
-  const {method, encoding, version} = protocols[0];
+  const {method, encoding, version, respTimeoutMs} = protocols[0];
+  const RESP_TIMEOUT = respTimeoutMs ?? opts?.respTimeoutMs ?? DEFAULT_RESP_TIMEOUT;
   const logCtx = {method, version, encoding, client: peerClient, peer: peerIdStrShort, requestId};
 
   if (signal?.aborted) {

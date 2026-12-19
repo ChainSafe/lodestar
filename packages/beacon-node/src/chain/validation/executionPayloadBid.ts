@@ -1,5 +1,5 @@
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
+import {PAYLOAD_BUILDER_VERSION, XMSS_DEPOSIT_PREFIX_LENGTH, isForkPostIzar} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
@@ -15,6 +15,7 @@ import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {ExecutionPayloadBidError, ExecutionPayloadBidErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {RegenCaller} from "../regen/index.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 /**
  * Check whether a bid builds on one of the paths compatible with the local head branch.
@@ -379,6 +380,8 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  const isIzarBid = isForkPostIzar(state.forkName);
+
   // [IGNORE] The parent's payload does not try to exit the builder
   if (byteArrayEquals(bid.parentBlockHash, state.latestExecutionPayloadBid.blockHash)) {
     const requests = await chain
@@ -392,8 +395,11 @@ async function validateExecutionPayloadBid(
     if (
       requests.builderExits.some(
         (request) =>
-          byteArrayEquals(request.pubkey, builder.pubkey) &&
-          byteArrayEquals(request.sourceAddress, builder.executionAddress)
+          // [Modified in PQ:EIP8530] a request names the leanXMSS key of a builder behind a zero prefix
+          byteArrayEquals(
+            isIzarBid ? request.pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH) : request.pubkey,
+            builder.pubkey
+          ) && byteArrayEquals(request.sourceAddress, builder.executionAddress)
       )
     ) {
       throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
@@ -411,7 +417,11 @@ async function validateExecutionPayloadBid(
     signedExecutionPayloadBid.signature
   );
 
-  if (!(await chain.bls.verifySignatureSets([signatureSet]))) {
+  // [Modified in PQ:EIP8530] Izar builders sign with leanXMSS keys
+  const isValid = isIzarBid
+    ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+    : await chain.bls.verifySignatureSets([signatureSet]);
+  if (!isValid) {
     throw new ExecutionPayloadBidError(GossipAction.REJECT, {
       code: ExecutionPayloadBidErrorCode.INVALID_SIGNATURE,
       builderIndex: bid.builderIndex,

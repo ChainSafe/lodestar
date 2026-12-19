@@ -1,4 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {isForkPostIzar} from "@lodestar/params";
 import {
   type IBeaconStateViewGloas,
   computeTimeAtSlot,
@@ -7,6 +9,7 @@ import {
 import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex, toRootHex} from "@lodestar/utils";
 import {IBlsVerifier} from "../bls/index.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 export type VerifyExecutionPayloadEnvelopeOpts = {
   verifyExecutionRequestsRoot?: boolean;
@@ -112,7 +115,7 @@ export function verifyExecutionPayloadEnvelope(
 }
 
 /**
- * Verify the BLS signature of an execution payload envelope.
+ * Verify the signature of an execution payload envelope, BLS before Izar and leanXMSS from Izar.
  *
  * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.6/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope_signature
  */
@@ -121,8 +124,12 @@ export async function verifyExecutionPayloadEnvelopeSignature(
   state: IBeaconStateViewGloas,
   signedEnvelope: SignedExecutionPayloadEnvelope,
   proposerIndex: number,
-  bls: IBlsVerifier
+  bls: IBlsVerifier,
+  pubkeyCache: PubkeyCache
 ): Promise<boolean> {
   const signatureSet = getExecutionPayloadEnvelopeSignatureSet(config, state, signedEnvelope, proposerIndex);
+  if (isForkPostIzar(state.forkName)) {
+    return verifyXmssSignatureSet(pubkeyCache, signatureSet);
+  }
   return bls.verifySignatureSets([signatureSet]);
 }

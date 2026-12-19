@@ -1,4 +1,5 @@
 import {PayloadStatus} from "@lodestar/fork-choice";
+import {ForkAll} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isErrorAborted} from "@lodestar/utils";
@@ -75,6 +76,7 @@ export async function processBlocks(
     return emptyResult; // TODO: or throw?
   }
 
+  const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry);
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
 
@@ -117,7 +119,14 @@ export async function processBlocks(
       proposerBalanceDeltas,
       segmentExecStatus,
       indexedAttestationsByBlock,
-    } = await verifyBlocksInEpoch.call(this, parentBlock, relevantBlocks, payloadEnvelopesToImport, opts);
+    } = await verifyBlocksInEpoch.call(
+      this,
+      parentBlock,
+      relevantBlocks,
+      payloadEnvelopesToImport,
+      opts,
+      verifications
+    );
 
     // If segmentExecStatus has lvhForkchoice then, the entire segment should be invalid
     // and we need to further propagate
@@ -215,6 +224,10 @@ export async function processBlocks(
     }
 
     throw err;
+  } finally {
+    if (verifications) {
+      for (const attempt of verifications.values()) attempt.close("not_reached");
+    }
   }
 }
 
@@ -285,7 +298,7 @@ async function importPayloadEnvelopesOfKnownBlocks(
   return result;
 }
 
-function getBlockOrPayloadError(e: unknown, block: SignedBeaconBlock): BlockError | PayloadError {
+function getBlockOrPayloadError(e: unknown, block: SignedBeaconBlock<ForkAll>): BlockError | PayloadError {
   if (e instanceof BlockError) {
     return e;
   }

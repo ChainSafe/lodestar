@@ -366,6 +366,38 @@ describe("request / sendRequest", () => {
       },
     ];
 
+    it("protocol respTimeoutMs overrides opts", async () => {
+      libp2p = {
+        dialProtocol: vi.fn().mockImplementation(
+          async () =>
+            (
+              await createMockStream({
+                protocol: testMethod,
+                source: (async function* () {
+                  yield sszSnappyPing.chunks[0];
+                  await sleep(100000, controller.signal);
+                })(),
+              })
+            ).stream
+        ),
+      } as unknown as Libp2p;
+
+      await expectRejectedWithLodestarError(
+        Array.fromAsync(
+          sendRequest(
+            {logger, libp2p, metrics: null},
+            peerId,
+            [{...emptyProtocol, respTimeoutMs: 1}],
+            [testMethod],
+            EMPTY_REQUEST,
+            controller.signal,
+            {respTimeoutMs: 100000}
+          )
+        ),
+        new RequestError({code: RequestErrorCode.RESP_TIMEOUT})
+      );
+    });
+
     for (const {id, source, opts, error} of timeoutTestCases) {
       it(id, async () => {
         libp2p = {

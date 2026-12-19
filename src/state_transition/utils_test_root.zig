@@ -19,6 +19,7 @@ test "state_transition utils" {
     _ = @import("utils/epoch_shuffling.zig");
     _ = @import("utils/execution.zig");
     _ = @import("utils/finality.zig");
+    _ = @import("utils/pq.zig");
     _ = @import("utils/process_proposer_lookahead.zig");
     _ = @import("utils/pubkey_index_map.zig");
     _ = @import("utils/ref_count.zig");

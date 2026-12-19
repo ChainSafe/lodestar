@@ -30,6 +30,7 @@ const IndexedBuilderState = @import("../block/indexed_builder_state.zig").Indexe
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const initializePtcWindow = @import("../utils/gloas.zig").initializePtcWindow;
+const initializeAggregationCommitteeWindow = @import("../epoch/process_aggregation_committee_window.zig").initializeAggregationCommitteeWindow;
 const validator_utils = @import("../utils/validator.zig");
 const getMaxEffectiveBalance = validator_utils.getMaxEffectiveBalance;
 const isActiveValidator = validator_utils.isActiveValidator;
@@ -99,6 +100,8 @@ pub fn upgradeStateToIzar(
     try epoch_cache.resetActiveValidators(.izar, io, &state);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
     try resetPtcWindow(allocator, io, epoch_cache, heze_state, &state, diag);
+    // [New in PQ:EIP8530]
+    try initializeAggregationCommitteeWindow(allocator, epoch_cache, &state);
     try state.commit();
 
     const positions_allocator = pq_registration_positions.allocator;
@@ -549,11 +552,14 @@ fn resetPtcWindow(
     defer allocator.destroy(window);
     window.* = try initializePtcWindow(.izar, allocator, io, epoch_cache, state, diag);
 
-    // The committees of the previous epoch were selected before the upgrade and can still vote
+    // The committees of the previous epoch were selected before the upgrade and can still vote. Each keeps its
+    // first `PTC_SIZE_IZAR` members, those the Heze selection picks for the smaller committee.
     const previous = try allocator.create(ct.heze.PtcWindow.Type);
     defer allocator.destroy(previous);
     try heze_state.inner.getValue(allocator, "ptc_window", previous);
-    @memcpy(window[0..preset.SLOTS_PER_EPOCH], previous[0..preset.SLOTS_PER_EPOCH]);
+    for (window[0..preset.SLOTS_PER_EPOCH], previous[0..preset.SLOTS_PER_EPOCH]) |*committee, *heze_committee| {
+        @memcpy(committee, heze_committee[0..preset.PTC_SIZE_IZAR]);
+    }
 
     try state.inner.setValue("ptc_window", window);
 }

@@ -1,4 +1,5 @@
 import {PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {isForkPostIzar} from "@lodestar/params";
 import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
@@ -17,6 +18,7 @@ import {ExecutionPayloadEnvelopeError, ExecutionPayloadEnvelopeErrorCode, Gossip
 import {IBeaconChain} from "../index.js";
 import {RegenCaller} from "../regen/index.js";
 import {PayloadEnvelopeInput} from "../seenCache/seenPayloadEnvelopeInput.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 export async function validateApiExecutionPayloadEnvelope(
   chain: IBeaconChain,
@@ -316,7 +318,11 @@ async function validateExecutionPayloadEnvelope(
     payloadInput.proposerIndex
   );
 
-  if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: true}))) {
+  // [Modified in PQ:EIP8530] Izar builders and self-building proposers sign with leanXMSS keys
+  const isValid = isForkPostIzar(blockState.forkName)
+    ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+    : await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: true});
+  if (!isValid) {
     throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
       code: ExecutionPayloadEnvelopeErrorCode.INVALID_SIGNATURE,
       slot: payload.slotNumber,

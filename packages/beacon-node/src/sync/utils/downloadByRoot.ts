@@ -1,12 +1,14 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkPostDeneb,
   ForkPostFulu,
   ForkPostGloas,
   isForkPostDeneb,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {computeEpochAtSlot, getBlockProposerSignatureSet} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, Slot, ValidatorIndex, fulu} from "@lodestar/types";
@@ -18,6 +20,7 @@ import {ChainEventEmitter} from "../../chain/emitter.js";
 import {IBeaconChain} from "../../chain/interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
+import {verifyXmssSignatureSet} from "../../chain/xmss.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
 import {prettyPrintPeerIdStr} from "../../network/util.js";
@@ -55,7 +58,7 @@ export type FetchByRootAndValidateColumnsProps = FetchByRootCoreProps & {
   missing: ColumnIndex[];
 };
 export type FetchByRootResponses = {
-  block: SignedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll>;
   columnSidecars?: fulu.DataColumnSidecar[];
 };
 
@@ -196,7 +199,7 @@ export async function fetchByRoot({
   blockRoot,
   cacheItem,
 }: FetchByRootProps): Promise<WarnResult<FetchByRootResponses, DownloadByRootError>> {
-  let block: SignedBeaconBlock;
+  let block: SignedBeaconBlock<ForkAll>;
   let columnSidecarResult: WarnResult<fulu.DataColumnSidecar[], DownloadByRootError> | undefined;
   const {peerId: peerIdStr} = peerMeta;
 
@@ -267,7 +270,7 @@ export async function fetchAndValidateBlock({
   network,
   peerIdStr,
   blockRoot,
-}: FetchByRootAndValidateBlockProps): Promise<SignedBeaconBlock> {
+}: FetchByRootAndValidateBlockProps): Promise<SignedBeaconBlock<ForkAll>> {
   const response = await network.sendBeaconBlocksByRoot(peerIdStr, [blockRoot]);
   const block = response.at(0);
   if (!block) {
@@ -330,7 +333,10 @@ export async function fetchAndValidateBlock({
   // Not marked as verified, the block has not passed proposer or ancestry checks yet
   if (!chain.seenBlockInputCache.isVerifiedProposerSignature(slot, blockRootHex, block.signature)) {
     const signatureSet = getBlockProposerSignatureSet(chain.config, block);
-    if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false}))) {
+    const isValid = isForkPostIzar(chain.config.getForkName(slot))
+      ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+      : await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false});
+    if (!isValid) {
       throw new DownloadByRootError({
         code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID,
         peer: prettyPrintPeerIdStr(peerIdStr),

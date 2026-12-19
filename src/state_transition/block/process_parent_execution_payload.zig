@@ -10,6 +10,10 @@ const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const preset = @import("preset").preset;
 const processDepositRequest = @import("./process_deposit_request.zig").processDepositRequest;
+const processValidatorPreregistrationRequest = @import("./process_preregistration_request.zig").processValidatorPreregistrationRequest;
+const processBuilderPreregistrationRequest = @import("./process_preregistration_request.zig").processBuilderPreregistrationRequest;
+const processVoluntaryExitRequest = @import("./process_voluntary_exit_request.zig").processVoluntaryExitRequest;
+const processSetSweepThresholdRequest = @import("./process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const processWithdrawalRequest = @import("./process_withdrawal_request.zig").processWithdrawalRequest;
 const processConsolidationRequest = @import("./process_consolidation_request.zig").processConsolidationRequest;
 const processBuilderDepositRequest = @import("./process_builder_deposit_request.zig").processBuilderDepositRequestWithIndex;
@@ -42,10 +46,13 @@ pub fn processParentExecutionPayload(
     const requests = &block.body().inner.parent_execution_requests;
     const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
-        const pq_empty = if (comptime fork.gte(.heze))
+        const pq_empty = (if (comptime fork.gte(.heze))
             requests.validator_pq_registrations.items.len == 0 and requests.builder_pq_registrations.items.len == 0
         else
-            true;
+            true) and (if (comptime fork.gte(.izar))
+            requests.validator_preregistrations.items.len == 0 and requests.builder_preregistrations.items.len == 0 and requests.voluntary_exits.items.len == 0 and requests.sweep_thresholds.items.len == 0
+        else
+            true);
         if (requests.deposits.items.len != 0 or
             requests.withdrawals.items.len != 0 or
             requests.consolidations.items.len != 0 or
@@ -81,7 +88,27 @@ pub fn processParentExecutionPayload(
     }
 
     var requests_root: [32]u8 = undefined;
-    if (comptime fork.gte(.heze)) {
+    if (comptime fork.gte(.izar)) {
+        const parent_bid_slot = try parent_bid.get("slot");
+        if (computeEpochAtSlot(parent_bid_slot) < config.chain.IZAR_FORK_EPOCH) {
+            // [Modified in PQ:EIP8530] A full parent from before the upgrade commits to the Heze type
+            if (requests.validator_preregistrations.items.len != 0 or requests.builder_preregistrations.items.len != 0 or requests.voluntary_exits.items.len != 0 or requests.sweep_thresholds.items.len != 0) {
+                try Diagnostics.fail(diag, error.PreIzarParentRequestsNotEmpty, "parent_bid_slot={d}", .{parent_bid_slot});
+            }
+            const heze_requests: ForkTypes(.heze).ExecutionRequests.Type = .{
+                .deposits = requests.deposits,
+                .withdrawals = requests.withdrawals,
+                .consolidations = requests.consolidations,
+                .builder_deposits = requests.builder_deposits,
+                .builder_exits = requests.builder_exits,
+                .validator_pq_registrations = requests.validator_pq_registrations,
+                .builder_pq_registrations = requests.builder_pq_registrations,
+            };
+            try ForkTypes(.heze).ExecutionRequests.value.hashTreeRoot(&heze_requests, &requests_root);
+        } else {
+            try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
+        }
+    } else if (comptime fork.gte(.heze)) {
         const parent_bid_slot = try parent_bid.get("slot");
         if (computeEpochAtSlot(parent_bid_slot) < config.chain.HEZE_FORK_EPOCH) {
             if (requests.validator_pq_registrations.items.len != 0 or requests.builder_pq_registrations.items.len != 0) {
@@ -201,6 +228,25 @@ pub fn applyParentExecutionPayload(
         for (requests.builder_pq_registrations.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_pq_registrations index={d} parent_slot={d}", .{ i, parent_slot });
             try processBuilderPqRegistrationRequest(fork, state, request, &indexed_builder.?);
+        }
+    }
+
+    if (comptime fork.gte(.izar)) {
+        for (requests.validator_preregistrations.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=validator_preregistrations index={d} parent_slot={d}", .{ i, parent_slot });
+            try processValidatorPreregistrationRequest(allocator, io, epoch_cache, state, request);
+        }
+        for (requests.builder_preregistrations.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=builder_preregistrations index={d} parent_slot={d}", .{ i, parent_slot });
+            try processBuilderPreregistrationRequest(allocator, epoch_cache, state, request);
+        }
+        for (requests.voluntary_exits.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=voluntary_exits index={d} parent_slot={d}", .{ i, parent_slot });
+            try processVoluntaryExitRequest(io, config, epoch_cache, state, pq_registration_positions, request, diag);
+        }
+        for (requests.sweep_thresholds.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=sweep_thresholds index={d} parent_slot={d}", .{ i, parent_slot });
+            try processSetSweepThresholdRequest(io, epoch_cache, state, request);
         }
     }
 

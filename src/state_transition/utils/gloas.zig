@@ -243,6 +243,11 @@ pub fn isParentBlockFull(comptime fork: ForkSeq, state: *BeaconState(fork)) !boo
     return std.mem.eql(u8, bid_block_hash, latest_block_hash);
 }
 
+/// The PTC window type of `fork`, also for the Fulu state that the Gloas upgrade fills one for
+fn PtcWindowAt(comptime fork: ForkSeq) type {
+    return if (comptime fork.gte(.izar)) ct.izar.PtcWindow else ct.gloas.PtcWindow;
+}
+
 pub fn initializePtcWindow(
     comptime fork: ForkSeq,
     allocator: Allocator,
@@ -250,8 +255,8 @@ pub fn initializePtcWindow(
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     diag: ?*Diagnostics,
-) !ct.gloas.PtcWindow.Type {
-    var window = ct.gloas.PtcWindow.default_value;
+) !PtcWindowAt(fork).Type {
+    var window = PtcWindowAt(fork).default_value;
     const current_epoch = computeEpochAtSlot(try state.slot());
     for (0..1 + preset.MIN_SEED_LOOKAHEAD) |epoch_offset| {
         const epoch = current_epoch + epoch_offset;
@@ -276,7 +281,7 @@ pub fn initializePtcWindow(
             }
             const indices = try active.toOwnedSlice(allocator);
             errdefer allocator.free(indices);
-            owned_shuffling = try computeEpochShufflingForFork(fork, allocator, io, state, indices, epoch);
+            owned_shuffling = try computeEpochShufflingForFork(fork, allocator, io, &epoch_cache.config.chain, state, indices, epoch);
             break :blk owned_shuffling.?;
         };
         const committees = try computePayloadTimelinessCommitteesForEpoch(

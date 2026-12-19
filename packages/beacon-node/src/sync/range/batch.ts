@@ -1,5 +1,5 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkName, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
 import {Epoch, RootHex, SignedBeaconBlock, Slot, gloas, phase0} from "@lodestar/types";
 import {LodestarError, byteArrayEquals, prettyPrintIndices, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../../chain/blocks/blockInput/blockInput.js";
@@ -199,7 +199,7 @@ export class Batch {
     this.requests = this.getRequests([]);
   }
 
-  private shouldDownloadParentEnvelope(firstBlock?: SignedBeaconBlock): boolean {
+  private shouldDownloadParentEnvelope(firstBlock?: SignedBeaconBlock<ForkAll>): boolean {
     if (!this.isFirstBatchInChain) return false;
 
     if (this.startSlot === 0 || !isForkPostGloas(this.config.getForkName(this.startSlot - 1))) {

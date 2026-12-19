@@ -1,12 +1,13 @@
 import {CompositeViewDU} from "@chainsafe/ssz";
 import {
-  ForkAll,
   ForkName,
   ForkPostBellatrix,
   ForkPostElectra,
   ForkPostGloas,
+  ForkPostIzar,
   ForkPreGloas,
   ForkPreHeze,
+  ForkPreIzar,
 } from "@lodestar/params";
 import {Epoch, RootHex, SSZTypesFor} from "@lodestar/types";
 import {EpochShuffling} from "../util/epochShuffling.js";

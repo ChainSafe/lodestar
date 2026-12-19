@@ -1,0 +1,50 @@
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {xmssVerify, xmssVerifyBatch} from "@lodestar/native/xmss";
+import {XMSS_DEPOSIT_PREFIX_LENGTH, XMSS_MESSAGE_SIZE, XMSS_PUBKEY_SIZE, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
+import {ISignatureSet, SignatureSetType} from "@lodestar/state-transition";
+import {Root, ValidatorIndex} from "@lodestar/types";
+
+/** [New in PQ:EIP8530] The message leanXMSS signs: the signing root followed by zero bytes */
+export function xmssMessage(signingRoot: Root): Uint8Array {
+  const message = new Uint8Array(XMSS_MESSAGE_SIZE);
+  message.set(signingRoot);
+  return message;
+}
+
+/** The leanXMSS public key of a validator, kept by the pubkey cache in its deposit form behind a zero prefix */
+export function getXmssPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): Uint8Array | null {
+  const pubkey = pubkeyCache.getPubkeyBytes(index);
+  return pubkey ? pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH) : null;
+}
+
+/**
+ * The public key of an indexed set, which names a validator, or of a single set, which carries the key, e.g. of a
+ * builder. Null for other sets, an unknown validator and a key or signature of the wrong size.
+ */
+function getXmssSetPubkey(pubkeyCache: PubkeyCache, set: ISignatureSet): Uint8Array | null {
+  if (set.signature.length !== XMSS_SIGNATURE_SIZE) {
+    return null;
+  }
+  const pubkey =
+    set.type === SignatureSetType.indexed
+      ? getXmssPubkey(pubkeyCache, set.index)
+      : set.type === SignatureSetType.single
+        ? set.pubkey
+        : null;
+  return pubkey !== null && pubkey.length === XMSS_PUBKEY_SIZE ? pubkey : null;
+}
+
+export function verifyXmssSignatureSet(pubkeyCache: PubkeyCache, set: ISignatureSet): boolean {
+  const pubkey = getXmssSetPubkey(pubkeyCache, set);
+  return pubkey !== null && xmssVerify(pubkey, xmssMessage(set.signingRoot), set.signature);
+}
+
+export async function verifyXmssSignatureSets(pubkeyCache: PubkeyCache, sets: ISignatureSet[]): Promise<boolean> {
+  const xmssSets = [];
+  for (const set of sets) {
+    const pubkey = getXmssSetPubkey(pubkeyCache, set);
+    if (pubkey === null) return false;
+    xmssSets.push({publicKey: pubkey, message: xmssMessage(set.signingRoot), signature: set.signature});
+  }
+  return xmssVerifyBatch(xmssSets);
+}

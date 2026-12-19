@@ -17,6 +17,7 @@ import type {
 import type {AddressManager, ConnectionManager, Registrar, TransportManager} from "@libp2p/interface-internal";
 import type {Datastore} from "interface-datastore";
 import type {Libp2p as ILibp2p} from "libp2p";
+import {ForkAll} from "@lodestar/params";
 import {
   AttesterSlashing,
   DataColumnSidecar,
@@ -36,6 +37,7 @@ import {
   phase0,
 } from "@lodestar/types";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
+import {PqPublishObserver} from "../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {CustodyConfig} from "../util/dataColumns.js";
 import {PeerIdStr} from "../util/peerId.js";
@@ -77,9 +79,15 @@ export interface INetwork extends INetworkCorePublic {
   searchUnknownBlock(slotRoot: SlotRootHex, source: BlockInputSource, peer?: PeerIdStr): void;
   searchUnknownEnvelope(slotRoot: SlotRootHex, source: BlockInputSource, peer?: PeerIdStr): void;
   // ReqResp
-  sendBeaconBlocksByRange(peerId: PeerIdStr, request: phase0.BeaconBlocksByRangeRequest): Promise<SignedBeaconBlock[]>;
-  sendBeaconBlocksByRoot(peerId: PeerIdStr, request: BeaconBlocksByRootRequest): Promise<SignedBeaconBlock[]>;
-  sendBeaconBlocksByHead(peerId: PeerIdStr, request: fulu.BeaconBlocksByHeadRequest): Promise<SignedBeaconBlock[]>;
+  sendBeaconBlocksByRange(
+    peerId: PeerIdStr,
+    request: phase0.BeaconBlocksByRangeRequest
+  ): Promise<SignedBeaconBlock<ForkAll>[]>;
+  sendBeaconBlocksByRoot(peerId: PeerIdStr, request: BeaconBlocksByRootRequest): Promise<SignedBeaconBlock<ForkAll>[]>;
+  sendBeaconBlocksByHead(
+    peerId: PeerIdStr,
+    request: fulu.BeaconBlocksByHeadRequest
+  ): Promise<SignedBeaconBlock<ForkAll>[]>;
   sendDataColumnSidecarsByRange(
     peerId: PeerIdStr,
     request: fulu.DataColumnSidecarsByRangeRequest
@@ -98,16 +106,20 @@ export interface INetwork extends INetworkCorePublic {
   ): Promise<gloas.SignedExecutionPayloadEnvelope[]>;
 
   // Gossip
-  publishBeaconBlock(signedBlock: SignedBeaconBlock): Promise<number>;
+  publishBeaconBlock(signedBlock: SignedBeaconBlock<ForkAll>): Promise<number>;
   publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number>;
-  publishBeaconAttestation(attestation: SingleAttestation, subnet: SubnetID): Promise<number>;
+  publishBeaconAttestation(
+    attestation: SingleAttestation,
+    subnet: SubnetID,
+    observer?: PqPublishObserver
+  ): Promise<number>;
   publishDataColumnSidecar(
     dataColumnSideCar: DataColumnSidecar
   ): Promise<{sentPeers: number; alreadyPublished: boolean}>;
   publishVoluntaryExit(voluntaryExit: phase0.SignedVoluntaryExit): Promise<number>;
   publishBlsToExecutionChange(blsToExecutionChange: capella.SignedBLSToExecutionChange): Promise<number>;
   publishProposerSlashing(proposerSlashing: phase0.ProposerSlashing): Promise<number>;
-  publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number>;
+  publishAttesterSlashing(attesterSlashing: AttesterSlashing<ForkAll>): Promise<number>;
   publishSyncCommitteeSignature(signature: altair.SyncCommitteeMessage, subnet: SubnetID): Promise<number>;
   publishContributionAndProof(contributionAndProof: altair.SignedContributionAndProof): Promise<number>;
   publishLightClientFinalityUpdate(update: LightClientFinalityUpdate): Promise<number>;
