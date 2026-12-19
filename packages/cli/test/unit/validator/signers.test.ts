@@ -36,6 +36,19 @@ describe("getSignersFromArgs / external signer fetch", () => {
     vi.clearAllMocks();
   });
 
+  it("combines interop keys with fetched keys", async () => {
+    externalSignerGetKeysMock.mockResolvedValueOnce([pubkeyHex(1)]).mockResolvedValueOnce([]);
+    const signers = await getSignersFromArgs({...baseArgs, interopIndexes: [0]}, network, {logger, signal});
+    expect(signers.map((signer) => signer.type)).toEqual([SignerType.Local, SignerType.Remote]);
+  });
+
+  it("rejects an interop key also returned by an external signer", async () => {
+    externalSignerGetKeysMock.mockResolvedValueOnce([]).mockResolvedValueOnce([pubkeyHex(0)]);
+    await expect(getSignersFromArgs({...baseArgs, interopIndexes: [0]}, network, {logger, signal})).rejects.toThrow(
+      pubkeyHex(0)
+    );
+  });
+
   it("returns signers from all URLs when each returns pubkeys", async () => {
     const pk1 = pubkeyHex(0);
     const pk2 = pubkeyHex(1);
@@ -60,21 +73,18 @@ describe("getSignersFromArgs / external signer fetch", () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it("warns and uses first occurrence when same pubkey appears on multiple signers", async () => {
+  it("rejects the same key from different external signers regardless of hex case", async () => {
     const pk = pubkeyHex(0);
-    externalSignerGetKeysMock.mockResolvedValueOnce([pk]).mockResolvedValueOnce([pk]);
+    externalSignerGetKeysMock.mockResolvedValueOnce([pk]).mockResolvedValueOnce([`0x${pk.slice(2).toUpperCase()}`]);
+
+    await expect(getSignersFromArgs(baseArgs, network, {logger, signal})).rejects.toThrow(pk);
+  });
+
+  it("loads a key repeated by one external signer only once", async () => {
+    const pk = pubkeyHex(0);
+    externalSignerGetKeysMock.mockResolvedValueOnce([pk, pk]).mockResolvedValueOnce([]);
 
     const signers = await getSignersFromArgs(baseArgs, network, {logger, signal});
-
-    expect(signers).toHaveLength(1);
-    expect(signers[0]).toEqual({type: SignerType.Remote, url: "http://signer1:9000", pubkey: pk});
-    expect(logger.warn).toHaveBeenCalledWith(
-      "Duplicate pubkey found on multiple signers, using first occurrence only",
-      {
-        pubkey: pk,
-        firstUrl: "http://signer1:9000",
-        duplicateUrl: "http://signer2:9000",
-      }
-    );
+    expect(signers).toEqual([{type: SignerType.Remote, url: "http://signer1:9000", pubkey: pk}]);
   });
 });

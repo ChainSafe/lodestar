@@ -52,9 +52,7 @@ The plaintext passphrase file import method will allow you to import all keystor
 
 Once imported with either method, these keystores will be automatically loaded when you start the validator. To list the imported keystores, use the [`validator list`](./validator-cli.md#validator-list) command.
 
-Lodestar can load local keystores and remote keys imported through the keymanager API together.
-If both sources contain the same public key, startup fails and reports the conflicting key.
-Keep only the intended signer definition for that key in the configured directories before restarting.
+With no explicit key source, Lodestar loads persisted local keystores and remote keys imported through the keymanager API together.
 
 ---
 
@@ -66,8 +64,14 @@ To import keys when you start the validator specify the [`--importKeystores`](./
 ./lodestar validator --importKeystores ./validator_keys --importKeystoresPassword ./password.txt
 ```
 
+You can combine `--importKeystores` with [external signing](./external-signer.md) using either `--externalSigner.pubkeys` or `--externalSigner.fetch`.
+On testnets, `--fromMnemonic` and `--interopIndexes` also contribute keys.
+Selecting any explicit source skips persisted keys, even if the selected source returns no keys.
+
 :::warning
-If you import keys using `--importKeystores` at runtime (Option 2) any keys loaded to the keystores folder from Option 1 will be ignored.
+Every selected source contributes validators. If several sources contain the same public key, startup fails and reports the conflicting key.
+This includes a key returned by two external signers. Keep only the intended definition for each key.
+Use `validator list` with the same configuration to check the full set before starting or performing a voluntary exit.
 :::
 
 ### Configuring the fee recipient address

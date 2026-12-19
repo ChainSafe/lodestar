@@ -1,3 +1,4 @@
+import path from "node:path";
 import tmp from "tmp";
 import {beforeEach, describe, expect, it, onTestFinished} from "vitest";
 import {interopSecretKey} from "@lodestar/state-transition";
@@ -12,7 +13,7 @@ import {YargsError} from "../../../src/util/errors.js";
 import {unlockFilepath} from "../../../src/util/lockfile.js";
 import {getMockedLogger} from "../../utils/loggerMock.js";
 
-describe("getSignersFromArgs / persisted signers", () => {
+describe("getSignersFromArgs / validator key sources", () => {
   const network = "sepolia";
   const localKey = interopSecretKey(0);
   const localPubkey = localKey.toPublicKey().toHex();
@@ -21,12 +22,15 @@ describe("getSignersFromArgs / persisted signers", () => {
   let args: IValidatorCliArgs & GlobalArgs;
   let backend: PersistedKeysBackend;
   let keystorePath: string;
+  let passwordPath: string;
 
   beforeEach(async () => {
     const dir = tmp.dirSync({unsafeCleanup: true});
     onTestFinished(() => dir.removeCallback());
     args = {network, dataDir: dir.name, disableKeystoresThreadPool: true} as IValidatorCliArgs & GlobalArgs;
-    backend = new PersistedKeysBackend(getAccountPaths(args, network));
+    const paths = getAccountPaths(args, network);
+    backend = new PersistedKeysBackend(paths);
+    passwordPath = path.join(paths.secretsDir, localPubkey);
     const password = "test-password";
     const [keystoreStr] = await getKeystoresStr(password, [localKey.toHex()]);
     backend.writeKeystore({keystoreStr, password, lockBeforeWrite: false, persistIfDuplicate: false});
@@ -42,7 +46,7 @@ describe("getSignersFromArgs / persisted signers", () => {
       const result = getSignersFromArgs(args, network, opts);
       await expect(result).rejects.toThrow(YargsError);
       await expect(result).rejects.toThrow(
-        `Validator ${localPubkey} has both a local keystore and a remote signer. Keep only one definition for this public key.`
+        `Validator ${localPubkey} appears in both persisted keystores and persisted remote keys. Keep only one definition for this public key.`
       );
 
       // The CLI releases locks on exit, but this test retries in the same process.
@@ -61,5 +65,46 @@ describe("getSignersFromArgs / persisted signers", () => {
     expect(signers.map(getSignerPubkeyHex)).toEqual([localPubkey, pubkey]);
     expect(signers[0].type).toBe(SignerType.Local);
     expect(signers[1]).toEqual({type: SignerType.Remote, pubkey, url});
+  });
+
+  it("combines imported keystores, mnemonic, interop and explicit remote keys", async () => {
+    const remote = interopSecretKey(2).toPublicKey().toHex();
+    args.importKeystores = [keystorePath];
+    args.importKeystoresPassword = passwordPath;
+    args.fromMnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    args.mnemonicIndexes = [0, 0];
+    args.interopIndexes = [1, 1];
+    args["externalSigner.urls"] = [url];
+    args["externalSigner.pubkeys"] = [remote, remote];
+
+    const signers = await getSignersFromArgs(args, network, opts);
+    expect(signers).toHaveLength(4);
+    expect(signers.map(getSignerPubkeyHex)).toEqual(
+      expect.arrayContaining([localPubkey, interopSecretKey(1).toPublicKey().toHex(), remote])
+    );
+    expect(new Set(signers.map(getSignerPubkeyHex)).size).toBe(4);
+  });
+
+  it("checks imported keystores against explicitly configured remote keys", async () => {
+    args.importKeystores = [keystorePath];
+    args.importKeystoresPassword = passwordPath;
+    args["externalSigner.urls"] = [url];
+    args["externalSigner.pubkeys"] = [`0x${localPubkey.slice(2).toUpperCase()}`];
+
+    await expect(getSignersFromArgs(args, network, opts)).rejects.toThrow(localPubkey);
+  });
+
+  it("checks for the same validator in two local sources", async () => {
+    args.importKeystores = [keystorePath];
+    args.importKeystoresPassword = passwordPath;
+    args.interopIndexes = [0];
+
+    await expect(getSignersFromArgs(args, network, opts)).rejects.toThrow(localPubkey);
+  });
+
+  it("does not activate persisted keys when an explicit source is empty", async () => {
+    args.importKeystores = [path.dirname(passwordPath)];
+    args.importKeystoresPassword = passwordPath;
+    expect(await getSignersFromArgs(args, network, opts)).toEqual([]);
   });
 });

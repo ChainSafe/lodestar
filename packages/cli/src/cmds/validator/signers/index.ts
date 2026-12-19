@@ -3,7 +3,7 @@ import {deriveEth2ValidatorKeys, deriveKeyFromMnemonic} from "@chainsafe/bls-key
 import {SecretKey} from "@lodestar/native/blst";
 import {interopSecretKey} from "@lodestar/state-transition";
 import {LogLevel, Logger, isValidHttpUrl} from "@lodestar/utils";
-import {Signer, SignerType, externalSignerGetKeys} from "@lodestar/validator";
+import {Signer, SignerRemote, SignerType, externalSignerGetKeys} from "@lodestar/validator";
 import {GlobalArgs, defaultNetwork} from "../../../options/index.js";
 import {YargsError, assertValidPubkeysHex} from "../../../util/index.js";
 import {showProgress} from "../../../util/progress.js";
@@ -16,29 +16,8 @@ import {importKeystoreDefinitionsFromExternalDir, readPassphraseOrPrompt} from "
 const KEYSTORE_IMPORT_PROGRESS_MS = 10000;
 
 /**
- * Options processing hierarchy
- * --interopIndexes
- * --fromMnemonic, then requires --mnemonicIndexes
- * --importKeystores, then requires --importKeystoresPassword
- * --externalSigner.fetch, then requires --externalSigner.urls
- * --externalSigner.pubkeys, then requires --externalSigner.urls
- * else load from persisted
- * - both remote keys and local keystores
- *
- * @returns Signers =  an item capable of producing signatures. Two types exist:
- * - Local: a secret key capable of signing
- * - Remote: a URL that supports EIP-3030 (BLS Remote Signer HTTP API)
- *
- *  Local secret keys can be gathered from:
- * - Local keystores existent on disk
- * - Local keystores imported via keymanager api
- * - Derived from a mnemonic (TESTING ONLY)
- * - Derived from interop keys (TESTING ONLY)
- *
- * Remote signers need to pre-declare the list of pubkeys to validate with
- * - Via CLI argument
- * - Fetched directly from remote signer API
- * - Remote signer definition imported from keymanager api
+ * Combine explicit sources. Load persisted keystores and remote keys only when no
+ * source was selected, even if a configured source returns no validators.
  */
 export async function getSignersFromArgs(
   args: IValidatorCliArgs & GlobalArgs,
@@ -47,14 +26,29 @@ export async function getSignersFromArgs(
 ): Promise<Signer[]> {
   const accountPaths = getAccountPaths(args, network);
 
-  // ONLY USE FOR TESTNETS - Derive interop keys
-  if (args.interopIndexes) {
-    const indexes = args.interopIndexes;
-    // Using a remote signer with TESTNETS
-    if (args["externalSigner.pubkeys"] || args["externalSigner.fetch"]) {
-      return getRemoteSigners(args, logger);
+  const useRemote = Boolean(args["externalSigner.pubkeys"] || args["externalSigner.fetch"]);
+  const persisted =
+    args.interopIndexes || args.fromMnemonic || args.importKeystores || useRemote
+      ? undefined
+      : new PersistedKeysBackend(accountPaths);
+  const signers: Signer[] = [];
+  const sources = new Map<string, string>();
+
+  function addSigner(signer: Signer, source: string): void {
+    const pubkey = getSignerPubkeyHex(signer);
+    const previous = sources.get(pubkey);
+    if (previous !== undefined) {
+      const conflict = previous === source ? `more than once in ${source}` : `in both ${previous} and ${source}`;
+      throw new YargsError(`Validator ${pubkey} appears ${conflict}. Keep only one definition for this public key.`);
     }
-    return indexes.map((index) => ({type: SignerType.Local, secretKey: interopSecretKey(index)}));
+    sources.set(pubkey, source);
+    signers.push(signer);
+  }
+
+  if (args.interopIndexes) {
+    for (const index of new Set(args.interopIndexes)) {
+      addSigner({type: SignerType.Local, secretKey: interopSecretKey(index)}, "--interopIndexes");
+    }
   }
 
   // UNSAFE, ONLY USE FOR TESTNETS - Derive keys directly from a mnemonic
@@ -67,20 +61,19 @@ export async function getSignersFromArgs(
     }
 
     const masterSK = deriveKeyFromMnemonic(args.fromMnemonic);
-    const indexes = Array.from(new Set(args.mnemonicIndexes));
-    return indexes.map((index) => ({
-      type: SignerType.Local,
-      secretKey: SecretKey.fromBytes(deriveEth2ValidatorKeys(masterSK, index).signing),
-    }));
+    for (const index of new Set(args.mnemonicIndexes)) {
+      const secretKey = SecretKey.fromBytes(deriveEth2ValidatorKeys(masterSK, index).signing);
+      addSigner({type: SignerType.Local, secretKey}, "--fromMnemonic");
+    }
   }
 
-  // Import JSON keystores and run
-  if (args.importKeystores) {
-    const keystoreDefinitions = importKeystoreDefinitionsFromExternalDir({
-      keystoresPath: args.importKeystores,
-      password: await readPassphraseOrPrompt(args),
-    });
-
+  const keystoreDefinitions = args.importKeystores
+    ? importKeystoreDefinitionsFromExternalDir({
+        keystoresPath: args.importKeystores,
+        password: await readPassphraseOrPrompt(args),
+      })
+    : persisted?.readAllKeystores();
+  if (keystoreDefinitions) {
     const needle = showProgress({
       total: keystoreDefinitions.length,
       frequencyMs: KEYSTORE_IMPORT_PROGRESS_MS,
@@ -93,64 +86,30 @@ export async function getSignersFromArgs(
         );
       },
     });
-    return decryptKeystoreDefinitions(keystoreDefinitions, {
+    const keystoreSigners = await decryptKeystoreDefinitions(keystoreDefinitions, {
       ignoreLockFile: args.force,
       onDecrypt: needle,
-      cacheFilePath: path.join(accountPaths.cacheDir, "imported_keystores.cache"),
+      cacheFilePath: path.join(accountPaths.cacheDir, persisted ? "local_keystores.cache" : "imported_keystores.cache"),
       disableThreadPool: args.disableKeystoresThreadPool,
       logger,
       signal,
     });
-  }
-
-  // Remote keys are declared manually or will be fetched from external signer
-  if (args["externalSigner.pubkeys"] || args["externalSigner.fetch"]) {
-    return getRemoteSigners(args, logger);
-  }
-
-  // Read keys from local account manager
-  const persistedKeysBackend = new PersistedKeysBackend(accountPaths);
-
-  // Read and decrypt local keystores, imported via keymanager api or import cmd
-  const keystoreDefinitions = persistedKeysBackend.readAllKeystores();
-
-  const needle = showProgress({
-    total: keystoreDefinitions.length,
-    frequencyMs: KEYSTORE_IMPORT_PROGRESS_MS,
-    signal,
-    progress: ({ratePerSec, percentage, current, total}) => {
-      logger.info(
-        `${percentage.toFixed(0)}% of local keystores imported. current=${current} total=${total} rate=${(
-          ratePerSec * 60
-        ).toFixed(2)}keys/m`
-      );
-    },
-  });
-
-  const keystoreSigners = await decryptKeystoreDefinitions(keystoreDefinitions, {
-    ignoreLockFile: args.force,
-    onDecrypt: needle,
-    cacheFilePath: path.join(accountPaths.cacheDir, "local_keystores.cache"),
-    disableThreadPool: args.disableKeystoresThreadPool,
-    logger,
-    signal,
-  });
-
-  const signerDefinitions = persistedKeysBackend.readAllRemoteKeys();
-  if (keystoreSigners.length > 0 && signerDefinitions.length > 0) {
-    const remotePubkeys = new Set(signerDefinitions.map(({pubkey}) => pubkey.toLowerCase()));
     for (const signer of keystoreSigners) {
-      const pubkey = getSignerPubkeyHex(signer);
-      if (remotePubkeys.has(pubkey)) {
-        throw new YargsError(
-          `Validator ${pubkey} has both a local keystore and a remote signer. Keep only one definition for this public key.`
-        );
-      }
+      addSigner(signer, persisted ? "persisted keystores" : "--importKeystores");
     }
   }
 
-  const remoteSigners = signerDefinitions.map(({url, pubkey}): Signer => ({type: SignerType.Remote, url, pubkey}));
-  return [...keystoreSigners, ...remoteSigners];
+  if (useRemote) {
+    for (const signer of await getRemoteSigners(args)) {
+      addSigner(signer, args["externalSigner.pubkeys"] ? "--externalSigner.pubkeys" : "--externalSigner.fetch");
+    }
+  } else if (persisted) {
+    for (const {url, pubkey} of persisted.readAllRemoteKeys()) {
+      addSigner({type: SignerType.Remote, url, pubkey: pubkey.toLowerCase()}, "persisted remote keys");
+    }
+  }
+
+  return signers;
 }
 
 export function getSignerPubkeyHex(signer: Signer): string {
@@ -163,11 +122,8 @@ export function getSignerPubkeyHex(signer: Signer): string {
   }
 }
 
-async function getRemoteSigners(
-  args: IValidatorCliArgs & GlobalArgs,
-  logger: Pick<Logger, LogLevel.info | LogLevel.warn | LogLevel.debug>
-): Promise<Signer[]> {
-  const externalSignerUrls = args["externalSigner.urls"] ?? [];
+async function getRemoteSigners(args: IValidatorCliArgs & GlobalArgs): Promise<SignerRemote[]> {
+  const externalSignerUrls = Array.from(new Set(args["externalSigner.urls"]));
 
   if (externalSignerUrls.length === 0) {
     throw new YargsError(
@@ -187,10 +143,9 @@ async function getRemoteSigners(
     throw new YargsError("externalSigner.pubkeys is set to an empty list");
   }
 
-  const signers: Signer[] = [];
+  const results: {url: string; pubkeys: string[]}[] = [];
 
   if (args["externalSigner.pubkeys"]) {
-    // If pubkeys are explicitly provided with multiple URLs, warn user about limitation
     if (externalSignerUrls.length > 1) {
       throw new YargsError(
         "Cannot use --externalSigner.pubkeys with multiple --externalSigner.urls. " +
@@ -198,16 +153,8 @@ async function getRemoteSigners(
           "To use multiple signers, use --externalSigner.fetch instead to fetch pubkeys from each signer."
       );
     }
-    // If pubkeys are explicitly provided, assign them to the first (and only) URL
-    // This maintains backward compatibility
-    const pubkeys = args["externalSigner.pubkeys"];
-    assertValidPubkeysHex(pubkeys);
-    for (const pubkey of pubkeys) {
-      signers.push({type: SignerType.Remote, pubkey, url: externalSignerUrls[0]});
-    }
+    results.push({url: externalSignerUrls[0], pubkeys: args["externalSigner.pubkeys"]});
   } else {
-    // Fetch pubkeys from all external signer URLs, fail startup if any signer is unavailable
-    const results: {url: string; pubkeys: string[]}[] = [];
     const failures: {url: string; error: string}[] = [];
     await Promise.all(
       externalSignerUrls.map(async (url) => {
@@ -227,27 +174,14 @@ async function getRemoteSigners(
           "Please verify the signer URLs are correct and reachable."
       );
     }
-
-    const seenPubkeys = new Map<string, string>();
-    for (const {url, pubkeys} of results) {
-      if (pubkeys.length > 0) {
-        assertValidPubkeysHex(pubkeys);
-        for (const pubkey of pubkeys) {
-          const firstUrl = seenPubkeys.get(pubkey);
-          if (firstUrl !== undefined) {
-            logger.warn("Duplicate pubkey found on multiple signers, using first occurrence only", {
-              pubkey,
-              firstUrl,
-              duplicateUrl: url,
-            });
-            continue;
-          }
-          seenPubkeys.set(pubkey, url);
-          signers.push({type: SignerType.Remote, pubkey, url});
-        }
-      }
-    }
   }
 
+  const signers: SignerRemote[] = [];
+  for (const {url, pubkeys} of results) {
+    assertValidPubkeysHex(pubkeys);
+    for (const pubkey of new Set(pubkeys.map((key) => key.toLowerCase()))) {
+      signers.push({type: SignerType.Remote, pubkey, url});
+    }
+  }
   return signers;
 }
