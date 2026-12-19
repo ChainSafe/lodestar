@@ -57,8 +57,11 @@ export type IChainOptions = BlockProcessOpts &
     telemetry?: {
       version: string;
       families: TelemetryFamily[];
+      ptcSlotPositions?: number[];
       attestationSlotPositions?: number[];
     };
+    /** Record when Izar attestations arrive and how long their proofs take, in runs under `output` */
+    pqTiming?: {output: string; observer: boolean; version: string};
     /** Builder circuit breaker fault inspection window in slots */
     faultInspectionWindow?: number;
     /** Canonical EMPTY blocks allowed per `faultInspectionWindow` observed blocks */

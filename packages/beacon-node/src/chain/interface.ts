@@ -60,9 +60,12 @@ import {
   SyncCommitteeMessagePool,
   SyncContributionAndProofPool,
 } from "./opPools/index.js";
-import {IzarAttestationPool} from "./opPools/izarAttestationPool.js";
+import {PqAttestationPool} from "./opPools/pqAttestationPool.js";
 import {IChainOptions} from "./options.js";
-import {ClTelemetry, OrbitTelemetry, TelemetrySession, VoteTelemetry} from "./pq/telemetry/index.js";
+import {PqAggregationScheduler} from "./pq/aggregationScheduler.js";
+import {IPqVerifier, XmssPubkeyGetter} from "./pq/index.js";
+import {ClTelemetry, PqTelemetry, TelemetrySession, VoteTelemetry} from "./pq/telemetry/index.js";
+import {PqTiming} from "./pq/timing.js";
 import {AssembledBlockType, BlockAttributes, BlockType, ProduceResult} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
 import {IStateRegenerator, RegenCaller} from "./regen/index.js";
@@ -123,6 +126,8 @@ export interface IBeaconChain {
   readonly anchorStateLatestBlockSlot: Slot;
 
   readonly bls: IBlsVerifier;
+  /** [New in PQ:EIP8530] Verifies the leanVM proofs of Izar attestations */
+  readonly pq: IPqVerifier;
   readonly forkChoice: IForkChoice;
   readonly clock: IClock;
   readonly emitter: ChainEventEmitter;
@@ -130,19 +135,24 @@ export interface IBeaconChain {
   readonly lightClientServer?: LightClientServer;
   readonly reprocessController: ReprocessController;
   readonly pubkeyCache: PubkeyCache;
+  /** From Izar: the 40-byte leanXMSS public key of a validator, throws for an unknown one */
+  readonly getXmssPubkey: XmssPubkeyGetter;
   readonly archiveStore: IArchiveStore;
 
   // Ops pool
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
-  /** [New in PQ:EIP8558] Verified Izar single attestations, packed into blocks without aggregation */
-  readonly izarAttestationPool: IzarAttestationPool;
   readonly proposerTracker: ProposerTracker;
+  readonly pqTiming: PqTiming | null;
   readonly telemetry: TelemetrySession | null;
+  readonly pqTelemetry: PqTelemetry | null;
   readonly clTelemetry: ClTelemetry | null;
+  readonly ptcTelemetry: VoteTelemetry | null;
   readonly attestationTelemetry: VoteTelemetry | null;
-  readonly orbitTelemetry: OrbitTelemetry | null;
+  /** [New in PQ:EIP8530] Signatures and proofs of Izar attestations, proven for aggregators and merged for blocks */
+  readonly pqAttestationPool: PqAttestationPool;
+  readonly pqAggregationScheduler: PqAggregationScheduler;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool: SyncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;

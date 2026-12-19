@@ -60,7 +60,6 @@ import {
   electra,
   fulu,
   gloas,
-  izar,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -87,11 +86,14 @@ import type {BeaconChain} from "../chain.js";
 import {ForkChoiceExecutionEngine} from "../forkChoiceExecutionEngine.js";
 import {CommonBlockBody} from "../interface.js";
 import {ProposerPreferencesPool} from "../opPools/index.js";
-import type {OrbitProposal} from "../pq/telemetry/index.js";
+import {getPqAttestationFilters} from "../opPools/pqAttestationPool.js";
 import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./validateBlobsAndKzgCommitments.js";
 
 // Time to provide the EL to generate a payload from new payload id
 const PAYLOAD_GENERATION_TIME_MS = 500;
+
+/** The share of the time attesters give a block within which its attestation proofs must merge */
+export const PQ_MERGE_DEADLINE_FACTOR = 0.75;
 
 export enum PayloadPreparationType {
   Fresh = "Fresh",
@@ -114,7 +116,6 @@ export enum BlockProductionStep {
 }
 
 export type BlockAttributes = {
-  orbitProposal?: OrbitProposal;
   randaoReveal: BLSSignature;
   graffiti: Bytes32;
   slot: Slot;
@@ -1062,7 +1063,7 @@ export function getPooledProposerPreferences(
 export async function produceCommonBlockBody<T extends BlockType>(
   this: BeaconChain,
   blockType: T,
-  {randaoReveal, graffiti, slot, parentBlock, parentStateWithPayload, orbitProposal}: BlockAttributes
+  {randaoReveal, graffiti, slot, parentBlock, parentStateWithPayload}: BlockAttributes
 ): Promise<CommonBlockBody> {
   const stepsMetrics =
     blockType === BlockType.Full
@@ -1083,20 +1084,30 @@ export async function produceCommonBlockBody<T extends BlockType>(
   //   }
   // }
   if (isForkPostIzar(fork)) {
-    // [Modified in PQ:EIP8558] Attestations are packed from single attestations, slashings are not pooled yet
-    const packing = orbitProposal?.startPacking();
-    let izarAttestations: izar.Attestation[] | undefined;
-    try {
-      const endIzarAttestations = stepsMetrics?.startTimer();
-      izarAttestations = this.izarAttestationPool.getAttestationsForBlock(
-        this.forkChoice,
-        parentStateWithPayload,
-        [],
-        packing?.budget
-      );
-      endIzarAttestations?.({step: BlockProductionStep.attestations});
-    } finally {
-      packing?.finish(izarAttestations !== undefined);
+    // [Modified in PQ:EIP8530] Packing attestations is proving: the pool merges the proofs of the aggregates and
+    // single attestations it picks into the one the block carries. What is not merged this long into the slot is
+    // left for a later block: attesters wait for this one no longer than their own deadline.
+    // TODO pq-devnet-5: slashings are not pooled from Izar yet, their bodies carry none
+    const endIzarAttestations = stepsMetrics?.startTimer();
+    const mergeDeadlineMs =
+      computeTimeAtSlot(this.config, slot, this.genesisTime) * 1000 +
+      PQ_MERGE_DEADLINE_FACTOR * this.config.getAttestationDueMs(fork);
+    const packed = await this.pqAttestationPool.getAttestationsForBlock(
+      slot,
+      getPqAttestationFilters(parentStateWithPayload, slot),
+      Math.max(mergeDeadlineMs - Date.now(), 0)
+    );
+    endIzarAttestations?.({step: BlockProductionStep.attestations});
+    this.pqTelemetry?.proposalSelected(slot, parentBlock.blockRoot, packed);
+    if (packed.source === "late") {
+      this.logger.warn("Proposing without attestations: their proofs did not merge in time", {slot});
+    } else {
+      this.logger.verbose("Packed Izar attestations", {
+        slot,
+        source: packed.source,
+        count: packed.attestations.length,
+        proofSize: packed.proof.length,
+      });
     }
     if (randaoReveal.length !== ssz.izar.VRFProof.fixedSize) {
       throw Error(`Izar randao reveal must be a serialized VRF proof of ${ssz.izar.VRFProof.fixedSize} bytes`);
@@ -1107,7 +1118,9 @@ export async function produceCommonBlockBody<T extends BlockType>(
       graffiti,
       proposerSlashings: [],
       attesterSlashings: [],
-      attestations: izarAttestations,
+      attestations: packed.attestations,
+      // [New in PQ:EIP8530] A block without attestations keeps the empty proof
+      proof: packed.proof,
     } as unknown as CommonBlockBody;
   }
 
