@@ -33,7 +33,7 @@ pub const Pair = struct {
         control.admission.scope = .peer;
         control.routes = .control;
         control.report_non_completion = false;
-        try self.shared.initWindow(.{ .reqresp = reqresp, .control_reqresp = control, .gossipsub = client_options, .router = .{ .negotiations_max = 8 } }, .{ .reqresp = reqresp, .control_reqresp = control, .gossipsub = server_options, .router = .{ .negotiations_max = 8 } }, stream_window);
+        try self.shared.initWindow(.{ .reqresp = reqresp, .control_reqresp = control, .gossipsub = client_options, .router = .{ .outbound_max = 8 } }, .{ .reqresp = reqresp, .control_reqresp = control, .gossipsub = server_options, .router = .{ .outbound_max = 8 } }, stream_window);
     }
 
     pub fn connectMesh(self: *Pair) !void {

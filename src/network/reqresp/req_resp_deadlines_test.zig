@@ -313,7 +313,7 @@ test "reqresp absolute negotiation timeout phase survives terminal cleanup" {
         var sink: [ct.phase0.Status.fixed_size]u8 = undefined;
         const handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .status_v1, &request, &sink, .{ .timeouts = .{ .negotiation = .fromMilliseconds(@intCast(duration)), .request = .fromMilliseconds(5000), .response = .fromMilliseconds(10000) } }, setup.shared.pair.now);
         const stream = setup.shared.client.control_reqresp.outbound[handle.index].request.stream;
-        try std.testing.expectEqual(@as(usize, 1), setup.shared.client.router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 1), setup.shared.client.router.negotiator.negotiatingCount());
         const due = setup.shared.pair.now.millis() + duration;
         var events: [1]Event = undefined;
         _ = setup.shared.client.control_reqresp.pump(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.pair.now, &events);
@@ -324,7 +324,7 @@ test "reqresp absolute negotiation timeout phase survives terminal cleanup" {
         try std.testing.expectEqual(handle, events[0].failed.request);
         try std.testing.expectEqual(.timeout, events[0].failed.reason);
         try std.testing.expectEqual(.negotiation, events[0].failed.phase.?);
-        try std.testing.expectEqual(@as(usize, 0), setup.shared.client.router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 0), setup.shared.client.router.negotiator.negotiatingCount());
         try std.testing.expect(!setup.shared.pair.client.registry.slots[stream.conn.index].table.matches(stream.slot, stream.id));
     }
 }
