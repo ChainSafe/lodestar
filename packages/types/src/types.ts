@@ -429,8 +429,8 @@ type TypesByFork = {
     IndexedAttestation: izar.IndexedAttestation;
     IndexedAttestationBigint: izar.IndexedAttestationBigint;
     AttesterSlashing: izar.AttesterSlashing;
-    AggregateAndProof: gloas.AggregateAndProof;
-    SignedAggregateAndProof: gloas.SignedAggregateAndProof;
+    AggregateAndProof: izar.AggregateAndProof;
+    SignedAggregateAndProof: izar.SignedAggregateAndProof;
     ExecutionRequests: izar.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
     ExecutionPayloadEnvelope: izar.ExecutionPayloadEnvelope;
