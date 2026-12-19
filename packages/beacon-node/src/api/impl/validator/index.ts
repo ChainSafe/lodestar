@@ -1851,8 +1851,14 @@ export function getValidatorApi(
         throw new ApiError(400, `PTC duties are not available before Gloas fork=${state.forkName}`);
       }
 
-      const pubkeys = getPubkeysForIndices(await getIzarStateForDuties(state, epoch), indices);
-      const ptcs = state.getEpochPTCs(epoch);
+      // [Modified in Izar] The upgrade draws the PTCs of the fork epoch again from the upgraded state, so they are read
+      // from the state dialed into Izar like the leanXMSS keys
+      const dutiesState = await getIzarStateForDuties(state, epoch);
+      if (!isStatePostGloas(dutiesState)) {
+        throw new ApiError(500, `PTC duties are not available before Gloas fork=${dutiesState.forkName}`);
+      }
+      const pubkeys = getPubkeysForIndices(dutiesState, indices);
+      const ptcs = dutiesState.getEpochPTCs(epoch);
       const duties: routes.validator.PtcDuty[] = [];
       for (let i = 0, len = indices.length; i < len; i++) {
         const validatorIndex = indices[i];
@@ -1865,8 +1871,10 @@ export function getValidatorApi(
       }
 
       // The fork epoch PTC is computed at the fork from effective balances updated at the end of the
-      // last pre-fork epoch, so its dependent root is one epoch later than for other epochs
-      const dependentRootEpoch = epoch === config.GLOAS_FORK_EPOCH ? epoch + 1 : epoch;
+      // last pre-fork epoch, so its dependent root is one epoch later than for other epochs. The Izar upgrade draws the
+      // fork epoch PTC again from the upgraded state, the same applies.
+      const dependentRootEpoch =
+        epoch === config.GLOAS_FORK_EPOCH || epoch === config.IZAR_FORK_EPOCH ? epoch + 1 : epoch;
       const dependentRoot = fromHex(state.getShufflingDecisionRoot(dependentRootEpoch));
 
       return {
