@@ -126,9 +126,9 @@ const TransportPair = struct {
             .dialing_max = @min(server.connections, defaults.dialing_max),
         });
         errdefer self.pair.deinit();
-        self.client = try Endpoint.init(test_allocator, client, client_control, .{ .negotiations_max = 16 });
+        self.client = try Endpoint.init(test_allocator, client, client_control, .{ .outbound_max = 16 });
         errdefer self.client.deinit();
-        self.server = try Endpoint.init(test_allocator, server, server_control, .{ .negotiations_max = 16 });
+        self.server = try Endpoint.init(test_allocator, server, server_control, .{ .outbound_max = 16 });
         errdefer self.server.deinit();
         const handles = try support.connectPair(&self.pair);
         self.handles = .{ .client = handles.client, .server = handles.server };

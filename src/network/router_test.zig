@@ -290,7 +290,7 @@ test "router accepted selection survives capability changes while ACK is flow co
     server.transportEvents(&pair.server, events, pair.now);
     var out: [1]Router.Outcome = undefined;
     try std.testing.expectEqual(0, pumpRouter(&server, &pair, &pair.server, pair.now, &out));
-    try std.testing.expect(server.negotiator.entries[server.negotiator.outbound_capacity].selected != null);
+    try std.testing.expect(server.negotiator.negotiations[server.negotiator.outbound_max].selected != null);
     try std.testing.expectEqual(0, try pair.server.streamCapacity(inbound));
     server.setCapabilities(.{ .receive = .initEmpty(), .request = .initEmpty() });
 
@@ -326,7 +326,7 @@ test "router control capacity reserves outbound negotiations for control request
     try pair.init(.{}, .{});
     defer pair.deinit();
     const handles = try support.connectPair(&pair);
-    var options: Router.Options = .{ .negotiations_max = 4 };
+    var options: Router.Options = .{ .outbound_max = 4 };
     options.outbound_control_reserved = 2;
     var router = try Router.init(std.testing.allocator, options);
     defer router.deinit();
@@ -359,7 +359,7 @@ test "router control capacity counts pending and reported negotiations until rec
     const handles = try support.connectPair(&pair);
     var router = try Router.init(
         std.testing.allocator,
-        .{ .negotiations_max = 2, .outbound_control_reserved = 1 },
+        .{ .outbound_max = 2, .outbound_control_reserved = 1 },
     );
     defer router.deinit();
     _ = try router.beginMeshsub(&pair.client, handles.client, pair.now);

@@ -24,12 +24,12 @@ const Setup = struct {
     listener: Negotiator = undefined,
     handles: struct { client: Engine.Handle, server: Engine.Handle } = undefined,
 
-    fn init(self: *Setup, negotiations_max: u16) !void {
+    fn init(self: *Setup, outbound_max: u16) !void {
         try self.pair.init(.{}, .{});
         errdefer self.pair.deinit();
-        self.dialer = try Negotiator.init(std.testing.allocator, .{ .negotiations_max = negotiations_max });
+        self.dialer = try Negotiator.init(std.testing.allocator, .{ .outbound_max = outbound_max });
         errdefer self.dialer.deinit();
-        self.listener = try Negotiator.init(std.testing.allocator, .{ .negotiations_max = negotiations_max });
+        self.listener = try Negotiator.init(std.testing.allocator, .{ .outbound_max = outbound_max });
         const handles = try connectPair(&self.pair);
         self.handles = .{ .client = handles.client, .server = handles.server };
     }
@@ -186,10 +186,10 @@ test "negotiator refuses to track more negotiations than its table holds" {
         setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{}),
     );
     try std.testing.expectEqual(@as(usize, 2), setup.dialer.negotiatingCount());
-    try std.testing.expectError(error.InvalidLimits, Negotiator.init(std.testing.allocator, .{ .negotiations_max = 0 }));
+    try std.testing.expectError(error.InvalidLimits, Negotiator.init(std.testing.allocator, .{ .outbound_max = 0 }));
 }
 
-test "negotiator advances the release revision when a delivered outcome frees its row" {
+test "negotiator advances the release revision when a delivered outcome is released" {
     var setup: Setup = .{};
     try setup.init(1);
     defer setup.deinit();
@@ -298,7 +298,7 @@ test "negotiator per connection reservations survive saturation and isolate outb
     try setup.init(1);
     defer setup.deinit();
     var owner = try Negotiator.init(std.testing.allocator, .{
-        .negotiations_max = 2,
+        .outbound_max = 2,
         .outbound_control_reserved = 1,
         .inbound_connections = 3,
         .inbound_per_connection_max = 2,

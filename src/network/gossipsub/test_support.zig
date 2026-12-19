@@ -188,7 +188,7 @@ pub fn pump(g: *Gossipsub, transport: *Engine, now: Now) usize {
 }
 
 pub fn pumpTurn(g: *Gossipsub, transport: *Engine, now: Now) Turn {
-    var router = router_mod.Router.init(std.testing.allocator, .{ .negotiations_max = 1 }) catch @panic("test router allocation failed");
+    var router = router_mod.Router.init(std.testing.allocator, .{ .outbound_max = 1 }) catch @panic("test router allocation failed");
     defer router.deinit();
     var turn = Gossipsub.beginPump(g, now);
     Gossipsub.runTurn(g, &router, transport, &turn);

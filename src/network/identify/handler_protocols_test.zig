@@ -76,12 +76,12 @@ test "identify saturation leaves reserved Ping negotiation usable" {
     defer pair.deinit();
     const handles = try support.connectPair(&pair);
     var opts = try options("small");
-    opts.router = .{ .negotiations_max = 2, .outbound_control_reserved = 1 };
+    opts.router = .{ .outbound_max = 2, .outbound_control_reserved = 1 };
     opts.reqresp.outbound_max = 2;
     opts.control_reqresp.outbound_max = 1;
     var client = try protocols_test_support.initProtocols(std.testing.allocator, opts, &pair.client);
     defer client.deinit();
-    opts.router.negotiations_max = 4;
+    opts.router.outbound_max = 4;
     var server = try protocols_test_support.initProtocols(std.testing.allocator, opts, &pair.server);
     defer server.deinit();
     try client.identify.start(&client.router, &pair.client, .{ .index = 0, .generation = 1 }, handles.client, pair.now);
