@@ -1,9 +1,10 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
+import {HttpStatusCode} from "@lodestar/api";
 import {ChainConfig, createChainForkConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
-import {ForkSeq} from "@lodestar/params";
+import {ForkName, ForkSeq} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {AttestationService, AttestationServiceOpts} from "../../../src/services/attestation.js";
@@ -12,7 +13,7 @@ import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
 import {ValidatorEventEmitter} from "../../../src/services/emitter.js";
 import {SyncingStatusTracker} from "../../../src/services/syncingStatusTracker.js";
 import {ValidatorStore} from "../../../src/services/validatorStore.js";
-import {getApiClientStub, mockApiResponse} from "../../utils/apiStub.js";
+import {getApiClientStub, mockApiErrorResponse, mockApiResponse} from "../../utils/apiStub.js";
 import {ClockMock} from "../../utils/clock.js";
 import {loggerVc} from "../../utils/logger.js";
 import {ZERO_HASH, ZERO_HASH_HEX} from "../../utils/types.js";
@@ -66,9 +67,8 @@ describe("AttestationService", () => {
     ["With default configuration post-gloas", {}, gloasConfig],
   ];
 
-  it("Should publish attestations and no aggregates from Izar on", async () => {
+  describe("Izar aggregation", () => {
     const slot = 0;
-    const clock = new ClockMock();
     const config = createChainForkConfig({
       ...defaultConfig,
       ALTAIR_FORK_EPOCH: 0,
@@ -81,48 +81,106 @@ describe("AttestationService", () => {
       HEZE_FORK_EPOCH: 0,
       IZAR_FORK_EPOCH: 0,
     });
-    const attestationService = new AttestationService(
-      loggerVc,
-      api,
-      clock,
-      validatorStore,
-      emitter,
-      chainHeadTracker,
-      syncingStatusTracker,
-      null,
-      config
-    );
-    const singleAttestation = ssz.izar.SingleAttestation.defaultValue();
-    const duties: AttDutyAndProof[] = [
-      {
+    const attestation = ssz.izar.SingleAttestation.defaultValue();
+    const aggregate = ssz.izar.AggregatedAttestation.defaultValue();
+    const signedAggregateHeader = ssz.izar.SignedAggregateHeader.defaultValue();
+
+    let clock: ClockMock;
+    let attestationService: AttestationService;
+
+    function getDuties(aggregatorPositions: (number | null)[]): AttDutyAndProof[] {
+      return aggregatorPositions.map((aggregatorPosition, validatorIndex) => ({
         duty: {
           slot,
           committeeIndex: 0,
-          committeeLength: 1,
+          committeeLength: aggregatorPositions.length,
           committeesAtSlot: 1,
-          validatorCommitteeIndex: 0,
-          validatorIndex: 0,
+          validatorCommitteeIndex: validatorIndex,
+          isAggregator: aggregatorPosition !== null,
+          aggregatorPosition: aggregatorPosition ?? 0,
+          validatorIndex,
           pubkey: pubkeys[0],
         },
-        selectionProof: null,
-      },
-    ];
-    api.beacon.postStateValidators.mockResolvedValue(
-      mockApiResponse({data: [], meta: {executionOptimistic: false, finalized: false}})
-    );
-    api.validator.getAttesterDuties.mockResolvedValue(
-      mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
-    );
-    vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot").mockImplementation(() => duties);
-    api.validator.produceAttestationData.mockResolvedValue(mockApiResponse({data: singleAttestation.data}));
-    api.beacon.submitPoolAttestationsV2.mockResolvedValue(mockApiResponse({}));
-    validatorStore.signAttestation.mockResolvedValue(singleAttestation);
+        // An empty selection proof marks an aggregator from Izar
+        selectionProof: aggregatorPosition !== null ? new Uint8Array(0) : null,
+      }));
+    }
 
-    await clock.tickSlotFns(slot, controller.signal);
+    beforeEach(() => {
+      clock = new ClockMock();
+      // Past every deadline of the slot, so that nothing waits
+      vi.spyOn(clock, "msFromSlot").mockReturnValue(config.SLOT_DURATION_MS);
+      attestationService = new AttestationService(
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        emitter,
+        chainHeadTracker,
+        syncingStatusTracker,
+        null,
+        config
+      );
+      vi.spyOn(validatorStore, "signPqAggregateHeader");
 
-    expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledWith({signedAttestations: [singleAttestation]});
-    expect(api.validator.getAggregatedAttestationV2).not.toHaveBeenCalled();
-    expect(validatorStore.signAggregateAndProof).not.toHaveBeenCalled();
+      api.beacon.postStateValidators.mockResolvedValue(
+        mockApiResponse({data: [], meta: {executionOptimistic: false, finalized: false}})
+      );
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+      );
+      api.validator.produceAttestationData.mockResolvedValue(mockApiResponse({data: attestation.data}));
+      api.beacon.submitPoolAttestationsV2.mockResolvedValue(mockApiResponse({}));
+      api.validator.publishPqAggregates.mockResolvedValue(mockApiResponse({}));
+      validatorStore.signAttestation.mockResolvedValue(attestation);
+      validatorStore.signPqAggregateHeader.mockResolvedValue(signedAggregateHeader);
+    });
+
+    it("Should publish attestations and no aggregate without an aggregator", async () => {
+      vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot").mockReturnValue(getDuties([null]));
+
+      await clock.tickSlotFns(slot, controller.signal);
+
+      expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledWith({signedAttestations: [attestation]});
+      expect(api.validator.getAggregatedAttestationV2).not.toHaveBeenCalled();
+      expect(validatorStore.signAggregateAndProof).not.toHaveBeenCalled();
+    });
+
+    it("Should aggregate as the first of its aggregators of a committee, when that position is due", async () => {
+      // Two aggregators of one committee, the second of them first in the aggregation committee
+      const duties = getDuties([2, 1, null]);
+      vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot").mockReturnValue(duties);
+      const getAggregateDueMs = vi.spyOn(config, "getAggregateDueMs");
+      api.validator.getAggregatedAttestationV2.mockResolvedValue(
+        mockApiResponse({data: aggregate, meta: {version: ForkName.izar}})
+      );
+
+      await clock.tickSlotFns(slot, controller.signal);
+
+      expect(getAggregateDueMs).toHaveBeenCalledExactlyOnceWith(ForkName.izar, 1);
+      expect(api.validator.getAggregatedAttestationV2).toHaveBeenCalledOnce();
+      expect(validatorStore.signPqAggregateHeader).toHaveBeenCalledExactlyOnceWith(duties[1].duty, aggregate);
+      expect(api.validator.publishPqAggregates).toHaveBeenCalledExactlyOnceWith({
+        signedPqAggregates: [{signedAggregateHeader, proof: aggregate.proof}],
+      });
+      expect(validatorStore.signAggregateAndProof).not.toHaveBeenCalled();
+    });
+
+    it("Should publish no aggregate when the beacon node has none to publish", async () => {
+      vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot").mockReturnValue(getDuties([0]));
+      api.validator.getAggregatedAttestationV2.mockResolvedValue(
+        await mockApiErrorResponse(HttpStatusCode.NOT_FOUND, {
+          code: 404,
+          message: "An aggregate seen includes every attester",
+        })
+      );
+
+      await clock.tickSlotFns(slot, controller.signal);
+
+      expect(api.validator.getAggregatedAttestationV2).toHaveBeenCalledOnce();
+      expect(validatorStore.signPqAggregateHeader).not.toHaveBeenCalled();
+      expect(api.validator.publishPqAggregates).not.toHaveBeenCalled();
+    });
   });
 
   for (const [title, opts, chainConfig] of testContexts) {
@@ -166,6 +224,8 @@ describe("AttestationService", () => {
               committeeLength: 120,
               committeesAtSlot: 120,
               validatorCommitteeIndex: 1,
+              isAggregator: false,
+              aggregatorPosition: 0,
               validatorIndex: 0,
               pubkey: pubkeys[0],
             },

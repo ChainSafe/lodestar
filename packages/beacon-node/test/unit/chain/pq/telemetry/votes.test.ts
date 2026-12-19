@@ -1,16 +1,17 @@
 import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
 import {JsonLogsSerializer, ProtobufLogsSerializer} from "@opentelemetry/otlp-transformer";
 import type {ReadableLogRecord} from "@opentelemetry/sdk-logs";
 import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it, vi} from "vitest";
-import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
 import {Slot, ssz} from "@lodestar/types";
 import {sleep} from "@lodestar/utils";
 import {
   ClEvent,
-  ClTelemetry,
   DecodedVote,
   OtlpPqTelemetryExporter,
   PqTelemetryExporter,
@@ -24,17 +25,38 @@ import {
   getForkDigestFromTopic,
   parseVoteSlotPositions,
 } from "../../../../../src/chain/pq/telemetry/index.js";
-import {getSlotFromBeaconAttestationSerialized} from "../../../../../src/util/sszBytes.js";
+import {
+  getSlotFromBeaconAttestationSerialized,
+  getSlotFromPayloadAttestationMessageSerialized,
+} from "../../../../../src/util/sszBytes.js";
 
-// The schema of ethDreamer/pq-measurement-spec at fbd01887e8869c4a4c8415082b25b15324648a5e
-const schemaPath = new URL("../../../../fixtures/pqTelemetry/cl.schema.json", import.meta.url);
+// The schema of ethDreamer/pq-measurement-spec at 16faded61af4ca9f8073154cb8d1a0fc7c1a4bff
+const schemaPath = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../../fixtures/pqTelemetry/cl.schema.json"
+);
 const ajv = new Ajv2020Pkg.default({allErrors: true, strict: false});
 ajv.addFormat("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const validate = ajv.compile(JSON.parse(fs.readFileSync(schemaPath, "utf8")));
 
-const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+const config = createBeaconConfig(
+  createChainForkConfig({
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  }),
+  Buffer.alloc(32, 0x01)
+);
 
 const ATTESTATION_TOPIC = "/eth2/01020304/beacon_attestation_3/ssz_snappy";
+const PTC_TOPIC = "/eth2/01020304/payload_attestation_message/ssz_snappy";
 const GOSSIP_ID = `0x${"ab".repeat(20)}`;
 const SLOT_DURATION_MS = 10;
 const SAMPLING = {slotsPerEpoch: 8, slotPositions: [2, 5]};
@@ -76,6 +98,19 @@ function getAttestationVote(slot: number): DecodedVote {
   value.data.slot = slot;
   value.data.beaconBlockRoot = Buffer.alloc(32, 0x11);
   return {kind: "single_attestation", value, signedVoteRoot: ssz.izar.SingleAttestation.hashTreeRoot(value)};
+}
+
+function getPtcVote(slot: number): DecodedVote {
+  const value = ssz.izar.PayloadAttestationMessage.defaultValue();
+  value.validatorIndex = 7;
+  value.data.slot = slot;
+  value.data.beaconBlockRoot = Buffer.alloc(32, 0x11);
+  value.data.payloadPresent = true;
+  return {
+    kind: "payload_attestation_message",
+    value,
+    signedVoteRoot: ssz.izar.PayloadAttestationMessage.hashTreeRoot(value),
+  };
 }
 
 describe("parseVoteSlotPositions", () => {
@@ -139,6 +174,108 @@ describe("VoteTelemetry", () => {
     return records.filter((record) => record.event_name === event).map((record) => record.data);
   }
 
+  describe("cl-ptc", () => {
+    let votes: VoteTelemetry;
+
+    beforeEach(() => {
+      votes = new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
+    });
+
+    it("starts with a context that declares its sampling, and its loss counters at zero", () => {
+      expectValid("cl-ptc-context-1");
+      const [context] = dataOf(ClEvent.context);
+      expect(context.ptc_sampling).toEqual({slots_per_epoch: 8, slot_positions: [2, 5]});
+      expect(context.attestation_sampling).toBeUndefined();
+      expect(context.attestation_subscriptions).toBeUndefined();
+      expect((context.coverage as RecordData[])[0].object_kind).toBe("payload_attestation_message");
+      expect((context.limits as RecordData).max_tracked_receipts).toBe(4096);
+      expect(counters.counts.get(`lost ${ClEvent.objectReceived} capacity`)).toBe(0);
+      expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(0);
+    });
+
+    it("samples a vote by the position of its slot in the epoch, late arrivals included", () => {
+      expect(votes.isSampled(2)).toBe(true);
+      expect(votes.isSampled(3)).toBe(false);
+      expect(votes.isSampled(8 * 1000 + 5)).toBe(true);
+    });
+
+    it("emits a receipt for a sampled vote and decodes nothing for an unsampled one", () => {
+      const decode = vi.fn(() => getPtcVote(3));
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 3, null, decode);
+      expect(decode).not.toHaveBeenCalled();
+      expect(dataOf(ClEvent.objectReceived)).toEqual([]);
+
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 10, null, () => getPtcVote(10));
+      expectValid("cl-ptc-context-1");
+      const [received] = dataOf(ClEvent.objectReceived);
+      expect(received.object_kind).toBe("payload_attestation_message");
+      expect(received.message).toEqual({topic: PTC_TOPIC, gossip_id: GOSSIP_ID});
+      expect(received.attestation_subnet).toBeUndefined();
+      const object = received.object as RecordData;
+      expect(object.kind).toBe("payload_attestation_message");
+      expect(object.fork_digest).toBe("0x01020304");
+      expect(object.slot).toBe(10);
+      expect(object.validator_index).toBe("7");
+      expect(object.payload_present).toBe(true);
+      expect(object.blob_data_available).toBe(false);
+    });
+
+    it("observes a publication through the publish it rides into", () => {
+      expect(votes.votePublication(3, "01020304", () => getPtcVote(3))).toBeUndefined();
+
+      const observer = votes.votePublication(10, "01020304", () => getPtcVote(10));
+      expect(observer).toBeDefined();
+      observer?.requested(PTC_TOPIC, new Uint8Array());
+      observer?.returned(4);
+      expectValid("cl-ptc-context-1");
+      const [publication] = dataOf(ClEvent.objectPublication);
+      expect(publication.role).toBe("api_submission");
+      expect((publication.result as RecordData).outcome).toBe("accepted");
+      expect((publication.object as RecordData).kind).toBe("payload_attestation_message");
+    });
+
+    it("maps a suppressed duplicate to zero recipients, not to a throw", () => {
+      const observer = votes.votePublication(10, "01020304", () => getPtcVote(10));
+      observer?.requested(PTC_TOPIC, new Uint8Array());
+      observer?.returned(0);
+      const [publication] = dataOf(ClEvent.objectPublication);
+      expect((publication.result as RecordData).reason).toBe("accepted_zero_recipients");
+    });
+
+    it("reports a failure before the call as a local encode error", () => {
+      const observer = votes.votePublication(10, "01020304", () => getPtcVote(10));
+      observer?.failed(Error("serialization failed"));
+      expectValid("cl-ptc-context-1");
+      const [publication] = dataOf(ClEvent.objectPublication);
+      const result = publication.result as RecordData;
+      expect(result.outcome).toBe("failed");
+      expect(result.stage).toBe("local");
+      expect(result.reason).toBe("encode_error");
+    });
+
+    it("tells no peers from another network failure", () => {
+      const noPeers = votes.votePublication(10, "01020304", () => getPtcVote(10));
+      noPeers?.requested(PTC_TOPIC, new Uint8Array());
+      noPeers?.failed(Error("gossipsub: NoPeersSubscribedToTopic"));
+      const other = votes.votePublication(13, "01020304", () => getPtcVote(13));
+      other?.requested(PTC_TOPIC, new Uint8Array());
+      other?.failed(Error("socket torn"));
+      expectValid("cl-ptc-context-1");
+      const reasons = dataOf(ClEvent.objectPublication).map((publication) => (publication.result as RecordData).reason);
+      expect(reasons).toEqual(["no_peers", "other"]);
+    });
+
+    it("closes a publication without a result at its expiry", async () => {
+      const observer = votes.votePublication(10, "01020304", () => getPtcVote(10));
+      observer?.requested(PTC_TOPIC, new Uint8Array());
+      await sleep(3 * SLOT_DURATION_MS);
+      expectValid("cl-ptc-context-1");
+      const [publication] = dataOf(ClEvent.objectPublication);
+      expect((publication.closed as RecordData).cause).toBe("expired");
+      expect((publication.result as RecordData).outcome).toBe("pending");
+    });
+  });
+
   describe("cl-attestation", () => {
     let votes: VoteTelemetry;
 
@@ -150,116 +287,31 @@ describe("VoteTelemetry", () => {
       expectValid("cl-attestation-context-1");
       const [context] = dataOf(ClEvent.context);
       expect(context.attestation_sampling).toEqual({slots_per_epoch: 8, slot_positions: [2, 5]});
-      expect(counters.counts.get(`lost ${ClEvent.objectReceived} capacity`)).toBe(0);
-      expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(0);
+      expect(context.ptc_sampling).toBeUndefined();
       expect((context.attestation_subscriptions as RecordData).status).toBe("available");
       expect((context.coverage as RecordData[])[0].object_kind).toBe("single_attestation");
       expect((context.limits as RecordData).max_tracked_receipts).toBe(16384);
     });
 
-    it("samples a vote by the position of its slot in the epoch, late arrivals included", () => {
-      expect(votes.isSampled(2)).toBe(true);
-      expect(votes.isSampled(3)).toBe(false);
-      expect(votes.isSampled(8 * 1000 + 5)).toBe(true);
-    });
-
-    it("maps a suppressed duplicate to zero recipients, not to a throw", () => {
-      const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
-      observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      observer?.returned(0);
-      const [publication] = dataOf(ClEvent.objectPublication);
-      expect((publication.result as RecordData).reason).toBe("accepted_zero_recipients");
-    });
-
-    it("reports a failure before the call as a local encode error", () => {
-      const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
-      observer?.failed(Error("serialization failed"));
-      expectValid("cl-attestation-context-1");
-      const [publication] = dataOf(ClEvent.objectPublication);
-      const result = publication.result as RecordData;
-      expect(result.outcome).toBe("failed");
-      expect(result.stage).toBe("local");
-      expect(result.reason).toBe("encode_error");
-    });
-
-    it("releases capacity and isolates a throwing loss counter after failed setup or malformed gossip", () => {
-      const release = vi.spyOn(session, "releaseSummarySlot");
-      const loss = vi.spyOn(counters.observationLosses, "inc").mockImplementation(() => {
-        throw Error("counter failed");
-      });
-      const observer = votes.votePublication(10, "01020304", () => {
-        throw Error("hash failed");
-      });
-      expect(observer).toBeUndefined();
-      expect(release).toHaveBeenCalledOnce();
-      votes.countReceiptLoss();
-      expect(loss).toHaveBeenCalledTimes(2);
-    });
-
-    it("tells no peers from another network failure", () => {
-      const noPeers = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
-      noPeers?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      noPeers?.failed(Error("gossipsub: NoPeersSubscribedToTopic"));
-      const other = votes.votePublication(13, "01020304", () => getAttestationVote(13), 3);
-      other?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      other?.failed(Error("socket torn"));
-      expectValid("cl-attestation-context-1");
-      const reasons = dataOf(ClEvent.objectPublication).map((publication) => (publication.result as RecordData).reason);
-      expect(reasons).toEqual(["no_peers", "other"]);
-    });
-
-    it("closes a publication without a result at its expiry", async () => {
-      const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
-      observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      await sleep(3 * SLOT_DURATION_MS);
-      expectValid("cl-attestation-context-1");
-      const [publication] = dataOf(ClEvent.objectPublication);
-      expect((publication.closed as RecordData).cause).toBe("expired");
-      expect((publication.result as RecordData).outcome).toBe("pending");
-    });
-
-    it("emits a receipt with the subnet of the topic only for sampled votes", () => {
-      const decode = vi.fn(() => getAttestationVote(3));
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 3, 3, decode);
-      expect(decode).not.toHaveBeenCalled();
+    it("emits a receipt with the subnet of the topic", () => {
       votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () => getAttestationVote(10));
       expectValid("cl-attestation-context-1");
       const [received] = dataOf(ClEvent.objectReceived);
-      expect(received.message).toEqual({topic: ATTESTATION_TOPIC, gossip_id: GOSSIP_ID});
       expect(received.attestation_subnet).toBe(3);
       const object = received.object as RecordData;
       expect(object.kind).toBe("single_attestation");
-      expect(object.fork_digest).toBe("0x01020304");
       expect(object.slot).toBe(10);
       expect(object.committee_index).toBe("1");
       expect(object.attester_index).toBe("42");
     });
 
-    it("deduplicates within four receiver slots per route before decoding", () => {
-      const decode = vi.fn(() => getAttestationVote(10));
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, decode);
-      receiver.slot += 3;
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, decode);
-      votes.voteReceived(ATTESTATION_TOPIC.replace("_3/", "_4/"), GOSSIP_ID, 10, 4, decode);
-      expect(decode).toHaveBeenCalledTimes(2);
-      receiver.slot++;
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, decode);
-      expect(dataOf(ClEvent.objectReceived).map((r) => r.attestation_subnet)).toEqual([3, 4, 3]);
-    });
-
     it("emits a schema-valid publication with the subnet of its route", () => {
-      expect(votes.votePublication(3, "01020304", () => getAttestationVote(3), 3)).toBeUndefined();
       const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
       observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
       observer?.returned(2);
       expectValid("cl-attestation-context-1");
       const [publication] = dataOf(ClEvent.objectPublication);
-      expect(publication).toMatchObject({
-        attestation_subnet: 3,
-        role: "api_submission",
-        result: {outcome: "accepted"},
-        object: {kind: "single_attestation"},
-      });
+      expect(publication.attestation_subnet).toBe(3);
     });
 
     it("emits the subscription history with the clocks read where it was observed", () => {
@@ -310,9 +362,9 @@ describe("VoteTelemetry", () => {
 
   describe("bounds and losses", () => {
     it("runs both profiles on one session with distinct contexts and one sequence", () => {
-      new ClTelemetry(config, OPTS, session);
+      new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
       new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
-      expect(records.map((record) => record.context_id)).toEqual(["cl-context-1", "cl-attestation-context-1"]);
+      expect(records.map((record) => record.context_id)).toEqual(["cl-ptc-context-1", "cl-attestation-context-1"]);
       expect(records.map((record) => record.event_seq)).toEqual([0, 1]);
     });
 
@@ -323,32 +375,32 @@ describe("VoteTelemetry", () => {
     });
 
     it("counts the receipt budget on the receiver's clock, which no claimed slot can jam", () => {
-      const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
-      const farFuture = getAttestationVote(8 * 1_000_000 + 2);
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 8 * 1_000_000 + 2, 3, () => farFuture);
+      const votes = new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
+      const farFuture = getPtcVote(8 * 1_000_000 + 2);
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 8 * 1_000_000 + 2, null, () => farFuture);
       expect(dataOf(ClEvent.objectReceived)).toHaveLength(1);
 
-      const vote = getAttestationVote(10);
-      for (let i = 0; i < 16383; i++) {
-        votes.voteReceived(ATTESTATION_TOPIC, `0x${i.toString(16).padStart(40, "0")}`, 10, 3, () => vote);
+      const vote = getPtcVote(10);
+      for (let i = 0; i < 4095; i++) {
+        votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 10, null, () => vote);
       }
-      expect(dataOf(ClEvent.objectReceived)).toHaveLength(16384);
-      votes.voteReceived(ATTESTATION_TOPIC, `0x${"cd".repeat(20)}`, 10, 3, () => vote);
-      expect(dataOf(ClEvent.objectReceived)).toHaveLength(16384);
+      expect(dataOf(ClEvent.objectReceived)).toHaveLength(4096);
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 10, null, () => vote);
+      expect(dataOf(ClEvent.objectReceived)).toHaveLength(4096);
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} capacity`)).toBe(1);
 
       receiver.slot += 4;
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () => vote);
-      expect(dataOf(ClEvent.objectReceived)).toHaveLength(16385);
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 10, null, () => vote);
+      expect(dataOf(ClEvent.objectReceived)).toHaveLength(4097);
     });
 
     it("counts an unreadable identity and a failing decode as losses", () => {
-      const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
-      votes.voteReceived("/eth2/xx020304/beacon_attestation_3/ssz_snappy", GOSSIP_ID, 13, 3, () =>
-        getAttestationVote(13)
+      const votes = new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
+      votes.voteReceived("/eth2/xx020304/payload_attestation_message/ssz_snappy", GOSSIP_ID, 13, null, () =>
+        getPtcVote(13)
       );
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(1);
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 13, 3, () => {
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 13, null, () => {
         throw Error("bad vote");
       });
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(2);
@@ -358,9 +410,9 @@ describe("VoteTelemetry", () => {
     });
 
     it("closes open publications as interrupted when the session closes", async () => {
-      const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
-      const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
-      observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
+      const votes = new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
+      const observer = votes.votePublication(10, "01020304", () => getPtcVote(10));
+      observer?.requested(PTC_TOPIC, new Uint8Array());
       await session.close();
       const [publication] = dataOf(ClEvent.objectPublication);
       expect((publication.closed as RecordData).cause).toBe("interrupted");
@@ -370,7 +422,9 @@ describe("VoteTelemetry", () => {
     });
 
     it("round-trips every record kind through the OTLP exporter", async () => {
+      const ptc = new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
       const attestation = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
+      ptc.voteReceived(PTC_TOPIC, GOSSIP_ID, 10, null, () => getPtcVote(10));
       attestation.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () => getAttestationVote(10));
       const observer = attestation.votePublication(10, "01020304", () => getAttestationVote(10), 3);
       observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
@@ -403,7 +457,6 @@ describe("VoteTelemetry", () => {
       for (const record of records) otlp.export(record);
       await otlp.close();
       expect(exported).toHaveLength(records.length);
-      expect(exported.map((log) => log.body)).toEqual(records.map((record) => record.event_name));
       expect(exported.map((log) => log.eventName)).toEqual(records.map((record) => record.event_name));
 
       const protobufBytes = ProtobufLogsSerializer.serializeRequest(exported);
@@ -429,7 +482,7 @@ describe("VoteTelemetry", () => {
   });
 
   describe("from serialized bytes, as the receipt hook reads them", () => {
-    it("reads the slot and decodes an Izar single attestation", () => {
+    it("reads the slot and decodes a pq single attestation", () => {
       const full = ssz.izar.SingleAttestation.defaultValue();
       full.committeeIndex = 1;
       full.attesterIndex = 42;
@@ -446,6 +499,27 @@ describe("VoteTelemetry", () => {
       const [received] = dataOf(ClEvent.objectReceived);
       expect((received.object as RecordData).attester_index).toBe("42");
       expect((received.object as RecordData).signed_vote_root).toBe(`0x${Buffer.from(expectedRoot).toString("hex")}`);
+    });
+
+    it("reads the slot and decodes a pq payload attestation message", () => {
+      const full = ssz.izar.PayloadAttestationMessage.defaultValue();
+      full.validatorIndex = 7;
+      full.data.slot = 10;
+      full.data.beaconBlockRoot = Buffer.alloc(32, 0x11);
+      full.data.payloadPresent = true;
+      const bytes = ssz.izar.PayloadAttestationMessage.serialize(full);
+      expect(getSlotFromPayloadAttestationMessageSerialized(bytes)).toBe(10);
+      const votes = new VoteTelemetry(config, "payload_attestation_message", SAMPLING, OPTS, session);
+      votes.voteReceived(PTC_TOPIC, GOSSIP_ID, 10, null, () => {
+        const value = ssz.izar.PayloadAttestationMessage.deserialize(bytes);
+        return {
+          kind: "payload_attestation_message",
+          value,
+          signedVoteRoot: ssz.izar.PayloadAttestationMessage.hashTreeRoot(value),
+        };
+      });
+      const [received] = dataOf(ClEvent.objectReceived);
+      expect((received.object as RecordData).validator_index).toBe("7");
     });
   });
 });

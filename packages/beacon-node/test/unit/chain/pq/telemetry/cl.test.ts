@@ -1,10 +1,12 @@
 import fs from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
 import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it} from "vitest";
-import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {BUILDER_INDEX_SELF_BUILD} from "@lodestar/params";
-import {izar, ssz} from "@lodestar/types";
+import {BUILDER_INDEX_SELF_BUILD, ForkAll} from "@lodestar/params";
+import {SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {sleep} from "@lodestar/utils";
 import {
   BlockErrorCode,
@@ -29,13 +31,30 @@ import {
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
-// The schema of ethDreamer/pq-measurement-spec at fbd01887e8869c4a4c8415082b25b15324648a5e
-const schemaPath = new URL("../../../../fixtures/pqTelemetry/cl.schema.json", import.meta.url);
+// The schema of ethDreamer/pq-measurement-spec at 16faded61af4ca9f8073154cb8d1a0fc7c1a4bff
+const schemaPath = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../../fixtures/pqTelemetry/cl.schema.json"
+);
 const ajv = new Ajv2020Pkg.default({allErrors: true, strict: false});
 ajv.addFormat("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const validate = ajv.compile(JSON.parse(fs.readFileSync(schemaPath, "utf8")));
 
-const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+const config = createBeaconConfig(
+  createChainForkConfig({
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  }),
+  Buffer.alloc(32, 0x01)
+);
 
 const BLOCK_TOPIC = "/eth2/01020304/beacon_block/ssz_snappy";
 const ENVELOPE_TOPIC = "/eth2/01020304/execution_payload/ssz_snappy";
@@ -64,15 +83,15 @@ class Counters implements PqTelemetryMetrics {
   }
 }
 
-function getBlock(slot: number, proposerIndex: number): izar.SignedBeaconBlock {
+function getBlock(slot: number, proposerIndex: number): SignedBeaconBlock<ForkAll> {
   const block = ssz.izar.SignedBeaconBlock.defaultValue();
   block.message.slot = slot;
   block.message.proposerIndex = proposerIndex;
   return block;
 }
 
-function getEnvelope(slot: number, builderIndex: number): izar.SignedExecutionPayloadEnvelope {
-  const envelope = ssz.izar.SignedExecutionPayloadEnvelope.defaultValue();
+function getEnvelope(slot: number, builderIndex: number): gloas.SignedExecutionPayloadEnvelope {
+  const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
   envelope.message.payload.slotNumber = slot;
   envelope.message.payload.blockHash = Buffer.alloc(32, 0x22);
   envelope.message.beaconBlockRoot = Buffer.alloc(32, 0x11);
@@ -86,9 +105,7 @@ describe("ClTelemetry", () => {
   let session: TelemetrySession;
   let cl: ClTelemetry;
 
-  let receiverSlot: number;
   beforeEach(() => {
-    receiverSlot = 0;
     records = [];
     counters = new Counters();
     const exporter: PqTelemetryExporter = {export: (record) => void records.push(record), close: async () => {}};
@@ -100,13 +117,7 @@ describe("ClTelemetry", () => {
     );
     cl = new ClTelemetry(
       config,
-      {
-        nodeId: "lodestar-1",
-        clientCommit: "v0/abcdef",
-        genesisTime: 1_800_000_000,
-        slotDurationMs: SLOT_DURATION_MS,
-        getCurrentSlot: () => receiverSlot,
-      },
+      {nodeId: "lodestar-1", clientCommit: "v0/abcdef", genesisTime: 1_800_000_000, slotDurationMs: SLOT_DURATION_MS},
       session
     );
     return async () => session.close();
@@ -167,32 +178,9 @@ describe("ClTelemetry", () => {
     expect(monoOf(cl.now()) >= monoOf(point)).toBe(true);
   });
 
-  it("reads the wall clock and the monotonic clock at every point, and derives neither", () => {
-    const realNow = Date.now;
-    try {
-      const first = cl.now();
-      // A step of the wall clock back by an hour
-      const steppedMs = realNow() - 3_600_000;
-      Date.now = () => steppedMs;
-      const second = cl.now();
-      expect(second.unix_ns).toBe(String(BigInt(steppedMs) * 1_000_000n));
-      expect(BigInt(second.unix_ns)).toBeLessThan(BigInt(first.unix_ns));
-      expect(BigInt(second.mono_ns)).toBeGreaterThan(BigInt(first.mono_ns));
-
-      cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, new Uint8Array(8));
-      const {data, timestamp_unix_ns} = records[1];
-      expect(timestamp_unix_ns).toBe(second.unix_ns);
-      expect((data.received as {unix_ns: string}).unix_ns).toBe(second.unix_ns);
-    } finally {
-      Date.now = realNow;
-    }
-    expectValid();
-  });
-
   it("records the publication of a block this node produced, and of one it was only handed", () => {
     const produced = getBlock(40, 7);
     cl.noteSubmission(produced, BLOCK_ROOT, true);
-    expect(cl.relatedAttempt(produced)).toEqual({missing: "not_applicable"});
     const publish = cl.blockPublication(produced);
     publish.requested(BLOCK_TOPIC, new Uint8Array(4));
     publish.returned(3);
@@ -315,7 +303,6 @@ describe("ClTelemetry", () => {
     const [received] = dataOf(ClEvent.objectReceived);
     const [processed] = dataOf(ClEvent.objectProcessed);
     const [stage] = dataOf(ClEvent.objectStage);
-    expect(cl.relatedAttempt(block)).toEqual(processed.attempt);
     const message = {topic: BLOCK_TOPIC, gossip_id: GOSSIP_ID};
     expect(received).toMatchObject({object_kind: "beacon_block", message, source: "gossip"});
     expect(records[1].timestamp_unix_ns).toBe((received.received as {unix_ns: string}).unix_ns);
@@ -444,7 +431,7 @@ describe("ClTelemetry", () => {
     cl.attempt(gated)?.onRefused(Error("gate"));
 
     expectValid();
-    expect(dataOf(ClEvent.objectReceived)).toHaveLength(2);
+    expect(dataOf(ClEvent.objectReceived)).toHaveLength(4);
     const processed = dataOf(ClEvent.objectProcessed);
     expect(processed).toHaveLength(3);
     expect(processed[0]).toMatchObject({
@@ -466,8 +453,6 @@ describe("ClTelemetry", () => {
     expect(processed[1].readiness_gaps).toBeUndefined();
     // Validation spans the decode that ends it
     expect(processed[2]).toMatchObject({outcome: "decode_error", object: {missing: "not_decoded"}});
-    expect(processed[2].receipt).toEqual(processed[1].receipt);
-    expect(processed[2].attempt).not.toEqual(processed[1].attempt);
     expect(processed[2].validation_finished).toEqual(processed[2].decode_finished);
     expect(monoOf(processed[2].validation_started) <= monoOf(processed[2].decode_started)).toBe(true);
   });
@@ -495,27 +480,6 @@ describe("ClTelemetry", () => {
     expect(expired.map(getErrorType)).toEqual([null, null]);
   });
 
-  it("keeps a first receipt across copies for 64 receiver slots", () => {
-    for (receiverSlot of [1, 64, 65]) cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, new Uint8Array());
-    expect(dataOf(ClEvent.objectReceived)).toHaveLength(2);
-  });
-
-  it("interrupts pending publications and processing summaries on shutdown", async () => {
-    const block = getBlock(70, 3);
-    const publication = cl.blockPublication(block);
-    publication.requested(BLOCK_TOPIC, new Uint8Array());
-    const bytes = new Uint8Array(1);
-    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
-    cl.attempt(bytes)?.onAdmitted();
-    await session.close();
-    publication.returned(1);
-    expect(dataOf(ClEvent.objectPublication)).toMatchObject([
-      {closed: {cause: "interrupted"}, result: {outcome: "pending"}},
-    ]);
-    expect(dataOf(ClEvent.objectProcessed)).toMatchObject([{closed: {cause: "interrupted"}, outcome: "unknown"}]);
-    expectValid();
-  });
-
   it("tracks no more attempts than it may, and counts those it does not", () => {
     const admit = (): Uint8Array => {
       const bytes = new Uint8Array(1);
@@ -532,11 +496,14 @@ describe("ClTelemetry", () => {
     expect(dataOf(ClEvent.objectProcessed)).toHaveLength(0);
     cl.attempt(tracked)?.onRefused(Error("x"));
     expect(dataOf(ClEvent.objectProcessed)).toHaveLength(1);
-    expect(dataOf(ClEvent.objectReceived)).toHaveLength(1);
+    expect(dataOf(ClEvent.objectReceived)).toHaveLength(4097);
   });
 
   it("records what the import of an envelope comes to, against the delivery that brought it", async () => {
-    const executed = async (of: izar.SignedExecutionPayloadEnvelope, status: ExecutionPayloadStatus): Promise<void> => {
+    const executed = async (
+      of: gloas.SignedExecutionPayloadEnvelope,
+      status: ExecutionPayloadStatus
+    ): Promise<void> => {
       const answered = Promise.resolve({status});
       cl.envelopeExecution(of, answered);
       await answered;

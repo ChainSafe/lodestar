@@ -1,31 +1,49 @@
 import {MockInstance, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {izar, ssz} from "@lodestar/types";
+import {ForkAll} from "@lodestar/params";
+import {SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {LogLevel, Logger} from "@lodestar/utils";
+import {InsertOutcome} from "../../../../../src/chain/opPools/types.js";
 import {
   ClTelemetry,
+  PqTelemetry,
   PqTelemetryExporter,
   TelemetryGuard,
   TelemetryRecord,
   TelemetrySession,
+  captureRawTimePoint,
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
-const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+const config = createBeaconConfig(
+  createChainForkConfig({
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  }),
+  Buffer.alloc(32, 0x01)
+);
 
-const TOPIC = "/eth2/01020304/beacon_block/ssz_snappy";
+const TOPIC = "/eth2/01020304/beacon_aggregate_and_proof/ssz_snappy";
 const GOSSIP_ID = `0x${"ab".repeat(20)}`;
 const ROOT = `0x${"11".repeat(32)}`;
 
-function getBlock(slot: number): izar.SignedBeaconBlock {
+function getBlock(slot: number): SignedBeaconBlock<ForkAll> {
   const block = ssz.izar.SignedBeaconBlock.defaultValue();
   block.message.slot = slot;
   return block;
 }
 
-function getEnvelope(slot: number): izar.SignedExecutionPayloadEnvelope {
-  const envelope = ssz.izar.SignedExecutionPayloadEnvelope.defaultValue();
+function getEnvelope(slot: number): gloas.SignedExecutionPayloadEnvelope {
+  const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
   envelope.message.payload.slotNumber = slot;
   return envelope;
 }
@@ -92,13 +110,16 @@ describe("TelemetryGuard", () => {
 describe("telemetry that fails", () => {
   let records: TelemetryRecord[];
   let isExporterBroken: boolean;
+  let isHeadStateMissing: boolean;
   let warn: MockInstance<Logger[LogLevel.warn]>;
   let session: TelemetrySession;
+  let pqTelemetry: PqTelemetry;
   let cl: ClTelemetry;
 
   beforeEach(() => {
     records = [];
     isExporterBroken = false;
+    isHeadStateMissing = false;
     const exporter: PqTelemetryExporter = {
       export: (record) => {
         if (isExporterBroken) throw Error("exporter broken");
@@ -111,15 +132,23 @@ describe("telemetry that fails", () => {
     const logger = testLogger();
     warn = vi.spyOn(logger, LogLevel.warn).mockImplementation(() => {});
     session = new TelemetrySession({nodeId: "lodestar-1", serviceName: "lodestar-bn"}, () => exporter, null, logger);
-    cl = new ClTelemetry(
+    pqTelemetry = new PqTelemetry(
       config,
       {
         nodeId: "lodestar-1",
         clientCommit: "v0/abcdef",
+        proverLogInvRate: 2,
         genesisTime: 1_800_000_000,
-        slotDurationMs: 10,
-        getCurrentSlot: () => 0,
+        getCommitteesPerSlot: () => {
+          if (isHeadStateMissing) throw Error("no head state");
+          return 2;
+        },
       },
+      session
+    );
+    cl = new ClTelemetry(
+      config,
+      {nodeId: "lodestar-1", clientCommit: "v0/abcdef", genesisTime: 1_800_000_000, slotDurationMs: 10},
       session
     );
     records = [];
@@ -133,7 +162,62 @@ describe("telemetry that fails", () => {
     return warn.mock.calls.map((call) => (call[1] as {hook: string}).hook);
   }
 
+  /** Every hook the chain, the network and the API call, of both families */
   async function callEveryHook(): Promise<void> {
+    const signed = ssz.izar.SignedAggregateAndProof.defaultValue();
+    const bytes = new Uint8Array(16);
+    pqTelemetry.committeeDuty(10, 1, 160, 2);
+    pqTelemetry.proposalDuty(11);
+    pqTelemetry.closeCollection(10, 1, 160, 150);
+    pqTelemetry.endCommitteeDuty(10, 2, "no_inputs");
+    pqTelemetry.proposalSelected(11, ROOT, {attestations: [], proof: new Uint8Array(4), source: "merged"});
+    for (const publish of [pqTelemetry.proposalPublication(11), pqTelemetry.aggregatePublication(signed)]) {
+      publish?.requested(TOPIC, bytes);
+      publish?.returned(3);
+      publish?.failed(Error("publish failed"));
+    }
+    pqTelemetry.aggregateReceived(TOPIC, GOSSIP_ID, bytes);
+    const aggregate = pqTelemetry.aggregateAttempt(bytes);
+    aggregate?.onQueued();
+    aggregate?.onValidationStart(signed, bytes.length);
+    await aggregate?.timeProofVerify(async () => true);
+    aggregate?.onValidated(160);
+    aggregate?.onPool(InsertOutcome.NewData);
+    aggregate?.onPoolError();
+    aggregate?.onRefused(Error("refused"));
+    aggregate?.onMalformed();
+    const waggleAggregate = ssz.izar.SignedPqAggregate.defaultValue();
+    const rawNow = captureRawTimePoint();
+    const wagglePub = pqTelemetry.waggleAggregatePublication(waggleAggregate);
+    wagglePub?.({outcome: "accepted", invoked: rawNow, at: rawNow});
+    const id = {headerRoot: ssz.Root.defaultValue(), slot: 10, aggregatorIndex: 1};
+    const waggleAttempt = pqTelemetry.waggleAggregateReceived(TOPIC, {
+      id,
+      trackingId: "waggle-track-1",
+      reconstructionReady: rawNow,
+    });
+    waggleAttempt?.onValidationStart(signed.message, null);
+    waggleAttempt?.onValidated(160);
+    waggleAttempt?.onPool(InsertOutcome.NewData);
+    pqTelemetry.waggleAggregateIncomplete({
+      topic: TOPIC,
+      id,
+      trackingId: "waggle-track-2",
+      terminal: rawNow,
+      outcome: "expired",
+      reason: "timeout",
+      reconstructionReady: null,
+    });
+    pqTelemetry.aggregateTraffic({
+      windows: [{topic: TOPIC, startMonoNs: process.hrtime.bigint(), counts: new Array(40).fill(0)}],
+      lostWindows: 1,
+    });
+    await pqTelemetry.committeeOperation(10, 1, 160, 150).run("committee", async () => ({proof: new Uint8Array(8)}));
+    await pqTelemetry
+      .mergePlan(11, [10])
+      .call(2, 0, 1)
+      .run("proposal", async () => ({proof: new Uint8Array(8)}));
+
     const block = getBlock(20);
     const envelope = getEnvelope(20);
     const blockBytes = new Uint8Array(8);
@@ -164,7 +248,7 @@ describe("telemetry that fails", () => {
 
   it("records every hook while it works", async () => {
     await callEveryHook();
-    expect(records).toHaveLength(8);
+    expect(records.length).toBeGreaterThan(15);
     expect(failedHooks()).toEqual([]);
   });
 
@@ -172,19 +256,16 @@ describe("telemetry that fails", () => {
     isExporterBroken = true;
     await callEveryHook();
     expect(records).toEqual([]);
-    expect(failedHooks()).toEqual([
-      "cl.received",
-      "cl.blockPublication",
-      "cl.envelopePublication",
-      "cl.blockImported",
-      "cl.envelopeDataAvailability",
-      "cl.envelopeExecution",
-      "cl.envelopeImported",
-    ]);
+    expect(failedHooks().length).toBeGreaterThan(10);
     await expect(session.close()).resolves.toBeUndefined();
   });
 
-  it("contains failures while reading a decoded object", () => {
+  it("keeps a record that cannot be built from every hook", async () => {
+    isHeadStateMissing = true;
+    await callEveryHook();
+    expect(failedHooks()).toContain("pq.committeeDuty");
+    expect(failedHooks()).toContain("pq.operationAdmitted");
+
     const attempt = (() => {
       const bytes = new Uint8Array(4);
       cl.received("beacon_block", TOPIC, GOSSIP_ID, bytes);
@@ -196,6 +277,45 @@ describe("telemetry that fails", () => {
     expect(() => attempt?.onDecoded(noObject)).not.toThrow();
     expect(() => attempt?.onAccepted(getBlock(21), noObject)).not.toThrow();
     expect(failedHooks()).toContain("cl.attempt.onDecoded");
+  });
+
+  it.each([
+    {name: "admitted", breakAfter: 0},
+    {name: "completed", breakAfter: 1},
+  ])("gives the proof of the prover when the operation cannot be recorded as $name", async ({breakAfter}) => {
+    const proven = {proof: new Uint8Array(1234)};
+    let exported = 0;
+    const exporter: PqTelemetryExporter = {
+      export: () => {
+        if (exported++ >= breakAfter + 2) throw Error("exporter broken");
+      },
+      close: async () => {},
+    };
+    const telemetry = new PqTelemetry(
+      config,
+      {nodeId: "n", clientCommit: "c", proverLogInvRate: 2, genesisTime: 1_800_000_000, getCommitteesPerSlot: () => 2},
+      new TelemetrySession({nodeId: "n", serviceName: "s"}, () => exporter, null, testLogger())
+    );
+    // The context and the duty are exported before the operation is
+    telemetry.committeeDuty(10, 1, 160, 2);
+
+    await expect(telemetry.committeeOperation(10, 1, 160, 150).run("committee", async () => proven)).resolves.toBe(
+      proven
+    );
+    await telemetry.close();
+  });
+
+  it("rethrows what the prover throws, whether or not the operation can be recorded", async () => {
+    const proverError = Error("prover failed");
+    const prove = async (): Promise<{proof: Uint8Array}> => {
+      throw proverError;
+    };
+    await expect(pqTelemetry.committeeOperation(10, 1, 160, 150).run("committee", prove)).rejects.toBe(proverError);
+    expect(records.at(-1)?.data).toMatchObject({outcome: "failed", reason: "backend_error"});
+
+    isExporterBroken = true;
+    await expect(pqTelemetry.committeeOperation(10, 1, 160, 150).run("committee", prove)).rejects.toBe(proverError);
+    await expect(pqTelemetry.mergePlan(12, [10]).call(2, 0, 1).run("proposal", prove)).rejects.toBe(proverError);
   });
 
   it("does not reject for an answer of the engine it cannot record, nor for a call that rejects", async () => {

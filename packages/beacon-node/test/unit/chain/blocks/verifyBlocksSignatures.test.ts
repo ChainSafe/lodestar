@@ -1,10 +1,12 @@
 import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
+import {XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {verifyBlocksSignatures} from "../../../../src/chain/blocks/verifyBlocksSignatures.js";
 import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
+import {PqVerifier} from "../../../../src/chain/pq/verifier.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 
 vi.mock("@lodestar/state-transition", async (importActual) => ({
@@ -35,6 +37,7 @@ it("handles a verification that rejects while later blocks are still being submi
     verifyBlocksSignatures(
       createBeaconConfig(defaultConfig, new Uint8Array(32)),
       {verifySignatureSets} as Partial<IBlsVerifier> as IBlsVerifier,
+      {verifier: new PqVerifier(), getXmssPubkey: () => new Uint8Array(XMSS_PUBKEY_SIZE)},
       getMockedLogger(),
       null,
       {forkName: "phase0"} as IBeaconStateView,

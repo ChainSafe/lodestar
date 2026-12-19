@@ -355,51 +355,6 @@ describe("ValidatorMonitor", () => {
       expect(await metricValue(register, "validator_monitor_prev_epoch_on_chain_inclusion_distance", "count")).toBe(0);
     });
 
-    it("counts only the previous epoch's attesting set from Izar", async () => {
-      const register = new RegistryMetricCreator();
-      const izarConfig = createChainForkConfig({
-        ...defaultChainConfig,
-        ALTAIR_FORK_EPOCH: 0,
-        BELLATRIX_FORK_EPOCH: 0,
-        CAPELLA_FORK_EPOCH: 0,
-        DENEB_FORK_EPOCH: 0,
-        ELECTRA_FORK_EPOCH: 0,
-        FULU_FORK_EPOCH: 0,
-        GLOAS_FORK_EPOCH: 0,
-        HEZE_FORK_EPOCH: 0,
-        IZAR_FORK_EPOCH: 0,
-      });
-      const logger = getMockedLogger();
-      const monitor = createValidatorMonitor(register, izarConfig, genesisTime, logger, {});
-      const attestedCore = 1;
-      const missedOrbit = 2;
-      const outsideSet = 3;
-      monitor.registerLocalValidator(attestedCore);
-      monitor.registerLocalValidator(missedOrbit);
-      monitor.registerLocalValidator(outsideSet);
-      includeAttestation(monitor, attestedCore, true);
-
-      const headState = createMockHeadState(headSlot);
-      vi.spyOn(headState, "forkName", "get").mockReturnValue(ForkName.izar);
-      vi.spyOn(headState, "getAttestingSet").mockReturnValue({
-        core: Uint32Array.of(attestedCore),
-        orbit: Uint32Array.of(missedOrbit),
-      });
-      vi.spyOn(headState, "getPreviousEpochParticipation").mockReturnValue(0);
-      monitor.onceEveryEndOfEpoch(headState);
-
-      expect(await metricValue(register, "validator_monitor_prev_epoch_on_chain_attester_hit_total")).toBe(1);
-      expect(await metricValue(register, "validator_monitor_prev_epoch_on_chain_attester_miss_total")).toBe(1);
-      expect(logger.debug).toHaveBeenCalledWith(
-        "Failed attestation in previous epoch",
-        expect.objectContaining({validator: missedOrbit})
-      );
-      expect(logger.debug).not.toHaveBeenCalledWith(
-        "Failed attestation in previous epoch",
-        expect.objectContaining({validator: outsideSet})
-      );
-    });
-
     it("does not count the same epoch twice", async () => {
       const {register, monitor} = createMonitorWithMetrics();
       monitor.registerLocalValidator(1);

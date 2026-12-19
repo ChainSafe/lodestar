@@ -9,8 +9,14 @@ import {LevelDbController} from "@lodestar/db/controller/level";
 import {SecretKey} from "@lodestar/native/blst";
 import {VrfTree, vrfVerify} from "@lodestar/native/vrf";
 import {XmssSecretKey, xmssVerify} from "@lodestar/native/xmss";
-import {DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, DOMAIN_PTC_ATTESTER, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {computeSigningRoot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {
+  DOMAIN_AGGREGATE_AND_PROOF,
+  DOMAIN_BEACON_ATTESTER,
+  DOMAIN_BEACON_PROPOSER,
+  DOMAIN_PTC_ATTESTER,
+  SLOTS_PER_EPOCH,
+} from "@lodestar/params";
+import {computeProofChunksRoot, computeSigningRoot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {izar, phase0, ssz} from "@lodestar/types";
 import {toPubkeyHex} from "@lodestar/utils";
 import {IndicesService} from "../../src/services/indices.js";
@@ -97,6 +103,8 @@ describe("ValidatorStore with XMSS keys", () => {
       committeeLength: 16,
       committeesAtSlot: 4,
       validatorCommitteeIndex: 5,
+      isAggregator: false,
+      aggregatorPosition: 0,
       slot,
     };
     return {duty, data};
@@ -184,5 +192,51 @@ describe("ValidatorStore with XMSS keys", () => {
       "XMSS keys only sign from Izar on"
     );
     expect(await leafStore.nextLeaf(xmssPubkey, 0, 63)).toBe(1);
+  });
+
+  it("signs with the BLS key before the Izar fork and with the XMSS key from it", async () => {
+    // Izar from the epoch of `slot` on, the epoch before signs with BLS
+    const izarAtEpoch = {...izarAtGenesis, IZAR_FORK_EPOCH: epoch};
+    const store = await initStore(izarAtEpoch);
+    const config = createBeaconConfig(izarAtEpoch, Buffer.alloc(32, 0xdd));
+
+    const pre = attestation(blsPubkey);
+    pre.duty.slot = slot - SLOTS_PER_EPOCH;
+    pre.data = {...pre.data, slot: pre.duty.slot, source: {...pre.data.source, epoch: epoch - 2}};
+    pre.data.target = {epoch: epoch - 1, root: Buffer.alloc(32, 3)};
+    const blsSigned = await store.signAttestation(pre.duty, pre.data, epoch - 1);
+    expect(blsSigned.signature.length).toBe(96);
+
+    const post = attestation(pubkey);
+    const xmssSigned = await store.signAttestation(post.duty, post.data, epoch);
+    const signingRoot = computeSigningRoot(
+      ssz.phase0.AttestationData,
+      post.data,
+      config.getDomain(computeStartSlotAtEpoch(epoch), DOMAIN_BEACON_ATTESTER)
+    );
+    expect(xmssVerify(xmssPubkey, xmssMessage(signingRoot), xmssSigned.signature)).toBe(true);
+  });
+
+  it("signs the WOOF header of an aggregate from Izar", async () => {
+    const store = await initStore();
+    const config = createBeaconConfig(izarAtGenesis, Buffer.alloc(32, 0xdd));
+    const {duty, data} = attestation(pubkey);
+    const aggregate = ssz.izar.AggregatedAttestation.defaultValue();
+    aggregate.aggregate.data = data;
+    aggregate.proof = Uint8Array.from([1, 2, 3]);
+
+    const signed = await store.signPqAggregateHeader(duty, aggregate);
+
+    expect(signed.message).toEqual({
+      aggregatorIndex: duty.validatorIndex,
+      aggregate: aggregate.aggregate,
+      proofChunksRoot: computeProofChunksRoot(aggregate.proof),
+    });
+    const signingRoot = computeSigningRoot(
+      ssz.izar.AggregateHeader,
+      signed.message,
+      config.getDomain(slot, DOMAIN_AGGREGATE_AND_PROOF)
+    );
+    expect(xmssVerify(xmssPubkey, xmssMessage(signingRoot), signed.signature)).toBe(true);
   });
 });

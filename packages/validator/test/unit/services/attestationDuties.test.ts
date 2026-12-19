@@ -87,6 +87,8 @@ describe("AttestationDutiesService", () => {
       committeeLength: 120,
       committeesAtSlot: 120,
       validatorCommitteeIndex: 1,
+      isAggregator: false,
+      aggregatorPosition: 0,
       validatorIndex: index,
       pubkey: pubkeys[0],
     };
@@ -143,6 +145,8 @@ describe("AttestationDutiesService", () => {
       committeeLength: 1,
       committeesAtSlot: 1,
       validatorCommitteeIndex: 0,
+      isAggregator: false,
+      aggregatorPosition: 0,
       validatorIndex: index,
       pubkey: pubkeys[0],
     };
@@ -184,6 +188,8 @@ describe("AttestationDutiesService", () => {
         committeeLength: 120,
         committeesAtSlot: 1,
         validatorCommitteeIndex: validatorIndex,
+        isAggregator: false,
+        aggregatorPosition: 0,
         validatorIndex,
         pubkey: SecretKey.fromBytes(toBufferBE(BigInt(validatorIndex + 1), 32))
           .toPublicKey()
@@ -238,6 +244,8 @@ describe("AttestationDutiesService", () => {
       committeeLength: 120,
       committeesAtSlot: 1,
       validatorCommitteeIndex: validatorIndex,
+      isAggregator: false,
+      aggregatorPosition: 0,
       validatorIndex,
       pubkey: SecretKey.fromBytes(toBufferBE(BigInt(validatorIndex + 1), 32))
         .toPublicKey()
@@ -291,6 +299,8 @@ describe("AttestationDutiesService", () => {
       committeeLength: 120,
       committeesAtSlot: 120,
       validatorCommitteeIndex: 1,
+      isAggregator: false,
+      aggregatorPosition: 0,
       validatorIndex: index,
       pubkey: pubkeys[0],
     };
@@ -374,6 +384,8 @@ describe("AttestationDutiesService", () => {
       committeeLength: 120,
       committeesAtSlot: 120,
       validatorCommitteeIndex: 1,
+      isAggregator: false,
+      aggregatorPosition: 0,
       validatorIndex: index,
       pubkey: pubkeys[0],
     };
@@ -418,6 +430,8 @@ describe("AttestationDutiesService", () => {
       committeeLength: 120,
       committeesAtSlot: 120,
       validatorCommitteeIndex: 1,
+      isAggregator: false,
+      aggregatorPosition: 0,
       validatorIndex: index,
       pubkey: pubkeys[0],
     };
@@ -532,6 +546,8 @@ describe("AttestationDutiesService", () => {
         committeeLength: 120,
         committeesAtSlot: 120,
         validatorCommitteeIndex: 1,
+        isAggregator: false,
+        aggregatorPosition: 0,
         validatorIndex: index,
         pubkey: pubkeys[0],
       };
@@ -591,6 +607,8 @@ describe("AttestationDutiesService", () => {
         committeeLength: 120,
         committeesAtSlot: 120,
         validatorCommitteeIndex: 1,
+        isAggregator: false,
+        aggregatorPosition: 0,
         validatorIndex: index,
         pubkey: pubkeys[0],
       };
@@ -601,6 +619,8 @@ describe("AttestationDutiesService", () => {
         committeeLength: 120,
         committeesAtSlot: 120,
         validatorCommitteeIndex: 1,
+        isAggregator: false,
+        aggregatorPosition: 0,
         validatorIndex: index,
         pubkey: pubkeys[0],
       };
@@ -673,6 +693,8 @@ describe("AttestationDutiesService", () => {
         committeeLength: 120,
         committeesAtSlot: 120,
         validatorCommitteeIndex: 1,
+        isAggregator: false,
+        aggregatorPosition: 0,
         validatorIndex: index,
         pubkey: pubkeys[0],
       };

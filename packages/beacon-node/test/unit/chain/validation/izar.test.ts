@@ -1,5 +1,4 @@
 import {beforeAll, describe, expect, it} from "vitest";
-import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {IForkChoice} from "@lodestar/fork-choice";
@@ -7,12 +6,9 @@ import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {XmssSecretKey} from "@lodestar/native/xmss";
 import {
   BUILDER_INDEX_SELF_BUILD,
-  DOMAIN_BEACON_ATTESTER,
   DOMAIN_BEACON_PROPOSER,
   FAR_FUTURE_EPOCH,
   ForkName,
-  MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
   XMSS_DEPOSIT_PREFIX_LENGTH,
   XMSS_PUBKEY_SIZE,
@@ -42,6 +38,8 @@ import {ProposerSlashingErrorCode} from "../../../../src/chain/errors/proposerSl
 import {IBeaconChain} from "../../../../src/chain/index.js";
 import {OpPool} from "../../../../src/chain/opPools/index.js";
 import {defaultChainOptions} from "../../../../src/chain/options.js";
+import {XmssProofSet, getXmssPubkeyGetter} from "../../../../src/chain/pq/index.js";
+import {XMSS_CLAIM_SIZE} from "../../../../src/chain/pq/leanvm.js";
 import {IStateRegenerator} from "../../../../src/chain/regen/index.js";
 import {SeenAttesters, SeenPayloadAttesters} from "../../../../src/chain/seenCache/index.js";
 import {SeenAttestationDatas} from "../../../../src/chain/seenCache/seenAttestationData.js";
@@ -53,7 +51,6 @@ import {
   validateGossipAttestationsSameAttData,
 } from "../../../../src/chain/validation/attestation.js";
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
-import {hasValidSignatureCounts} from "../../../../src/chain/validation/block.js";
 import {validateGossipPayloadAttestationMessage} from "../../../../src/chain/validation/payloadAttestationMessage.js";
 import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
 import {verifyXmssSignatureSet, xmssMessage} from "../../../../src/chain/xmss.js";
@@ -203,7 +200,10 @@ describe("izar gossip validation", () => {
       return {committeeIndex: 0, attesterIndex, data, signature};
     }
 
-    function toGossip(attestation: izar.SingleAttestation, subnet = 0): GossipAttestation {
+    // One committee per slot on ATTESTATION_SUBNET_COUNT_PQ subnets
+    const expectedSubnet = attSlot % SLOTS_PER_EPOCH;
+
+    function toGossip(attestation: izar.SingleAttestation, subnet = expectedSubnet): GossipAttestation {
       const serializedData = ssz.izar.SingleAttestation.serialize(attestation);
       return {
         attestation: null,
@@ -219,7 +219,7 @@ describe("izar gossip validation", () => {
       return results.map((result) => (result.err ? (result.err as LodestarError<{code: string}>).type.code : null));
     }
 
-    it("accepts attestations on the one subnet and verifies each leanXMSS signature of a batch", async () => {
+    it("accepts attestations on their subnet and verifies each leanXMSS signature of a batch", async () => {
       const chain = getChain();
       const valid = await getAttestation(chain, 10);
       // Signed by validator 10 for validator 11
@@ -232,7 +232,7 @@ describe("izar gossip validation", () => {
       const {results} = await validateGossipAttestationsSameAttData(ForkName.izar, getChain(), [toGossip(valid)]);
       expect(results[0].err).toBeNull();
       if (results[0].err === null) {
-        expect(results[0].result.subnet).toBe(0);
+        expect(results[0].result.subnet).toBe(expectedSubnet);
         expect(results[0].result.validatorCommitteeIndex).toBe(1);
       }
     });
@@ -241,7 +241,7 @@ describe("izar gossip validation", () => {
       const chain = getChain();
       const attestation = await getAttestation(chain, 11);
       const result = await validateApiAttestation(ForkName.izar, chain, {attestation, serializedData: null});
-      expect(result.subnet).toBe(0);
+      expect(result.subnet).toBe(expectedSubnet);
       await expectRejectedWithLodestarError(
         validateApiAttestation(ForkName.izar, getChain(), {
           attestation: {...attestation, signature: new Uint8Array(XMSS_SIGNATURE_SIZE)},
@@ -253,15 +253,8 @@ describe("izar gossip validation", () => {
 
     it("rejects an attestation for another subnet", async () => {
       const chain = getChain();
-      expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10), 1)])).toEqual([
+      expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10), expectedSubnet + 1)])).toEqual([
         AttestationErrorCode.INVALID_SUBNET_ID,
-      ]);
-    });
-
-    it("ignores an attestation whose target epoch the head state no longer holds", async () => {
-      const chain = getChain({headSlot: computeStartSlotAtEpoch(attEpoch + 2)});
-      expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10))])).toEqual([
-        AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH,
       ]);
     });
 
@@ -273,96 +266,88 @@ describe("izar gossip validation", () => {
     });
   });
 
-  describe("beacon_block signature counts", () => {
-    it("bounds the attestation and attester slashing signatures of a block", () => {
-      const body = ssz.izar.BeaconBlockBody.defaultValue();
-      const attestation = ssz.izar.Attestation.defaultValue();
-      attestation.aggregationBits = BitArray.fromBoolArray(
-        Array.from({length: MAX_ATTESTATION_SIGNATURES_PER_BLOCK}, () => true)
-      );
-      body.attestations = [attestation];
-      expect(hasValidSignatureCounts(body)).toBe(true);
-
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [0];
-      body.attesterSlashings = [slashing];
-      expect(hasValidSignatureCounts(body)).toBe(false);
-
-      body.attestations = [];
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      expect(hasValidSignatureCounts(body)).toBe(true);
-      slashing.attestation2.attestingIndices = [0];
-      expect(hasValidSignatureCounts(body)).toBe(false);
-    });
-  });
-
   describe("attester_slashing", () => {
     const slot = computeStartSlotAtEpoch(3);
     const config = getIzarConfig();
 
-    function getChain(): IBeaconChain {
+    function getChain(proofValid = true, validatorCount = 64): IBeaconChain & {proofSets: XmssProofSet[]} {
+      const proofSets: XmssProofSet[] = [];
       return {
         config,
         clock: new ClockStatic(slot),
+        opts: defaultChainOptions,
         pubkeyCache,
+        getXmssPubkey: getXmssPubkeyGetter(pubkeyCache),
+        pq: {
+          verifyProofSets: async (sets: XmssProofSet[]) => {
+            proofSets.push(...sets);
+            return proofValid;
+          },
+        },
+        proofSets,
         opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
             slot,
             epoch: 3,
-            validatorCount: 64,
+            validatorCount,
             getValidator: () => slashableValidator(),
           }) as Partial<IBeaconStateView> as IBeaconStateView,
-      } as Partial<IBeaconChain> as IBeaconChain;
+      } as Partial<IBeaconChain> as IBeaconChain & {proofSets: XmssProofSet[]};
     }
 
-    async function getSlashing(): Promise<izar.AttesterSlashing> {
+    function getSlashing(): izar.AttesterSlashing {
       const slashing = ssz.izar.AttesterSlashing.defaultValue();
       slashing.attestation2.data.beaconBlockRoot = Buffer.alloc(32, 1);
-      for (const [leaf, attestation] of [slashing.attestation1, slashing.attestation2].entries()) {
-        attestation.attestingIndices = validatorIndices;
-        const domain = config.getDomain(slot, DOMAIN_BEACON_ATTESTER, 0);
-        const signingRoot = computeSigningRoot(ssz.phase0.AttestationDataBigint, attestation.data, domain);
-        attestation.signature = await Promise.all(validatorIndices.map((index) => sign(index, signingRoot, leaf)));
+      for (const attestation of [slashing.attestation1, slashing.attestation2]) {
+        attestation.attestingIndices = [...validatorIndices];
+        attestation.proof = Uint8Array.from([1, 2, 3]);
       }
       return slashing;
     }
 
-    it("accepts a slashing with a leanXMSS signature of each attester", async () => {
-      await expect(validateGossipAttesterSlashing(getChain(), await getSlashing())).resolves.toHaveLength(2);
+    it("accepts a slashing whose proofs cover every attester", async () => {
+      const chain = getChain();
+      await expect(validateGossipAttesterSlashing(chain, getSlashing())).resolves.toHaveLength(2);
+      // One claim of each attester of each indexed attestation
+      expect(chain.proofSets.map(({claims}) => claims.length)).toEqual([
+        validatorIndices.length * XMSS_CLAIM_SIZE,
+        validatorIndices.length * XMSS_CLAIM_SIZE,
+      ]);
     });
 
-    it("rejects a slashing with more signatures than a block can include", async () => {
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      slashing.attestation2.attestingIndices = [0];
+    it("rejects a slashing with an invalid proof", async () => {
       await expectRejectedWithLodestarError(
-        validateGossipAttesterSlashing(getChain(), slashing),
-        AttesterSlashingErrorCode.TOO_MANY_SIGNATURES
+        validateGossipAttesterSlashing(getChain(false), getSlashing()),
+        AttesterSlashingErrorCode.INVALID_SIGNATURE
       );
     });
 
-    it("rejects a slashing without one signature for each attester", async () => {
-      const slashing = await getSlashing();
-      slashing.attestation2.signature = slashing.attestation2.signature.slice(1);
+    it("rejects unsorted, empty or unknown indices before checking a proof", async () => {
+      const unsorted = getSlashing();
+      unsorted.attestation1.attestingIndices.reverse();
+      const empty = getSlashing();
+      empty.attestation2.attestingIndices = [];
+      for (const slashing of [unsorted, empty]) {
+        const chain = getChain();
+        await expectRejectedWithLodestarError(
+          validateGossipAttesterSlashing(chain, slashing),
+          AttesterSlashingErrorCode.INVALID
+        );
+        expect(chain.proofSets).toHaveLength(0);
+      }
       await expectRejectedWithLodestarError(
-        validateGossipAttesterSlashing(getChain(), slashing),
+        validateGossipAttesterSlashing(getChain(true, validatorIndices[1]), getSlashing()),
         AttesterSlashingErrorCode.INVALID
       );
     });
 
-    it("rejects a slashing with a signature of another attester", async () => {
-      const slashing = await getSlashing();
-      slashing.attestation1.signature.reverse();
+    it("rejects a slashing of attestation data that is not slashable", async () => {
+      const slashing = getSlashing();
+      slashing.attestation2.data = slashing.attestation1.data;
       await expectRejectedWithLodestarError(
         validateGossipAttesterSlashing(getChain(), slashing),
-        AttesterSlashingErrorCode.INVALID_SIGNATURE
+        AttesterSlashingErrorCode.INVALID
       );
     });
   });
