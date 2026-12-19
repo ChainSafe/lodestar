@@ -7,6 +7,9 @@ const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getIndexedAttestationSignatureSet = @import("../signature_sets/indexed_attestation.zig").getIndexedAttestationSignatureSet;
+const appendAttestationClaims = @import("../signature_sets/indexed_attestation.zig").appendAttestationClaims;
+const pq = @import("../utils/pq.zig");
+const maxCommitteesPerSlot = @import("../utils/epoch_shuffling.zig").maxCommitteesPerSlot;
 
 pub fn validateIndexedAttestation(
     comptime fork: ForkSeq,
@@ -28,7 +31,7 @@ pub fn validateIndexedAttestation(
     );
     const indices = indexed_attestation.attesting_indices.items;
     const max_indices = if (fork.gte(.electra))
-        preset.MAX_VALIDATORS_PER_COMMITTEE * preset.MAX_COMMITTEES_PER_SLOT
+        preset.MAX_VALIDATORS_PER_COMMITTEE * maxCommitteesPerSlot(fork)
     else
         preset.MAX_VALIDATORS_PER_COMMITTEE;
 
@@ -45,6 +48,16 @@ pub fn validateIndexedAttestation(
         try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices validator_index={d} validator_count={d}", .{ highest, validators_count });
     }
     if (!verify_signature) return;
+
+    if (comptime fork.gte(.izar)) {
+        var claims: std.ArrayList(pq.Claim) = .empty;
+        defer claims.deinit(allocator);
+        try appendAttestationClaims(allocator, io, config, epoch_cache, &indexed_attestation.data, indices, &claims);
+        if (!try pq.verifyAttestationProof(claims.items, indexed_attestation.proof.items)) {
+            try Diagnostics.fail(diag, invalid, field ++ ".proof slot={d} participants={d}", .{ indexed_attestation.data.slot, indices.len });
+        }
+        return;
+    }
 
     const signature_set = try getIndexedAttestationSignatureSet(fork, allocator, io, config, epoch_cache, indexed_attestation, diag);
     defer allocator.free(signature_set.pubkeys);

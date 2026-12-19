@@ -1,0 +1,25 @@
+[package]
+name = "lodestar-leanvm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# The one place that pins leanVM: the leanXMSS signatures and the prover that aggregates them come
+# from this revision. After changing it, run `cargo update -p lean_vm` here to update Cargo.lock.
+#
+# The leanVM bindings-v0.25.0 tag: the leanXMSS of lean-xmss@627950c (public key `P || root`,
+# big-endian leaf index, context `leanXMSS:160-v1`), whose keys and proofs of possession the
+# EIP-8483 registration contract of hegota-devnet-1 (sys-asm@38c6ece0) verifies.
+#
+# `cpu_tiers` compiles the prover once more per instruction set, through `tier-rustc`, and leanVM
+# runs the fastest copy the CPU supports.
+lean_vm = { git = "https://github.com/leanEthereum/leanVM", rev = "9e2be15fa108cebd2b374f20e7e5955af6cacdbf", features = ["cpu_tiers"] }
+
+# leanVM's own release profile, which a git dependency does not bring with it.
+[profile.release]
+lto = "thin"
+codegen-units = 1

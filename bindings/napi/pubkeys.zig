@@ -119,7 +119,11 @@ pub fn getIndex(pubkey: js.Uint8Array) !js.Value {
     const pubkey_bytes = pubkey_slice[0..48].*;
 
     const io = js.io();
-    const index = state.cache.get(io, pubkey_bytes);
+    // From Izar a validator is named by its XMSS key behind eight zero bytes, which no compressed BLS key starts with
+    const index = if (std.mem.allEqual(u8, pubkey_bytes[0..8], 0))
+        state.cache.getXmss(io, pubkey_bytes[8..48].*)
+    else
+        state.cache.get(io, pubkey_bytes);
 
     const e = js.env();
     if (index) |validator_index| {
@@ -146,6 +150,16 @@ pub fn getPubkeyBytes(index: js.Number) !?js.Uint8Array {
     const io = js.io();
     const pubkey_bytes = state.cache.getPubkeyBytes(io, idx) orelse return null;
     return js.Uint8Array.from(pubkey_bytes[0..]);
+}
+
+/// JS: pubkeys.getXmssPubkey(index) → Uint8Array | undefined
+pub fn getXmssPubkey(index: js.Number) !?js.Uint8Array {
+    if (!state.initialized) return error.PubkeyIndexNotInitialized;
+
+    const idx = try index.toU32Exact();
+    const io = js.io();
+    const pubkey = state.cache.getXmssPubkey(io, idx) orelse return null;
+    return js.Uint8Array.from(pubkey[0..]);
 }
 
 /// Aggregate multiple `PublicKey`s by the given

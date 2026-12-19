@@ -28,6 +28,7 @@ export function createBeaconStateView(opts: CreateBeaconStateViewOpts): IBeaconS
     return createNativeBeaconStateView(opts.config, opts.stateBytes);
   }
   const {config, stateBytes} = opts;
+  // The JS state transition refuses Izar states in createCachedBeaconState
   const state = getStateTypeFromBytes(config, stateBytes).deserializeToViewDU(stateBytes) as BeaconStateAllForks;
   const cachedState = createCachedBeaconState(state, {config, pubkeyCache}, {skipSyncPubkeys: false});
   return new BeaconStateView(cachedState);

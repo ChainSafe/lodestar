@@ -31,6 +31,7 @@ const IndexedBuilderState = @import("../block/indexed_builder_state.zig").Indexe
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const initializePtcWindow = @import("../utils/gloas.zig").initializePtcWindow;
+const initializeAggregationCommitteeWindow = @import("../epoch/process_aggregation_committee_window.zig").initializeAggregationCommitteeWindow;
 const validator_utils = @import("../utils/validator.zig");
 const getMaxEffectiveBalance = validator_utils.getMaxEffectiveBalance;
 const isActiveValidator = validator_utils.isActiveValidator;
@@ -100,6 +101,8 @@ pub fn upgradeStateToIzar(
     try epoch_cache.resetActiveValidators(.izar, io, &state);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
     try resetPtcWindow(allocator, io, epoch_cache, heze_state, &state, diag);
+    // [New in PQ:EIP8530]
+    try initializeAggregationCommitteeWindow(allocator, epoch_cache, &state);
     try state.commit();
 
     const positions_allocator = pq_registration_positions.allocator;

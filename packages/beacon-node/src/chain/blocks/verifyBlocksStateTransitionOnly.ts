@@ -1,3 +1,4 @@
+import {isForkPostIzar} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
@@ -46,7 +47,7 @@ export async function verifyBlocksStateTransitionOnly(
 
     // STFN - per_slot_processing() + per_block_processing()
     // NOTE: `regen.getPreState()` should have dialed forward the state already caching checkpoint states
-    const useBlsBatchVerify = !opts?.disableBlsBatchVerify;
+    const useBlsBatchVerify = !opts?.disableBlsBatchVerify && !isForkPostIzar(blockInput.forkName);
     let postState: IBeaconStateView;
     try {
       postState = preState.stateTransition(

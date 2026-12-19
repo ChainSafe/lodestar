@@ -1,3 +1,4 @@
+import {XMSS_SIGNATURE_SIZE} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createIndexedSignatureSetFromComponents,
@@ -8,6 +9,7 @@ import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {GossipAction, PayloadAttestationError, PayloadAttestationErrorCode} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 export type PayloadAttestationValidationResult = {
   attDataRootHex: RootHex;
@@ -35,11 +37,22 @@ async function validatePayloadAttestationMessage(
   prioritizeBls = false
 ): Promise<PayloadAttestationValidationResult> {
   const {data, validatorIndex} = payloadAttestationMessage;
+  // [Modified in PQ:EIP8530] Izar payload attestations carry leanXMSS signatures
+  const isIzarMessage = payloadAttestationMessage.signature.length === XMSS_SIGNATURE_SIZE;
 
   // [REJECT] The payload attestation slot is at or after the Gloas fork.
   if (computeEpochAtSlot(data.slot) < chain.config.GLOAS_FORK_EPOCH) {
     throw new PayloadAttestationError(GossipAction.REJECT, {
       code: PayloadAttestationErrorCode.PRE_GLOAS_SLOT,
+      slot: data.slot,
+    });
+  }
+
+  // [Modified in PQ:EIP8558]
+  // [REJECT] The payload attestation's slot is at or after the PQ fork
+  if (isIzarMessage && computeEpochAtSlot(data.slot) < chain.config.IZAR_FORK_EPOCH) {
+    throw new PayloadAttestationError(GossipAction.REJECT, {
+      code: PayloadAttestationErrorCode.PRE_IZAR_SLOT,
       slot: data.slot,
     });
   }
@@ -125,7 +138,10 @@ async function validatePayloadAttestationMessage(
     payloadAttestationMessage.signature
   );
 
-  if (!(await chain.bls.verifySignatureSets([signatureSet], {batchable: true, priority: prioritizeBls}))) {
+  const isValid = isIzarMessage
+    ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+    : await chain.bls.verifySignatureSets([signatureSet], {batchable: true, priority: prioritizeBls});
+  if (!isValid) {
     throw new PayloadAttestationError(GossipAction.REJECT, {
       code: PayloadAttestationErrorCode.INVALID_SIGNATURE,
     });

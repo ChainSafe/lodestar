@@ -1,4 +1,5 @@
 import {describe, expect, it} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {ATTESTATION_SUBNET_PREFIX_BITS, NODE_ID_BITS} from "@lodestar/params";
 import {bigIntToBytes} from "@lodestar/utils";
@@ -103,4 +104,33 @@ describe("computeSubscribedSubnet", () => {
       expect(computeSubscribedSubnet(config, bigIntToBytes(BigInt(nodeId), 32, "be"), epoch)).toEqual(expected);
     });
   }
+});
+
+describe("computeSubscribedSubnet from izar", () => {
+  const izarConfig = createChainForkConfig({
+    ...config,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  });
+
+  it("subscribes each node to SUBNETS_PER_NODE_PQ of the Izar subnets", () => {
+    const subnets = new Set<number>();
+    for (const nodeId of nodeIds) {
+      const nodeSubnets = computeSubscribedSubnet(izarConfig, bigIntToBytes(BigInt(nodeId), 32, "be"), 54321);
+      expect(nodeSubnets).toHaveLength(izarConfig.SUBNETS_PER_NODE_PQ);
+      for (const subnet of nodeSubnets) {
+        expect(subnet).toBeLessThan(izarConfig.ATTESTATION_SUBNET_COUNT_PQ);
+        subnets.add(subnet);
+      }
+    }
+    // Nodes spread over the subnets
+    expect(subnets.size).toBeGreaterThan(1);
+  });
 });

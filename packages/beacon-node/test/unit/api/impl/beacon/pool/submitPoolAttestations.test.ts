@@ -1,6 +1,6 @@
 import {Mocked, beforeEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
-import {createChainForkConfig} from "@lodestar/config";
+import {createBeaconConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {ForkName, MAX_COMMITTEES_PER_SLOT} from "@lodestar/params";
@@ -20,14 +20,17 @@ vi.mock("../../../../../../src/network/processor/gossipHandlers.js", async (impo
 const {validateGossipFnRetryUnknownRoot} = await import("../../../../../../src/network/processor/gossipHandlers.js");
 
 describe("api - beacon - submitPoolAttestationsV2", () => {
-  const config = createChainForkConfig({
-    ...configDef,
-    ALTAIR_FORK_EPOCH: 0,
-    BELLATRIX_FORK_EPOCH: 0,
-    CAPELLA_FORK_EPOCH: 0,
-    DENEB_FORK_EPOCH: 0,
-    ELECTRA_FORK_EPOCH: 0,
-  });
+  const config = createBeaconConfig(
+    {
+      ...configDef,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+    },
+    Buffer.alloc(32)
+  );
   const subnet = 7;
 
   let modules: ApiTestModules;
@@ -75,7 +78,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
 
     await expect(api.submitPoolAttestationsV2({signedAttestations: [attestation]})).resolves.not.toThrow();
 
-    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
   });
 
   it("publishes the attestation on the subnet", async () => {
@@ -83,7 +86,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
 
     await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
 
-    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
   });
 
   it("exposes a submitted single attestation through the filtered pool endpoint", async () => {

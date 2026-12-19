@@ -11,6 +11,7 @@ import type {LoggerNode} from "@lodestar/logger/node";
 import {ResponseIncoming, ResponseOutgoing} from "@lodestar/reqresp";
 import {Slot, Status} from "@lodestar/types";
 import {withTimeout} from "@lodestar/utils";
+import {WagglePublishResult} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {AsyncIterableBridgeCaller, AsyncIterableBridgeHandler} from "../../util/asyncIterableToEvents.js";
@@ -87,13 +88,6 @@ export class WorkerNetworkCore implements INetworkCore {
       (data) => modules.getReqRespHandler(data.method)(data.req, peerIdFromString(data.peerId), data.peerClient)
     );
 
-    wireEventsOnMainThread<NetworkEventData>(
-      NetworkWorkerThreadEventType.networkEvent,
-      modules.events,
-      modules.worker as unknown as workerThreads.Worker,
-      modules.metrics,
-      networkEventDirection
-    );
     wireEventsOnMainThread<ReqRespBridgeEventData>(
       NetworkWorkerThreadEventType.reqRespBridgeEvents,
       this.reqRespBridgeEventBus,
@@ -160,6 +154,16 @@ export class WorkerNetworkCore implements INetworkCore {
     };
 
     const worker = new Worker(path.join(workerDir, "networkCoreWorker.js"), workerOpts);
+
+    // Attached before spawn's own message listener starts the port, so the events of the
+    // worker's initialization, like the first attestation subnet subscriptions, are not lost
+    wireEventsOnMainThread<NetworkEventData>(
+      NetworkWorkerThreadEventType.networkEvent,
+      modules.events,
+      worker as unknown as workerThreads.Worker,
+      modules.metrics,
+      networkEventDirection
+    );
 
     // biome-ignore lint/suspicious/noExplicitAny: Don't know any specific interface for the spawn
     const networkThreadApi = (await spawn<any>(worker, {
@@ -256,6 +260,10 @@ export class WorkerNetworkCore implements INetworkCore {
   }
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number> {
     return this.getApi().publishGossip(topic, data, opts);
+  }
+
+  publishPqAggregate(headerBytes: Uint8Array, proofBytes: Uint8Array): Promise<WagglePublishResult> {
+    return this.getApi().publishPqAggregate(headerBytes, proofBytes);
   }
 
   // Custody

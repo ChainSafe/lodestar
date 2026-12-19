@@ -187,6 +187,11 @@ export class PtcDutiesService {
     }
   }
 
+  /** Gloas draws the PTCs of its fork epoch at the fork, and the Izar upgrade draws them again */
+  private isPtcForkEpoch(epoch: Epoch): boolean {
+    return epoch === this.config.GLOAS_FORK_EPOCH || epoch === this.config.IZAR_FORK_EPOCH;
+  }
+
   private onNewHead = async ({
     slot,
     previousDutyDependentRoot,
@@ -196,7 +201,13 @@ export class PtcDutiesService {
     const nextEpoch = currentEpoch + 1;
 
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (nextEpochDependentRoot && currentDutyDependentRoot !== nextEpochDependentRoot) {
+    // The PTC of a fork epoch is drawn at the fork from the last block before it, which the head of the epoch before
+    // does not settle: its duties are checked once that epoch is the current one
+    if (
+      nextEpochDependentRoot &&
+      !this.isPtcForkEpoch(nextEpoch) &&
+      currentDutyDependentRoot !== nextEpochDependentRoot
+    ) {
       this.logger.warn("Potential next epoch PTC duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
@@ -208,8 +219,9 @@ export class PtcDutiesService {
 
     const currentEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch)?.dependentRoot;
     // The fork epoch PTC depends on the last block of the previous epoch, which is the current duty dependent root
-    const headCurrentEpochDependentRoot =
-      currentEpoch === this.config.GLOAS_FORK_EPOCH ? currentDutyDependentRoot : previousDutyDependentRoot;
+    const headCurrentEpochDependentRoot = this.isPtcForkEpoch(currentEpoch)
+      ? currentDutyDependentRoot
+      : previousDutyDependentRoot;
     if (currentEpochDependentRoot && currentEpochDependentRoot !== headCurrentEpochDependentRoot) {
       this.logger.warn("Potential current epoch PTC duties reorg", {
         slot,

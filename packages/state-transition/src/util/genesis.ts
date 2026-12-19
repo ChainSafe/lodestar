@@ -11,7 +11,7 @@ import {
   MIN_SEED_LOOKAHEAD,
   UNSET_DEPOSIT_REQUESTS_START_INDEX,
 } from "@lodestar/params";
-import {Bytes32, Root, TimeSeconds, ValidatorIndex, phase0, ssz} from "@lodestar/types";
+import {BeaconBlock, Bytes32, Root, TimeSeconds, ValidatorIndex, phase0, ssz} from "@lodestar/types";
 import {applyDeposit, processDeposit} from "../block/processDeposit.js";
 import {EpochCacheImmutableData} from "../cache/epochCache.js";
 import {createCachedBeaconState} from "../cache/stateCache.js";
@@ -71,6 +71,7 @@ export function getGenesisBeaconState(
   const randaoMixes = newFilledArray(EPOCHS_PER_HISTORICAL_VECTOR, genesisEth1Data.blockHash);
 
   const beaconStateType = config.getForkTypes(GENESIS_SLOT).BeaconState;
+  // The JS state transition does not build Izar states
   const state = beaconStateType.defaultViewDU() as BeaconStateAllForks;
 
   // MISC
@@ -265,7 +266,7 @@ export function initializeBeaconStateFromEth1(
     // so it's safe to do a cast here, we can't use get domain until we have genesisValidatorRoot
     config,
     ssz.phase0.Eth1Data.defaultValue(),
-    getTemporaryBlockHeader(config, config.getForkTypes(GENESIS_SLOT).BeaconBlock.defaultValue())
+    getTemporaryBlockHeader(config, config.getForkTypes(GENESIS_SLOT).BeaconBlock.defaultValue() as BeaconBlock)
   );
 
   const fork = config.getForkSeq(GENESIS_SLOT);

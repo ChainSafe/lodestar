@@ -6,9 +6,10 @@ import {
   SYNC_COMMITTEE_SUBNET_SIZE,
   isForkPostElectra,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
-import {isStatePostAltair} from "@lodestar/state-transition";
-import {Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
+import {computeEpochAtSlot, isStatePostAltair} from "@lodestar/state-transition";
+import {Epoch, SingleAttestation, gloas, isElectraAttestation, izar, ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
   AttestationError,
@@ -19,6 +20,7 @@ import {
   SyncCommitteeError,
   SyncCommitteeErrorCode,
 } from "../../../../chain/errors/index.js";
+import {addPqSingleAttestation, isIzarSingleAttestation} from "../../../../chain/pq/index.js";
 import {validateApiAttesterSlashing} from "../../../../chain/validation/attesterSlashing.js";
 import {validateApiBlsToExecutionChange} from "../../../../chain/validation/blsToExecutionChange.js";
 import {toElectraSingleAttestation, validateApiAttestation} from "../../../../chain/validation/index.js";
@@ -105,26 +107,45 @@ export function getBeaconPoolApi({
             const {indexedAttestation, subnet, attDataRootHex, committeeIndex, validatorCommitteeIndex, committeeSize} =
               await validateGossipFnRetryUnknownRoot(validateFn, network, chain, slot, beaconBlockRoot);
 
-            try {
-              // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
-              // a validator client hands us directly, see https://github.com/ChainSafe/lodestar/issues/7548
-              const insertOutcome = chain.attestationPool.add(
-                committeeIndex,
-                attestation,
-                attDataRootHex,
-                validatorCommitteeIndex,
-                committeeSize,
-                priority
-              );
-              metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
-            } catch (e) {
-              // The pool is a local optimization, failing to insert must not stop us from publishing a
-              // validated attestation, which the route requires us to do. Same handling as the gossip path
-              logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
+            if (isIzarSingleAttestation(attestation)) {
+              // [Modified in PQ:EIP8530] Izar attestations carry leanXMSS signatures, the pool keeps each for an
+              // aggregator or a proposer to prove
+              try {
+                const insertOutcome = addPqSingleAttestation(
+                  chain.config,
+                  chain.pqAttestationPool,
+                  chain.getXmssPubkey,
+                  attestation,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize
+                );
+                metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                logger.debug("Error adding Izar attestation to pool", {subnet}, e as Error);
+              }
+            } else {
+              try {
+                // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
+                // a validator client hands us directly, see https://github.com/ChainSafe/lodestar/issues/7548
+                const insertOutcome = chain.attestationPool.add(
+                  committeeIndex,
+                  attestation,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize,
+                  priority
+                );
+                metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                // The pool is a local optimization, failing to insert must not stop us from publishing a
+                // validated attestation, which the route requires us to do. Same handling as the gossip path
+                logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
+              }
             }
 
             // Collected only for vote slots that an upcoming block of a connected validator can include
-            if (isForkPostElectra(fork) && chain.proposerTracker.shouldCollect(slot)) {
+            if (isForkPostElectra(fork) && !isForkPostIzar(fork) && chain.proposerTracker.shouldCollect(slot)) {
               try {
                 const insertOutcome = chain.singleAttestationPool.add(
                   attestation as SingleAttestation<ForkPostElectra>,
@@ -165,7 +186,26 @@ export function getBeaconPoolApi({
               );
             }
 
-            const sentPeers = await network.publishBeaconAttestation(attestation, subnet);
+            const voteObserver = isForkPostElectra(fork)
+              ? chain.attestationTelemetry?.votePublication(
+                  slot,
+                  chain.config.forkBoundary2ForkDigestHex(
+                    chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))
+                  ),
+                  () => {
+                    const single = attestation as SingleAttestation<ForkPostElectra>;
+                    return {
+                      kind: "single_attestation",
+                      value: single,
+                      signedVoteRoot: isIzarSingleAttestation(single)
+                        ? ssz.izar.SingleAttestation.hashTreeRoot(single)
+                        : ssz.electra.SingleAttestation.hashTreeRoot(single),
+                    };
+                  },
+                  subnet
+                )
+              : undefined;
+            const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
               indexedAttestation,
@@ -183,7 +223,7 @@ export function getBeaconPoolApi({
             }
 
             failures.push({index: i, message: (e as Error).message});
-            logger.verbose(`Error on submitPoolAttestations [${i}]`, logCtx, e as Error);
+            logger.warn(`Error on submitPoolAttestations [${i}]`, logCtx, e as Error);
             if (e instanceof AttestationError && e.action === GossipAction.REJECT) {
               chain.persistInvalidSszValue(sszTypesFor(fork).SingleAttestation, attestation, "api_reject");
             }
@@ -293,12 +333,15 @@ export function getBeaconPoolApi({
             const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
             metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.api}, delaySec);
 
-            const insertOutcome = chain.payloadAttestationPool.add(
-              payloadAttestationMessage,
-              attDataRootHex,
-              validatorCommitteeIndices
-            );
-            metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations, so none is pooled
+            if (!isForkPostIzar(chain.config.getForkName(slot))) {
+              const insertOutcome = chain.payloadAttestationPool.add(
+                payloadAttestationMessage,
+                attDataRootHex,
+                validatorCommitteeIndices
+              );
+              metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            }
 
             if (slot === chain.clock.currentSlot) {
               chain.forkChoice.notifyPtcMessages(
@@ -315,7 +358,22 @@ export function getBeaconPoolApi({
               data: payloadAttestationMessage,
             });
 
-            await network.publishPayloadAttestationMessage(payloadAttestationMessage);
+            const voteObserver = chain.ptcTelemetry?.votePublication(
+              slot,
+              chain.config.forkBoundary2ForkDigestHex(chain.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))),
+              () => ({
+                kind: "payload_attestation_message",
+                value: payloadAttestationMessage,
+                signedVoteRoot: isForkPostIzar(chain.config.getForkName(slot))
+                  ? ssz.izar.PayloadAttestationMessage.hashTreeRoot(
+                      payloadAttestationMessage as izar.PayloadAttestationMessage
+                    )
+                  : ssz.gloas.PayloadAttestationMessage.hashTreeRoot(
+                      payloadAttestationMessage as gloas.PayloadAttestationMessage
+                    ),
+              })
+            );
+            await network.publishPayloadAttestationMessage(payloadAttestationMessage, voteObserver);
           } catch (e) {
             const logCtx = {
               slot: payloadAttestationMessage.data.slot,
@@ -332,13 +390,21 @@ export function getBeaconPoolApi({
             }
 
             failures.push({index: i, message: (e as Error).message});
-            logger.verbose(`Error on submitPayloadAttestationMessages [${i}]`, logCtx, e as Error);
+            logger.warn(`Error on submitPayloadAttestationMessages [${i}]`, logCtx, e as Error);
             if (e instanceof PayloadAttestationError && e.action === GossipAction.REJECT) {
-              chain.persistInvalidSszValue(
-                ssz.gloas.PayloadAttestationMessage,
-                payloadAttestationMessage,
-                "api_reject"
-              );
+              if (isForkPostIzar(chain.config.getForkName(payloadAttestationMessage.data.slot))) {
+                chain.persistInvalidSszValue(
+                  ssz.izar.PayloadAttestationMessage,
+                  payloadAttestationMessage as izar.PayloadAttestationMessage,
+                  "api_reject"
+                );
+              } else {
+                chain.persistInvalidSszValue(
+                  ssz.gloas.PayloadAttestationMessage,
+                  payloadAttestationMessage as gloas.PayloadAttestationMessage,
+                  "api_reject"
+                );
+              }
             }
           }
         })

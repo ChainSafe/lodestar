@@ -29,6 +29,8 @@ export const testData: GenericServerTestCases<Endpoints> = {
           committeesAtSlot: 5,
           validatorCommitteeIndex: 6,
           slot: 7,
+          isAggregator: true,
+          aggregatorPosition: 1,
         },
       ],
       meta: {executionOptimistic: true, dependentRoot: ZERO_HASH_HEX},
@@ -145,6 +147,10 @@ export const testData: GenericServerTestCases<Endpoints> = {
   },
   publishAggregateAndProofsV2: {
     args: {signedAggregateAndProofs: [ssz.electra.SignedAggregateAndProof.defaultValue()]},
+    res: undefined,
+  },
+  publishPqAggregates: {
+    args: {signedPqAggregates: [ssz.izar.SignedPqAggregate.defaultValue()]},
     res: undefined,
   },
   publishContributionAndProofs: {

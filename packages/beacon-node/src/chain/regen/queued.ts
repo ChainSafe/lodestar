@@ -1,5 +1,6 @@
 import {routes} from "@lodestar/api";
 import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
+import {ForkAll} from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot} from "@lodestar/state-transition";
 import {BeaconBlock, Epoch, RootHex, Slot, phase0} from "@lodestar/types";
 import {Logger, toRootHex} from "@lodestar/utils";
@@ -86,7 +87,7 @@ export class QueuedStateRegenerator implements IStateRegenerator {
   /**
    * Get state for block processing.
    */
-  getPreStateSync(block: BeaconBlock): IBeaconStateView | null {
+  getPreStateSync(block: BeaconBlock<ForkAll>): IBeaconStateView | null {
     const parentRoot = toRootHex(block.parentRoot);
     const parentBlock = this.forkChoice.getBlockHexDefaultStatus(parentRoot);
     if (!parentBlock) {
@@ -134,8 +135,9 @@ export class QueuedStateRegenerator implements IStateRegenerator {
   /**
    * Get state closest to head
    */
-  getClosestHeadState(head: ProtoBlock): IBeaconStateView | null {
-    return this.checkpointStateCache.getLatest(head.blockRoot, Infinity) || this.blockStateCache.get(head.stateRoot);
+  /** The latest state of `head`: its checkpoint state of the latest epoch up to `maxEpoch`, else its post state */
+  getClosestHeadState(head: ProtoBlock, maxEpoch = Infinity): IBeaconStateView | null {
+    return this.checkpointStateCache.getLatest(head.blockRoot, maxEpoch) || this.blockStateCache.get(head.stateRoot);
   }
 
   onCheckpoint(finalizedEpoch: Epoch, justifiedEpoch: Epoch, headStateRoot: RootHex): void {
@@ -197,7 +199,11 @@ export class QueuedStateRegenerator implements IStateRegenerator {
    * Get the state to run with `block`.
    * - State after `block.parentRoot` dialed forward to block.slot
    */
-  async getPreState(block: BeaconBlock, opts: StateRegenerationOpts, rCaller: RegenCaller): Promise<IBeaconStateView> {
+  async getPreState(
+    block: BeaconBlock<ForkAll>,
+    opts: StateRegenerationOpts,
+    rCaller: RegenCaller
+  ): Promise<IBeaconStateView> {
     this.metrics?.regenFnCallTotal.inc({caller: rCaller, entrypoint: RegenFnName.getPreState});
 
     // First attempt to fetch the state from caches before queueing

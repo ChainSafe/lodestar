@@ -603,6 +603,7 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     const window = try std.testing.allocator.create(ct.izar.PtcWindow.Type);
     defer std.testing.allocator.destroy(window);
     try state.inner.getValue(std.testing.allocator, "ptc_window", window);
+    // The committees of the previous epoch keep their first PTC_SIZE_IZAR members
     for (previous_committees, window[0..preset.SLOTS_PER_EPOCH]) |expected, actual| {
         try std.testing.expectEqualSlices(u64, expected[0..preset.PTC_SIZE_IZAR], &actual);
     }
@@ -611,6 +612,27 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     }
     for (epoch_cache.proposers) |proposer| try std.testing.expect(isRegistered(proposer));
     for (epoch_cache.proposers_next_epoch.?) |proposer| try std.testing.expect(isRegistered(proposer));
+
+    // [New in PQ:EIP8530] The aggregation committee window starts empty for the previous epoch and holds
+    // up to AGGREGATORS_PER_COMMITTEE distinct registered validators per committee after it
+    const aggregation_window = try std.testing.allocator.create(ct.izar.AggregationCommitteeWindow.Type);
+    defer {
+        for (aggregation_window) |*slot_committees| ct.izar.AggregationCommittees.value.deinit(std.testing.allocator, slot_committees);
+        std.testing.allocator.destroy(aggregation_window);
+    }
+    aggregation_window.* = @splat(.empty);
+    try state.inner.getValue(std.testing.allocator, "aggregation_committee_window", aggregation_window);
+    for (aggregation_window[0..preset.SLOTS_PER_EPOCH]) |slot_committees| try std.testing.expectEqual(0, slot_committees.items.len);
+    for (aggregation_window[preset.SLOTS_PER_EPOCH..]) |slot_committees| {
+        try std.testing.expect(slot_committees.items.len > 0);
+        for (slot_committees.items) |aggregators| {
+            try std.testing.expect(aggregators.items.len > 0 and aggregators.items.len <= c.AGGREGATORS_PER_COMMITTEE);
+            for (aggregators.items, 0..) |aggregator, i| {
+                try std.testing.expect(isRegistered(aggregator));
+                for (aggregators.items[0..i]) |earlier| try std.testing.expect(earlier != aggregator);
+            }
+        }
+    }
 
     try std.testing.expectEqual(null, cached.pq_registration_positions.rc);
     try std.testing.expectEqual(0, fixture.pubkeys.pq_registrants.countUnlocked());

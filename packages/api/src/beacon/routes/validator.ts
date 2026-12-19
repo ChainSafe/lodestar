@@ -1,6 +1,8 @@
-import {ByteListType, ContainerType, Type, ValueOf} from "@chainsafe/ssz";
+import {ByteListType, ContainerType, Type, ValueOf, ValueOfFields} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
+  ForkName,
   ForkPostDeneb,
   ForkPostGloas,
   ForkPreDeneb,
@@ -12,6 +14,7 @@ import {
   VALIDATOR_REGISTRY_LIMIT,
   isForkPostDeneb,
   isForkPostElectra,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   ArrayOf,
@@ -30,6 +33,7 @@ import {
   ValidatorIndex,
   altair,
   gloas,
+  izar,
   phase0,
   ssz,
   sszTypesFor,
@@ -122,7 +126,18 @@ export type ProduceBlockV4Meta = ValueOf<typeof ProduceBlockV4MetaType> & {
   builderUrl?: string;
 };
 
-export const AttesterDutyType = new ContainerType(
+/**
+ * `is_aggregator` and `aggregator_position` are not in the beacon API of the forks before Izar, so a beacon node of
+ * another client does not send them: a duty without them names no aggregator.
+ */
+class AttesterDutyContainerType<Fields extends Record<string, Type<unknown>>> extends ContainerType<Fields> {
+  fromJson(json: unknown): ValueOfFields<Fields> {
+    if (typeof json !== "object" || json === null) return super.fromJson(json);
+    return super.fromJson({is_aggregator: false, aggregator_position: "0", ...json});
+  }
+}
+
+export const AttesterDutyType = new AttesterDutyContainerType(
   {
     /** The validator's public key, uniquely identifying them */
     pubkey: ssz.BLSPubkey,
@@ -138,6 +153,10 @@ export const AttesterDutyType = new ContainerType(
     validatorCommitteeIndex: ssz.UintNum64,
     /** The slot at which the validator must attest */
     slot: ssz.Slot,
+    /** [New in PQ:EIP8530] From Izar, whether the state names the validator an aggregator of its committee */
+    isAggregator: ssz.Boolean,
+    /** [New in PQ:EIP8530] The validator's index in its committee's aggregation committee, zero if no aggregator */
+    aggregatorPosition: ssz.UintNum64,
   },
   {jsonCase: "eth2"}
 );
@@ -255,6 +274,7 @@ export const PtcDutyListType = ArrayOf(PtcDutyType);
 export const SyncDutyListType = ArrayOf(SyncDutyType);
 export const SignedAggregateAndProofListPhase0Type = ArrayOf(ssz.phase0.SignedAggregateAndProof);
 export const SignedAggregateAndProofListElectraType = ArrayOf(ssz.electra.SignedAggregateAndProof);
+export const SignedPqAggregateListType = ArrayOf(ssz.izar.SignedPqAggregate);
 export const SignedContributionAndProofListType = ArrayOf(ssz.altair.SignedContributionAndProof);
 export const BeaconCommitteeSubscriptionListType = ArrayOf(BeaconCommitteeSubscriptionType);
 export const SyncCommitteeSubscriptionListType = ArrayOf(SyncCommitteeSubscriptionType);
@@ -268,6 +288,10 @@ export const SignedValidatorRegistrationV1ListType = ArrayOf(
 );
 export const SignedProposerPreferencesListType = ArrayOf(
   ssz.gloas.SignedProposerPreferences,
+  (MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH
+);
+const SignedProposerPreferencesListTypeIzar = ArrayOf(
+  ssz.izar.SignedProposerPreferences,
   (MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH
 );
 // The url is UTF-8 bytes on the SSZ wire but a plain string in JSON
@@ -350,6 +374,10 @@ export type LivenessResponseData = ValueOf<typeof LivenessResponseDataType>;
 export type LivenessResponseDataList = ValueOf<typeof LivenessResponseDataListType>;
 export type SignedValidatorRegistrationV1List = ValueOf<typeof SignedValidatorRegistrationV1ListType>;
 export type SignedProposerPreferencesList = ValueOf<typeof SignedProposerPreferencesListType>;
+
+function getSignedProposerPreferencesListType(fork: ForkName): typeof SignedProposerPreferencesListType {
+  return isForkPostIzar(fork) ? SignedProposerPreferencesListTypeIzar : SignedProposerPreferencesListType;
+}
 export type BuilderEntry = ValueOf<typeof BuilderEntryType>;
 export type BuilderConfig = ValueOf<typeof BuilderConfigType>;
 export type BuilderPreferencesEntry = ValueOf<typeof BuilderPreferencesEntryType>;
@@ -485,7 +513,7 @@ export type Endpoints = {
         blinded_local?: boolean;
       };
     },
-    BlockContents | BlindedBeaconBlock,
+    BlockContents<ForkAll> | BlindedBeaconBlock,
     ProduceBlockV3Meta
   >;
 
@@ -613,7 +641,8 @@ export type Endpoints = {
       committeeIndex: number;
     },
     {query: {attestation_data_root: string; slot: number; committee_index: number}},
-    Attestation,
+    // [Modified in PQ:EIP8530] From Izar the aggregate comes with the proof of its attesters' signatures
+    Attestation | izar.AggregatedAttestation,
     VersionMeta
   >;
 
@@ -625,6 +654,18 @@ export type Endpoints = {
     "POST",
     {signedAggregateAndProofs: SignedAggregateAndProofList},
     {body: unknown; headers: {[MetaHeader.Version]: string}},
+    EmptyResponseData,
+    EmptyMeta
+  >;
+
+  /**
+   * [New in PQ:EIP8530] Publish aggregates as a signed header committing to the chunks of the proof, with the proof.
+   * Verifies them and disseminates the proof in chunks on the waggle aggregate topic (WOOF, EIP-8529).
+   */
+  publishPqAggregates: Endpoint<
+    "POST",
+    {signedPqAggregates: izar.SignedPqAggregate[]},
+    {body: unknown},
     EmptyResponseData,
     EmptyMeta
   >;
@@ -1218,9 +1259,38 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         },
       },
       resp: {
-        data: WithVersion((fork) => (isForkPostElectra(fork) ? ssz.electra.Attestation : ssz.phase0.Attestation)),
+        data: WithVersion(
+          (fork) =>
+            (isForkPostIzar(fork)
+              ? ssz.izar.AggregatedAttestation
+              : isForkPostElectra(fork)
+                ? ssz.electra.Attestation
+                : ssz.phase0.Attestation) as Type<Attestation | izar.AggregatedAttestation>
+        ),
         meta: VersionCodec,
       },
+    },
+    publishPqAggregates: {
+      url: "/eth/v1/validator/pq_aggregates",
+      method: "POST",
+      req: {
+        writeReqJson: ({signedPqAggregates}) => ({
+          body: SignedPqAggregateListType.toJson(signedPqAggregates),
+        }),
+        parseReqJson: ({body}) => ({
+          signedPqAggregates: SignedPqAggregateListType.fromJson(body),
+        }),
+        writeReqSsz: ({signedPqAggregates}) => ({
+          body: SignedPqAggregateListType.serialize(signedPqAggregates),
+        }),
+        parseReqSsz: ({body}) => ({
+          signedPqAggregates: SignedPqAggregateListType.deserialize(body),
+        }),
+        schema: {
+          body: Schema.ObjectArray,
+        },
+      },
+      resp: EmptyResponseCodec,
     },
     publishAggregateAndProofsV2: {
       url: "/eth/v2/validator/aggregate_and_proofs",
@@ -1400,21 +1470,27 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/validator/proposer_preferences",
       method: "POST",
       req: {
-        writeReqJson: ({signedProposerPreferences}) => ({
-          body: SignedProposerPreferencesListType.toJson(signedProposerPreferences),
-          headers: {[MetaHeader.Version]: config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0)},
-        }),
-        parseReqJson: ({body, headers}) => {
-          toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {signedProposerPreferences: SignedProposerPreferencesListType.fromJson(body)};
+        writeReqJson: ({signedProposerPreferences}) => {
+          const fork = config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0);
+          return {
+            body: getSignedProposerPreferencesListType(fork).toJson(signedProposerPreferences),
+            headers: {[MetaHeader.Version]: fork},
+          };
         },
-        writeReqSsz: ({signedProposerPreferences}) => ({
-          body: SignedProposerPreferencesListType.serialize(signedProposerPreferences),
-          headers: {[MetaHeader.Version]: config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0)},
-        }),
+        parseReqJson: ({body, headers}) => {
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {signedProposerPreferences: getSignedProposerPreferencesListType(fork).fromJson(body)};
+        },
+        writeReqSsz: ({signedProposerPreferences}) => {
+          const fork = config.getForkName(signedProposerPreferences[0]?.message.proposalSlot ?? 0);
+          return {
+            body: getSignedProposerPreferencesListType(fork).serialize(signedProposerPreferences),
+            headers: {[MetaHeader.Version]: fork},
+          };
+        },
         parseReqSsz: ({body, headers}) => {
-          toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {signedProposerPreferences: SignedProposerPreferencesListType.deserialize(body)};
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {signedProposerPreferences: getSignedProposerPreferencesListType(fork).deserialize(body)};
         },
         schema: {
           body: Schema.ObjectArray,

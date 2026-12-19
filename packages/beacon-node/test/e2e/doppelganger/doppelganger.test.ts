@@ -327,6 +327,8 @@ function createAttesterDuty(
     committeesAtSlot: 1,
     validatorCommitteeIndex: 0,
     slot: currentSlot,
+    isAggregator: false,
+    aggregatorPosition: 0,
   };
 }
 

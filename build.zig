@@ -35,6 +35,7 @@ pub fn build(b: *std.Build) !void {
     b.step("spec-test-version", "Print the pinned spec test cache key").dependOn(&print_spec_test_version.step);
 
     configureEreVerifier(b, result);
+    configureLeanvm(b, result);
 }
 
 /// `LODESTAR_TEST_DATA_DIR` moves the downloaded spec tests and era files out of the checkout so
@@ -77,4 +78,146 @@ fn configureEreVerifier(b: *std.Build, result: zbuild.BuildResult) void {
         const install = b.addInstallLibFile(dylib, "libere_verifier_c.dylib");
         b.top_level_steps.get("build-lib:bindings").?.step.dependOn(&install.step);
     }
+}
+
+/// Links `rust/leanvm`, a Rust crate that wraps leanVM, into the `xmss` module, which the `leanvm`
+/// module imports: leanXMSS keys and signatures come from `xmss`, their aggregation into proofs
+/// from `leanvm`, both from the one leanVM revision that `rust/leanvm/Cargo.toml` pins. A target
+/// with no Rust triple here gets the modules with `lean_xmss_available = false` and
+/// `leanvm_available = false`, and fails to compile `xmss`.
+///
+/// The archive is built once per machine, not per checkout: it lives in Zig's global cache under
+/// a hash of what determines it, and cargo runs only when that archive is missing. Running cargo
+/// needs rustup, which installs the toolchain `rust-toolchain.toml` pins.
+fn configureLeanvm(b: *std.Build, result: zbuild.BuildResult) void {
+    const xmss_module = result.module("xmss").?;
+    const leanvm_module = result.module("leanvm").?;
+    const target = xmss_module.resolved_target.?;
+    const rust_cpu = b.option(
+        []const u8,
+        "rust-cpu",
+        "rustc's target-cpu for leanVM. Defaults to native for a native build, else to the target's baseline",
+    );
+    const triple = leanvmRustTriple(target.result);
+    // Named for the module: an options file identical to another package's in one compilation
+    // is one file rooting two modules, which Zig rejects.
+    const xmss_options = b.addOptions();
+    xmss_options.addOption(bool, "lean_xmss_available", triple != null);
+    xmss_module.addOptions("xmss_options", xmss_options);
+    const leanvm_options = b.addOptions();
+    leanvm_options.addOption(bool, "leanvm_available", triple != null);
+    leanvm_module.addOptions("leanvm_options", leanvm_options);
+    const rust_triple = triple orelse return;
+
+    // The crate asserts leanVM's sizes against these, which `src/xmss` passes buffers of.
+    const constants = @import("src/constants/root.zig");
+    const env = [_][]const u8{
+        b.fmt("LODESTAR_XMSS_PUBKEY_SIZE={d}", .{constants.XMSS_PUBKEY_SIZE}),
+        b.fmt("LODESTAR_XMSS_MESSAGE_SIZE={d}", .{constants.XMSS_MESSAGE_SIZE}),
+        b.fmt("LODESTAR_XMSS_SIGNATURE_SIZE={d}", .{constants.XMSS_SIGNATURE_SIZE}),
+    };
+    const rustflags = leanvmRustflags(b, target, rust_cpu);
+    const crate = "rust/leanvm";
+    const key = leanvmArchiveKey(b, crate, rust_triple, rustflags, &env) catch |err|
+        std.debug.panic("cannot read {s}: {t}", .{ crate, err });
+
+    xmss_module.link_libc = true;
+    // Rust's unwinder, which macOS has in libSystem.
+    if (target.result.os.tag == .linux) xmss_module.linkSystemLibrary("unwind", .{});
+
+    const build_archive = b.addExecutable(.{
+        .name = "build_leanvm_archive",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("scripts/build_leanvm_archive.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    const run = b.addRunArtifact(build_archive);
+    run.addDirectoryArg(b.graph.path(.global_cache, "lodestar-leanvm"));
+    run.addArg(&key);
+    run.addDirectoryArg(b.path(crate));
+    run.addArgs(&.{ rust_triple, rustflags });
+    xmss_module.addObjectFile(run.addOutputFileArg("liblodestar_leanvm.a"));
+    run.addArgs(&env);
+
+    // The allocator the archive calls, for a binary without the `leanvm` module, whose own
+    // definitions take precedence.
+    const allocator_fallback = b.addObject(.{
+        .name = "leanvm_allocator_fallback",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/leanvm/allocator_fallback.zig"),
+            .target = target,
+            .optimize = xmss_module.optimize orelse .Debug,
+            .link_libc = true,
+        }),
+    });
+    xmss_module.addObject(allocator_fallback);
+}
+
+/// A hash of everything that determines the archive: the crate's files, which pin leanVM and the
+/// Rust toolchain, the target, its CPU and cargo's environment. A file added to the crate is
+/// added here.
+fn leanvmArchiveKey(
+    b: *std.Build,
+    crate: []const u8,
+    rust_triple: []const u8,
+    rustflags: []const u8,
+    env: []const []const u8,
+) ![32]u8 {
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    const files = [_][]const u8{ "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "tier-rustc", "src/lib.rs", "src/xmss.rs", "src/aggregate.rs" };
+    for (files) |name| {
+        const path = b.pathJoin(&.{ crate, name });
+        b.dependOnFileContents(b.path(path));
+        const contents = try b.root.root_dir.handle.readFileAlloc(b.graph.io, b.pathJoin(&.{ b.root.sub_path, path }), b.allocator, .unlimited);
+        hasher.update(std.mem.asBytes(&@as(u64, contents.len)));
+        hasher.update(contents);
+    }
+    hasher.update(rust_triple);
+    hasher.update(&.{0});
+    hasher.update(rustflags);
+    // `native` is this machine's CPU, which a cache carried to another machine would not know.
+    if (std.mem.indexOf(u8, rustflags, "native") != null) hasher.update(b.graph.host.result.cpu.model.name);
+    for (env) |pair| {
+        hasher.update(&.{0});
+        hasher.update(pair);
+    }
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    return std.fmt.bytesToHex(digest[0..16], .lower);
+}
+
+/// rustc's flags for the archive's CPU. A build for this machine takes all of its ISA. Any other
+/// build may run elsewhere, and takes the target's baseline, which every CPU of the target runs.
+/// Above whatever the archive is built for, leanVM's prover picks the fastest of its CPU tiers the
+/// machine runs (`cpu_tiers`), up to AVX-512 with GFNI and VPCLMULQDQ on x86-64.
+fn leanvmRustflags(b: *std.Build, target: std.Build.ResolvedTarget, rust_cpu: ?[]const u8) []const u8 {
+    if (rust_cpu) |cpu| return b.fmt("-C target-cpu={s}", .{cpu});
+    if (target.query.isNativeOs() and target.query.isNativeCpu()) return "-C target-cpu=native";
+    return "";
+}
+
+fn leanvmRustTriple(target: std.Target) ?[]const u8 {
+    return switch (target.os.tag) {
+        .linux => switch (target.cpu.arch) {
+            .x86_64 => switch (target.abi) {
+                .gnu => "x86_64-unknown-linux-gnu",
+                .musl => "x86_64-unknown-linux-musl",
+                else => null,
+            },
+            .aarch64 => switch (target.abi) {
+                .gnu => "aarch64-unknown-linux-gnu",
+                .musl => "aarch64-unknown-linux-musl",
+                else => null,
+            },
+            else => null,
+        },
+        .macos => switch (target.cpu.arch) {
+            .x86_64 => "x86_64-apple-darwin",
+            .aarch64 => "aarch64-apple-darwin",
+            else => null,
+        },
+        else => null,
+    };
 }

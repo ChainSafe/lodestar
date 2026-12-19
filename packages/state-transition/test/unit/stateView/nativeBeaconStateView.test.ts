@@ -2,8 +2,15 @@ import {describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {FAR_FUTURE_EPOCH, ForkName, ForkSeq, MAX_EFFECTIVE_BALANCE, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {ssz} from "@lodestar/types";
+import {
+  FAR_FUTURE_EPOCH,
+  ForkName,
+  ForkPreIzar,
+  ForkSeq,
+  MAX_EFFECTIVE_BALANCE,
+  SLOTS_PER_EPOCH,
+} from "@lodestar/params";
+import {ssz, sszTypesFor} from "@lodestar/types";
 import {DataAvailabilityStatus, ExecutionPayloadStatus} from "../../../src/index.js";
 import type {StateTransitionOpts} from "../../../src/stateTransition.js";
 import {BeaconStateView} from "../../../src/stateView/beaconStateView.js";
@@ -33,7 +40,7 @@ describe("NativeBeaconStateView", () => {
   ])("matches TypeScript execution predicates for a $fork state", ({fork, executionState}) => {
     const config = createBeaconConfig(getConfig(fork), genesisValidatorsRoot);
     const slot = 3 * SLOTS_PER_EPOCH;
-    const stateType = config.getForkTypes(slot).BeaconState;
+    const stateType = sszTypesFor(fork as ForkPreIzar).BeaconState;
     const state = stateType.defaultValue();
     state.slot = slot;
     state.validators = generateValidators(16, {
@@ -67,7 +74,7 @@ describe("NativeBeaconStateView", () => {
       expect(tree.isExecutionStateType).toBe(executionState);
       expect(native.isExecutionStateType).toBe(tree.isExecutionStateType);
       expect(native.isMergeTransitionComplete).toBe(tree.isMergeTransitionComplete);
-      const block = config.getForkTypes(state.slot).BeaconBlock.defaultValue();
+      const block = sszTypesFor(fork as ForkPreIzar).BeaconBlock.defaultValue();
       expect(native.isExecutionEnabled(block)).toBe(tree.isExecutionEnabled(block));
     } finally {
       native.release();
@@ -168,7 +175,8 @@ describe("NativeBeaconStateView", () => {
   it.each(["toValue", "serialize", "serializeValidators", "getAllValidators", "getAllBalances"] as const)(
     "does not cache one-time method %s",
     (method) => {
-      const fn = vi.fn(() => ({}));
+      // getAllValidators maps the binding's array to deposit form pubkeys
+      const fn = vi.fn(() => (method === "getAllValidators" ? [] : {}));
       const binding = {[method]: fn} as unknown as IBeaconStateViewNative;
       const view = new NativeBeaconStateView(config, binding);
 

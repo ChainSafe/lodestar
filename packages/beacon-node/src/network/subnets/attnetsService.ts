@@ -1,11 +1,13 @@
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, Slot, SubnetID, ssz} from "@lodestar/types";
 import {Logger, MapDef} from "@lodestar/utils";
+import {TelemetryGuard} from "../../chain/pq/telemetry/guard.js";
 import {HALF_SLOT_BPS} from "../../constants/index.js";
 import {ClockEvent, IClock} from "../../util/clock.js";
 import {NetworkCoreMetrics} from "../core/metrics.js";
+import {INetworkEventBus, NetworkEvent} from "../events.js";
 import {getActiveForkBoundaries} from "../forks.js";
 import {GossipType} from "../gossip/index.js";
 import {GOSSIP_D_LOW} from "../gossip/scoringParameters.js";
@@ -25,6 +27,7 @@ export enum SubnetSource {
 
 // map of subnet to time to form stable mesh as seconds, null if not yet formed
 type AggregatorDutyInfo = Map<SubnetID, number | null>;
+type AttnetSubscriptionStream = {seq: number; subnets: Set<number>; snapshotEpoch: Epoch};
 
 /**
  * This value means node is not able to form stable mesh.
@@ -58,6 +61,14 @@ export class AttnetsService implements IAttnetsService {
    * Used to subscribe to all subnets `slotsToSubscribeBeforeProposalDuty` slots before, see onSlot
    */
   private localProposalSlots = new Set<Slot>();
+  /**
+   * The effective subscriptions per fork digest as the `cl-attestation` telemetry sees them, with
+   * the sequence its records of a stream are numbered in and the last epoch a snapshot was sent
+   */
+  private readonly subscriptionTelemetry?: {
+    guard: TelemetryGuard;
+    streams: Map<string, AttnetSubscriptionStream>;
+  };
 
   constructor(
     private readonly config: BeaconConfig,
@@ -67,8 +78,12 @@ export class AttnetsService implements IAttnetsService {
     private readonly logger: Logger,
     private readonly metrics: NetworkCoreMetrics | null,
     private readonly nodeId: NodeId | null,
-    private readonly opts: SubnetsServiceOpts
+    private readonly opts: SubnetsServiceOpts,
+    private readonly events?: INetworkEventBus
   ) {
+    if (events && opts.clAttnetSubscriptions) {
+      this.subscriptionTelemetry = {guard: new TelemetryGuard(logger), streams: new Map()};
+    }
     // if subscribeAllSubnets, we act like we have >= ATTESTATION_SUBNET_COUNT validators connecting to this node
     // so that we have enough subnet topic peers, see https://github.com/ChainSafe/lodestar/issues/4921
     if (this.opts.subscribeAllSubnets) {
@@ -108,7 +123,11 @@ export class AttnetsService implements IAttnetsService {
     }));
 
     // could be overlap, PeerDiscovery will handle it
-    return [...shortLivedSubnets, ...longLivedSubnets];
+    const subnets = [...shortLivedSubnets, ...longLivedSubnets];
+    if (isForkPostIzar(this.config.getForkName(this.clock.currentSlot))) {
+      return subnets.filter(({subnet}) => subnet < this.config.ATTESTATION_SUBNET_COUNT_PQ);
+    }
+    return subnets;
   }
 
   /**
@@ -156,12 +175,18 @@ export class AttnetsService implements IAttnetsService {
    * Call ONLY ONCE: Two epoch before the fork, re-subscribe all existing random subscriptions to the new fork
    **/
   subscribeSubnetsNextBoundary(boundary: ForkBoundary): void {
+    // [Modified in PQ:EIP8530] Izar has fewer subnets, its long lived ones are those of its fork epoch
+    const subnets =
+      isForkPostIzar(boundary.fork) && this.nodeId !== null
+        ? computeSubscribedSubnet(this.config, this.nodeId, boundary.epoch)
+        : Array.from(this.longLivedSubscriptions).filter((subnet) => subnet < this.getSubnetCount(boundary));
     this.logger.info("Subscribing to long lived attnets for next fork boundary", {
       ...boundary,
-      subnets: Array.from(this.longLivedSubscriptions).join(","),
+      subnets: subnets.join(","),
     });
-    for (const subnet of this.longLivedSubscriptions) {
+    for (const subnet of subnets) {
       this.gossip.subscribeTopic({type: gossipType, subnet, boundary});
+      this.recordAttnetSubscription(boundary, "subscribe", subnet);
     }
   }
 
@@ -171,9 +196,10 @@ export class AttnetsService implements IAttnetsService {
    **/
   unsubscribeSubnetsPrevBoundary(boundary: ForkBoundary): void {
     this.logger.info("Unsubscribing from long lived attnets of previous fork boundary", boundary);
-    for (let subnet = 0; subnet < ATTESTATION_SUBNET_COUNT; subnet++) {
+    for (let subnet = 0; subnet < this.getSubnetCount(boundary); subnet++) {
       if (!this.opts.subscribeAllSubnets) {
         this.gossip.unsubscribeTopic({type: gossipType, subnet, boundary});
+        this.recordAttnetSubscription(boundary, "unsubscribe", subnet);
       }
     }
   }
@@ -323,13 +349,110 @@ export class AttnetsService implements IAttnetsService {
    */
   private onEpoch = (epoch: Epoch): void => {
     try {
-      if (epoch % this.config.EPOCHS_PER_SUBNET_SUBSCRIPTION === 0) {
+      if (epoch % this.config.EPOCHS_PER_SUBNET_SUBSCRIPTION === 0 || epoch === this.config.IZAR_FORK_EPOCH) {
         this.recomputeLongLivedSubnets();
       }
+      this.snapshotAttnetSubscriptions(epoch);
     } catch (e) {
       this.logger.error("Error on AttnetsService.onEpoch", {epoch}, e as Error);
     }
   };
+
+  recordAttnetSubscription(boundary: ForkBoundary, operation: "subscribe" | "unsubscribe", subnet: number): void {
+    if (!this.subscriptionTelemetry) return;
+    const {guard, streams} = this.subscriptionTelemetry;
+    guard.run("attnets.recordSubscription", () => {
+      const forkDigest = `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`;
+      if (operation === "unsubscribe" && !streams.has(forkDigest)) return;
+      const stream = this.getAttnetSubscriptionStream(streams, forkDigest);
+      const changed = operation === "subscribe" ? !stream.subnets.has(subnet) : stream.subnets.has(subnet);
+      if (!changed) return;
+      if (operation === "subscribe") {
+        stream.subnets.add(subnet);
+      } else {
+        stream.subnets.delete(subnet);
+      }
+      this.emitAttnetSubscription(forkDigest, stream, operation, [subnet]);
+    });
+  }
+
+  private getAttnetSubscriptionStream(
+    streams: Map<string, AttnetSubscriptionStream>,
+    forkDigest: string
+  ): AttnetSubscriptionStream {
+    let stream = streams.get(forkDigest);
+    if (stream === undefined) {
+      stream = {seq: 0, subnets: this.transportAttnetSubnets(forkDigest), snapshotEpoch: this.clock.currentEpoch};
+      streams.set(forkDigest, stream);
+      this.emitAttnetSubscription(
+        forkDigest,
+        stream,
+        "snapshot",
+        Array.from(stream.subnets).sort((a, b) => a - b)
+      );
+    }
+    return stream;
+  }
+
+  /** The beacon_attestation subnets of `forkDigest` the transport itself says it subscribes */
+  private transportAttnetSubnets(forkDigest: string): Set<number> {
+    const prefix = `/eth2/${forkDigest.slice(2)}/beacon_attestation_`;
+    const subnets = new Set<number>();
+    for (const topic of this.gossip.getTopics()) {
+      if (!topic.startsWith(prefix)) continue;
+      const subnet = parseInt(topic.slice(prefix.length), 10);
+      if (Number.isInteger(subnet) && subnet >= 0 && subnet < ATTESTATION_SUBNET_COUNT) subnets.add(subnet);
+    }
+    return subnets;
+  }
+
+  private snapshotAttnetSubscriptions(epoch: Epoch): void {
+    if (!this.subscriptionTelemetry) return;
+    const {guard, streams} = this.subscriptionTelemetry;
+    guard.run("attnets.snapshotSubscriptions", () => {
+      const activeDigests = new Set(
+        getActiveForkBoundaries(this.config, epoch).map(
+          (boundary) => `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`
+        )
+      );
+      for (const [forkDigest, stream] of streams) {
+        if (!activeDigests.has(forkDigest) && stream.subnets.size === 0) {
+          streams.delete(forkDigest);
+          continue;
+        }
+        if (stream.snapshotEpoch === epoch) continue;
+        stream.snapshotEpoch = epoch;
+        const transportSubnets = this.transportAttnetSubnets(forkDigest);
+        const drifted =
+          transportSubnets.size !== stream.subnets.size ||
+          Array.from(transportSubnets).some((subnet) => !stream.subnets.has(subnet));
+        if (drifted) stream.seq++;
+        stream.subnets = transportSubnets;
+        this.emitAttnetSubscription(
+          forkDigest,
+          stream,
+          "snapshot",
+          Array.from(stream.subnets).sort((a, b) => a - b)
+        );
+      }
+    });
+  }
+
+  private emitAttnetSubscription(
+    forkDigest: string,
+    stream: {seq: number},
+    operation: "snapshot" | "subscribe" | "unsubscribe",
+    subnets: number[]
+  ): void {
+    this.events?.emit(NetworkEvent.clAttnetSubscription, {
+      forkDigest,
+      subscriptionSeq: stream.seq++,
+      operation,
+      subnets,
+      wallNs: String(BigInt(Date.now()) * 1_000_000n),
+      hrtimeNs: String(process.hrtime.bigint()),
+    });
+  }
 
   private recomputeLongLivedSubnets(): void {
     if (this.nodeId === null) {
@@ -423,8 +546,9 @@ export class AttnetsService implements IAttnetsService {
 
     for (const subnet of subnets) {
       if (!this.shortLivedSubscriptions.has(subnet) && !this.longLivedSubscriptions.has(subnet)) {
-        for (const boundary of boundaries) {
+        for (const boundary of this.getSubnetForkBoundaries(boundaries, subnet)) {
           this.gossip.subscribeTopic({type: gossipType, subnet, boundary});
+          this.recordAttnetSubscription(boundary, "subscribe", subnet);
         }
         this.metrics?.attnetsService.subscribeSubnets.inc({subnet, src});
       }
@@ -443,12 +567,23 @@ export class AttnetsService implements IAttnetsService {
 
     for (const subnet of subnets) {
       if (!this.shortLivedSubscriptions.isActiveAtSlot(subnet, slot) && !this.longLivedSubscriptions.has(subnet)) {
-        for (const boundary of boundaries) {
+        for (const boundary of this.getSubnetForkBoundaries(boundaries, subnet)) {
           this.gossip.unsubscribeTopic({type: gossipType, subnet, boundary});
+          this.recordAttnetSubscription(boundary, "unsubscribe", subnet);
         }
         this.metrics?.attnetsService.unsubscribeSubnets.inc({subnet, src});
       }
     }
+  }
+
+  /** The boundaries of `boundaries` that have `subnet`: Izar has fewer subnets than the forks before */
+  private getSubnetForkBoundaries(boundaries: ForkBoundary[], subnet: SubnetID): ForkBoundary[] {
+    return boundaries.filter((boundary) => subnet < this.getSubnetCount(boundary));
+  }
+
+  /** [Modified in PQ:EIP8530] ATTESTATION_SUBNET_COUNT_PQ subnets from Izar */
+  private getSubnetCount(boundary: ForkBoundary): number {
+    return isForkPostIzar(boundary.fork) ? this.config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT;
   }
 
   private onScrapeLodestarMetrics(metrics: NetworkCoreMetrics): void {

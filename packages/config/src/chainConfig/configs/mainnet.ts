@@ -60,6 +60,12 @@ export const chainConfig: ChainConfig = {
   GLOAS_FORK_VERSION: b("0x07000000"),
   GLOAS_FORK_EPOCH: 505600, // January 26, 2027, 02:40:23pm UTC
 
+  // PQ-Gasper aggregation on Izar (pq-devnet-5)
+  AGGREGATION_CUTOFF_BPS: 4000,
+  AGGREGATE_DUE_BPS_PQ: 6000,
+  AGGREGATOR_DELAY_BPS: 500,
+  X_MAX_COMMITTEE_COUNT_PER_SLOT: 16,
+  X_COMMITTEE_COUNTS: [],
   // HEZE
   HEZE_FORK_VERSION: b("0x08000000"),
   HEZE_FORK_EPOCH: Infinity,
@@ -82,6 +88,7 @@ export const chainConfig: ChainConfig = {
   MIN_BUILDER_WITHDRAWABILITY_DELAY: 64,
   // 2**14 (= 16,384) epochs ~73 days
   UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
+  // 2**14 (= 16,384) epochs
   // 2**8 (= 256) epochs ~27 hours
   SHARD_COMMITTEE_PERIOD: 256,
   // 2**11 (= 2,048) Eth1 blocks ~8 hours
@@ -161,6 +168,8 @@ export const chainConfig: ChainConfig = {
   MESSAGE_DOMAIN_VALID_SNAPPY: b("0x01000000"),
   // 2 subnets per node
   SUBNETS_PER_NODE: 2,
+  ATTESTATION_SUBNET_COUNT_PQ: 16,
+  SUBNETS_PER_NODE_PQ: 1,
 
   // Deneb
   // 2**7 (= 128)

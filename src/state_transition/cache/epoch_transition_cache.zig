@@ -40,6 +40,7 @@ const validator_chunks = @import("../utils/validator_chunks.zig");
 const ValidatorFlatCache = vfc.ValidatorFlatCache;
 const EpochShufflingRc = @import("../utils/epoch_shuffling.zig").EpochShufflingRc;
 const EpochShuffling = @import("../utils/epoch_shuffling.zig").EpochShuffling;
+const CommitteeCount = @import("../utils/epoch_shuffling.zig").CommitteeCount;
 
 const BoolArray = std.ArrayList(bool);
 const UsizeArray = std.ArrayList(usize);
@@ -286,21 +287,24 @@ const ShufflingJob = struct {
 
     const Result = struct {
         shuffling: *EpochShuffling,
-        duration: std.Io.Duration,
+        // Zig 0.17.1's `Io.Threaded` writes a result aligned above 8 bytes past the end of the
+        // future's allocation when the future and the arguments of `worker` end on a 16 byte
+        // boundary. `Duration` is aligned to 16.
+        duration: std.Io.Duration align(8),
     };
 
-    fn worker(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32) Error!Result {
+    fn worker(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32, committee_count: CommitteeCount) Error!Result {
         errdefer allocator.free(active_indices);
 
         const timer = time.start(io);
-        const shuffling = try EpochShuffling.init(allocator, io, seed, epoch, active_indices);
+        const shuffling = try EpochShuffling.init(allocator, io, seed, epoch, active_indices, committee_count);
         return .{ .shuffling = shuffling, .duration = time.since(io, timer) };
     }
 
-    fn start(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32) @This() {
+    fn start(allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, active_indices: []u32, committee_count: CommitteeCount) @This() {
         return .{
             .io = io,
-            .future = std.Io.async(io, worker, .{ allocator, io, seed, epoch, active_indices }),
+            .future = std.Io.async(io, worker, .{ allocator, io, seed, epoch, active_indices, committee_count }),
         };
     }
 
@@ -825,11 +829,11 @@ pub const EpochTransitionCache = struct {
         };
     }
 
-    pub fn startShuffling(self: *EpochTransitionCache, allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch) !void {
+    pub fn startShuffling(self: *EpochTransitionCache, allocator: Allocator, io: std.Io, seed: [32]u8, epoch: Epoch, committee_count: CommitteeCount) !void {
         std.debug.assert(self.shuffling_job == null);
         const active_indices = try allocator.alloc(u32, self.next_shuffling_active_indices.len);
         @memmove(active_indices, self.next_shuffling_active_indices);
-        self.shuffling_job = ShufflingJob.start(allocator, io, seed, epoch, active_indices);
+        self.shuffling_job = ShufflingJob.start(allocator, io, seed, epoch, active_indices, committee_count);
     }
 
     pub fn joinShuffling(self: *EpochTransitionCache, diag: ?*Diagnostics) !*EpochShuffling {

@@ -5,7 +5,14 @@ import {
   defaultTopicScoreParams,
 } from "@libp2p/gossipsub/score";
 import {BeaconConfig} from "@lodestar/config";
-import {ATTESTATION_SUBNET_COUNT, PTC_SIZE, SLOTS_PER_EPOCH, TARGET_AGGREGATORS_PER_COMMITTEE} from "@lodestar/params";
+import {
+  ATTESTATION_SUBNET_COUNT,
+  PTC_SIZE,
+  PTC_SIZE_IZAR,
+  SLOTS_PER_EPOCH,
+  TARGET_AGGREGATORS_PER_COMMITTEE,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {computeCommitteeCount, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
 import {Eth2Context} from "./gossipsub.js";
@@ -146,28 +153,31 @@ function getAllTopicsScoreParams(
     // is penalized for an empty topic.
     const subscribeEpoch = Math.max(eth2Context.currentEpoch, boundary.epoch - FORK_EPOCH_LOOKAHEAD);
     const activationDelayMs = Math.max(0, boundary.epoch - subscribeEpoch) * epochDurationMs;
+    const isPostIzar = isForkPostIzar(boundary.fork);
     //first all fixed topics
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.voluntary_exit,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: VOLUNTARY_EXIT_WEIGHT,
-      expectedMessageRate: 4 / SLOTS_PER_EPOCH,
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
+    if (!isPostIzar) {
+      topicsParams[
+        stringifyGossipTopic(config, {
+          type: GossipType.voluntary_exit,
+          boundary,
+        })
+      ] = getTopicScoreParams(config, precomputedParams, {
+        topicWeight: VOLUNTARY_EXIT_WEIGHT,
+        expectedMessageRate: 4 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      });
 
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.bls_to_execution_change,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: BLS_TO_EXECUTION_CHANGE_WEIGHT,
-      expectedMessageRate: 4 / SLOTS_PER_EPOCH,
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
+      topicsParams[
+        stringifyGossipTopic(config, {
+          type: GossipType.bls_to_execution_change,
+          boundary,
+        })
+      ] = getTopicScoreParams(config, precomputedParams, {
+        topicWeight: BLS_TO_EXECUTION_CHANGE_WEIGHT,
+        expectedMessageRate: 4 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      });
+    }
 
     topicsParams[
       stringifyGossipTopic(config, {
@@ -196,7 +206,7 @@ function getAllTopicsScoreParams(
       })
     ] = getTopicScoreParams(config, precomputedParams, {
       topicWeight: PAYLOAD_ATTESTATION_WEIGHT,
-      expectedMessageRate: PTC_SIZE,
+      expectedMessageRate: isPostIzar ? PTC_SIZE_IZAR : PTC_SIZE,
       firstMessageDecayTime: epochDurationMs * 100,
     });
     topicsParams[
@@ -256,6 +266,29 @@ function getAllTopicsScoreParams(
     });
 
     const activeValidatorCount = eth2Context.activeValidatorCount;
+    if (isPostIzar) {
+      // [Modified in PQ:EIP8530] every active validator attests once an epoch on ATTESTATION_SUBNET_COUNT_PQ subnets,
+      // aggregates travel over waggle, not gossipsub
+      const attesterCount = activeValidatorCount;
+      if (attesterCount === 0) throw Error("attesterCount === 0");
+      const beaconAttestationParams = getTopicScoreParams(config, precomputedParams, {
+        topicWeight: 1 / config.ATTESTATION_SUBNET_COUNT_PQ,
+        expectedMessageRate: attesterCount / config.ATTESTATION_SUBNET_COUNT_PQ / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs,
+        meshMessageInfo: {
+          decaySlots: SLOTS_PER_EPOCH * 4,
+          capFactor: 16,
+          activationWindow: activationDelayMs + slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1),
+          currentSlot,
+        },
+      });
+      for (let subnet = 0; subnet < config.ATTESTATION_SUBNET_COUNT_PQ; subnet++) {
+        topicsParams[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet, boundary})] =
+          beaconAttestationParams;
+      }
+      continue;
+    }
+
     const {aggregatorsPerslot, committeesPerSlot} = expectedAggregatorCountPerSlot(activeValidatorCount);
 
     // Checks to prevent unwanted errors in gossipsub

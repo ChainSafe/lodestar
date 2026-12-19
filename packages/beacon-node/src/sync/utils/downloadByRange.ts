@@ -1,5 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkName,
   ForkPostDeneb,
   ForkPostFulu,
@@ -70,7 +71,7 @@ export type ParentPayload = {
 };
 
 export type DownloadByRangeResponses = {
-  blocks?: SignedBeaconBlock[];
+  blocks?: SignedBeaconBlock<ForkAll>[];
   columnSidecars?: DataColumnSidecar[];
   parentColumnSidecars?: DataColumnSidecar[];
   payloadEnvelopes?: gloas.SignedExecutionPayloadEnvelope[];
@@ -107,7 +108,7 @@ export type CacheByRangeResponsesProps = {
 
 export type ValidatedBlock = {
   blockRoot: Uint8Array;
-  block: SignedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll>;
 };
 
 export type ValidatedColumnSidecars = {
@@ -378,7 +379,7 @@ export async function requestByRange({
   network: INetwork;
   peerIdStr: PeerIdStr;
 }): Promise<DownloadByRangeResponses> {
-  let blocks: undefined | SignedBeaconBlock[];
+  let blocks: undefined | SignedBeaconBlock<ForkAll>[];
   const columnSidecars: DataColumnSidecar[] = [];
   const parentColumnSidecars: DataColumnSidecar[] = [];
   const payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[] = [];
@@ -656,7 +657,7 @@ async function validateParentPayloadColumns(
 export function validateBlockByRangeResponse(
   config: ChainForkConfig,
   blocksRequest: phase0.BeaconBlocksByRangeRequest,
-  blocks: SignedBeaconBlock[],
+  blocks: SignedBeaconBlock<ForkAll>[],
   rejectAttesterSlashings = true
 ): WarnResult<ValidatedBlock[], DownloadByRangeError> {
   const {startSlot, count} = blocksRequest;
@@ -716,7 +717,7 @@ export function validateBlockByRangeResponse(
   // assumes all blocks are from the same fork. Batch only generated epoch-wise requests starting at slot
   // 0 of the epoch
   const type = config.getForkTypes(blocks[0].message.slot).BeaconBlock;
-  const response: {block: SignedBeaconBlock; blockRoot: Uint8Array}[] = [];
+  const response: {block: SignedBeaconBlock<ForkAll>; blockRoot: Uint8Array}[] = [];
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
@@ -1232,7 +1233,7 @@ export function validateEnvelopesByRangeResponse(
   parentPayload?: ParentPayload
 ): Map<Slot, gloas.SignedExecutionPayloadEnvelope> {
   // Build a map of slot -> block root and bid block hash for all blocks in the batch
-  const batchBlocksBySlot = new Map<Slot, {blockRoot: Uint8Array; block: SignedBeaconBlock | null}>();
+  const batchBlocksBySlot = new Map<Slot, {blockRoot: Uint8Array; block: SignedBeaconBlock<ForkAll> | null}>();
   if (batchBlocks) {
     for (const blockInput of batchBlocks) {
       batchBlocksBySlot.set(blockInput.slot, {

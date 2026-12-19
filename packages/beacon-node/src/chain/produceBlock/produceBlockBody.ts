@@ -14,11 +14,14 @@ import {
   ForkPostFulu,
   ForkPostGloas,
   ForkPreGloas,
+  ForkPreIzar,
   ForkSeq,
+  XMSS_SIGNATURE_SIZE,
   isForkPostAltair,
   isForkPostBellatrix,
   isForkPostGloas,
   isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   G2_POINT_AT_INFINITY,
@@ -57,6 +60,7 @@ import {
   electra,
   fulu,
   gloas,
+  ssz,
   sszTypesFor,
 } from "@lodestar/types";
 import {
@@ -82,10 +86,14 @@ import type {BeaconChain} from "../chain.js";
 import {ForkChoiceExecutionEngine} from "../forkChoiceExecutionEngine.js";
 import {CommonBlockBody} from "../interface.js";
 import {ProposerPreferencesPool} from "../opPools/index.js";
+import {getPqAttestationFilters} from "../opPools/pqAttestationPool.js";
 import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./validateBlobsAndKzgCommitments.js";
 
 // Time to provide the EL to generate a payload from new payload id
 const PAYLOAD_GENERATION_TIME_MS = 500;
+
+/** The share of the time attesters give a block within which its attestation proofs must merge */
+export const PQ_MERGE_DEADLINE_FACTOR = 0.75;
 
 export enum PayloadPreparationType {
   Fresh = "Fresh",
@@ -243,12 +251,15 @@ export async function produceBlockBody<T extends BlockType>(
     executionPayloadValue = (BigInt(builderBid.message.value) + builderBid.message.executionPayment) * GWEI_TO_WEI;
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     gloasBody.signedExecutionPayloadBid = builderBid;
-    gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
-      parentBlock.blockRoot,
-      blockSlot - 1
-    );
+    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+    if (!isForkPostIzar(fork)) {
+      gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
+        parentBlock.blockRoot,
+        blockSlot - 1
+      );
+    }
     // parentExecutionRequests fetched once by the entrypoint (isExtendingPayload aligns with the
     // build-on-full decision used to select this bid; default value when building on an empty parent)
     gloasBody.parentExecutionRequests = parentExecutionRequests;
@@ -376,16 +387,20 @@ export async function produceBlockBody<T extends BlockType>(
     };
     const signedBid: gloas.SignedExecutionPayloadBid = {
       message: bid,
-      signature: G2_POINT_AT_INFINITY,
+      // [Modified in PQ:EIP8530] A self-build bid carries the empty XMSSSignature from Izar
+      signature: isForkPostIzar(fork) ? new Uint8Array(XMSS_SIGNATURE_SIZE) : G2_POINT_AT_INFINITY,
     };
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     gloasBody.signedExecutionPayloadBid = signedBid;
-    gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
-      parentBlock.blockRoot,
-      blockSlot - 1
-    );
+    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+    if (!isForkPostIzar(fork)) {
+      gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
+        parentBlock.blockRoot,
+        blockSlot - 1
+      );
+    }
     // parentExecutionRequests fetched once by the entrypoint (default value when building on an empty parent)
     gloasBody.parentExecutionRequests = parentExecutionRequests;
     blockBody = gloasBody as AssembledBodyType<T>;
@@ -654,17 +669,22 @@ export async function produceBlockBody<T extends BlockType>(
     executionPayloadValue = BigInt(0);
   }
 
-  const {graffiti, attestations, voluntaryExits, attesterSlashings, proposerSlashings} = blockBody;
+  const {graffiti, attestations, attesterSlashings, proposerSlashings} = blockBody;
 
   Object.assign(logMeta, {
     graffiti: fromGraffitiBytes(graffiti),
     attestations: attestations.length,
-    voluntaryExits: voluntaryExits.length,
     attesterSlashings: attesterSlashings.length,
     proposerSlashings: proposerSlashings.length,
   });
 
-  if (isForkPostAltair(fork)) {
+  // Izar bodies have no exits, sync aggregate, BLS changes or payload attestations
+  const isPostIzar = isForkPostIzar(fork);
+  if (!isPostIzar) {
+    Object.assign(logMeta, {voluntaryExits: blockBody.voluntaryExits.length});
+  }
+
+  if (isForkPostAltair(fork) && !isPostIzar) {
     const {syncAggregate} = blockBody as altair.BeaconBlockBody;
     Object.assign(logMeta, {
       syncAggregateParticipants: syncAggregate.syncCommitteeBits.getTrueBitIndexes().length,
@@ -672,11 +692,13 @@ export async function produceBlockBody<T extends BlockType>(
   }
 
   if (ForkSeq[fork] >= ForkSeq.gloas) {
-    const {blsToExecutionChanges, payloadAttestations} = blockBody as BeaconBlockBody<ForkPostGloas>;
-    Object.assign(logMeta, {
-      blsToExecutionChanges: blsToExecutionChanges.length,
-      payloadAttestations: payloadAttestations.length,
-    });
+    if (!isPostIzar) {
+      const {blsToExecutionChanges, payloadAttestations} = blockBody as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
+      Object.assign(logMeta, {
+        blsToExecutionChanges: blsToExecutionChanges.length,
+        payloadAttestations: payloadAttestations.length,
+      });
+    }
   } else if (ForkSeq[fork] >= ForkSeq.capella) {
     const {blsToExecutionChanges, executionPayload} = blockBody as BeaconBlockBody<ForkPostCapella & ForkPreGloas>;
     Object.assign(logMeta, {
@@ -1061,6 +1083,47 @@ export async function produceCommonBlockBody<T extends BlockType>(
   //     logger.error("Attestation did not transfer to op pool", {}, e);
   //   }
   // }
+  if (isForkPostIzar(fork)) {
+    // [Modified in PQ:EIP8530] Packing attestations is proving: the pool merges the proofs of the aggregates and
+    // single attestations it picks into the one the block carries. What is not merged this long into the slot is
+    // left for a later block: attesters wait for this one no longer than their own deadline.
+    // TODO pq-devnet-5: slashings are not pooled from Izar yet, their bodies carry none
+    const endIzarAttestations = stepsMetrics?.startTimer();
+    const mergeDeadlineMs =
+      computeTimeAtSlot(this.config, slot, this.genesisTime) * 1000 +
+      PQ_MERGE_DEADLINE_FACTOR * this.config.getAttestationDueMs(fork);
+    const packed = await this.pqAttestationPool.getAttestationsForBlock(
+      slot,
+      getPqAttestationFilters(parentStateWithPayload, slot),
+      Math.max(mergeDeadlineMs - Date.now(), 0)
+    );
+    endIzarAttestations?.({step: BlockProductionStep.attestations});
+    this.pqTelemetry?.proposalSelected(slot, parentBlock.blockRoot, packed);
+    if (packed.source === "late") {
+      this.logger.warn("Proposing without attestations: their proofs did not merge in time", {slot});
+    } else {
+      this.logger.verbose("Packed Izar attestations", {
+        slot,
+        source: packed.source,
+        count: packed.attestations.length,
+        proofSize: packed.proof.length,
+      });
+    }
+    if (randaoReveal.length !== ssz.izar.VRFProof.fixedSize) {
+      throw Error(`Izar randao reveal must be a serialized VRF proof of ${ssz.izar.VRFProof.fixedSize} bytes`);
+    }
+    return {
+      // [Modified in PQ:EIP8530] The RANDAO reveal is the proposer's VRF proof for the slot
+      randaoReveal: ssz.izar.VRFProof.deserialize(randaoReveal),
+      graffiti,
+      proposerSlashings: [],
+      attesterSlashings: [],
+      attestations: packed.attestations,
+      // [New in PQ:EIP8530] A block without attestations keeps the empty proof
+      proof: packed.proof,
+    } as unknown as CommonBlockBody;
+  }
+
   const [attesterSlashings, proposerSlashings, voluntaryExits, blsToExecutionChanges] =
     this.opPool.getSlashingsAndExits(parentStateWithPayload, blockType, this.metrics);
 

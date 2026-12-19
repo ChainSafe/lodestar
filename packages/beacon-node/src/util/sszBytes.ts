@@ -7,9 +7,13 @@ import {
   ForkPostGloas,
   ForkSeq,
   MAX_COMMITTEES_PER_SLOT,
+  VRF_TREE_DEPTH,
+  VRF_VALUE_SIZE,
+  XMSS_SIGNATURE_SIZE,
   isForkPostElectra,
   isForkPostGloas,
   isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {BLSSignature, CommitteeIndex, RootHex, Slot, ValidatorIndex, ssz} from "@lodestar/types";
 
@@ -38,7 +42,7 @@ export type AttDataIndex = number;
 //   committeeIndex: CommitteeIndex - data 8
 //   attesterIndex: ValidatorIndex - data 8
 //   data: AttestationData - data 128
-//   signature: BLSSignature - data 96
+//   signature: BLSSignature - data 96, XMSSSignature - data 2264 from izar
 //
 // for all forks
 // class AttestationData(Container): 128 bytes fixed size
@@ -66,7 +70,14 @@ const SINGLE_ATTESTATION_DATA_INDEX_OFFSET = SINGLE_ATTESTATION_ATTDATA_OFFSET +
 const SINGLE_ATTESTATION_ATTESTER_INDEX_OFFSET = 8;
 const SINGLE_ATTESTATION_BEACON_BLOCK_ROOT_OFFSET = SINGLE_ATTESTATION_ATTDATA_OFFSET + 8 + 8;
 const SINGLE_ATTESTATION_SIGNATURE_OFFSET = SINGLE_ATTESTATION_ATTDATA_OFFSET + ATTESTATION_DATA_SIZE;
-const SINGLE_ATTESTATION_SIZE = SINGLE_ATTESTATION_SIGNATURE_OFFSET + SIGNATURE_SIZE;
+
+function getSignatureSize(fork: ForkName): number {
+  return isForkPostIzar(fork) ? XMSS_SIGNATURE_SIZE : SIGNATURE_SIZE;
+}
+
+function getSingleAttestationSize(fork: ForkName): number {
+  return SINGLE_ATTESTATION_SIGNATURE_OFFSET + getSignatureSize(fork);
+}
 
 // shared Buffers to convert bytes to hex/base64
 const blockRootBuf = Buffer.alloc(ROOT_SIZE);
@@ -120,7 +131,7 @@ export function getAttDataFromAttestationSerialized(data: Uint8Array): AttDataBa
  */
 export function getBeaconAttestationGossipIndex(fork: ForkName, data: Uint8Array): AttDataBase64 | null {
   return ForkSeq[fork] >= ForkSeq.electra
-    ? getAttDataFromSingleAttestationSerialized(data)
+    ? getAttDataFromSingleAttestationSerialized(fork, data)
     : getAttDataFromAttestationSerialized(data);
 }
 
@@ -129,7 +140,7 @@ export function getBeaconAttestationGossipIndex(fork: ForkName, data: Uint8Array
  */
 export function getSlotFromBeaconAttestationSerialized(fork: ForkName, data: Uint8Array): Slot | null {
   return ForkSeq[fork] >= ForkSeq.electra
-    ? getSlotFromSingleAttestationSerialized(data)
+    ? getSlotFromSingleAttestationSerialized(fork, data)
     : getSlotFromAttestationSerialized(data);
 }
 
@@ -138,7 +149,7 @@ export function getSlotFromBeaconAttestationSerialized(fork: ForkName, data: Uin
  */
 export function getBlockRootFromBeaconAttestationSerialized(fork: ForkName, data: Uint8Array): BlockRootHex | null {
   return ForkSeq[fork] >= ForkSeq.electra
-    ? getBlockRootFromSingleAttestationSerialized(data)
+    ? getBlockRootFromSingleAttestationSerialized(fork, data)
     : getBlockRootFromAttestationSerialized(data);
 }
 
@@ -176,8 +187,8 @@ export function getSignatureFromAttestationSerialized(data: Uint8Array): BLSSign
  * Extract slot from SingleAttestation serialized bytes.
  * Return null if data is not long enough to extract slot.
  */
-export function getSlotFromSingleAttestationSerialized(data: Uint8Array): Slot | null {
-  if (data.length !== SINGLE_ATTESTATION_SIZE) {
+export function getSlotFromSingleAttestationSerialized(fork: ForkName, data: Uint8Array): Slot | null {
+  if (data.length !== getSingleAttestationSize(fork)) {
     return null;
   }
 
@@ -193,7 +204,7 @@ export function getCommitteeIndexFromSingleAttestationSerialized(
   data: Uint8Array
 ): CommitteeIndex | null {
   if (isForkPostElectra(fork)) {
-    if (data.length !== SINGLE_ATTESTATION_SIZE) {
+    if (data.length !== getSingleAttestationSize(fork)) {
       return null;
     }
 
@@ -216,7 +227,7 @@ export function getCommitteeIndexFromSingleAttestationSerialized(
  */
 export function getDataIndexFromSingleAttestationSerialized(fork: ForkName, data: Uint8Array): AttDataIndex | null {
   if (isForkPostElectra(fork)) {
-    if (data.length !== SINGLE_ATTESTATION_SIZE) {
+    if (data.length !== getSingleAttestationSize(fork)) {
       return null;
     }
 
@@ -234,8 +245,11 @@ export function getDataIndexFromSingleAttestationSerialized(fork: ForkName, data
  * Extract attester index from SingleAttestation serialized bytes.
  * Return null if data is not long enough to extract index.
  */
-export function getAttesterIndexFromSingleAttestationSerialized(data: Uint8Array): ValidatorIndex | null {
-  if (data.length !== SINGLE_ATTESTATION_SIZE) {
+export function getAttesterIndexFromSingleAttestationSerialized(
+  fork: ForkName,
+  data: Uint8Array
+): ValidatorIndex | null {
+  if (data.length !== getSingleAttestationSize(fork)) {
     return null;
   }
 
@@ -246,8 +260,8 @@ export function getAttesterIndexFromSingleAttestationSerialized(data: Uint8Array
  * Extract block root from SingleAttestation serialized bytes.
  * Return null if data is not long enough to extract block root.
  */
-export function getBlockRootFromSingleAttestationSerialized(data: Uint8Array): BlockRootHex | null {
-  if (data.length !== SINGLE_ATTESTATION_SIZE) {
+export function getBlockRootFromSingleAttestationSerialized(fork: ForkName, data: Uint8Array): BlockRootHex | null {
+  if (data.length !== getSingleAttestationSize(fork)) {
     return null;
   }
 
@@ -261,8 +275,8 @@ export function getBlockRootFromSingleAttestationSerialized(data: Uint8Array): B
  * Extract attestation data base64 from SingleAttestation serialized bytes.
  * Return null if data is not long enough to extract attestation data.
  */
-export function getAttDataFromSingleAttestationSerialized(data: Uint8Array): AttDataBase64 | null {
-  if (data.length !== SINGLE_ATTESTATION_SIZE) {
+export function getAttDataFromSingleAttestationSerialized(fork: ForkName, data: Uint8Array): AttDataBase64 | null {
+  if (data.length !== getSingleAttestationSize(fork)) {
     return null;
   }
 
@@ -277,12 +291,13 @@ export function getAttDataFromSingleAttestationSerialized(data: Uint8Array): Att
  * Extract signature from SingleAttestation serialized bytes.
  * Return null if data is not long enough to extract signature.
  */
-export function getSignatureFromSingleAttestationSerialized(data: Uint8Array): BLSSignature | null {
-  if (data.length !== SINGLE_ATTESTATION_SIZE) {
+export function getSignatureFromSingleAttestationSerialized(fork: ForkName, data: Uint8Array): Uint8Array | null {
+  const size = getSingleAttestationSize(fork);
+  if (data.length !== size) {
     return null;
   }
 
-  return data.subarray(SINGLE_ATTESTATION_SIGNATURE_OFFSET, SINGLE_ATTESTATION_SIGNATURE_OFFSET + SIGNATURE_SIZE);
+  return data.subarray(SINGLE_ATTESTATION_SIGNATURE_OFFSET, size);
 }
 
 //
@@ -397,42 +412,56 @@ export function getAttDataFromSignedAggregateAndProofPhase0(data: Uint8Array): A
 }
 
 /**
- * 4 + 96 = 100
+ * `SignedBeaconBlock`, `SignedExecutionPayloadBid` and `SignedExecutionPayloadEnvelope` start with the offset of their
+ * variable-size message, which follows the fixed-size signature: 4 + 96 = 100, or 4 + 2264 = 2268 from Izar.
  * ```
  * class SignedBeaconBlock(Container):
  *   message: BeaconBlock [offset - 4 bytes]
- *   signature: BLSSignature [fixed - 96 bytes]
- *
+ *   signature: BLSSignature [fixed - 96 bytes] | XMSSSignature [fixed - 2264 bytes]
+ * ```
+ * Returns null unless the offset is one of the two.
+ */
+function getMessageOffsetFromSignedSerialized(data: Uint8Array, start = 0): number | null {
+  if (data.length < start + VARIABLE_FIELD_OFFSET) {
+    return null;
+  }
+  const offset = getUint32LE(data, start);
+  return offset === VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE || offset === VARIABLE_FIELD_OFFSET + XMSS_SIGNATURE_SIZE
+    ? offset
+    : null;
+}
+
+/**
+ * ```
  * class BeaconBlock(Container):
  *   slot: Slot [fixed - 8 bytes]
- *   proposer_index: ValidatorIndex
+ *   proposer_index: ValidatorIndex [fixed - 8 bytes]
  *   parent_root: Root
  *   state_root: Root
  *   body: BeaconBlockBody
  * ```
  */
-const SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK = VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE;
-// proposer_index is ValidatorIndex = uint64 = 8 bytes
-const PARENT_ROOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK = VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE + SLOT_SIZE + 8;
+const PARENT_ROOT_POSITION_IN_BEACON_BLOCK = SLOT_SIZE + 8;
 
 export function getSlotFromSignedBeaconBlockSerialized(data: Uint8Array): Slot | null {
-  if (data.length < SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK + SLOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null || data.length < messageOffset + SLOT_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, SLOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK);
+  return getSlotFromOffset(data, messageOffset);
 }
 
 export function getParentRootFromSignedBeaconBlockSerialized(data: Uint8Array): RootHex | null {
-  if (data.length < PARENT_ROOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK + ROOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null) {
     return null;
   }
-  blockRootBuf.set(
-    data.subarray(
-      PARENT_ROOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK,
-      PARENT_ROOT_BYTES_POSITION_IN_SIGNED_BEACON_BLOCK + ROOT_SIZE
-    )
-  );
+  const parentRootStart = messageOffset + PARENT_ROOT_POSITION_IN_BEACON_BLOCK;
+  if (data.length < parentRootStart + ROOT_SIZE) {
+    return null;
+  }
+  blockRootBuf.set(data.subarray(parentRootStart, parentRootStart + ROOT_SIZE));
   return `0x${blockRootBuf.toString("hex")}`;
 }
 
@@ -440,11 +469,9 @@ export function getParentRootFromSignedBeaconBlockSerialized(data: Uint8Array): 
  * Extract parentBlockHash from a GLOAS SignedBeaconBlock by navigating the SSZ offset pointer
  * to the embedded SignedExecutionPayloadBid.
  *
- * Layout (bytes from start of SignedBeaconBlock):
- *   [0..4)    message offset
- *   [4..100)  signature (96 B)
- *   [100..184) BeaconBlock fixed section: slot(8)+proposer_index(8)+parent_root(32)+state_root(32)+body_offset(4)
- *   [184..)   BeaconBlockBody
+ * Layout (bytes from start of the BeaconBlock message):
+ *   [0..84)   BeaconBlock fixed section: slot(8)+proposer_index(8)+parent_root(32)+state_root(32)+body_offset(4)
+ *   [84..)    BeaconBlockBody
  *
  * BeaconBlockBody (GLOAS) fixed section before signedExecutionPayloadBid offset pointer:
  *   randaoReveal(96) + eth1Data(72) + graffiti(32)
@@ -453,39 +480,47 @@ export function getParentRootFromSignedBeaconBlockSerialized(data: Uint8Array): 
  *
  * Heze body: randaoReveal(96) + graffiti(32) + proposerSlashings(4) + attesterSlashings(4) + attestations(4) + voluntaryExits(4) + syncAggregate(SyncAggregate.minSize) + blsToExecutionChanges(4) = 308 bytes (mainnet preset)
  *
- * The 4-byte pointer at byte 568 (= 184+384) for Gloas and 492 (= 184+308) for Heze (mainnet preset) gives the offset of SignedExecutionPayloadBid
- * within BeaconBlockBody. parentBlockHash is at that bid's byte 100 (after offset+sig).
+ * Izar body: randaoReveal(VRFProof, 1320) + graffiti(32) + proposerSlashings(4) + attesterSlashings(4) + attestations(4) = 1364 bytes
+ *
+ * The 4-byte pointer gives the offset of SignedExecutionPayloadBid within BeaconBlockBody. parentBlockHash is the
+ * first field of the bid's message.
  */
-// BeaconBlock body starts after: msg_offset(4) + sig(96) + slot(8) + proposer_index(8) + parent_root(32) + state_root(32) + body_offset_ptr(4)
-const GLOAS_BODY_START_IN_SIGNED_BEACON_BLOCK =
-  VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE + SLOT_SIZE + 8 + ROOT_SIZE + ROOT_SIZE + VARIABLE_FIELD_OFFSET; // = 184
+// BeaconBlock body starts after: slot(8) + proposer_index(8) + parent_root(32) + state_root(32) + body_offset_ptr(4)
+const BODY_START_IN_BEACON_BLOCK = SLOT_SIZE + 8 + ROOT_SIZE + ROOT_SIZE + VARIABLE_FIELD_OFFSET; // = 84
 const GLOAS_SIGNED_BID_OFFSET_POINTER_IN_BODY = 96 + 72 + 32 + 4 + 4 + 4 + 4 + 4 + SYNC_AGGREGATE_SIZE + 4; // = 384 at mainnet preset
 // Heze removes eth1Data (72 B) and the deposits offset (4 B) from the body fixed section
 const HEZE_SIGNED_BID_OFFSET_POINTER_IN_BODY = GLOAS_SIGNED_BID_OFFSET_POINTER_IN_BODY - 72 - VARIABLE_FIELD_OFFSET; // = 308
-// Within SignedExecutionPayloadBid, parentBlockHash is at byte 100 (msg_offset:4 + sig:96)
-const PARENT_BLOCK_HASH_OFFSET_IN_SIGNED_BID = VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE; // = 100
+// Izar reveals randao with a VRFProof and removes voluntaryExits, syncAggregate and blsToExecutionChanges
+const IZAR_SIGNED_BID_OFFSET_POINTER_IN_BODY =
+  (VRF_TREE_DEPTH + 1) * VRF_VALUE_SIZE + ROOT_SIZE + 3 * VARIABLE_FIELD_OFFSET; // = 1364
 
-// CAUTION: update offsets if BeaconBlockBody fixed fields change after Heze
+// CAUTION: update offsets if BeaconBlockBody fixed fields change after Izar
 export function getParentBlockHashFromGloasSignedBeaconBlockSerialized(
   data: Uint8Array,
   fork: ForkPostGloas
 ): RootHex | null {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null) {
+    return null;
+  }
+  const bodyStart = messageOffset + BODY_START_IN_BEACON_BLOCK;
   const bidOffsetPointer =
-    GLOAS_BODY_START_IN_SIGNED_BEACON_BLOCK +
-    (isForkPostHeze(fork) ? HEZE_SIGNED_BID_OFFSET_POINTER_IN_BODY : GLOAS_SIGNED_BID_OFFSET_POINTER_IN_BODY);
+    bodyStart +
+    (isForkPostIzar(fork)
+      ? IZAR_SIGNED_BID_OFFSET_POINTER_IN_BODY
+      : isForkPostHeze(fork)
+        ? HEZE_SIGNED_BID_OFFSET_POINTER_IN_BODY
+        : GLOAS_SIGNED_BID_OFFSET_POINTER_IN_BODY);
   if (data.length < bidOffsetPointer + VARIABLE_FIELD_OFFSET) {
     return null;
   }
-  const bidOffset =
-    (data[bidOffsetPointer] |
-      (data[bidOffsetPointer + 1] << 8) |
-      (data[bidOffsetPointer + 2] << 16) |
-      (data[bidOffsetPointer + 3] << 24)) >>>
-    0;
+  const bidStart = bodyStart + getUint32LE(data, bidOffsetPointer);
+  const bidMessageOffset = getMessageOffsetFromSignedSerialized(data, bidStart);
+  if (bidMessageOffset === null) {
+    return null;
+  }
 
-  const parentBlockHashStart =
-    GLOAS_BODY_START_IN_SIGNED_BEACON_BLOCK + bidOffset + PARENT_BLOCK_HASH_OFFSET_IN_SIGNED_BID;
-
+  const parentBlockHashStart = bidStart + bidMessageOffset;
   if (data.length < parentBlockHashStart + ROOT_SIZE) {
     return null;
   }
@@ -562,29 +597,25 @@ export function computeMaxGloasDataColumnSidecarSize(config: ChainForkConfig): n
 
 /**
  * SignedExecutionPayloadEnvelope SSZ Layout:
- * ├─ 4 bytes: message offset (points to byte 100)
- * ├─ 96 bytes: signature
- * └─ ExecutionPayloadEnvelope (starts at byte 100):
+ * ├─ 4 bytes: message offset (points to byte 100, 2268 from Izar)
+ * ├─ 96 bytes: signature (2264 from Izar)
+ * └─ ExecutionPayloadEnvelope (starts at the message offset):
  *    ├─ 4 bytes: payload offset
  *    ├─ 4 bytes: executionRequests offset
- *    ├─ 8 bytes: builderIndex          (offset 108-115)
- *    ├─ 32 bytes: beaconBlockRoot      (offset 116-147)
- *    ├─ 32 bytes: parentBeaconBlockRoot (offset 148-179) — new in Gloas alpha.6 (consensus-specs#5152)
+ *    ├─ 8 bytes: builderIndex          (envelope offset 8-15)
+ *    ├─ 32 bytes: beaconBlockRoot      (envelope offset 16-47)
+ *    ├─ 32 bytes: parentBeaconBlockRoot (envelope offset 48-79) — new in Gloas alpha.6 (consensus-specs#5152)
  *    └─ variable: payload data (starts at envelope + 80)
  *       └─ ExecutionPayload fixed portion includes slotNumber at offset 532
  */
-const SIGNED_EXECUTION_PAYLOAD_ENVELOPE_MESSAGE_OFFSET = 4;
-const SIGNED_EXECUTION_PAYLOAD_ENVELOPE_SIGNATURE_SIZE = 96;
 const EXECUTION_PAYLOAD_ENVELOPE_PAYLOAD_OFFSET = 4;
 const EXECUTION_PAYLOAD_ENVELOPE_REQUESTS_OFFSET = 4;
 const EXECUTION_PAYLOAD_ENVELOPE_BUILDER_INDEX_SIZE = 8;
 
-const BEACON_BLOCK_ROOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  SIGNED_EXECUTION_PAYLOAD_ENVELOPE_MESSAGE_OFFSET +
-  SIGNED_EXECUTION_PAYLOAD_ENVELOPE_SIGNATURE_SIZE +
+const BEACON_BLOCK_ROOT_POSITION_IN_EXECUTION_PAYLOAD_ENVELOPE =
   EXECUTION_PAYLOAD_ENVELOPE_PAYLOAD_OFFSET +
   EXECUTION_PAYLOAD_ENVELOPE_REQUESTS_OFFSET +
-  EXECUTION_PAYLOAD_ENVELOPE_BUILDER_INDEX_SIZE; // 116
+  EXECUTION_PAYLOAD_ENVELOPE_BUILDER_INDEX_SIZE; // 16
 
 // Envelope fixed portion: payload_offset(4) + requests_offset(4) + builderIndex(8) + beaconBlockRoot(32) + parentBeaconBlockRoot(32) = 80
 const EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE =
@@ -602,55 +633,54 @@ const EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE =
 const SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD = 532;
 
 // Payload data starts right after the envelope's fixed portion
-const ENVELOPE_START_IN_SIGNED =
-  SIGNED_EXECUTION_PAYLOAD_ENVELOPE_MESSAGE_OFFSET + SIGNED_EXECUTION_PAYLOAD_ENVELOPE_SIGNATURE_SIZE; // 100
-
-const SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  ENVELOPE_START_IN_SIGNED + EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE + SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD; // 100 + 80 + 532 = 712
+const SLOT_POSITION_IN_EXECUTION_PAYLOAD_ENVELOPE =
+  EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE + SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD; // 80 + 532 = 612
 
 export function getSlotFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): Slot | null {
-  if (data.length < SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + SLOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null || data.length < messageOffset + SLOT_POSITION_IN_EXECUTION_PAYLOAD_ENVELOPE + SLOT_SIZE) {
     return null;
   }
 
-  return getSlotFromOffset(data, SLOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE);
+  return getSlotFromOffset(data, messageOffset + SLOT_POSITION_IN_EXECUTION_PAYLOAD_ENVELOPE);
 }
 
 export function getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): RootHex | null {
-  if (data.length < BEACON_BLOCK_ROOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + ROOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null) {
+    return null;
+  }
+  const beaconBlockRootStart = messageOffset + BEACON_BLOCK_ROOT_POSITION_IN_EXECUTION_PAYLOAD_ENVELOPE;
+  if (data.length < beaconBlockRootStart + ROOT_SIZE) {
     return null;
   }
 
-  blockRootBuf.set(
-    data.subarray(
-      BEACON_BLOCK_ROOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE,
-      BEACON_BLOCK_ROOT_OFFSET_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + ROOT_SIZE
-    )
-  );
+  blockRootBuf.set(data.subarray(beaconBlockRootStart, beaconBlockRootStart + ROOT_SIZE));
   return "0x" + blockRootBuf.toString("hex");
 }
 
 // transactions offset within ExecutionPayload fixed portion, see SLOT_NUMBER_OFFSET_IN_EXECUTION_PAYLOAD:
 // everything up to and including blockHash(32) = 504, followed by withdrawals_offset(4)
-const PAYLOAD_START_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  ENVELOPE_START_IN_SIGNED + EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE; // 180
-const TRANSACTIONS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  PAYLOAD_START_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + 504; // 684
-const WITHDRAWALS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE =
-  TRANSACTIONS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + 4; // 688
+const TRANSACTIONS_OFFSET_POSITION_IN_EXECUTION_PAYLOAD = 504;
+const WITHDRAWALS_OFFSET_POSITION_IN_EXECUTION_PAYLOAD = TRANSACTIONS_OFFSET_POSITION_IN_EXECUTION_PAYLOAD + 4;
 
 /**
  * Transaction count of the payload, read from the SSZ offsets without deserializing the envelope.
  * Returns null on malformed offsets, deserialization reports the exact error.
  */
 export function getTransactionCountFromExecutionPayloadEnvelopeSerialized(data: Uint8Array): number | null {
-  if (data.length < WITHDRAWALS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + 4) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null) {
+    return null;
+  }
+  const payloadStart = messageOffset + EXECUTION_PAYLOAD_ENVELOPE_FIXED_SIZE;
+  if (data.length < payloadStart + WITHDRAWALS_OFFSET_POSITION_IN_EXECUTION_PAYLOAD + 4) {
     return null;
   }
 
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const transactionsOffset = view.getUint32(TRANSACTIONS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE, true);
-  const withdrawalsOffset = view.getUint32(WITHDRAWALS_OFFSET_POSITION_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE, true);
+  const transactionsOffset = view.getUint32(payloadStart + TRANSACTIONS_OFFSET_POSITION_IN_EXECUTION_PAYLOAD, true);
+  const withdrawalsOffset = view.getUint32(payloadStart + WITHDRAWALS_OFFSET_POSITION_IN_EXECUTION_PAYLOAD, true);
   if (transactionsOffset > withdrawalsOffset) {
     return null;
   }
@@ -658,7 +688,7 @@ export function getTransactionCountFromExecutionPayloadEnvelopeSerialized(data: 
     return 0;
   }
 
-  const transactionsStart = PAYLOAD_START_IN_SIGNED_EXECUTION_PAYLOAD_ENVELOPE + transactionsOffset;
+  const transactionsStart = payloadStart + transactionsOffset;
   if (transactionsStart + 4 > data.length) {
     return null;
   }
@@ -709,7 +739,7 @@ export function getSlotFromBeaconStateSerialized(data: Uint8Array): Slot | null 
  *     payloadPresent: Boolean (1 byte)
  *     blobDataAvailable: Boolean (1 byte)
  *   }
- *   signature: BLSSignature (96 bytes)
+ *   signature: BLSSignature (96 bytes), XMSSSignature (2264 bytes) from Izar
  * }
  * Fully fixed-size container, no offset table.
  */
@@ -818,8 +848,8 @@ export function getBlockRootFromSignedContributionAndProofSerialized(data: Uint8
 
 /**
  * SignedExecutionPayloadBid: {message: ExecutionPayloadBid (variable), signature: BLSSignature (96 bytes)}
- *   Fixed part: 4-byte offset + 96-byte signature = 100 bytes
- *   message data starts at byte 100
+ *   Fixed part: 4-byte offset + 96-byte signature = 100 bytes, 4 + 2264 = 2268 from Izar
+ *   message data starts at the message offset
  *
  * ExecutionPayloadBid fixed fields (in order):
  *   parentBlockHash: Bytes32      (32 bytes)
@@ -829,44 +859,38 @@ export function getBlockRootFromSignedContributionAndProofSerialized(data: Uint8
  *   feeRecipient: ExecutionAddress(20 bytes)
  *   gasLimit: UintBn64            (8 bytes)
  *   builderIndex: BuilderIndex    (8 bytes)
- *   slot: Slot                    (8 bytes)  ← absolute offset 264
+ *   slot: Slot                    (8 bytes)  ← message offset 164
  */
-const SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_HASH_OFFSET = VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE; // 100
-const SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_ROOT_OFFSET =
-  SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_HASH_OFFSET + ROOT_SIZE; // 132
-const SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET =
-  VARIABLE_FIELD_OFFSET + SIGNATURE_SIZE + 32 + 32 + 32 + 32 + 20 + 8 + 8; // 264
+const PARENT_BLOCK_ROOT_POSITION_IN_EXECUTION_PAYLOAD_BID = ROOT_SIZE; // 32
+const SLOT_POSITION_IN_EXECUTION_PAYLOAD_BID = 32 + 32 + 32 + 32 + 20 + 8 + 8; // 164
 
 export function getSlotFromSignedExecutionPayloadBidSerialized(data: Uint8Array): Slot | null {
-  if (data.length < SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET + SLOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null || data.length < messageOffset + SLOT_POSITION_IN_EXECUTION_PAYLOAD_BID + SLOT_SIZE) {
     return null;
   }
-  return getSlotFromOffset(data, SIGNED_EXECUTION_PAYLOAD_BID_SLOT_OFFSET);
+  return getSlotFromOffset(data, messageOffset + SLOT_POSITION_IN_EXECUTION_PAYLOAD_BID);
 }
 
 export function getParentBlockHashFromSignedExecutionPayloadBidSerialized(data: Uint8Array): RootHex | null {
-  if (data.length < SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_HASH_OFFSET + ROOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null || data.length < messageOffset + ROOT_SIZE) {
     return null;
   }
-  blockRootBuf.set(
-    data.subarray(
-      SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_HASH_OFFSET,
-      SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_HASH_OFFSET + ROOT_SIZE
-    )
-  );
+  blockRootBuf.set(data.subarray(messageOffset, messageOffset + ROOT_SIZE));
   return `0x${blockRootBuf.toString("hex")}`;
 }
 
 export function getParentBlockRootFromSignedExecutionPayloadBidSerialized(data: Uint8Array): RootHex | null {
-  if (data.length < SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_ROOT_OFFSET + ROOT_SIZE) {
+  const messageOffset = getMessageOffsetFromSignedSerialized(data);
+  if (messageOffset === null) {
     return null;
   }
-  blockRootBuf.set(
-    data.subarray(
-      SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_ROOT_OFFSET,
-      SIGNED_EXECUTION_PAYLOAD_BID_PARENT_BLOCK_ROOT_OFFSET + ROOT_SIZE
-    )
-  );
+  const parentBlockRootStart = messageOffset + PARENT_BLOCK_ROOT_POSITION_IN_EXECUTION_PAYLOAD_BID;
+  if (data.length < parentBlockRootStart + ROOT_SIZE) {
+    return null;
+  }
+  blockRootBuf.set(data.subarray(parentBlockRootStart, parentBlockRootStart + ROOT_SIZE));
   return `0x${blockRootBuf.toString("hex")}`;
 }
 
@@ -890,6 +914,10 @@ function getIndexFromOffset(data: Uint8Array, offset: number): (ValidatorIndex |
  * Read only the first 4 bytes of Slot, max value is 4,294,967,295 will be reached 1634 years after genesis
  */
 function getSlotFromOffsetTrusted(data: Uint8Array, offset: number): Slot {
+  return (data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24)) >>> 0;
+}
+
+function getUint32LE(data: Uint8Array, offset: number): number {
   return (data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24)) >>> 0;
 }
 

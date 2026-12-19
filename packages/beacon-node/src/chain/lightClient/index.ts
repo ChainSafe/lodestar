@@ -274,6 +274,8 @@ export class LightClientServer {
     // So rootSigned will always equal to the parentBlock.
     const signedBlockRoot = block.parentRoot;
     const syncPeriod = computeSyncPeriodAtSlot(block.slot);
+    // [Modified in PQ:EIP8390] No sync committee signs Izar blocks
+    if (!("syncAggregate" in block.body)) return;
 
     this.onSyncAggregate(syncPeriod, block.body.syncAggregate, block.slot, signedBlockRoot).catch((e) => {
       if (!this.signal.aborted) {

@@ -1,5 +1,5 @@
 import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
-import {ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   EpochShuffling,
@@ -53,7 +53,7 @@ export async function verifyBlocksInEpoch(
   segmentExecStatus: SegmentExecStatus;
   blockDAStatuses: DataAvailabilityStatus[];
   payloadDAStatuses: Map<Slot, DataAvailabilityStatus>;
-  indexedAttestationsByBlock: IndexedAttestation[][];
+  indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][];
 }> {
   const blocks = blockInputs.map((blockInput) => blockInput.getBlock());
   const lastBlock = blocks.at(-1);
@@ -123,7 +123,7 @@ export async function verifyBlocksInEpoch(
           } as SegmentExecStatus);
 
     // Store indexed attestations for each block to avoid recomputing them during import
-    const indexedAttestationsByBlock: IndexedAttestation[][] = [];
+    const indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][] = [];
     const attestationShufflingsByBlock: EpochShuffling[][] = [];
     for (const [i, block] of blocks.entries()) {
       attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
@@ -137,11 +137,15 @@ export async function verifyBlocksInEpoch(
       });
       // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
       // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
-      indexedAttestationsByBlock[i] = block.message.body.attestations.map((attestation, j) => ({
-        attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
-        data: attestation.data,
-        signature: attestation.signature,
-      }));
+      indexedAttestationsByBlock[i] = block.message.body.attestations.map((attestation, j) => {
+        const attestingIndices = getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation);
+        // [Modified in PQ:EIP8530] From Izar an attestation carries no signature: the block's proof covers them all
+        return (
+          "signature" in attestation
+            ? {attestingIndices, data: attestation.data, signature: attestation.signature}
+            : {attestingIndices, data: attestation.data, proof: new Uint8Array(0)}
+        ) as IndexedAttestation<ForkAll>;
+      });
     }
 
     // Pick the data-availability source by fork:

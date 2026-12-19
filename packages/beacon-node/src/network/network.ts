@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkSeq, isForkPostIzar} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -28,11 +28,14 @@ import {
   fulu,
   gloas,
   isGloasDataColumnSidecar,
+  izar,
   phase0,
+  ssz,
 } from "@lodestar/types";
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
+import {PqPublishObserver, WagglePublishResult, joinPublishObservers} from "../chain/pq/telemetry/index.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -139,6 +142,9 @@ export class Network implements INetwork {
     this.aggregatorTracker = modules.aggregatorTracker;
 
     this.events.on(NetworkEvent.peerConnected, this.onPeerConnected);
+    if (this.chain.pqTelemetry) {
+      this.events.on(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
     this.events.on(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
     this.chain.emitter.on(routes.events.EventType.head, this.onHead);
     this.chain.emitter.on(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
@@ -164,6 +170,10 @@ export class Network implements INetwork {
     getReqRespHandler,
   }: NetworkInitModules): Promise<Network> {
     const events = new NetworkEventBus();
+    // Attached before the core starts, so the subscription stream's first records are not lost
+    if (chain.attestationTelemetry) {
+      events.on(NetworkEvent.clAttnetSubscription, chain.attestationTelemetry.attnetSubscription);
+    }
     const aggregatorTracker = new AggregatorTracker();
 
     const activeValidatorCount = chain.getHeadState().activeValidatorCount;
@@ -173,6 +183,8 @@ export class Network implements INetwork {
     const core = await WorkerNetworkCore.init({
       opts: {
         ...opts,
+        pqWaggleTelemetry: Boolean(chain.pqTelemetry),
+        clAttnetSubscriptions: Boolean(chain.attestationTelemetry),
         peerStoreDir,
         metadataFile,
         metricsEnabled: Boolean(metrics),
@@ -228,6 +240,12 @@ export class Network implements INetwork {
 
     this.events.off(NetworkEvent.peerConnected, this.onPeerConnected);
     this.events.off(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+    if (this.chain.pqTelemetry) {
+      this.events.off(NetworkEvent.pqAggregateTraffic, this.chain.pqTelemetry.aggregateTraffic);
+    }
+    if (this.chain.attestationTelemetry) {
+      this.events.off(NetworkEvent.clAttnetSubscription, this.chain.attestationTelemetry.attnetSubscription);
+    }
     this.chain.emitter.off(routes.events.EventType.head, this.onHead);
     this.chain.emitter.off(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
     this.chain.emitter.off(routes.events.EventType.lightClientOptimisticUpdate, this.onLightClientOptimisticUpdate);
@@ -351,11 +369,21 @@ export class Network implements INetwork {
 
   // Gossip
 
-  async publishBeaconBlock(signedBlock: SignedBeaconBlock): Promise<number> {
+  async publishBeaconBlock(signedBlock: SignedBeaconBlock<ForkAll>): Promise<number> {
     const epoch = computeEpochAtSlot(signedBlock.message.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
-    return this.publishGossip<GossipType.beacon_block>({type: GossipType.beacon_block, boundary}, signedBlock);
+    return this.publishGossip<GossipType.beacon_block>(
+      {type: GossipType.beacon_block, boundary},
+      signedBlock,
+      undefined,
+      joinPublishObservers(
+        isForkPostIzar(boundary.fork)
+          ? this.chain.pqTelemetry?.proposalPublication(signedBlock.message.slot)
+          : undefined,
+        this.chain.clTelemetry?.blockPublication(signedBlock)
+      )
+    );
   }
 
   async publishDataColumnSidecar(
@@ -392,13 +420,40 @@ export class Network implements INetwork {
     );
   }
 
-  async publishBeaconAttestation(attestation: SingleAttestation, subnet: SubnetID): Promise<number> {
+  async publishPqAggregate(signedPqAggregate: izar.SignedPqAggregate): Promise<void> {
+    const observer = this.chain.pqTelemetry?.waggleAggregatePublication(signedPqAggregate);
+
+    let headerBytes: Uint8Array;
+    try {
+      headerBytes = ssz.izar.SignedAggregateHeader.serialize(signedPqAggregate.signedAggregateHeader);
+    } catch (e) {
+      observer?.("encode_error");
+      throw e;
+    }
+
+    let result: WagglePublishResult;
+    try {
+      result = await this.core.publishPqAggregate(headerBytes, signedPqAggregate.proof);
+    } catch (e) {
+      observer?.("network_error");
+      throw e;
+    }
+    observer?.(result);
+  }
+
+  async publishBeaconAttestation(
+    attestation: SingleAttestation,
+    subnet: SubnetID,
+    observer?: PqPublishObserver
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(attestation.data.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
     return this.publishGossip<GossipType.beacon_attestation>(
       {type: GossipType.beacon_attestation, boundary, subnet},
-      attestation
+      attestation,
+      undefined,
+      observer
     );
   }
 
@@ -443,7 +498,7 @@ export class Network implements INetwork {
     );
   }
 
-  async publishAttesterSlashing(attesterSlashing: AttesterSlashing): Promise<number> {
+  async publishAttesterSlashing(attesterSlashing: AttesterSlashing<ForkAll>): Promise<number> {
     // The slashed attestations can be from a previous fork but peers unsubscribe from the topics of previous forks
     const boundary = this.config.getForkBoundaryAtEpoch(this.clock.currentEpoch);
 
@@ -499,7 +554,9 @@ export class Network implements INetwork {
 
     return this.publishGossip<GossipType.execution_payload>(
       {type: GossipType.execution_payload, boundary},
-      signedEnvelope
+      signedEnvelope,
+      undefined,
+      this.chain.clTelemetry?.envelopePublication(signedEnvelope)
     );
   }
 
@@ -514,13 +571,18 @@ export class Network implements INetwork {
     );
   }
 
-  async publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number> {
+  async publishPayloadAttestationMessage(
+    payloadAttestationMessage: gloas.PayloadAttestationMessage,
+    observer?: PqPublishObserver
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(payloadAttestationMessage.data.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
     return this.publishGossip<GossipType.payload_attestation_message>(
       {type: GossipType.payload_attestation_message, boundary},
-      payloadAttestationMessage
+      payloadAttestationMessage,
+      undefined,
+      observer
     );
   }
 
@@ -537,18 +599,33 @@ export class Network implements INetwork {
   private async publishGossip<K extends GossipType>(
     topic: GossipTopicMap[K],
     object: GossipTypeMap[K],
-    opts?: PublishOpts
+    opts?: PublishOpts,
+    observer?: PqPublishObserver
   ): Promise<number> {
     const topicStr = stringifyGossipTopic(this.config, topic);
     const sszType = getGossipSSZType(topic);
-    const messageData = (sszType.serialize as (object: GossipTypeMap[GossipType]) => Uint8Array)(object);
+    let messageData: Uint8Array;
+    try {
+      messageData = (sszType.serialize as (object: GossipTypeMap[GossipType]) => Uint8Array)(object);
+    } catch (e) {
+      observer?.failed(e);
+      throw e;
+    }
     const publishOpts: PublishOpts = {
       ignoreDuplicatePublishError: gossipTopicIgnoreDuplicatePublishError[topic.type],
       // Leave undefined unless the topic opts out, so `--network.allowPublishToZeroPeers` still applies
       allowPublishToZeroTopicPeers: gossipTopicAllowPublishToZeroPeers[topic.type] ? true : undefined,
       ...opts,
     };
-    const sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
+    observer?.requested(topicStr, messageData);
+    let sentPeers: number;
+    try {
+      sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
+    } catch (e) {
+      observer?.failed(e);
+      throw e;
+    }
+    observer?.returned(sentPeers);
 
     this.logger.verbose("Publish to topic", {topic: topicStr, sentPeers, currentSlot: this.clock.currentSlot});
     return sentPeers;
@@ -559,7 +636,7 @@ export class Network implements INetwork {
   async sendBeaconBlocksByRange(
     peerId: PeerIdStr,
     request: phase0.BeaconBlocksByRangeRequest
-  ): Promise<SignedBeaconBlock[]> {
+  ): Promise<SignedBeaconBlock<ForkAll>[]> {
     return collectSequentialBlocksInRange(
       this.sendReqRespRequest(
         peerId,
@@ -574,7 +651,10 @@ export class Network implements INetwork {
     );
   }
 
-  async sendBeaconBlocksByRoot(peerId: PeerIdStr, request: BeaconBlocksByRootRequest): Promise<SignedBeaconBlock[]> {
+  async sendBeaconBlocksByRoot(
+    peerId: PeerIdStr,
+    request: BeaconBlocksByRootRequest
+  ): Promise<SignedBeaconBlock<ForkAll>[]> {
     return collectMaxResponseTypedWithBytes(
       this.sendReqRespRequest(
         peerId,
@@ -593,7 +673,7 @@ export class Network implements INetwork {
   async sendBeaconBlocksByHead(
     peerId: PeerIdStr,
     request: fulu.BeaconBlocksByHeadRequest
-  ): Promise<SignedBeaconBlock[]> {
+  ): Promise<SignedBeaconBlock<ForkAll>[]> {
     return collectMaxResponseTypedWithBytes(
       this.sendReqRespRequest(peerId, ReqRespMethod.BeaconBlocksByHead, [Version.V1], request),
       Math.min(request.count, this.config.MAX_REQUEST_BLOCKS_DENEB),

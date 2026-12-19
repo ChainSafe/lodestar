@@ -15,6 +15,7 @@ import {
 } from "@lodestar/types";
 import {fromHex, toHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
+import {xmssPubkeyIndex} from "../../../../chain/xmss.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
 import {isOptimisticBlock} from "../../../../util/forkChoice.js";
@@ -223,7 +224,8 @@ export function getStateValidatorIndex(
   }
 
   // typeof id === Uint8Array
-  const validatorIndex = pubkeyCache.getIndex(id);
+  // From Izar a validator is named by its leanXMSS key, which the pubkey cache does not index after the fork
+  const validatorIndex = pubkeyCache.getIndex(id) ?? xmssPubkeyIndex.getIndex(id);
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

@@ -111,12 +111,13 @@ pub fn validateAttestation(
         );
     }
 
-    if (data.slot > state_slot or state_slot - data.slot < preset.MIN_ATTESTATION_INCLUSION_DELAY) {
+    const min_inclusion_delay = minAttestationInclusionDelay(fork);
+    if (data.slot > state_slot or state_slot - data.slot < min_inclusion_delay) {
         try Diagnostics.fail(
             diag,
             error.InvalidAttestationSlotNotWithInInclusionWindow,
             "state_slot={d} attestation_slot={d} min_inclusion_delay={d}",
-            .{ state_slot, data.slot, preset.MIN_ATTESTATION_INCLUSION_DELAY },
+            .{ state_slot, data.slot, min_inclusion_delay },
         );
     }
     if (!isTimelyTarget(fork, state_slot - data.slot)) {
@@ -215,6 +216,12 @@ pub fn validateAttestation(
             );
         }
     }
+}
+
+/// From PQ a block includes attestations a slot later, which gives its proposer
+/// a slot to receive aggregates and merge their proofs.
+pub fn minAttestationInclusionDelay(fork: ForkSeq) u64 {
+    return if (fork.gte(.izar)) preset.MIN_ATTESTATION_INCLUSION_DELAY_PQ else preset.MIN_ATTESTATION_INCLUSION_DELAY;
 }
 
 pub fn isTimelyTarget(comptime fork: ForkSeq, inclusion_distance: Slot) bool {

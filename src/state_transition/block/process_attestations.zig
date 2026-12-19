@@ -1,4 +1,5 @@
 const std = @import("std");
+const preset = @import("preset").preset;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const Allocator = std.mem.Allocator;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
@@ -34,6 +35,15 @@ pub fn processAttestations(
         "operation=processAttestations fork={s} epoch={d} attestations={d}",
         .{ @tagName(fork), epoch_cache.epoch, attestations.len },
     );
+    if (comptime fork.gte(.gloas)) {
+        const max_attestations = if (fork.gte(.izar)) preset.MAX_ATTESTATIONS_PQ else preset.MAX_ATTESTATIONS_ELECTRA;
+        if (attestations.len > max_attestations) try Diagnostics.fail(
+            diag,
+            error.TooManyBlockOperations,
+            "operation=attestations max={d} actual={d}",
+            .{ max_attestations, attestations.len },
+        );
+    }
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     if (comptime fork == .phase0) {
         for (attestations, 0..) |*attestation, i| {

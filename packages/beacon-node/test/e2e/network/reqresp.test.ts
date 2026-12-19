@@ -71,7 +71,7 @@ describe("network / reqresp", () => {
     for (let slot = req.startSlot; slot < req.count; slot++) {
       const block = config.getForkTypes(slot).SignedBeaconBlock.defaultValue();
       block.message.slot = slot;
-      blocks.push(block);
+      blocks.push(block as SignedBeaconBlock);
     }
 
     const [netA, _, _0, peerIdB] = await createAndConnectPeers(
@@ -79,7 +79,7 @@ describe("network / reqresp", () => {
         async function* () {
           if (method === ReqRespMethod.BeaconBlocksByRange) {
             for (const block of blocks) {
-              yield wrapBlockAsEncodedPayload(config, block);
+              yield wrapBlockAsEncodedPayload(config, block as SignedBeaconBlock);
             }
           }
         }
@@ -220,7 +220,7 @@ describe("network / reqresp", () => {
             for (let slot = 0; slot < 2; slot++) {
               const block = config.getForkTypes(slot).SignedBeaconBlock.defaultValue();
               block.message.slot = slot;
-              yield wrapBlockAsEncodedPayload(config, block);
+              yield wrapBlockAsEncodedPayload(config, block as SignedBeaconBlock);
             }
             throw Error(testErrorMessage);
           }
@@ -242,7 +242,10 @@ describe("network / reqresp", () => {
           if (method === ReqRespMethod.BeaconBlocksByRange) {
             // Wait for too long before sending first response chunk
             await sleep(respTimeoutMs * 10, controller.signal);
-            yield wrapBlockAsEncodedPayload(config, config.getForkTypes(0).SignedBeaconBlock.defaultValue());
+            yield wrapBlockAsEncodedPayload(
+              config,
+              config.getForkTypes(0).SignedBeaconBlock.defaultValue() as SignedBeaconBlock
+            );
           }
         },
       {respTimeoutMs}
@@ -317,7 +320,10 @@ async function expectRejectedWithRateLimitError(promise: Promise<unknown>, code:
 }
 
 function getEmptyEncodedPayloadSignedBeaconBlock(config: ChainForkConfig): ResponseOutgoing {
-  return wrapBlockAsEncodedPayload(config, config.getForkTypes(0).SignedBeaconBlock.defaultValue());
+  return wrapBlockAsEncodedPayload(
+    config,
+    config.getForkTypes(0).SignedBeaconBlock.defaultValue() as SignedBeaconBlock
+  );
 }
 
 function wrapBlockAsEncodedPayload(config: ChainForkConfig, block: SignedBeaconBlock): ResponseOutgoing {

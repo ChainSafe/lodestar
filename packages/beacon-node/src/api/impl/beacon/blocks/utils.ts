@@ -1,6 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {IForkChoice} from "@lodestar/fork-choice";
+import {ForkAll} from "@lodestar/params";
 import {blockToHeader} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isRootHex} from "@lodestar/utils";
@@ -10,7 +11,7 @@ import {ApiError, ValidationError} from "../../errors.js";
 
 export function toBeaconHeaderResponse(
   config: ChainForkConfig,
-  block: SignedBeaconBlock,
+  block: SignedBeaconBlock<ForkAll>,
   canonical = false
 ): routes.beacon.BlockHeaderResponse {
   return {
@@ -59,7 +60,7 @@ export function resolveBlockId(forkChoice: IForkChoice, blockId: routes.beacon.B
 export async function getBlockResponse(
   chain: IBeaconChain,
   blockId: routes.beacon.BlockId
-): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean}> {
+): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean}> {
   const rootOrSlot = resolveBlockId(chain.forkChoice, blockId);
 
   const res =

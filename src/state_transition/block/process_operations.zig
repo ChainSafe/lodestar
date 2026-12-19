@@ -1,4 +1,5 @@
 const std = @import("std");
+const preset = @import("preset").preset;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const metrics = @import("../metrics.zig");
 const time = @import("time");
@@ -13,6 +14,7 @@ const BeaconBlockBody = @import("fork_types").BeaconBlockBody;
 const ForkTypes = @import("fork_types").ForkTypes;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const processAttestations = @import("process_attestations.zig").processAttestations;
+const processStark = @import("process_stark.zig").processStark;
 const processPayloadAttestation = @import("process_payload_attestation.zig").processPayloadAttestation;
 
 const getEth1DepositCount = @import("../utils/deposit.zig").getEth1DepositCount;
@@ -41,6 +43,31 @@ pub fn processOperations(
     opts: ProcessBlockOpts,
 ) !void {
     errdefer Diagnostics.fallback(opts.diagnostics, "operation=processOperations fork={s} epoch={d}", .{ @tagName(fork), epoch_cache.epoch });
+    if (comptime fork.gte(.gloas)) {
+        // A PQ block has no voluntary exits, BLS to execution changes or payload attestations.
+        const limits = if (comptime fork.gte(.izar)) .{
+            .{ "proposer_slashings", preset.MAX_PROPOSER_SLASHINGS },
+            .{ "attester_slashings", preset.MAX_ATTESTER_SLASHINGS_ELECTRA },
+            .{ "attestations", preset.MAX_ATTESTATIONS_PQ },
+        } else .{
+            .{ "proposer_slashings", preset.MAX_PROPOSER_SLASHINGS },
+            .{ "attester_slashings", preset.MAX_ATTESTER_SLASHINGS_ELECTRA },
+            .{ "attestations", preset.MAX_ATTESTATIONS_ELECTRA },
+            .{ "voluntary_exits", preset.MAX_VOLUNTARY_EXITS },
+            .{ "bls_to_execution_changes", preset.MAX_BLS_TO_EXECUTION_CHANGES },
+            .{ "payload_attestations", preset.MAX_PAYLOAD_ATTESTATIONS },
+        };
+        inline for (limits) |limit| {
+            const count = @field(body.inner, limit[0]).items.len;
+            if (count > limit[1]) try Diagnostics.fail(
+                opts.diagnostics,
+                error.TooManyBlockOperations,
+                "operation={s} max={d} actual={d}",
+                .{ limit[0], limit[1], count },
+            );
+        }
+    }
+
     if (comptime fork.lt(.heze)) {
         const max_deposits: u64 = if (comptime fork.gte(.fulu)) 0 else try getEth1DepositCount(fork, state, null);
         if (body.inner.deposits.items.len != max_deposits) try Diagnostics.fail(
@@ -100,7 +127,11 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.lt(.heze)) {
+    if (comptime fork.gte(.izar)) {
+        if (opts.verify_signature) try processStark(fork, allocator, io, config, epoch_cache, body.inner.attestations.items, body.inner.proof.items);
+    }
+
+    if (comptime fork.lt(.heze) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.deposits.items, 0..) |*deposit, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=deposits index={d}", .{i});
@@ -112,7 +143,7 @@ pub fn processOperations(
         );
     }
 
-    // TODO Izar: remove voluntary exits, BLS changes and payload attestations from the block body
+    // [Modified in Izar:EIP8530:EIP8531] Izar blocks carry no voluntary exits, BLS changes or payload attestations
     if (comptime fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {

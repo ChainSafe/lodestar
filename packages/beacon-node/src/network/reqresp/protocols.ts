@@ -29,6 +29,12 @@ export const MetadataV3 = toProtocol({
   contextBytesType: ContextBytesType.Empty,
 });
 
+export const MetadataV4 = toProtocol({
+  method: ReqRespMethod.Metadata,
+  version: Version.V4,
+  contextBytesType: ContextBytesType.Empty,
+});
+
 export const Ping = toProtocol({
   method: ReqRespMethod.Ping,
   version: Version.V1,
@@ -47,16 +53,22 @@ export const StatusV2 = toProtocol({
   contextBytesType: ContextBytesType.Empty,
 });
 
+// A by-range response is a whole batch, an epoch of ~0.5 MB PQ blocks is ~16 MB, which honest peers
+// on busy uplinks often cannot send within the default 10s RESP_TIMEOUT
+const BY_RANGE_RESP_TIMEOUT = 60 * 1000;
+
 export const BeaconBlocksByRange = toProtocol({
   method: ReqRespMethod.BeaconBlocksByRange,
   version: Version.V1,
   contextBytesType: ContextBytesType.Empty,
+  respTimeoutMs: BY_RANGE_RESP_TIMEOUT,
 });
 
 export const BeaconBlocksByRangeV2 = toProtocol({
   method: ReqRespMethod.BeaconBlocksByRange,
   version: Version.V2,
   contextBytesType: ContextBytesType.ForkDigest,
+  respTimeoutMs: BY_RANGE_RESP_TIMEOUT,
 });
 
 export const BeaconBlocksByRoot = toProtocol({
@@ -81,6 +93,7 @@ export const DataColumnSidecarsByRange = toProtocol({
   method: ReqRespMethod.DataColumnSidecarsByRange,
   version: Version.V1,
   contextBytesType: ContextBytesType.ForkDigest,
+  respTimeoutMs: BY_RANGE_RESP_TIMEOUT,
 });
 
 export const DataColumnSidecarsByRoot = toProtocol({
@@ -99,6 +112,7 @@ export const ExecutionPayloadEnvelopesByRange = toProtocol({
   method: ReqRespMethod.ExecutionPayloadEnvelopesByRange,
   version: Version.V1,
   contextBytesType: ContextBytesType.ForkDigest,
+  respTimeoutMs: BY_RANGE_RESP_TIMEOUT,
 });
 
 export const LightClientBootstrap = toProtocol({
@@ -129,6 +143,7 @@ type ProtocolSummary = {
   method: ReqRespMethod;
   version: Version;
   contextBytesType: ContextBytesType;
+  respTimeoutMs?: number;
 };
 
 function toProtocol(protocol: ProtocolSummary) {
@@ -139,6 +154,7 @@ function toProtocol(protocol: ProtocolSummary) {
       version: protocol.version,
       encoding: Encoding.SSZ_SNAPPY,
       contextBytes: toContextBytes(protocol.contextBytesType, config),
+      respTimeoutMs: protocol.respTimeoutMs,
       inboundRateLimits: rateLimitQuotas(fork, config)[protocol.method],
       requestSizes: requestType === null ? null : clampTypeSizes(requestType, config.MAX_PAYLOAD_SIZE),
       responseSizes: (fork) =>

@@ -1,6 +1,6 @@
 import {ContainerType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName} from "@lodestar/params";
+import {ForkAll, ForkName} from "@lodestar/params";
 import {
   ArrayOf,
   AttesterSlashing,
@@ -426,15 +426,15 @@ export type Endpoints = {
   /** Craft attester slashings from the attestations in the provided blocks */
   getAttesterSlashingsFromBlocks: Endpoint<
     "POST",
-    {signedBlocks: SignedBeaconBlock[]},
+    {signedBlocks: SignedBeaconBlock<ForkAll>[]},
     {body: unknown; headers: {[MetaHeader.Version]: string}},
-    AttesterSlashing[],
+    AttesterSlashing<ForkAll>[],
     VersionMeta
   >;
 };
 
 export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoints> {
-  function assertBlocksMatchFork(signedBlocks: SignedBeaconBlock[], expectedFork: ForkName): void {
+  function assertBlocksMatchFork(signedBlocks: SignedBeaconBlock<ForkAll>[], expectedFork: ForkName): void {
     for (const block of signedBlocks) {
       const blockFork = config.getForkName(block.message.slot);
       if (blockFork !== expectedFork) {
@@ -705,7 +705,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         },
       },
       resp: {
-        data: WithVersion((fork) => ArrayOf(ssz[fork].AttesterSlashing)),
+        data: WithVersion((fork) => ArrayOf(sszTypesFor(fork).AttesterSlashing as Type<AttesterSlashing<ForkAll>>)),
         meta: VersionCodec,
       },
     },

@@ -29,6 +29,16 @@ export class NodeIsSyncing extends ApiError {
 }
 
 /**
+ * From Izar an aggregator has nothing to broadcast when an aggregate it has received includes all of its attesters
+ * https://github.com/ethereum/consensus-specs/blob/4aa9b2e5dcb4062f6314ec48a780c80ff5673287/specs/_features/pq/validator.md#broadcast-aggregate
+ */
+export class AggregateAlreadySeen extends ApiError {
+  constructor(message: string) {
+    super(404, message);
+  }
+}
+
+/**
  * A service that is not ready to serve the request yet, e.g. while it is starting up. Expected to happen for every
  * request until it is ready, the REST API server logs it at debug instead of as a warning
  */

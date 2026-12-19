@@ -15,6 +15,8 @@ import {
   ExecutionRequests,
   Root,
   RootHex,
+  SignedBeaconBlock,
+  SignedBlindedBeaconBlock,
   Slot,
   SyncCommittee,
   ValidatorIndex,
@@ -538,6 +540,10 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     return this.cachedState.epochCtx.getShufflingAtEpoch(epoch);
   }
 
+  getAggregationCommittee(_slot: Slot, _index: CommitteeIndex): Uint32Array {
+    throw Error("The JS state transition has no Izar states");
+  }
+
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
     return this.cachedState.epochCtx.getBeaconCommittee(slot, index);
   }
@@ -898,7 +904,12 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
 
   computeNewStateRoot({block}: BlockSTFInput, modules: StateTransitionModules): ComputeNewStateRootResult {
     const postState = new BeaconStateView(
-      stateTransition(this.cachedState, block, computeNewStateRootStateTransitionOpts, modules)
+      stateTransition(
+        this.cachedState,
+        block as SignedBeaconBlock | SignedBlindedBeaconBlock,
+        computeNewStateRootStateTransitionOpts,
+        modules
+      )
     );
     return getComputeNewStateRootResult(postState);
   }
@@ -908,7 +919,9 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     options: StateTransitionOpts,
     modules: StateTransitionModules
   ): IBeaconStateView {
-    return new BeaconStateView(stateTransition(this.cachedState, block, options, modules));
+    return new BeaconStateView(
+      stateTransition(this.cachedState, block as SignedBeaconBlock | SignedBlindedBeaconBlock, options, modules)
+    );
   }
 
   processSlots(slot: Slot, opts?: {dontTransferCache?: boolean}, modules?: StateTransitionModules): IBeaconStateView {

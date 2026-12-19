@@ -9,6 +9,7 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {TypeSizes} from "@lodestar/reqresp";
 import {SingleAttestation, ssz, sszTypesFor} from "@lodestar/types";
@@ -113,7 +114,7 @@ export function getGossipSSZType(topic: GossipTopic) {
     case GossipType.beacon_attestation:
       return sszTypesFor(fork).SingleAttestation;
     case GossipType.proposer_slashing:
-      return ssz.phase0.ProposerSlashing;
+      return isForkPostIzar(fork) ? ssz.izar.ProposerSlashing : ssz.phase0.ProposerSlashing;
     case GossipType.attester_slashing:
       return sszTypesFor(fork).AttesterSlashing;
     case GossipType.voluntary_exit:
@@ -137,11 +138,11 @@ export function getGossipSSZType(topic: GossipTopic) {
         ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
         : ssz.gloas.SignedExecutionPayloadEnvelope;
     case GossipType.payload_attestation_message:
-      return ssz.gloas.PayloadAttestationMessage;
+      return isForkPostIzar(fork) ? ssz.izar.PayloadAttestationMessage : ssz.gloas.PayloadAttestationMessage;
     case GossipType.execution_payload_bid:
       return isForkPostGloas(fork) ? sszTypesFor(fork).SignedExecutionPayloadBid : ssz.gloas.SignedExecutionPayloadBid;
     case GossipType.proposer_preferences:
-      return ssz.gloas.SignedProposerPreferences;
+      return isForkPostIzar(fork) ? ssz.izar.SignedProposerPreferences : ssz.gloas.SignedProposerPreferences;
   }
 }
 
@@ -255,13 +256,13 @@ export function getCoreTopicsAtFork(
   opts: {subscribeAllSubnets?: boolean; subscribeAllColumnSubnets?: boolean; disableLightClientServer?: boolean}
 ): GossipTopicTypeMap[keyof GossipTopicTypeMap][] {
   // Common topics for all forks
-  const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [
-    {type: GossipType.beacon_block},
-    {type: GossipType.beacon_aggregate_and_proof},
-    {type: GossipType.voluntary_exit},
-    {type: GossipType.proposer_slashing},
-    {type: GossipType.attester_slashing},
-  ];
+  const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [{type: GossipType.beacon_block}];
+  // [Modified in PQ:EIP8530:EIP8531] voluntary exits are execution layer requests, and aggregates travel as chunked
+  // proofs on the waggle topic of the same name (WOOF, EIP-8529)
+  if (!isForkPostIzar(fork)) {
+    topics.push({type: GossipType.beacon_aggregate_and_proof}, {type: GossipType.voluntary_exit});
+  }
+  topics.push({type: GossipType.proposer_slashing}, {type: GossipType.attester_slashing});
 
   if (ForkSeq[fork] >= ForkSeq.gloas) {
     topics.push({type: GossipType.execution_payload});
@@ -273,6 +274,16 @@ export function getCoreTopicsAtFork(
   // After fulu also track data_column_sidecar_{index}
   if (ForkSeq[fork] >= ForkSeq.fulu) {
     topics.push(...getDataColumnSidecarTopics(networkConfig, opts.subscribeAllColumnSubnets));
+  }
+
+  // [Modified in PQ:EIP8390:EIP8530] BLS changes, sync committees and the light client protocol are removed
+  if (isForkPostIzar(fork)) {
+    if (opts.subscribeAllSubnets) {
+      for (let subnet = 0; subnet < networkConfig.config.ATTESTATION_SUBNET_COUNT_PQ; subnet++) {
+        topics.push({type: GossipType.beacon_attestation, subnet});
+      }
+    }
+    return topics;
   }
 
   // capella

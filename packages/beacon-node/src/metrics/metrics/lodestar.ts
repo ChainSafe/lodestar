@@ -16,7 +16,9 @@ import {
   type InvalidAttestationData,
   ScannedSlotsTerminationReason,
 } from "../../chain/opPools/aggregatedAttestationPool.js";
+import type {PqBlockAttestations, PqProofKind} from "../../chain/opPools/pqAttestationPool.js";
 import {InsertOutcome} from "../../chain/opPools/types.js";
+import type {DropReason, TelemetryEvent} from "../../chain/pq/telemetry/types.js";
 import {RegenCaller, RegenFnName} from "../../chain/regen/interface.js";
 import {ReprocessStatus} from "../../chain/reprocess.js";
 import {RejectReason} from "../../chain/seenCache/seenAttestationData.js";
@@ -482,6 +484,52 @@ export function createLodestarMetrics(
       pubkeyCacheCapacity: register.gauge({
         name: "lodestar_bls_pubkey_cache_capacity",
         help: "Number of validator public keys the native cache can hold without growing",
+      }),
+    },
+
+    // Named as the pq measurement contract recommends, for the reports of every client to read
+    pqTelemetry: {
+      generated: register.counter<{event: TelemetryEvent}>({
+        name: "pq_measurement_generated_total",
+        help: "Total count of pq measurement records made for export",
+        labelNames: ["event"],
+      }),
+      dropped: register.counter<{event: TelemetryEvent; reason: DropReason}>({
+        name: "pq_measurement_dropped_total",
+        help: "Total count of pq measurement records made and not delivered",
+        labelNames: ["event", "reason"],
+      }),
+      exportErrors: register.counter({
+        name: "pq_measurement_export_errors_total",
+        help: "Total count of failed calls to export pq measurement records",
+      }),
+      observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
+        name: "pq_measurement_observation_losses_total",
+        help: "Total count of observations lost before a measurement record was made of them: for pq.aggregate_traffic in windows of every topic at once, for eth.cl.object_processed in gossip messages, for the vote profiles in receipts, publications and subscription records",
+        labelNames: ["event", "reason"],
+      }),
+    },
+
+    leanvmAllocator: {
+      liveBytes: register.gauge({
+        name: "lodestar_leanvm_allocator_live_bytes",
+        help: "Bytes of large blocks leanVM has allocated and not freed",
+      }),
+      retainedBytes: register.gauge({
+        name: "lodestar_leanvm_allocator_retained_bytes",
+        help: "Bytes of freed blocks kept for leanVM to reuse, resident until the kernel reclaims them",
+      }),
+      reusedBlocks: register.gauge({
+        name: "lodestar_leanvm_allocator_reused_blocks_total",
+        help: "Total count of leanVM allocations served by a kept block",
+      }),
+      mappedBlocks: register.gauge({
+        name: "lodestar_leanvm_allocator_mapped_blocks_total",
+        help: "Total count of leanVM allocations that mapped a new block",
+      }),
+      unmappedBlocks: register.gauge({
+        name: "lodestar_leanvm_allocator_unmapped_blocks_total",
+        help: "Total count of blocks unmapped on free as too many bytes were already kept",
       }),
     },
 
@@ -1214,6 +1262,31 @@ export function createLodestarMetrics(
       labelNames: ["transport"],
     }),
     opPool: {
+      pqAttestationPool: {
+        proofTime: register.histogram<{work: PqProofKind}>({
+          name: "lodestar_oppool_pq_attestation_pool_proof_time_seconds",
+          help: "Time to prove a committee's signatures or merge a block's proofs, the wait for the prover included",
+          labelNames: ["work"],
+          buckets: [0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6, 10],
+        }),
+        proofChildren: register.histogram<{work: PqProofKind}>({
+          name: "lodestar_oppool_pq_attestation_pool_proof_children",
+          help: "Proofs a proof merges",
+          labelNames: ["work"],
+          buckets: [1, 2, 4, 8, 16, 32, 64],
+        }),
+        proofSignatures: register.histogram<{work: PqProofKind}>({
+          name: "lodestar_oppool_pq_attestation_pool_proof_signatures",
+          help: "Signatures a proof proves itself, those of the proofs it merges not counted",
+          labelNames: ["work"],
+          buckets: [1, 8, 32, 64, 128, 256, 512, 1024],
+        }),
+        blockSource: register.counter<{source: PqBlockAttestations["source"]}>({
+          name: "lodestar_oppool_pq_attestation_pool_block_source_total",
+          help: "Blocks packed, by where their attestations are from",
+          labelNames: ["source"],
+        }),
+      },
       aggregatedAttestationPool: {
         size: register.gauge({
           name: "lodestar_oppool_aggregated_attestation_pool_size",

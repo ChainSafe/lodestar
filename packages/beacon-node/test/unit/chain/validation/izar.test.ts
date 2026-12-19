@@ -1,0 +1,497 @@
+import {beforeAll, describe, expect, it} from "vitest";
+import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
+import {config as defaultConfig} from "@lodestar/config/default";
+import {IForkChoice} from "@lodestar/fork-choice";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {XmssSecretKey} from "@lodestar/native/xmss";
+import {
+  BUILDER_INDEX_SELF_BUILD,
+  DOMAIN_BEACON_PROPOSER,
+  FAR_FUTURE_EPOCH,
+  ForkName,
+  SLOTS_PER_EPOCH,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+  XMSS_PUBKEY_SIZE,
+  XMSS_SIGNATURE_SIZE,
+  ZERO_HASH,
+} from "@lodestar/params";
+import {
+  EpochShuffling,
+  IBeaconStateView,
+  IBeaconStateViewGloas,
+  SignatureSetType,
+  computeSigningRoot,
+  computeStartSlotAtEpoch,
+  createIndexedSignatureSetFromComponents,
+  createSingleSignatureSetFromComponents,
+  getExecutionPayloadEnvelopeSigningRoot,
+  getPayloadAttestationDataSigningRoot,
+} from "@lodestar/state-transition";
+import {Root, Slot, ValidatorIndex, izar, phase0, ssz} from "@lodestar/types";
+import {LodestarError, toRootHex} from "@lodestar/utils";
+import {verifyExecutionPayloadEnvelopeSignature} from "../../../../src/chain/blocks/verifyExecutionPayloadEnvelope.js";
+import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
+import {AttestationErrorCode} from "../../../../src/chain/errors/attestationError.js";
+import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
+import {PayloadAttestationErrorCode} from "../../../../src/chain/errors/payloadAttestation.js";
+import {ProposerSlashingErrorCode} from "../../../../src/chain/errors/proposerSlashingError.js";
+import {IBeaconChain} from "../../../../src/chain/index.js";
+import {OpPool} from "../../../../src/chain/opPools/index.js";
+import {defaultChainOptions} from "../../../../src/chain/options.js";
+import {XmssProofSet, getXmssPubkeyGetter} from "../../../../src/chain/pq/index.js";
+import {XMSS_CLAIM_SIZE} from "../../../../src/chain/pq/leanvm.js";
+import {IStateRegenerator} from "../../../../src/chain/regen/index.js";
+import {SeenAttesters, SeenPayloadAttesters} from "../../../../src/chain/seenCache/index.js";
+import {SeenAttestationDatas} from "../../../../src/chain/seenCache/seenAttestationData.js";
+import {ShufflingCache} from "../../../../src/chain/shufflingCache.js";
+import {
+  GossipAttestation,
+  getAttestationDataSigningRoot,
+  validateApiAttestation,
+  validateGossipAttestationsSameAttData,
+} from "../../../../src/chain/validation/attestation.js";
+import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
+import {validateGossipPayloadAttestationMessage} from "../../../../src/chain/validation/payloadAttestationMessage.js";
+import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
+import {verifyXmssSignatureSet, xmssMessage} from "../../../../src/chain/xmss.js";
+import {getAttDataFromSingleAttestationSerialized} from "../../../../src/util/sszBytes.js";
+import {ClockStatic} from "../../../utils/clock.js";
+import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
+import {generateProtoBlock} from "../../../utils/typeGenerator.js";
+
+function getIzarConfig(izarForkEpoch = 0): BeaconConfig {
+  return createBeaconConfig(
+    {
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: izarForkEpoch,
+    },
+    ZERO_HASH
+  );
+}
+
+/** Validators 10 and 11 hold leanXMSS keys, kept by the pubkey cache in their deposit form */
+const validatorIndices = [10, 11];
+const keys = new Map<ValidatorIndex, XmssSecretKey>();
+const pubkeyCache = {
+  getPubkeyBytes(index: ValidatorIndex): Uint8Array | undefined {
+    const key = keys.get(index);
+    if (key === undefined) return undefined;
+    const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + key.publicKey().length);
+    pubkey.set(key.publicKey(), XMSS_DEPOSIT_PREFIX_LENGTH);
+    return pubkey;
+  },
+} as Partial<PubkeyCache> as PubkeyCache;
+
+beforeAll(async () => {
+  for (const index of validatorIndices) {
+    keys.set(index, await XmssSecretKey.generate(new Uint8Array(32).fill(index), 0, 7));
+  }
+});
+
+async function sign(index: ValidatorIndex, signingRoot: Root, leaf = 0): Promise<Uint8Array> {
+  const key = keys.get(index);
+  if (key === undefined) throw Error(`No key for validator ${index}`);
+  return key.sign(xmssMessage(signingRoot), leaf);
+}
+
+function slashableValidator(): phase0.Validator {
+  return {
+    ...ssz.phase0.Validator.defaultValue(),
+    activationEpoch: 0,
+    exitEpoch: FAR_FUTURE_EPOCH,
+    withdrawableEpoch: FAR_FUTURE_EPOCH,
+  };
+}
+
+describe("izar gossip validation", () => {
+  describe("verifyXmssSignatureSet", () => {
+    it("verifies indexed and single sets and rejects keys and signatures of other sizes", async () => {
+      const signingRoot = Buffer.alloc(32, 0xaa);
+      const signature = await sign(10, signingRoot);
+      expect(
+        verifyXmssSignatureSet(pubkeyCache, createIndexedSignatureSetFromComponents(10, signingRoot, signature))
+      ).toBe(true);
+      expect(
+        verifyXmssSignatureSet(pubkeyCache, createIndexedSignatureSetFromComponents(11, signingRoot, signature))
+      ).toBe(false);
+      expect(
+        verifyXmssSignatureSet(pubkeyCache, createIndexedSignatureSetFromComponents(12, signingRoot, signature))
+      ).toBe(false);
+      const publicKey = keys.get(10)?.publicKey() ?? new Uint8Array();
+      expect(
+        verifyXmssSignatureSet(pubkeyCache, createSingleSignatureSetFromComponents(publicKey, signingRoot, signature))
+      ).toBe(true);
+      expect(
+        verifyXmssSignatureSet(
+          pubkeyCache,
+          createSingleSignatureSetFromComponents(new Uint8Array(48), signingRoot, signature)
+        )
+      ).toBe(false);
+      expect(
+        verifyXmssSignatureSet(pubkeyCache, {
+          type: SignatureSetType.indexed,
+          index: 10,
+          signingRoot,
+          signature: signature.subarray(0, 96),
+        })
+      ).toBe(false);
+    });
+  });
+
+  describe("beacon_attestation", () => {
+    const attEpoch = 2;
+    const attSlot = computeStartSlotAtEpoch(attEpoch) + 5;
+    const blockRoot = Buffer.alloc(32, 0xd1);
+    const targetRoot = Buffer.alloc(32, 0xd0);
+    const decisionRoot = toRootHex(Buffer.alloc(32, 0xd2));
+    const committee = Uint32Array.from([12, 10, 11]);
+
+    function getChain(opts: {izarForkEpoch?: number; currentSlot?: Slot; headSlot?: Slot} = {}): IBeaconChain {
+      const headBlock = generateProtoBlock({
+        slot: attSlot,
+        blockRoot: toRootHex(blockRoot),
+        targetRoot: toRootHex(targetRoot),
+      });
+      const forkChoice = {
+        getBlockDefaultStatus: (root: Root) => (toRootHex(root) === headBlock.blockRoot ? headBlock : null),
+        getHead: () => ({...headBlock, slot: opts.headSlot ?? attSlot}),
+        getDependentRoot: () => decisionRoot,
+      } as Partial<IForkChoice> as IForkChoice;
+      const shuffling: EpochShuffling = {
+        epoch: attEpoch,
+        activeIndices: committee,
+        shuffling: committee,
+        committees: Array.from({length: SLOTS_PER_EPOCH}, () => [committee]),
+        committeesPerSlot: 1,
+      };
+      return {
+        config: getIzarConfig(opts.izarForkEpoch),
+        clock: new ClockStatic(opts.currentSlot ?? attSlot),
+        forkChoice,
+        seenAttesters: new SeenAttesters(),
+        seenAttestationDatas: new SeenAttestationDatas(null, 0, 0),
+        shufflingCache: new ShufflingCache(null, null, {}, [{shuffling, decisionRoot}]),
+        pubkeyCache,
+        opts: defaultChainOptions,
+      } as Partial<IBeaconChain> as IBeaconChain;
+    }
+
+    async function getAttestation(
+      chain: IBeaconChain,
+      attesterIndex: ValidatorIndex,
+      leaf = 0
+    ): Promise<izar.SingleAttestation> {
+      const data: phase0.AttestationData = {
+        slot: attSlot,
+        index: 0,
+        beaconBlockRoot: blockRoot,
+        source: {epoch: 0, root: ZERO_HASH},
+        target: {epoch: attEpoch, root: targetRoot},
+      };
+      const signature = await sign(attesterIndex, getAttestationDataSigningRoot(chain.config, data), leaf);
+      return {committeeIndex: 0, attesterIndex, data, signature};
+    }
+
+    // One committee per slot on ATTESTATION_SUBNET_COUNT_PQ subnets
+    const expectedSubnet = attSlot % SLOTS_PER_EPOCH;
+
+    function toGossip(attestation: izar.SingleAttestation, subnet = expectedSubnet): GossipAttestation {
+      const serializedData = ssz.izar.SingleAttestation.serialize(attestation);
+      return {
+        attestation: null,
+        serializedData,
+        attSlot: attestation.data.slot,
+        attDataBase64: getAttDataFromSingleAttestationSerialized(ForkName.izar, serializedData) as string,
+        subnet,
+      };
+    }
+
+    async function validateGossip(chain: IBeaconChain, attestations: GossipAttestation[]): Promise<(string | null)[]> {
+      const {results} = await validateGossipAttestationsSameAttData(ForkName.izar, chain, attestations);
+      return results.map((result) => (result.err ? (result.err as LodestarError<{code: string}>).type.code : null));
+    }
+
+    it("accepts attestations on their subnet and verifies each leanXMSS signature of a batch", async () => {
+      const chain = getChain();
+      const valid = await getAttestation(chain, 10);
+      // Signed by validator 10 for validator 11
+      const forged = {...(await getAttestation(chain, 10, 1)), attesterIndex: 11};
+      expect(await validateGossip(chain, [toGossip(valid), toGossip(forged)])).toEqual([
+        null,
+        AttestationErrorCode.INVALID_SIGNATURE,
+      ]);
+
+      const {results} = await validateGossipAttestationsSameAttData(ForkName.izar, getChain(), [toGossip(valid)]);
+      expect(results[0].err).toBeNull();
+      if (results[0].err === null) {
+        expect(results[0].result.subnet).toBe(expectedSubnet);
+        expect(results[0].result.validatorCommitteeIndex).toBe(1);
+      }
+    });
+
+    it("accepts an attestation from the api", async () => {
+      const chain = getChain();
+      const attestation = await getAttestation(chain, 11);
+      const result = await validateApiAttestation(ForkName.izar, chain, {attestation, serializedData: null});
+      expect(result.subnet).toBe(expectedSubnet);
+      await expectRejectedWithLodestarError(
+        validateApiAttestation(ForkName.izar, getChain(), {
+          attestation: {...attestation, signature: new Uint8Array(XMSS_SIGNATURE_SIZE)},
+          serializedData: null,
+        }),
+        AttestationErrorCode.INVALID_SIGNATURE
+      );
+    });
+
+    it("rejects an attestation for another subnet", async () => {
+      const chain = getChain();
+      expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10), expectedSubnet + 1)])).toEqual([
+        AttestationErrorCode.INVALID_SUBNET_ID,
+      ]);
+    });
+
+    it("ignores an attestation for an epoch before the upgrade", async () => {
+      const chain = getChain({izarForkEpoch: attEpoch + 1});
+      expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10))])).toEqual([
+        AttestationErrorCode.PRE_IZAR_TARGET_EPOCH,
+      ]);
+    });
+  });
+
+  describe("attester_slashing", () => {
+    const slot = computeStartSlotAtEpoch(3);
+    const config = getIzarConfig();
+
+    function getChain(proofValid = true, validatorCount = 64): IBeaconChain & {proofSets: XmssProofSet[]} {
+      const proofSets: XmssProofSet[] = [];
+      return {
+        config,
+        clock: new ClockStatic(slot),
+        opts: defaultChainOptions,
+        pubkeyCache,
+        getXmssPubkey: getXmssPubkeyGetter(pubkeyCache),
+        pq: {
+          verifyProofSets: async (sets: XmssProofSet[]) => {
+            proofSets.push(...sets);
+            return proofValid;
+          },
+        },
+        proofSets,
+        opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,
+        getHeadState: () =>
+          ({
+            slot,
+            epoch: 3,
+            validatorCount,
+            getValidator: () => slashableValidator(),
+          }) as Partial<IBeaconStateView> as IBeaconStateView,
+      } as Partial<IBeaconChain> as IBeaconChain & {proofSets: XmssProofSet[]};
+    }
+
+    function getSlashing(): izar.AttesterSlashing {
+      const slashing = ssz.izar.AttesterSlashing.defaultValue();
+      slashing.attestation2.data.beaconBlockRoot = Buffer.alloc(32, 1);
+      for (const attestation of [slashing.attestation1, slashing.attestation2]) {
+        attestation.attestingIndices = [...validatorIndices];
+        attestation.proof = Uint8Array.from([1, 2, 3]);
+      }
+      return slashing;
+    }
+
+    it("accepts a slashing whose proofs cover every attester", async () => {
+      const chain = getChain();
+      await expect(validateGossipAttesterSlashing(chain, getSlashing())).resolves.toHaveLength(2);
+      // One claim of each attester of each indexed attestation
+      expect(chain.proofSets.map(({claims}) => claims.length)).toEqual([
+        validatorIndices.length * XMSS_CLAIM_SIZE,
+        validatorIndices.length * XMSS_CLAIM_SIZE,
+      ]);
+    });
+
+    it("rejects a slashing with an invalid proof", async () => {
+      await expectRejectedWithLodestarError(
+        validateGossipAttesterSlashing(getChain(false), getSlashing()),
+        AttesterSlashingErrorCode.INVALID_SIGNATURE
+      );
+    });
+
+    it("rejects unsorted, empty or unknown indices before checking a proof", async () => {
+      const unsorted = getSlashing();
+      unsorted.attestation1.attestingIndices.reverse();
+      const empty = getSlashing();
+      empty.attestation2.attestingIndices = [];
+      for (const slashing of [unsorted, empty]) {
+        const chain = getChain();
+        await expectRejectedWithLodestarError(
+          validateGossipAttesterSlashing(chain, slashing),
+          AttesterSlashingErrorCode.INVALID
+        );
+        expect(chain.proofSets).toHaveLength(0);
+      }
+      await expectRejectedWithLodestarError(
+        validateGossipAttesterSlashing(getChain(true, validatorIndices[1]), getSlashing()),
+        AttesterSlashingErrorCode.INVALID
+      );
+    });
+
+    it("rejects a slashing of attestation data that is not slashable", async () => {
+      const slashing = getSlashing();
+      slashing.attestation2.data = slashing.attestation1.data;
+      await expectRejectedWithLodestarError(
+        validateGossipAttesterSlashing(getChain(), slashing),
+        AttesterSlashingErrorCode.INVALID
+      );
+    });
+  });
+
+  describe("proposer_slashing", () => {
+    const slot = computeStartSlotAtEpoch(3);
+    const config = getIzarConfig();
+
+    function getChain(): IBeaconChain {
+      return {
+        config,
+        clock: new ClockStatic(slot),
+        pubkeyCache,
+        opPool: {hasSeenProposerSlashing: () => false} as Partial<OpPool> as OpPool,
+        getHeadState: () =>
+          ({
+            slot,
+            validatorCount: 64,
+            getValidator: () => slashableValidator(),
+          }) as Partial<IBeaconStateView> as IBeaconStateView,
+      } as Partial<IBeaconChain> as IBeaconChain;
+    }
+
+    async function getSlashing(): Promise<izar.ProposerSlashing> {
+      const slashing = ssz.izar.ProposerSlashing.defaultValue();
+      slashing.signedHeader2.message.stateRoot = Buffer.alloc(32, 1);
+      for (const [leaf, signedHeader] of [slashing.signedHeader1, slashing.signedHeader2].entries()) {
+        signedHeader.message.slot = BigInt(slot);
+        signedHeader.message.proposerIndex = 10;
+        const domain = config.getDomain(slot, DOMAIN_BEACON_PROPOSER, slot);
+        const signingRoot = computeSigningRoot(ssz.phase0.BeaconBlockHeaderBigint, signedHeader.message, domain);
+        signedHeader.signature = await sign(10, signingRoot, leaf);
+      }
+      return slashing;
+    }
+
+    it("accepts headers signed with the proposer's leanXMSS key", async () => {
+      await expect(validateGossipProposerSlashing(getChain(), await getSlashing())).resolves.toBeDefined();
+    });
+
+    it("rejects a header signed by another key", async () => {
+      const slashing = await getSlashing();
+      slashing.signedHeader2.message.proposerIndex = 11;
+      slashing.signedHeader1.message.proposerIndex = 11;
+      await expectRejectedWithLodestarError(
+        validateGossipProposerSlashing(getChain(), slashing),
+        ProposerSlashingErrorCode.INVALID_SIGNATURE
+      );
+    });
+  });
+
+  describe("payload_attestation_message", () => {
+    const slot = computeStartSlotAtEpoch(3) + 1;
+
+    function getChain(izarForkEpoch = 0): IBeaconChain {
+      const block = generateProtoBlock({slot, blockRoot: toRootHex(Buffer.alloc(32, 0xd1))});
+      return {
+        config: getIzarConfig(izarForkEpoch),
+        clock: new ClockStatic(slot),
+        pubkeyCache,
+        seenPayloadAttesters: new SeenPayloadAttesters(),
+        forkChoice: {getBlockDefaultStatus: () => block} as Partial<IForkChoice> as IForkChoice,
+        regen: {
+          getStateSync: () =>
+            ({
+              forkName: ForkName.izar,
+              getIndicesInPayloadTimelinessCommittee: (index: ValidatorIndex) => (index === 10 ? [3, 7] : []),
+            }) as Partial<IBeaconStateView> as IBeaconStateView,
+        } as Partial<IStateRegenerator> as IStateRegenerator,
+      } as Partial<IBeaconChain> as IBeaconChain;
+    }
+
+    async function getMessage(
+      chain: IBeaconChain,
+      validatorIndex: ValidatorIndex
+    ): Promise<izar.PayloadAttestationMessage> {
+      const message = ssz.izar.PayloadAttestationMessage.defaultValue();
+      message.validatorIndex = validatorIndex;
+      message.data.slot = slot;
+      message.data.beaconBlockRoot = Buffer.alloc(32, 0xd1);
+      message.data.payloadPresent = true;
+      message.signature = await sign(10, getPayloadAttestationDataSigningRoot(chain.config, message.data));
+      return message;
+    }
+
+    it("accepts a message signed with the member's leanXMSS key", async () => {
+      const chain = getChain();
+      await expect(validateGossipPayloadAttestationMessage(chain, await getMessage(chain, 10))).resolves.toMatchObject({
+        validatorCommitteeIndices: [3, 7],
+      });
+    });
+
+    it("rejects a message signed by another key", async () => {
+      const chain = getChain();
+      const message = await getMessage(chain, 10);
+      message.signature = (await getMessage(chain, 10)).signature.slice();
+      message.data.payloadPresent = false;
+      await expectRejectedWithLodestarError(
+        validateGossipPayloadAttestationMessage(chain, message),
+        PayloadAttestationErrorCode.INVALID_SIGNATURE
+      );
+    });
+
+    it("rejects a message for a slot before the upgrade", async () => {
+      const chain = getChain(4);
+      await expectRejectedWithLodestarError(
+        validateGossipPayloadAttestationMessage(chain, await getMessage(chain, 10)),
+        PayloadAttestationErrorCode.PRE_IZAR_SLOT
+      );
+    });
+  });
+
+  describe("execution payload envelope import", () => {
+    const slot = computeStartSlotAtEpoch(3) + 1;
+    const config = getIzarConfig();
+    const bls = {verifySignatureSets: async () => true} as Partial<IBlsVerifier> as IBlsVerifier;
+
+    async function getEnvelope(builderIndex: number): Promise<izar.SignedExecutionPayloadEnvelope> {
+      const envelope = ssz.izar.SignedExecutionPayloadEnvelope.defaultValue();
+      envelope.message.payload.slotNumber = slot;
+      envelope.message.builderIndex = builderIndex;
+      envelope.signature = await sign(10, getExecutionPayloadEnvelopeSigningRoot(config, envelope.message));
+      return envelope;
+    }
+
+    function getState(builderPubkey: Uint8Array): IBeaconStateViewGloas {
+      return {
+        forkName: ForkName.izar,
+        getBuilder: () => ({...ssz.izar.Builder.defaultValue(), pubkey: builderPubkey}),
+      } as Partial<IBeaconStateViewGloas> as IBeaconStateViewGloas;
+    }
+
+    it("verifies the leanXMSS signature of a self-building proposer and of a builder", async () => {
+      const publicKey = keys.get(10)?.publicKey() ?? new Uint8Array();
+      const selfBuild = await getEnvelope(BUILDER_INDEX_SELF_BUILD);
+      const state = getState(new Uint8Array(XMSS_PUBKEY_SIZE));
+      expect(await verifyExecutionPayloadEnvelopeSignature(config, state, selfBuild, 10, bls, pubkeyCache)).toBe(true);
+      expect(await verifyExecutionPayloadEnvelopeSignature(config, state, selfBuild, 11, bls, pubkeyCache)).toBe(false);
+
+      const built = await getEnvelope(0);
+      expect(
+        await verifyExecutionPayloadEnvelopeSignature(config, getState(publicKey), built, 11, bls, pubkeyCache)
+      ).toBe(true);
+      expect(await verifyExecutionPayloadEnvelopeSignature(config, state, built, 10, bls, pubkeyCache)).toBe(false);
+    });
+  });
+});

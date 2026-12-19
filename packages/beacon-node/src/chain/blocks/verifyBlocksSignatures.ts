@@ -1,4 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
+import {ForkAll, ForkSeq} from "@lodestar/params";
 import {
   EpochShuffling,
   IBeaconStateView,
@@ -27,11 +28,17 @@ export async function verifyBlocksSignatures(
   logger: Logger,
   metrics: Metrics | null,
   preState0: IBeaconStateView,
-  blocks: SignedBeaconBlock[],
-  indexedAttestationsByBlock: IndexedAttestation[][],
+  blocks: SignedBeaconBlock<ForkAll>[],
+  indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][],
   attestationShufflingsByBlock: EpochShuffling[][],
   opts: ImportBlockOpts
 ): Promise<{verifySignaturesTime: number}> {
+  // [Modified in PQ:EIP8530] Izar signatures are leanXMSS and the attestations of a block are proven by one leanVM
+  // proof (process_stark), which the native state transition verifies
+  if (blocks.length > 0 && config.getForkSeq(blocks[0].message.slot) >= ForkSeq.izar) {
+    return {verifySignaturesTime: Date.now()};
+  }
+
   const isValidPromises: Promise<boolean>[] = [];
   const recvToValLatency = Date.now() / 1000 - (opts.seenTimestampSec ?? Date.now() / 1000);
   const currentSyncCommitteeIndexed = isStatePostAltair(preState0)
@@ -49,10 +56,17 @@ export async function verifyBlocksSignatures(
       : //
         // Verify signatures per block to track which block is invalid
         bls.verifySignatureSets(
-          getBlockSignatureSets(config, currentSyncCommitteeIndexed, preState0, block, indexedAttestationsByBlock[i], {
-            skipProposerSignature: opts.validProposerSignature,
-            attestationShufflings: attestationShufflingsByBlock[i],
-          }),
+          getBlockSignatureSets(
+            config,
+            currentSyncCommitteeIndexed,
+            preState0,
+            block as SignedBeaconBlock,
+            indexedAttestationsByBlock[i] as IndexedAttestation[],
+            {
+              skipProposerSignature: opts.validProposerSignature,
+              attestationShufflings: attestationShufflingsByBlock[i],
+            }
+          ),
           // Prioritize block verification over attestations, since
           // attestations already buffer up to `MAX_BUFFER_WAIT_MS`
           {priority: true}

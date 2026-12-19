@@ -1,4 +1,4 @@
-import {ForkName, ForkSeq, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
 import {
   Attestation,
   CommitteeIndex,
@@ -142,23 +142,38 @@ export function getIndexedAttestation(
   epochShuffling: EpochShuffling,
   fork: ForkSeq,
   attestation: Attestation
-): IndexedAttestation {
+): IndexedAttestation;
+export function getIndexedAttestation(
+  epochShuffling: EpochShuffling,
+  fork: ForkSeq,
+  attestation: Attestation<ForkAll>
+): IndexedAttestation<ForkAll>;
+export function getIndexedAttestation(
+  epochShuffling: EpochShuffling,
+  fork: ForkSeq,
+  attestation: Attestation<ForkAll>
+): IndexedAttestation<ForkAll> {
   const {data} = attestation;
   const attestingIndices = getAttestingIndices(epochShuffling, fork, attestation);
 
   // sort in-place
   attestingIndices.sort((a, b) => a - b);
-  return {
-    attestingIndices: attestingIndices,
-    data: data,
-    signature: attestation.signature,
-  };
+  // From Izar an attestation carries no signature: whoever holds the proof that covers it attaches it
+  return (
+    "signature" in attestation
+      ? {attestingIndices, data, signature: attestation.signature}
+      : {attestingIndices, data, proof: new Uint8Array(0)}
+  ) as IndexedAttestation<ForkAll>;
 }
 
 /**
  * Return indices of validators who attestested in `attestation`
  */
-export function getAttestingIndices(epochShuffling: EpochShuffling, fork: ForkSeq, attestation: Attestation): number[] {
+export function getAttestingIndices(
+  epochShuffling: EpochShuffling,
+  fork: ForkSeq,
+  attestation: Attestation<ForkAll>
+): number[] {
   if (fork < ForkSeq.electra) {
     const {aggregationBits, data} = attestation;
     const validatorIndices = getBeaconCommittee(epochShuffling, data.slot, data.index);

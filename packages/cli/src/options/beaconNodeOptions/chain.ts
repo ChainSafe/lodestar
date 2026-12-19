@@ -1,6 +1,13 @@
-import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
+import {
+  ArchiveMode,
+  DEFAULT_ARCHIVE_MODE,
+  IBeaconNodeOptions,
+  defaultOptions,
+  parseVoteSlotPositions,
+} from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
+import {YargsError} from "../../util/index.js";
 import {CircuitBreakerArgs} from "./builder.js";
 
 export type ChainArgs = {
@@ -30,6 +37,11 @@ export type ChainArgs = {
   "chain.disableProposerSlashings"?: boolean;
   "chain.rejectAttesterSlashings"?: boolean;
   emitPayloadAttributes?: boolean;
+  pqTimingOutput?: string;
+  pqMeasurement?: boolean;
+  telemetryEvents?: string;
+  telemetryPtcSlots?: string;
+  telemetryAttestationSlots?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -100,6 +112,41 @@ export const options: CliCommandOptions<ChainArgs> = {
     description:
       "Specify fee recipient default for collecting the EL block fees and rewards (a hex string representing 20 bytes address: ^0x[a-fA-F0-9]{40}$) in case validator fails to update for a validator index before calling `produceBlock`.",
     default: defaultOptions.chain.suggestedFeeRecipient,
+    group: "chain",
+  },
+
+  pqTimingOutput: {
+    type: "string",
+    description:
+      "Record when Izar attestations arrive and how long their proofs take, one directory per run under this one, in the format of Lighthouse's pq-measurement reports",
+    group: "chain",
+  },
+
+  pqMeasurement: {
+    type: "boolean",
+    description:
+      "Observe an Izar network: subscribe to every attestation subnet and, every three slots, prove and merge what arrived as an aggregator and a proposer would, publishing nothing. For a node without validators. Records as `pqTimingOutput` does, by default in the data directory",
+    group: "chain",
+  },
+
+  telemetryEvents: {
+    type: "string",
+    description:
+      "Export measurement events over OTLP logs, to where the standard `OTEL_*` variables say. A comma-separated list of event families: `pq`, the events of Izar aggregates, proofs and duties, `cl`, the events of blocks and payload envelopes, `cl-ptc`, the publication and receipt of individual PTC votes, and `cl-attestation`, those of individual attestations with the subnet subscription history. Needs `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+    group: "chain",
+  },
+
+  telemetryPtcSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-ptc` telemetry measures, comma-separated. Without it, every slot is measured",
+    group: "chain",
+  },
+
+  telemetryAttestationSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-attestation` telemetry measures, comma-separated. Without it, every slot is measured",
     group: "chain",
   },
 
@@ -383,3 +430,26 @@ An existing large database is pruned gradually, up to 4096 slots of blocks on st
     group: "chain",
   },
 };
+
+/**
+ * Parses the selected vote positions, reporting invalid values as startup configuration errors.
+ */
+export function parseVoteSlotsArg(
+  value: string | undefined,
+  flag: string,
+  familySelected: boolean,
+  slotsPerEpoch: number
+): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!familySelected) {
+    throw new YargsError(`--${flag} needs its event family in --telemetry-events`);
+  }
+  if (Array.isArray(value)) {
+    throw new YargsError(`--${flag} may be given once`);
+  }
+  try {
+    return parseVoteSlotPositions(value, slotsPerEpoch);
+  } catch (e) {
+    throw new YargsError(`Invalid --${flag}: ${(e as Error).message}`);
+  }
+}

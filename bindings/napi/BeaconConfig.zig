@@ -24,11 +24,14 @@ pub fn deinit(self: *BeaconConfig) void {
 }
 
 const max_blob_schedule_entries = 16;
+/// Committee counts are distinct, so there are no more of them than a slot can have committees.
+const max_committee_counts = @import("preset").preset.MAX_COMMITTEES_PER_SLOT_PQ;
 
 const OwnedConfig = struct {
     config: NativeBeaconConfig = undefined,
     config_name: [64]u8 = undefined,
     blob_schedule: [max_blob_schedule_entries]ChainConfig.BlobScheduleEntry = undefined,
+    committee_counts: [max_committee_counts]u64 = undefined,
 
     pub fn deinit(_: *OwnedConfig) void {}
 };
@@ -59,6 +62,7 @@ fn create(allocator: std.mem.Allocator, object: js.Value, genesis_root: js.Uint8
         object_value,
     );
     if (chain_config.PRESET_BASE != active_preset) return error.PresetMismatch;
+    try chain_config.validateCommitteeCounts();
     if (try (try object_value.getNamedProperty("SLOT_DURATION_MS")).typeof() == .undefined) {
         chain_config.SLOT_DURATION_MS = std.math.mul(u64, chain_config.SECONDS_PER_SLOT, 1000) catch {
             return error.InvalidSlotDuration;
@@ -167,6 +171,20 @@ fn chainConfigFromObject(owned: *OwnedConfig, env: napi.Env, obj: napi.Value) !C
                         owned.blob_schedule[i] = blob_schedule_entry;
                     }
                     @field(chain_config, name) = owned.blob_schedule[0..array_length];
+                },
+                []const u64 => {
+                    if (comptime !std.mem.eql(u8, name, "X_COMMITTEE_COUNTS")) {
+                        @compileError("unsupported field: " ++ name);
+                    }
+                    const array_length: usize = @intCast(try field_value.getArrayLength());
+                    if (array_length > max_committee_counts) {
+                        return error.CommitteeCountsTooLong;
+                    }
+
+                    for (0..array_length) |i| {
+                        owned.committee_counts[i] = try chainConfigU64(try field_value.getElement(@intCast(i)));
+                    }
+                    @field(chain_config, name) = owned.committee_counts[0..array_length];
                 },
                 else => return error.UnsupportedChainConfigFieldType,
             }

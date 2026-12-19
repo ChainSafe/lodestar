@@ -1,7 +1,16 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import type {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostElectra, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {
+  COMPOUNDING_WITHDRAWAL_PREFIX,
+  ForkName,
+  ForkPostElectra,
+  ForkPostGloas,
+  ForkSeq,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+  isForkPostGloas,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -26,6 +35,7 @@ import {
   fulu,
   gloas,
   isBlindedBeaconBlock,
+  izar,
   phase0,
   rewards,
   sszTypesFor,
@@ -325,6 +335,13 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return cached;
   }
 
+  getAggregationCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
+    if (!isForkPostIzar(this.forkName)) {
+      throw Error(`Aggregation committees are an Izar feature, got fork=${this.forkName}`);
+    }
+    return this.binding.getAggregationCommittee(slot, index);
+  }
+
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array {
     const key = `${slot}:${index}`;
     let cached = this.cachedBeaconCommittee.get(key);
@@ -455,14 +472,14 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   getValidator(index: ValidatorIndex): phase0.Validator {
     let cached = this.cachedValidator.get(index);
     if (cached === undefined) {
-      cached = this.binding.getValidator(index);
+      cached = toDepositFormValidator(this.binding.getValidator(index));
       this.cachedValidator.set(index, cached);
     }
     return cached;
   }
 
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {
-    return this.binding.getValidatorsByStatus(statuses, currentEpoch);
+    return this.binding.getValidatorsByStatus(statuses, currentEpoch).map(toDepositFormValidator);
   }
 
   get validatorCount(): number {
@@ -480,7 +497,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   }
 
   getAllValidators(): phase0.Validator[] {
-    return this.binding.getAllValidators();
+    return this.binding.getAllValidators().map(toDepositFormValidator);
   }
 
   getAllBalances(): number[] {
@@ -966,4 +983,32 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     }
     return state;
   }
+}
+
+const BLS_PUBKEY_LENGTH = 48;
+
+/**
+ * [New in PQ:EIP8530] An Izar validator has a leanXMSS public key and an execution address. Consumers of
+ * `phase0.Validator` get the key in its 48-byte deposit form behind `XMSS_DEPOSIT_PREFIX` and compounding withdrawal
+ * credentials for the address. A validator that had BLS withdrawal credentials at the upgrade has no address.
+ */
+function toDepositFormValidator(validator: phase0.Validator | izar.Validator): phase0.Validator {
+  if (!("executionAddress" in validator)) return validator;
+  const pubkey = new Uint8Array(BLS_PUBKEY_LENGTH);
+  pubkey.set(validator.pubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
+  const withdrawalCredentials = new Uint8Array(32);
+  if (validator.executionAddress.some((byte) => byte !== 0)) {
+    withdrawalCredentials[0] = COMPOUNDING_WITHDRAWAL_PREFIX;
+    withdrawalCredentials.set(validator.executionAddress, 12);
+  }
+  return {
+    activationEligibilityEpoch: validator.activationEligibilityEpoch,
+    activationEpoch: validator.activationEpoch,
+    effectiveBalance: validator.effectiveBalance,
+    exitEpoch: validator.exitEpoch,
+    pubkey,
+    slashed: validator.slashed,
+    withdrawableEpoch: validator.withdrawableEpoch,
+    withdrawalCredentials,
+  };
 }

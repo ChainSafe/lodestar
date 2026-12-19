@@ -2,6 +2,7 @@ import {BeaconConfig} from "@lodestar/config";
 import {
   BLS_WITHDRAWAL_PREFIX,
   FAR_FUTURE_EPOCH,
+  ForkAll,
   ForkName,
   ForkSeq,
   MAX_ATTESTER_SLASHINGS,
@@ -404,7 +405,7 @@ export class OpPool {
    * `finalizedState` is only needed to prune voluntary exits, and may be null when there are none.
    */
   pruneAll(
-    headBlock: SignedBeaconBlock,
+    headBlock: SignedBeaconBlock<ForkAll>,
     headState: IBeaconStateView,
     finalizedState: IBeaconStateView | Uint8Array | null
   ): void {
@@ -483,9 +484,11 @@ export class OpPool {
    * In the worse case where head block is reorged, the same BlsToExecutionChange message can be re-added
    * to opPool once gossipsub seen cache TTL passes.
    */
-  private pruneBlsToExecutionChanges(headBlock: SignedBeaconBlock, headState: IBeaconStateView): void {
+  private pruneBlsToExecutionChanges(headBlock: SignedBeaconBlock<ForkAll>, headState: IBeaconStateView): void {
+    const headFork = this.config.getForkSeq(headBlock.message.slot);
+    // Izar bodies have no BLS changes, so none is recent
     const recentBlsToExecutionChanges =
-      this.config.getForkSeq(headBlock.message.slot) >= ForkSeq.capella
+      headFork >= ForkSeq.capella && headFork < ForkSeq.izar
         ? (headBlock as capella.SignedBeaconBlock).message.body.blsToExecutionChanges
         : [];
 

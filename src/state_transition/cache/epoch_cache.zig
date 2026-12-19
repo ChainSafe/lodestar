@@ -144,6 +144,7 @@ pub const EpochCache = struct {
     fn initEpochShufflingRc(
         allocator: Allocator,
         io: std.Io,
+        config: *const BeaconConfig,
         state: *AnyBeaconState,
         active_indices: []u32,
         epoch: Epoch,
@@ -151,7 +152,7 @@ pub const EpochCache = struct {
         const rc = try allocator.create(EpochShufflingRc);
         errdefer allocator.destroy(rc);
 
-        const epoch_shuffling = try computeEpochShuffling(allocator, io, state, active_indices, epoch);
+        const epoch_shuffling = try computeEpochShuffling(allocator, io, &config.chain, state, active_indices, epoch);
         rc.init(allocator, epoch_shuffling);
         return rc;
     }
@@ -161,6 +162,7 @@ pub const EpochCache = struct {
         comptime fork: ForkSeq,
         allocator: Allocator,
         io: std.Io,
+        config: *const BeaconConfig,
         state: *BeaconState(fork),
         active_indices: *std.ArrayList(u32),
         epoch: Epoch,
@@ -170,7 +172,7 @@ pub const EpochCache = struct {
 
         const indices = try active_indices.toOwnedSlice(allocator);
         errdefer allocator.free(indices);
-        const epoch_shuffling = try computeEpochShufflingForFork(fork, allocator, io, state, indices, epoch);
+        const epoch_shuffling = try computeEpochShufflingForFork(fork, allocator, io, &config.chain, state, indices, epoch);
         rc.init(allocator, epoch_shuffling);
         return rc;
     }
@@ -339,7 +341,7 @@ pub const EpochCache = struct {
             const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, config, state, active_indices, previous_epoch);
         };
         errdefer previous_shuffling_rc.unref();
 
@@ -347,7 +349,7 @@ pub const EpochCache = struct {
             const active_indices = try current_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, current_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, config, state, active_indices, current_epoch);
         };
         errdefer current_shuffling_rc.unref();
 
@@ -355,7 +357,7 @@ pub const EpochCache = struct {
             const active_indices = try next_active_indices_array_list.toOwnedSlice(allocator);
             errdefer allocator.free(active_indices);
 
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, next_epoch);
+            break :blk try initEpochShufflingRc(allocator, io, config, state, active_indices, next_epoch);
         };
         errdefer next_shuffling_rc.unref();
 
@@ -650,6 +652,7 @@ pub const EpochCache = struct {
             break :blk try initEpochShufflingRc(
                 self.allocator,
                 io,
+                self.config,
                 state,
                 next_shuffling_active_indices,
                 epoch_after_upcoming,
@@ -722,9 +725,9 @@ pub const EpochCache = struct {
         const participation = try previous_epoch_participation.getAll(allocator);
         defer allocator.free(participation);
 
-        const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
+        const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, self.config, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
-        const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
+        const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, self.config, state, &next_active_indices, next_epoch);
 
         // Nothing may fail from here on, `self` takes over the shufflings
         self.current_shuffling.unref();

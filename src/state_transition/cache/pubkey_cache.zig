@@ -110,6 +110,8 @@ pub const PubkeyCache = struct {
     /// index only by a registration that is finalized in the state, which rules out the branch with the old index, so
     /// the last insert wins
     xmss_indices: XmssPubkeyMap,
+    /// The XMSS public key of each index, the inverse of `xmss_indices` with the same last insert wins rule
+    xmss_pubkeys: std.ArrayList(PqPubkey),
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
         var hash_key: HashKey = undefined;
@@ -121,6 +123,7 @@ pub const PubkeyCache = struct {
             .lock = .init,
             .pq_registrants = .init(allocator, io),
             .xmss_indices = .empty,
+            .xmss_pubkeys = .empty,
         };
     }
 
@@ -142,6 +145,7 @@ pub const PubkeyCache = struct {
         self.entries.deinit(self.allocator);
         self.pq_registrants.deinit();
         self.xmss_indices.deinit(self.allocator);
+        self.xmss_pubkeys.deinit(self.allocator);
         self.* = undefined;
     }
 
@@ -170,6 +174,7 @@ pub const PubkeyCache = struct {
         defer self.lock.unlock(io);
         self.entries.clearRetainingCapacity();
         self.xmss_indices.clearRetainingCapacity();
+        self.xmss_pubkeys.clearRetainingCapacity();
         try self.pq_registrants.clear(io);
     }
 
@@ -203,12 +208,24 @@ pub const PubkeyCache = struct {
         const context: PqPubkeyContext = .{ .hash_key = self.hash_key };
         try self.xmss_indices.ensureTotalCapacityContext(self.allocator, @intCast(validators.len), context);
         for (validators, 0..) |validator, index| try self.xmss_indices.putContext(self.allocator, validator.pubkey, @intCast(index), context);
+        try self.xmss_pubkeys.resize(self.allocator, @max(self.xmss_pubkeys.items.len, validators.len));
+        for (validators, 0..) |validator, index| self.xmss_pubkeys.items[index] = validator.pubkey;
     }
 
     pub fn addXmssPubkey(self: *PubkeyCache, io: std.Io, pubkey: PqPubkey, index: u64) !void {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         try self.xmss_indices.putContext(self.allocator, pubkey, @intCast(index), .{ .hash_key = self.hash_key });
+        if (index >= self.xmss_pubkeys.items.len) try self.xmss_pubkeys.appendNTimes(self.allocator, @splat(0), @intCast(index + 1 - self.xmss_pubkeys.items.len));
+        self.xmss_pubkeys.items[@intCast(index)] = pubkey;
+    }
+
+    /// The XMSS public key of the validator at `index` from Izar on. Like `getXmss`, of the branch that set it last.
+    pub fn getXmssPubkey(self: *const PubkeyCache, io: std.Io, index: u64) ?PqPubkey {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+        if (index >= self.xmss_pubkeys.items.len) return null;
+        return self.xmss_pubkeys.items[@intCast(index)];
     }
 
     pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: PqPubkey) ?u64 {

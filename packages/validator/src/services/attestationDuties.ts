@@ -1,8 +1,10 @@
 import {ApiClient, routes} from "@lodestar/api";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ChainForkConfig} from "@lodestar/config";
+import {SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
 import {
   IClock,
   computeEpochAtSlot,
+  computeStartSlotAtEpoch,
   isAggregatorFromCommitteeLength,
   isStartSlotOfEpoch,
 } from "@lodestar/state-transition";
@@ -52,6 +54,7 @@ export class AttestationDutiesService {
   private readonly pendingDependentRootByEpoch = new Map<Epoch, RootHex>();
 
   constructor(
+    private readonly config: ChainForkConfig,
     private readonly logger: LoggerVc,
     private readonly api: ApiClient,
     private clock: IClock,
@@ -432,6 +435,12 @@ export class AttestationDutiesService {
   }
 
   private async getDutyAndProof(duty: routes.validator.AttesterDuty): Promise<AttDutyAndProof> {
+    // [Modified in PQ:EIP8530] From Izar the state names each committee's aggregators, and the duty says whether this
+    // is one. It has no selection proof: an empty one marks it as an aggregator.
+    if (isForkPostIzar(this.config.getForkName(duty.slot))) {
+      return {duty, selectionProof: duty.isAggregator ? new Uint8Array(0) : null};
+    }
+
     const selectionProof = await this.validatorStore.signAttestationSelectionProof(duty.pubkey, duty.slot);
 
     if (this.opts?.distributedAggregationSelection) {
@@ -470,7 +479,7 @@ export class AttestationDutiesService {
    * 3. Mutate duty objects to set selection proofs for aggregators
    */
   private async runDistributedAggregationSelectionTasks(duties: AttDutyAndProof[], epoch: Epoch): Promise<void> {
-    if (duties.length === 0) {
+    if (duties.length === 0 || isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(epoch)))) {
       return;
     }
 

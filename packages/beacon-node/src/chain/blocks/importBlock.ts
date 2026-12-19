@@ -1,8 +1,10 @@
 import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {
+  EpochDifference,
   ForkChoiceError,
   ForkChoiceErrorCode,
+  IForkChoice,
   InvalidBlockCode,
   NotReorgedReason,
   ProtoBlock,
@@ -10,6 +12,7 @@ import {
   getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {
+  ForkAll,
   ForkPostAltair,
   ForkPostElectra,
   ForkSeq,
@@ -25,14 +28,16 @@ import {
   getBeaconCommittees,
   isStatePostAltair,
   isStatePostBellatrix,
+  isStatePostIzar,
 } from "@lodestar/state-transition";
 import {
   Attestation,
   BeaconBlock,
   Epoch,
+  IndexedAttestation,
+  RootHex,
   altair,
   capella,
-  electra,
   isGloasBeaconBlock,
   phase0,
   ssz,
@@ -61,6 +66,33 @@ const FORK_CHOICE_ATT_EPOCH_LIMIT = 1;
 /**
  * Whether the attestations of a block at `blockEpoch` are imported into fork choice
  */
+/**
+ * The dependent root of the attester shuffling of `epoch` on the chain of `block`: the last block before the
+ * epoch preceding it (`get_shuffling_dependent_root`)
+ */
+function getAttesterShufflingDependentRoot(forkChoice: IForkChoice, block: ProtoBlock, epoch: Epoch): RootHex {
+  const epochDifference = computeEpochAtSlot(block.slot) - (epoch - 1);
+  if (epochDifference < 0) return block.blockRoot;
+  return forkChoice.getDependentRoot(block, epochDifference as EpochDifference);
+}
+
+/**
+ * [New in PQ:EIP8530] `on_attestation` with a `block_root`: whether the including block and the target of an
+ * attestation have the same shuffling for the target epoch
+ */
+export function hasSameAttesterShuffling(
+  forkChoice: IForkChoice,
+  includingBlock: ProtoBlock,
+  target: phase0.Checkpoint
+): boolean {
+  const targetBlock = forkChoice.getBlockHexDefaultStatus(toRootHex(target.root));
+  if (targetBlock === null) return false;
+  return (
+    getAttesterShufflingDependentRoot(forkChoice, includingBlock, target.epoch) ===
+    getAttesterShufflingDependentRoot(forkChoice, targetBlock, target.epoch)
+  );
+}
+
 export function importsBlockAttestations(opts: ImportBlockOpts, blockEpoch: Epoch, currentEpoch: Epoch): boolean {
   return (
     opts.importAttestations === AttestationImportOpt.Force ||
@@ -146,6 +178,7 @@ export async function importBlock(
       executionStatus,
       dataAvailabilityStatus
     );
+    this.clTelemetry?.blockImported(block, blockRootHex);
   } catch (e) {
     if (e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.INVALID_BLOCK) {
       // The parent can be invalidated by a forkchoiceUpdated verdict after verifyBlocksSanityChecks passed
@@ -216,8 +249,11 @@ export async function importBlock(
         // Duplicated logic from fork-choice onAttestation validation logic.
         // Attestations outside of this range will be dropped as Errors, so no need to import
         if (
-          opts.importAttestations === AttestationImportOpt.Force ||
-          (target.epoch <= currentEpoch && target.epoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)
+          (opts.importAttestations === AttestationImportOpt.Force ||
+            (target.epoch <= currentEpoch && target.epoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)) &&
+          // [New in PQ:EIP8530] an Izar attestation carries no signature: the block's proof proves its attesters
+          // under the block's committees, so its votes count only if the target has the same shuffling
+          (fork < ForkSeq.izar || hasSameAttesterShuffling(this.forkChoice, blockSummary, target))
         ) {
           this.forkChoice.onAttestation(
             indexedAttestation,
@@ -292,7 +328,7 @@ export async function importBlock(
 
   // 4.5. Import payload attestations to fork choice (Gloas)
   //
-  if (isGloasBeaconBlock(block.message)) {
+  if (isGloasBeaconBlock(block.message) && "payloadAttestations" in block.message.body) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
         // Extract PTC indices from aggregation bits
@@ -541,7 +577,7 @@ export async function importBlock(
           }),
         });
       }
-      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit)) {
+      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit) && "voluntaryExits" in block.message.body) {
         for (const voluntaryExit of block.message.body.voluntaryExits) {
           this.emitter.emit(routes.events.EventType.voluntaryExit, voluntaryExit);
         }
@@ -573,7 +609,7 @@ export async function importBlock(
   this.metrics?.parentBlockDistance.observe(blockSlot - parentBlockSlot);
   this.metrics?.proposerBalanceDeltaAny.observe(fullyVerifiedBlock.proposerBalanceDelta);
   this.validatorMonitor?.registerImportedBlock(block.message, fullyVerifiedBlock);
-  if (isStatePostAltair(fullyVerifiedBlock.postState)) {
+  if (isStatePostAltair(fullyVerifiedBlock.postState) && !isStatePostIzar(fullyVerifiedBlock.postState)) {
     this.validatorMonitor?.registerSyncAggregateInBlock(
       blockEpoch,
       (block as altair.SignedBeaconBlock).message.body.syncAggregate,
@@ -621,8 +657,8 @@ export function addAttestationPreElectra(
   _: IBeaconStateView,
   target: phase0.Checkpoint,
   attDataRoot: string,
-  attestation: Attestation,
-  indexedAttestation: phase0.IndexedAttestation
+  attestation: Attestation<ForkAll>,
+  indexedAttestation: IndexedAttestation<ForkAll>
 ): void {
   this.seenAggregatedAttestations.add(
     target.epoch,
@@ -639,7 +675,7 @@ export function addAttestationPostElectra(
   target: phase0.Checkpoint,
   attDataRoot: string,
   attestation: Attestation<ForkPostElectra>,
-  indexedAttestation: electra.IndexedAttestation
+  indexedAttestation: IndexedAttestation<ForkAll>
 ): void {
   const committeeIndices = attestation.committeeBits.getTrueBitIndexes();
   if (committeeIndices.length === 1) {

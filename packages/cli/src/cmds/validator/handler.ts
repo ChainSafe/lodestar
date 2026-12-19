@@ -9,6 +9,7 @@ import {
 } from "@lodestar/beacon-node";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {getNodeLogger} from "@lodestar/logger/node";
+import {GENESIS_EPOCH} from "@lodestar/params";
 import {
   ProcessShutdownCallback,
   SlashingProtection,
@@ -44,6 +45,7 @@ import {IValidatorCliArgs, validatorMetricsDefaultOptions, validatorMonitoringDe
 import {getAccountPaths, getValidatorPaths} from "./paths.js";
 import {getSignersFromArgs} from "./signers/index.js";
 import {logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
+import {getXmssSignersFromArgs, isXmssKeySourceSet, prepareXmssLeafRecordsFromArgs} from "./signers/xmss.js";
 
 /**
  * Runs a validator client.
@@ -116,7 +118,32 @@ export async function validatorHandler(
    *
    * Note: local signers are already locked once returned from this function.
    */
-  const signers = await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+  // A network that starts at Izar signs with XMSS keys only. One that forks into Izar later signs with the BLS keys
+  // of its validators until the fork and with their XMSS keys from it, so it holds both.
+  const izarAtGenesis = config.IZAR_FORK_EPOCH === GENESIS_EPOCH;
+  let signers =
+    isXmssKeySourceSet(args) && !args["pq.insecureInteropKeys"] && izarAtGenesis
+      ? []
+      : await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+
+  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
+  onGracefulShutdownCbs.push(() => db.close());
+
+  if (isXmssKeySourceSet(args)) {
+    const xmssSigners = await getXmssSignersFromArgs(args, config, signers, {
+      db,
+      logger,
+      signal: abortController.signal,
+    });
+    await prepareXmssLeafRecordsFromArgs(args, xmssSigners, {db, logger});
+    signers = izarAtGenesis ? xmssSigners : [...signers, ...xmssSigners];
+  } else if (izarAtGenesis && signers.length > 0) {
+    throw new YargsError("Validators sign with XMSS keys on a network that starts at Izar, set --pq.mnemonicFile");
+  } else if (config.IZAR_FORK_EPOCH !== Infinity && signers.length > 0) {
+    logger.warn("No XMSS keys, the validators stop signing at the Izar fork, set --pq.mnemonicFile", {
+      izarForkEpoch: config.IZAR_FORK_EPOCH,
+    });
+  }
 
   // Ensure the validator has at least one key
   if (signers.length === 0) {
@@ -124,9 +151,6 @@ export async function validatorHandler(
   }
 
   logSigners(logger, signers);
-
-  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
-  onGracefulShutdownCbs.push(() => db.close());
 
   const slashingProtection = new SlashingProtection(db);
 

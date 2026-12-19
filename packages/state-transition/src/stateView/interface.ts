@@ -1,6 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {
+  ForkAll,
   ForkName,
   ForkPostAltair,
   ForkPostBellatrix,
@@ -60,7 +61,7 @@ import {PreVerifyBuilderDepositsResult} from "../util/preVerifyBuilderDeposits.j
 
 /** Signed block to apply in a state transition. */
 export type BlockSTFInput = {
-  block: SignedBeaconBlock | SignedBlindedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock;
   /**
    * Fork-specific SSZ serialization of `block`, using the matching full or blinded block type. Native
    * implementations serialize `block` when omitted.
@@ -317,6 +318,11 @@ export interface IBeaconStateViewHeze extends IBeaconStateViewGloas {
 /** Izar+ state fields, use isStatePostIzar() guard */
 export interface IBeaconStateViewIzar extends IBeaconStateViewHeze {
   forkName: ForkPostIzar;
+  /**
+   * [New in PQ:EIP8530] The aggregators of the beacon committee at `slot` for `index`, from the state's
+   * `aggregation_committee_window`: the previous, current and next epoch
+   */
+  getAggregationCommittee(slot: Slot, index: CommitteeIndex): Uint32Array;
 }
 
 /**

@@ -1,3 +1,4 @@
+import {ForkAll} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot, ValidatorIndex} from "@lodestar/types";
 import {LodestarError, toRootHex} from "@lodestar/utils";
@@ -173,7 +174,7 @@ export class BlockGossipError extends GossipActionError<BlockErrorType> {}
 
 export class BlockError extends LodestarError<BlockErrorType> {
   constructor(
-    readonly signedBlock: SignedBeaconBlock,
+    readonly signedBlock: SignedBeaconBlock<ForkAll>,
     type: BlockErrorType
   ) {
     super(type);
