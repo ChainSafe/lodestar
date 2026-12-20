@@ -20,6 +20,7 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -30,6 +31,7 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -46,6 +48,7 @@ import {
   ExecutionRequests,
   ProducedBlockSource,
   Root,
+  RootHex,
   Slot,
   ValidatorIndex,
   Wei,
@@ -361,6 +364,22 @@ export function getValidatorApi(
    *                    |
    *              prepareNextSlot (4s before next slot)
    */
+  /**
+   * The duties of the Izar fork epoch come from the upgrade, which draws its proposers, committees and PTCs from the
+   * attesting sets and names validators by their XMSS keys. A pre-Izar state serves them only through the checkpoint
+   * state of the fork epoch, once that exists
+   */
+  function getIzarForkEpochDutiesState(state: IBeaconStateView, epoch: Epoch, headRootHex: RootHex): IBeaconStateView {
+    if (epoch !== config.IZAR_FORK_EPOCH || isForkPostIzar(state.forkName)) {
+      return state;
+    }
+    const cpState = chain.regen.getCheckpointStateSync({rootHex: headRootHex, epoch});
+    if (cpState === null) {
+      throw new ApiError(503, `Duties of the Izar fork epoch ${epoch} are served once its state exists`);
+    }
+    return cpState;
+  }
+
   async function waitForCheckpointState(cpHex: CheckpointHex): Promise<IBeaconStateView | null> {
     const cpState = chain.regen.getCheckpointStateSync(cpHex);
     if (cpState) {
@@ -1648,6 +1667,7 @@ export function getValidatorApi(
         }
       }
 
+      state = getIzarForkEpochDutiesState(state, epoch, head.blockRoot);
       const stateEpoch = state.epoch;
       let indexes: ValidatorIndex[] = [];
 
@@ -1694,11 +1714,12 @@ export function getValidatorApi(
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
-      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead
+      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead. The Izar upgrade
+      // redraws the proposers of its epoch, which the last block before it decides, as for the epoch after it
       let dependentRoot = proposerShufflingDecisionRoot(
         opts?.v2 ? config.getForkName(startSlot) : ForkName.phase0,
         state,
-        epoch
+        opts?.v2 && isIzarUpgradeEpoch(config, epoch) ? epoch + 1 : epoch
       );
       const logCtx = {
         epoch,
@@ -1750,7 +1771,11 @@ export function getValidatorApi(
       }
 
       const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
+      const state = getIzarForkEpochDutiesState(
+        await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties),
+        epoch,
+        head.blockRoot
+      );
 
       // TODO: Determine what the current epoch would be if we fast-forward our system clock by
       // `MAXIMUM_GOSSIP_CLOCK_DISPARITY`.
@@ -1813,7 +1838,11 @@ export function getValidatorApi(
       }
 
       const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
+      const state = getIzarForkEpochDutiesState(
+        await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties),
+        epoch,
+        head.blockRoot
+      );
       if (!isStatePostGloas(state)) {
         throw new ApiError(400, `PTC duties are not available before Gloas fork=${state.forkName}`);
       }

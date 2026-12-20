@@ -2,6 +2,7 @@ import {toBufferBE} from "@vekexasia/bigint-buffer2";
 import {Mocked, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
+import {createChainForkConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
@@ -20,7 +21,19 @@ import {initValidatorStore} from "../../utils/validatorStore.js";
 
 vi.mock("../../../src/services/chainHeaderTracker.js");
 
+const forksAtGenesis = {
+  ALTAIR_FORK_EPOCH: 0,
+  BELLATRIX_FORK_EPOCH: 0,
+  CAPELLA_FORK_EPOCH: 0,
+  DENEB_FORK_EPOCH: 0,
+  ELECTRA_FORK_EPOCH: 0,
+  FULU_FORK_EPOCH: 0,
+  GLOAS_FORK_EPOCH: 0,
+  HEZE_FORK_EPOCH: 0,
+};
+
 describe("AttestationDutiesService", () => {
+  const config = createChainForkConfig(chainConfig);
   const api = getApiClientStub();
 
   let validatorStore: ValidatorStore;
@@ -87,6 +100,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -155,6 +169,7 @@ describe("AttestationDutiesService", () => {
       const clock = new ClockMock();
       const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
       const dutiesService = new AttestationDutiesService(
+        config,
         loggerVc,
         api,
         clock,
@@ -209,6 +224,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -250,6 +266,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -286,6 +303,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -382,6 +400,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -453,6 +472,7 @@ describe("AttestationDutiesService", () => {
       });
 
       dutiesService = new AttestationDutiesService(
+        config,
         loggerVc,
         api,
         clock,
@@ -519,6 +539,48 @@ describe("AttestationDutiesService", () => {
       expect(dutiesService["dutiesByIndexByEpoch"].get(currentEpoch)?.dutiesByIndex.get(index)?.duty).toEqual(
         reorgedDuty
       );
+    });
+
+    it("Should redownload duties of the Izar upgrade epoch when the last block before it changes", async () => {
+      const izarConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 1});
+      const izarDutiesService = new AttestationDutiesService(
+        izarConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, clock, null),
+        null
+      );
+      const slot = SLOTS_PER_EPOCH;
+      const duty: routes.validator.AttesterDuty = {
+        slot,
+        committeeIndex: 1,
+        committeeLength: 120,
+        committeesAtSlot: 120,
+        validatorCommitteeIndex: 1,
+        validatorIndex: index,
+        pubkey: pubkeys[0],
+      };
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [duty], meta: {dependentRoot: oldDependentRoot, executionOptimistic: false}})
+      );
+      await clock.tickEpochFns(1, controller.signal);
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty).toEqual(duty);
+
+      const reorgedDuty: routes.validator.AttesterDuty = {...duty, slot: slot + 1};
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [reorgedDuty], meta: {dependentRoot: newDependentRoot, executionOptimistic: false}})
+      );
+      // The previous duty dependent root is unchanged, the last block before the upgrade is not
+      await onNewHeadCallback({
+        slot,
+        head: headBlockRoot,
+        previousDutyDependentRoot: oldDependentRoot,
+        currentDutyDependentRoot: newDependentRoot,
+      });
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty).toEqual(reorgedDuty);
     });
 
     it("Should resubscribe to beacon subnets when next epoch dependent root changes", async () => {

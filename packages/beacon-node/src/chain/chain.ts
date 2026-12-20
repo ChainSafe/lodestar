@@ -36,6 +36,7 @@ import {
   computeStartSlotAtEpoch,
   getBlobDataRetentionStartEpoch,
   getEffectiveBalancesFromStateBytes,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostElectra,
   isStatePostGloas,
@@ -1778,9 +1779,11 @@ export class BeaconChain implements IBeaconChain {
 
     let state: IBeaconStateView;
     try {
-      if (blockEpoch < attEpoch - 1) {
-        // thanks to one epoch look ahead, we don't need to dial up to attEpoch
-        const targetSlot = computeStartSlotAtEpoch(attEpoch - 1);
+      const isUpgradeEpoch = isIzarUpgradeEpoch(this.config, attEpoch);
+      if (blockEpoch < attEpoch - 1 || (isUpgradeEpoch && blockEpoch < attEpoch)) {
+        // thanks to one epoch look ahead, we don't need to dial up to attEpoch. The Izar upgrade draws the shuffling of
+        // its epoch, only a state of that epoch has it
+        const targetSlot = computeStartSlotAtEpoch(isUpgradeEpoch ? attEpoch : attEpoch - 1);
         this.metrics?.gossipAttestation.useHeadBlockStateDialedToTargetEpoch.inc({caller: regenCaller});
         state = await this.regen.getBlockSlotState(attHeadBlock, targetSlot, {dontTransferCache: true}, regenCaller);
       } else if (blockEpoch > attEpoch) {

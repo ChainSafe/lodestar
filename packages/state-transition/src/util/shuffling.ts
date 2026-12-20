@@ -1,4 +1,5 @@
-import {ForkName, ForkSeq, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
+import {ChainConfig} from "@lodestar/config";
+import {ForkName, ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
 import {
   Attestation,
   CommitteeIndex,
@@ -15,6 +16,15 @@ import {IBeaconStateView} from "../stateView/interface.js";
 import {getBlockRootAtSlot} from "./blockRoot.js";
 import {computeStartSlotAtEpoch} from "./epoch.js";
 import {EpochShuffling} from "./epochShuffling.js";
+
+/**
+ * Whether `epoch` is the epoch of an Izar upgrade. The upgrade draws its committees, proposers and PTCs from the state
+ * at the end of the epoch before, so their duties depend on the last block before the upgrade. An Izar genesis has no
+ * upgrade.
+ */
+export function isIzarUpgradeEpoch(config: Pick<ChainConfig, "IZAR_FORK_EPOCH">, epoch: Epoch): boolean {
+  return epoch === config.IZAR_FORK_EPOCH && epoch > GENESIS_EPOCH;
+}
 
 /**
  * Block root that decided the proposer shuffling for `proposalEpoch` (keys that shuffling).

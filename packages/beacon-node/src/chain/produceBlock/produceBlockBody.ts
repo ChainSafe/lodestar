@@ -1,4 +1,4 @@
-import {ChainForkConfig} from "@lodestar/config";
+import {ChainConfig, ChainForkConfig} from "@lodestar/config";
 import {
   IForkChoice,
   ProtoBlock,
@@ -969,7 +969,7 @@ function preparePayloadAttributes(
  * (EMPTY.executionPayloadGasLimit = inherited grandparent's gas_limit).
  */
 function getProposerTargetGasLimit(
-  chain: {forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
+  chain: Parameters<typeof getPooledProposerPreferences>[0],
   prepareSlot: Slot,
   parentBlockRoot: Root,
   parentBlockHash: Bytes32
@@ -1014,7 +1014,11 @@ function getProposerFeeRecipient(
  * `(slot, dependent_root)` lookup as gossip bid validation. Null if none are pooled.
  */
 export function getPooledProposerPreferences(
-  chain: {forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
+  chain: {
+    config: Pick<ChainConfig, "IZAR_FORK_EPOCH">;
+    forkChoice: IForkChoice;
+    proposerPreferencesPool: ProposerPreferencesPool;
+  },
   slot: Slot,
   parentBlockRootHex: RootHex
 ): gloas.ProposerPreferences | null {
@@ -1026,6 +1030,7 @@ export function getPooledProposerPreferences(
   let dependentRootHex: RootHex;
   try {
     dependentRootHex = getShufflingDependentRoot(
+      chain.config,
       chain.forkChoice,
       computeEpochAtSlot(slot),
       computeEpochAtSlot(parentBlock.slot),

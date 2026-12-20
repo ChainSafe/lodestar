@@ -12,6 +12,7 @@ const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
 const getConfig = @import("../test_utils/generate_state.zig").getConfig;
 const interopPubkeysCached = @import("../test_utils/interop_pubkeys.zig").interopPubkeysCached;
 const processSlots = @import("../state_transition.zig").processSlots;
+const calculateShufflingDecisionRoot = @import("../utils/epoch_shuffling.zig").calculateShufflingDecisionRoot;
 const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
 const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegisteredByOther;
 const izar = @import("../utils/izar.zig");
@@ -275,6 +276,28 @@ const Fixture = struct {
 
 fn isRegistered(validator_index: u64) bool {
     return validator_index < registered_count;
+}
+
+test "the shuffling of the Izar upgrade epoch is decided by the last block before it" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    const state = fixture.cached.state.castToFork(.izar);
+    const epoch_cache = fixture.cached.epoch_cache;
+
+    var block_roots = try state.inner.get("block_roots");
+    const last_before_upgrade = (upgrade_slot - 1) % preset.SLOTS_PER_HISTORICAL_ROOT;
+    var root: [32]u8 = undefined;
+    try block_roots.getValue(last_before_upgrade, &root);
+    try std.testing.expectEqualSlices(u8, &root, &epoch_cache.current_decision_root);
+
+    const upgrade_decision: [32]u8 = @splat(0x11);
+    const earlier_decision: [32]u8 = @splat(0x22);
+    try block_roots.setValue(last_before_upgrade, &upgrade_decision);
+    try block_roots.setValue((upgrade_slot - preset.SLOTS_PER_EPOCH - 1) % preset.SLOTS_PER_HISTORICAL_ROOT, &earlier_decision);
+    try std.testing.expectEqualSlices(u8, &upgrade_decision, &try calculateShufflingDecisionRoot(fixture.cached.state, upgrade_epoch));
+    try std.testing.expectEqualSlices(u8, &upgrade_decision, &try calculateShufflingDecisionRoot(fixture.cached.state, upgrade_epoch + 1));
 }
 
 test "Izar upgrade gives validators and builders with a finalized PQ registration their PQ public key and exits the others" {

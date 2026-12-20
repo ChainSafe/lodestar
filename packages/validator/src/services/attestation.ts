@@ -47,6 +47,7 @@ export class AttestationService {
     private readonly opts?: AttestationServiceOpts
   ) {
     this.dutiesService = new AttestationDutiesService(
+      config,
       logger,
       api,
       clock,

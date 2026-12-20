@@ -32,6 +32,7 @@ const PqRegistrationPositionsCache = pq_registration_cache.PqRegistrationPositio
 const IndexedBuilderState = @import("../block/indexed_builder_state.zig").IndexedBuilderState;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
+const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot;
 const initializePtcWindow = @import("../utils/gloas.zig").initializePtcWindow;
 const validator_utils = @import("../utils/validator.zig");
 const getMaxEffectiveBalance = validator_utils.getMaxEffectiveBalance;
@@ -105,6 +106,8 @@ pub fn upgradeStateToIzar(
 
     try epoch_cache.dropSyncCommittees();
     try epoch_cache.resetActiveValidators(.izar, io, &state);
+    // The shuffling of the upgrade epoch is decided by the last block before it, see `calculateDecisionRoot`
+    epoch_cache.current_decision_root = (try getBlockRootAtSlot(.izar, &state, computeStartSlotAtEpoch(epoch) - 1, null)).*;
     observeStep(io, .epoch_cache, &step_started);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
     observeStep(io, .proposer_lookahead, &step_started);
