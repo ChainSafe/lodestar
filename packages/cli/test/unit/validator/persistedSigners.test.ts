@@ -83,7 +83,7 @@ describe("getSignersFromArgs / validator key sources", () => {
     expect(backend.deleteRemoteKey(key)).toBe(false);
   });
 
-  it("combines imported keystores, mnemonic, interop and explicit remote keys", async () => {
+  it("combines imported keystores, mnemonic and explicit remote keys, without interop keys", async () => {
     const remote = interopSecretKey(2).toPublicKey().toHex();
     args.importKeystores = [keystorePath];
     args.importKeystoresPassword = passwordPath;
@@ -94,14 +94,12 @@ describe("getSignersFromArgs / validator key sources", () => {
     args["externalSigner.pubkeys"] = [remote, remote];
 
     const signers = await getSignersFromArgs(args, network, opts);
-    expect(signers).toHaveLength(4);
-    expect(signers.map(getSignerPubkeyHex)).toEqual(
-      expect.arrayContaining([localPubkey, interopSecretKey(1).toPublicKey().toHex(), remote])
-    );
-    expect(new Set(signers.map(getSignerPubkeyHex)).size).toBe(4);
-    expect(opts.logger.warn).toHaveBeenCalledTimes(3);
+    expect(signers).toHaveLength(3);
+    expect(signers.map(getSignerPubkeyHex)).toEqual(expect.arrayContaining([localPubkey, remote]));
+    expect(signers.map(getSignerPubkeyHex)).not.toContain(interopSecretKey(1).toPublicKey().toHex());
+    expect(new Set(signers.map(getSignerPubkeyHex)).size).toBe(3);
+    expect(opts.logger.warn).toHaveBeenCalledTimes(2);
     expect(opts.logger.warn.mock.calls.map(([, context]) => context)).toEqual([
-      expect.objectContaining({source: "--interopIndexes"}),
       expect.objectContaining({source: "--fromMnemonic"}),
       {source: "--externalSigner.pubkeys", pubkey: remote, url: "https://signer:9000"},
     ]);

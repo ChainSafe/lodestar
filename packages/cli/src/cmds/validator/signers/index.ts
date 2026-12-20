@@ -26,7 +26,8 @@ const KEYSTORE_IMPORT_PROGRESS_MS = 10000;
  * - Keystores on disk via --importKeystores and --importKeystoresPassword or a prompt
  * - Keystores persisted by validator import or the keymanager API
  * - A mnemonic via --fromMnemonic and --mnemonicIndexes (testing only)
- * - Interop keys via --interopIndexes (testing only)
+ * - Interop keys via --interopIndexes (testing only). Not loaded when an external signer is selected,
+ *   the signer is then expected to hold them.
  *
  * Remote signers need to declare the public keys to validate with:
  * - Via --externalSigner.pubkeys and a single --externalSigner.urls entry
@@ -84,7 +85,7 @@ export async function getSignersFromArgs(
     signers.push(signer);
   }
 
-  if (args.interopIndexes) {
+  if (args.interopIndexes && !useRemote) {
     for (const index of uniqueIndexes(args.interopIndexes, "--interopIndexes")) {
       addSigner({type: SignerType.Local, secretKey: interopSecretKey(index)}, "--interopIndexes");
     }

@@ -36,17 +36,13 @@ describe("getSignersFromArgs / external signer fetch", () => {
     vi.clearAllMocks();
   });
 
-  it("combines interop keys with fetched keys", async () => {
-    externalSignerGetKeysMock.mockResolvedValueOnce([pubkeyHex(1)]).mockResolvedValueOnce([]);
-    const signers = await getSignersFromArgs({...baseArgs, interopIndexes: [0]}, network, {logger, signal});
-    expect(signers.map((signer) => signer.type)).toEqual([SignerType.Local, SignerType.Remote]);
-  });
-
-  it("rejects an interop key also returned by an external signer", async () => {
-    externalSignerGetKeysMock.mockResolvedValueOnce([]).mockResolvedValueOnce([pubkeyHex(0)]);
-    await expect(getSignersFromArgs({...baseArgs, interopIndexes: [0]}, network, {logger, signal})).rejects.toThrow(
-      pubkeyHex(0)
-    );
+  it("loads only the fetched keys when interop indexes are combined with an external signer", async () => {
+    externalSignerGetKeysMock.mockResolvedValueOnce([pubkeyHex(0)]).mockResolvedValueOnce([pubkeyHex(1)]);
+    const signers = await getSignersFromArgs({...baseArgs, interopIndexes: [0, 2]}, network, {logger, signal});
+    expect(signers).toEqual([
+      {type: SignerType.Remote, url: "http://signer1:9000", pubkey: pubkeyHex(0)},
+      {type: SignerType.Remote, url: "http://signer2:9000", pubkey: pubkeyHex(1)},
+    ]);
   });
 
   it("returns signers from all URLs when each returns pubkeys", async () => {
