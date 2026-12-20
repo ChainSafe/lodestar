@@ -78,36 +78,84 @@ describe("KeymanagerApi", () => {
     expect(() => JSON.stringify(response)).not.toThrow();
   });
 
-  it.each(["local", "pending"])(
-    "logs a %s signer without changing a duplicate remote import response",
-    async (existing) => {
-      const pubkey = interopSecretKey(0).toPublicKey().toHex();
-      const validator = {
-        validatorStore: {
-          hasSignerOrPending: () => true,
-          getSigner: () => (existing === "local" ? {type: SignerType.Local} : undefined),
-        },
-      } as unknown as Validator;
-      const logger = {warn: vi.fn()};
-      const api = new KeymanagerApi(validator, {} as IPersistedKeysBackend, new AbortController().signal, logger);
-      const response = await api.importRemoteKeys({remoteSigners: [{pubkey, url: "https://signer:9000"}]});
+  it("logs a local signer without changing a duplicate remote import response", async () => {
+    const pubkey = interopSecretKey(0).toPublicKey().toHex();
+    const validator = {
+      validatorStore: {waitForPendingSigner: vi.fn(), getSigner: () => ({type: SignerType.Local})},
+    } as unknown as Validator;
+    const logger = {warn: vi.fn()};
+    const api = new KeymanagerApi(validator, {} as IPersistedKeysBackend, new AbortController().signal, logger);
+    const response = await api.importRemoteKeys({remoteSigners: [{pubkey, url: "https://signer:9000"}]});
 
-      expect(response.data).toEqual([{status: ImportRemoteKeyStatus.duplicate}]);
-      expect(logger.warn).toHaveBeenCalledExactlyOnceWith("Skipping duplicate keymanager import", {
-        pubkey,
-        requested: "remote",
-        existing,
-      });
-    }
-  );
+    expect(response.data).toEqual([{status: ImportRemoteKeyStatus.duplicate}]);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("Skipping duplicate keymanager import", {
+      pubkey,
+      requested: "remote",
+      existing: "local",
+    });
+  });
+
+  it("answers a remote import from the outcome of a registration that was pending", async () => {
+    const pubkey = interopSecretKey(0).toPublicKey().toHex();
+    const url = "https://signer:9000";
+    let settlePending = (): void => {};
+    const pending = new Promise<void>((resolve) => {
+      settlePending = resolve;
+    });
+    const validatorStore = {
+      waitForPendingSigner: vi.fn().mockReturnValue(pending),
+      getSigner: vi.fn().mockReturnValue(undefined),
+      addSigner: vi.fn().mockResolvedValue(true),
+    };
+    const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(
+      {validatorStore} as unknown as Validator,
+      persistedKeysBackend,
+      new AbortController().signal,
+      {warn: vi.fn()}
+    );
+
+    const response = api.importRemoteKeys({remoteSigners: [{pubkey, url}]});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(validatorStore.addSigner).not.toHaveBeenCalled();
+
+    // The pending registration failed, so the key is still unknown and this import takes it
+    settlePending();
+    expect((await response).data).toEqual([{status: ImportRemoteKeyStatus.imported}]);
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledOnce();
+  });
+
+  it("reports duplicate without persisting when another import registers the remote key first", async () => {
+    const pubkey = interopSecretKey(0).toPublicKey().toHex();
+    const validatorStore = {
+      waitForPendingSigner: vi.fn(),
+      getSigner: vi.fn().mockReturnValue(undefined),
+      addSigner: vi.fn().mockResolvedValue(false),
+    };
+    const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(
+      {validatorStore} as unknown as Validator,
+      persistedKeysBackend,
+      new AbortController().signal,
+      {warn: vi.fn()}
+    );
+
+    const response = await api.importRemoteKeys({remoteSigners: [{pubkey, url: "https://signer:9000"}]});
+    expect(response.data).toEqual([{status: ImportRemoteKeyStatus.duplicate}]);
+    expect(persistedKeysBackend.writeRemoteKey).not.toHaveBeenCalled();
+  });
 
   it("skips a local keystore if another source registers the key during decryption", async () => {
     const key = interopSecretKey(0);
     const password = "test-password";
     const keystores = await getKeystoresStr(password, [key.toHex()]);
-    const hasSignerOrPending = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-    const getSigner = () => ({type: SignerType.Remote, url: "https://user:password@signer:9000/token"});
-    const validator = {validatorStore: {hasSignerOrPending, getSigner, addSigner: vi.fn()}} as unknown as Validator;
+    const getSigner = vi
+      .fn()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValue({type: SignerType.Remote, url: "https://user:password@signer:9000/token"});
+    const validator = {
+      validatorStore: {waitForPendingSigner: vi.fn(), getSigner, addSigner: vi.fn()},
+    } as unknown as Validator;
     const backend = {writeKeystore: vi.fn()} as unknown as IPersistedKeysBackend;
     const logger = {warn: vi.fn()};
     const api = new KeymanagerApi(validator, backend, new AbortController().signal, logger);
@@ -131,11 +179,12 @@ describe("KeymanagerApi", () => {
     const signers = new Set<string>();
     const validator = {
       validatorStore: {
-        hasSignerOrPending: vi.fn().mockImplementation((pubkey: string) => signers.has(pubkey)),
-        getSigner: () => ({type: SignerType.Remote, url}),
+        waitForPendingSigner: vi.fn(),
+        getSigner: (pubkey: string) => (signers.has(pubkey) ? {type: SignerType.Remote, url} : undefined),
         addSigner: vi.fn().mockImplementation(async ({pubkey}: {pubkey: string}) => {
           await new Promise((resolve) => setTimeout(resolve, 0));
           signers.add(pubkey);
+          return true;
         }),
       },
     } as unknown as Validator;
@@ -166,10 +215,11 @@ describe("KeymanagerApi", () => {
     const url = "http://localhost:9000";
     const signers = new Map<string, {type: SignerType.Remote; pubkey: string; url: string}>();
     const validatorStore = {
-      hasSignerOrPending: vi.fn().mockImplementation((pubkeyHex: string) => signers.has(pubkeyHex)),
+      waitForPendingSigner: vi.fn(),
       getSigner: vi.fn().mockImplementation((pubkeyHex: string) => signers.get(pubkeyHex)),
       addSigner: vi.fn().mockImplementation(async (signer: {type: SignerType.Remote; pubkey: string; url: string}) => {
         signers.set(signer.pubkey.toLowerCase(), signer);
+        return true;
       }),
       removeSigner: vi.fn().mockImplementation((pubkeyHex: string) => signers.delete(pubkeyHex)),
     };
@@ -203,13 +253,14 @@ describe("KeymanagerApi", () => {
     let attempts = 0;
     const validator = {
       validatorStore: {
-        hasSignerOrPending: vi.fn().mockImplementation((key: string) => signers.has(key)),
-        getSigner: () => ({type: SignerType.Remote, url}),
+        waitForPendingSigner: vi.fn(),
+        getSigner: (key: string) => (signers.has(key) ? {type: SignerType.Remote, url} : undefined),
         addSigner: vi.fn().mockImplementation(async ({pubkey: key}: {pubkey: string}) => {
           await new Promise((resolve) => setTimeout(resolve, 0));
           attempts++;
           if (attempts === 1) throw new Error("slashing protection lookup failed");
           signers.add(key);
+          return true;
         }),
       },
     } as unknown as Validator;

@@ -76,7 +76,7 @@ describe("ValidatorStore", () => {
   it("keeps the first registration when a local and remote signer race for one key", async () => {
     const store = await initValidatorStore([], api);
     const pubkey = toHexString(pubkeys[0]);
-    await Promise.all([
+    const added = await Promise.all([
       store.addSigner({type: SignerType.Local, secretKey: secretKeys[0]}),
       store.addSigner({
         type: SignerType.Remote,
@@ -84,6 +84,7 @@ describe("ValidatorStore", () => {
         url: "http://signer:9000",
       }),
     ]);
+    expect(added).toEqual([true, false]);
     expect(store.votingPubkeys()).toEqual([pubkey]);
     expect(store.getSigner(pubkey)?.type).toBe(SignerType.Local);
   });
@@ -140,10 +141,13 @@ describe("ValidatorStore", () => {
     const registration = store.addSigner(signer);
     expect(store.hasSignerOrPending(pubkey)).toBe(true);
     expect(store.hasVotingPubkey(pubkey)).toBe(false);
+    // A concurrent registration waits for the first one and takes the key when it fails
+    const concurrent = store.addSigner(signer);
     await expect(registration).rejects.toThrow("registration failed");
-    expect(store.hasSignerOrPending(pubkey)).toBe(false);
-    await store.addSigner(signer);
+    await expect(concurrent).resolves.toBe(true);
+    expect(store.hasSignerOrPending(pubkey)).toBe(true);
     expect(store.hasVotingPubkey(pubkey)).toBe(true);
+    await expect(store.addSigner(signer)).resolves.toBe(false);
   });
 
   describe.each([false, true])("signBlock blinded=%s", (blinded) => {

@@ -40,19 +40,26 @@ export class KeymanagerApi implements Api {
     private readonly allowDangerousTrustedPayments?: boolean
   ) {}
 
-  private isDuplicateImport(pubkey: PubkeyHex, requested: "local" | "remote"): boolean {
+  private async isDuplicateImport(pubkey: PubkeyHex, requested: "local" | "remote"): Promise<boolean> {
     const {validatorStore} = this.validator;
-    if (!validatorStore.hasSignerOrPending(pubkey)) {
+    // A registration in flight can still fail, so answer from its outcome
+    await validatorStore.waitForPendingSigner(pubkey);
+    const signer = validatorStore.getSigner(pubkey);
+    if (signer === undefined) {
       return false;
     }
-    const signer = validatorStore.getSigner(pubkey);
+    this.logDuplicateImport(pubkey, requested);
+    return true;
+  }
+
+  private logDuplicateImport(pubkey: PubkeyHex, requested: "local" | "remote"): void {
+    const signer = this.validator.validatorStore.getSigner(pubkey);
     this.logger.warn("Skipping duplicate keymanager import", {
       pubkey,
       requested,
-      existing: signer === undefined ? "pending" : signer.type === SignerType.Local ? "local" : "remote",
+      existing: signer?.type === SignerType.Remote ? "remote" : "local",
       ...(signer?.type === SignerType.Remote && {url: toPrintableUrl(signer.url)}),
     });
-    return true;
   }
 
   private checkIfProposerWriteEnabled(): void {
@@ -181,7 +188,7 @@ export class KeymanagerApi implements Api {
         const pubkeyHex = getPubkeyHexFromKeystore(keystore);
 
         // Check for duplicates and skip keystore before decrypting
-        if (this.isDuplicateImport(pubkeyHex.toLowerCase(), "local")) {
+        if (await this.isDuplicateImport(pubkeyHex.toLowerCase(), "local")) {
           statuses[i] = {status: ImportStatus.duplicate};
           continue;
         }
@@ -191,7 +198,8 @@ export class KeymanagerApi implements Api {
           async (secretKeyBytes: Uint8Array) => {
             const secretKey = SecretKey.fromBytes(secretKeyBytes);
             // Another import or signer poll may have registered the key during decryption.
-            if (this.isDuplicateImport(secretKey.toPublicKey().toHex(), "local")) {
+            const key = secretKey.toPublicKey().toHex();
+            if (await this.isDuplicateImport(key, "local")) {
               statuses[i] = {status: ImportStatus.duplicate};
               return;
             }
@@ -209,9 +217,12 @@ export class KeymanagerApi implements Api {
             });
 
             // Add to in-memory store to start validating immediately
-            await this.validator.validatorStore.addSigner({type: SignerType.Local, secretKey});
-
-            statuses[i] = {status: ImportStatus.imported};
+            if (await this.validator.validatorStore.addSigner({type: SignerType.Local, secretKey})) {
+              statuses[i] = {status: ImportStatus.imported};
+            } else {
+              this.logDuplicateImport(key, "local");
+              statuses[i] = {status: ImportStatus.duplicate};
+            }
           },
           (e: Error) => {
             statuses[i] = {status: ImportStatus.error, message: e.message};
@@ -352,13 +363,15 @@ export class KeymanagerApi implements Api {
           await previousImport;
 
           // Check if key exists, including a key that an earlier entry of this request imported
-          if (this.isDuplicateImport(key, "remote")) {
+          if (await this.isDuplicateImport(key, "remote")) {
             return {status: ImportRemoteKeyStatus.duplicate};
           }
 
-          // Else try to add it
-
-          await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
+          // Else try to add it. Another import can still register the key first
+          if (!(await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url}))) {
+            this.logDuplicateImport(key, "remote");
+            return {status: ImportRemoteKeyStatus.duplicate};
+          }
 
           this.persistedKeysBackend.writeRemoteKey({
             pubkey,

@@ -214,7 +214,7 @@ export class ValidatorStore {
   private readonly metrics: Metrics | null;
 
   private readonly validators = new Map<PubkeyHex, ValidatorData>();
-  private readonly pendingSigners = new Set<PubkeyHex>();
+  private readonly pendingSigners = new Map<PubkeyHex, Promise<void>>();
   /** Initially true because there are no validators */
   private pubkeysToDiscover: PubkeyHex[] = [];
   private readonly defaultProposerConfig: DefaultProposerConfig;
@@ -627,7 +627,11 @@ export class ValidatorStore {
     return proposerConfig;
   }
 
-  async addSigner(signer: Signer, valProposerConfig?: ValidatorProposerConfig): Promise<void> {
+  /**
+   * Returns false without registering if the key already has a signer. A registration of the same key
+   * that is in flight is awaited first, so the result reflects whether that one succeeded.
+   */
+  async addSigner(signer: Signer, valProposerConfig?: ValidatorProposerConfig): Promise<boolean> {
     const pubkey = getSignerPubkeyHex(signer);
     const proposerConfig = valProposerConfig?.proposerConfig?.[pubkey];
     const builderBoostFactor = proposerConfig?.builder?.boostFactor;
@@ -635,12 +639,22 @@ export class ValidatorStore {
       throw Error(`Invalid builderBoostFactor=${builderBoostFactor} > MAX_BUILDER_BOOST_FACTOR for pubkey=${pubkey}`);
     }
 
-    if (this.hasSignerOrPending(pubkey)) {
-      return;
+    // Checked again after each wait, another caller may have reserved the key in the meantime
+    while (this.pendingSigners.has(pubkey)) {
+      await this.waitForPendingSigner(pubkey);
+    }
+    if (this.validators.has(pubkey)) {
+      return false;
     }
 
     // Reserve the key before yielding to prevent concurrent imports from registering it twice.
-    this.pendingSigners.add(pubkey);
+    let release = (): void => {};
+    this.pendingSigners.set(
+      pubkey,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    );
     try {
       // Doppelganger registration must be done before adding validator to signers
       await this.doppelgangerService?.registerValidator(pubkey);
@@ -650,8 +664,21 @@ export class ValidatorStore {
         signer,
         ...proposerConfig,
       });
+      return true;
     } finally {
       this.pendingSigners.delete(pubkey);
+      release();
+    }
+  }
+
+  /** Resolves once no registration of this key is in flight, whether it succeeded or failed */
+  async waitForPendingSigner(pubkeyHex: PubkeyHex): Promise<void> {
+    for (
+      let pending = this.pendingSigners.get(pubkeyHex);
+      pending !== undefined;
+      pending = this.pendingSigners.get(pubkeyHex)
+    ) {
+      await pending;
     }
   }
 
