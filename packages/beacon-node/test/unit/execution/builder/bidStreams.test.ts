@@ -9,7 +9,7 @@ import {gloas, ssz} from "@lodestar/types";
 import {toPubkeyHex, toRootHex} from "@lodestar/utils";
 import type {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {BuilderApiClient} from "../../../../src/execution/builder/apiClient.js";
-import {BuilderBidStreams, buildBidStreamUrl} from "../../../../src/execution/builder/bidStreams.js";
+import {BuilderBidStreams, buildBidStreamUrl, getBidRequestKey} from "../../../../src/execution/builder/bidStreams.js";
 import {IClock} from "../../../../src/util/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 
@@ -836,6 +836,103 @@ describe("execution/builder/bidStreams", () => {
       expect(getExecutionPayloadBid).toHaveBeenCalledTimes(2);
       expect(bids).toHaveLength(2);
       expect(bids.map((b) => b.url).sort()).toEqual([httpOnlyServer.url, resetServerUrl].sort());
+    });
+
+    it("falls back to HTTP on abnormal close codes (1006, 1001, 1011), keeps clean 1000 as no_bid, and keeps prior bids on 1006", async () => {
+      const slot = 25;
+      const parentHash = new Uint8Array(32).fill(0x11);
+      const parentRoot = new Uint8Array(32).fill(0x22);
+      const proposerPubkey = new Uint8Array(48).fill(0x33);
+
+      const authClean1000 = makeSignedAuth(slot, new TextEncoder().encode("clean-1000"));
+      const authDrop1006 = makeSignedAuth(slot, new TextEncoder().encode("drop-1006"));
+      const authGoingAway1001 = makeSignedAuth(slot, new TextEncoder().encode("going-away-1001"));
+      const authInternal1011 = makeSignedAuth(slot, new TextEncoder().encode("internal-1011"));
+      const authBidThenDrop = makeSignedAuth(slot, new TextEncoder().encode("bid-then-drop"));
+
+      const clean1000Server = await startWsServer((ws) => {
+        ws.close(1000);
+      });
+      const drop1006Server = await startWsServer((ws) => {
+        ws.terminate();
+      });
+      const goingAway1001Server = await startWsServer((ws) => {
+        ws.close(1001);
+      });
+      const internal1011Server = await startWsServer((ws) => {
+        ws.close(1011);
+      });
+      const bidThenDropServer = await startWsServer((ws) => {
+        ws.send(encodeBidFrame(makeSignedBid(slot, parentHash, parentRoot, 909)), () => {
+          ws.terminate();
+        });
+      });
+      cleanup.push(
+        () => clean1000Server.close(),
+        () => drop1006Server.close(),
+        () => goingAway1001Server.close(),
+        () => internal1011Server.close(),
+        () => bidThenDropServer.close()
+      );
+
+      const streams = new BuilderBidStreams(
+        {bidDeadline: 400, streamLeadMs: 1000, minStreamWindowMs: 50},
+        gloasConfig,
+        makeClock(slot, Date.now(), slot)
+      );
+      cleanup.push(() => streams.close());
+
+      const cases = [
+        {name: "clean 1000", url: clean1000Server.url, auth: authClean1000},
+        {name: "abnormal 1006", url: drop1006Server.url, auth: authDrop1006},
+        {name: "going away 1001", url: goingAway1001Server.url, auth: authGoingAway1001},
+        {name: "internal error 1011", url: internal1011Server.url, auth: authInternal1011},
+        {name: "bid then 1006", url: bidThenDropServer.url, auth: authBidThenDrop},
+      ];
+      for (const c of cases) {
+        streams.storePreference(c.url, proposerPubkey, c.auth);
+      }
+
+      expect(streams.openStreams({slot, parentHash, parentRoot, proposerPubkey})).toBe(cases.length);
+      const sessions = streams.takeProposalStreams(slot, proposerPubkey);
+      await vi.waitFor(() => {
+        for (const session of sessions.values()) {
+          expect(session.done).toBe(true);
+        }
+      });
+
+      const getResult = async (url: string, auth: gloas.SignedBuilderRequestAuth) => {
+        const session = sessions.get(getBidRequestKey(url, auth.message.data));
+        if (!session) throw new Error(`missing session for ${url}`);
+        return session.waitAndTake(auth, parentHash, parentRoot);
+      };
+
+      expect(await getResult(clean1000Server.url, authClean1000)).toEqual({
+        ok: false,
+        reason: "no_bid",
+        retryHttp: false,
+      });
+      expect(await getResult(drop1006Server.url, authDrop1006)).toEqual({
+        ok: false,
+        reason: "stream_error",
+        retryHttp: true,
+      });
+      expect(await getResult(goingAway1001Server.url, authGoingAway1001)).toEqual({
+        ok: false,
+        reason: "stream_error",
+        retryHttp: true,
+      });
+      expect(await getResult(internal1011Server.url, authInternal1011)).toEqual({
+        ok: false,
+        reason: "stream_error",
+        retryHttp: true,
+      });
+
+      const bidRes = await getResult(bidThenDropServer.url, authBidThenDrop);
+      expect(bidRes.ok).toBe(true);
+      if (bidRes.ok) {
+        expect(bidRes.bid.signedBid.message.value).toBe(909);
+      }
     });
 
     it("falls back to HTTP on context_mismatch and auth_mismatch", async () => {

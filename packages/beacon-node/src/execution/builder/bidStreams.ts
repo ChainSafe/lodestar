@@ -50,6 +50,8 @@ const MAX_CONNECT_ATTEMPTS = 5;
 const CLOSE_TIMEOUT_MS = 100;
 const REJECTION_BODY_TIMEOUT_MS = 100;
 const MAX_LOGGED_REASON_BYTES = 256;
+const WS_CLOSE_NORMAL = 1000;
+const WS_CLOSE_NO_STATUS = 1005;
 const WS_CLOSE_POLICY_VIOLATION = 1008;
 
 /** DNS lookup failures that should not be retried, avoiding tying up libuv's thread pool. */
@@ -968,9 +970,18 @@ export class StreamSession {
         finish("read_error");
       };
 
-      const onClose = (): void => {
+      const onClose = (code: number): void => {
         closeGracefully(ws);
-        finish("builder_close");
+        if (code === WS_CLOSE_NORMAL || code === WS_CLOSE_NO_STATUS) {
+          finish("builder_close");
+          return;
+        }
+        this.logger?.debug("Builder bid stream closed abnormally", {
+          slot: this.slot,
+          builder: toPrintableUrl(this.url),
+          code,
+        });
+        finish("read_error");
       };
 
       const onAbort = (): void => {
