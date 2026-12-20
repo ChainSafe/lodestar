@@ -262,7 +262,14 @@ export class ValidatorStore {
   ): Promise<ValidatorStore> {
     const validatorStore = new ValidatorStore(modules, valProposerConfig);
 
-    await Promise.all(initialSigners.map((signer) => validatorStore.addSigner(signer, valProposerConfig)));
+    // Signers are looked up by lowercase pubkey, proposer config keys come as the operator wrote them
+    const proposerConfig: ValidatorProposerConfig["proposerConfig"] = {};
+    for (const [pubkeyHex, config] of Object.entries(valProposerConfig.proposerConfig ?? {})) {
+      proposerConfig[pubkeyHex.toLowerCase()] = config;
+    }
+    const lookupConfig = {...valProposerConfig, proposerConfig};
+
+    await Promise.all(initialSigners.map((signer) => validatorStore.addSigner(signer, lookupConfig)));
 
     return validatorStore;
   }

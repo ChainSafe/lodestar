@@ -100,6 +100,17 @@ describe("ValidatorStore", () => {
     expect(store.getRemoteSignerPubkeys(signer.url)).toEqual([key]);
   });
 
+  it("applies a proposer config keyed by an uppercase pubkey", async () => {
+    const key = toHexString(pubkeys[0]);
+    const feeRecipient = `0x${"aa".repeat(20)}`;
+    const store = await initValidatorStore([secretKeys[0]], api, chainConfig, {
+      defaultConfig: {},
+      proposerConfig: {[`0x${key.slice(2).toUpperCase()}`]: {feeRecipient}},
+    });
+
+    expect(store.getFeeRecipient(key)).toBe(feeRecipient);
+  });
+
   it("releases a pending key if doppelganger registration fails", async () => {
     const logger = getMockedLogger();
     const indicesService = new IndicesService(logger, api, null);
