@@ -709,6 +709,7 @@ describe("api/validator - produceBlockV4", () => {
 
     expect(modules.chain.builderCircuitBreaker.isActive).toHaveBeenCalledWith(slot, parentBlock);
     expect(modules.chain.builderApiClient.getExecutionPayloadBids).not.toHaveBeenCalled();
+    expect(modules.chain.builderApiClient.closeBidStreams).toHaveBeenCalledWith(slot);
     expect(modules.chain.executionPayloadBidPool.getBestBid).not.toHaveBeenCalled();
     expect(modules.chain.produceBlock).toHaveBeenCalledTimes(1);
     expect(block).toEqual(engineBlock);

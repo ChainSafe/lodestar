@@ -451,6 +451,26 @@ export class PrepareNextSlotScheduler {
       return;
     }
 
+    if (feeRecipient !== undefined && isForkPostGloas(fork) && this.chain.builderApiClient.bidStreamingEnabled) {
+      // Read current breaker state without mutating `lastUpdatedSlot`; `produceBlockV4` runs the authoritative update
+      if (this.chain.builderCircuitBreaker.isCurrentlyActive()) {
+        // Cancel open sessions but keep stored preferences in case a later re-prepare resumes streaming
+        this.chain.builderApiClient.cancelBidStreams(prepareSlot);
+      } else {
+        const proposerPubkey = this.chain.pubkeyCache.getPubkeyBytes(proposerIndex);
+        if (proposerPubkey !== undefined) {
+          this.chain.builderApiClient.openBidStreams({
+            slot: prepareSlot,
+            parentHash: parentBlockHash,
+            parentRoot: fromHex(head.blockRoot),
+            proposerPubkey,
+          });
+        } else {
+          this.logger.debug("Unknown proposer pubkey; not opening builder bid streams", {prepareSlot, proposerIndex});
+        }
+      }
+    }
+
     // The payload_attributes event must carry the same hashes we send to the EL
     const safeBlockHash = getSafeExecutionBlockHash(this.chain.forkChoice, this.logger);
     const finalizedBlockHash = getFinalizedExecutionBlockHash(this.chain.forkChoice);

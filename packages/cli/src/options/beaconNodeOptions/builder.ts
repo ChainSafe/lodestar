@@ -7,6 +7,7 @@ export type ExecutionBuilderArgs = {
   "builder.url"?: string;
   "builder.timeout"?: number;
   "builder.bidDeadline"?: number;
+  "builder.bidStreaming"?: boolean;
   "builder.faultInspectionWindow"?: number;
   "builder.allowedFaults"?: number;
 };
@@ -31,6 +32,7 @@ export function parseArgs(args: ExecutionBuilderArgs): IBeaconNodeOptions["execu
     url: args["builder.url"] ?? defaultExecutionBuilderHttpOpts.url,
     timeout: args["builder.timeout"],
     bidDeadline,
+    bidStreaming: args["builder.bidStreaming"],
     faultInspectionWindow: args["builder.faultInspectionWindow"],
     allowedFaults: args["builder.allowedFaults"],
   };
@@ -66,6 +68,14 @@ export const options: CliCommandOptions<ExecutionBuilderArgs> = {
       "Time in milliseconds builders are given to provide a bid once block production starts. Advertised to builder API endpoints via the `X-Timeout-Ms` header and applied to bids received via p2p. Post-Gloas only",
     type: "number",
     defaultDescription: String(defaultExecutionBuilderHttpOpts.bidDeadline),
+    group: "builder",
+  },
+
+  "builder.bidStreaming": {
+    description:
+      "Enable experimental WebSocket bid streaming from external builders ahead of proposals. Uses `builder.bidDeadline` as the stream auction deadline. Post-Gloas only",
+    type: "boolean",
+    default: defaultExecutionBuilderHttpOpts.bidStreaming,
     group: "builder",
   },
 

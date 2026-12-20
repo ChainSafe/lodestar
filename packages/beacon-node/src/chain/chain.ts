@@ -618,6 +618,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async close(): Promise<void> {
+    this.builderApiClient.close();
     await this.archiveStore.close();
     await this.bls.close();
 

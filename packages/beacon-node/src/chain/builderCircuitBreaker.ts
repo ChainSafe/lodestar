@@ -42,6 +42,11 @@ export class BuilderCircuitBreaker {
     this.modules.logger.info("Builder circuit breaker initialized", {faultInspectionWindow, allowedFaults});
   }
 
+  /** Current breaker state without advancing `lastUpdatedSlot`. */
+  isCurrentlyActive(): boolean {
+    return this.active;
+  }
+
   /** Whether builder bids must be ignored for a block produced at clockSlot */
   isActive(clockSlot: Slot, head: ProtoBlock): boolean {
     this.update(clockSlot, head);

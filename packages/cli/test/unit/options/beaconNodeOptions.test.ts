@@ -106,6 +106,7 @@ describe("options / beaconNodeOptions", () => {
       "builder.url": "http://localhost:8661",
       "builder.timeout": 12000,
       "builder.bidDeadline": 500,
+      "builder.bidStreaming": false,
       "builder.faultInspectionWindow": 32,
       "builder.allowedFaults": 8,
 
@@ -214,6 +215,7 @@ describe("options / beaconNodeOptions", () => {
         url: "http://localhost:8661",
         timeout: 12000,
         bidDeadline: 500,
+        bidStreaming: false,
         faultInspectionWindow: 32,
         allowedFaults: 8,
       },
