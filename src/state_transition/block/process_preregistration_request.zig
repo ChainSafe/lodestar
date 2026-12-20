@@ -6,6 +6,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PendingDeposit = ct.electra.PendingDeposit.Type;
 const pq = @import("../utils/pq.zig");
+const izar = @import("../utils/izar.zig");
 const preregistration = @import("../utils/preregistration.zig");
 
 /// [New in PQ:EIP8205] Preregisters `request.pubkey` with its withdrawal credentials and VRF root,
@@ -20,9 +21,7 @@ pub fn processValidatorPreregistrationRequest(
 ) !void {
     if (try preregistration.count(.validator, state) >= preset.PREREGISTRATIONS_LIMIT) return;
     if (try preregistration.find(.validator, allocator, state, &request.pubkey) != null) return;
-    if (epoch_cache.pubkey_cache.getXmss(io, request.pubkey)) |index| {
-        if (index < try state.validatorsCount()) return;
-    }
+    if (try izar.findXmssValidatorIndex(io, epoch_cache, state, &request.pubkey) != null) return;
     if (try isPendingValidator(state, &request.pubkey)) return;
 
     try preregistration.append(.validator, state, &.{

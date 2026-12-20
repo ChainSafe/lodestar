@@ -10,6 +10,7 @@ const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const preset = @import("preset").preset;
 const processDepositRequest = @import("./process_deposit_request.zig").processDepositRequest;
+const processDepositRequestIzar = @import("./process_deposit_request.zig").processDepositRequestIzar;
 const processValidatorPreregistrationRequest = @import("./process_preregistration_request.zig").processValidatorPreregistrationRequest;
 const processBuilderPreregistrationRequest = @import("./process_preregistration_request.zig").processBuilderPreregistrationRequest;
 const processVoluntaryExitRequest = @import("./process_voluntary_exit_request.zig").processVoluntaryExitRequest;
@@ -183,7 +184,7 @@ pub fn applyParentExecutionPayload(
 
     for (requests.deposits.items, 0..) |*deposit, i| {
         errdefer Diagnostics.fallback(diag, "operation=deposits index={d} parent_slot={d}", .{ i, parent_slot });
-        try processDepositRequest(fork, state, deposit);
+        if (comptime fork.gte(.izar)) try processDepositRequestIzar(allocator, state, deposit) else try processDepositRequest(fork, state, deposit);
     }
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
