@@ -149,6 +149,8 @@ fn configureLeanvm(b: *std.Build, result: zbuild.BuildResult) void {
             .target = target,
             .optimize = xmss_module.optimize orelse .Debug,
             .link_libc = true,
+            // The bindings link it into a shared library
+            .pic = true,
         }),
     });
     xmss_module.addObject(allocator_object);
