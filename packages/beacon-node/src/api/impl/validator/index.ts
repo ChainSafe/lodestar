@@ -32,6 +32,7 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -1721,11 +1722,12 @@ export function getValidatorApi(
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
-      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead
+      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead. The Izar upgrade
+      // redraws the proposers of its epoch, which the last block before it decides, as for the epoch after it
       let dependentRoot = proposerShufflingDecisionRoot(
         opts?.v2 ? config.getForkName(startSlot) : ForkName.phase0,
         state,
-        epoch
+        opts?.v2 && isIzarUpgradeEpoch(config, epoch) ? epoch + 1 : epoch
       );
       const logCtx = {
         epoch,

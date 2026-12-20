@@ -1,7 +1,7 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, isStartSlotOfEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, isIzarUpgradeEpoch, isStartSlotOfEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -195,8 +195,13 @@ export class PtcDutiesService {
     const currentEpoch = computeEpochAtSlot(slot);
     const nextEpoch = currentEpoch + 1;
 
+    // No head before the Izar upgrade names the block that decides its PTC
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (nextEpochDependentRoot && currentDutyDependentRoot !== nextEpochDependentRoot) {
+    if (
+      nextEpochDependentRoot &&
+      !isIzarUpgradeEpoch(this.config, nextEpoch) &&
+      currentDutyDependentRoot !== nextEpochDependentRoot
+    ) {
       this.logger.warn("Potential next epoch PTC duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
@@ -207,9 +212,12 @@ export class PtcDutiesService {
     }
 
     const currentEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch)?.dependentRoot;
-    // The fork epoch PTC depends on the last block of the previous epoch, which is the current duty dependent root
+    // The Gloas and the Izar fork epoch PTC depend on the last block of the previous epoch, which is the current duty
+    // dependent root
     const headCurrentEpochDependentRoot =
-      currentEpoch === this.config.GLOAS_FORK_EPOCH ? currentDutyDependentRoot : previousDutyDependentRoot;
+      currentEpoch === this.config.GLOAS_FORK_EPOCH || isIzarUpgradeEpoch(this.config, currentEpoch)
+        ? currentDutyDependentRoot
+        : previousDutyDependentRoot;
     if (currentEpochDependentRoot && currentEpochDependentRoot !== headCurrentEpochDependentRoot) {
       this.logger.warn("Potential current epoch PTC duties reorg", {
         slot,

@@ -1,4 +1,5 @@
 import {BitArray} from "@chainsafe/ssz";
+import {ChainConfig} from "@lodestar/config";
 import {IForkChoice} from "@lodestar/fork-choice";
 import {
   ForkPostIzar,
@@ -104,6 +105,7 @@ export class IzarAttestationPool {
    * reject the block.
    */
   getAttestationsForBlock(
+    config: Pick<ChainConfig, "IZAR_FORK_EPOCH">,
     forkChoice: IForkChoice,
     state: IBeaconStateView,
     attesterSlashings: AttesterSlashing<ForkPostIzar>[],
@@ -121,7 +123,7 @@ export class IzarAttestationPool {
     const stateSlot = state.slot;
     const stateEpoch = computeEpochAtSlot(stateSlot);
     const groups = this.getCandidateGroups(stateSlot, stateEpoch);
-    const validateAttestationDataFn = getValidateAttestationDataFn(forkChoice, state);
+    const validateAttestationDataFn = getValidateAttestationDataFn(config, forkChoice, state);
     const orbitByEpoch = new Map<number, Set<ValidatorIndex>>();
     const attestations: Attestation<ForkPostIzar>[] = [];
 

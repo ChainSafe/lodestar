@@ -1,7 +1,7 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {BLSPubkey, Epoch, RootHex, Slot} from "@lodestar/types";
 import {sleep, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -213,8 +213,14 @@ export class BlockDutiesService {
     const isPostGloas = isForkPostGloas(this.config.getForkName(slot));
 
     if (isPostGloas) {
-      await this.refetchIfDepRootChanged(currentEpoch, previousDutyDependentRoot);
-      await this.refetchIfDepRootChanged(currentEpoch + 1, currentDutyDependentRoot);
+      // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides
+      await this.refetchIfDepRootChanged(
+        currentEpoch,
+        isIzarUpgradeEpoch(this.config, currentEpoch) ? currentDutyDependentRoot : previousDutyDependentRoot
+      );
+      if (!isIzarUpgradeEpoch(this.config, currentEpoch + 1)) {
+        await this.refetchIfDepRootChanged(currentEpoch + 1, currentDutyDependentRoot);
+      }
     } else {
       await this.refetchIfDepRootChanged(currentEpoch, currentDutyDependentRoot);
       if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(currentEpoch + 1)))) {

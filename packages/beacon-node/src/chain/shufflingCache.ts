@@ -1,5 +1,5 @@
 import {computeCommitteePubkeys, releaseCommitteePubkeys} from "@lodestar/native/committee-pubkeys";
-import {ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
+import {ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   EpochShuffling,
   IBeaconStateView,
@@ -64,8 +64,6 @@ export class ShufflingCache {
   );
 
   private readonly maxEpochs: number;
-  /** Decision roots of the Izar fork epoch whose pre-fork shuffling `processState` replaced */
-  private readonly replacedIzarForkShufflings = new Set<RootHex>();
 
   constructor(
     readonly metrics: Metrics | null = null,
@@ -186,16 +184,6 @@ export class ShufflingCache {
 
     if (!this.has(currentEpoch, state.currentDecisionRoot)) {
       this.set(state.getCurrentShuffling(), state.currentDecisionRoot);
-    } else if (
-      isForkPostIzar(state.forkName) &&
-      state.fork.epoch === currentEpoch &&
-      currentEpoch !== GENESIS_EPOCH &&
-      !this.replacedIzarForkShufflings.has(state.currentDecisionRoot)
-    ) {
-      // The Izar upgrade draws the committees of its fork epoch from the attesting sets, under the decision root that
-      // a pre-fork state cached the shuffling of its active validators with
-      this.replace(state.getCurrentShuffling(), state.currentDecisionRoot);
-      this.replacedIzarForkShufflings.add(state.currentDecisionRoot);
     }
 
     if (!this.has(currentEpoch + 1, state.nextDecisionRoot)) {
@@ -288,19 +276,6 @@ export class ShufflingCache {
     if (this.has(shuffling.epoch, decisionRoot)) {
       this.computeCommitteePubkeys(shuffling, decisionRoot);
     }
-  }
-
-  private replace(shuffling: EpochShuffling, decisionRoot: RootHex): void {
-    const shufflingAtEpoch = this.itemsByDecisionRootByEpoch.getOrDefault(shuffling.epoch);
-    const cacheItem = shufflingAtEpoch.get(decisionRoot);
-    if (cacheItem !== undefined && isShufflingCacheItem(cacheItem)) {
-      if (cacheItem.shuffling.committeePubkeysId !== undefined) {
-        releaseCommitteePubkeys(cacheItem.shuffling.committeePubkeysId);
-        cacheItem.shuffling.committeePubkeysId = undefined;
-      }
-      shufflingAtEpoch.delete(decisionRoot);
-    }
-    this.set(shuffling, decisionRoot);
   }
 
   /**

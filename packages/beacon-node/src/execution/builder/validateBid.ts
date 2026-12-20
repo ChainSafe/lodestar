@@ -157,7 +157,13 @@ export async function validateBuilderApiExecutionPayloadBid(
   const bidEpoch = computeEpochAtSlot(bid.slot);
   const dependentRootHex = (() => {
     try {
-      return getShufflingDependentRoot(chain.forkChoice, bidEpoch, computeEpochAtSlot(parentBlock.slot), parentBlock);
+      return getShufflingDependentRoot(
+        chain.config,
+        chain.forkChoice,
+        bidEpoch,
+        computeEpochAtSlot(parentBlock.slot),
+        parentBlock
+      );
     } catch {
       return null;
     }

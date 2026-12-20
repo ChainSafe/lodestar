@@ -289,6 +289,48 @@ describe("PtcService", () => {
     expect(ptcDutiesService.getDutiesAtSlot(slot + 1)).toEqual([reorgedDuty]);
   });
 
+  it("Should redownload PTC duties of the Izar upgrade epoch when the last block before it is reorged", async () => {
+    const slot = SLOTS_PER_EPOCH;
+    const newDependentRoot = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    const clock = new ClockMock();
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 1,
+    });
+    const duty: routes.validator.PtcDuty = {slot, validatorIndex: 0, pubkey: pubkeys[0]};
+    const reorgedDuty: routes.validator.PtcDuty = {...duty, slot: slot + 1};
+
+    api.validator.getPtcDuties.mockResolvedValue(
+      mockApiResponse({data: [duty], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+    const ptcDutiesService = new PtcDutiesService(
+      config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null
+    );
+    await clock.tickEpochFns(1, controller.signal);
+    expect(ptcDutiesService.getDutiesAtSlot(slot)).toEqual([duty]);
+
+    api.validator.getPtcDuties.mockResolvedValue(
+      mockApiResponse({data: [reorgedDuty], meta: {dependentRoot: newDependentRoot, executionOptimistic: false}})
+    );
+    await ptcDutiesService["onNewHead"]({
+      slot,
+      head: newDependentRoot,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: newDependentRoot,
+    });
+
+    expect(ptcDutiesService.getDutiesAtSlot(slot + 1)).toEqual([reorgedDuty]);
+  });
+
   it("Should not poll PTC duties before the first Gloas epoch", async () => {
     const clock = new ClockMock();
     const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 1});
