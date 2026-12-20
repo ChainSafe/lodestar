@@ -4,7 +4,6 @@ import * as validator from "@lodestar/validator";
 import {SignerType} from "@lodestar/validator";
 import type {IValidatorCliArgs} from "../../../src/cmds/validator/options.js";
 import {getSignersFromArgs} from "../../../src/cmds/validator/signers/index.js";
-import {voluntaryExit} from "../../../src/cmds/validator/voluntaryExit.js";
 import type {GlobalArgs} from "../../../src/options/index.js";
 import {getMockedLogger} from "../../utils/loggerMock.js";
 
@@ -36,14 +35,6 @@ describe("getSignersFromArgs / external signer fetch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
-
-  it.each([{yes: true}, {saveExitsPath: "unused"}])(
-    "requires explicit pubkeys before signing unattended exits from multiple sources %o",
-    async (options) => {
-      const exitArgs = {...baseArgs, ...options, beaconNodes: [], interopIndexes: [0]};
-      await expect(voluntaryExit.handler?.(exitArgs)).rejects.toThrow("Specify --pubkeys");
-    }
-  );
 
   it("combines interop keys with fetched keys", async () => {
     externalSignerGetKeysMock.mockResolvedValueOnce([pubkeyHex(1)]).mockResolvedValueOnce([]);

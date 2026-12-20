@@ -15,15 +15,6 @@ import {importKeystoreDefinitionsFromExternalDir, readPassphraseOrPrompt} from "
 
 const KEYSTORE_IMPORT_PROGRESS_MS = 10000;
 
-export function countExplicitSignerSources(args: IValidatorCliArgs): number {
-  return [
-    args.interopIndexes,
-    args.fromMnemonic,
-    args.importKeystores,
-    args["externalSigner.pubkeys"] || args["externalSigner.fetch"],
-  ].filter(Boolean).length;
-}
-
 /**
  * Options processing hierarchy
  * - Combine all explicitly selected sources, even if one returns no validators.
@@ -51,7 +42,11 @@ export async function getSignersFromArgs(
 ): Promise<Signer[]> {
   const accountPaths = getAccountPaths(args, network);
 
-  const persisted = countExplicitSignerSources(args) === 0 ? new PersistedKeysBackend(accountPaths) : undefined;
+  const useRemote = Boolean(args["externalSigner.pubkeys"] || args["externalSigner.fetch"]);
+  const persisted =
+    args.interopIndexes || args.fromMnemonic || args.importKeystores || useRemote
+      ? undefined
+      : new PersistedKeysBackend(accountPaths);
   const signers: Signer[] = [];
   const sources = new Map<string, {source: string; url?: string; warned?: boolean}>();
 
@@ -144,7 +139,7 @@ export async function getSignersFromArgs(
     }
   }
 
-  if (args["externalSigner.pubkeys"] || args["externalSigner.fetch"]) {
+  if (useRemote) {
     for (const signer of await getRemoteSigners(args)) {
       addSigner(signer, args["externalSigner.pubkeys"] ? "--externalSigner.pubkeys" : "--externalSigner.fetch");
     }

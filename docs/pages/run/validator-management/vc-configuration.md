@@ -72,7 +72,8 @@ Every selected source contributes validators. Lodestar warns and loads a key onc
 If several sources contain the same public key, startup fails and reports the conflicting key.
 This includes a key returned by two external signers. Keep only the intended definition for each key.
 Use `validator list` with the same configuration to check the full set before starting or performing a voluntary exit.
-When combining explicit sources, specify `--pubkeys` for `validator voluntary-exit` with `--yes` or `--saveExitsPath`.
+Without `--pubkeys`, `validator voluntary-exit` selects all loaded validators across all sources.
+`--yes` skips confirmation. `--saveExitsPath` saves signed exits without prompting or submitting them.
 :::
 
 ### Configuring the fee recipient address
