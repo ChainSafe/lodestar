@@ -6,6 +6,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
+const izar = @import("../utils/izar.zig");
 const isActiveValidatorView = @import("../utils/validator.zig").isActiveValidatorView;
 const getPendingBalanceToWithdraw = @import("../utils/validator.zig").getPendingBalanceToWithdraw;
 const initiateValidatorExit = @import("./initiate_validator_exit.zig").initiateValidatorExit;
@@ -21,9 +22,9 @@ pub fn processVoluntaryExitRequest(
     request: *const ct.izar.VoluntaryExitRequest.Type,
     diag: ?*Diagnostics,
 ) !void {
-    const index = epoch_cache.pubkey_cache.getXmss(io, request.pubkey) orelse return;
+    // The record must hold the key: the index of a key is whichever branch added it last
+    const index = try izar.findXmssValidatorIndex(io, epoch_cache, state, &request.pubkey) orelse return;
     var validators = try state.validators();
-    if (index >= try validators.length()) return;
     var validator = try validators.get(@intCast(index));
 
     const current_epoch = epoch_cache.epoch;

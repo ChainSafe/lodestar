@@ -20,7 +20,7 @@ import {ChainEventEmitter} from "../../chain/emitter.js";
 import {IBeaconChain} from "../../chain/interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
-import {verifyXmssSignatureSet} from "../../chain/xmss.js";
+import {hasValidatorPubkey, verifyXmssSignatureSet} from "../../chain/xmss.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
 import {prettyPrintPeerIdStr} from "../../network/util.js";
@@ -306,7 +306,7 @@ export async function fetchAndValidateBlock({
       blockRoot: blockRootHex,
     });
   }
-  if (proposerIndex >= chain.pubkeyCache.size) {
+  if (!hasValidatorPubkey(chain.pubkeyCache, proposerIndex)) {
     throw new DownloadByRootError({
       code: DownloadByRootErrorCode.UNKNOWN_PROPOSER,
       peer: prettyPrintPeerIdStr(peerIdStr),

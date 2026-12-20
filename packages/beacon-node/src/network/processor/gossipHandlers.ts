@@ -97,6 +97,7 @@ import {validateLightClientOptimisticUpdate} from "../../chain/validation/lightC
 import {validateGossipPayloadAttestationMessage} from "../../chain/validation/payloadAttestationMessage.js";
 import {validateGossipProposerPreferences} from "../../chain/validation/proposerPreferences.js";
 import {OpSource} from "../../chain/validatorMonitor.js";
+import {hasValidatorPubkey} from "../../chain/xmss.js";
 import {Metrics} from "../../metrics/index.js";
 import {getBlobKzgCommitments, getDataColumnSidecarSlot} from "../../util/dataColumns.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
@@ -285,7 +286,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           const proposerIndex = signedBlock.message.proposerIndex;
           // An active proposer missing from the cache comes from a branch that finalized validators this node never
           // processed, range sync recovers that branch from peer status
-          if (proposerIndex >= chain.pubkeyCache.size) {
+          if (!hasValidatorPubkey(chain.pubkeyCache, proposerIndex)) {
             throw new BlockGossipError(GossipAction.REJECT, {
               code: BlockErrorCode.UNKNOWN_PROPOSER,
               slot,

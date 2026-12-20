@@ -1,6 +1,13 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {xmssVerify, xmssVerifyBatch} from "@lodestar/native/xmss";
-import {XMSS_DEPOSIT_PREFIX_LENGTH, XMSS_MESSAGE_SIZE, XMSS_PUBKEY_SIZE, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
+import {
+  ForkName,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+  XMSS_MESSAGE_SIZE,
+  XMSS_PUBKEY_SIZE,
+  XMSS_SIGNATURE_SIZE,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {IBeaconStateView, ISignatureSet, SignatureSetType, isStatePostIzar} from "@lodestar/state-transition";
 import {Root, ValidatorIndex} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
@@ -79,6 +86,29 @@ function toXmssPubkey(pubkey: Uint8Array): Uint8Array | null {
 export function getXmssPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): Uint8Array | null {
   const pubkey = pubkeyCache.getPubkeyBytes(index);
   return (pubkey ? toXmssPubkey(pubkey) : null) ?? xmssPubkeyIndex.get(index);
+}
+
+/**
+ * The 48-byte key that names validator `index` at `fork`: its BLS key, or from Izar its leanXMSS key in deposit form.
+ * The pubkey cache has no BLS key of a validator that joined after the fork, nor of any validator on a node started
+ * from an Izar state.
+ */
+export function getValidatorPubkeyAtFork(pubkeyCache: PubkeyCache, fork: ForkName, index: ValidatorIndex): Uint8Array {
+  if (!isForkPostIzar(fork)) {
+    return pubkeyCache.getPubkeyBytesOrThrow(index);
+  }
+  const xmssPubkey = getXmssPubkey(pubkeyCache, index);
+  if (xmssPubkey === null) {
+    throw Error(`No leanXMSS key of validator index ${index}`);
+  }
+  const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE);
+  pubkey.set(xmssPubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
+  return pubkey;
+}
+
+/** Whether a validator `index` is known, by its BLS key or, from Izar, its leanXMSS key */
+export function hasValidatorPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): boolean {
+  return index < pubkeyCache.size || getXmssPubkey(pubkeyCache, index) !== null;
 }
 
 /**
