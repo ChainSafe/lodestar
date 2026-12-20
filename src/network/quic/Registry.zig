@@ -16,10 +16,10 @@ positions: []u16,
 /// One key per live connection: its earliest QUIC timer, handshake limit, keep-alive or
 /// deferred close, in monotonic nanoseconds.
 timers: DeadlineHeap,
-pending: index_list.List = .{},
-dirty: index_list.List = .{},
-events: index_list.List = .{},
-released: index_list.List = .{},
+pending: index_list.LinkedList(Connection, .pending_link) = .{},
+dirty: index_list.LinkedList(Connection, .dirty_link) = .{},
+events: index_list.LinkedList(Connection, .event_link) = .{},
+released: index_list.LinkedList(Connection, .release_link) = .{},
 active_len: u16 = 0,
 handshaking: u16 = 0,
 dialing: u16 = 0,
@@ -128,10 +128,10 @@ pub fn retire(self: *Registry, index: u16) void {
 fn unlink(self: *Registry, index: u16) void {
     assert(index < self.slots.len);
     const slot = &self.slots[index];
-    if (slot.pending_link.linked) self.pending.remove(self.slots, "pending_link", index);
-    if (slot.dirty_link.linked) self.dirty.remove(self.slots, "dirty_link", index);
-    if (slot.event_link.linked) self.events.remove(self.slots, "event_link", index);
-    if (slot.release_link.linked) self.released.remove(self.slots, "release_link", index);
+    if (slot.pending_link.linked) self.pending.remove(self.slots, index);
+    if (slot.dirty_link.linked) self.dirty.remove(self.slots, index);
+    if (slot.event_link.linked) self.events.remove(self.slots, index);
+    if (slot.release_link.linked) self.released.remove(self.slots, index);
     self.timers.clear(index);
 }
 

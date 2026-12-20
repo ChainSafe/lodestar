@@ -32,7 +32,7 @@ const no_session = std.math.maxInt(u16);
 pub const Sessions = struct {
     rows: []Session,
     /// Sessions that can make progress now (see `Session.wants`), in the order they became ready.
-    ready: index_list.List = .{},
+    ready: index_list.LinkedList(Session, .ready_link) = .{},
     /// Active sessions keyed on their earliest IO deadline or outbound retry, in ms.
     deadlines: DeadlineHeap,
     /// Per engine connection index, the session on that connection or `no_session`.
@@ -157,7 +157,7 @@ pub const Sessions = struct {
         row.in_stream = null;
         assert(self.by_connection[row.conn.index] == index);
         self.by_connection[row.conn.index] = no_session;
-        if (row.ready_link.linked) self.ready.remove(self.rows, "ready_link", index);
+        if (row.ready_link.linked) self.ready.remove(self.rows, index);
         self.deadlines.clear(index);
     }
 
@@ -174,7 +174,7 @@ pub const Sessions = struct {
     /// Queues the session for service. Idempotent.
     pub fn markReady(self: *Sessions, index: u16) void {
         assert(self.rows[index].active);
-        _ = self.ready.insert(self.rows, "ready_link", index);
+        _ = self.ready.insert(self.rows, index);
     }
 
     /// Brings the session's scheduling in line with its state: it joins the ready list when it
@@ -193,7 +193,7 @@ pub const Sessions = struct {
     pub fn serviced(self: *Sessions, index: u16, options: *const Options) void {
         const row = &self.rows[index];
         if (!row.active) return;
-        if (row.ready_link.linked and !row.wants()) self.ready.remove(self.rows, "ready_link", index);
+        if (row.ready_link.linked and !row.wants()) self.ready.remove(self.rows, index);
         self.settle(index, options);
     }
 

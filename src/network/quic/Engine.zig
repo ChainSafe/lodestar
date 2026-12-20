@@ -525,8 +525,8 @@ pub fn pollEvents(self: *Engine, events: []Event) usize {
         assert(slot.state != .free);
         count += slot.drainEvents(self.toHandle(index), events[count..]);
         if (slot.hasEvents()) break;
-        self.registry.events.remove(slots, "event_link", index);
-        if (slot.close_event == .reported) _ = self.registry.released.insert(slots, "release_link", index);
+        self.registry.events.remove(slots, index);
+        if (slot.close_event == .reported) _ = self.registry.released.insert(slots, index);
     }
     assert(count <= events.len);
     if (self.stream_capture) |capture| for (events[0..count]) |event| switch (event) {
@@ -722,7 +722,7 @@ pub fn advance(self: *Engine, now: Now) void {
         self.rekey(index, now);
         self.noteEvents(index);
         // Keep it linked through refresh so establishment cannot enqueue it twice.
-        if (slot.pending_link.linked) registry.pending.remove(slots, "pending_link", index);
+        if (slot.pending_link.linked) registry.pending.remove(slots, index);
     }
 }
 
@@ -754,9 +754,9 @@ pub fn sent(self: *Engine, index: u16, now: Now, drained: bool) void {
     const slots = self.registry.slots;
     const slot = &slots[index];
     if (slot.dirty_link.linked) {
-        self.registry.dirty.remove(slots, "dirty_link", index);
+        self.registry.dirty.remove(slots, index);
         const live = slot.state == .handshaking or slot.state == .established;
-        if (!drained and live) self.registry.dirty.append(slots, "dirty_link", index);
+        if (!drained and live) self.registry.dirty.append(slots, index);
     }
     self.rekey(index, now);
     self.noteEvents(index);
@@ -818,7 +818,7 @@ pub fn releasesPending(self: *const Engine) bool {
 pub fn releaseReported(self: *Engine) void {
     const slots = self.registry.slots;
     var released: usize = 0;
-    while (self.registry.released.pop(slots, "release_link")) |row| : (released += 1) {
+    while (self.registry.released.pop(slots)) |row| : (released += 1) {
         assert(released < slots.len);
         const index: u16 = @intCast(row);
         const slot = &slots[index];
@@ -860,13 +860,13 @@ fn rekey(self: *Engine, index: u16, now: Now) void {
 }
 
 fn markPending(self: *Engine, index: u16) void {
-    _ = self.registry.pending.insert(self.registry.slots, "pending_link", index);
+    _ = self.registry.pending.insert(self.registry.slots, index);
 }
 
 fn markDirty(self: *Engine, index: u16) void {
     const slot = &self.registry.slots[index];
     assert(slot.state == .handshaking or slot.state == .established);
-    _ = self.registry.dirty.insert(self.registry.slots, "dirty_link", index);
+    _ = self.registry.dirty.insert(self.registry.slots, index);
 }
 
 fn markLiveDirty(self: *Engine, index: u16) void {
@@ -878,10 +878,10 @@ fn noteEvents(self: *Engine, index: u16) void {
     const slot = &self.registry.slots[index];
     if (slot.state == .free) return;
     if (slot.hasEvents()) {
-        _ = self.registry.events.insert(self.registry.slots, "event_link", index);
+        _ = self.registry.events.insert(self.registry.slots, index);
     } else if (slot.event_link.linked) {
         // Retiring a routed stream can remove its last undelivered readiness event.
-        self.registry.events.remove(self.registry.slots, "event_link", index);
+        self.registry.events.remove(self.registry.slots, index);
     }
 }
 
@@ -1039,8 +1039,8 @@ fn markClosed(self: *Engine, index: u16, reason: CloseReason) void {
     slot.markClosed(reason);
     self.registry.removeRoute(index);
     const slots = self.registry.slots;
-    if (slot.pending_link.linked) self.registry.pending.remove(slots, "pending_link", index);
-    if (slot.dirty_link.linked) self.registry.dirty.remove(slots, "dirty_link", index);
+    if (slot.pending_link.linked) self.registry.pending.remove(slots, index);
+    if (slot.dirty_link.linked) self.registry.dirty.remove(slots, index);
     self.registry.timers.clear(index);
     self.noteEvents(index);
     assert(self.registry.dialing <= self.registry.outbound);
