@@ -21,6 +21,7 @@ import {
   PUSH_PEERS,
   REQUEST_DELAY_MS,
   TICK_INTERVAL_MS,
+  aggregateKeyOf,
   requestRefreshMs,
 } from "../../../../src/network/waggle/aggregateDissemination.js";
 import {ClockStatic} from "../../../utils/clock.js";
@@ -307,6 +308,33 @@ describe("network / waggle / AggregateDissemination", () => {
     vi.advanceTimersByTime(60_000);
     expect(receiver.incomplete).toHaveLength(0);
     expect(origin.incomplete).toHaveLength(0);
+  });
+
+  it("an expired aggregate is forgotten by the key its header was validated under", () => {
+    const origin = node();
+    const receiver = node();
+    const [originPeer, receiverPeer] = peers;
+    origin.engine.publishLocalAggregate(signedHeader, proof);
+
+    const announcement = origin.engine.getMetadata(objectId, receiverPeer) as Uint8Array;
+    receiver.engine.onMetadata({from: originPeer, objectId, metadata: announcement});
+    receiver.engine.onPeerMetadata({from: originPeer, objectId, metadata: announcement});
+    vi.advanceTimersByTime(REQUEST_DELAY_MS + TICK_INTERVAL_MS);
+    origin.engine.onPeerMetadata({
+      from: receiverPeer,
+      objectId,
+      metadata: receiver.engine.getMetadata(objectId, originPeer) as Uint8Array,
+    });
+    const served = origin.engine.getPieces(objectId, undefined, receiverPeer) as {pieces: Uint8Array};
+    receiver.engine.onPieces({from: originPeer, objectId, pieces: served.pieces});
+    expect(receiver.callbacks.validateHeader).toHaveBeenCalledOnce();
+    const [[validatedKey]] = receiver.callbacks.validateHeader.mock.calls;
+
+    vi.advanceTimersByTime(60_000);
+    expect(receiver.callbacks.forget).toHaveBeenCalledOnce();
+    const [[forgottenObjectId]] = receiver.callbacks.forget.mock.calls;
+    // Eth2Waggle drops the engine of the aggregate from its lookup by this key
+    expect(aggregateKeyOf(forgottenObjectId)).toBe(validatedKey);
   });
 
   it("two peers that announced the same chunks are asked for different ones", () => {

@@ -20,6 +20,7 @@ import {
   AggregateDisseminationCallbacks,
   AggregateKey,
   PUSH_PEERS,
+  aggregateKeyOf,
   maxPieceLength,
 } from "./aggregateDissemination.js";
 
@@ -166,6 +167,8 @@ export class Eth2Waggle {
         });
       },
       forget: (objectId) => {
+        // The engine no longer tracks the aggregate, nothing waits for a verdict on its header
+        this.engineByAggregate.delete(aggregateKeyOf(objectId));
         this.waggle.forget(topic, objectId);
       },
       peerCount: () => this.waggle.getSubscribers(topic).length,
@@ -207,6 +210,9 @@ export class Eth2Waggle {
 
     engine.stop();
     this.engines.delete(topic);
+    for (const [key, keyEngine] of this.engineByAggregate) {
+      if (keyEngine === engine) this.engineByAggregate.delete(key);
+    }
     await this.waggle.unsubscribe(topic);
     this.logger.info("Unsubscribed waggle aggregate topic", {topic});
   }
