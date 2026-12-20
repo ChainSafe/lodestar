@@ -25,9 +25,9 @@ export function pollExternalSignerPubkeys(
   opts?: ExternalSignerOptions
 ): void {
   const externalSigner = opts ?? {};
-  const externalSignerUrls = externalSigner.urls ?? [];
+  const externalSignerUrls = new Set(externalSigner.urls);
 
-  if (externalSignerUrls.length === 0 || !externalSigner.fetch) {
+  if (externalSignerUrls.size === 0 || !externalSigner.fetch) {
     return; // Disabled
   }
 
@@ -46,6 +46,12 @@ export function pollExternalSignerPubkeys(
 
       const localPubkeysSet = new Set(localPubkeys);
       const externalPubkeysSet = new Set(externalPubkeys.map((key) => key.toLowerCase()));
+      if (externalPubkeysSet.size < externalPubkeys.length) {
+        logger.warn("External signer returned duplicate public keys", {
+          url: printableUrl,
+          duplicates: externalPubkeys.length - externalPubkeysSet.size,
+        });
+      }
       for (const pubkey of externalPubkeysSet) {
         if (localPubkeysSet.has(pubkey)) {
           continue;

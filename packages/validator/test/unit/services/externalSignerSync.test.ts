@@ -148,11 +148,38 @@ describe("External signer sync", () => {
 
     expect(validatorStore.votingPubkeys()).toEqual(pubkeys.slice(0, 2));
     expect(validatorStore.getSigner(pubkeys[0])?.type).toBe(SignerType.Local);
-    expect(logger.warn).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith("External signer returned duplicate public keys", {
+      url: externalSignerUrl,
+      duplicates: 1,
+    });
+    expect(logger.warn).toHaveBeenCalledWith("Skipping remote key already registered by another signer", {
+      pubkey: pubkeys[0],
+      url: externalSignerUrl,
+    });
     expect(logger.info).toHaveBeenCalledExactlyOnceWith("Added remote signer", {
       pubkey: pubkeys[1],
       url: externalSignerUrl,
     });
+  });
+
+  it("warns once per poll if an existing signer repeats a key with different hex casing", async () => {
+    const pubkey = pubkeys[0];
+    const url = "https://user:password@signer:9000/token";
+    await validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
+    const logger = {...loggerVc, info: vi.fn(), warn: vi.fn()};
+    externalSignerGetKeysStub.mockClear().mockResolvedValueOnce([pubkey, `0x${pubkey.slice(2).toUpperCase()}`, pubkey]);
+
+    pollExternalSignerPubkeys(config, logger, controller.signal, validatorStore, {...opts, urls: [url, url]});
+    await waitForFetchInterval();
+
+    expect(externalSignerGetKeysStub).toHaveBeenCalledExactlyOnceWith(url);
+    expect(validatorStore.votingPubkeys()).toEqual([pubkey]);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("External signer returned duplicate public keys", {
+      url: "https://signer:9000",
+      duplicates: 2,
+    });
+    expect(logger.info).not.toHaveBeenCalled();
   });
 
   it("should not remove remote signer with a different url as configured external signer", async () => {
