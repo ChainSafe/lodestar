@@ -139,7 +139,7 @@ pub fn computeEpochShufflingForFork(
     return EpochShuffling.init(allocator, io, seed, epoch, active_indices, committeeCountOf(config, fork, epoch));
 }
 
-/// The most committees a slot of `fork` can have. From PQ a slot has fewer, larger committees.
+/// The most committees a slot of `fork` can have. From Izar a slot has fewer, larger committees.
 pub fn maxCommitteesPerSlot(fork: ForkSeq) usize {
     return if (fork.gte(.izar)) preset.MAX_COMMITTEES_PER_SLOT_PQ else preset.MAX_COMMITTEES_PER_SLOT;
 }

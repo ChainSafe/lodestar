@@ -51,7 +51,7 @@ export type Eth2WaggleModules = {
 };
 
 /**
- * The waggle side of the aggregate topic: from the pq fork the `beacon_aggregate_and_proof`
+ * The waggle side of the aggregate topic: from the Izar fork the `beacon_aggregate_and_proof`
  * gossipsub topic is replaced by a waggle topic of the same name, carrying aggregates as a signed
  * header and the chunks of their proof. One dissemination engine runs per fork digest.
  */

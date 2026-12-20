@@ -49,7 +49,7 @@ async function validatePayloadAttestationMessage(
   }
 
   // [Modified in PQ:EIP8558]
-  // [REJECT] The payload attestation's slot is at or after the PQ fork
+  // [REJECT] The payload attestation's slot is at or after the Izar fork
   if (isIzarMessage && computeEpochAtSlot(data.slot) < chain.config.IZAR_FORK_EPOCH) {
     throw new PayloadAttestationError(GossipAction.REJECT, {
       code: PayloadAttestationErrorCode.PRE_IZAR_SLOT,

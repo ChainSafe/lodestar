@@ -107,7 +107,7 @@ const MERGE_TIME_SLACK_MS = 500;
 const SLOTS_PER_EPOCH_SQRT = intSqrt(SLOTS_PER_EPOCH);
 
 /**
- * Attestations from the pq fork on. An attestation carries no signature, so aggregating is
+ * Attestations from the Izar fork on. An attestation carries no signature, so aggregating is
  * proving: this pool keeps the leanXMSS signatures of single attestations and the proofs of
  * aggregates, proves a committee's signatures for an aggregator, and merges proofs into the one a
  * block carries.
