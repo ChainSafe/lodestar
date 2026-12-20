@@ -387,4 +387,43 @@ describe("ProposalPreferencesService", () => {
     expect(api.validator.submitProposerPreferences).toHaveBeenCalledOnce();
     expect(api.validator.submitBuilderPreferences).toHaveBeenCalledOnce();
   });
+
+  it("submits the preferences of each fork in its own request", async () => {
+    const config = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 1});
+    const store = await initValidatorStore(secretKeys, api, config, {
+      defaultConfig: {builder: {builders: [{url: builderUrl}]}},
+      proposerConfig: {},
+    });
+    const gloasSlot = SLOTS_PER_EPOCH - 2;
+    const hezeSlot = SLOTS_PER_EPOCH + 2;
+    blockDutiesService.getProposersAtEpoch.mockImplementation((epoch) => ({
+      dependentRoot,
+      data: [{slot: epoch === 0 ? gloasSlot : hezeSlot, validatorIndex: epoch, pubkey: twoDuties[epoch].pubkey}],
+    }));
+    startService(config, store);
+
+    await clock.tickSlotFns(SLOTS_PER_EPOCH / 2, controller.signal);
+    expect(api.validator.submitProposerPreferences).toHaveBeenCalledTimes(2);
+    expect(
+      api.validator.submitProposerPreferences.mock.calls.map(([{signedProposerPreferences}]) =>
+        signedProposerPreferences.map((signed) => signed.message.proposalSlot)
+      )
+    ).toEqual([[gloasSlot], [hezeSlot]]);
+  });
+
+  it("does not sign preferences of the Izar upgrade epoch, whose proposers the upgrade draws again", async () => {
+    const config = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1});
+    const store = await initValidatorStore(secretKeys, api, config, {
+      defaultConfig: {builder: {builders: [{url: builderUrl}]}},
+      proposerConfig: {},
+    });
+    const signSpy = vi.spyOn(store, "signProposerPreferences");
+    mockDuties(1, dependentRoot, [{slot: SLOTS_PER_EPOCH + 2, validatorIndex: 0, pubkey: duties[0].pubkey}]);
+    startService(config, store);
+
+    await clock.tickSlotFns(SLOTS_PER_EPOCH / 2, controller.signal);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
+    expect(signSpy).not.toHaveBeenCalled();
+    expect(api.validator.submitProposerPreferences).not.toHaveBeenCalled();
+  });
 });

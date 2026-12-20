@@ -1,7 +1,7 @@
 import {ApiClient, ApiError, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {ForkName, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
+import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, gloas} from "@lodestar/types";
 import {fromHex, toHex, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -155,6 +155,9 @@ export class ProposalPreferencesService {
       for (const duty of dutiesAtEpoch.data) {
         if (duty.slot <= slot) continue;
         if (!isForkPostGloas(this.config.getForkName(duty.slot))) continue;
+        // [New in PQ:EIP8558] The upgrade draws the proposers of the Izar upgrade epoch again, preferences for it are
+        // ignored
+        if (isIzarUpgradeEpoch(this.config, epoch)) continue;
 
         proposals.push({duty, submission});
       }
@@ -193,10 +196,27 @@ export class ProposalPreferencesService {
       }
     }
 
-    if (signedProposerPreferences.length === 0) {
-      return;
+    // One request per fork: its version names the type of every preference in it
+    const batches = new Map<ForkName, {signed: gloas.SignedProposerPreferences[]; pending: PendingSubmission[]}>();
+    signedProposerPreferences.forEach((signed, i) => {
+      const fork = this.config.getForkName(signed.message.proposalSlot);
+      let batch = batches.get(fork);
+      if (batch === undefined) {
+        batch = {signed: [], pending: []};
+        batches.set(fork, batch);
+      }
+      batch.signed.push(signed);
+      batch.pending.push(pending[i]);
+    });
+    for (const batch of batches.values()) {
+      await this.submitProposerPreferencesBatch(batch.signed, batch.pending);
     }
+  }
 
+  private async submitProposerPreferencesBatch(
+    signedProposerPreferences: gloas.SignedProposerPreferences[],
+    pending: PendingSubmission[]
+  ): Promise<void> {
     try {
       (await this.api.validator.submitProposerPreferences({signedProposerPreferences})).assertOk();
       // Only mark as submitted after the API call succeeds; a thrown error leaves the

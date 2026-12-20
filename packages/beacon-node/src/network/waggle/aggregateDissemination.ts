@@ -287,7 +287,7 @@ export class AggregateDissemination {
    * announce still hears from us, so its push phase does not push us chunks we already hold.
    */
   getMetadata = (objectId: Uint8Array, peer?: PeerId): Uint8Array | undefined => {
-    const aggregate = this.tracked.get(keyOfBytes(objectId));
+    const aggregate = this.tracked.get(aggregateKeyOf(objectId));
     if (aggregate == null || aggregate.invalid) {
       return undefined;
     }
@@ -327,7 +327,7 @@ export class AggregateDissemination {
     _remoteMetadata: Uint8Array | undefined,
     peer: PeerId
   ): {pieces: Uint8Array; remoteMetadataAfter?: Uint8Array} | undefined => {
-    const aggregate = this.tracked.get(keyOfBytes(objectId));
+    const aggregate = this.tracked.get(aggregateKeyOf(objectId));
     if (
       aggregate == null ||
       aggregate.invalid ||
@@ -388,7 +388,7 @@ export class AggregateDissemination {
     metadata?: Uint8Array;
   }): {verdict: "accept" | "ignore" | "reject"; gainedPieces: boolean; senderMetadata?: Uint8Array} => {
     const from = evt.from.toString();
-    const key = keyOfBytes(evt.objectId);
+    const key = aggregateKeyOf(evt.objectId);
     let aggregate = this.tracked.get(key);
     if (aggregate == null) {
       let id: izar.AggregateId;
@@ -496,7 +496,7 @@ export class AggregateDissemination {
       return "ignore";
     }
 
-    const key = keyOfBytes(evt.objectId);
+    const key = aggregateKeyOf(evt.objectId);
     if (!this.tracked.has(key) && this.holdsOtherHeaderFor(id)) {
       return "ignore";
     }
@@ -507,7 +507,7 @@ export class AggregateDissemination {
 
   /** A peer told us what it holds of a tracked aggregate, and what it asks us for */
   onPeerMetadata = (evt: {from: PeerId; objectId: Uint8Array; metadata: Uint8Array}): "track" | "ignore" | "reject" => {
-    const aggregate = this.tracked.get(keyOfBytes(evt.objectId));
+    const aggregate = this.tracked.get(aggregateKeyOf(evt.objectId));
     if (aggregate == null) {
       this.callbacks.forget(evt.objectId);
       return "ignore";
@@ -911,7 +911,8 @@ export function keyOf(id: izar.AggregateId): AggregateKey {
   return toHex(ssz.izar.AggregateId.serialize(id));
 }
 
-function keyOfBytes(objectId: Uint8Array): AggregateKey {
+/** The key of an aggregate by its waggle object id */
+export function aggregateKeyOf(objectId: Uint8Array): AggregateKey {
   return toHex(objectId);
 }
 
