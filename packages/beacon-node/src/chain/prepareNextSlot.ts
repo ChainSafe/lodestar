@@ -24,6 +24,7 @@ import {
   StateHashTreeRootSource,
   computeEpochAtSlot,
   computeTimeAtSlot,
+  isIzarUpgradeEpoch,
   isStatePostBellatrix,
   isStatePostFulu,
   isStatePostGloas,
@@ -192,8 +193,12 @@ export class PrepareNextSlotScheduler {
       if (isForkPostBellatrix(fork)) {
         let preparedState: IBeaconStateView | undefined;
 
+        // The Izar upgrade redraws the proposers of its epoch, a head state from before it does not know them
+        const headKnowsProposer = !(
+          isIzarUpgradeEpoch(this.config, prepareEpoch) && computeEpochAtSlot(headSlot) < prepareEpoch
+        );
         const getProposerIndex = async (): Promise<ValidatorIndex> => {
-          if (isForkPostFulu(fork)) {
+          if (isForkPostFulu(fork) && headKnowsProposer) {
             // getBeaconProposer covers the current + next epoch; should not throw
             // PROPOSER_EPOCH_MISMATCH here due to the PREPARE_EPOCH_LIMIT check above.
             return this.chain.getHeadState().getBeaconProposer(prepareSlot);
