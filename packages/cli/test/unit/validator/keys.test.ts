@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {afterEach, describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import {importKeystoreDefinitionsFromExternalDir} from "../../../src/cmds/validator/signers/importExternalKeystores.js";
 
 describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () => {
@@ -25,7 +25,7 @@ describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () =>
     }
 
     const password = "12345678";
-    const definitions = importKeystoreDefinitionsFromExternalDir({keystoresPath: [tmpDir], password});
+    const definitions = importKeystoreDefinitionsFromExternalDir({keystoresPath: [tmpDir], password, logger: console});
 
     expect(definitions.map((def) => def.keystorePath).sort()).toEqual(toReadFilepaths.sort());
   });
@@ -34,12 +34,18 @@ describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () =>
     tmpDir = fs.mkdtempSync("cli-keystores-import-test");
     const keystorePath = inTmp("keystore.json");
     fs.writeFileSync(keystorePath, "{}");
+    const logger = {warn: vi.fn()};
 
     const definitions = importKeystoreDefinitionsFromExternalDir({
       keystoresPath: [tmpDir, keystorePath],
       password: "test",
+      logger,
     });
     expect(definitions).toEqual([{keystorePath, password: "test"}]);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("Ignoring duplicate keystore paths", {
+      source: "--importKeystores",
+      duplicates: 1,
+    });
   });
 
   function inTmp(filepath: string): string {

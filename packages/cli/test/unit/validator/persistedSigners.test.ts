@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import tmp from "tmp";
 import {beforeEach, describe, expect, it, onTestFinished} from "vitest";
@@ -25,6 +26,7 @@ describe("getSignersFromArgs / validator key sources", () => {
   let passwordPath: string;
 
   beforeEach(async () => {
+    opts.logger.warn.mockClear();
     const dir = tmp.dirSync({unsafeCleanup: true});
     onTestFinished(() => dir.removeCallback());
     args = {network, dataDir: dir.name, disableKeystoresThreadPool: true} as IValidatorCliArgs & GlobalArgs;
@@ -83,6 +85,27 @@ describe("getSignersFromArgs / validator key sources", () => {
       expect.arrayContaining([localPubkey, interopSecretKey(1).toPublicKey().toHex(), remote])
     );
     expect(new Set(signers.map(getSignerPubkeyHex)).size).toBe(4);
+    expect(opts.logger.warn).toHaveBeenCalledTimes(3);
+    expect(opts.logger.warn.mock.calls.map(([, context]) => context)).toEqual([
+      expect.objectContaining({source: "--interopIndexes"}),
+      expect.objectContaining({source: "--fromMnemonic"}),
+      {source: "--externalSigner.pubkeys", pubkey: remote, url: "https://signer:9000"},
+    ]);
+  });
+
+  it("warns and loads a key only once when two imported files contain it", async () => {
+    const copy = path.join(path.dirname(keystorePath), "copy.json");
+    fs.copyFileSync(keystorePath, copy);
+    onTestFinished(() => unlockFilepath(copy));
+    args.importKeystores = [keystorePath, copy];
+    args.importKeystoresPassword = passwordPath;
+
+    const signers = await getSignersFromArgs(args, network, opts);
+    expect(signers.map(getSignerPubkeyHex)).toEqual([localPubkey]);
+    expect(opts.logger.warn).toHaveBeenCalledExactlyOnceWith("Ignoring duplicate validator key", {
+      source: "--importKeystores",
+      pubkey: localPubkey,
+    });
   });
 
   it("checks imported keystores against explicitly configured remote keys", async () => {

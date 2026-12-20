@@ -58,6 +58,7 @@ Ethereum Foundation utility.",
     const keystoreDefinitions = importKeystoreDefinitionsFromExternalDir({
       keystoresPath: args.importKeystores,
       password: await readPassphraseOrPrompt(args),
+      logger: console,
     });
 
     if (keystoreDefinitions.length === 0) {

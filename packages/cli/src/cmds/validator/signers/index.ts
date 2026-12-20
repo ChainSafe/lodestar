@@ -2,7 +2,7 @@ import path from "node:path";
 import {deriveEth2ValidatorKeys, deriveKeyFromMnemonic} from "@chainsafe/bls-keygen";
 import {SecretKey} from "@lodestar/native/blst";
 import {interopSecretKey} from "@lodestar/state-transition";
-import {LogLevel, Logger, isValidHttpUrl} from "@lodestar/utils";
+import {LogLevel, Logger, isValidHttpUrl, toPrintableUrl} from "@lodestar/utils";
 import {Signer, SignerRemote, SignerType, externalSignerGetKeys} from "@lodestar/validator";
 import {GlobalArgs, defaultNetwork} from "../../../options/index.js";
 import {YargsError, assertValidPubkeysHex} from "../../../util/index.js";
@@ -37,21 +37,44 @@ export async function getSignersFromArgs(
 
   const persisted = countExplicitSignerSources(args) === 0 ? new PersistedKeysBackend(accountPaths) : undefined;
   const signers: Signer[] = [];
-  const sources = new Map<string, string>();
+  const sources = new Map<string, {source: string; url?: string; warned?: boolean}>();
+
+  function uniqueIndexes(indexes: number[], source: string): Set<number> {
+    const unique = new Set(indexes);
+    if (unique.size < indexes.length) {
+      logger.warn("Ignoring duplicate validator indices", {source, duplicates: indexes.length - unique.size});
+    }
+    return unique;
+  }
 
   function addSigner(signer: Signer, source: string): void {
     const pubkey = getSignerPubkeyHex(signer);
+    const url = signer.type === SignerType.Remote ? signer.url : undefined;
     const previous = sources.get(pubkey);
     if (previous !== undefined) {
-      const conflict = previous === source ? `more than once in ${source}` : `in both ${previous} and ${source}`;
+      if (previous.source === source && previous.url === url) {
+        if (!previous.warned) {
+          logger.warn("Ignoring duplicate validator key", {
+            pubkey,
+            source,
+            ...(url && {url: toPrintableUrl(url)}),
+          });
+          previous.warned = true;
+        }
+        return;
+      }
+      const conflict =
+        previous.source === source
+          ? `on multiple external signers in ${source}`
+          : `in both ${previous.source} and ${source}`;
       throw new YargsError(`Validator ${pubkey} appears ${conflict}. Keep only one definition for this public key.`);
     }
-    sources.set(pubkey, source);
+    sources.set(pubkey, {source, url});
     signers.push(signer);
   }
 
   if (args.interopIndexes) {
-    for (const index of new Set(args.interopIndexes)) {
+    for (const index of uniqueIndexes(args.interopIndexes, "--interopIndexes")) {
       addSigner({type: SignerType.Local, secretKey: interopSecretKey(index)}, "--interopIndexes");
     }
   }
@@ -66,7 +89,7 @@ export async function getSignersFromArgs(
     }
 
     const masterSK = deriveKeyFromMnemonic(args.fromMnemonic);
-    for (const index of new Set(args.mnemonicIndexes)) {
+    for (const index of uniqueIndexes(args.mnemonicIndexes, "--fromMnemonic")) {
       const secretKey = SecretKey.fromBytes(deriveEth2ValidatorKeys(masterSK, index).signing);
       addSigner({type: SignerType.Local, secretKey}, "--fromMnemonic");
     }
@@ -76,6 +99,7 @@ export async function getSignersFromArgs(
     ? importKeystoreDefinitionsFromExternalDir({
         keystoresPath: args.importKeystores,
         password: await readPassphraseOrPrompt(args),
+        logger,
       })
     : persisted?.readAllKeystores();
   if (keystoreDefinitions) {
@@ -184,8 +208,8 @@ async function getRemoteSigners(args: IValidatorCliArgs & GlobalArgs): Promise<S
   const signers: SignerRemote[] = [];
   for (const {url, pubkeys} of results) {
     assertValidPubkeysHex(pubkeys);
-    for (const pubkey of new Set(pubkeys.map((key) => key.toLowerCase()))) {
-      signers.push({type: SignerType.Remote, pubkey, url});
+    for (const pubkey of pubkeys) {
+      signers.push({type: SignerType.Remote, pubkey: pubkey.toLowerCase(), url});
     }
   }
   return signers;
