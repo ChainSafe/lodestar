@@ -6,6 +6,7 @@ import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   isAggregatorFromCommitteeLength,
+  isIzarUpgradeEpoch,
   isStartSlotOfEpoch,
 } from "@lodestar/state-transition";
 import {BLSSignature, Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
@@ -352,8 +353,13 @@ export class AttestationDutiesService {
     }
 
     // dependent root for next epoch changed
+    // [New in Izar] The last block before the upgrade epoch decides its duties, which no head before it knows yet
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (nextEpochDependentRoot && currentDutyDependentRoot !== nextEpochDependentRoot) {
+    if (
+      nextEpochDependentRoot &&
+      !isIzarUpgradeEpoch(this.config, nextEpoch) &&
+      currentDutyDependentRoot !== nextEpochDependentRoot
+    ) {
       this.logger.warn("Potential next epoch attester duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
@@ -365,14 +371,22 @@ export class AttestationDutiesService {
 
     // dependent root for current epoch changed
     const currentEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch)?.dependentRoot;
-    if (currentEpochDependentRoot && currentEpochDependentRoot !== previousDutyDependentRoot) {
+    const headCurrentEpochDependentRoot = isIzarUpgradeEpoch(this.config, currentEpoch)
+      ? currentDutyDependentRoot
+      : previousDutyDependentRoot;
+    if (currentEpochDependentRoot && currentEpochDependentRoot !== headCurrentEpochDependentRoot) {
       this.logger.warn("Potential current epoch attester duties reorg", {
         slot,
         dutyEpoch: currentEpoch,
         priorDependentRoot: currentEpochDependentRoot,
-        newDependentRoot: previousDutyDependentRoot,
+        newDependentRoot: headCurrentEpochDependentRoot,
       });
-      await this.handleAttesterDutiesReorg(currentEpoch, slot, currentEpochDependentRoot, previousDutyDependentRoot);
+      await this.handleAttesterDutiesReorg(
+        currentEpoch,
+        slot,
+        currentEpochDependentRoot,
+        headCurrentEpochDependentRoot
+      );
     }
   };
 

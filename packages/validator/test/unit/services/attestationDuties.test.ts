@@ -596,6 +596,60 @@ describe("AttestationDutiesService", () => {
       );
     });
 
+    it("Should check the duties of the Izar upgrade epoch against the last block before it", async () => {
+      const upgradeEpoch = 2;
+      const slot = upgradeEpoch * SLOTS_PER_EPOCH + 5;
+      const upgradeConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: upgradeEpoch});
+      const upgradeDutiesService = new AttestationDutiesService(
+        upgradeConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, clock, null),
+        null
+      );
+      const duty: routes.validator.AttesterDuty = {
+        slot,
+        committeeIndex: 1,
+        committeeLength: 120,
+        committeesAtSlot: 16,
+        validatorCommitteeIndex: 1,
+        isAggregator: false,
+        aggregatorPosition: 0,
+        validatorIndex: index,
+        pubkey: pubkeys[0],
+      };
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [duty], meta: {dependentRoot: oldDependentRoot, executionOptimistic: false}})
+      );
+      await clock.tickEpochFns(upgradeEpoch, controller.signal);
+      expect(upgradeDutiesService["dutiesByIndexByEpoch"].get(upgradeEpoch)?.dependentRoot).toEqual(oldDependentRoot);
+      const fetches = api.validator.getAttesterDuties.mock.calls.length;
+
+      // The duties of the upgrade epoch depend on the head's current duty dependent root, not its previous one
+      await onNewHeadCallback({
+        slot,
+        head: headBlockRoot,
+        previousDutyDependentRoot: newDependentRoot,
+        currentDutyDependentRoot: oldDependentRoot,
+      });
+      expect(api.validator.getAttesterDuties.mock.calls.length).toEqual(fetches);
+
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [duty], meta: {dependentRoot: newDependentRoot, executionOptimistic: false}})
+      );
+      await onNewHeadCallback({
+        slot,
+        head: headBlockRoot,
+        previousDutyDependentRoot: oldDependentRoot,
+        currentDutyDependentRoot: newDependentRoot,
+      });
+      expect(api.validator.getAttesterDuties.mock.calls.length).toBeGreaterThan(fetches);
+      expect(upgradeDutiesService["dutiesByIndexByEpoch"].get(upgradeEpoch)?.dependentRoot).toEqual(newDependentRoot);
+    });
+
     it("Should resubscribe to beacon subnets when next epoch dependent root changes", async () => {
       const slot = 5;
       const currentEpoch = computeEpochAtSlot(slot);
