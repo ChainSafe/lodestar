@@ -270,7 +270,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -306,7 +306,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockReturnValue(apiBidsDeferred.promise);
 
     const blockPromise = api.produceBlockV4({
@@ -341,7 +341,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockReturnValue(defer<never[]>().promise);
     // Block production requested after the race cutoff and the local block fails
     vi.mocked(modules.chain.clock.msFromSlot).mockReturnValue(3000);
@@ -386,7 +386,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(p2pBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -426,7 +426,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: firstUrl, entry: firstEntry, signedBid: firstBid, receivedMs: 0},
       {url: secondUrl, entry: secondEntry, signedBid: secondBid, receivedMs: 0},
@@ -462,7 +462,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -500,7 +500,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(p2pBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -537,7 +537,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(p2pBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -578,7 +578,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(p2pBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -615,7 +615,7 @@ describe("api/validator - produceBlockV4", () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
     modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
       {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
     ]);
@@ -684,7 +684,7 @@ describe("api/validator - produceBlockV4", () => {
       shouldOverrideBuilder: true,
     });
     modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
 
     const {data: block} = await api.produceBlockV4({
       slot,
@@ -1022,7 +1022,7 @@ describe("api/validator - produceBlockV4", () => {
       modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
       modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(p2pBid));
       modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-      vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+      vi.spyOn(modules.chain.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(new Uint8Array(48));
       modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue(apiBids);
       modules.chain.produceBlock.mockImplementation(async (attrs: {builderBid?: unknown}) => ({
         block: attrs.builderBid !== undefined ? bidBlock : engineBlock,

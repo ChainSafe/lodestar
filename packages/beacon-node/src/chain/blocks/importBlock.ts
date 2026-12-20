@@ -23,6 +23,7 @@ import {
   computeEpochAtSlot,
   computeTimeAtSlotMs,
   getBeaconCommittees,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostBellatrix,
 } from "@lodestar/state-transition";
@@ -395,9 +396,14 @@ export async function importBlock(
     let notOverrideFcuReason = NotReorgedReason.Unknown;
     const proposalSlot = blockSlot + 1;
     try {
-      const proposerIndex = postState.getBeaconProposer(proposalSlot);
+      const proposalEpoch = computeEpochAtSlot(proposalSlot);
+      // The Izar upgrade redraws the proposers of its epoch, a post state from before it does not know them
+      const proposerIndex =
+        isIzarUpgradeEpoch(this.config, proposalEpoch) && postState.epoch < proposalEpoch
+          ? null
+          : postState.getBeaconProposer(proposalSlot);
 
-      if (this.beaconProposerCache.has(proposerIndex)) {
+      if (proposerIndex !== null && this.beaconProposerCache.has(proposerIndex)) {
         // We would set this to true if
         //  1) This is a gossip block
         //  2) We are proposer of next slot

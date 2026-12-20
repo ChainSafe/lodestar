@@ -3,7 +3,7 @@ import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {BeaconStateView, signedBlockToSignedHeader} from "@lodestar/state-transition";
+import {BeaconStateView, computeEpochAtSlot, signedBlockToSignedHeader} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
@@ -445,6 +445,22 @@ describe("gossip block validation", () => {
 
     expect(regen.getState).toHaveBeenCalledOnce();
     expect(regen.getPreState).not.toHaveBeenCalled();
+  });
+
+  it("valid - dials a block of the Izar upgrade epoch past its parent from the epoch before", async () => {
+    // The upgrade epoch is the block's epoch, the parent's state still has the proposers of the epoch before it
+    const upgradeConfig = {...config, IZAR_FORK_EPOCH: computeEpochAtSlot(clockSlot)};
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+    const state = new BeaconStateView(generateCachedState());
+    regen.getPreState.mockResolvedValue(state);
+    verifySignature.mockResolvedValue(true);
+    vi.spyOn(state.cachedState.epochCtx, "getBeaconProposer").mockReturnValue(proposerIndex);
+
+    await validateGossipBlock(upgradeConfig, chain, job, ForkName.phase0);
+
+    expect(regen.getState).not.toHaveBeenCalled();
+    expect(regen.getPreState).toHaveBeenCalledOnce();
   });
 
   it("valid - falls back to getPreState when parent state not in memory", async () => {

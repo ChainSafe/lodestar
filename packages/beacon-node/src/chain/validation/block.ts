@@ -7,6 +7,7 @@ import {
   computeTimeAtSlot,
   getBlockProposerSignatureSet,
   isExecutionBlockBodyType,
+  isIzarUpgradeEpoch,
   isStatePostBellatrix,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
@@ -229,7 +230,11 @@ export async function validateGossipBlock(
   // this is something we should change this in the future to make the code airtight to the spec.
   // [IGNORE] The block's parent (defined by block.parent_root) has been seen (via both gossip and non-gossip sources) (a client MAY queue blocks for processing once the parent block is retrieved).
   // [REJECT] The block's parent (defined by block.parent_root) passes validation.
-  const canUseParentState = blockEpoch - computeEpochAtSlot(parentBlock.slot) <= MIN_SEED_LOOKAHEAD;
+  const parentEpoch = computeEpochAtSlot(parentBlock.slot);
+  // The Izar upgrade redraws the proposers of its epoch, only a state of that epoch knows them
+  const canUseParentState =
+    blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD &&
+    !(isIzarUpgradeEpoch(config, blockEpoch) && parentEpoch < blockEpoch);
 
   const getValidationState = async () => {
     const getPreState = () =>
