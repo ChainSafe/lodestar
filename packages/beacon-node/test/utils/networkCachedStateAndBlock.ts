@@ -15,5 +15,5 @@ export async function getNetworkCachedState(network: NetworkName, slot: number):
 
 export async function getNetworkCachedBlock(network: NetworkName, slot: number): Promise<SignedBeaconBlock> {
   const {config, bytes} = await getNetworkCachedBlockBytes(network, slot, testCachePath);
-  return config.getForkTypes(slot).SignedBeaconBlock.deserialize(bytes);
+  return config.getForkTypes(slot).SignedBeaconBlock.deserialize(bytes) as SignedBeaconBlock;
 }

@@ -11,6 +11,7 @@
 
 import {spawnSync} from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 
@@ -280,20 +281,60 @@ function getBinaryName(binaryFile) {
   return relativePath.replace(/\/[^/]*\.node$/, "");
 }
 
+/** The lines `analyzeDisassembly` counts */
+function isCountedLine(line) {
+  return /ymm|cpuid/.test(line) || vexInstructionPattern.test(line);
+}
+
+/**
+ * The disassembly of a large binary exceeds what a string holds, so objdump writes it to a file and only the lines
+ * `analyzeDisassembly` counts are kept.
+ */
 function disassemble(binaryFile) {
-  const result = spawnSync("objdump", ["-d", binaryFile], {
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "native-portability-"));
+  try {
+    const outFile = path.join(dir, "objdump.txt");
+    const out = fs.openSync(outFile, "w");
+    let result;
+    try {
+      result = spawnSync("objdump", ["-d", binaryFile], {stdio: ["ignore", out, "pipe"], encoding: "utf8"});
+    } finally {
+      fs.closeSync(out);
+    }
 
-  if (result.error !== undefined) {
-    return {disassembly: "", error: result.error.message};
-  }
-  if (result.status !== 0) {
-    return {disassembly: "", error: result.stderr.trim() || `objdump exited with status ${result.status}`};
-  }
+    if (result.error !== undefined) {
+      return {disassembly: "", error: result.error.message};
+    }
+    if (result.status !== 0) {
+      return {disassembly: "", error: result.stderr.trim() || `objdump exited with status ${result.status}`};
+    }
 
-  return {disassembly: result.stdout, error: null};
+    return {disassembly: readLines(outFile, isCountedLine).join("\n"), error: null};
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+function readLines(file, keep) {
+  const fd = fs.openSync(file, "r");
+  const buffer = Buffer.alloc(16 * 1024 * 1024);
+  const kept = [];
+  let rest = "";
+  try {
+    let bytesRead;
+    while ((bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      // objdump prints ASCII, latin1 cannot split a character at a chunk boundary
+      const lines = (rest + buffer.toString("latin1", 0, bytesRead)).split("\n");
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        if (keep(line)) kept.push(line);
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (keep(rest)) kept.push(rest);
+  return kept;
 }
 
 function checkCpuPortability(binaryFiles, disassembleBinary = disassemble) {

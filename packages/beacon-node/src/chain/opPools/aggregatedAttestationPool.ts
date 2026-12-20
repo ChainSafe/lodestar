@@ -1,5 +1,5 @@
 import {BitArray} from "@chainsafe/ssz";
-import {BeaconConfig} from "@lodestar/config";
+import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
 import {IForkChoice} from "@lodestar/fork-choice";
 import {Signature, aggregateSignatures} from "@lodestar/native/blst";
 import {
@@ -27,6 +27,7 @@ import {
   computeSlotsSinceEpochStart,
   computeStartSlotAtEpoch,
   getAttestationParticipationStatus,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostGloas,
 } from "@lodestar/state-transition";
@@ -262,7 +263,7 @@ export class AggregatedAttestationPool {
     const gloasState = isStatePostGloas(state) ? state : null;
 
     const notSeenValidatorsFn = getNotSeenValidatorsFn(this.config, shufflingCache, state);
-    const validateAttestationDataFn = getValidateAttestationDataFn(forkChoice, state);
+    const validateAttestationDataFn = getValidateAttestationDataFn(this.config, forkChoice, state);
 
     const slots = Array.from(
       new Set([...this.attestationGroupByIndexByDataHexBySlot.keys(), ...singleAttestationPool.getStoredSlots()])
@@ -1031,6 +1032,7 @@ export function getNotSeenValidatorsFn(
  * See also: https://github.com/ChainSafe/lodestar/issues/4333
  */
 export function getValidateAttestationDataFn(
+  config: ChainForkConfig,
   forkChoice: IForkChoice,
   state: IBeaconStateView
 ): ValidateAttestationDataFn {
@@ -1065,7 +1067,7 @@ export function getValidateAttestationDataFn(
     const cacheKey = beaconBlockRootHex + targetEpoch;
     let invalidReasonOrNull = cachedValidatedAttestationData.get(cacheKey);
     if (invalidReasonOrNull === undefined) {
-      invalidReasonOrNull = isValidShuffling(forkChoice, state, beaconBlockRootHex, targetEpoch);
+      invalidReasonOrNull = isValidShuffling(config, forkChoice, state, beaconBlockRootHex, targetEpoch);
       cachedValidatedAttestationData.set(cacheKey, invalidReasonOrNull);
     }
     return invalidReasonOrNull;
@@ -1077,14 +1079,16 @@ export function getValidateAttestationDataFn(
  * Return `null` if the shuffling is valid, otherwise return an `InvalidAttestationData` reason.
  */
 function isValidShuffling(
+  config: ChainForkConfig,
   forkChoice: IForkChoice,
   state: IBeaconStateView,
   blockRootHex: RootHex,
   targetEpoch: Epoch
 ): InvalidAttestationData | null {
   // Otherwise the shuffling is determined by the block at the end of the target epoch
-  // minus the shuffling lookahead (usually 2). We call this the "pivot".
-  const pivotSlot = computeStartSlotAtEpoch(targetEpoch - 1) - 1;
+  // minus the shuffling lookahead (usually 2), or 1 for the Izar upgrade epoch. We call this the "pivot".
+  const pivotSlot =
+    computeStartSlotAtEpoch(isIzarUpgradeEpoch(config, targetEpoch) ? targetEpoch : targetEpoch - 1) - 1;
   const stateDependentRoot = toRootHex(state.getBlockRootAtSlot(pivotSlot));
 
   // Use fork choice's view of the block DAG to quickly evaluate whether the attestation's
@@ -1102,6 +1106,7 @@ function isValidShuffling(
     // should not use forkChoice.getDependentRoot directly, see https://github.com/ChainSafe/lodestar/issues/7651
     // attestationDependentRoot = forkChoice.getDependentRoot(beaconBlock, EpochDifference.previous);
     attestationDependentRoot = getShufflingDependentRoot(
+      config,
       forkChoice,
       targetEpoch,
       computeEpochAtSlot(beaconBlock.slot),

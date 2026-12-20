@@ -148,14 +148,18 @@ describe("computeGossipPeerScoreParams", () => {
     ] as const) {
       expect(topics[stringifyGossipTopic(config, {type, boundary})], type).toBeUndefined();
     }
+    // Attestations spread over ATTESTATION_SUBNET_COUNT_PQ subnets
+    const subnetCount = config.ATTESTATION_SUBNET_COUNT_PQ;
     expect(
-      topics[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet: 1, boundary})]
+      topics[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet: subnetCount, boundary})]
     ).toBeUndefined();
 
-    const params = topics[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet: 0, boundary})];
-    expect(params.topicWeight).toBe(1);
-    expect(params.meshMessageDeliveriesWeight).toBeLessThan(0);
-    expect(params.firstMessageDeliveriesCap).toBeGreaterThan(0);
+    for (let subnet = 0; subnet < subnetCount; subnet++) {
+      const params = topics[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet, boundary})];
+      expect(params.topicWeight).toBe(1 / subnetCount);
+      expect(params.meshMessageDeliveriesWeight).toBeLessThan(0);
+      expect(params.firstMessageDeliveriesCap).toBeGreaterThan(0);
+    }
   });
 
   function validateVoluntaryExitTopicParams(topics: Record<string, TopicScoreParams>): void {

@@ -24,6 +24,7 @@ import {
   StateHashTreeRootSource,
   computeEpochAtSlot,
   computeTimeAtSlot,
+  isIzarUpgradeEpoch,
   isStatePostBellatrix,
   isStatePostFulu,
   isStatePostGloas,
@@ -193,10 +194,15 @@ export class PrepareNextSlotScheduler {
         let preparedState: IBeaconStateView | undefined;
 
         const getProposerIndex = async (): Promise<ValidatorIndex> => {
-          if (isForkPostFulu(fork)) {
+          const headState = this.chain.getHeadState();
+          // [New in Izar] A head state before the upgrade epoch does not know its proposers, dial into it instead
+          if (
+            isForkPostFulu(fork) &&
+            !(isIzarUpgradeEpoch(this.config, prepareEpoch) && headState.epoch < prepareEpoch)
+          ) {
             // getBeaconProposer covers the current + next epoch; should not throw
             // PROPOSER_EPOCH_MISMATCH here due to the PREPARE_EPOCH_LIMIT check above.
-            return this.chain.getHeadState().getBeaconProposer(prepareSlot);
+            return headState.getBeaconProposer(prepareSlot);
           }
           // the slot 0 of next epoch will likely use this Previous Root Checkpoint state for state transition so we transfer cache here
           // the resulting state with cache will be cached in Checkpoint State Cache which is used for the upcoming block processing

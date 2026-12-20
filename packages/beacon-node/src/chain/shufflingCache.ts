@@ -51,6 +51,12 @@ export enum ShufflingPromiseCancelReason {
 
 export type ShufflingCacheOpts = {
   maxShufflingCacheEpochs?: number;
+  /**
+   * [New in Izar] The upgrade exits every validator that did not register, at once. The shuffling of the fork epoch
+   * that a state before the upgrade computes ahead is therefore not the one of the fork epoch, though it has the same
+   * decision root: the cache only takes it from a state of the fork epoch or later.
+   */
+  izarForkEpoch?: Epoch;
 };
 
 /**
@@ -64,6 +70,7 @@ export class ShufflingCache {
   );
 
   private readonly maxEpochs: number;
+  private readonly izarForkEpoch: Epoch;
 
   constructor(
     readonly metrics: Metrics | null = null,
@@ -83,6 +90,7 @@ export class ShufflingCache {
     }
 
     this.maxEpochs = opts.maxShufflingCacheEpochs ?? MAX_EPOCHS;
+    this.izarForkEpoch = opts.izarForkEpoch ?? Infinity;
 
     precalculatedShufflings?.map(({shuffling, decisionRoot}) => {
       if (shuffling !== null) {
@@ -186,9 +194,14 @@ export class ShufflingCache {
       this.set(state.getCurrentShuffling(), state.currentDecisionRoot);
     }
 
-    if (!this.has(currentEpoch + 1, state.nextDecisionRoot)) {
+    if (!this.isBeforeIzarUpgrade(state, currentEpoch + 1) && !this.has(currentEpoch + 1, state.nextDecisionRoot)) {
       this.set(state.getNextShuffling(), state.nextDecisionRoot);
     }
+  }
+
+  /** Whether `state` computes the shuffling of `epoch` before the Izar upgrade changes it, see `izarForkEpoch` */
+  isBeforeIzarUpgrade(state: IBeaconStateView, epoch: Epoch): boolean {
+    return epoch === this.izarForkEpoch && state.epoch < epoch;
   }
 
   /**

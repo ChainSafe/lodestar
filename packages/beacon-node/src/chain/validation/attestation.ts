@@ -750,7 +750,13 @@ export async function getShufflingForAttestationVerification(
   regenCaller: RegenCaller
 ): Promise<EpochShuffling> {
   const blockEpoch = computeEpochAtSlot(attHeadBlock.slot);
-  const shufflingDependentRoot = getShufflingDependentRoot(chain.forkChoice, attEpoch, blockEpoch, attHeadBlock);
+  const shufflingDependentRoot = getShufflingDependentRoot(
+    chain.config,
+    chain.forkChoice,
+    attEpoch,
+    blockEpoch,
+    attHeadBlock
+  );
 
   const shuffling = await chain.shufflingCache.get(attEpoch, shufflingDependentRoot);
   if (shuffling) {

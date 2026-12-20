@@ -6,6 +6,7 @@ const EpochShuffling = @import("epoch_shuffling.zig").EpochShuffling;
 const computeEpochShuffling = @import("epoch_shuffling.zig").computeEpochShuffling;
 const CommitteeCount = @import("epoch_shuffling.zig").CommitteeCount;
 const committeeCountOf = @import("epoch_shuffling.zig").committeeCountOf;
+const decisionSlot = @import("epoch_shuffling.zig").decisionSlot;
 const minimal_chain_config = @import("config").minimal.chain_config;
 const Node = @import("persistent_merkle_tree").Node;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
@@ -230,4 +231,20 @@ test "EpochShuffling.init splits the validators of a slot into exactly the commi
         try std.testing.expectEqualSlices(u32, whole_slot[0][0..halved_slot[0].len], halved_slot[0]);
         try std.testing.expectEqualSlices(u32, whole_slot[0][halved_slot[0].len..], halved_slot[1]);
     }
+}
+
+test "decisionSlot: the last block before the Izar upgrade epoch decides it" {
+    var chain = minimal_chain_config;
+    chain.IZAR_FORK_EPOCH = 5;
+    const slots: u64 = preset.SLOTS_PER_EPOCH;
+    // One epoch ahead, as every epoch before
+    try std.testing.expectEqual(3 * slots - 1, decisionSlot(&chain, 4));
+    // The upgrade epoch: the last slot of the epoch before it
+    try std.testing.expectEqual(5 * slots - 1, decisionSlot(&chain, 5));
+    // The next epoch has the same decision slot, as usual one epoch ahead
+    try std.testing.expectEqual(5 * slots - 1, decisionSlot(&chain, 6));
+
+    // Izar from genesis has nothing to upgrade
+    chain.IZAR_FORK_EPOCH = 0;
+    try std.testing.expectEqual(0, decisionSlot(&chain, 0));
 }

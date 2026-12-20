@@ -31,7 +31,8 @@ const Slot = struct {
     next: SlotIndex,
 };
 
-pub const Stats = struct {
+/// Passed by pointer from `allocator_object.zig`, a compilation of its own
+pub const Stats = extern struct {
     /// Bytes of blocks handed out and not freed.
     live_bytes: usize = 0,
     /// Bytes of freed blocks kept for reuse.

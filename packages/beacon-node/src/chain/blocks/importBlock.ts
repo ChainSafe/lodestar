@@ -1,5 +1,6 @@
 import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
+import {ChainForkConfig} from "@lodestar/config";
 import {
   EpochDifference,
   ForkChoiceError,
@@ -26,6 +27,7 @@ import {
   computeEpochAtSlot,
   computeTimeAtSlotMs,
   getBeaconCommittees,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostBellatrix,
   isStatePostIzar,
@@ -68,10 +70,16 @@ const FORK_CHOICE_ATT_EPOCH_LIMIT = 1;
  */
 /**
  * The dependent root of the attester shuffling of `epoch` on the chain of `block`: the last block before the
- * epoch preceding it (`get_shuffling_dependent_root`)
+ * epoch preceding it (`get_shuffling_dependent_root`), before the epoch itself for the Izar upgrade epoch
  */
-function getAttesterShufflingDependentRoot(forkChoice: IForkChoice, block: ProtoBlock, epoch: Epoch): RootHex {
-  const epochDifference = computeEpochAtSlot(block.slot) - (epoch - 1);
+function getAttesterShufflingDependentRoot(
+  config: ChainForkConfig,
+  forkChoice: IForkChoice,
+  block: ProtoBlock,
+  epoch: Epoch
+): RootHex {
+  const decisionEpoch = isIzarUpgradeEpoch(config, epoch) ? epoch : epoch - 1;
+  const epochDifference = computeEpochAtSlot(block.slot) - decisionEpoch;
   if (epochDifference < 0) return block.blockRoot;
   return forkChoice.getDependentRoot(block, epochDifference as EpochDifference);
 }
@@ -81,6 +89,7 @@ function getAttesterShufflingDependentRoot(forkChoice: IForkChoice, block: Proto
  * attestation have the same shuffling for the target epoch
  */
 export function hasSameAttesterShuffling(
+  config: ChainForkConfig,
   forkChoice: IForkChoice,
   includingBlock: ProtoBlock,
   target: phase0.Checkpoint
@@ -88,8 +97,8 @@ export function hasSameAttesterShuffling(
   const targetBlock = forkChoice.getBlockHexDefaultStatus(toRootHex(target.root));
   if (targetBlock === null) return false;
   return (
-    getAttesterShufflingDependentRoot(forkChoice, includingBlock, target.epoch) ===
-    getAttesterShufflingDependentRoot(forkChoice, targetBlock, target.epoch)
+    getAttesterShufflingDependentRoot(config, forkChoice, includingBlock, target.epoch) ===
+    getAttesterShufflingDependentRoot(config, forkChoice, targetBlock, target.epoch)
   );
 }
 
@@ -253,7 +262,7 @@ export async function importBlock(
             (target.epoch <= currentEpoch && target.epoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)) &&
           // [New in PQ:EIP8530] an Izar attestation carries no signature: the block's proof proves its attesters
           // under the block's committees, so its votes count only if the target has the same shuffling
-          (fork < ForkSeq.izar || hasSameAttesterShuffling(this.forkChoice, blockSummary, target))
+          (fork < ForkSeq.izar || hasSameAttesterShuffling(this.config, this.forkChoice, blockSummary, target))
         ) {
           this.forkChoice.onAttestation(
             indexedAttestation,
@@ -430,10 +439,15 @@ export async function importBlock(
   if (blockSlot >= currentSlot && isStatePostBellatrix(postState) && postState.isExecutionStateType) {
     let notOverrideFcuReason = NotReorgedReason.Unknown;
     const proposalSlot = blockSlot + 1;
+    const proposalEpoch = computeEpochAtSlot(proposalSlot);
     try {
-      const proposerIndex = postState.getBeaconProposer(proposalSlot);
+      // [New in Izar] A state before the upgrade epoch does not know its proposers
+      const proposerIndex =
+        isIzarUpgradeEpoch(this.config, proposalEpoch) && postState.epoch < proposalEpoch
+          ? null
+          : postState.getBeaconProposer(proposalSlot);
 
-      if (this.beaconProposerCache.has(proposerIndex)) {
+      if (proposerIndex !== null && this.beaconProposerCache.has(proposerIndex)) {
         // We would set this to true if
         //  1) This is a gossip block
         //  2) We are proposer of next slot
@@ -448,7 +462,7 @@ export async function importBlock(
         if (!result.shouldOverrideFcu) {
           notOverrideFcuReason = result.reason;
         }
-      } else {
+      } else if (proposerIndex !== null) {
         notOverrideFcuReason = NotReorgedReason.NotProposerOfNextSlot;
       }
     } catch (e) {

@@ -141,18 +141,19 @@ fn configureLeanvm(b: *std.Build, result: zbuild.BuildResult) void {
     xmss_module.addObjectFile(run.addOutputFileArg("liblodestar_leanvm.a"));
     run.addArgs(&env);
 
-    // The allocator the archive calls, for a binary without the `leanvm` module, whose own
-    // definitions take precedence.
-    const allocator_fallback = b.addObject(.{
-        .name = "leanvm_allocator_fallback",
+    // The allocator the archive calls, see the object's root
+    const allocator_object = b.addObject(.{
+        .name = "leanvm_allocator",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/leanvm/allocator_fallback.zig"),
+            .root_source_file = b.path("src/leanvm/allocator_object.zig"),
             .target = target,
             .optimize = xmss_module.optimize orelse .Debug,
             .link_libc = true,
+            // The bindings link it into a shared library
+            .pic = true,
         }),
     });
-    xmss_module.addObject(allocator_fallback);
+    xmss_module.addObject(allocator_object);
 }
 
 /// A hash of everything that determines the archive: the crate's files, which pin leanVM and the
@@ -177,8 +178,13 @@ fn leanvmArchiveKey(
     hasher.update(rust_triple);
     hasher.update(&.{0});
     hasher.update(rustflags);
-    // `native` is this machine's CPU, which a cache carried to another machine would not know.
-    if (std.mem.indexOf(u8, rustflags, "native") != null) hasher.update(b.graph.host.result.cpu.model.name);
+    // `native` is this machine's CPU, which a cache carried to another machine would not know. Its features too: a
+    // machine of the same model may lack some, e.g. a VM that masks AVX-512.
+    if (std.mem.indexOf(u8, rustflags, "native") != null) {
+        const cpu = b.graph.host.result.cpu;
+        hasher.update(cpu.model.name);
+        hasher.update(std.mem.asBytes(&cpu.features.ints));
+    }
     for (env) |pair| {
         hasher.update(&.{0});
         hasher.update(pair);

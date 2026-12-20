@@ -46,6 +46,8 @@ test "exports the expected metric names" {
         "lodestar_stfn_gloas_onboard_builders_seconds",
         "lodestar_stfn_gloas_onboard_builders_deposits",
         "lodestar_stfn_gloas_onboard_builders_signature_checks",
+        "lodestar_stfn_fork_upgrade_seconds",
+        "lodestar_stfn_izar_upgrade_step_seconds",
         "validator_monitor_prev_epoch_on_chain_balance",
         "validator_monitor_prev_epoch_on_chain_source_attester_hit_total",
         "validator_monitor_prev_epoch_on_chain_source_attester_miss_total",

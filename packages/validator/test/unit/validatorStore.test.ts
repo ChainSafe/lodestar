@@ -354,6 +354,8 @@ describe("ValidatorStore", () => {
         committeesAtSlot: 1,
         validatorCommitteeIndex: 0,
         slot: 0,
+        isAggregator: false,
+        aggregatorPosition: 0,
       };
       const data = ssz.phase0.AttestationData.defaultValue();
       data.source.epoch = sourceEpoch;
@@ -381,6 +383,8 @@ describe("ValidatorStore", () => {
       committeesAtSlot: 1,
       validatorCommitteeIndex: 0,
       slot,
+      isAggregator: false,
+      aggregatorPosition: 0,
     };
     const data = {...ssz.phase0.AttestationData.defaultValue(), slot};
 
@@ -405,6 +409,8 @@ describe("ValidatorStore", () => {
       committeesAtSlot: 1,
       validatorCommitteeIndex: 0,
       slot,
+      isAggregator: false,
+      aggregatorPosition: 0,
     };
     const aggregate = ssz.phase0.Attestation.defaultValue();
     aggregate.data = {

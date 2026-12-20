@@ -92,6 +92,7 @@ OSI
 OTLP
 PR
 PRs
+PTC
 Plaintext
 PoS
 Prysm

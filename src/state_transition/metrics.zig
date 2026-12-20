@@ -1,6 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const m = @import("metrics");
+const ForkSeq = @import("config").ForkSeq;
 
 /// Defaults to noop metrics, making this safe to use whether or not `metrics.init` is called.
 pub threadlocal var state_transition = m.initializeNoop(Metrics);
@@ -68,6 +69,18 @@ pub const ProcessOperationsStepKind = enum {
     processConsolidationRequest,
 };
 
+/// The steps of the Izar upgrade, in order.
+pub const IzarUpgradeStepKind = enum {
+    validators,
+    builders,
+    pending_deposits,
+    pubkeys,
+    epoch_cache,
+    proposer_lookahead,
+    ptc_window,
+    free_pre_state,
+};
+
 pub const ProposerRewardKind = enum {
     attestation,
     sync_aggregate,
@@ -80,6 +93,8 @@ const EpochTransitionStepLabel = struct { step: EpochTransitionStepKind };
 const ProcessBlockStepLabel = struct { step: ProcessBlockStepKind };
 const ProcessOperationsStepLabel = struct { step: ProcessOperationsStepKind };
 const ProposerRewardLabel = struct { type: ProposerRewardKind };
+const ForkUpgradeLabel = struct { fork: ForkSeq };
+const IzarUpgradeStepLabel = struct { step: IzarUpgradeStepKind };
 const ProgressiveBalancesMismatchLabel = struct { target: ProgressiveBalancesTarget };
 
 const ProgressiveBalancesTarget = enum { current, previous };
@@ -112,6 +127,8 @@ const Metrics = struct {
     onboard_builders: OnboardBuilders,
     onboard_builders_deposits: BuilderDeposits,
     onboard_builders_signature_checks: BuilderSignatureChecks,
+    fork_upgrade: ForkUpgrade,
+    izar_upgrade_step: IzarUpgradeStep,
 
     const EpochTransition = m.Histogram(f64, &.{ 0.01, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 1, 3 });
     const EpochTransitionCommit = m.Histogram(f64, &.{ 0.01, 0.05, 0.1, 0.2, 0.5, 0.75, 1 });
@@ -129,6 +146,8 @@ const Metrics = struct {
     const OnboardBuilders = m.Histogram(f64, &.{ 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30 });
     const BuilderDeposits = m.GaugeVec(u64, struct { outcome: BuilderDepositOutcome });
     const BuilderSignatureChecks = m.GaugeVec(u64, struct { source: BuilderSignatureSource });
+    const ForkUpgrade = m.HistogramVec(f64, ForkUpgradeLabel, &.{ 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30 });
+    const IzarUpgradeStep = m.HistogramVec(f64, IzarUpgradeStepLabel, &.{ 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 4 });
 
     /// Deinitializes all `HistogramVec` and `GaugeVec` metrics for state transition.
     pub fn deinit(self: *Metrics) void {
@@ -141,6 +160,8 @@ const Metrics = struct {
         self.progressive_balances_mismatches.deinit();
         self.onboard_builders_deposits.deinit();
         self.onboard_builders_signature_checks.deinit();
+        self.fork_upgrade.deinit();
+        self.izar_upgrade_step.deinit();
         self.* = m.initializeNoop(Metrics);
     }
 };
@@ -239,6 +260,22 @@ pub fn init(allocator: Allocator, io: std.Io, comptime opts: m.RegistryOpts) !vo
         metric_opts,
     );
     errdefer onboard_builders_signature_checks.deinit();
+    var fork_upgrade = try Metrics.ForkUpgrade.init(
+        allocator,
+        io,
+        "stfn_fork_upgrade_seconds",
+        .{ .help = "Time to upgrade the state at a fork boundary in seconds" },
+        metric_opts,
+    );
+    errdefer fork_upgrade.deinit();
+    var izar_upgrade_step = try Metrics.IzarUpgradeStep.init(
+        allocator,
+        io,
+        "stfn_izar_upgrade_step_seconds",
+        .{ .help = "Time to call each step of the Izar fork upgrade in seconds" },
+        metric_opts,
+    );
+    errdefer izar_upgrade_step.deinit();
 
     state_transition = .{
         .epoch_transition = Metrics.EpochTransition.init(
@@ -330,6 +367,8 @@ pub fn init(allocator: Allocator, io: std.Io, comptime opts: m.RegistryOpts) !vo
         ),
         .onboard_builders_deposits = onboard_builders_deposits,
         .onboard_builders_signature_checks = onboard_builders_signature_checks,
+        .fork_upgrade = fork_upgrade,
+        .izar_upgrade_step = izar_upgrade_step,
     };
 
     validator_monitor = .{

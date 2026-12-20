@@ -133,6 +133,8 @@ pub fn processSlots(
             // state.commit
 
             const state_epoch = computeEpochAtSlot(next_slot);
+            const pre_upgrade_fork = state.forkSeq();
+            const upgrade_timer = time.start(io);
 
             if (state_epoch == config.chain.ALTAIR_FORK_EPOCH) {
                 step = "upgradeStateToAltair";
@@ -190,6 +192,9 @@ pub fn processSlots(
                 const heze_state = try state.tryCastToFork(.heze);
                 const upgraded = try upgradeStateToIzar(allocator, io, config, epoch_cache, &cached_state.pq_registration_positions, heze_state, diag);
                 state.* = .{ .izar = upgraded.inner };
+            }
+            if (state.forkSeq() != pre_upgrade_fork) {
+                metrics.state_transition.fork_upgrade.observe(.{ .fork = state.forkSeq() }, time.durationSeconds(time.since(io, upgrade_timer))) catch {};
             }
 
             step = "finalProcessEpoch";

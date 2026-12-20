@@ -244,7 +244,7 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
           for (const index of notSeenValidators) {
             aggregationBits.set(index, false);
           }
-          const attestationi: Attestation<ForkPostElectra> = {
+          const attestationi: Attestation<ForkName.electra> = {
             ...attestation,
             aggregationBits,
             committeeBits,
@@ -409,7 +409,9 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
       );
       // the aggregate signature and the signature of member 5 only
       const signature = Signature.fromBytes(validSignature);
-      expect(packed[0].signature).toEqual(aggregateSignatures([signature, signature]).toBytes());
+      expect((packed[0] as Attestation<ForkName.electra>).signature).toEqual(
+        aggregateSignatures([signature, signature]).toBytes()
+      );
     });
 
     it("packs single attestations of data that no aggregate covers", () => {
@@ -425,7 +427,9 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
       expect(packed[0].committeeBits.getTrueBitIndexes()).toEqual([1, 2]);
       expect(packed[0].aggregationBits.getTrueBitIndexes()).toEqual([3, committeeLength + 7]);
       const signature = Signature.fromBytes(validSignature);
-      expect(packed[0].signature).toEqual(aggregateSignatures([signature, signature]).toBytes());
+      expect((packed[0] as Attestation<ForkName.electra>).signature).toEqual(
+        aggregateSignatures([signature, signature]).toBytes()
+      );
     });
 
     it("packs at most MAX_SINGLE_ATTESTATIONS_PER_BLOCK singles and still packs older aggregates", () => {

@@ -203,6 +203,12 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
                     };
                 }
                 @field(overrides, field_name) = schedule;
+            } else if (comptime Field == []const u64) {
+                const entries = try value.asList();
+                if (entries.len > 1024) return error.InvalidSpecConfig;
+                const list = try a.alloc(u64, entries.len);
+                for (entries, list) |entry, *out| out.* = try std.fmt.parseInt(u64, try entry.asScalar(), 0);
+                @field(overrides, field_name) = list;
             } else {
                 const scalar = try value.asScalar();
                 @field(overrides, field_name) = switch (@typeInfo(Field)) {

@@ -17,6 +17,7 @@ const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegis
 const izar = @import("../utils/izar.zig");
 
 const io = std.testing.io;
+const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot;
 const upgrade_epoch = 5;
 const finalized_epoch = 3;
 const finalized_slot = finalized_epoch * preset.SLOTS_PER_EPOCH;
@@ -582,8 +583,17 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     try std.testing.expect(cached.pq_registration_positions.rc != null);
     try std.testing.expect(fixture.pubkeys.pq_registrants.countUnlocked() > 0);
 
+    // The last block before the upgrade epoch decides its shuffling, which a Heze state cannot know yet
+    try std.testing.expectEqual(upgrade_epoch, epoch_cache.epoch + 1);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat(0)), &epoch_cache.next_decision_root);
+
     try fixture.upgrade();
     const state = cached.state.castToFork(.izar);
+
+    // The upgrade epoch and the next have the same decision block, the last before the upgrade epoch
+    const last_block_root = (try getBlockRootAtSlot(.izar, state, upgrade_slot - 1, null)).*;
+    try std.testing.expectEqualSlices(u8, &last_block_root, &epoch_cache.current_decision_root);
+    try std.testing.expectEqualSlices(u8, &last_block_root, &epoch_cache.next_decision_root);
 
     for ([_]u64{ upgrade_epoch, upgrade_epoch + 1 }) |epoch| {
         const active_indices = epoch_cache.getActiveIndicesAtEpoch(epoch).?;
