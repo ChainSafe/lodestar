@@ -144,12 +144,25 @@ test computeCommitteeCount {
 
 /// Calculate the decision root for a given epoch.
 pub fn calculateDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
-    const pivot_slot = computeStartSlotAtEpoch(epoch -| 1) -| 1;
+    const pivot_slot = if (try isIzarUpgradeEpoch(state, epoch))
+        computeStartSlotAtEpoch(epoch) - 1
+    else
+        computeStartSlotAtEpoch(epoch -| 1) -| 1;
     const block_root = switch (state.forkSeq()) {
         inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot, null),
     };
 
     return block_root.*;
+}
+
+/// The Izar upgrade draws the committees, proposers and PTCs of its epoch from the state at the end of the epoch
+/// before, so their decision root is the last block of that epoch, not of the epoch before it. An Izar genesis has no
+/// such epoch.
+fn isIzarUpgradeEpoch(state: *AnyBeaconState, epoch: Epoch) !bool {
+    if (state.forkSeq() != .izar) return false;
+    var fork = try state.fork();
+    const fork_epoch = try fork.get("epoch");
+    return fork_epoch > 0 and epoch == fork_epoch;
 }
 
 /// Get the shuffling decision block root for the given epoch of given state.

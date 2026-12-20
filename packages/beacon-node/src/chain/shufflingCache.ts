@@ -192,8 +192,8 @@ export class ShufflingCache {
       currentEpoch !== GENESIS_EPOCH &&
       !this.replacedIzarForkShufflings.has(state.currentDecisionRoot)
     ) {
-      // The Izar upgrade draws the committees of its fork epoch from the attesting sets, under the decision root that
-      // a pre-fork state cached the shuffling of its active validators with
+      // The Izar upgrade draws the committees of its fork epoch from the attesting sets. When the epoch before it has no
+      // block, its decision root is the one a pre-fork state cached the shuffling of its active validators with
       this.replace(state.getCurrentShuffling(), state.currentDecisionRoot);
       this.replacedIzarForkShufflings.add(state.currentDecisionRoot);
     }

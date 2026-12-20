@@ -204,6 +204,7 @@ const fastConfirmationTest =
               }
               const attHeadBlockEpoch = computeEpochAtSlot(attHeadBlock.slot);
               const decisionRoot = getShufflingDependentRoot(
+                chain.config,
                 chain.forkChoice,
                 attEpoch,
                 attHeadBlockEpoch,

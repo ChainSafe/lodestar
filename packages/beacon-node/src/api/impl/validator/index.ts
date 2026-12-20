@@ -32,6 +32,7 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -94,6 +95,7 @@ import {CheckpointHex} from "../../../chain/stateCache/types.js";
 import {validateApiAggregateAndProof} from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
+import {getValidatorPubkeyAtFork} from "../../../chain/xmss.js";
 import {ZERO_HASH} from "../../../constants/index.js";
 import {BuilderApiBid, decodeBuilderUrl} from "../../../execution/builder/apiClient.js";
 import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
@@ -378,6 +380,16 @@ export function getValidatorApi(
       throw new ApiError(503, `Duties of the Izar fork epoch ${epoch} are served once its state exists`);
     }
     return cpState;
+  }
+
+  /** The head state knows the proposers of `slot` unless the Izar upgrade redraws them, then a state dialed to it */
+  async function getProposalState(parentBlock: ProtoBlock, slot: Slot): Promise<IBeaconStateView> {
+    const headState = chain.getHeadState();
+    const epoch = computeEpochAtSlot(slot);
+    if (!isIzarUpgradeEpoch(config, epoch) || headState.epoch >= epoch) {
+      return headState;
+    }
+    return chain.regen.getBlockSlotState(parentBlock, slot, {dontTransferCache: true}, RegenCaller.produceBlock);
   }
 
   async function waitForCheckpointState(cpHex: CheckpointHex): Promise<IBeaconStateView | null> {
@@ -1023,19 +1035,20 @@ export function getValidatorApi(
       // Any entry failure yields no bid and never fails block production.
       let builderApiBidsPromise: Promise<BuilderApiBid[]> = Promise.resolve([]);
       if (builderConfig.builders.length > 0 && !circuitBreakerActive) {
-        try {
-          const proposerIndex = chain.getHeadState().getBeaconProposer(slot);
-          const proposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
-          builderApiBidsPromise = chain.builderApiClient.getExecutionPayloadBids(
+        builderApiBidsPromise = (async () => {
+          const proposerIndex = (await getProposalState(parentBlock, slot)).getBeaconProposer(slot);
+          const proposerPubkey = getValidatorPubkeyAtFork(chain.pubkeyCache, fork, proposerIndex);
+          return chain.builderApiClient.getExecutionPayloadBids(
             builderConfig.builders,
             slot,
             fromHex(bidParentBlockHash),
             parentBlockRoot,
             proposerPubkey
           );
-        } catch (e) {
+        })().catch((e) => {
           logger.warn("Unable to request builder API bids", {slot}, e as Error);
-        }
+          return [];
+        });
       }
 
       // A builder bid is expected if builders are configured or a p2p bid was already received.
@@ -1721,11 +1734,12 @@ export function getValidatorApi(
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
-      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead
+      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead. The Izar upgrade
+      // redraws the proposers of its epoch, which the last block before it decides, as for the epoch after it
       let dependentRoot = proposerShufflingDecisionRoot(
         opts?.v2 ? config.getForkName(startSlot) : ForkName.phase0,
         state,
-        epoch
+        opts?.v2 && isIzarUpgradeEpoch(config, epoch) ? epoch + 1 : epoch
       );
       const logCtx = {
         epoch,
@@ -2305,8 +2319,19 @@ export function getValidatorApi(
           try {
             const url = decodeBuilderUrl(entry.url);
             builder = toPrintableUrl(url);
-            const proposerIndex = chain.getHeadState().getBeaconProposer(entry.auth.message.slot);
-            const expectedProposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
+            const preferenceSlot = entry.auth.message.slot;
+            const preferenceEpoch = computeEpochAtSlot(preferenceSlot);
+            const headState = chain.getHeadState();
+            const proposerState =
+              isIzarUpgradeEpoch(config, preferenceEpoch) && headState.epoch < preferenceEpoch
+                ? getIzarForkEpochDutiesState(headState, preferenceEpoch, chain.forkChoice.getHead().blockRoot)
+                : headState;
+            const proposerIndex = proposerState.getBeaconProposer(preferenceSlot);
+            const expectedProposerPubkey = getValidatorPubkeyAtFork(
+              chain.pubkeyCache,
+              config.getForkName(preferenceSlot),
+              proposerIndex
+            );
             if (!byteArrayEquals(entry.proposerPubkey, expectedProposerPubkey)) {
               throw new ApiError(
                 400,

@@ -122,7 +122,7 @@ describe("Orbit beacon node events", () => {
     const proposal = orbit.proposal(1, parentRoot, () => 6);
     proposal?.setProposer(capState);
     const packing = proposal?.startPacking();
-    pool.getAttestationsForBlock(forkChoice, capState, [], packing?.budget);
+    pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, [], packing?.budget);
     packing?.finish(true);
     proposal?.close(root);
     const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
@@ -147,8 +147,8 @@ describe("Orbit beacon node events", () => {
     const proposal = orbit.proposal(1, parentRoot, () => 6);
     proposal?.setProposer(state);
     const packing = proposal?.startPacking();
-    const packed = pool.getAttestationsForBlock(forkChoice, state, [slashing], packing?.budget);
-    expect(pool.getAttestationsForBlock(forkChoice, state, [])).toEqual(packed);
+    const packed = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [slashing], packing?.budget);
+    expect(pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [])).toEqual(packed);
     packing?.finish(true);
     expect(packed[0].signature).toHaveLength(2);
     proposal?.close();

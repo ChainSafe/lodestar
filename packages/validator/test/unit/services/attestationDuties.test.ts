@@ -580,6 +580,48 @@ describe("AttestationDutiesService", () => {
       );
     });
 
+    it("Should redownload duties of the Izar upgrade epoch when the last block before it changes", async () => {
+      const izarConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 1});
+      const izarDutiesService = new AttestationDutiesService(
+        izarConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, clock, null),
+        null
+      );
+      const slot = SLOTS_PER_EPOCH;
+      const duty: routes.validator.AttesterDuty = {
+        slot,
+        committeeIndex: 1,
+        committeeLength: 120,
+        committeesAtSlot: 120,
+        validatorCommitteeIndex: 1,
+        validatorIndex: index,
+        pubkey: pubkeys[0],
+      };
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [duty], meta: {dependentRoot: oldDependentRoot, executionOptimistic: false}})
+      );
+      await clock.tickEpochFns(1, controller.signal);
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty).toEqual(duty);
+
+      const reorgedDuty: routes.validator.AttesterDuty = {...duty, slot: slot + 1};
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [reorgedDuty], meta: {dependentRoot: newDependentRoot, executionOptimistic: false}})
+      );
+      // The previous duty dependent root is unchanged, the last block before the upgrade is not
+      await onNewHeadCallback({
+        slot,
+        head: headBlockRoot,
+        previousDutyDependentRoot: oldDependentRoot,
+        currentDutyDependentRoot: newDependentRoot,
+      });
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty).toEqual(reorgedDuty);
+    });
+
     it("Should resubscribe to beacon subnets when next epoch dependent root changes", async () => {
       const slot = 5;
       const currentEpoch = computeEpochAtSlot(slot);
