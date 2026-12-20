@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
+const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const BeaconState = @import("fork_types").BeaconState;
 const ForkSeq = @import("config").ForkSeq;
@@ -10,6 +11,7 @@ const getSeed = @import("./seed.zig").getSeed;
 const c = @import("constants");
 const unshuffleListParallel = @import("swap_or_not_shuffle").unshuffleListParallel;
 const Epoch = types.primitive.Epoch.Type;
+const Slot = types.primitive.Slot.Type;
 const computeStartSlotAtEpoch = @import("./epoch.zig").computeStartSlotAtEpoch;
 const getBlockRootAtSlot = @import("./block_root.zig").getBlockRootAtSlot;
 const AnchorCheckpoint = @import("../AnchorCheckpoint.zig");
@@ -181,9 +183,25 @@ test computeCommitteeCount {
     try std.testing.expectEqual(preset.MAX_COMMITTEES_PER_SLOT_PQ, computeCommitteeCount(2_000_000, preset.MAX_COMMITTEES_PER_SLOT_PQ));
 }
 
-/// Calculate the decision root for a given epoch.
-pub fn calculateDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
-    const pivot_slot = computeStartSlotAtEpoch(epoch -| 1) -| 1;
+/// [New in Izar] Whether `epoch` is the Izar fork epoch after genesis. The upgrade exits the validators that did not
+/// register at once and draws the committees and proposers of the epoch again, so the blocks of the epoch before it,
+/// whose finality decides the registrations, decide them too.
+pub fn isIzarUpgradeEpoch(chain: *const ChainConfig, epoch: Epoch) bool {
+    return epoch == chain.IZAR_FORK_EPOCH and epoch > GENESIS_EPOCH;
+}
+
+/// The slot whose block decides the shuffling of `epoch`: the last of the epoch before the previous one, of the epoch
+/// before for the Izar upgrade epoch.
+pub fn decisionSlot(chain: *const ChainConfig, epoch: Epoch) Slot {
+    const decision_epoch = if (isIzarUpgradeEpoch(chain, epoch)) epoch else epoch -| 1;
+    return computeStartSlotAtEpoch(decision_epoch) -| 1;
+}
+
+/// Calculate the decision root for a given epoch. Zero for the Izar upgrade epoch from a state before its decision
+/// slot, which cannot know it yet.
+pub fn calculateDecisionRoot(chain: *const ChainConfig, state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
+    const pivot_slot = decisionSlot(chain, epoch);
+    if (isIzarUpgradeEpoch(chain, epoch) and pivot_slot >= try state.slot()) return @splat(0);
     const block_root = switch (state.forkSeq()) {
         inline else => |f| try getBlockRootAtSlot(f, state.castToFork(f), pivot_slot, null),
     };
@@ -192,11 +210,11 @@ pub fn calculateDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
 }
 
 /// Get the shuffling decision block root for the given epoch of given state.
-pub fn calculateShufflingDecisionRoot(state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
+pub fn calculateShufflingDecisionRoot(chain: *const ChainConfig, state: *AnyBeaconState, epoch: Epoch) ![32]u8 {
     const slot = try state.slot();
 
     if (slot > c.GENESIS_SLOT) {
-        return try calculateDecisionRoot(state, epoch);
+        return try calculateDecisionRoot(chain, state, epoch);
     }
 
     const anchor = try AnchorCheckpoint.fromState(state);

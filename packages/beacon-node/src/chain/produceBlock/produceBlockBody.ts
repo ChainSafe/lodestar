@@ -991,7 +991,7 @@ function preparePayloadAttributes(
  * (EMPTY.executionPayloadGasLimit = inherited grandparent's gas_limit).
  */
 function getProposerTargetGasLimit(
-  chain: {forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
+  chain: {config: ChainForkConfig; forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
   prepareSlot: Slot,
   parentBlockRoot: Root,
   parentBlockHash: Bytes32
@@ -1036,7 +1036,7 @@ function getProposerFeeRecipient(
  * `(slot, dependent_root)` lookup as gossip bid validation. Null if none are pooled.
  */
 export function getPooledProposerPreferences(
-  chain: {forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
+  chain: {config: ChainForkConfig; forkChoice: IForkChoice; proposerPreferencesPool: ProposerPreferencesPool},
   slot: Slot,
   parentBlockRootHex: RootHex
 ): gloas.ProposerPreferences | null {
@@ -1048,6 +1048,7 @@ export function getPooledProposerPreferences(
   let dependentRootHex: RootHex;
   try {
     dependentRootHex = getShufflingDependentRoot(
+      chain.config,
       chain.forkChoice,
       computeEpochAtSlot(slot),
       computeEpochAtSlot(parentBlock.slot),

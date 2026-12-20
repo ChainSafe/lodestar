@@ -1,4 +1,6 @@
 import {Mocked, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
+import {chainConfig} from "@lodestar/config/default";
 import {EpochDifference, ForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {getShufflingDependentRoot} from "../../../src/util/dependentRoot.js";
@@ -12,6 +14,7 @@ describe("util / getShufflingDependentRoot", () => {
     slot: 100,
   } as ProtoBlock;
   const blockEpoch = computeEpochAtSlot(headBattHeadBlock.slot);
+  const config = createChainForkConfig(chainConfig);
 
   beforeEach(() => {
     forkchoiceStub = vi.mocked(new ForkChoice({} as any, {} as any, {} as any, {} as any, {} as any));
@@ -29,7 +32,9 @@ describe("util / getShufflingDependentRoot", () => {
       }
       throw new Error("should not be called");
     });
-    expect(getShufflingDependentRoot(forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toEqual("current");
+    expect(getShufflingDependentRoot(config, forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toEqual(
+      "current"
+    );
   });
 
   it("should return next dependent root", () => {
@@ -41,7 +46,7 @@ describe("util / getShufflingDependentRoot", () => {
       }
       throw new Error("should not be called");
     });
-    expect(getShufflingDependentRoot(forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toEqual("0x000");
+    expect(getShufflingDependentRoot(config, forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toEqual("0x000");
   });
 
   it("should return head block root as dependent root", () => {
@@ -50,9 +55,35 @@ describe("util / getShufflingDependentRoot", () => {
     forkchoiceStub.getDependentRoot.mockImplementation(() => {
       throw Error("should not be called");
     });
-    expect(getShufflingDependentRoot(forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toEqual(
+    expect(getShufflingDependentRoot(config, forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toEqual(
       headBattHeadBlock.blockRoot
     );
+  });
+
+  describe("Izar upgrade epoch", () => {
+    const izarConfig = createChainForkConfig({...chainConfig, IZAR_FORK_EPOCH: blockEpoch + 1});
+
+    it("should return the last block before the upgrade epoch from a block in it", () => {
+      const upgradeBlock = {slot: headBattHeadBlock.slot + 32} as ProtoBlock;
+      forkchoiceStub.getDependentRoot.mockImplementation((block, epochDiff) => {
+        if (block === upgradeBlock && epochDiff === EpochDifference.current) {
+          return "lastBlockBeforeUpgrade";
+        }
+        throw new Error("should not be called");
+      });
+      expect(
+        getShufflingDependentRoot(izarConfig, forkchoiceStub, blockEpoch + 1, blockEpoch + 1, upgradeBlock)
+      ).toEqual("lastBlockBeforeUpgrade");
+    });
+
+    it("should return the block itself from a block before the upgrade epoch", () => {
+      forkchoiceStub.getDependentRoot.mockImplementation(() => {
+        throw Error("should not be called");
+      });
+      expect(
+        getShufflingDependentRoot(izarConfig, forkchoiceStub, blockEpoch + 1, blockEpoch, headBattHeadBlock)
+      ).toEqual(headBattHeadBlock.blockRoot);
+    });
   });
 
   it("should throw error if attestation epoch is before head block epoch", () => {
@@ -61,6 +92,6 @@ describe("util / getShufflingDependentRoot", () => {
     forkchoiceStub.getDependentRoot.mockImplementation(() => {
       throw Error("should not be called");
     });
-    expect(() => getShufflingDependentRoot(forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toThrow();
+    expect(() => getShufflingDependentRoot(config, forkchoiceStub, attEpoch, blockEpoch, headBattHeadBlock)).toThrow();
   });
 });

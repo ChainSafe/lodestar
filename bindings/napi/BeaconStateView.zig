@@ -578,7 +578,7 @@ pub fn getShufflingDecisionRoot(self: *BeaconStateView, epoch_arg: js.Number) !j
     const cached_state = try self.acquireState();
     defer self.finishState();
     const epoch_value: u64 = try epoch_arg.toSafeInteger();
-    const root = st.calculateShufflingDecisionRoot(cached_state.state, epoch_value) catch {
+    const root = st.calculateShufflingDecisionRoot(&cached_state.config.chain, cached_state.state, epoch_value) catch {
         return throwNullAs(js.String, "STATE_ERROR", "Failed to calculate shuffling decision root");
     };
     return rootToHexString(&root);

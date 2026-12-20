@@ -1,4 +1,6 @@
+import {ChainForkConfig} from "@lodestar/config";
 import {EpochDifference, IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
+import {isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex} from "@lodestar/types";
 
 /**
@@ -9,11 +11,28 @@ import {Epoch, RootHex} from "@lodestar/types";
  * a dependent root of a proposal duties is 1-epoch look ahead (instead of 0 as of pre-fulu)
  */
 export function getShufflingDependentRoot(
+  config: ChainForkConfig,
   forkChoice: IForkChoice,
   msgEpoch: Epoch,
   protoBlockEpoch: Epoch,
   protoBlock: ProtoBlock
 ): RootHex {
+  if (protoBlockEpoch > msgEpoch) {
+    // should not happen, handled in verifyAttestationTargetRoot
+    throw Error(`message epoch ${msgEpoch} is before proto block epoch ${protoBlockEpoch}`);
+  }
+
+  // [New in Izar] The last block before the upgrade epoch decides its shuffling and proposers
+  //        epoch:       (n-2)   (n-1)     n     (n+1)
+  //               |-------|-------|-------|-------|
+  // protoBlock       ------------------------^
+  // shufflingDependentRoot --------------^
+  if (isIzarUpgradeEpoch(config, msgEpoch)) {
+    return protoBlockEpoch === msgEpoch
+      ? forkChoice.getDependentRoot(protoBlock, EpochDifference.current)
+      : protoBlock.blockRoot;
+  }
+
   let shufflingDependentRoot: RootHex;
   if (protoBlockEpoch === msgEpoch) {
     // current shuffling, this is equivalent to `headState.currentShuffling`
@@ -42,8 +61,6 @@ export function getShufflingDependentRoot(
     shufflingDependentRoot = protoBlock.blockRoot;
     // use lodestar_gossip_attestation_head_slot_to_attestation_slot metric to track this case
   } else {
-    // protoBlockEpoch > msgEpoch
-    // should not happen, handled in verifyAttestationTargetRoot
     throw Error(`message epoch ${msgEpoch} is before proto block epoch ${protoBlockEpoch}`);
   }
 

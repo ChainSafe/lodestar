@@ -39,6 +39,8 @@ const computeBaseRewardPerIncrement = @import("../utils/sync_committee.zig").com
 const computeSyncPeriodAtEpoch = @import("../utils/epoch.zig").computeSyncPeriodAtEpoch;
 const isAggregatorFromCommitteeLength = @import("../utils/aggregator.zig").isAggregatorFromCommitteeLength;
 const calculateShufflingDecisionRoot = @import("../utils/epoch_shuffling.zig").calculateShufflingDecisionRoot;
+const decisionSlot = @import("../utils/epoch_shuffling.zig").decisionSlot;
+const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot;
 
 const sumTargetUnslashedBalanceIncrements = @import("../utils/target_unslashed_balance.zig").sumTargetUnslashedBalanceIncrements;
 
@@ -499,9 +501,9 @@ pub const EpochCache = struct {
         }
 
         // Calculate decision roots for shuffling cache lookups
-        const previous_decision_root = try calculateShufflingDecisionRoot(state, previous_epoch);
-        const current_decision_root = try calculateShufflingDecisionRoot(state, current_epoch);
-        const next_decision_root = try calculateShufflingDecisionRoot(state, next_epoch);
+        const previous_decision_root = try calculateShufflingDecisionRoot(&config.chain, state, previous_epoch);
+        const current_decision_root = try calculateShufflingDecisionRoot(&config.chain, state, current_epoch);
+        const next_decision_root = try calculateShufflingDecisionRoot(&config.chain, state, next_epoch);
 
         const epoch_cache_ptr = try allocator.create(EpochCache);
         errdefer allocator.destroy(epoch_cache_ptr);
@@ -660,7 +662,7 @@ pub const EpochCache = struct {
         };
         errdefer next_shuffling_rc.unref();
 
-        const next_decision_root = try calculateShufflingDecisionRoot(state, epoch_after_upcoming);
+        const next_decision_root = try calculateShufflingDecisionRoot(&self.config.chain, state, epoch_after_upcoming);
 
         self.previous_shuffling.unref();
         self.previous_shuffling = self.current_shuffling;
@@ -725,6 +727,11 @@ pub const EpochCache = struct {
         const participation = try previous_epoch_participation.getAll(allocator);
         defer allocator.free(participation);
 
+        // [New in Izar] The upgrade epoch's shuffling is decided by the last block before it, which the epoch transition
+        // into it could not know yet
+        const current_decision_root = (try getBlockRootAtSlot(fork, state, decisionSlot(&self.config.chain, self.epoch), null)).*;
+        const next_decision_root = (try getBlockRootAtSlot(fork, state, decisionSlot(&self.config.chain, next_epoch), null)).*;
+
         const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, self.config, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
         const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, self.config, state, &next_active_indices, next_epoch);
@@ -732,8 +739,10 @@ pub const EpochCache = struct {
         // Nothing may fail from here on, `self` takes over the shufflings
         self.current_shuffling.unref();
         self.current_shuffling = current_shuffling;
+        self.current_decision_root = current_decision_root;
         self.next_shuffling.unref();
         self.next_shuffling = next_shuffling;
+        self.next_decision_root = next_decision_root;
 
         self.churn_limit = getChurnLimit(self.config, active_count);
         self.activation_churn_limit = getActivationChurnLimit(self.config, fork, active_count);

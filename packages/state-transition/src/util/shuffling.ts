@@ -1,4 +1,5 @@
-import {ForkAll, ForkName, ForkSeq, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
+import {ChainForkConfig} from "@lodestar/config";
+import {ForkAll, ForkName, ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
 import {
   Attestation,
   CommitteeIndex,
@@ -15,6 +16,16 @@ import {IBeaconStateView} from "../stateView/interface.js";
 import {getBlockRootAtSlot} from "./blockRoot.js";
 import {computeStartSlotAtEpoch} from "./epoch.js";
 import {EpochShuffling} from "./epochShuffling.js";
+
+/**
+ * [New in Izar] Whether `epoch` is the Izar fork epoch after genesis. The upgrade exits the validators that did not
+ * register at once and draws the committees and proposers of the epoch again, so the last block before the epoch
+ * decides them (its branch finalizes the registrations), not the last block before the epoch preceding it. A state
+ * before the epoch does not know them.
+ */
+export function isIzarUpgradeEpoch(config: ChainForkConfig, epoch: Epoch): boolean {
+  return epoch === config.IZAR_FORK_EPOCH && epoch > GENESIS_EPOCH;
+}
 
 /**
  * Block root that decided the proposer shuffling for `proposalEpoch` (keys that shuffling).

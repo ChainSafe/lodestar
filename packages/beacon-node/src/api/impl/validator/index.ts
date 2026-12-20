@@ -34,6 +34,7 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostGloas,
   isStatePostIzar,
@@ -1030,7 +1031,8 @@ export function getValidatorApi(
       let builderApiBidsPromise: Promise<BuilderApiBid[]> = Promise.resolve([]);
       if (builderConfig.builders.length > 0 && !circuitBreakerActive) {
         try {
-          const proposerIndex = chain.getHeadState().getBeaconProposer(slot);
+          const proposerState = await getIzarStateForDuties(chain.getHeadState(), computeEpochAtSlot(slot));
+          const proposerIndex = proposerState.getBeaconProposer(slot);
           const proposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
           builderApiBidsPromise = chain.builderApiClient.getExecutionPayloadBids(
             builderConfig.builders,
@@ -1728,7 +1730,7 @@ export function getValidatorApi(
       // In v2 the dependent root is different after fulu due to deterministic proposer lookahead. The proposers of the
       // Izar fork epoch are drawn at the fork from the last block before it, as before fulu.
       let dependentRoot = proposerShufflingDecisionRoot(
-        opts?.v2 && epoch !== config.IZAR_FORK_EPOCH ? config.getForkName(startSlot) : ForkName.phase0,
+        opts?.v2 && !isIzarUpgradeEpoch(config, epoch) ? config.getForkName(startSlot) : ForkName.phase0,
         state,
         epoch
       );
@@ -1794,11 +1796,7 @@ export function getValidatorApi(
       // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
       const pubkeys = getPubkeysForIndices(state, indices);
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      const shuffling =
-        (await chain.shufflingCache.get(epoch, decisionRoot)) ??
-        // [New in Izar] The cache has no shuffling of the fork epoch before a state of the fork epoch is processed, the
-        // state dialed into it has the final one
-        (epoch === config.IZAR_FORK_EPOCH && isStatePostIzar(state) ? state.getShufflingAtEpoch(epoch) : null);
+      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
       if (!shuffling) {
         throw new ApiError(
           500,
@@ -2429,7 +2427,9 @@ export function getValidatorApi(
           try {
             const url = decodeBuilderUrl(entry.url);
             builder = toPrintableUrl(url);
-            const proposerIndex = chain.getHeadState().getBeaconProposer(entry.auth.message.slot);
+            const proposalSlot = entry.auth.message.slot;
+            const proposerState = await getIzarStateForDuties(chain.getHeadState(), computeEpochAtSlot(proposalSlot));
+            const proposerIndex = proposerState.getBeaconProposer(proposalSlot);
             const expectedProposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
             if (!byteArrayEquals(entry.proposerPubkey, expectedProposerPubkey)) {
               throw new ApiError(
