@@ -8,8 +8,8 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-# The leanVM bindings-v0.24.0 tag. Only the signature scheme: no prover, no aggregation.
-lean_xmss = { git = "https://github.com/leanEthereum/leanVM", rev = "8b49ee6b722003675d0eaeeb6ff005c05075c0e9" }
+# The leanVM bindings-v0.25.0 tag. Only the signature scheme: no prover, no aggregation.
+lean_xmss = { git = "https://github.com/leanEthereum/leanVM", rev = "9e2be15fa108cebd2b374f20e7e5955af6cacdbf" }
 
 # leanVM's own release profile, which a git dependency does not bring with it.
 [profile.release]

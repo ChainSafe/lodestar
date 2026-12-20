@@ -87,9 +87,9 @@ pub fn verify(
     return ffi.lodestar_xmss_verify(pubkey, message, signature);
 }
 
-/// The leaf `signature` claims to be made at: its first four bytes, little-endian.
+/// The leaf `signature` claims to be made at: its first four bytes, big-endian.
 pub fn signatureLeafIndex(signature: *const Signature) LeafIndex {
-    return std.mem.readInt(LeafIndex, signature[0..4], .little);
+    return std.mem.readInt(LeafIndex, signature[0..4], .big);
 }
 
 pub const LeafRange = struct {

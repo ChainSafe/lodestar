@@ -26,18 +26,18 @@ const filled = (length: number, byte: number): Uint8Array => new Uint8Array(leng
 const INTEROP_SECRET_KEY_0 = fromHex("25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866");
 
 describe("xmss", () => {
-  // A vector of `py-lean-pq` 0.24.0b1, the pyspec's leanXMSS library
+  // A vector of `py-lean-pq` 0.25.0, leanVM's leanXMSS library
   it("generates the keys and signatures of the pyspec's library", async () => {
     const key = await XmssSecretKey.generate(filled(32, 0x34), 0, 15);
     expect(toHex(key.publicKey())).toBe(
-      "6852db0526b7f3fe67601bc02cf56bb642ccd43e13bb80d0acbf1419e2bc24cc8770229036f262b0"
+      "13bb80d0acbf1419e2bc24cc8770229036f262b06852db0526b7f3fe67601bc02cf56bb642ccd43e"
     );
     expect([key.firstLeaf(), key.lastLeaf()]).toEqual([0, 15]);
 
     const message = filled(XMSS_MESSAGE_SIZE, 0xf2);
     const signature = await key.sign(message, 3);
     expect(signature.length).toBe(XMSS_SIGNATURE_SIZE);
-    expect(sha256(signature)).toBe("ba4c074d78642eb5beb6b95af144ac81fb7db6c0e69e4af3142d534c0279895b");
+    expect(sha256(signature)).toBe("9c47332a8b83a735bcfc4820752430841dd68eeef5d59a040ff13d6977add341");
     expect(key.signSync(message, 3)).toEqual(signature);
     expect(sha256(key.toCache())).toBe("68a3779a9e4117f550d06fe3fa4dc8a819291da7afe90916ae8156b774904a36");
 
@@ -106,7 +106,7 @@ describe("xmss", () => {
     const key = await XmssSecretKey.generateInterop(INTEROP_SECRET_KEY_0);
     expect([key.firstLeaf(), key.lastLeaf()]).toEqual([XMSS_INTEROP_FIRST_LEAF, XMSS_INTEROP_LAST_LEAF]);
     expect(toHex(key.publicKey())).toBe(
-      "83771dd0212963fba206cffa6c08de5816b97d923d2084440bfe6ff8765883c73f0660539291185b"
+      "3d2084440bfe6ff8765883c73f0660539291185b83771dd0212963fba206cffa6c08de5816b97d92"
     );
   });
 
