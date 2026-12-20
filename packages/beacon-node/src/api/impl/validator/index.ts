@@ -99,6 +99,7 @@ import {CheckpointHex} from "../../../chain/stateCache/types.js";
 import {validateApiAggregateAndProof, validateApiPqAggregate} from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
+import {getValidatorPubkeyAtFork} from "../../../chain/xmss.js";
 import {ZERO_HASH} from "../../../constants/index.js";
 import {BuilderApiBid, decodeBuilderUrl} from "../../../execution/builder/apiClient.js";
 import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
@@ -1033,7 +1034,7 @@ export function getValidatorApi(
         try {
           const proposerState = await getIzarStateForDuties(chain.getHeadState(), computeEpochAtSlot(slot));
           const proposerIndex = proposerState.getBeaconProposer(slot);
-          const proposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
+          const proposerPubkey = getValidatorPubkeyAtFork(chain.pubkeyCache, config.getForkName(slot), proposerIndex);
           builderApiBidsPromise = chain.builderApiClient.getExecutionPayloadBids(
             builderConfig.builders,
             slot,
@@ -2430,7 +2431,11 @@ export function getValidatorApi(
             const proposalSlot = entry.auth.message.slot;
             const proposerState = await getIzarStateForDuties(chain.getHeadState(), computeEpochAtSlot(proposalSlot));
             const proposerIndex = proposerState.getBeaconProposer(proposalSlot);
-            const expectedProposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
+            const expectedProposerPubkey = getValidatorPubkeyAtFork(
+              chain.pubkeyCache,
+              config.getForkName(proposalSlot),
+              proposerIndex
+            );
             if (!byteArrayEquals(entry.proposerPubkey, expectedProposerPubkey)) {
               throw new ApiError(
                 400,
