@@ -632,9 +632,10 @@ export class ValidatorStore {
       return;
     }
 
-    // Reserve the key before yielding, but keep it out of voting duties until registration succeeds.
+    // Reserve the key before yielding to prevent concurrent imports from registering it twice.
     this.pendingSigners.add(pubkey);
     try {
+      // Doppelganger registration must be done before adding validator to signers
       await this.doppelgangerService?.registerValidator(pubkey);
 
       this.pubkeysToDiscover.push(pubkey);

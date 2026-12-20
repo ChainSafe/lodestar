@@ -66,7 +66,6 @@ To import keys when you start the validator specify the [`--importKeystores`](./
 
 You can combine `--importKeystores` with [external signing](./external-signer.md) using either `--externalSigner.pubkeys` or `--externalSigner.fetch`.
 On testnets, `--fromMnemonic` and `--interopIndexes` also contribute keys.
-Selecting any explicit source skips persisted keys, even if the selected source returns no keys.
 
 :::warning
 Every selected source contributes validators. Lodestar warns and loads a key once if the same source lists it repeatedly.

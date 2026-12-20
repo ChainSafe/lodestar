@@ -25,8 +25,24 @@ export function countExplicitSignerSources(args: IValidatorCliArgs): number {
 }
 
 /**
- * Combine explicit sources. Load persisted keystores and remote keys only when no
- * source was selected, even if a configured source returns no validators.
+ * Options processing hierarchy
+ * - Combine all explicitly selected sources, even if one returns no validators.
+ * - Otherwise load both persisted local keystores and remote signer definitions.
+ * - Repeated keys within one source are ignored with a warning. A key shared
+ *   by different sources, including different remote signer URLs, is an error.
+ *
+ * Local secret keys can be gathered from:
+ * - Keystores on disk via --importKeystores and --importKeystoresPassword or a prompt
+ * - Keystores persisted by validator import or the keymanager API
+ * - A mnemonic via --fromMnemonic and --mnemonicIndexes (testing only)
+ * - Interop keys via --interopIndexes (testing only)
+ *
+ * Remote signers need to declare the public keys to validate with:
+ * - Via --externalSigner.pubkeys and a single --externalSigner.urls entry
+ * - Fetched from each --externalSigner.urls entry via --externalSigner.fetch
+ * - Remote signer definitions persisted by the keymanager API
+ *
+ * @returns Local signers holding a secret key and remote signers with a public key and signer URL.
  */
 export async function getSignersFromArgs(
   args: IValidatorCliArgs & GlobalArgs,
