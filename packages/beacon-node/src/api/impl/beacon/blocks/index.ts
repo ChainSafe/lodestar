@@ -84,7 +84,7 @@ import {ApiOptions} from "../../../options.js";
 import {ValidationError} from "../../errors.js";
 import {ApiModules} from "../../types.js";
 import {assertUniqueItems} from "../../utils.js";
-import {getBlockResponse, toBeaconHeaderResponse} from "./utils.js";
+import {getBlockResponse, isOrphanedFinalizedPayload, toBeaconHeaderResponse} from "./utils.js";
 
 type PublishBlockOpts = ImportBlockOpts;
 
@@ -1097,10 +1097,7 @@ export function getBeaconBlockApi(
       if (!payloadFinalized && fullBlock === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
-      // Until the archiver migrates a finalized block, fork choice still holds it and the hot db can still
-      // hold the FULL envelope of a payload the canonical chain built EMPTY on
-      const canonical = payloadFinalized ? chain.forkChoice.getCanonicalBlockAtSlot(slot) : null;
-      if (canonical?.blockRoot === blockRootHex && canonical.payloadStatus === PayloadStatus.EMPTY) {
+      if (payloadFinalized && isOrphanedFinalizedPayload(chain.forkChoice, slot, blockRootHex)) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
 
@@ -1239,6 +1236,17 @@ export function getBeaconBlockApi(
       const blockRoot = sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message);
       const blockRootHex = toRootHex(blockRoot);
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
+      if (isForkPostGloas(fork)) {
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        if (payloadFinalized && isOrphanedFinalizedPayload(chain.forkChoice, block.message.slot, blockRootHex)) {
+          throw new ApiError(404, `Blobs not found for slot=${block.message.slot} root=${blockRootHex}`);
+        }
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
+      }
+
       let blobs: deneb.Blobs;
 
       if (isForkPostFulu(fork)) {
@@ -1320,14 +1328,6 @@ export function getBeaconBlockApi(
         }
       } else {
         blobs = [];
-      }
-
-      let payloadExecutionOptimistic = executionOptimistic;
-      let payloadFinalized = finalized;
-      if (isForkPostGloas(fork)) {
-        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {

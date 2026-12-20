@@ -1,5 +1,5 @@
 import {routes} from "@lodestar/api";
-import {ApplicationMethods} from "@lodestar/api/server";
+import {ApiError, ApplicationMethods} from "@lodestar/api/server";
 import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
 import {ForkPostDeneb, ZERO_HASH_HEX, isForkPostDeneb, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
@@ -8,7 +8,7 @@ import {fromHex, toRootHex} from "@lodestar/utils";
 import {getBlobKzgCommitments} from "../../../util/dataColumns.js";
 import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
-import {getBlockResponse} from "../beacon/blocks/utils.js";
+import {getBlockResponse, isOrphanedFinalizedPayload} from "../beacon/blocks/utils.js";
 import {getStateResponseWithRegen} from "../beacon/state/utils.js";
 import {ApiModules} from "../types.js";
 import {assertUniqueItems} from "../utils.js";
@@ -171,6 +171,17 @@ export function getDebugApi({
       const fork = config.getForkName(block.message.slot);
       const blockRootHex = toRootHex(sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message));
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
+      if (isForkPostGloas(fork)) {
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        if (payloadFinalized && isOrphanedFinalizedPayload(chain.forkChoice, block.message.slot, blockRootHex)) {
+          throw new ApiError(404, `dataColumnSidecars not found for slot=${block.message.slot} root=${blockRootHex}`);
+        }
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
+      }
+
       let dataColumnSidecars: DataColumnSidecar[];
 
       const blobCount = isForkPostDeneb(fork)
@@ -187,14 +198,6 @@ export function getDebugApi({
         }
       } else {
         dataColumnSidecars = [];
-      }
-
-      let payloadExecutionOptimistic = executionOptimistic;
-      let payloadFinalized = finalized;
-      if (isForkPostGloas(fork)) {
-        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {

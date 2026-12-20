@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {IForkChoice} from "@lodestar/fork-choice";
+import {IForkChoice, PayloadStatus} from "@lodestar/fork-choice";
 import {blockToHeader} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isRootHex} from "@lodestar/utils";
@@ -72,4 +72,15 @@ export async function getBlockResponse(
   }
 
   return res;
+}
+
+/**
+ * Whether the canonical chain built on the EMPTY variant of the block at `slot`, so its own payload is orphaned.
+ * Until the archiver migrates a finalized Gloas block, fork choice still holds it and the hot db can still hold the
+ * envelope and data columns of that payload; the archiver deletes them after migrating the block.
+ * Callers only ask this for a block whose payload is finalized: the finalized checkpoint block's payload is still open.
+ */
+export function isOrphanedFinalizedPayload(forkChoice: IForkChoice, slot: Slot, blockRootHex: RootHex): boolean {
+  const canonical = forkChoice.getCanonicalBlockAtSlot(slot);
+  return canonical?.blockRoot === blockRootHex && canonical.payloadStatus === PayloadStatus.EMPTY;
 }

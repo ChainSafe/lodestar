@@ -2,7 +2,7 @@ import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {getBeaconBlockApi} from "../../../../../../src/api/impl/beacon/blocks/index.js";
@@ -106,6 +106,7 @@ describe("Gloas execution payload responses", () => {
         rootHex: toRootHex(finalizedRoot),
       });
       modules.chain.getCanonicalBlockAtSlot.mockResolvedValue({block, executionOptimistic: false, finalized: true});
+      Object.defineProperty(modules.chain, "custodyConfig", {value: {targetCustodyGroupCount: NUMBER_OF_COLUMNS}});
     });
 
     it.each([
@@ -131,6 +132,40 @@ describe("Gloas execution payload responses", () => {
 
       expect(payload.data).toBe(envelope);
       expect(payload.meta).toMatchObject({executionOptimistic: false, finalized: true});
+    });
+
+    it.each([
+      ["root", blockId],
+      ["slot", String(block.message.slot)],
+    ])("returns 404 by %s for blobs and columns of an orphaned payload", async (_, id) => {
+      modules.forkChoice.getCanonicalBlockAtSlot.mockReturnValue(
+        generateProtoBlock({blockRoot: blockId, slot: block.message.slot, payloadStatus: PayloadStatus.EMPTY})
+      );
+
+      await expect(getBeaconBlockApi(defaultApiOptions, modules).getBlobs({blockId: id})).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      await expect(getDebugApi(modules).getDebugDataColumnSidecars({blockId: id})).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      expect(modules.chain.getDataColumnSidecars).not.toHaveBeenCalled();
+    });
+
+    it("serves blobs and columns of a payload the canonical chain built FULL on", async () => {
+      modules.forkChoice.getCanonicalBlockAtSlot.mockReturnValue(
+        generateProtoBlock({blockRoot: blockId, slot: block.message.slot, payloadStatus: PayloadStatus.FULL})
+      );
+      const sidecars = Array.from({length: NUMBER_OF_COLUMNS}, (_, index) => ({...sidecar, index}));
+      modules.chain.getDataColumnSidecars = vi.fn().mockResolvedValue(sidecars);
+      const id = String(block.message.slot);
+
+      const blobs = await getBeaconBlockApi(defaultApiOptions, modules).getBlobs({blockId: id});
+      const columns = await getDebugApi(modules).getDebugDataColumnSidecars({blockId: id});
+
+      expect(blobs.data).toHaveLength(1);
+      expect(blobs.meta).toMatchObject({executionOptimistic: false, finalized: true});
+      expect(columns.data).toEqual(sidecars);
+      expect(columns.meta).toMatchObject({executionOptimistic: false, finalized: true});
     });
   });
 });
