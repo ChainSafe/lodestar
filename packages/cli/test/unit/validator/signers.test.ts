@@ -3,7 +3,7 @@ import {interopSecretKey} from "@lodestar/state-transition";
 import * as validator from "@lodestar/validator";
 import {SignerType} from "@lodestar/validator";
 import type {IValidatorCliArgs} from "../../../src/cmds/validator/options.js";
-import {getSignersFromArgs} from "../../../src/cmds/validator/signers/index.js";
+import {getSignersFromArgs, normalizeExternalSignerUrls} from "../../../src/cmds/validator/signers/index.js";
 import type {GlobalArgs} from "../../../src/options/index.js";
 import {getMockedLogger} from "../../utils/loggerMock.js";
 
@@ -88,6 +88,26 @@ describe("getSignersFromArgs / external signer fetch", () => {
       source: "--externalSigner.fetch",
       url: "https://signer1:9000",
     });
+  });
+
+  it("treats different spellings of one URL as a single external signer", async () => {
+    const pk = pubkeyHex(0);
+    const args = {
+      ...baseArgs,
+      "externalSigner.urls": ["http://signer:9000", "http://signer:9000/", "HTTP://SIGNER:9000"],
+    };
+    externalSignerGetKeysMock.mockResolvedValue([pk]);
+
+    const signers = await getSignersFromArgs(args, network, {logger, signal});
+    expect(externalSignerGetKeysMock).toHaveBeenCalledExactlyOnceWith("http://signer:9000");
+    expect(signers).toEqual([{type: SignerType.Remote, url: "http://signer:9000", pubkey: pk}]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the path and credentials of an external signer URL", () => {
+    expect(
+      normalizeExternalSignerUrls(["https://user:password@signer:9000/secret/", "https://signer/one", "not a url"])
+    ).toEqual(["https://user:password@signer:9000/secret", "https://signer/one", "not a url"]);
   });
 
   it("rejects different signers even when their printable URLs match", async () => {

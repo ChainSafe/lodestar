@@ -177,8 +177,26 @@ export function getSignerPubkeyHex(signer: Signer): string {
   }
 }
 
+/**
+ * Dedupe signer URLs that differ only in spelling, such as a trailing slash or the case of the host.
+ * Invalid URLs are returned unchanged for the caller to reject.
+ */
+export function normalizeExternalSignerUrls(urls: string[] = []): string[] {
+  return Array.from(
+    new Set(
+      urls.map((url) => {
+        if (!isValidHttpUrl(url)) {
+          return url;
+        }
+        const {href, search, hash} = new URL(url);
+        return search || hash ? href : href.replace(/\/+$/, "");
+      })
+    )
+  );
+}
+
 async function getRemoteSigners(args: IValidatorCliArgs & GlobalArgs): Promise<SignerRemote[]> {
-  const externalSignerUrls = Array.from(new Set(args["externalSigner.urls"]));
+  const externalSignerUrls = normalizeExternalSignerUrls(args["externalSigner.urls"]);
 
   if (externalSignerUrls.length === 0) {
     throw new YargsError(
