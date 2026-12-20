@@ -290,19 +290,19 @@ pub const Negotiator = struct {
         negotiation.state = .free;
     }
 
-    /// A routed stream event for the negotiation at `row`. An event for a stream it no longer
-    /// holds is dropped.
-    pub fn streamReady(self: *Negotiator, row: u24, stream: StreamHandle) void {
-        if (row >= self.negotiations.len) return;
-        const negotiation = &self.negotiations[row];
+    /// Handles a stream event routed to `negotiations[index]`. The event is dropped if that item no
+    /// longer holds the stream.
+    pub fn streamReady(self: *Negotiator, index: u24, stream: StreamHandle) void {
+        if (index >= self.negotiations.len) return;
+        const negotiation = &self.negotiations[index];
         if (negotiation.state != .negotiating or !std.meta.eql(negotiation.stream, stream)) return;
-        self.markReady(row);
+        self.markReady(index);
     }
 
-    /// Output pressure alone is ready only when the host supplies outcome capacity. O(1).
     pub fn schedule(self: *const Negotiator, outcome_capacity: usize) types.Schedule {
         return .{
             .runnable = self.ready.len > 0 or self.reported.len > 0 or
+                // With no room for outcomes, `pump` cannot deliver any and the caller would spin.
                 (self.pending.len > 0 and outcome_capacity > 0),
             .deadline = time.optionalMilliseconds(if (self.timeouts.peek()) |top| top.deadline else null),
         };
@@ -312,18 +312,18 @@ pub const Negotiator = struct {
     /// Call before releasing the outcome borrow; `bytes` are copied and may be stack-owned.
     pub fn finishSelected(self: *Negotiator, engine: *Engine, stream: StreamHandle, bytes: []const u8, now: types.Now) bool {
         if (bytes.len > outbox_capacity) return false;
-        var row = self.reported.head;
-        while (row != index_list.none) : (row = self.negotiations[row].outcome_link.next) {
-            const negotiation = &self.negotiations[row];
+        var index = self.reported.head;
+        while (index != index_list.none) : (index = self.negotiations[index].outcome_link.next) {
+            const negotiation = &self.negotiations[index];
             if (!std.meta.eql(negotiation.stream, stream)) continue;
             if (negotiation.role != .listener or negotiation.pending_result != .ready) return false;
-            engine.bindStream(stream, routeOf(row)) catch return false;
-            self.reported.remove(self.negotiations, "outcome_link", row);
+            engine.bindStream(stream, routeOf(index)) catch return false;
+            self.reported.remove(self.negotiations, "outcome_link", index);
             @memcpy(negotiation.out_buffer[0..bytes.len], bytes);
             negotiation.outbox.queue(negotiation.out_buffer[0..bytes.len], true);
             negotiation.finishing_selected = true;
             negotiation.started_ms = now.millis();
-            self.begin(row);
+            self.begin(index);
             return true;
         }
         return false;
@@ -332,10 +332,10 @@ pub const Negotiator = struct {
     /// Ends the leftover borrows of every delivered outcome, freeing their negotiations.
     pub fn releaseReported(self: *Negotiator) void {
         var released: usize = 0;
-        while (self.reported.pop(self.negotiations, "outcome_link")) |row| : (released += 1) {
+        while (self.reported.pop(self.negotiations, "outcome_link")) |index| : (released += 1) {
             assert(released < self.negotiations.len);
-            assert(self.negotiations[row].state == .reported);
-            self.negotiations[row].state = .free;
+            assert(self.negotiations[index].state == .reported);
+            self.negotiations[index].state = .free;
             self.release_revision += 1;
         }
     }
@@ -351,15 +351,15 @@ pub const Negotiator = struct {
         self.releaseReported();
         // An expired negotiation fails on its next advance.
         var expired: usize = 0;
-        while (self.timeouts.popDue(now.millis())) |row| : (expired += 1) {
+        while (self.timeouts.popDue(now.millis())) |index| : (expired += 1) {
             assert(expired < self.negotiations.len);
-            self.markReady(row);
+            self.markReady(index);
         }
         // Negotiations re-marked while serviced wait for the next pump.
         const serviced = self.ready.len;
         for (0..serviced) |_| {
             const index = self.ready.pop(self.negotiations, "ready_link").?;
-            self.visits +|= 1;
+            self.visits += 1;
             if (self.advance(engine, index, now, supported)) |outcome| self.settle(index, outcome.result);
         }
         var count: usize = 0;
@@ -398,8 +398,8 @@ pub const Negotiator = struct {
     pub fn cancel(self: *Negotiator, engine: *Engine, stream: StreamHandle) void {
         const bound = engine.route(stream);
         if (bound != null and bound.?.owner == .negotiation) {
-            const row = bound.?.row;
-            if (row < self.negotiations.len and self.negotiations[row].state != .free and std.meta.eql(self.negotiations[row].stream, stream)) self.release(row);
+            const index = bound.?.row;
+            if (index < self.negotiations.len and self.negotiations[index].state != .free and std.meta.eql(self.negotiations[index].stream, stream)) self.release(index);
         } else for (self.negotiations, 0..) |*negotiation, index| {
             if (negotiation.state == .free or !std.meta.eql(negotiation.stream, stream)) continue;
             self.release(index);
@@ -598,6 +598,7 @@ pub const Negotiator = struct {
     }
 
     comptime {
+        // Memory budget per item, not a wire limit.
         assert(@sizeOf(Negotiation) <= 1_536);
         assert(supported_max < std.math.maxInt(u8));
         assert(outbound_max_default <= outbound_max_ceiling);
