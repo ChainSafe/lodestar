@@ -1,5 +1,5 @@
 import inquirer from "inquirer";
-import {LogLevel, Logger} from "@lodestar/utils";
+import {Logger} from "@lodestar/utils";
 import {readPassphraseFile, recursiveLookup} from "../../../util/index.js";
 import {LocalKeystoreDefinition} from "../keymanager/interface.js";
 
@@ -11,7 +11,7 @@ import {LocalKeystoreDefinition} from "../keymanager/interface.js";
 export function importKeystoreDefinitionsFromExternalDir(args: {
   keystoresPath: string[];
   password: string;
-  logger: Pick<Logger, LogLevel.warn>;
+  logger: Logger;
 }): LocalKeystoreDefinition[] {
   const allFiles: string[] = [];
 

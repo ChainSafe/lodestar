@@ -3,6 +3,7 @@ import path from "node:path";
 import inquirer from "inquirer";
 import {ApiClient, getClient} from "@lodestar/api";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
+import {getNodeLogger} from "@lodestar/logger/node";
 import {Signature} from "@lodestar/native/blst";
 import {computeEpochAtSlot, computeSigningRoot, getCurrentSlot} from "@lodestar/state-transition";
 import {Epoch, Slot, ValidatorIndex, phase0, ssz} from "@lodestar/types";
@@ -16,7 +17,7 @@ import {
 } from "@lodestar/validator";
 import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
-import {YargsError, ensure0xPrefix, wrapError, writeFile600Perm} from "../../util/index.js";
+import {YargsError, ensure0xPrefix, parseLoggerArgs, wrapError, writeFile600Perm} from "../../util/index.js";
 import {IValidatorCliArgs} from "./options.js";
 import {getSignersFromArgs} from "./signers/index.js";
 
@@ -89,7 +90,8 @@ export const voluntaryExit: CliCommand<VoluntaryExitArgs, IValidatorCliArgs & Gl
     args.force = true;
 
     // Select signers to exit
-    const signers = await getSignersFromArgs(args, network, {logger: console, signal: new AbortController().signal});
+    const logger = getNodeLogger(parseLoggerArgs(args, {}, chainForkConfig));
+    const signers = await getSignersFromArgs(args, network, {logger, signal: new AbortController().signal});
     if (signers.length === 0) {
       throw new YargsError(`No validators to exit found with current args.
    Ensure --dataDir and --network match values used when importing keys via validator import

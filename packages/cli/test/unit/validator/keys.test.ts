@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import {afterEach, describe, expect, it, vi} from "vitest";
+import {afterEach, describe, expect, it} from "vitest";
 import {importKeystoreDefinitionsFromExternalDir} from "../../../src/cmds/validator/signers/importExternalKeystores.js";
+import {getMockedLogger} from "../../utils/loggerMock.js";
 
 describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () => {
   let tmpDir: string;
@@ -25,7 +26,11 @@ describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () =>
     }
 
     const password = "12345678";
-    const definitions = importKeystoreDefinitionsFromExternalDir({keystoresPath: [tmpDir], password, logger: console});
+    const definitions = importKeystoreDefinitionsFromExternalDir({
+      keystoresPath: [tmpDir],
+      password,
+      logger: getMockedLogger(),
+    });
 
     expect(definitions.map((def) => def.keystorePath).sort()).toEqual(toReadFilepaths.sort());
   });
@@ -34,7 +39,7 @@ describe("validator / signers / importKeystoreDefinitionsFromExternalDir", () =>
     tmpDir = fs.mkdtempSync("cli-keystores-import-test");
     const keystorePath = inTmp("keystore.json");
     fs.writeFileSync(keystorePath, "{}");
-    const logger = {warn: vi.fn()};
+    const logger = getMockedLogger();
 
     const definitions = importKeystoreDefinitionsFromExternalDir({
       keystoresPath: [tmpDir, keystorePath],
