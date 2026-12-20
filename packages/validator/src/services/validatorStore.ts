@@ -640,7 +640,7 @@ export class ValidatorStore {
 
       this.pubkeysToDiscover.push(pubkey);
       this.validators.set(pubkey, {
-        signer: signer.type === SignerType.Remote && signer.pubkey !== pubkey ? {...signer, pubkey} : signer,
+        signer,
         ...proposerConfig,
       });
     } finally {
@@ -678,9 +678,9 @@ export class ValidatorStore {
 
   getRemoteSignerPubkeys(signerUrl: string): PubkeyHex[] {
     const pubkeysHex = [];
-    for (const {signer} of this.validators.values()) {
+    for (const [pubkeyHex, {signer}] of this.validators) {
       if (signer.type === SignerType.Remote && signer.url === signerUrl) {
-        pubkeysHex.push(signer.pubkey);
+        pubkeysHex.push(pubkeyHex);
       }
     }
     return pubkeysHex;

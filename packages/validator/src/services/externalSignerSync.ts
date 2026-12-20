@@ -45,19 +45,26 @@ export function pollExternalSignerPubkeys(
       logger.debug("Local public keys stored for external signer", {url: printableUrl, count: localPubkeys.length});
 
       const localPubkeysSet = new Set(localPubkeys);
-      const externalPubkeysSet = new Set(externalPubkeys.map((key) => key.toLowerCase()));
-      if (externalPubkeysSet.size < externalPubkeys.length) {
+      // Keys are compared in lowercase and registered as the signer returned them
+      const externalPubkeysByKey = new Map<string, string>();
+      for (const pubkey of externalPubkeys) {
+        const key = pubkey.toLowerCase();
+        if (!externalPubkeysByKey.has(key)) {
+          externalPubkeysByKey.set(key, pubkey);
+        }
+      }
+      if (externalPubkeysByKey.size < externalPubkeys.length) {
         logger.warn("External signer returned duplicate public keys", {
           url: printableUrl,
-          duplicates: externalPubkeys.length - externalPubkeysSet.size,
+          duplicates: externalPubkeys.length - externalPubkeysByKey.size,
         });
       }
-      for (const pubkey of externalPubkeysSet) {
-        if (localPubkeysSet.has(pubkey)) {
+      for (const [key, pubkey] of externalPubkeysByKey) {
+        if (localPubkeysSet.has(key)) {
           continue;
         }
-        if (validatorStore.hasSignerOrPending(pubkey)) {
-          logger.warn("Skipping remote key already registered by another signer", {pubkey, url: printableUrl});
+        if (validatorStore.hasSignerOrPending(key)) {
+          logger.warn("Skipping remote key already registered by another signer", {pubkey: key, url: printableUrl});
           continue;
         }
         await validatorStore.addSigner({type: SignerType.Remote, pubkey, url: externalSignerUrl});
@@ -65,7 +72,7 @@ export function pollExternalSignerPubkeys(
       }
 
       for (const pubkey of localPubkeys) {
-        if (!externalPubkeysSet.has(pubkey)) {
+        if (!externalPubkeysByKey.has(pubkey)) {
           validatorStore.removeSigner(pubkey);
           logger.info("Removed remote signer", {pubkey, url: printableUrl});
         }

@@ -181,7 +181,7 @@ export class KeymanagerApi implements Api {
         const pubkeyHex = getPubkeyHexFromKeystore(keystore);
 
         // Check for duplicates and skip keystore before decrypting
-        if (this.isDuplicateImport(pubkeyHex, "local")) {
+        if (this.isDuplicateImport(pubkeyHex.toLowerCase(), "local")) {
           statuses[i] = {status: ImportStatus.duplicate};
           continue;
         }
@@ -330,29 +330,29 @@ export class KeymanagerApi implements Api {
     // Entries that repeat a key run one after another, so each sees whether the previous import succeeded
     const importsInRequest = new Map<PubkeyHex, Promise<void>>();
 
-    const importPromises = remoteSigners.map(async (remote): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
-      const {pubkey: rawPubkey, url} = remote;
+    const importPromises = remoteSigners.map(async ({pubkey, url}): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
       try {
-        if (!isValidatePubkeyHex(rawPubkey)) {
-          throw new ApiError(400, `Invalid pubkey ${rawPubkey}`);
+        if (!isValidatePubkeyHex(pubkey)) {
+          throw new ApiError(400, `Invalid pubkey ${pubkey}`);
         }
         if (!isValidHttpUrl(url)) {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
-        const pubkey = rawPubkey.toLowerCase();
-        const previousImport = importsInRequest.get(pubkey) ?? Promise.resolve();
+        // Compared in lowercase, registered and persisted as it was sent
+        const key = pubkey.toLowerCase();
+        const previousImport = importsInRequest.get(key) ?? Promise.resolve();
         let settle = (): void => {};
         const thisImport = new Promise<void>((resolve) => {
           settle = resolve;
         });
-        importsInRequest.set(pubkey, thisImport);
+        importsInRequest.set(key, thisImport);
 
         try {
           await previousImport;
 
           // Check if key exists, including a key that an earlier entry of this request imported
-          if (this.isDuplicateImport(pubkey, "remote")) {
+          if (this.isDuplicateImport(key, "remote")) {
             return {status: ImportRemoteKeyStatus.duplicate};
           }
 
@@ -389,15 +389,16 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid pubkey ${pubkeyHex}`);
         }
 
-        const signer = this.validator.validatorStore.getSigner(pubkeyHex);
+        const key = pubkeyHex.toLowerCase();
+        const signer = this.validator.validatorStore.getSigner(key);
 
         // Remove key from live local signer
         const deletedFromMemory =
-          signer && signer.type === SignerType.Remote ? this.validator.validatorStore.removeSigner(pubkeyHex) : false;
+          signer && signer.type === SignerType.Remote ? this.validator.validatorStore.removeSigner(key) : false;
 
         if (deletedFromMemory) {
           // Remove duties if key was deleted from in-memory store
-          this.validator.removeDutiesForKey(pubkeyHex);
+          this.validator.removeDutiesForKey(key);
         }
 
         const deletedFromDisk = this.persistedKeysBackend.deleteRemoteKey(pubkeyHex);

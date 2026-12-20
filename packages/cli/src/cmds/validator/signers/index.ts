@@ -145,20 +145,21 @@ export async function getSignersFromArgs(
     }
   } else if (persisted) {
     for (const {url, pubkey} of persisted.readAllRemoteKeys()) {
-      addSigner({type: SignerType.Remote, url, pubkey: pubkey.toLowerCase()}, "persisted remote keys");
+      addSigner({type: SignerType.Remote, url, pubkey}, "persisted remote keys");
     }
   }
 
   return signers;
 }
 
+/** Lowercase pubkey to compare signers by. A remote signer keeps the pubkey as it was configured. */
 export function getSignerPubkeyHex(signer: Signer): string {
   switch (signer.type) {
     case SignerType.Local:
       return signer.secretKey.toPublicKey().toHex();
 
     case SignerType.Remote:
-      return signer.pubkey;
+      return signer.pubkey.toLowerCase();
   }
 }
 
@@ -220,7 +221,7 @@ async function getRemoteSigners(args: IValidatorCliArgs & GlobalArgs): Promise<S
   for (const {url, pubkeys} of results) {
     assertValidPubkeysHex(pubkeys);
     for (const pubkey of pubkeys) {
-      signers.push({type: SignerType.Remote, pubkey: pubkey.toLowerCase(), url});
+      signers.push({type: SignerType.Remote, pubkey, url});
     }
   }
   return signers;

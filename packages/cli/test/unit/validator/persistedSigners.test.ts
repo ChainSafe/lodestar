@@ -69,6 +69,20 @@ describe("getSignersFromArgs / validator key sources", () => {
     expect(signers[1]).toEqual({type: SignerType.Remote, pubkey, url});
   });
 
+  it("keeps a persisted remote pubkey as written and deletes it by either case", async () => {
+    const key = interopSecretKey(1).toPublicKey().toHex();
+    const pubkey = `0x${key.slice(2).toUpperCase()}`;
+    backend.writeRemoteKey({pubkey, url, persistIfDuplicate: false});
+
+    const signers = await getSignersFromArgs(args, network, opts);
+    expect(signers[1]).toEqual({type: SignerType.Remote, pubkey, url});
+    expect(signers.map(getSignerPubkeyHex)).toEqual([localPubkey, key]);
+
+    expect(backend.deleteRemoteKey(key)).toBe(true);
+    expect(backend.readAllRemoteKeys()).toEqual([]);
+    expect(backend.deleteRemoteKey(key)).toBe(false);
+  });
+
   it("combines imported keystores, mnemonic, interop and explicit remote keys", async () => {
     const remote = interopSecretKey(2).toPublicKey().toHex();
     args.importKeystores = [keystorePath];

@@ -1,6 +1,12 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
-import {DeletionStatus, ImportRemoteKeyStatus, ImportStatus, PubkeyHex} from "@lodestar/api/keymanager";
+import {
+  DeleteRemoteKeyStatus,
+  DeletionStatus,
+  ImportRemoteKeyStatus,
+  ImportStatus,
+  PubkeyHex,
+} from "@lodestar/api/keymanager";
 import {ApiError} from "@lodestar/api/server";
 import {interopSecretKey} from "@lodestar/state-transition";
 import {getKeystoresStr} from "@lodestar/test-utils";
@@ -152,6 +158,42 @@ describe("KeymanagerApi", () => {
       {status: ImportRemoteKeyStatus.duplicate},
     ]);
     expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(2);
+  });
+
+  it("imports and deletes a remote key in the case it was sent, compared in lowercase", async () => {
+    const key = `0x${"ab".repeat(48)}` as PubkeyHex;
+    const pubkey = `0x${"AB".repeat(48)}` as PubkeyHex;
+    const url = "http://localhost:9000";
+    const signers = new Map<string, {type: SignerType.Remote; pubkey: string; url: string}>();
+    const validatorStore = {
+      hasSignerOrPending: vi.fn().mockImplementation((pubkeyHex: string) => signers.has(pubkeyHex)),
+      getSigner: vi.fn().mockImplementation((pubkeyHex: string) => signers.get(pubkeyHex)),
+      addSigner: vi.fn().mockImplementation(async (signer: {type: SignerType.Remote; pubkey: string; url: string}) => {
+        signers.set(signer.pubkey.toLowerCase(), signer);
+      }),
+      removeSigner: vi.fn().mockImplementation((pubkeyHex: string) => signers.delete(pubkeyHex)),
+    };
+    const validator = {validatorStore, removeDutiesForKey: vi.fn()} as unknown as Validator;
+    const persistedKeysBackend = {
+      writeRemoteKey: vi.fn(),
+      deleteRemoteKey: vi.fn().mockReturnValue(true),
+    } as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal, {warn: vi.fn()});
+
+    const imported = await api.importRemoteKeys({remoteSigners: [{pubkey, url}]});
+    expect(imported.data).toEqual([{status: ImportRemoteKeyStatus.imported}]);
+    expect(validatorStore.addSigner).toHaveBeenCalledExactlyOnceWith({type: SignerType.Remote, pubkey, url});
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledExactlyOnceWith({
+      pubkey,
+      url,
+      persistIfDuplicate: true,
+    });
+
+    const deleted = await api.deleteRemoteKeys({pubkeys: [pubkey]});
+    expect(deleted.data).toEqual([{status: DeleteRemoteKeyStatus.deleted}]);
+    expect(validatorStore.removeSigner).toHaveBeenCalledExactlyOnceWith(key);
+    expect(validator.removeDutiesForKey).toHaveBeenCalledExactlyOnceWith(key);
+    expect(signers.size).toBe(0);
   });
 
   it("imports a repeated remote key again when the first import of it fails", async () => {

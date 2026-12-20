@@ -88,6 +88,18 @@ describe("ValidatorStore", () => {
     expect(store.getSigner(pubkey)?.type).toBe(SignerType.Local);
   });
 
+  it("indexes a remote signer by lowercase pubkey and keeps the pubkey it was given", async () => {
+    const store = await initValidatorStore([], api);
+    const key = toHexString(pubkeys[0]);
+    const pubkey = `0x${key.slice(2).toUpperCase()}`;
+    const signer = {type: SignerType.Remote, pubkey, url: "http://signer:9000"} as const;
+    await store.addSigner(signer);
+
+    expect(store.votingPubkeys()).toEqual([key]);
+    expect(store.getSigner(key)).toEqual(signer);
+    expect(store.getRemoteSignerPubkeys(signer.url)).toEqual([key]);
+  });
+
   it("releases a pending key if doppelganger registration fails", async () => {
     const logger = getMockedLogger();
     const indicesService = new IndicesService(logger, api, null);

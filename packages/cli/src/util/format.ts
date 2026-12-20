@@ -23,7 +23,7 @@ export function getPubkeyHexFromKeystore(keystore: {pubkey?: string}): string {
     throw Error(`Invalid keystore pubkey format ${pubkeyHex}`);
   }
 
-  return pubkeyHex.toLowerCase();
+  return pubkeyHex;
 }
 
 /**

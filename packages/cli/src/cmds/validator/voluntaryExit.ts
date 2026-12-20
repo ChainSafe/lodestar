@@ -19,7 +19,7 @@ import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
 import {YargsError, ensure0xPrefix, parseLoggerArgs, wrapError, writeFile600Perm} from "../../util/index.js";
 import {IValidatorCliArgs} from "./options.js";
-import {getSignersFromArgs} from "./signers/index.js";
+import {getSignerPubkeyHex, getSignersFromArgs} from "./signers/index.js";
 
 type VoluntaryExitArgs = {
   exitEpoch?: number;
@@ -273,14 +273,4 @@ async function resolveValidatorIndexes(client: ApiClient, signersToExit: SignerP
       pubkey,
     };
   });
-}
-
-function getSignerPubkeyHex(signer: Signer): string {
-  switch (signer.type) {
-    case SignerType.Local:
-      return signer.secretKey.toPublicKey().toHex();
-
-    case SignerType.Remote:
-      return signer.pubkey;
-  }
 }
