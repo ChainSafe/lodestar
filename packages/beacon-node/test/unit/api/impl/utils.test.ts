@@ -34,10 +34,10 @@ describe("api / impl / utils", () => {
 
     it("should list each duplicate once, in the order it repeats", () => {
       const errorMessage = "Duplicate values found";
-      expect(() => assertUniqueItems([3, 1, 2, 1, 3, 1, 3], errorMessage)).toThrow(
+      expect(() => assertUniqueItems([3, 1, 2, 1, 3, 1, 3], errorMessage), "numeric ids").toThrow(
         new ApiError(400, `${errorMessage}: 1, 3`)
       );
-      expect(() => assertUniqueItems(["0xab", "0xcd", "0xcd", "0xab"], errorMessage)).toThrow(
+      expect(() => assertUniqueItems(["0xab", "0xcd", "0xcd", "0xab"], errorMessage), "hex ids").toThrow(
         new ApiError(400, `${errorMessage}: 0xcd, 0xab`)
       );
     });
