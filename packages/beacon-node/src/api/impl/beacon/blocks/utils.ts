@@ -75,10 +75,8 @@ export async function getBlockResponse(
 }
 
 /**
- * Whether the canonical chain built on the EMPTY variant of the block at `slot`, so its own payload is orphaned.
- * Until the archiver migrates a finalized Gloas block, fork choice still holds it and the hot db can still hold the
- * envelope and data columns of that payload; the archiver deletes them after migrating the block.
- * Callers only ask this for a block whose payload is finalized: the finalized checkpoint block's payload is still open.
+ * Only check strict finalized ancestors; the checkpoint's own payload is still open.
+ * Before archival, the hot DB can still hold the orphaned FULL envelope and columns.
  */
 export function isOrphanedFinalizedPayload(forkChoice: IForkChoice, slot: Slot, blockRootHex: RootHex): boolean {
   const canonical = forkChoice.getCanonicalBlockAtSlot(slot);
