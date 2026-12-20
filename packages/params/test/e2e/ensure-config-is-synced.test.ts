@@ -13,16 +13,18 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
-
-const ignoredRemotePresetFields: string[] = [
-  // Izar presets that are not implemented
-  "MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
-  "MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD",
-  "PREREGISTRATIONS_LIMIT",
-  "PREREGISTRATION_EXPIRY_EPOCHS",
-  "MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD",
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [
+  // Orbit (EIP-8558) presets of the pq-orbit branch, not in a spec release
+  "ATTESTING_SET_EPOCHS",
+  "ATTESTING_SET_LIMIT",
+  "MAX_ATTESTATION_SIGNATURES_PER_BLOCK",
+  "MAX_ATTESTATIONS_PQ",
+  "MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK",
+  "MAX_ATTESTER_SLASHINGS_PQ",
+  "MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK",
 ];
+
+const ignoredRemotePresetFields: string[] = [];
 
 describe("Ensure config is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});

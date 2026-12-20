@@ -219,7 +219,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     const config = cached_state.config;
                     try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, verify, diag);
                 },
-                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, cached_state.config, state, &self.op),
+                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, cached_state.config, state, &self.op),
                 .builder_pq_registration_request => {
                     var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
