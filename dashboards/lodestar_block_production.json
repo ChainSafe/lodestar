@@ -3471,16 +3471,16 @@
       "options": {
         "calculate": false,
         "calculation": {},
-        "cellGap": 2,
+        "cellGap": 1,
         "cellValues": {},
         "color": {
           "exponent": 0.5,
-          "fill": "#b4ff00",
+          "fill": "dark-orange",
           "mode": "scheme",
           "reverse": false,
           "scale": "exponential",
-          "scheme": "Oranges",
-          "steps": 128
+          "scheme": "Magma",
+          "steps": 64
         },
         "exemplars": {
           "color": "rgba(255,0,255,0.7)"
