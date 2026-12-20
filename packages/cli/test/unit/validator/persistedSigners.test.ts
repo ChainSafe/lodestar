@@ -48,7 +48,9 @@ describe("getSignersFromArgs / validator key sources", () => {
       const result = getSignersFromArgs(args, network, opts);
       await expect(result).rejects.toThrow(YargsError);
       await expect(result).rejects.toThrow(
-        `Validator ${localPubkey} appears in both persisted keystores and persisted remote keys. Keep only one definition for this public key.`
+        `Validator ${localPubkey} appears in both persisted keystores and persisted remote keys. ` +
+          `Conflicting files: ${keystorePath}, ${path.join(getAccountPaths(args, network).remoteKeysDir, pubkey)}. ` +
+          "Keep only one definition for this public key."
       );
 
       // The CLI releases locks on exit, but this test retries in the same process.

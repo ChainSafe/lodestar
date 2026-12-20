@@ -49,7 +49,7 @@ export async function getSignersFromArgs(
       ? undefined
       : new PersistedKeysBackend(accountPaths);
   const signers: Signer[] = [];
-  const sources = new Map<string, {source: string; url?: string; warned?: boolean}>();
+  const sources = new Map<string, {source: string; url?: string; file?: string; warned?: boolean}>();
 
   function uniqueIndexes(indexes: number[], source: string): Set<number> {
     const unique = new Set(indexes);
@@ -59,7 +59,7 @@ export async function getSignersFromArgs(
     return unique;
   }
 
-  function addSigner(signer: Signer, source: string): void {
+  function addSigner(signer: Signer, source: string, file?: string): void {
     const pubkey = getSignerPubkeyHex(signer);
     const url = signer.type === SignerType.Remote ? signer.url : undefined;
     const previous = sources.get(pubkey);
@@ -79,9 +79,14 @@ export async function getSignersFromArgs(
         previous.source === source
           ? `on multiple external signers in ${source}`
           : `in both ${previous.source} and ${source}`;
-      throw new YargsError(`Validator ${pubkey} appears ${conflict}. Keep only one definition for this public key.`);
+      const files = [previous.file, file].filter((filepath) => filepath !== undefined);
+      throw new YargsError(
+        `Validator ${pubkey} appears ${conflict}.` +
+          (files.length > 0 ? ` Conflicting files: ${files.join(", ")}.` : "") +
+          " Keep only one definition for this public key."
+      );
     }
-    sources.set(pubkey, {source, url});
+    sources.set(pubkey, {source, url, file});
     signers.push(signer);
   }
 
@@ -135,8 +140,12 @@ export async function getSignersFromArgs(
       logger,
       signal,
     });
-    for (const signer of keystoreSigners) {
-      addSigner(signer, persisted ? "persisted keystores" : "--importKeystores");
+    for (const [index, signer] of keystoreSigners.entries()) {
+      addSigner(
+        signer,
+        persisted ? "persisted keystores" : "--importKeystores",
+        keystoreDefinitions[index].keystorePath
+      );
     }
   }
 
@@ -146,7 +155,11 @@ export async function getSignersFromArgs(
     }
   } else if (persisted) {
     for (const {url, pubkey} of persisted.readAllRemoteKeys()) {
-      addSigner({type: SignerType.Remote, url, pubkey}, "persisted remote keys");
+      addSigner(
+        {type: SignerType.Remote, url, pubkey},
+        "persisted remote keys",
+        path.join(accountPaths.remoteKeysDir, pubkey)
+      );
     }
   }
 

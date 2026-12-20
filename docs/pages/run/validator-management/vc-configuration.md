@@ -69,7 +69,8 @@ On testnets, `--fromMnemonic` and `--interopIndexes` also contribute keys. With 
 
 :::warning
 Every selected source contributes validators. Lodestar warns and loads a key once if the same source lists it repeatedly.
-If several sources contain the same public key, startup fails and reports the conflicting key.
+If several sources contain the same public key, startup fails and reports the conflicting key and the files that define it.
+The keymanager API is not available at that point, so remove one of the reported files before restarting.
 This includes a key returned by two external signers. Keep only the intended definition for each key.
 Use `validator list` with the same configuration to check the full set before starting or performing a voluntary exit.
 Without `--pubkeys`, `validator voluntary-exit` selects all loaded validators across all sources.
