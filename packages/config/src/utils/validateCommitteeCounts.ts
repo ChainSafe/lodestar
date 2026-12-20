@@ -31,7 +31,7 @@ export function validateCommitteeCounts(config: CommitteeCountsConfig): void {
   }
   if (config.IZAR_FORK_EPOCH !== GENESIS_EPOCH) {
     throw Error(
-      `Invalid X_COMMITTEE_COUNTS needs the PQ fork at genesis (IZAR_FORK_EPOCH ${GENESIS_EPOCH}), got ${config.IZAR_FORK_EPOCH}`
+      `Invalid X_COMMITTEE_COUNTS needs the Izar fork at genesis (IZAR_FORK_EPOCH ${GENESIS_EPOCH}), got ${config.IZAR_FORK_EPOCH}`
     );
   }
 

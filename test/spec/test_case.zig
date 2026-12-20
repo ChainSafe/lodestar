@@ -185,9 +185,7 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
     var overrides: ChainConfig.OptionalChainConfig = .{};
     const info = @typeInfo(ChainConfig).@"struct";
     inline for (info.field_names, info.field_types) |field_name, Field| {
-        // The consensus specs name the fork after Heze `PQ`
-        const spec_alias = if (comptime std.mem.startsWith(u8, field_name, "IZAR_")) "PQ_" ++ field_name["IZAR_".len..] else field_name;
-        if (map.get(field_name) orelse map.get(spec_alias)) |value| {
+        if (map.get(field_name)) |value| {
             if (comptime std.mem.eql(u8, field_name, "BLOB_SCHEDULE")) {
                 const entries = try value.asList();
                 if (entries.len > 1024) return error.InvalidBlobSchedule;
