@@ -39,7 +39,9 @@ describe("KeymanagerApi", () => {
         }),
       },
     } as unknown as Validator;
-    const api = new KeymanagerApi(validator, {} as IPersistedKeysBackend, new AbortController().signal);
+    const api = new KeymanagerApi(validator, {} as IPersistedKeysBackend, new AbortController().signal, {
+      warn: vi.fn(),
+    });
 
     const response = await api.getProposerConfig({pubkey});
 
@@ -70,17 +72,48 @@ describe("KeymanagerApi", () => {
     expect(() => JSON.stringify(response)).not.toThrow();
   });
 
+  it.each(["local", "pending"])(
+    "logs a %s signer without changing a duplicate remote import response",
+    async (existing) => {
+      const pubkey = interopSecretKey(0).toPublicKey().toHex();
+      const validator = {
+        validatorStore: {
+          hasSignerOrPending: () => true,
+          getSigner: () => (existing === "local" ? {type: SignerType.Local} : undefined),
+        },
+      } as unknown as Validator;
+      const logger = {warn: vi.fn()};
+      const api = new KeymanagerApi(validator, {} as IPersistedKeysBackend, new AbortController().signal, logger);
+      const response = await api.importRemoteKeys({remoteSigners: [{pubkey, url: "https://signer:9000"}]});
+
+      expect(response.data).toEqual([{status: ImportRemoteKeyStatus.duplicate}]);
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith("Skipping duplicate keymanager import", {
+        pubkey,
+        requested: "remote",
+        existing,
+      });
+    }
+  );
+
   it("skips a local keystore if another source registers the key during decryption", async () => {
     const key = interopSecretKey(0);
     const password = "test-password";
     const keystores = await getKeystoresStr(password, [key.toHex()]);
     const hasSignerOrPending = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-    const validator = {validatorStore: {hasSignerOrPending, addSigner: vi.fn()}} as unknown as Validator;
+    const getSigner = () => ({type: SignerType.Remote, url: "https://user:password@signer:9000/token"});
+    const validator = {validatorStore: {hasSignerOrPending, getSigner, addSigner: vi.fn()}} as unknown as Validator;
     const backend = {writeKeystore: vi.fn()} as unknown as IPersistedKeysBackend;
-    const api = new KeymanagerApi(validator, backend, new AbortController().signal);
+    const logger = {warn: vi.fn()};
+    const api = new KeymanagerApi(validator, backend, new AbortController().signal, logger);
 
     const response = await api.importKeystores({keystores, passwords: [password]});
     expect(response.data).toEqual([{status: ImportStatus.duplicate}]);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("Skipping duplicate keymanager import", {
+      pubkey: key.toPublicKey().toHex(),
+      requested: "local",
+      existing: "remote",
+      url: "https://signer:9000",
+    });
     expect(backend.writeKeystore).not.toHaveBeenCalled();
     expect(validator.validatorStore.addSigner).not.toHaveBeenCalled();
   });
@@ -93,6 +126,7 @@ describe("KeymanagerApi", () => {
     const validator = {
       validatorStore: {
         hasSignerOrPending: vi.fn().mockImplementation((pubkey: string) => signers.has(pubkey)),
+        getSigner: () => ({type: SignerType.Remote, url}),
         addSigner: vi.fn().mockImplementation(async ({pubkey}: {pubkey: string}) => {
           await new Promise((resolve) => setTimeout(resolve, 0));
           signers.add(pubkey);
@@ -100,7 +134,7 @@ describe("KeymanagerApi", () => {
       },
     } as unknown as Validator;
     const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
-    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal, {warn: vi.fn()});
 
     const response = await api.importRemoteKeys({
       remoteSigners: [
@@ -128,6 +162,7 @@ describe("KeymanagerApi", () => {
     const validator = {
       validatorStore: {
         hasSignerOrPending: vi.fn().mockImplementation((key: string) => signers.has(key)),
+        getSigner: () => ({type: SignerType.Remote, url}),
         addSigner: vi.fn().mockImplementation(async ({pubkey: key}: {pubkey: string}) => {
           await new Promise((resolve) => setTimeout(resolve, 0));
           attempts++;
@@ -137,7 +172,7 @@ describe("KeymanagerApi", () => {
       },
     } as unknown as Validator;
     const persistedKeysBackend = {writeRemoteKey: vi.fn()} as unknown as IPersistedKeysBackend;
-    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal, {warn: vi.fn()});
 
     const response = await api.importRemoteKeys({
       remoteSigners: [
@@ -176,7 +211,7 @@ describe("KeymanagerApi", () => {
         return true;
       }),
     } as unknown as IPersistedKeysBackend;
-    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal, {warn: vi.fn()});
 
     const response = await api.deleteKeys({pubkeys: [deletedPubkey, errorPubkey]});
     const data = response.data as {statuses: unknown[]; slashingProtection: string};
@@ -200,7 +235,7 @@ describe("KeymanagerApi", () => {
       },
     } as unknown as Validator;
     const persistedKeysBackend = {writeProposerConfig: vi.fn()} as unknown as IPersistedKeysBackend;
-    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal, {warn: vi.fn()});
 
     const result = api.setFeeRecipient({pubkey, ethaddress: `0x${"00".repeat(20)}`});
 
@@ -227,7 +262,7 @@ describe("KeymanagerApi", () => {
       })),
     } as unknown as Validator;
     const persistedKeysBackend = {deleteKeystore: vi.fn().mockReturnValue(false)} as unknown as IPersistedKeysBackend;
-    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal, {warn: vi.fn()});
 
     const response = await api.deleteKeys({pubkeys: [inactivePubkey, unknownPubkey]});
     const data = response.data as {statuses: unknown[]; slashingProtection: string};

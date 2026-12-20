@@ -232,6 +232,7 @@ export async function validatorHandler(
       validator,
       persistedKeysBackend,
       abortController.signal,
+      logger,
       proposerConfigWriteDisabled,
       args.allowDangerousTrustedPayments
     );

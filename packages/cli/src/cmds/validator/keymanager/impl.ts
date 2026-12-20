@@ -21,7 +21,7 @@ import {KeymanagerApiMethods as Api} from "@lodestar/api/keymanager/server";
 import {ApiError} from "@lodestar/api/server";
 import {SecretKey} from "@lodestar/native/blst";
 import {Epoch} from "@lodestar/types";
-import {fromHex, isValidHttpUrl} from "@lodestar/utils";
+import {LogLevel, Logger, fromHex, isValidHttpUrl, toPrintableUrl} from "@lodestar/utils";
 import {Interchange, SignerType, Validator} from "@lodestar/validator";
 import {getPubkeyHexFromKeystore, isValidatePubkeyHex} from "../../../util/format.js";
 import {parseFeeRecipient} from "../../../util/index.js";
@@ -35,9 +35,25 @@ export class KeymanagerApi implements Api {
     private readonly validator: Validator,
     private readonly persistedKeysBackend: IPersistedKeysBackend,
     private readonly signal: AbortSignal,
+    private readonly logger: Pick<Logger, LogLevel.warn>,
     private readonly proposerConfigWriteDisabled?: boolean,
     private readonly allowDangerousTrustedPayments?: boolean
   ) {}
+
+  private isDuplicateImport(pubkey: PubkeyHex, requested: "local" | "remote"): boolean {
+    const {validatorStore} = this.validator;
+    if (!validatorStore.hasSignerOrPending(pubkey)) {
+      return false;
+    }
+    const signer = validatorStore.getSigner(pubkey);
+    this.logger.warn("Skipping duplicate keymanager import", {
+      pubkey,
+      requested,
+      existing: signer === undefined ? "pending" : signer.type === SignerType.Local ? "local" : "remote",
+      ...(signer?.type === SignerType.Remote && {url: toPrintableUrl(signer.url)}),
+    });
+    return true;
+  }
 
   private checkIfProposerWriteEnabled(): void {
     if (this.proposerConfigWriteDisabled === true) {
@@ -165,7 +181,7 @@ export class KeymanagerApi implements Api {
         const pubkeyHex = getPubkeyHexFromKeystore(keystore);
 
         // Check for duplicates and skip keystore before decrypting
-        if (this.validator.validatorStore.hasSignerOrPending(pubkeyHex)) {
+        if (this.isDuplicateImport(pubkeyHex, "local")) {
           statuses[i] = {status: ImportStatus.duplicate};
           continue;
         }
@@ -175,7 +191,7 @@ export class KeymanagerApi implements Api {
           async (secretKeyBytes: Uint8Array) => {
             const secretKey = SecretKey.fromBytes(secretKeyBytes);
             // Another import or signer poll may have registered the key during decryption.
-            if (this.validator.validatorStore.hasSignerOrPending(secretKey.toPublicKey().toHex())) {
+            if (this.isDuplicateImport(secretKey.toPublicKey().toHex(), "local")) {
               statuses[i] = {status: ImportStatus.duplicate};
               return;
             }
@@ -336,7 +352,7 @@ export class KeymanagerApi implements Api {
           await previousImport;
 
           // Check if key exists, including a key that an earlier entry of this request imported
-          if (this.validator.validatorStore.hasSignerOrPending(pubkey)) {
+          if (this.isDuplicateImport(pubkey, "remote")) {
             return {status: ImportRemoteKeyStatus.duplicate};
           }
 
