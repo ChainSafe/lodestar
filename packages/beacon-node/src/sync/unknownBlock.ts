@@ -69,6 +69,7 @@ const DOWNLOAD_RETRY_BASE_MS = 1_000;
  * Requests per peer per window, half the BeaconBlocksByRoot quota peers enforce, they disconnect a peer that exceeds it.
  */
 const MAX_REQUESTS_PER_PEER = 64;
+const MAX_SPECULATIVE_REQUESTS_PER_PEER = 16;
 const REQUESTS_PER_PEER_WINDOW_MS = 10_000;
 /**
  * A pending payload without slot can only stay at most 2 epochs.
@@ -492,6 +493,7 @@ export class BlockInputSync {
         status: PendingBlockInputStatus.pending,
         rootHex: rootHex,
         peerIdStrings: new Set(),
+        peersWithoutBlock: new Set(),
         timeAddedSec: Date.now() / 1000,
       };
       this.pendingBlocks.set(rootHex, pendingBlock);
@@ -724,7 +726,15 @@ export class BlockInputSync {
     try {
       const peerId = data.peer;
       const peerSyncMeta = this.network.getConnectedPeerSyncMeta(peerId);
-      this.peerBalancer.onPeerConnected(data.peer, peerSyncMeta);
+      const peerStatusChanged = this.peerBalancer.onPeerConnected(data.peer, peerSyncMeta);
+      if (peerStatusChanged) {
+        for (const pendingBlock of this.pendingBlocks.values()) {
+          if (!isPendingBlockInput(pendingBlock)) {
+            pendingBlock.peersWithoutBlock?.delete(peerId);
+            pendingBlock.retryAtMs = undefined;
+          }
+        }
+      }
       this.triggerUnknownBlockSearch();
     } catch (e) {
       this.logger.debug("Error handling peerConnected event", {}, e as Error);
@@ -734,6 +744,11 @@ export class BlockInputSync {
   private onPeerDisconnected = (data: NetworkEventData[NetworkEvent.peerDisconnected]): void => {
     const peerId = data.peer;
     this.peerBalancer.onPeerDisconnected(peerId);
+    for (const pendingBlock of this.pendingBlocks.values()) {
+      if (!isPendingBlockInput(pendingBlock)) {
+        pendingBlock.peersWithoutBlock?.delete(peerId);
+      }
+    }
     this.scheduleRateLimitBackoffRetry();
   };
 
@@ -1809,7 +1824,8 @@ export class BlockInputSync {
         pendingColumns,
         excludedPeers,
         cacheItem.peerIdStrings,
-        now
+        now,
+        !isPendingPayloadInput(cacheItem)
       );
       if (peerMeta === null) {
         const retryAt = this.peerBalancer.getNextRateLimitRetryAt(pendingColumns, excludedPeers, now);
@@ -2082,7 +2098,9 @@ export class BlockInputSync {
    */
   private async fetchBlockInput(cacheItem: BlockInputSyncCacheItem): Promise<PendingBlockInput> {
     const rootHex = getBlockInputSyncCacheItemRootHex(cacheItem);
-    const excludedPeers = new Set<PeerIdStr>();
+    const excludedPeers = isPendingBlockInput(cacheItem)
+      ? new Set<PeerIdStr>()
+      : new Set<PeerIdStr>(cacheItem.peersWithoutBlock ?? []);
     const defaultPendingColumns = new Set(this.network.custodyConfig.sampledColumns);
 
     const fetchStartSec = Date.now() / 1000;
@@ -2118,7 +2136,8 @@ export class BlockInputSync {
         pendingColumns,
         excludedPeers,
         cacheItem.peerIdStrings,
-        now
+        now,
+        !isPendingBlockInput(cacheItem)
       );
       if (peerMeta === null) {
         if (reconstructable) {
@@ -2192,6 +2211,13 @@ export class BlockInputSync {
           downloadByRootMetrics?.error.inc({code: errorCode, client: peerClient});
           if (errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT) {
             throw e;
+          }
+          if (
+            errorCode === DownloadByRootErrorCode.MISSING_BLOCK_RESPONSE &&
+            !isPendingBlockInput(cacheItem) &&
+            this.peerBalancer.peersMeta.has(peerId)
+          ) {
+            cacheItem.peersWithoutBlock?.add(peerId);
           }
           // Low as in range sync, not Fatal as peers may serve unverified copies of a root with a bad signature
           if (
@@ -2462,21 +2488,33 @@ export class UnknownBlockPeerBalancer {
   readonly activeRequests: Map<PeerIdStr, number>;
   readonly rateLimitedUntilByPeer: Map<PeerIdStr, number>;
   readonly requestTimesByPeer: Map<PeerIdStr, number[]>;
+  readonly speculativeRequestTimesByPeer: Map<PeerIdStr, number[]>;
 
   constructor() {
     this.peersMeta = new Map();
     this.activeRequests = new Map();
     this.rateLimitedUntilByPeer = new Map();
     this.requestTimesByPeer = new Map();
+    this.speculativeRequestTimesByPeer = new Map();
   }
 
   /** Trigger on each peer re-status */
-  onPeerConnected(peerId: PeerIdStr, syncMeta: PeerSyncMeta): void {
+  onPeerConnected(peerId: PeerIdStr, syncMeta: PeerSyncMeta): boolean {
+    const previous = this.peersMeta.get(peerId);
     this.peersMeta.set(peerId, syncMeta);
 
     if (!this.activeRequests.has(peerId)) {
       this.activeRequests.set(peerId, 0);
     }
+    return previous !== undefined && !this.hasSamePeerSyncMeta(previous, syncMeta);
+  }
+
+  private hasSamePeerSyncMeta(previous: PeerSyncMeta, current: PeerSyncMeta): boolean {
+    return (
+      previous.earliestAvailableSlot === current.earliestAvailableSlot &&
+      previous.custodyColumns.length === current.custodyColumns.length &&
+      previous.custodyColumns.every((column) => current.custodyColumns.includes(column))
+    );
   }
 
   onPeerDisconnected(peerId: PeerIdStr): void {
@@ -2484,6 +2522,7 @@ export class UnknownBlockPeerBalancer {
     this.activeRequests.delete(peerId);
     this.rateLimitedUntilByPeer.delete(peerId);
     this.requestTimesByPeer.delete(peerId);
+    this.speculativeRequestTimesByPeer.delete(peerId);
   }
 
   /** Reset all tracked peer state, e.g. when BlockInputSync unsubscribes from the network. */
@@ -2492,6 +2531,7 @@ export class UnknownBlockPeerBalancer {
     this.activeRequests.clear();
     this.rateLimitedUntilByPeer.clear();
     this.requestTimesByPeer.clear();
+    this.speculativeRequestTimesByPeer.clear();
   }
 
   onRateLimited(peerId: PeerIdStr, rateLimitedUntilMs: number): void {
@@ -2542,9 +2582,10 @@ export class UnknownBlockPeerBalancer {
     pendingColumns: Set<number>,
     excludedPeers: Set<PeerIdStr>,
     preferredPeers?: Set<PeerIdStr>,
-    now = Date.now()
+    now = Date.now(),
+    speculative = false
   ): PeerSyncMeta | null {
-    const eligiblePeers = this.filterPeers(pendingColumns, excludedPeers, now);
+    const eligiblePeers = this.filterPeers(pendingColumns, excludedPeers, now, speculative);
     if (eligiblePeers.length === 0) {
       return null;
     }
@@ -2558,7 +2599,7 @@ export class UnknownBlockPeerBalancer {
     );
 
     const bestPeerId = sortedEligiblePeers[0];
-    this.onRequest(bestPeerId, now);
+    this.onRequest(bestPeerId, now, speculative);
     return this.peersMeta.get(bestPeerId) ?? null;
   }
 
@@ -2566,7 +2607,7 @@ export class UnknownBlockPeerBalancer {
    * Consumers don't need to call this method directly, it is called internally by bestPeer*() methods
    * make this public for testing
    */
-  onRequest(peerId: PeerIdStr, now = Date.now()): void {
+  onRequest(peerId: PeerIdStr, now = Date.now(), speculative = false): void {
     this.activeRequests.set(peerId, (this.activeRequests.get(peerId) ?? 0) + 1);
 
     const requestTimes = (this.requestTimesByPeer.get(peerId) ?? []).filter(
@@ -2574,6 +2615,13 @@ export class UnknownBlockPeerBalancer {
     );
     requestTimes.push(now);
     this.requestTimesByPeer.set(peerId, requestTimes);
+    if (speculative) {
+      const speculativeTimes = (this.speculativeRequestTimesByPeer.get(peerId) ?? []).filter(
+        (time) => now - time < REQUESTS_PER_PEER_WINDOW_MS
+      );
+      speculativeTimes.push(now);
+      this.speculativeRequestTimesByPeer.set(peerId, speculativeTimes);
+    }
     if (requestTimes.length >= MAX_REQUESTS_PER_PEER) {
       const budgetUntilMs = requestTimes[0] + REQUESTS_PER_PEER_WINDOW_MS;
       this.onRateLimited(peerId, Math.max(this.rateLimitedUntilByPeer.get(peerId) ?? 0, budgetUntilMs));
@@ -2595,7 +2643,12 @@ export class UnknownBlockPeerBalancer {
     return totalActiveRequests;
   }
 
-  private filterPeers(pendingDataColumns: Set<number>, excludedPeers: Set<PeerIdStr>, now: number): PeerIdStr[] {
+  private filterPeers(
+    pendingDataColumns: Set<number>,
+    excludedPeers: Set<PeerIdStr>,
+    now: number,
+    speculative: boolean
+  ): PeerIdStr[] {
     let maxColumnCount = 0;
     const considerPeers: {peerId: PeerIdStr; columnCount: number}[] = [];
     for (const [peerId, syncMeta] of this.peersMeta.entries()) {
@@ -2615,6 +2668,15 @@ export class UnknownBlockPeerBalancer {
       const activeRequests = this.activeRequests.get(peerId) ?? 0;
       if (activeRequests >= MAX_CONCURRENT_REQUESTS) {
         // should return peer with no more than MAX_CONCURRENT_REQUESTS active requests
+        continue;
+      }
+
+      if (
+        speculative &&
+        (this.speculativeRequestTimesByPeer.get(peerId) ?? []).filter(
+          (time) => now - time < REQUESTS_PER_PEER_WINDOW_MS
+        ).length >= MAX_SPECULATIVE_REQUESTS_PER_PEER
+      ) {
         continue;
       }
 

@@ -141,6 +141,8 @@ export type PendingRootHex = {
   timeAddedSec: number;
   timeSyncedSec?: number;
   peerIdStrings: Set<string>;
+  /** Peers that successfully responded without the requested block. */
+  peersWithoutBlock?: Set<string>;
   failedDownloads?: number;
   /** A failed download is not retried before this time */
   retryAtMs?: number;
