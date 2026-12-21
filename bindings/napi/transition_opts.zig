@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const js = @import("zapi:zapi").js;
+const napi = @import("zapi:zapi").napi;
 const st = @import("state_transition");
 
 /// Parse a JS options object into Zig's `TransitionOpts`.
@@ -99,4 +100,42 @@ pub fn parseOptions(options: ?js.Value, diag: ?*st.Diagnostics) !st.TransitionOp
         }
     }
     return transition_opts;
+}
+
+/// The object `options.attestationSignatureStats` that `writeAttestationSignatureStats` fills, or null if
+/// absent or undefined. JS owns it: native code writes its fields during the call and keeps no reference.
+///
+/// Throws `error.InvalidAttestationSignatureStats` for any other value than an object.
+pub fn attestationSignatureStatsTarget(options: ?js.Value, diag: ?*st.Diagnostics) !?napi.Value {
+    const raw = (options orelse return null).toValue();
+    if (try raw.typeof() != .object or !try raw.hasNamedProperty("attestationSignatureStats")) return null;
+    const target = try raw.getNamedProperty("attestationSignatureStats");
+    const value_type = try target.typeof();
+    if (value_type == .undefined) return null;
+    if (value_type != .object) try st.Diagnostics.fail(
+        diag,
+        error.InvalidAttestationSignatureStats,
+        "attestationSignatureStats expected=object actual={s}",
+        .{std.enums.tagName(napi.value_types.ValueType, value_type) orelse "unknown"},
+    );
+    return target;
+}
+
+/// Writes `stats` to `target` as the `AttestationSignatureStats` of `index.d.ts`: counts as numbers and
+/// each clock reading as an object of bigint nanoseconds, or null if not taken.
+pub fn writeAttestationSignatureStats(target: napi.Value, stats: *const st.AttestationSignatureStats) !void {
+    std.debug.assert(stats.fresh_verifications <= stats.input_signatures);
+    std.debug.assert(stats.finished == null or stats.started != null);
+    const env = js.env();
+    try target.setNamedProperty("inputSignatures", try env.createInt64(@intCast(stats.input_signatures)));
+    try target.setNamedProperty("freshVerifications", try env.createInt64(@intCast(stats.fresh_verifications)));
+    inline for (.{ "started", "finished" }, .{ stats.started, stats.finished }) |name, point| {
+        const value = if (point) |p| blk: {
+            const object = try env.createObject();
+            try object.setNamedProperty("wallNs", try env.createBigintInt64(p.wall_ns));
+            try object.setNamedProperty("monotonicNs", try env.createBigintInt64(p.monotonic_ns));
+            break :blk object;
+        } else try env.getNull();
+        try target.setNamedProperty(name, value);
+    }
 }

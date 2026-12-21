@@ -23,6 +23,7 @@ const sszValueToNapiValue = @import("./to_napi_value.zig").sszValueToNapiValue;
 const numberSliceToNapiValue = @import("./to_napi_value.zig").numberSliceToNapiValue;
 const snakeToCamel = @import("./to_napi_value.zig").snakeToCamel;
 const validator_monitor = @import("./validator_monitor.zig");
+const transition_opts = @import("./transition_opts.zig");
 
 pub const js_meta = js.class(.{ .properties = .{
     .slot = js.prop(.{ .get = true, .set = false }),
@@ -1541,7 +1542,8 @@ pub fn processSlots(self: *BeaconStateView, slot_arg: js.Number, options: ?js.Va
 /// Arguments:
 /// - arg 0: signed block bytes (Uint8Array)
 /// - arg 1: whether the signed block is blinded (bool)
-/// - arg 2: options (optional): parse `TransitionOpts`
+/// - arg 2: options (optional): parse `TransitionOpts`, whose `attestationSignatureStats` is filled
+///   also when the transition of the decoded block throws
 pub fn stateTransition(
     self: *BeaconStateView,
     signed_block_bytes: js.Uint8Array,
@@ -1552,10 +1554,16 @@ pub fn stateTransition(
     defer self.finishState();
     const allocator = cached_state.allocator;
     var diagnostics: st.Diagnostics = .{};
-    const opts = @import("./transition_opts.zig").parseOptions(options, &diagnostics) catch |err| {
+    var opts = transition_opts.parseOptions(options, &diagnostics) catch |err| {
         if (diagnostics.detail == null) return err;
         return throwStfError(&diagnostics, err);
     };
+    const stats_target = transition_opts.attestationSignatureStatsTarget(options, &diagnostics) catch |err| {
+        if (diagnostics.detail == null) return err;
+        return throwStfError(&diagnostics, err);
+    };
+    var signature_stats: st.AttestationSignatureStats = .{};
+    if (stats_target != null) opts.attestation_signature_stats = &signature_stats;
 
     const bytes = try signed_block_bytes.toSlice();
 
@@ -1610,7 +1618,16 @@ pub fn stateTransition(
         signed_block,
         opts,
         validator_monitor.get(),
-    ) catch |err| return throwStfError(&diagnostics, err);
+    ) catch |err| {
+        // The transition error wins over one in reporting the stats
+        if (stats_target) |target| transition_opts.writeAttestationSignatureStats(target, &signature_stats) catch {};
+        return throwStfError(&diagnostics, err);
+    };
+    errdefer {
+        post_state.deinit();
+        allocator.destroy(post_state);
+    }
+    if (stats_target) |target| try transition_opts.writeAttestationSignatureStats(target, &signature_stats);
     return .{
         .cached_state = post_state,
         .pool_rc = self.pool_rc.?.ref(),
