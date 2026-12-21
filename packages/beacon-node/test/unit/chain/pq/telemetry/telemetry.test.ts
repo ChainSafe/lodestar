@@ -382,3 +382,22 @@ it("counts what the shutdown deadline abandons once, and nothing of a late answe
     vi.useRealTimers();
   }
 });
+
+describe("a record the SDK would not export whole", () => {
+  it.each<[string, Record<string, unknown>]>([
+    ["has more attributes than the limit", Object.fromEntries(Array.from({length: 130}, (_, i) => [`field_${i}`, i]))],
+    ["has a value that is no OTLP value", {value: 1n}],
+    ["has a map holding a value that is no OTLP value", {value: {nested: 1n}}],
+  ])("is dropped as invalid when it %s", async (_, data) => {
+    const {metrics, moved} = createCounters();
+    const exporter = getScriptedExporter(() => ({code: 0, response: {}}));
+    const otlp = new OtlpPqTelemetryExporter(ENV, PROCESS_ID, metrics, testLogger(), exporter);
+    otlp.export({...getRecord(ClEvent.objectReceived, 0), data});
+    otlp.export({...getRecord(ClEvent.objectReceived, 1), data: {value: "a".repeat(100_000)}});
+    await otlp.close();
+    expect(moved()).toEqual({[`dropped ${ClEvent.objectReceived} record_invalid`]: 1});
+    const [[exported]] = exporter.calls;
+    expect(exported.attributes["eth.telemetry.event_seq"]).toBe(1);
+    expect((exported.attributes["eth.cl.value"] as string).length).toBe(100_000);
+  });
+});

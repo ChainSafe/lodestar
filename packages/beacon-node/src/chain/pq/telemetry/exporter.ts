@@ -35,6 +35,8 @@ export const INSTRUMENTATION_VERSION = "6";
  */
 const MAX_PENDING_RECORDS = 8192;
 const SDK_QUEUE_SIZE = 2 * MAX_PENDING_RECORDS;
+/** Above the attributes of any record, so that the SDK never drops one for the limit */
+const MAX_ATTRIBUTES = 128;
 const CLOSE_TIMEOUT_MS = 5000;
 
 /** The event a receiver's rejection is counted under when the records it may be of are of several events */
@@ -244,8 +246,10 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private readonly retained = new Map<string, RetainedContext>();
   /** The submissions of retained contexts the SDK holds, by the log record it made of each */
   private readonly retainedLogs = new WeakMap<ReadableLogRecord, RetainedContext>();
-  /** The context `export` is handing the SDK, if it is one */
-  private emitting: RetainedContext | null = null;
+  /** What `export` is handing the SDK: the attributes it gives and the context it is, if it is one */
+  private emitting: {attributes: number; context: RetainedContext | null} | null = null;
+  /** Whether the SDK kept every attribute of the record `export` handed it */
+  private admitted = false;
   private pending = 0;
   /** Of the records handed to the SDK and not settled, those that are no retained context */
   private readonly pendingRecords = new Map<TelemetryEvent, number>(
@@ -276,13 +280,21 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
         // Of this start of the process, whatever the environment names
         "service.instance.id": processId,
       }),
+      logRecordLimits: {attributeCountLimit: MAX_ATTRIBUTES, attributeValueLengthLimit: Infinity},
       processors: [
         {
           onEmit: (logRecord) => {
-            if (this.emitting === null) {
+            const emitting = this.emitting;
+            // An attribute the SDK dropped, for a limit or a value it cannot export, leaves no record to deliver
+            this.admitted =
+              emitting !== null &&
+              logRecord.droppedAttributesCount === 0 &&
+              Object.keys(logRecord.attributes).length === emitting.attributes;
+            if (!this.admitted || emitting === null) return;
+            if (emitting.context === null) {
               this.records.onEmit(logRecord);
             } else {
-              this.retainedLogs.set(logRecord, this.emitting);
+              this.retainedLogs.set(logRecord, emitting.context);
               this.contexts.onEmit(logRecord);
             }
           },
@@ -319,31 +331,37 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       this.addPending(record.event_name, 1);
     }
 
+    let admitted = false;
     try {
       const unixNs = BigInt(record.timestamp_unix_ns);
-      this.emitting = context;
+      const attributes = toLogAttributes(record);
+      this.emitting = {attributes: Object.values(attributes).filter((value) => value !== undefined).length, context};
       this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
         eventName: record.event_name,
         // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
         body: record.event_name,
         timestamp: [Number(unixNs / 1_000_000_000n), Number(unixNs % 1_000_000_000n)],
         severityNumber: SeverityNumber.INFO,
-        attributes: toLogAttributes(record),
+        attributes,
       });
+      admitted = this.admitted;
     } catch (e) {
-      // Refused before any export call, as it would be again
-      this.pending--;
-      if (context) {
-        context.pending = false;
-        context.dropped = true;
-      } else {
-        this.addPending(record.event_name, -1);
-      }
-      this.drop(record.event_name, "record_invalid");
       this.logger.debug("Failed to emit pq telemetry", {event: record.event_name}, e as Error);
     } finally {
       this.emitting = null;
+      this.admitted = false;
     }
+    if (admitted) return;
+
+    // Refused before any export call, as it would be again
+    this.pending--;
+    if (context) {
+      context.pending = false;
+      context.dropped = true;
+    } else {
+      this.addPending(record.event_name, -1);
+    }
+    this.drop(record.event_name, "record_invalid");
   }
 
   async close(): Promise<void> {
