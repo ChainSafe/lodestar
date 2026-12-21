@@ -227,7 +227,7 @@ fn matchesNode(context: *const anyopaque, record: *const enr.Record) bool {
     return std.mem.eql(u8, wanted, &record.node_id);
 }
 
-test "filtered lookup continues past sixteen unrelated successes and prioritizes matching records" {
+test "filtered lookup continues past sixteen unrelated successes and queries in distance order" {
     var core = try initEngine();
     defer core.deinit(std.testing.allocator);
     var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
@@ -250,11 +250,13 @@ test "filtered lookup continues past sixteen unrelated successes and prioritizes
             &.{};
         try completeNodes(&core, &operation, started, records, i + 2);
     }
-    installSession(&core, fakeEntry(40).peer, 0x55);
-    const matching = (try operation.startNext(&core, &packet, 40)).?;
-    try std.testing.expectEqual(wanted, matching.peer.node_id);
-    try completeNodes(&core, &operation, matching, &.{}, 41);
-    try std.testing.expectEqual(@as(u16, 17), operation.queries_started);
+    for ([_]u8{ 20, 40 }, Lookup.result_max + 1..) |node, i| {
+        installSession(&core, fakeEntry(node).peer, 0x55);
+        const started = (try operation.startNext(&core, &packet, i)).?;
+        try std.testing.expectEqual(nodeId(node), started.peer.node_id);
+        try completeNodes(&core, &operation, started, &.{}, i + 1);
+    }
+    try std.testing.expectEqual(@as(u16, 18), operation.queries_started);
     try std.testing.expect(operation.finish_reason == null);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
@@ -562,38 +564,6 @@ test "a failed dual-stack seed is not queried on its other address family" {
         try std.testing.expectEqual(Lookup.FinishReason.exhausted, lookup.finish_reason.?);
         try std.testing.expectEqual(@as(u16, 1), lookup.queries_started);
     }
-}
-
-test "lookup evaluates each eligible filter once per selection and refreshes it next pass" {
-    const Filter = struct {
-        wanted: types.NodeId,
-        calls: [4]u8 = @splat(0),
-
-        fn matches(context: *const anyopaque, record: *const enr.Record) bool {
-            const self: *@This() = @ptrCast(@alignCast(@constCast(context)));
-            self.calls[record.node_id[31]] += 1;
-            return std.mem.eql(u8, &self.wanted, &record.node_id);
-        }
-    };
-    var core = try initEngine();
-    defer core.deinit(std.testing.allocator);
-    const seeds = [_]RoutingTable.Node{ fakeEntry(1), fakeEntry(2), fakeEntry(3) };
-    for (&seeds) |*seed| installSession(&core, seed.peer, 0x55);
-    var operation: Lookup = undefined;
-    var candidates: Lookup.Candidates = undefined;
-    operation.init(&candidates, core.localRecord().node_id, @splat(0), &pointers(&seeds), .dual);
-    defer operation.cancel(&core.calls);
-    var filter: Filter = .{ .wanted = nodeId(1) };
-    operation.filter = .{ .context = &filter, .matches = Filter.matches };
-    var out: [1280]u8 = undefined;
-    const first = (try operation.startNext(&core, &out, 1)).?;
-    try std.testing.expectEqual(nodeId(1), first.peer.node_id);
-    try std.testing.expectEqual([4]u8{ 0, 1, 1, 1 }, filter.calls);
-    filter.wanted = nodeId(3);
-    filter.calls = @splat(0);
-    const second = (try operation.startNext(&core, &out, 2)).?;
-    try std.testing.expectEqual(nodeId(3), second.peer.node_id);
-    try std.testing.expectEqual([4]u8{ 0, 0, 1, 1 }, filter.calls);
 }
 
 test "lookup ignores stale handles and releases owned calls on failure" {

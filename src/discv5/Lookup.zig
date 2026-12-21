@@ -118,9 +118,8 @@ pub fn needsPoll(self: *const Lookup, calls: *const ActiveCalls) bool {
     return self.waiting_count == 0 and self.nextCandidateIndex(null) == null;
 }
 
-/// Starts at most one call to the closest eligible unqueried candidate, preferring one the
-/// filter matches. Busy peers remain candidates for a later call, so a temporarily blocked
-/// lookup does not finish.
+/// Starts at most one call to the closest eligible unqueried candidate. Busy peers remain
+/// candidates for a later call, so a temporarily blocked lookup does not finish.
 pub fn startNext(
     self: *Lookup,
     core: *Engine,
@@ -264,7 +263,6 @@ fn appendCandidate(
 fn nextCandidateIndex(self: *const Lookup, calls: ?*const ActiveCalls) ?usize {
     const boundary = self.successBoundary();
     var selected: ?usize = null;
-    var selected_preferred = false;
     for (self.activeCandidates(), 0..) |*candidate, index| {
         if (candidate.state != .unqueried) continue;
         if (boundary) |node_id| {
@@ -274,17 +272,14 @@ fn nextCandidateIndex(self: *const Lookup, calls: ?*const ActiveCalls) ?usize {
         if (calls) |active| {
             if (active.isPeerBusy(&candidate.peer.node_id)) continue;
         }
-        const preferred = self.matches(&candidate.record);
         if (selected) |previous| {
-            if (!preferred and selected_preferred) continue;
-            if (preferred == selected_preferred and !types.xorCloser(
+            if (!types.xorCloser(
                 &candidate.peer.node_id,
                 &self.candidates[previous].peer.node_id,
                 &self.target,
             )) continue;
         }
         selected = index;
-        selected_preferred = preferred;
     }
     return selected;
 }
