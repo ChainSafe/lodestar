@@ -102,6 +102,30 @@ describe("Orbit beacon node events", () => {
     }
   });
 
+  it("starts the counters of the observations it can lose at zero", async () => {
+    const observationLosses = {inc: vi.fn()};
+    const counted = new TelemetrySession(
+      {nodeId: opts.nodeId, serviceName: "lodestar-bn"},
+      () => ({export: () => {}, close: async () => {}}),
+      {
+        generated: {inc: vi.fn()},
+        dropped: {inc: vi.fn()},
+        exportErrors: {inc: vi.fn()},
+        rejectedSubmissions: {inc: vi.fn()},
+        hookFailures: {inc: vi.fn()},
+        observationLosses,
+      },
+      testLogger()
+    );
+    new OrbitTelemetry(config, opts, counted);
+    await counted.close();
+    expect(observationLosses.inc.mock.calls).toEqual([
+      [{event: OrbitEvent.proposalAttempt, reason: "capacity"}, 0],
+      [{event: OrbitEvent.proposalAttempt, reason: "other"}, 0],
+      [{event: OrbitEvent.blockVerification, reason: "capacity"}, 0],
+    ]);
+  });
+
   it("counts orbit attesters the orbit cap excludes as eligible", () => {
     // Core 0..99, orbit 100..(100 + cap + 71): more orbit attesters than the orbit cap allows
     const orbitCount = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK + 72;

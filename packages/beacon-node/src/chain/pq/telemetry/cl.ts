@@ -38,6 +38,13 @@ const SUMMARY_TIMEOUT_SLOTS = 2;
 /** The contract fixes both: the window a first delivery is told from a later one in, and what is tracked at once */
 const DEDUP_SLOTS = 64;
 const MAX_TRACKED = 4096;
+/** The observations of this family that can be lost, by their event and why */
+const OBSERVATION_LOSSES = [
+  [ClEvent.objectReceived, "capacity"],
+  [ClEvent.objectReceived, "other"],
+  [ClEvent.objectProcessed, "capacity"],
+  [ClEvent.objectPublication, "capacity"],
+] as const;
 /** `BUILDER_INDEX_SELF_BUILD` as the uint64 it is on the wire */
 const BUILDER_INDEX_SELF_BUILD_UINT64 = "18446744073709551615";
 
@@ -119,7 +126,7 @@ export class ClTelemetry {
     this.summaryTimeoutNs = BigInt(SUMMARY_TIMEOUT_SLOTS * opts.slotDurationMs) * 1_000_000n;
     session.registerEvents(Object.values(ClEvent));
     session.registerHooks(CL_HOOKS);
-    session.metrics?.observationLosses.inc({event: ClEvent.objectProcessed, reason: "capacity"}, 0);
+    for (const [event, reason] of OBSERVATION_LOSSES) session.metrics?.observationLosses.inc({event, reason}, 0);
 
     this.context = this.emit(
       ClEvent.context,

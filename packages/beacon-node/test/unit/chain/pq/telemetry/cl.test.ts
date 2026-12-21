@@ -162,7 +162,14 @@ describe("ClTelemetry", () => {
       expect(counters.counts.get(`generated ${event}`), event).toBe(0);
       expect(counters.counts.get(`dropped ${event} queue_full`), event).toBe(0);
     }
-    expect(counters.counts.get(`lost ${ClEvent.objectProcessed} capacity`)).toBe(0);
+    for (const loss of [
+      `${ClEvent.objectReceived} capacity`,
+      `${ClEvent.objectReceived} other`,
+      `${ClEvent.objectProcessed} capacity`,
+      `${ClEvent.objectPublication} capacity`,
+    ]) {
+      expect(counters.counts.get(`lost ${loss}`), loss).toBe(0);
+    }
   });
 
   it("reads both clocks where a point is made", () => {

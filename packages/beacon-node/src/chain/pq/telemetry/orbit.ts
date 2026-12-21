@@ -18,6 +18,12 @@ import {TelemetrySession} from "./session.js";
 import {NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, OrbitEvent, RecordData, TelemetryRecord} from "./types.js";
 
 const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
+/** The observations of this family that can be lost, by their event and why */
+const OBSERVATION_LOSSES = [
+  [OrbitEvent.proposalAttempt, "capacity"],
+  [OrbitEvent.proposalAttempt, "other"],
+  [OrbitEvent.blockVerification, "capacity"],
+] as const;
 
 // These native failures precede the first ordinary XMSS check in process_block.zig and
 // process_operations.zig. Errors shared with later operations or individual attestations are ambiguous.
@@ -93,6 +99,7 @@ export class OrbitTelemetry {
   ) {
     session.registerEvents(Object.values(OrbitEvent));
     session.registerHooks(ORBIT_HOOKS);
+    for (const [event, reason] of OBSERVATION_LOSSES) session.metrics?.observationLosses.inc({event, reason}, 0);
     this.context(computeStartSlotAtEpoch(config.IZAR_FORK_EPOCH));
     const announce = setInterval(() => {
       for (const context of this.contexts.values()) session.reannounce(context);
