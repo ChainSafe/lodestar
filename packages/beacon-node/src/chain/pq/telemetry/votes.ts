@@ -16,6 +16,7 @@ import {
   ClEvent,
   ClockReading,
   Closed,
+  GOSSIP_ID_RULE,
   Message,
   Missing,
   NOT_REACHED,
@@ -209,7 +210,7 @@ export class VoteTelemetry {
         instrumentation_revision: `${INSTRUMENTATION_SCOPE}/${INSTRUMENTATION_VERSION}`,
         protocol: "gossipsub",
         protocol_variant: "whole-object-default",
-        gossip_id_rule: "sha256(MESSAGE_DOMAIN_VALID_SNAPPY + uint64(len(topic)) + topic + uncompressed)[:20], 0x hex",
+        gossip_id_rule: GOSSIP_ID_RULE,
         deployment_ref: opts.deploymentRef,
         clock: {
           source_process_id: session.processId,

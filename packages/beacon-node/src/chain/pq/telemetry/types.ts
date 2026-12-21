@@ -32,6 +32,13 @@ export type DropReason = "queue_full" | "record_invalid" | "export_rejected" | "
 /** The deployment reference of a process its operator gave none: an unavailable source, as the contract writes it */
 export const UNKNOWN_DEPLOYMENT_REF = "unknown";
 
+/**
+ * The message id rule of the gossip topics from altair on, those of every measured kind, as `msgIdFn`
+ * computes it. Analysis compares the exact string: this is the label the other clients declare for it.
+ */
+export const GOSSIP_ID_RULE =
+  "ethereum-altair:sha256(domain4||topic_len_le_u64||topic||uncompressed_ssz)[0..20];lowercase-0x-hex";
+
 export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
 /** `Date.now()` and `process.hrtime.bigint()` read together, on whichever thread of the process observed the occurrence */
 export type ClockReading = {unixMs: number; hrtimeNs: bigint};

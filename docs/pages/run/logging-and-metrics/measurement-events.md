@@ -17,6 +17,7 @@ lodestar beacon --metrics --telemetry-events=cl,orbit --telemetry-deployment-ref
 - `--telemetry-events` takes a comma-separated list of `cl`, `cl-attestation` and `orbit`, given once. `orbit` is ignored with a warning on a network that schedules no Izar fork.
 - `cl` measures the blocks of slots from Gloas on, the split-envelope model of the contract: a block of an earlier fork has no receipt, publication or import record.
 - With a mock or disabled execution engine, `cl` declares the execution validation of envelopes not applicable and records no `execution` stage.
+- The contexts of `cl` and `cl-attestation` declare the `gossip_id_rule` `ethereum-altair:sha256(domain4||topic_len_le_u64||topic||uncompressed_ssz)[0..20];lowercase-0x-hex`: the gossip message id from Altair on, the SHA-256 of the 4-byte valid-snappy domain, the topic length as little-endian uint64, the topic and the uncompressed SSZ message, cut to 20 bytes and written as lowercase `0x` hex. It is the label other clients declare for the same rule, which analysis compares as an exact string.
 - `--metrics` is required: the loss accounting of the events is only exposed on the Prometheus endpoint.
 - `--telemetry-deployment-ref` is the `deployment_ref` of the context of every family, at most 256 characters. Without it, contexts name `unknown`.
 - `--telemetry-attestation-slots` limits `cl-attestation` to the given slot positions of each epoch.

@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import fs from "node:fs";
 import {JsonLogsSerializer, ProtobufLogsSerializer} from "@opentelemetry/otlp-transformer";
 import type {ReadableLogRecord} from "@opentelemetry/sdk-logs";
@@ -27,6 +28,9 @@ import {
   getVoteFromSingleAttestationSerialized,
   parseVoteSlotPositions,
 } from "../../../../../src/chain/pq/telemetry/index.js";
+import {msgIdFn, msgIdToStrFn} from "../../../../../src/network/gossip/encoding.js";
+import {GossipType} from "../../../../../src/network/gossip/interface.js";
+import {GossipTopicCache, stringifyGossipTopic} from "../../../../../src/network/gossip/topic.js";
 import {getSlotFromBeaconAttestationSerialized} from "../../../../../src/util/sszBytes.js";
 
 // The schema of ethDreamer/pq-measurement-spec at fbd01887e8869c4a4c8415082b25b15324648a5e
@@ -419,6 +423,27 @@ describe("VoteTelemetry", () => {
       new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
       expect(records.map((record) => record.context_id)).toEqual(["cl-context-1", "cl-attestation-context-1"]);
       expect(records.map((record) => record.event_seq)).toEqual([0, 1]);
+    });
+
+    it("declares the message ids msgIdFn computes in both families, in the label the other clients use", () => {
+      new ClTelemetry(config, OPTS, session);
+      new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
+      const rule = "ethereum-altair:sha256(domain4||topic_len_le_u64||topic||uncompressed_ssz)[0..20];lowercase-0x-hex";
+      expect(dataOf(ClEvent.context).map((context) => context.gossip_id_rule)).toEqual([rule, rule]);
+
+      const altairConfig = createBeaconConfig({...defaultChainConfig, ALTAIR_FORK_EPOCH: 0}, Buffer.alloc(32, 0x01));
+      const topic = {type: GossipType.beacon_attestation, boundary: altairConfig.getForkBoundaryAtEpoch(0), subnet: 3};
+      const topicStr = stringifyGossipTopic(altairConfig, topic);
+      const cache = new GossipTopicCache(altairConfig);
+      cache.setTopic(topicStr, topic);
+      const data = Uint8Array.from([1, 2, 3]);
+      const topicLength = Buffer.alloc(8);
+      topicLength.writeBigUInt64LE(BigInt(topicStr.length));
+      const id = createHash("sha256")
+        .update(Buffer.concat([Buffer.from("01000000", "hex"), topicLength, Buffer.from(topicStr), data]))
+        .digest()
+        .subarray(0, 20);
+      expect(msgIdToStrFn(msgIdFn(cache, {type: "unsigned", topic: topicStr, data}))).toBe(`0x${id.toString("hex")}`);
     });
 
     it("rejects an epoch length the contract does not support", () => {
