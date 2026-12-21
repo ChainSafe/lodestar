@@ -246,7 +246,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
         // --- helpers ----------------------------------------------------------------------
 
         pub fn blockIndex(self: *const Self, root: Root) ?usize {
-            for (self.blocks.items, 0..) |block, i| {
+            for (self.blocks.items, 0..) |*block, i| {
                 if (std.mem.eql(u8, &block.root, &root)) return i;
             }
             return null;
@@ -279,8 +279,8 @@ pub fn SpecStore(comptime ptc_size: usize) type {
         }
 
         pub fn getParentPayloadStatus(self: *const Self, block: usize) PayloadStatus {
-            const b = self.blocks.items[block];
-            const parent = self.blocks.items[b.parent.?];
+            const b = &self.blocks.items[block];
+            const parent = &self.blocks.items[b.parent.?];
             return if (std.mem.eql(u8, &b.bid_parent_block_hash, &parent.bid_block_hash)) .full else .empty;
         }
 
@@ -290,7 +290,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
 
         /// Null where the spec's lookup would leave the store.
         pub fn getAncestor(self: *const Self, node: Node, slot: u64) ?Node {
-            const block = self.blocks.items[node.block];
+            const block = &self.blocks.items[node.block];
             if (block.slot > slot) {
                 const parent_index = block.parent orelse return null;
                 const parent: Node = .{ .block = parent_index, .payload_status = self.getParentPayloadStatus(node.block) };
@@ -313,7 +313,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
         }
 
         fn getSupportedNode(self: *const Self, message: LatestMessage) Node {
-            const block = self.blocks.items[message.block];
+            const block = &self.blocks.items[message.block];
             const payload_status: PayloadStatus = if (block.slot < message.slot)
                 (if (message.payload_present) .full else .empty)
             else
@@ -339,7 +339,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
             var worst = self.base_verdict;
             var current: ?Node = node;
             while (current) |n| {
-                const block = self.blocks.items[n.block];
+                const block = &self.blocks.items[n.block];
                 if (n.payload_status == .full) {
                     const own = self.payloadVerdict(block.bid_block_hash).?;
                     if (@backingInt(own) > @backingInt(worst)) worst = own;
@@ -383,7 +383,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
 
         pub fn isHeadWeak(self: *const Self, head: usize) bool {
             const reorg_threshold = self.calculateCommitteeFraction(self.config.reorg_head_weight_threshold);
-            const head_block = self.blocks.items[head];
+            const head_block = &self.blocks.items[head];
             const head_node: Node = .{ .block = head, .payload_status = .pending };
             var head_weight = self.getAttestationScore(head_node);
             for (0..self.config.validator_count) |index| {
@@ -397,15 +397,15 @@ pub fn SpecStore(comptime ptc_size: usize) type {
         pub fn shouldApplyProposerBoost(self: *const Self) bool {
             const boost = self.proposer_boost_root orelse return false;
             if (self.isRemoved(.{ .block = boost, .payload_status = .pending })) return false;
-            const block = self.blocks.items[boost];
+            const block = &self.blocks.items[boost];
             const parent_root = block.parent.?;
-            const parent = self.blocks.items[parent_root];
+            const parent = &self.blocks.items[parent_root];
             const slot = block.slot;
 
             if (parent.slot + 1 < slot) return true;
             if (!self.isHeadWeak(parent_root)) return true;
 
-            for (self.blocks.items, 0..) |other, root| {
+            for (self.blocks.items, 0..) |*other, root| {
                 if (other.block_timeliness[PTC_TIMELINESS_INDEX] and
                     other.proposer_index == parent.proposer_index and
                     other.slot + 1 == slot and
@@ -460,7 +460,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
         }
 
         fn getVotingSource(self: *const Self, block_index: usize) Checkpoint {
-            const block = self.blocks.items[block_index];
+            const block = &self.blocks.items[block_index];
             const current_epoch = self.getCurrentStoreEpoch();
             const block_epoch = self.computeEpochAtSlot(block.slot);
             if (current_epoch > block_epoch) return block.unrealized_justified_checkpoint;
@@ -476,7 +476,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
                 const full: Node = .{ .block = node.block, .payload_status = .full };
                 if (self.isPayloadVerified(node.block) and !self.isRemoved(full)) try children.append(self.allocator, full);
             } else {
-                for (self.blocks.items, 0..) |block, root| {
+                for (self.blocks.items, 0..) |*block, root| {
                     const parent = block.parent orelse continue;
                     if (parent == node.block and node.payload_status == self.getParentPayloadStatus(root)) {
                         try children.append(self.allocator, .{ .block = root, .payload_status = .pending });
@@ -745,7 +745,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
             var changed = false;
             var current: ?Node = node;
             while (current) |n| {
-                const block = self.blocks.items[n.block];
+                const block = &self.blocks.items[n.block];
                 if (n.payload_status == .full) {
                     const i = self.verdictIndex(block.bid_block_hash).?;
                     if (self.verdicts.items[i].verdict == .syncing) changed = true;
@@ -760,7 +760,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
 
         /// `VALID` for the payload with `hash`, delivered by some block in the model or the base.
         pub fn onPayloadValid(self: *Self, hash: Root) VerdictEffect {
-            for (self.blocks.items, 0..) |block, i| {
+            for (self.blocks.items, 0..) |*block, i| {
                 if (block.payload_verified and std.mem.eql(u8, &block.bid_block_hash, &hash)) {
                     return self.markValid(.{ .block = i, .payload_status = .full });
                 }
@@ -796,7 +796,7 @@ pub fn SpecStore(comptime ptc_size: usize) type {
         pub fn isCheckpointPayload(self: *const Self, checkpoint: Checkpoint, hash: Root) bool {
             var current: ?Node = .{ .block = self.blockIndex(checkpoint.root).?, .payload_status = .pending };
             while (current) |n| {
-                const block = self.blocks.items[n.block];
+                const block = &self.blocks.items[n.block];
                 if (n.payload_status == .full and std.mem.eql(u8, &block.bid_block_hash, &hash)) return true;
                 current = if (block.parent) |parent| .{ .block = parent, .payload_status = self.getParentPayloadStatus(n.block) } else null;
             }
