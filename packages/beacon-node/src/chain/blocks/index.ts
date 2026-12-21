@@ -1,6 +1,6 @@
 import {PayloadStatus} from "@lodestar/fork-choice";
 import {ForkAll} from "@lodestar/params";
-import {computeEpochAtSlot} from "@lodestar/state-transition";
+import {DataAvailabilityStatus, computeEpochAtSlot} from "@lodestar/state-transition";
 import {SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
@@ -13,7 +13,7 @@ import {BlockProcessOpts} from "../options.js";
 import type {ClGossipAttempt, ClJobAttempts, ClJobRetries} from "../pq/telemetry/cl.js";
 import {IBlockInput} from "./blockInput/types.js";
 import {importBlock, importsBlockAttestations} from "./importBlock.js";
-import {PayloadError, PayloadErrorCode, importExecutionPayload} from "./importExecutionPayload.js";
+import {PayloadError, importExecutionPayload} from "./importExecutionPayload.js";
 import {PayloadEnvelopeInput} from "./payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {FullyVerifiedBlock, ImportBlockOpts, ProcessBlocksResult} from "./types.js";
 import {OrphanedPayloadEnvelope, assertLinearChainSegment} from "./utils/chainSegment.js";
@@ -217,7 +217,7 @@ export async function processBlocks(
           // we validated DA before reaching this
           throw new Error(`Payload envelope for slot ${slot} not complete after DA verification`);
         }
-        await importExecutionPayload.call(this, payloadInput, payloadDA, {validSignature: false});
+        await importPayloadOfSegment.call(this, payloadInput, payloadDA);
       }
 
       await nextEventLoop();
@@ -226,18 +226,7 @@ export async function processBlocks(
     return {orphaned: orphanedPayloads ?? [], skipped};
   } catch (e) {
     for (const attempt of verifications?.values() ?? []) attempt.close("not_reached", null, e);
-    const cl = this.clTelemetry;
-    if (cl) {
-      cl.blocksNotImported(blocksToImport, e, (root) => this.forkChoice.hasBlockHex(root), clRetries);
-      // The data of a payload not available is no import of it
-      if (
-        e instanceof PayloadError &&
-        e.type.code !== PayloadErrorCode.DATA_UNAVAILABLE &&
-        e.payloadInput.hasPayloadEnvelope()
-      ) {
-        cl.envelopeNotImported(e.payloadInput.getPayloadEnvelope(), e);
-      }
-    }
+    this.clTelemetry?.blocksNotImported(blocksToImport, e, (root) => this.forkChoice.hasBlockHex(root), clRetries);
 
     if (isErrorAborted(e) || isQueueErrorAborted(e) || isBlockErrorAborted(e)) {
       return emptyResult; // Ignore
@@ -338,11 +327,29 @@ async function importPayloadEnvelopesOfKnownBlocks(
       slot: payloadInputs[i].slot,
       blockRoot: payloadInputs[i].blockRootHex,
     });
-    await importExecutionPayload.call(this, payloadInputs[i], dataAvailabilityStatuses[i], {validSignature: false});
+    await importPayloadOfSegment.call(this, payloadInputs[i], dataAvailabilityStatuses[i]);
   }
   this.recomputeForkChoiceHead(ForkchoiceCaller.importBlock);
 
   return result;
+}
+
+/** Imports the payload of a segment, what it throws is the failure of that envelope's import */
+async function importPayloadOfSegment(
+  this: BeaconChain,
+  payloadInput: PayloadEnvelopeInput,
+  dataAvailabilityStatus: DataAvailabilityStatus
+): Promise<void> {
+  try {
+    await importExecutionPayload.call(this, payloadInput, dataAvailabilityStatus, {validSignature: false});
+  } catch (e) {
+    if (payloadInput.hasPayloadEnvelope()) {
+      this.clTelemetry?.envelopeNotImported(payloadInput.getPayloadEnvelope(), e, (root) =>
+        this.forkChoice.hasPayloadHexUnsafe(root)
+      );
+    }
+    throw e;
+  }
 }
 
 function getBlockOrPayloadError(e: unknown, block: SignedBeaconBlock<ForkAll>): BlockError | PayloadError {

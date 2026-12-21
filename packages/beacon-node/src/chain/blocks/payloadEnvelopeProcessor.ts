@@ -73,7 +73,11 @@ export class PayloadEnvelopeProcessor {
 
       return await this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
     } catch (e) {
-      if (cl && payloadInput.hasPayloadEnvelope()) cl.envelopeNotImported(payloadInput.getPayloadEnvelope(), e);
+      if (cl && payloadInput.hasPayloadEnvelope()) {
+        cl.envelopeNotImported(payloadInput.getPayloadEnvelope(), e, (root) =>
+          this.chain.forkChoice.hasPayloadHexUnsafe(root)
+        );
+      }
       throw e;
     }
   }

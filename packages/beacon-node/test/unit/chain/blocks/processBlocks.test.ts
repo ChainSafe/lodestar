@@ -35,7 +35,7 @@ import {
 } from "../../../../src/chain/pq/telemetry/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/engine/interface.js";
-import {QueueError} from "../../../../src/util/queue/index.js";
+import {QueueError, QueueErrorCode} from "../../../../src/util/queue/index.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {MockBlockInput} from "../../../utils/blockInput.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
@@ -513,21 +513,54 @@ describe("chain / blocks / processBlocks", () => {
       expect(stages()).toEqual([["import", "cancelled", "cancelled"]]);
     });
 
-    it("records the failed import of an envelope of a segment, and not a wait for its data", async () => {
+    it("records any throw of the import of an envelope of a segment, and not a wait for its data", async () => {
       const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
       const payloadInput = {
         slot,
         blockRootHex: "0x1234",
         hasPayloadEnvelope: () => true,
         getPayloadEnvelope: () => envelope,
+        isComplete: () => true,
       } as unknown as PayloadEnvelopeInput;
       chain.forkChoice.hasBlockHex.mockReturnValue(true);
-      for (const code of [PayloadErrorCode.INVALID_SIGNATURE, PayloadErrorCode.DATA_UNAVAILABLE] as const) {
-        const error = new PayloadError(payloadInput, {code});
-        vi.mocked(verifyBlocksInEpoch).mockRejectedValueOnce(error);
-        await expect(processBlocks.call(chain, [blockInput], null, {})).rejects.toBe(error);
+      // not part of the automocked ForkChoice
+      const hasPayloadHexUnsafe = vi.fn().mockReturnValue(false);
+      Object.defineProperty(chain.forkChoice, "hasPayloadHexUnsafe", {value: hasPayloadHexUnsafe});
+      const unavailable = new PayloadError(payloadInput, {code: PayloadErrorCode.DATA_UNAVAILABLE});
+      vi.mocked(verifyBlocksInEpoch).mockRejectedValueOnce(unavailable);
+      await expect(processBlocks.call(chain, [blockInput], new Map([[slot, payloadInput]]), {})).rejects.toBe(
+        unavailable
+      );
+
+      vi.mocked(verifyBlocksInEpoch).mockResolvedValue({
+        postStates: [{forkName: ForkName.deneb} as IBeaconStateView],
+        proposerBalanceDeltas: [0],
+        segmentExecStatus: {execAborted: null, executionStatuses: [ExecutionStatus.Valid], executionTime: 0},
+        blockDAStatuses: [DataAvailabilityStatus.Available],
+        payloadDAStatuses: new Map([[slot, DataAvailabilityStatus.NotRequired]]),
+        indexedAttestationsByBlock: [[]],
+      });
+      for (const error of [
+        new PayloadError(payloadInput, {code: PayloadErrorCode.INVALID_SIGNATURE}),
+        // The wait for room in the write queue
+        new QueueError({code: QueueErrorCode.QUEUE_MAX_LENGTH}),
+        new QueueError({code: QueueErrorCode.QUEUE_ABORTED}),
+        Error("unmapped fork choice error"),
+      ]) {
+        vi.mocked(importExecutionPayload).mockRejectedValueOnce(error);
+        await processBlocks.call(chain, [blockInput], new Map([[slot, payloadInput]]), {}).catch(() => {});
       }
-      expect(stages()).toEqual([["import", "error", "invalid_object"]]);
+      // A step after fork choice took the payload threw
+      hasPayloadHexUnsafe.mockReturnValueOnce(true);
+      vi.mocked(importExecutionPayload).mockRejectedValueOnce(Error("head"));
+      await processBlocks.call(chain, [blockInput], new Map([[slot, payloadInput]]), {}).catch(() => {});
+
+      expect(stages()).toEqual([
+        ["import", "error", "invalid_object"],
+        ["import", "error", "other"],
+        ["import", "cancelled", "cancelled"],
+        ["import", "error", "other"],
+      ]);
     });
 
     it("records the job sync gives a block left to it as a retry of the gossip attempt that deferred it", async () => {

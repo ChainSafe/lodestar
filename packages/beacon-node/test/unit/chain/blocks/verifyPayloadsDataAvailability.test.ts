@@ -249,6 +249,32 @@ describe("verifyPayloadsDataAvailability / telemetry", () => {
     ]);
   });
 
+  it("records data present without a wait once for an envelope, unless a wait ran", async () => {
+    const {payloadInput: present} = buildPayloadEnvelopeInput({blobCount: 0, sampledColumns: [0]});
+    await verifyPayloadsDataAvailability(config, [present], new AbortController().signal, cl);
+    await verifyPayloadsDataAvailability(config, [present], new AbortController().signal, cl);
+    expect(decisions()).toEqual([["success", "none"]]);
+
+    const controller = new AbortController();
+    const {payloadInput: later} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0]});
+    const aborted = verifyPayloadsDataAvailability(config, [later], controller.signal, cl);
+    controller.abort();
+    await expect(aborted).rejects.toThrow();
+    later.addColumn({
+      columnSidecar: buildColumnSidecar(0),
+      source: PayloadEnvelopeInputSource.gossip,
+      seenTimestampSec: Date.now() / 1000,
+    });
+    // Its retry finds the data that arrived since, the first decision of success on it
+    await verifyPayloadsDataAvailability(config, [later], new AbortController().signal, cl);
+    await verifyPayloadsDataAvailability(config, [later], new AbortController().signal, cl);
+    expect(decisions()).toEqual([
+      ["success", "none"],
+      ["cancelled", "cancelled"],
+      ["success", "none"],
+    ]);
+  });
+
   it("records no decision for an envelope that bypasses it outside the data availability window", async () => {
     const {payloadInput} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0], daOutOfRange: true});
     const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(

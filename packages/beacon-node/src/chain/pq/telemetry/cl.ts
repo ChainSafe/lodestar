@@ -150,6 +150,8 @@ export class ClTelemetry {
   /** By block, the gossip attempt that handed it to the block processor, until a job of it is pushed */
   private readonly handOvers = new WeakMap<IBlockInput, RelatedRef>();
   private readonly submissions = new WeakMap<object, Submission>();
+  /** The signed envelopes whose data was found available */
+  private readonly dataAvailable = new WeakSet<SignedExecutionPayloadEnvelope>();
 
   constructor(
     private readonly config: BeaconConfig,
@@ -471,16 +473,36 @@ export class ClTelemetry {
     });
   }
 
-  /** The import of `signedEnvelope` threw `e` */
-  envelopeNotImported(signedEnvelope: SignedExecutionPayloadEnvelope, e: unknown): void {
-    this.guard("cl.envelopeNotImported", () => this.envelopeStage(signedEnvelope, "import", ...getImportFailure(e)));
+  /**
+   * The import of `signedEnvelope` threw `e`: a failure, unless its payload is in fork choice by
+   * `isImported`, as when a step after the import threw
+   */
+  envelopeNotImported(
+    signedEnvelope: SignedExecutionPayloadEnvelope,
+    e: unknown,
+    isImported: (blockRootHex: RootHex) => boolean
+  ): void {
+    this.guard("cl.envelopeNotImported", () => {
+      if (isImported(toRootHex(signedEnvelope.message.beaconBlockRoot))) return;
+      this.envelopeStage(signedEnvelope, "import", ...getImportFailure(e));
+    });
   }
 
-  /** The data of the payload of `signedEnvelope` is all there, at once or once its wait ended */
+  /** The wait for the data of the payload of `signedEnvelope` ended with all of it there */
   envelopeDataAvailable(signedEnvelope: SignedExecutionPayloadEnvelope): void {
-    this.guard("cl.envelopeDataAvailability", () =>
-      this.envelopeStage(signedEnvelope, "data_availability", "success", "none")
-    );
+    this.guard("cl.envelopeDataAvailability", () => {
+      this.dataAvailable.add(signedEnvelope);
+      this.envelopeStage(signedEnvelope, "data_availability", "success", "none");
+    });
+  }
+
+  /** The data of the payload of `signedEnvelope` is all there without a wait: a decision once, later reads add none */
+  envelopeDataPresent(signedEnvelope: SignedExecutionPayloadEnvelope): void {
+    this.guard("cl.envelopeDataAvailability", () => {
+      if (this.dataAvailable.has(signedEnvelope)) return;
+      this.dataAvailable.add(signedEnvelope);
+      this.envelopeStage(signedEnvelope, "data_availability", "success", "none");
+    });
   }
 
   /** The wait for the data of the payload of `signedEnvelope` ended with `e`: its timeout, an abort or another error */
@@ -1134,9 +1156,10 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
           : "importExecutionPayload after forkChoice.onExecutionPayload returned, before the head and any event: of " +
               "every import, from gossip, the API and sync. An import that throws is a failure at its return: " +
               "invalid_object when the envelope is invalid, the engine finds it so or its block's payload chain " +
-              "is invalid, rpc_error for an engine error, other otherwise, cancelled when aborted, the queue of " +
-              "PayloadEnvelopeProcessor refusing it on shutdown included. One of a range sync segment aborted " +
-              "before its import began has no record."
+              "is invalid, rpc_error for an engine error, other otherwise, the wait for room in the write queue " +
+              "included, cancelled when aborted, the queue of PayloadEnvelopeProcessor refusing it on shutdown " +
+              "included. A throw once fork choice holds the payload, of a step after the import, is no failure " +
+              "of it. One of a range sync segment aborted before its import began has no record."
       ),
       payload_available: isBlock
         ? hook("not_applicable", "A block carries no payload data of its own from gloas on")
@@ -1148,8 +1171,10 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
               "PayloadEnvelopeProcessor.waitForDataAndImport once the envelope is present, before the execution " +
               "engine and the import, whichever of envelope and data came first. Range sync runs it in " +
               "verifyBlocksInEpoch for the envelopes of a segment, where a failure of the segment aborts the " +
-              "other waits, and in processBlocks for the envelopes of blocks already known. An envelope outside " +
-              "the data availability window, as in finalized sync, bypasses the decision and has no record."
+              "other waits, and in processBlocks for the envelopes of blocks already known. Data all present " +
+              "without a wait is one decision for an envelope: a later read of it, on a retry or for a block " +
+              "already known, adds none. An envelope outside the data availability window, as in finalized " +
+              "sync, bypasses the decision and has no record."
           ),
       execution_validation: isBlock
         ? hook("not_applicable", "The payload of a block is validated with its envelope from gloas on")

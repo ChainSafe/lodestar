@@ -3,6 +3,7 @@ import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {DataAvailabilityStatus} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
+import {toRootHex} from "@lodestar/utils";
 import {importExecutionPayload} from "../../../../src/chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeProcessor} from "../../../../src/chain/blocks/payloadEnvelopeProcessor.js";
 import {verifyPayloadsDataAvailability} from "../../../../src/chain/blocks/verifyPayloadsDataAvailability.js";
@@ -205,8 +206,9 @@ describe("chain / blocks / PayloadEnvelopeProcessor", () => {
       {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
       session
     );
+    const hasPayloadHexUnsafe = vi.fn().mockReturnValue(false);
     processor = new PayloadEnvelopeProcessor(
-      {config: {}, clTelemetry: cl} as unknown as BeaconChain,
+      {config: {}, clTelemetry: cl, forkChoice: {hasPayloadHexUnsafe}} as unknown as BeaconChain,
       null,
       abortController.signal
     );
@@ -216,6 +218,12 @@ describe("chain / blocks / PayloadEnvelopeProcessor", () => {
 
     vi.mocked(importExecutionPayload).mockRejectedValueOnce(new Error("IMPORT_FAILED"));
     await expect(processor.processPayloadEnvelopeJob(withEnvelope())).rejects.toThrow("IMPORT_FAILED");
+
+    // A step after fork choice took the payload threw: it was imported
+    hasPayloadHexUnsafe.mockReturnValueOnce(true);
+    vi.mocked(importExecutionPayload).mockRejectedValueOnce(new Error("HEAD_FAILED"));
+    await expect(processor.processPayloadEnvelopeJob(withEnvelope())).rejects.toThrow("HEAD_FAILED");
+    expect(hasPayloadHexUnsafe).toHaveBeenLastCalledWith(toRootHex(envelope.message.beaconBlockRoot));
 
     vi.mocked(importExecutionPayload).mockReturnValue(new Promise(() => {}));
     void processor.processPayloadEnvelopeJob(withEnvelope());

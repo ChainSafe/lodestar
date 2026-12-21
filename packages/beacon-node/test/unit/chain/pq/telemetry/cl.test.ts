@@ -5,7 +5,7 @@ import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {BUILDER_INDEX_SELF_BUILD} from "@lodestar/params";
 import {izar, ssz} from "@lodestar/types";
-import {ErrorAborted, TimeoutError, sleep} from "@lodestar/utils";
+import {ErrorAborted, TimeoutError, sleep, toRootHex} from "@lodestar/utils";
 import type {IBlockInput} from "../../../../../src/chain/blocks/blockInput/index.js";
 import {PayloadError, PayloadErrorCode} from "../../../../../src/chain/blocks/importExecutionPayload.js";
 import type {PayloadEnvelopeInput} from "../../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
@@ -898,6 +898,8 @@ describe("ClTelemetry", () => {
     attempt?.onAccepted(envelope, () => getEnvelopeObject(envelope.message));
 
     cl.envelopeDataAvailable(envelope);
+    // A read of the same data on a retry is no decision
+    cl.envelopeDataPresent(envelope);
     await executed(envelope, ExecutionPayloadStatus.VALID);
     cl.envelopeImported(envelope);
 
@@ -1128,8 +1130,10 @@ describe("ClTelemetry", () => {
       new QueueError({code: QueueErrorCode.QUEUE_ABORTED}),
       new PayloadError(payloadInput, {code: PayloadErrorCode.BLOCK_NOT_IN_FORK_CHOICE, blockRootHex: BLOCK_ROOT}),
     ]) {
-      cl.envelopeNotImported(envelope, error);
+      cl.envelopeNotImported(envelope, error, () => false);
     }
+    // A step after the import threw, fork choice holds its payload
+    cl.envelopeNotImported(envelope, Error("head"), (root) => root === toRootHex(envelope.message.beaconBlockRoot));
 
     expectValid();
     const stages = dataOf(ClEvent.objectStage);
