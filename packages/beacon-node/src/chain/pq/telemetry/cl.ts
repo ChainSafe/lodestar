@@ -1133,13 +1133,14 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
         "Eth2Gossipsub.publishObserved on the network thread: invoked is read immediately before gossipsub's " +
           "publish, which compresses and sends the message, and the result immediately after it returns or " +
           "throws, both clocks together; the record closes on the main thread when the result is back there. " +
-          "The call returns the number of recipients. Zero can also mean gossipsub suppressed a duplicate. " +
+          "The call returns the number of recipients. Zero can also mean gossipsub suppressed a duplicate, or " +
+          "found no subscribed peer under --network.allowPublishToZeroPeers, which otherwise throws. " +
           "A call that throws is failed, no_peers when gossipsub says so, or duplicate_suppressed, duplicate, " +
           "when it refuses a duplicate. A failure of the hop to the network thread, as it closes, tells nothing " +
           "of the publish: unknown, interrupted, with the invocation not exposed, as is the invocation of a " +
-          "publication still open at its expiry. A failure of serialization is a local encode_error with the call not " +
-          "reached. The message of an accepted publication carries the gossip id gossipsub computed for it in " +
-          "that publish; a publication that failed has none exposed."
+          "publication still open at its expiry. A failure of serialization is a local encode_error with the " +
+          "call not reached. The message of an accepted publication carries the gossip id gossipsub computed " +
+          "for it in that publish; a publication that failed has none exposed."
       ),
       receipt: hook(
         "available",

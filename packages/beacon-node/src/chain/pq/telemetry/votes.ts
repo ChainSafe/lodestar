@@ -576,10 +576,10 @@ function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined
           "checks of the vote and before Network.publishBeaconAttestation. The signed root of the vote is " +
           "computed there, after the handoff is timed. The validator client submits over HTTP and its signing " +
           "time is not captured. A vote the gossip checks find already known, of a validator with a vote for " +
-          "the same target epoch seen before, is handed off there. When its signed root is that of a vote " +
-          "handed off for publication in the last two epochs it is closed at once as a local " +
-          "duplicate_suppressed, duplicate, with the call not reached and its fork digest and route not " +
-          "exposed. Any other, a different vote of the validator or one first seen on gossip, has no record. " +
+          "the same target epoch seen before, is handed off there. When its signed root is among those of the " +
+          `votes handed off for publication in the last two epochs, at most ${MAX_PUBLISHED_ROOTS} kept, the ` +
+          "earliest handed off evicted first, it is closed at once as a local duplicate_suppressed, duplicate, " +
+          "with the call not reached and its fork digest and route not exposed. Any other, a different vote of the validator or one first seen on gossip, has no record. " +
           (attestationProducer === undefined
             ? "Every vote is an api_submission of unknown origin."
             : "Every vote the API is handed is attributed to the producer the operator configured for this node " +
@@ -591,13 +591,13 @@ function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined
           "publish, which compresses and sends the message, and the result immediately after it returns or " +
           "throws, both clocks together; the record closes on the main thread when the result is back there. " +
           "The call returns the number of recipients, accepted_zero_recipients when it is zero, which is also " +
-          "what a duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub " +
-          "says so. A failure of the hop to the network thread, as it closes, tells nothing of the publish: " +
-          "unknown, interrupted, with the invocation not exposed, as is the invocation of a publication still " +
-          "open at its expiry. " +
-          "A failure of serialization is a local encode_error with the call not reached. The message of an " +
-          "accepted publication carries the gossip id gossipsub computed for it in that publish; a publication " +
-          "that failed has none exposed."
+          "what a duplicate gossipsub suppressed returns, and a publish to no subscribed peer under " +
+          "--network.allowPublishToZeroPeers, which otherwise throws. A call that throws is failed, no_peers " +
+          "when gossipsub says so. A failure of the hop to the network thread, as it closes, tells nothing of " +
+          "the publish: unknown, interrupted, with the invocation not exposed, as is the invocation of a " +
+          "publication still open at its expiry. A failure of serialization is a local encode_error with the " +
+          "call not reached. The message of an accepted publication carries the gossip id gossipsub computed " +
+          "for it in that publish; a publication that failed has none exposed."
       ),
       receipt: hook(
         "available",

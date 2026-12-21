@@ -187,6 +187,9 @@ describe("VoteTelemetry", () => {
       expect((context.attestation_subscriptions as RecordData).status).toBe("available");
       expect((context.coverage as RecordData[])[0].object_kind).toBe("single_attestation");
       expect((context.limits as RecordData).max_tracked_receipts).toBe(16384);
+      const {hooks} = (context.coverage as RecordData[])[0] as {hooks: Record<string, RecordData>};
+      expect(hooks.handoff.description).toContain("at most 16384 kept");
+      expect(hooks.network_result.description).toContain("--network.allowPublishToZeroPeers");
     });
 
     it("samples a vote by the position of its slot in the epoch, late arrivals included", () => {
