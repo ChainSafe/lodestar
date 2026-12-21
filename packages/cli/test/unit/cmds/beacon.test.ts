@@ -140,6 +140,7 @@ describe("cmds / beacon / args handler", () => {
       version,
       families: ["orbit", "cl-attestation", "cl"],
       attestationSlotPositions: [0, 4],
+      deploymentRef: undefined,
     });
     expect(options.network.subscribeAllSubnets).toBeFalsy();
   });
@@ -150,6 +151,29 @@ describe("cmds / beacon / args handler", () => {
       await expect(runBeaconHandlerInit({telemetryEvents})).rejects.toThrow("Unknown telemetry event family");
     }
   );
+
+  it("names the deployment of every family as the operator gives it", async () => {
+    const {options} = await runBeaconHandlerInit({
+      telemetryEvents: "cl,orbit",
+      telemetryDeploymentRef: "orb-devnet-1/nodes.json",
+      metrics: true,
+      discv5: false,
+    });
+    expect(options.chain.telemetry?.deploymentRef).toBe("orb-devnet-1/nodes.json");
+  });
+
+  it.each<[string, Partial<BeaconArgs>, string]>([
+    ["an empty deployment ref", {telemetryEvents: "cl", telemetryDeploymentRef: ""}, "1 to 256 characters"],
+    ["a deployment ref too long", {telemetryEvents: "cl", telemetryDeploymentRef: "a".repeat(257)}, "1 to 256"],
+    [
+      "a repeated deployment ref",
+      {telemetryEvents: "cl", telemetryDeploymentRef: ["a", "b"] as unknown as string},
+      "takes one value",
+    ],
+    ["a deployment ref without events", {telemetryDeploymentRef: "a"}, "needs --telemetry-events"],
+  ])("rejects %s", async (_, args, message) => {
+    await expect(runBeaconHandlerInit({...args, metrics: true})).rejects.toThrow(message);
+  });
 
   it("rejects measurement events without the metrics that account for their loss", async () => {
     await expect(runBeaconHandlerInit({telemetryEvents: "cl"})).rejects.toThrow("--telemetry-events needs --metrics");

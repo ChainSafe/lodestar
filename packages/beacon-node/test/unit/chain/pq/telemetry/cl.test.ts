@@ -107,7 +107,7 @@ describe("ClTelemetry", () => {
     cl = new ClTelemetry(
       config,
       {
-        nodeId: "lodestar-1",
+        deploymentRef: "run-1/nodes.json",
         clientCommit: "v0/abcdef",
         genesisTime: 1_800_000_000,
         slotDurationMs: SLOT_DURATION_MS,
@@ -146,6 +146,7 @@ describe("ClTelemetry", () => {
       slot_duration_ns: "10000000",
     });
     expect(context.clock).toMatchObject({source_process_id: session.processId, wall_resolution_ns: "1000000"});
+    expect(context.deployment_ref).toBe("run-1/nodes.json");
     const coverage = context.coverage as {object_kind: string; receive_sources: string[]; hooks: RecordData}[];
     expect(coverage.map((kind) => kind.object_kind)).toEqual(["beacon_block", "execution_payload_envelope"]);
     for (const kind of coverage) expect(kind.receive_sources).toEqual(["gossip"]);

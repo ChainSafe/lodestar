@@ -126,6 +126,7 @@ import {
   OrbitTelemetry,
   OtlpPqTelemetryExporter,
   TelemetrySession,
+  UNKNOWN_DEPLOYMENT_REF,
   VoteTelemetry,
   allVoteSlotPositions,
   logOtelDiagnostics,
@@ -389,7 +390,7 @@ export class BeaconChain implements IBeaconChain {
         logger
       );
       const telemetryOpts = {
-        nodeId: otlpEnv.nodeId,
+        deploymentRef: opts.telemetry.deploymentRef ?? UNKNOWN_DEPLOYMENT_REF,
         clientCommit: opts.telemetry.version,
         genesisTime: this.genesisTime,
         slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),

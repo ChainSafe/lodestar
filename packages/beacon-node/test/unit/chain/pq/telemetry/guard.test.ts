@@ -128,7 +128,7 @@ describe("telemetry that fails", () => {
     cl = new ClTelemetry(
       config,
       {
-        nodeId: "lodestar-1",
+        deploymentRef: "run-1/nodes.json",
         clientCommit: "v0/abcdef",
         genesisTime: 1_800_000_000,
         slotDurationMs: 10,

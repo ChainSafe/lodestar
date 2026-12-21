@@ -65,7 +65,8 @@ type Owner = {receipt: RelatedRef; attempt: RelatedRef; message: ClMessage};
 type Submission = {blockRoot: RootHex | null; locallyProduced: boolean};
 
 export type ClTelemetryOpts = {
-  nodeId: string;
+  /** The operator's reference to the mapping of this deployment */
+  deploymentRef: string;
   clientCommit: string;
   genesisTime: number;
   slotDurationMs: number;
@@ -141,7 +142,7 @@ export class ClTelemetry {
         protocol: "gossipsub",
         protocol_variant: "whole-object-default",
         gossip_id_rule: "sha256(MESSAGE_DOMAIN_VALID_SNAPPY + uint64(len(topic)) + topic + uncompressed)[:20], 0x hex",
-        deployment_ref: `deployment:${opts.nodeId}`,
+        deployment_ref: opts.deploymentRef,
         clock: {
           source_process_id: session.processId,
           // Date.now()

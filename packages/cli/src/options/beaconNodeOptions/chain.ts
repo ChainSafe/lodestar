@@ -39,6 +39,7 @@ export type ChainArgs = {
   emitPayloadAttributes?: boolean;
   telemetryEvents?: string;
   telemetryAttestationSlots?: string;
+  telemetryDeploymentRef?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -123,6 +124,13 @@ export const options: CliCommandOptions<ChainArgs> = {
     type: "string",
     description:
       "The zero-based slot positions of each epoch the `cl-attestation` telemetry measures, comma-separated. Without it, every slot is measured",
+    group: "chain",
+  },
+
+  telemetryDeploymentRef: {
+    type: "string",
+    description:
+      "The operator's reference to the deployment mapping, at most 256 characters, that the context of every telemetry event family names as `deployment_ref`. Without it, `unknown`",
     group: "chain",
   },
 

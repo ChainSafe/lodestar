@@ -128,7 +128,7 @@ export class OrbitTelemetry {
           fork_digest: digest,
           client_revision: this.opts.clientCommit,
           instrumentation_revision: `${INSTRUMENTATION_SCOPE}/${INSTRUMENTATION_VERSION}`,
-          deployment_ref: `deployment:${this.opts.nodeId}`,
+          deployment_ref: this.opts.deploymentRef,
           clock: {
             source_process_id: this.session.processId,
             wall_resolution_ns: "1000000",

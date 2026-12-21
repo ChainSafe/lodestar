@@ -120,7 +120,13 @@ describe("api/validator - produceBlockV4", () => {
       try {
         const orbitTelemetry = new OrbitTelemetry(
           izarConfig,
-          {nodeId: "bn-1", clientCommit: "test", genesisTime: 0, slotDurationMs, getCurrentSlot: () => slot},
+          {
+            deploymentRef: "run-1/nodes.json",
+            clientCommit: "test",
+            genesisTime: 0,
+            slotDurationMs,
+            getCurrentSlot: () => slot,
+          },
           session
         );
         Object.defineProperty(modules.chain, "orbitTelemetry", {value: orbitTelemetry});

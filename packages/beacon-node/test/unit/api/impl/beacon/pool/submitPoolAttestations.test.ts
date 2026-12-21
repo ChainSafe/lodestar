@@ -111,7 +111,13 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
         config,
         "single_attestation",
         {slotsPerEpoch: 8, slotPositions: [0]},
-        {nodeId: "bn", clientCommit: "test", genesisTime: 0, slotDurationMs: 12000, getCurrentSlot: () => 0},
+        {
+          deploymentRef: "run-1/nodes.json",
+          clientCommit: "test",
+          genesisTime: 0,
+          slotDurationMs: 12000,
+          getCurrentSlot: () => 0,
+        },
         session
       );
       Object.defineProperty(modules.chain, "attestationTelemetry", {value: votes});

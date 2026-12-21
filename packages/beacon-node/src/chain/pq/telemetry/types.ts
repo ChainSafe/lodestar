@@ -27,6 +27,9 @@ export type TelemetryFamily = "cl" | "cl-attestation" | "orbit";
 /** Why a record this process made is not delivered */
 export type DropReason = "queue_full" | "record_invalid" | "export_rejected" | "export_failed" | "shutdown";
 
+/** The deployment reference of a process its operator gave none: an unavailable source, as the contract writes it */
+export const UNKNOWN_DEPLOYMENT_REF = "unknown";
+
 export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
 export type Missing<R extends string> = {missing: R};
 export type Point = TimePoint | Missing<"not_reached" | "not_exposed" | "not_applicable">;

@@ -58,6 +58,8 @@ export type IChainOptions = BlockProcessOpts &
       version: string;
       families: TelemetryFamily[];
       attestationSlotPositions?: number[];
+      /** The operator's reference to the mapping of this deployment, shared by every family */
+      deploymentRef?: string;
     };
     /** Builder circuit breaker fault inspection window in slots */
     faultInspectionWindow?: number;

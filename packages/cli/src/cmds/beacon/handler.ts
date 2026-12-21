@@ -211,6 +211,18 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     if (!args.metrics) {
       throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
     }
+    const deploymentRef = args.telemetryDeploymentRef;
+    if (
+      deploymentRef !== undefined &&
+      (typeof deploymentRef !== "string" ||
+        deploymentRef === "" ||
+        deploymentRef !== deploymentRef.trim() ||
+        Array.from(deploymentRef).length > 256)
+    ) {
+      throw new YargsError(
+        "--telemetry-deployment-ref takes one value of 1 to 256 characters, without surrounding spaces"
+      );
+    }
     beaconNodeOptions.set({
       chain: {
         telemetry: {
@@ -222,11 +234,14 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
             families.has("cl-attestation"),
             SLOTS_PER_EPOCH
           ),
+          deploymentRef,
         },
       },
     });
   } else if (args.telemetryAttestationSlots !== undefined) {
     throw new YargsError("--telemetry-attestation-slots needs its event family in --telemetry-events");
+  } else if (args.telemetryDeploymentRef !== undefined) {
+    throw new YargsError("--telemetry-deployment-ref needs --telemetry-events");
   }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});

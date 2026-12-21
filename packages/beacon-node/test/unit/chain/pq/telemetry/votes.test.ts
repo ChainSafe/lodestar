@@ -42,7 +42,7 @@ const SAMPLING = {slotsPerEpoch: 8, slotPositions: [2, 5]};
 /** The receiver's clock, which tests advance by assignment */
 const receiver = {slot: 0 as Slot};
 const OPTS = {
-  nodeId: "lodestar-1",
+  deploymentRef: "run-1/nodes.json",
   clientCommit: "v0/abcdef",
   genesisTime: 1_800_000_000,
   slotDurationMs: SLOT_DURATION_MS,

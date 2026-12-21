@@ -53,7 +53,7 @@ const config = createBeaconConfig(
   Buffer.alloc(32, 1)
 );
 const opts = {
-  nodeId: "bn-1",
+  deploymentRef: "run-1/nodes.json",
   clientCommit: "test",
   genesisTime: 1800000000,
   slotDurationMs: 12000,
@@ -84,7 +84,7 @@ describe("Orbit beacon node events", () => {
   beforeEach(() => {
     records = [];
     session = new TelemetrySession(
-      {nodeId: opts.nodeId, serviceName: "lodestar-bn"},
+      {nodeId: "bn-1", serviceName: "lodestar-bn"},
       () => ({export: (record) => records.push(record), close: async () => {}}),
       null,
       testLogger()
@@ -105,7 +105,7 @@ describe("Orbit beacon node events", () => {
   it("starts the counters of the observations it can lose at zero", async () => {
     const observationLosses = {inc: vi.fn()};
     const counted = new TelemetrySession(
-      {nodeId: opts.nodeId, serviceName: "lodestar-bn"},
+      {nodeId: "bn-1", serviceName: "lodestar-bn"},
       () => ({export: () => {}, close: async () => {}}),
       {
         generated: {inc: vi.fn()},
