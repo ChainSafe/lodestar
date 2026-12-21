@@ -111,7 +111,7 @@ pub fn processAttestationsAltair(
         // Unlike phase0 which calls validateIndexedAttestation, altair+ only verifies the signature
         // since the other checks (sorting, bounds) are already done in validateAttestation above.
         if (comptime fork.gte(.izar)) {
-            try verifyXmssAttestation(allocator, io, config, epoch_cache, attestation, attesting_indices, verify_signature, diag);
+            try verifyXmssAttestation(fork, allocator, config, epoch_cache, state, attestation, attesting_indices, verify_signature, diag);
         } else if (verify_signature) {
             const sig_set = try getAttestationWithIndicesSignatureSet(
                 allocator,
@@ -238,13 +238,16 @@ pub fn processAttestationsAltair(
 
 /// [Modified in PQ:EIP8530:EIP8558] `is_valid_indexed_attestation`: one XMSS signature for each
 /// attester, in the order of their validator indices. The count is checked even when signatures
-/// are not verified.
+/// are not verified. The keys come from the state: in the first epoch after the upgrade, an
+/// attestation of the epoch before can name a validator that the upgrade exited, whose key can
+/// differ between branches until the upgrade epoch is finalized.
 fn verifyXmssAttestation(
+    comptime fork: ForkSeq,
     allocator: Allocator,
-    io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
-    attestation: *const ForkTypes(.izar).Attestation.Type,
+    state: *BeaconState(fork),
+    attestation: *const ForkTypes(fork).Attestation.Type,
     attesting_indices: []const ValidatorIndex,
     verify_signature: bool,
     diag: ?*Diagnostics,
@@ -265,10 +268,11 @@ fn verifyXmssAttestation(
     const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_ATTESTER, computeStartSlotAtEpoch(attestation.data.target.epoch));
     var signing_root: [32]u8 = undefined;
     try computeSigningRoot(types.phase0.AttestationData, &attestation.data, domain, &signing_root);
+    var validators = try state.validators();
     for (sorted, signatures) |index, *signature| {
-        const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, index) orelse
-            try Diagnostics.fail(diag, error.PubkeyNotFound, "validator_index={d}", .{index});
-        if (!pq.xmssVerify(&pubkey, &signing_root, signature)) try Diagnostics.fail(
+        var validator: ForkTypes(fork).Validator.Type = undefined;
+        try validators.getValue(@intCast(index), &validator);
+        if (!pq.xmssVerify(&validator.pubkey, &signing_root, signature)) try Diagnostics.fail(
             diag,
             error.InvalidSignature,
             "attestation.signature slot={d} validator_index={d}",
