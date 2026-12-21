@@ -414,7 +414,7 @@ describe("ClTelemetry", () => {
           code: ExecutionPayloadEnvelopeErrorCode.BLOCK_ROOT_UNKNOWN,
           blockRoot: BLOCK_ROOT,
         }),
-        "deferred",
+        "ignored",
         "other",
       ],
       [Error("unexpected"), "error", "other"],

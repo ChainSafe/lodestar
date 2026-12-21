@@ -951,7 +951,7 @@ function getImportFailure(e: unknown): [outcome: string, reason: string] {
   return ["error", "other"];
 }
 
-/** What an ignored message came to: sync takes up one whose block or parent is unknown, so that one is deferred */
+/** What an ignored message came to: sync takes up one whose parent is unknown, so that one is deferred */
 function getIgnoreDisposition(code: string): [outcome: string, reason: string] {
   switch (code) {
     case BlockErrorCode.ALREADY_KNOWN:
@@ -962,8 +962,6 @@ function getIgnoreDisposition(code: string): [outcome: string, reason: string] {
     case BlockErrorCode.PARENT_PAYLOAD_UNKNOWN:
     case ExecutionPayloadEnvelopeErrorCode.PARENT_UNKNOWN:
       return ["deferred", "unknown_parent"];
-    case ExecutionPayloadEnvelopeErrorCode.BLOCK_ROOT_UNKNOWN:
-      return ["deferred", "other"];
     default:
       return ["ignored", "other"];
   }
