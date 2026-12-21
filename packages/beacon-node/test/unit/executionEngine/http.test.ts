@@ -329,7 +329,7 @@ describe("ExecutionEngine / http / a newPayload call that does not complete", ()
     const payload = ssz.bellatrix.ExecutionPayload.defaultValue();
     const calls = Array.from({length: 200}, () => engine.notifyNewPayload(ForkName.bellatrix, payload));
     controller.abort();
-    const failures = (await Promise.all(calls)).map((result) => result.callFailure);
+    const failures = (await Promise.all(calls)).map((result) => ("callFailure" in result ? result.callFailure : null));
     expect(failures).toContain("queue_full");
     expect(new Set(failures)).toEqual(new Set(["aborted", "queue_full"]));
   });
