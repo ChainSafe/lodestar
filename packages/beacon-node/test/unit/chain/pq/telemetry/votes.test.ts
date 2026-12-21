@@ -390,7 +390,7 @@ describe("VoteTelemetry", () => {
 
       const exported: ReadableLogRecord[] = [];
       const otlp = new OtlpPqTelemetryExporter(
-        {nodeId: "lodestar-1", serviceName: "lodestar-bn", protocol: "grpc", resourceAttributes: {}},
+        {nodeId: "lodestar-1", serviceName: "lodestar-bn", protocol: "grpc", resourceAttributes: {}, secrets: []},
         session.processId,
         null,
         testLogger(),

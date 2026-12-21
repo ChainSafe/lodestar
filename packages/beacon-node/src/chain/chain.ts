@@ -128,6 +128,7 @@ import {
   TelemetrySession,
   VoteTelemetry,
   allVoteSlotPositions,
+  logOtelDiagnostics,
   readOtlpEnv,
 } from "./pq/telemetry/index.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
@@ -375,6 +376,7 @@ export class BeaconChain implements IBeaconChain {
     );
     if (opts.telemetry && telemetryFamilies.length > 0) {
       const otlpEnv = readOtlpEnv();
+      logOtelDiagnostics(logger, otlpEnv.secrets);
       const telemetryMetrics = metrics?.pqTelemetry ?? null;
       this.telemetry = new TelemetrySession(
         otlpEnv,

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import {DiagLogLevel, diag} from "@opentelemetry/api";
 import {type AnyValueMap, SeverityNumber} from "@opentelemetry/api-logs";
 import {OTLPExporterBase} from "@opentelemetry/otlp-exporter-base";
 import {convertLegacyHttpOptions, createOtlpHttpExportDelegate} from "@opentelemetry/otlp-exporter-base/node-http";
@@ -61,24 +64,108 @@ export type OtlpEnv = {
   serviceName: string;
   protocol: OtlpProtocol;
   resourceAttributes: Record<string, string>;
+  /** Of the configured headers and endpoint credentials, which nothing may log */
+  secrets: string[];
 };
+
+/** The value of the signal-specific variable of `setting`, or else of the general one, if either is set */
+function getOtlpSetting(env: NodeJS.ProcessEnv, setting: string): {name: string; value: string} | undefined {
+  for (const name of [`OTEL_EXPORTER_OTLP_LOGS_${setting}`, `OTEL_EXPORTER_OTLP_${setting}`]) {
+    const value = env[name]?.trim();
+    if (value) return {name, value};
+  }
+  return undefined;
+}
 
 /**
  * What the standard `OTEL_*` variables say of where and as whom to export. The endpoint, headers,
- * compression, timeout and certificates are read from them by the exporter itself. Throws on a
- * configuration the events cannot be exported with.
+ * compression, timeout and certificates are read from them by the exporter itself, after they are
+ * checked here: an empty variable is unset, and a value the exporter would ignore or could not use
+ * throws.
  */
 export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
-  const protocol = env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL ?? env.OTEL_EXPORTER_OTLP_PROTOCOL ?? "grpc";
+  const protocol = getOtlpSetting(env, "PROTOCOL")?.value ?? "grpc";
   if (protocol !== "grpc" && protocol !== "http/protobuf") {
     throw Error(`Unsupported OTLP logs protocol ${protocol}: use grpc or http/protobuf`);
+  }
+
+  const secrets: string[] = [];
+  const endpoint = getOtlpSetting(env, "ENDPOINT");
+  let isHttps = false;
+  if (endpoint) {
+    let url: URL;
+    try {
+      url = new URL(endpoint.value);
+    } catch {
+      throw Error(`Invalid ${endpoint.name}: not a URL`);
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw Error(`Invalid ${endpoint.name}: the scheme must be http or https`);
+    }
+    isHttps = url.protocol === "https:";
+    for (const credential of [url.username, url.password]) {
+      if (credential) secrets.push(credential, decodeURIComponent(credential));
+    }
+  }
+
+  const compression = getOtlpSetting(env, "COMPRESSION");
+  if (compression && compression.value !== "gzip" && compression.value !== "none") {
+    throw Error(`Unsupported ${compression.name} ${compression.value}: use gzip or none`);
+  }
+
+  const timeout = getOtlpSetting(env, "TIMEOUT");
+  if (timeout && !/^[1-9][0-9]*$/.test(timeout.value)) {
+    throw Error(`Invalid ${timeout.name} ${timeout.value}: give a positive integer of milliseconds`);
+  }
+
+  // The exporter merges both, the signal-specific header winning
+  for (const name of ["OTEL_EXPORTER_OTLP_LOGS_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"]) {
+    for (const [i, item] of (env[name]?.trim() ? (env[name] as string).split(",") : []).entries()) {
+      const separator = item.indexOf("=");
+      const key = item.slice(0, separator).trim();
+      const value = item.slice(separator + 1).trim();
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(value);
+        decodeURIComponent(key);
+      } catch {
+        decoded = "";
+      }
+      // Never with the value, which may be a credential
+      if (separator <= 0 || key === "" || decoded === "") throw Error(`Malformed item ${i} of ${name}: use key=value`);
+      secrets.push(value, decoded);
+    }
+  }
+
+  const certificates = ["CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY"].map((setting) =>
+    getOtlpSetting(env, setting)
+  );
+  for (const certificate of certificates) {
+    if (!certificate) continue;
+    try {
+      fs.accessSync(path.resolve(certificate.value), fs.constants.R_OK);
+    } catch {
+      throw Error(`Cannot read ${certificate.name} ${certificate.value}`);
+    }
+    if (!isHttps) throw Error(`${certificate.name} needs an https endpoint in OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`);
+  }
+  const [, clientCertificate, clientKey] = certificates;
+  if ((clientCertificate === undefined) !== (clientKey === undefined)) {
+    throw Error(
+      `Set both or neither of the OTLP client certificate and key: only ${(clientCertificate ?? clientKey)?.name} is set`
+    );
   }
 
   const resourceAttributes: Record<string, string> = {};
   for (const item of (env.OTEL_RESOURCE_ATTRIBUTES ?? "").split(",")) {
     const separator = item.indexOf("=");
     if (separator <= 0) continue;
-    resourceAttributes[item.slice(0, separator).trim()] = decodeURIComponent(item.slice(separator + 1).trim());
+    const key = item.slice(0, separator).trim();
+    try {
+      resourceAttributes[key] = decodeURIComponent(item.slice(separator + 1).trim());
+    } catch {
+      throw Error(`Malformed value of ${key} in OTEL_RESOURCE_ATTRIBUTES`);
+    }
   }
   const nodeId = resourceAttributes["eth.node.id"] ?? "";
   if (nodeId === "") {
@@ -87,7 +174,37 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
 
   // As the OpenTelemetry SDKs resolve it: OTEL_SERVICE_NAME wins over a service.name resource attribute
   const serviceName = env.OTEL_SERVICE_NAME?.trim() || resourceAttributes["service.name"]?.trim() || "lodestar-bn";
-  return {nodeId, serviceName, protocol, resourceAttributes};
+  return {nodeId, serviceName, protocol, resourceAttributes, secrets: secrets.filter((secret) => secret !== "")};
+}
+
+const MAX_DIAGNOSTIC_LENGTH = 1024;
+
+function formatDiagnostic(arg: unknown): string {
+  if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
+  if (arg instanceof Uint8Array) return `<${arg.length} bytes>`;
+  if (typeof arg === "string") return arg;
+  try {
+    return JSON.stringify(arg) ?? String(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+/**
+ * Logs the warnings and errors of the OpenTelemetry SDK, which it reports through the global
+ * `diag` of `@opentelemetry/api`, as warnings of `logger`: bounded, and with `secrets` redacted
+ */
+export function logOtelDiagnostics(logger: Logger, secrets: string[]): void {
+  const log = (message: string, ...args: unknown[]): void => {
+    let text = [message, ...args.map(formatDiagnostic)].join(" ");
+    for (const secret of secrets) text = text.replaceAll(secret, "<redacted>");
+    logger.warn("OpenTelemetry SDK diagnostic", {message: text.slice(0, MAX_DIAGNOSTIC_LENGTH)});
+  };
+  const ignore = (): void => {};
+  diag.setLogger(
+    {error: log, warn: log, info: ignore, debug: ignore, verbose: ignore},
+    {logLevel: DiagLogLevel.WARN, suppressOverrideMessage: true}
+  );
 }
 
 const PROCESSING_FAILURES = ["rejected", "error", "dropped", "decode_error"];

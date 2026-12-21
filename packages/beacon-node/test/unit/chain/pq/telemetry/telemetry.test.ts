@@ -1,7 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {diag} from "@opentelemetry/api";
 import type {IExportLogsServiceResponse} from "@opentelemetry/otlp-transformer";
 import {LoggerProvider, type ReadableLogRecord} from "@opentelemetry/sdk-logs";
-import {describe, expect, it, vi} from "vitest";
+import {afterAll, afterEach, describe, expect, it, vi} from "vitest";
 import {testLogger} from "@lodestar/logger/test-utils";
+import {LogLevel} from "@lodestar/utils";
 import {
   AcknowledgingLogExporter,
   ClEvent,
@@ -11,11 +16,12 @@ import {
   TelemetryEvent,
   TelemetryRecord,
   TelemetrySession,
+  logOtelDiagnostics,
   readOtlpEnv,
 } from "../../../../../src/chain/pq/telemetry/index.js";
 
 const PROCESS_ID = "11111111-1111-4111-8111-111111111111";
-const ENV = {nodeId: "bn", serviceName: "lodestar-bn", protocol: "grpc" as const, resourceAttributes: {}};
+const ENV = {nodeId: "bn", serviceName: "lodestar-bn", protocol: "grpc" as const, resourceAttributes: {}, secrets: []};
 
 /** The counters of one exporter, of which only those that moved are given */
 function createCounters(): {metrics: PqTelemetryMetrics; moved: () => Record<string, number>} {
@@ -126,6 +132,7 @@ describe("readOtlpEnv", () => {
       serviceName: "lodestar-bn",
       protocol: "http/protobuf",
       resourceAttributes: {"eth.node.id": "lodestar-1", "deployment.environment": "orb-devnet"},
+      secrets: [],
     });
     expect(readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=a", OTEL_SERVICE_NAME: "bn"})).toMatchObject({
       protocol: "grpc",
@@ -148,6 +155,107 @@ describe("readOtlpEnv", () => {
     expect(() =>
       readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=a", OTEL_EXPORTER_OTLP_PROTOCOL: "http/json"})
     ).toThrow("Unsupported OTLP logs protocol");
+  });
+
+  it("takes an empty variable as unset", () => {
+    expect(
+      readOtlpEnv({
+        OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=a",
+        OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "",
+        OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
+        OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: " ",
+        OTEL_EXPORTER_OTLP_LOGS_COMPRESSION: "",
+        OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: "",
+        OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE: "",
+      }).protocol
+    ).toBe("http/protobuf");
+  });
+
+  describe("with exporter settings", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "otlp-env-"));
+    const certificate = path.join(tmpDir, "cert.pem");
+    fs.writeFileSync(certificate, "certificate");
+    afterAll(() => fs.rmSync(tmpDir, {recursive: true, force: true}));
+    const base = {
+      OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=a",
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "https://collector:4317",
+    };
+
+    it("accepts valid ones, and keeps headers and credentials as secrets", () => {
+      expect(
+        readOtlpEnv({
+          ...base,
+          OTEL_EXPORTER_OTLP_ENDPOINT: "http://user:p%40ss@collector:4318",
+          OTEL_EXPORTER_OTLP_COMPRESSION: "gzip",
+          OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: "2500",
+          OTEL_EXPORTER_OTLP_LOGS_HEADERS: "authorization=Bearer%20token",
+          OTEL_EXPORTER_OTLP_HEADERS: "x-tenant=lodestar",
+          OTEL_EXPORTER_OTLP_LOGS_CERTIFICATE: certificate,
+          OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE: certificate,
+          OTEL_EXPORTER_OTLP_CLIENT_KEY: certificate,
+        }).secrets
+      ).toEqual(["Bearer%20token", "Bearer token", "lodestar", "lodestar"]);
+      expect(
+        readOtlpEnv({...base, OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://user:p%40ss@collector:4318"}).secrets
+      ).toEqual(["user", "user", "p%40ss", "p@ss"]);
+    });
+
+    it.each<[string, Record<string, string>, string]>([
+      ["an endpoint that is no URL", {OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "collector 4317"}, "not a URL"],
+      ["an endpoint of another scheme", {OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "collector:4317"}, "http or https"],
+      [
+        "a general endpoint that is no URL",
+        {OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "", OTEL_EXPORTER_OTLP_ENDPOINT: "::"},
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+      ],
+      ["an unknown compression", {OTEL_EXPORTER_OTLP_COMPRESSION: "zstd"}, "use gzip or none"],
+      ["a timeout of no milliseconds", {OTEL_EXPORTER_OTLP_LOGS_TIMEOUT: "0"}, "positive integer"],
+      ["a fractional timeout", {OTEL_EXPORTER_OTLP_TIMEOUT: "1.5"}, "positive integer"],
+      [
+        "a header without a value",
+        {OTEL_EXPORTER_OTLP_HEADERS: "a=b,authorization"},
+        "item 1 of OTEL_EXPORTER_OTLP_HEADERS",
+      ],
+      ["a header that cannot be decoded", {OTEL_EXPORTER_OTLP_LOGS_HEADERS: "authorization=%E0%A4%A"}, "item 0"],
+      ["an unreadable certificate", {OTEL_EXPORTER_OTLP_CERTIFICATE: path.join(tmpDir, "missing.pem")}, "Cannot read"],
+      [
+        "a certificate for a plain endpoint",
+        {OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://collector:4317", OTEL_EXPORTER_OTLP_CERTIFICATE: certificate},
+        "needs an https endpoint",
+      ],
+      [
+        "a client key without its certificate",
+        {OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY: certificate},
+        "only OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY is set",
+      ],
+    ])("refuses %s", (_, env, message) => {
+      expect(() => readOtlpEnv({...base, ...env})).toThrow(message);
+    });
+
+    it("never tells a header value it refuses", () => {
+      expect(() => readOtlpEnv({...base, OTEL_EXPORTER_OTLP_HEADERS: "authorization=%E0%A4%A"})).toThrow(
+        expect.objectContaining({message: expect.not.stringContaining("%E0")})
+      );
+    });
+  });
+});
+
+describe("logOtelDiagnostics", () => {
+  afterEach(() => {
+    diag.disable();
+  });
+
+  it("logs warnings and errors of the SDK as warnings, bounded and without secrets", () => {
+    const logger = testLogger();
+    const warn = vi.spyOn(logger, LogLevel.warn).mockImplementation(() => {});
+    logOtelDiagnostics(logger, ["s3cr3t"]);
+    diag.info("not logged");
+    diag.warn("sent header", {authorization: "Bearer s3cr3t"}, new Uint8Array(4_000_000));
+    diag.error("failed", Error("s3cr3t refused"), "x".repeat(5000));
+    expect(warn.mock.calls.map((call) => call[1])).toEqual([
+      {message: 'sent header {"authorization":"Bearer <redacted>"} <4000000 bytes>'},
+      {message: `failed Error: <redacted> refused ${"x".repeat(1024 - "failed Error: <redacted> refused ".length)}`},
+    ]);
   });
 });
 
