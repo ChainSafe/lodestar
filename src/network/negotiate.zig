@@ -2,7 +2,7 @@ const std = @import("std");
 const BoundedArray = @import("bounded_array").BoundedArray;
 const time = @import("time.zig");
 const Engine = @import("quic/Engine.zig");
-const index_list = @import("index_list.zig");
+const index_list = @import("index_list");
 const multistream = @import("wire/multistream.zig");
 const stream_io = @import("stream_io.zig");
 const types = @import("types.zig");
@@ -33,11 +33,11 @@ pub const Negotiator = struct {
     /// included.
     outbound_max: u16,
     /// Negotiations that can progress now: new, handed a stream event, or cut short.
-    ready: index_list.List = .{},
+    ready: index_list.LinkedList(Negotiation, .ready_link) = .{},
     /// Outcomes waiting for output capacity, in completion order.
-    pending: index_list.List = .{},
+    pending: index_list.LinkedList(Negotiation, .outcome_link) = .{},
     /// Delivered outcomes whose leftover bytes stay borrowed until `releaseReported`.
-    reported: index_list.List = .{},
+    reported: index_list.LinkedList(Negotiation, .outcome_link) = .{},
     /// Unfinished negotiations keyed on started_ms + timeout_ms.
     timeouts: DeadlineHeap,
     /// Total times `pump` has advanced a negotiation.
@@ -264,27 +264,27 @@ pub const Negotiator = struct {
 
     fn markReady(self: *Negotiator, index: usize) void {
         assert(self.negotiations[index].state == .negotiating);
-        _ = self.ready.insert(self.negotiations, "ready_link", @intCast(index));
+        _ = self.ready.insert(self.negotiations, @intCast(index));
     }
 
     /// Records an outcome for delivery. A pending outcome may be replaced by a later failure.
     fn settle(self: *Negotiator, index: usize, result: Outcome.Result) void {
         const negotiation = &self.negotiations[index];
         assert(negotiation.state == .negotiating or negotiation.state == .pending);
-        if (negotiation.ready_link.linked) self.ready.remove(self.negotiations, "ready_link", @intCast(index));
+        if (negotiation.ready_link.linked) self.ready.remove(self.negotiations, @intCast(index));
         self.timeouts.clear(@intCast(index));
         negotiation.pending_result = result;
-        if (negotiation.state == .negotiating) self.pending.append(self.negotiations, "outcome_link", @intCast(index));
+        if (negotiation.state == .negotiating) self.pending.append(self.negotiations, @intCast(index));
         negotiation.state = .pending;
     }
 
     fn release(self: *Negotiator, index: usize) void {
         const negotiation = &self.negotiations[index];
         if (negotiation.state != .free) self.release_revision += 1;
-        if (negotiation.ready_link.linked) self.ready.remove(self.negotiations, "ready_link", @intCast(index));
+        if (negotiation.ready_link.linked) self.ready.remove(self.negotiations, @intCast(index));
         switch (negotiation.state) {
-            .pending => self.pending.remove(self.negotiations, "outcome_link", @intCast(index)),
-            .reported => self.reported.remove(self.negotiations, "outcome_link", @intCast(index)),
+            .pending => self.pending.remove(self.negotiations, @intCast(index)),
+            .reported => self.reported.remove(self.negotiations, @intCast(index)),
             .negotiating, .free => {},
         }
         self.timeouts.clear(@intCast(index));
@@ -319,7 +319,7 @@ pub const Negotiator = struct {
             if (!std.meta.eql(negotiation.stream, stream)) continue;
             if (negotiation.role != .listener or negotiation.pending_result != .ready) return false;
             engine.bindStream(stream, routeOf(index)) catch return false;
-            self.reported.remove(self.negotiations, "outcome_link", index);
+            self.reported.remove(self.negotiations, index);
             @memcpy(negotiation.out_buffer[0..bytes.len], bytes);
             negotiation.outbox.queue(negotiation.out_buffer[0..bytes.len], true);
             negotiation.finishing_selected = true;
@@ -333,7 +333,7 @@ pub const Negotiator = struct {
     /// Ends the leftover borrows of every delivered outcome, freeing their negotiations.
     pub fn releaseReported(self: *Negotiator) void {
         var released: usize = 0;
-        while (self.reported.pop(self.negotiations, "outcome_link")) |index| : (released += 1) {
+        while (self.reported.pop(self.negotiations)) |index| : (released += 1) {
             assert(released < self.negotiations.len);
             assert(self.negotiations[index].state == .reported);
             self.negotiations[index].state = .free;
@@ -359,13 +359,13 @@ pub const Negotiator = struct {
         // Negotiations re-marked while serviced wait for the next pump.
         const serviced = self.ready.len;
         for (0..serviced) |_| {
-            const index = self.ready.pop(self.negotiations, "ready_link").?;
+            const index = self.ready.pop(self.negotiations).?;
             self.visits += 1;
             if (self.advance(engine, index, now, supported)) |outcome| self.settle(index, outcome.result);
         }
         var count: usize = 0;
         while (count < outcomes.len) : (count += 1) {
-            const index = self.pending.pop(self.negotiations, "outcome_link") orelse break;
+            const index = self.pending.pop(self.negotiations) orelse break;
             const negotiation = &self.negotiations[index];
             assert(negotiation.state == .pending);
             outcomes[count] = .{
@@ -378,7 +378,7 @@ pub const Negotiator = struct {
                 .result = negotiation.pending_result,
             };
             negotiation.state = .reported;
-            self.reported.append(self.negotiations, "outcome_link", index);
+            self.reported.append(self.negotiations, index);
         }
         assert(count <= outcomes.len);
         if (@import("builtin").is_test) self.checkInvariants(engine, now);

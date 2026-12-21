@@ -245,6 +245,9 @@
         .bounded_array = .{
             .root_source_file = "src/bounded_array.zig",
         },
+        .index_list = .{
+            .root_source_file = "src/index_list.zig",
+        },
         .clock = .{
             .root_source_file = "src/clock/root.zig",
             .imports = .{ .zio, .consensus_types, .bounded_array, .time, .config, .preset },
@@ -344,7 +347,7 @@
         },
         .network = .{
             .root_source_file = "src/network/root.zig",
-            .imports = .{ "quiche_zig:quiche", .bounded_array, .consensus_types, .config, .constants, .preset, .snappy, .discv5, .udp, .fault_io, .clock, .swap_or_not_shuffle },
+            .imports = .{ "quiche_zig:quiche", .bounded_array, .consensus_types, .config, .constants, .preset, .snappy, .discv5, .udp, .fault_io, .clock, .swap_or_not_shuffle, .index_list },
         },
         .ere_verifier = .{
             .root_source_file = "src/ere_verifier/root.zig",
@@ -524,6 +527,7 @@
         .hex = .{ .root_module = .hex },
         .bit_array = .{ .root_module = .bit_array },
         .bounded_array = .{ .root_module = .bounded_array },
+        .index_list = .{ .root_module = .index_list },
         .cpu_count = .{ .root_module = .cpu_count },
         .hashing = .{ .root_module = .hashing },
         .preset = .{ .root_module = .preset },
