@@ -1174,10 +1174,12 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
             ? "before the gossip range, or after it by the gossip [IGNORE] rule of a future slot, which " +
               "validateBeaconBlock checks again: validation then starts and finishes around that check of the " +
               "slot of the bytes, on a path no queue dispatches, submitted and admission not_applicable. A block " +
-              "left to sync for an unknown parent closes as deferred, and every job BlockInputSync later gives the " +
-              "block processor for it is a fresh attempt on the same receipt: submitted and admitted at " +
-              "BlockProcessor.processBlocksJob, no decode, validation from the start of processBlocks to the end of " +
-              "its verification, closed with what the job made of it, and the owner of its import. "
+              "left to sync for an unknown parent closes as deferred, unknown_parent, its handoff to " +
+              "BlockInputSync, which can still discard it or prune it with no retry, unobserved. Every job " +
+              "BlockInputSync later gives the block processor for it is a fresh attempt on the same receipt: " +
+              "submitted and admitted at BlockProcessor.processBlocksJob, no decode, validation from the start of " +
+              "processBlocks to the end of its verification, closed with what the job made of it, and the owner " +
+              "of its import. "
             : "out of the gossip range. An envelope whose block is not in fork choice is held: dropped, queue_full, " +
               "at a cap of the hold, dropped, other, for a slot already pruned, otherwise deferred, other. Its " +
               "release on the import of the block is a fresh attempt on the same receipt, while a held message " +
