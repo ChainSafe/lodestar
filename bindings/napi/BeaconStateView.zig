@@ -1627,7 +1627,8 @@ pub fn stateTransition(
         post_state.deinit();
         allocator.destroy(post_state);
     }
-    if (stats_target) |target| try transition_opts.writeAttestationSignatureStats(target, &signature_stats);
+    // Telemetry only, it must not fail a valid transition
+    if (stats_target) |target| transition_opts.writeAttestationSignatureStats(target, &signature_stats) catch {};
     return .{
         .cached_state = post_state,
         .pool_rc = self.pool_rc.?.ref(),

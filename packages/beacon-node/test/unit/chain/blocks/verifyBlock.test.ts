@@ -175,7 +175,6 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
       postStates: [preState],
       proposerBalanceDeltas: [0],
       verifyStateTime: 0,
-      attestationSignatureStats: [null],
     });
     vi.mocked(verifyBlocksSignatures).mockResolvedValue({verifySignaturesTime: 0});
 

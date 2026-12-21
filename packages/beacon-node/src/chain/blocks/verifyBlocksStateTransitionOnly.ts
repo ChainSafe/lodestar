@@ -43,11 +43,9 @@ export async function verifyBlocksStateTransitionOnly(
   postStates: IBeaconStateView[];
   proposerBalanceDeltas: number[];
   verifyStateTime: number;
-  attestationSignatureStats: (AttestationSignatureStats | null)[];
 }> {
   const postStates: IBeaconStateView[] = [];
   const proposerBalanceDeltas: number[] = [];
-  const attestationSignatureStats: (AttestationSignatureStats | null)[] = [];
   const recvToValLatency = Date.now() / 1000 - (opts.seenTimestampSec ?? Date.now() / 1000);
 
   for (let i = 0; i < blocks.length; i++) {
@@ -61,11 +59,11 @@ export async function verifyBlocksStateTransitionOnly(
     // NOTE: `regen.getPreState()` should have dialed forward the state already caching checkpoint states
     const useBlsBatchVerify = !opts?.disableBlsBatchVerify && !isForkPostIzar(blockInput.forkName);
     const verifySignatures = !useBlsBatchVerify && !validSignatures;
+    const verification = verifications?.get(blockInput);
     const signatureStats: AttestationSignatureStats | null =
-      verifySignatures && isForkPostIzar(blockInput.forkName)
+      verification !== undefined && verifySignatures && isForkPostIzar(blockInput.forkName)
         ? {inputSignatures: 0, freshVerifications: 0, started: null, finished: null}
         : null;
-    const verification = verifications?.get(blockInput);
     let postState: IBeaconStateView;
     try {
       postState = preState.stateTransition(
@@ -114,7 +112,6 @@ export async function verifyBlocksStateTransitionOnly(
     }
 
     postStates[i] = postState;
-    attestationSignatureStats[i] = signatureStats;
 
     // For metric block profitability
     const proposerIndex = block.message.proposerIndex;
@@ -144,5 +141,5 @@ export async function verifyBlocksStateTransitionOnly(
     logger.debug("Verified block state transition", {slot, recvToValLatency, recvToValidation, validationTime});
   }
 
-  return {postStates, proposerBalanceDeltas, verifyStateTime, attestationSignatureStats};
+  return {postStates, proposerBalanceDeltas, verifyStateTime};
 }

@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
 import {
@@ -8,8 +8,10 @@ import {
   StateTransitionOpts,
 } from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
+import {IBlockInput} from "../../../../src/chain/blocks/blockInput/index.js";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
 import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
+import {OrbitVerification} from "../../../../src/chain/pq/telemetry/index.js";
 import {SerializedCache} from "../../../../src/util/serializedCache.js";
 import {MockBlockInput} from "../../../utils/blockInput.js";
 
@@ -54,7 +56,7 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
     }
   });
 
-  it("returns the attestation signature stats only of an Izar block whose signatures it verifies", async () => {
+  it("collects the attestation signature stats only of an Izar block that orbit telemetry records", async () => {
     const filled: AttestationSignatureStats = {
       inputSignatures: 3,
       freshVerifications: 3,
@@ -64,23 +66,34 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
     // Only the fork of the input selects the stats
     const block = ssz.deneb.SignedBeaconBlock.defaultValue();
     const postState = {hashTreeRoot: () => block.message.stateRoot, getBalance: () => 0} as unknown as IBeaconStateView;
+    let passedStats: AttestationSignatureStats | undefined;
     const preState = {
       getBalance: () => 0,
       stateTransition: (_input: unknown, options: StateTransitionOpts) => {
+        passedStats = options.attestationSignatureStats;
         if (options.attestationSignatureStats) Object.assign(options.attestationSignatureStats, filled);
         return postState;
       },
     } as unknown as IBeaconStateView;
 
-    for (const [forkName, opts, expected] of [
-      [ForkName.izar, {validSignatures: false}, filled],
-      [ForkName.izar, {validSignatures: true}, null],
-      [ForkName.heze, {validSignatures: false}, null],
-      [ForkName.heze, {validSignatures: false, disableBlsBatchVerify: true}, null],
+    for (const [forkName, opts, recorded, expected] of [
+      [ForkName.izar, {validSignatures: false}, true, filled],
+      [ForkName.izar, {validSignatures: false}, false, null],
+      [ForkName.izar, {validSignatures: true}, true, null],
+      [ForkName.heze, {validSignatures: false}, true, null],
+      [ForkName.heze, {validSignatures: false, disableBlsBatchVerify: true}, true, null],
     ] as const) {
+      const label = `${forkName} ${JSON.stringify(opts)} recorded=${recorded}`;
       const blockInput = new MockBlockInput({forkName, slot: 1});
       blockInput.block = block;
-      const {attestationSignatureStats} = await verifyBlocksStateTransitionOnly(
+      const close = vi.fn();
+      const verifications = recorded
+        ? new Map<IBlockInput, OrbitVerification>([
+            [blockInput, {close, discard: vi.fn()} as unknown as OrbitVerification],
+          ])
+        : undefined;
+      passedStats = undefined;
+      await verifyBlocksStateTransitionOnly(
         preState,
         [blockInput],
         [DataAvailabilityStatus.Available],
@@ -89,9 +102,11 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
         null,
         null,
         new AbortController().signal,
-        opts
+        opts,
+        verifications
       );
-      expect(attestationSignatureStats, `${forkName} ${JSON.stringify(opts)}`).toEqual([expected]);
+      expect(passedStats ?? null, label).toEqual(expected);
+      if (recorded) expect(close, label).toHaveBeenCalledWith("valid", expected);
     }
   });
 });
