@@ -1014,7 +1014,9 @@ function getExecutionDisposition({
         ? ["error", "timeout"]
         : callFailure === "aborted"
           ? ["cancelled", "cancelled"]
-          : ["error", "rpc_error"];
+          : callFailure === "queue_full"
+            ? ["error", "other"]
+            : ["error", "rpc_error"];
     default:
       return null;
   }
@@ -1232,9 +1234,10 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
               "available",
               "importExecutionPayload when executionEngine.notifyNewPayload resolves, with the status as the engine " +
                 "client returns it, before it is mapped for fork choice. An error response of the engine is error, " +
-                "rpc_error, a call that reached its request timeout error, timeout, an aborted one cancelled, any " +
-                "other failure of the call error, rpc_error. A call that rejects, on arguments it refuses before " +
-                "sending, has no record. Retries inside the engine client are not told apart."
+                "rpc_error, a call that reached its request timeout error, timeout, an aborted one cancelled, one " +
+                "the full queue of the engine client refused, never sent, error, other, any other failure of the " +
+                "call error, rpc_error. A call that rejects, on arguments it refuses before sending, has no " +
+                "record. Retries inside the engine client are not told apart."
             )
           : hook(
               "not_applicable",

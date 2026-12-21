@@ -119,7 +119,8 @@ export type ExecutePayloadResponse =
       callFailure?: NewPayloadCallFailure;
     };
 
-export type NewPayloadCallFailure = "timeout" | "aborted";
+/** How a call failed without an answer of the engine: `queue_full` for one the full queue of the client never sent */
+export type NewPayloadCallFailure = "timeout" | "aborted" | "queue_full";
 
 export type PayloadStatusResult = {
   status: ExecutionPayloadStatus;

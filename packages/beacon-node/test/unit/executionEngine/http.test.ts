@@ -320,6 +320,20 @@ describe("ExecutionEngine / http / a newPayload call that does not complete", ()
     expect(result).toMatchObject({status: ExecutionPayloadStatus.UNAVAILABLE, callFailure: "timeout"});
   });
 
+  it("tells a call the full queue refused, which was never sent", async () => {
+    const controller = new AbortController();
+    const engine = initializeExecutionEngine(
+      {mode: "http", urls: [baseUrl], retries: 0, retryDelay: 0, timeout: REQUEST_TIMEOUT_MS},
+      {signal: controller.signal, logger: console as unknown as Logger}
+    );
+    const payload = ssz.bellatrix.ExecutionPayload.defaultValue();
+    const calls = Array.from({length: 200}, () => engine.notifyNewPayload(ForkName.bellatrix, payload));
+    controller.abort();
+    const failures = (await Promise.all(calls)).map((result) => result.callFailure);
+    expect(failures).toContain("queue_full");
+    expect(new Set(failures)).toEqual(new Set(["aborted", "queue_full"]));
+  });
+
   it("tells a call that was aborted", async () => {
     const controller = new AbortController();
     const pending = notifyNewPayload(controller.signal);

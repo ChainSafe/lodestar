@@ -7,7 +7,7 @@ import {ErrorAborted, TimeoutError, isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import {EPOCHS_PER_BATCH} from "../../sync/constants.js";
 import {getLodestarClientVersion} from "../../util/metadata.js";
-import {isQueueErrorAborted} from "../../util/queue/errors.js";
+import {QueueError, QueueErrorCode, isQueueErrorAborted} from "../../util/queue/errors.js";
 import {JobItemQueue} from "../../util/queue/index.js";
 import {
   BlobCellsAndProofs,
@@ -287,7 +287,13 @@ export class ExecutionEngineHttp implements IExecutionEngine {
           : getExecutionEngineState({payloadError: e, oldState: this.state});
       this.updateEngineState(newState, e as Error);
       const callFailure =
-        e instanceof TimeoutError ? "timeout" : isErrorAborted(e) || isQueueErrorAborted(e) ? "aborted" : undefined;
+        e instanceof TimeoutError
+          ? "timeout"
+          : isErrorAborted(e) || isQueueErrorAborted(e)
+            ? "aborted"
+            : e instanceof QueueError && e.type.code === QueueErrorCode.QUEUE_MAX_LENGTH
+              ? "queue_full"
+              : undefined;
       return {status, latestValidHash: null, validationError: (e as Error).message, callFailure};
     }
     const {status, latestValidHash, validationError} = result;

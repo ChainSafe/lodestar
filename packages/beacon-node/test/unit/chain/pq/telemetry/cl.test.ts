@@ -950,7 +950,7 @@ describe("ClTelemetry", () => {
     const executed = async (
       of: izar.SignedExecutionPayloadEnvelope,
       status: ExecutionPayloadStatus,
-      callFailure?: "timeout" | "aborted"
+      callFailure?: "timeout" | "aborted" | "queue_full"
     ): Promise<void> => {
       const answered = Promise.resolve({status, callFailure});
       cl.envelopeExecution(of, answered);
@@ -994,6 +994,8 @@ describe("ClTelemetry", () => {
     }
     await executed(submitted, ExecutionPayloadStatus.UNAVAILABLE, "timeout");
     await executed(submitted, ExecutionPayloadStatus.UNAVAILABLE, "aborted");
+    // Refused by the full queue of the engine client, never sent
+    await executed(submitted, ExecutionPayloadStatus.UNAVAILABLE, "queue_full");
     // From sync, say: nothing ties it to a delivery this node saw
     cl.envelopeImported(getEnvelope(82, 6));
 
@@ -1016,6 +1018,7 @@ describe("ClTelemetry", () => {
       ["execution", "error", "rpc_error"],
       ["execution", "error", "timeout"],
       ["execution", "cancelled", "cancelled"],
+      ["execution", "error", "other"],
       ["import", "success", "none"],
     ]);
     for (const stage of stages.slice(0, 3)) {
@@ -1031,7 +1034,7 @@ describe("ClTelemetry", () => {
       message: {missing: "not_exposed"},
       object: {builder_index: "18446744073709551615"},
     });
-    expect(stages[14]).toMatchObject({
+    expect(stages[15]).toMatchObject({
       related_receipt: {missing: "not_exposed"},
       related_attempt: {missing: "not_exposed"},
     });
@@ -1052,6 +1055,7 @@ describe("ClTelemetry", () => {
       "rpc_error",
       "timeout",
       null,
+      "other",
       null,
     ]);
   });
