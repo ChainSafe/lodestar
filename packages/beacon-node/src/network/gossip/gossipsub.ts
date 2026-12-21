@@ -276,16 +276,28 @@ export class Eth2Gossipsub {
     return this.gossipsub.publish(topic, data, opts);
   }
 
-  /** As `publish`, with the message id gossipsub computed for the message it published and the clocks around the call */
+  /**
+   * As `publish`, with the message id gossipsub computed for the message it published and the clocks
+   * around the call. A publish that throws resolves with its error and clocks, which a rejection
+   * could not carry across the worker boundary.
+   */
   async publishObserved(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish> {
     this.observedPublishes.set(data, null);
     try {
       const invoked = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
-      const {recipients} = await this.gossipsub.publish(topic, data, opts);
+      let published: PublishResult;
+      try {
+        published = await this.gossipsub.publish(topic, data, opts);
+      } catch (e) {
+        const returned = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
+        const error =
+          e instanceof Error ? {name: e.name, message: e.message, stack: e.stack} : {name: "Error", message: String(e)};
+        return {error, invoked, returned};
+      }
       const returned = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
       const msgId = this.observedPublishes.get(data) ?? null;
       return {
-        recipients: recipients.length,
+        recipients: published.recipients.length,
         observation: {msgId: msgId === null ? null : msgIdToStrFn(msgId), invoked, returned},
       };
     } finally {

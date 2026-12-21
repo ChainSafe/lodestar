@@ -252,19 +252,25 @@ describe("VoteTelemetry", () => {
       expect(getErrorType(publications[0])).toBeNull();
     });
 
-    it("tells no peers from another network failure", () => {
+    it("tells no peers from another network failure, by the clocks of the network thread", () => {
       const noPeers = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
       noPeers?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      noPeers?.failed(Error("gossipsub: NoPeersSubscribedToTopic"));
+      const clocks = getObservation(null);
+      noPeers?.failed(Error("gossipsub: NoPeersSubscribedToTopic"), clocks);
+      // The hop to the network thread failed, gossipsub's publish may not have been called
       const other = votes.votePublication(13, "01020304", () => getAttestationVote(13), 3);
       other?.requested(ATTESTATION_TOPIC, new Uint8Array());
       other?.failed(Error("socket torn"));
       expectValid("cl-attestation-context-1");
-      const reasons = dataOf(ClEvent.objectPublication).map((publication) => (publication.result as RecordData).reason);
-      expect(reasons).toEqual(["no_peers", "other"]);
-      for (const publication of dataOf(ClEvent.objectPublication)) {
-        expect(publication.message).toEqual({missing: "not_exposed"});
-      }
+      const [failed, unobserved] = dataOf(ClEvent.objectPublication);
+      expect([failed, unobserved].map((publication) => (publication.result as RecordData).reason)).toEqual([
+        "no_peers",
+        "other",
+      ]);
+      for (const publication of [failed, unobserved]) expect(publication.message).toEqual({missing: "not_exposed"});
+      expect(failed.invoked).toEqual(session.pointOf(clocks.invoked));
+      expect((failed.result as RecordData).at).toEqual(session.pointOf(clocks.returned));
+      expect(unobserved).toMatchObject({invoked: {missing: "not_exposed"}, result: {at: {missing: "not_exposed"}}});
     });
 
     it("closes a publication without a result at its expiry", async () => {
@@ -275,6 +281,7 @@ describe("VoteTelemetry", () => {
       const [publication] = dataOf(ClEvent.objectPublication);
       expect((publication.closed as RecordData).cause).toBe("expired");
       expect((publication.result as RecordData).outcome).toBe("pending");
+      expect(publication.invoked).toEqual({missing: "not_exposed"});
     });
 
     it("emits a receipt with the subnet of the topic only for sampled votes", () => {

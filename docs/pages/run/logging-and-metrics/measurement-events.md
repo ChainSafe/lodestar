@@ -100,6 +100,7 @@ All series of the enabled families start at zero.
 
 ## What is not observed
 
+- The invocation and the result of a publication whose hop to the network thread failed, and the invocation of one still open at its expiry. Both clocks of a publication are read on the network thread around gossipsub's publish, whether it returns or throws.
 - The attempts the SDK makes within one HTTP call.
 - Delivery beyond the receiver: an acknowledgement covers one hop, and a timeout can follow its admission.
 - The event of a rejected record of a request that holds several events.

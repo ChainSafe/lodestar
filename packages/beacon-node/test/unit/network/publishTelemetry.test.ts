@@ -51,8 +51,25 @@ describe("network - publish observed for the telemetry", () => {
     expect(observer.failed).not.toHaveBeenCalled();
   });
 
-  it("tells the observer of a publish that threw", async () => {
-    const error = Error("PublishError.NoPeersSubscribedToTopic");
+  it("tells the observer of a publish that threw, with the clocks the network thread read around it", async () => {
+    const {invoked, returned} = observation;
+    const error = {name: "Error", message: "PublishError.NoPeersSubscribedToTopic", stack: "at gossipsub"};
+    core.publishGossipObserved.mockResolvedValue({error, invoked, returned});
+    const observer = {requested: vi.fn(), returned: vi.fn(), failed: vi.fn()};
+    const publish = network.publishBeaconAttestation(ssz.electra.SingleAttestation.defaultValue(), 3, observer);
+    const thrown = await publish.catch((e: Error) => e);
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).toMatchObject({
+      name: "Error",
+      message: "PublishError.NoPeersSubscribedToTopic",
+      stack: "at gossipsub",
+    });
+    expect(observer.failed).toHaveBeenCalledWith(thrown, {invoked, returned});
+    expect(observer.returned).not.toHaveBeenCalled();
+  });
+
+  it("tells the observer of a publish the hop to the network thread refused, without clocks", async () => {
+    const error = Error("Worker terminated");
     core.publishGossipObserved.mockRejectedValue(error);
     const observer = {requested: vi.fn(), returned: vi.fn(), failed: vi.fn()};
     await expect(

@@ -593,6 +593,14 @@ export class Network implements INetwork {
         observer.failed(e);
         throw e;
       }
+      if ("error" in published) {
+        const {error, invoked, returned} = published;
+        // As the worker boundary rebuilds the error of a rejection
+        const e = Object.assign(Error(error.message), {name: error.name});
+        if (error.stack !== undefined) e.stack = error.stack;
+        observer.failed(e, {invoked, returned});
+        throw e;
+      }
       sentPeers = published.recipients;
       observer.returned(sentPeers, published.observation);
     }

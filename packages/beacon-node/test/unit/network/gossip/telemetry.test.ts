@@ -3,6 +3,7 @@ import type {Message} from "@libp2p/gossipsub";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
+import type {GossipPublishObservation, ObservedGossipPublish} from "../../../../src/chain/pq/telemetry/types.js";
 import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import {msgIdFn, msgIdToStrFn} from "../../../../src/network/gossip/encoding.js";
 import {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
@@ -99,6 +100,11 @@ describe("gossip telemetry on the network thread", async () => {
       return msgIdToStrFn(msgIdFn(cache, {type: "unsigned", topic: topicStr, data}));
     }
 
+    function observationOf(published: ObservedGossipPublish): GossipPublishObservation {
+      if ("error" in published) throw Error(`Unexpected failed publish: ${published.error.message}`);
+      return published.observation;
+    }
+
     beforeEach(() => gossip.subscribeTopic(topic));
 
     it("gives the message id gossipsub computed in the publish, not that of a message it took meanwhile", async () => {
@@ -112,7 +118,7 @@ describe("gossip telemetry on the network thread", async () => {
       };
       const published = await gossip.publishObserved(topicStr, data);
       expect(published).toMatchObject({recipients: 2, observation: {msgId: expectedMsgId(data)}});
-      expect(published.observation.msgId).not.toBe(expectedMsgId(inbound));
+      expect(observationOf(published).msgId).not.toBe(expectedMsgId(inbound));
     });
 
     it("gives no message id for a publish that computed none", async () => {
@@ -131,7 +137,7 @@ describe("gossip telemetry on the network thread", async () => {
         return {recipients: []};
       };
       const before = process.hrtime.bigint();
-      const {observation} = await gossip.publishObserved(topicStr, Uint8Array.from([1]));
+      const observation = observationOf(await gossip.publishObserved(topicStr, Uint8Array.from([1])));
       const after = process.hrtime.bigint();
       expect(observation.invoked.hrtimeNs).toBeGreaterThanOrEqual(before);
       expect(observation.invoked.hrtimeNs).toBeLessThanOrEqual(during);
@@ -140,12 +146,30 @@ describe("gossip telemetry on the network thread", async () => {
       expect(observation.returned.unixMs).toBeGreaterThanOrEqual(observation.invoked.unixMs);
     });
 
+    it("resolves a publish that threw with its error and the clocks around it", async () => {
+      let during = 0n;
+      router.publish = async () => {
+        during = process.hrtime.bigint();
+        await Promise.resolve();
+        throw Error("PublishError.NoPeersSubscribedToTopic");
+      };
+      const before = process.hrtime.bigint();
+      const published = await gossip.publishObserved(topicStr, Uint8Array.from([1]));
+      const after = process.hrtime.bigint();
+      if (!("error" in published)) throw Error("Expected the publish to fail");
+      expect(published.error).toMatchObject({name: "Error", message: "PublishError.NoPeersSubscribedToTopic"});
+      expect(published.invoked.hrtimeNs).toBeGreaterThanOrEqual(before);
+      expect(published.invoked.hrtimeNs).toBeLessThanOrEqual(during);
+      expect(published.returned.hrtimeNs).toBeGreaterThanOrEqual(during);
+      expect(published.returned.hrtimeNs).toBeLessThanOrEqual(after);
+    });
+
     it("forgets a publish that threw", async () => {
       const data = Uint8Array.from([1]);
       router.publish = async () => {
         throw Error("PublishError.NoPeersSubscribedToTopic");
       };
-      await expect(gossip.publishObserved(topicStr, data)).rejects.toThrow("NoPeers");
+      expect(await gossip.publishObserved(topicStr, data)).toMatchObject({error: {message: /NoPeers/}});
       router.publish = async (publishTopic, publishData) => {
         router.opts.msgIdFn?.({type: "unsigned", topic: publishTopic, data: publishData});
         return {recipients: []};

@@ -19,6 +19,7 @@ import {
   GOSSIP_ID_RULE,
   Message,
   Missing,
+  NOT_EXPOSED,
   NOT_REACHED,
   Point,
   PqPublishObserver,
@@ -485,7 +486,8 @@ export class VoteTelemetry {
 
     return {
       requested: (requestedTopic) => {
-        invoked = this.session.now();
+        // Read on the network thread, its point comes back with the result
+        invoked = NOT_EXPOSED;
         topic = requestedTopic;
       },
       returned: (recipients, observation) => {
@@ -494,19 +496,21 @@ export class VoteTelemetry {
           invoked = this.session.pointOf(observation.invoked);
           if (topic !== null && observation.msgId !== null) message = {topic, gossip_id: observation.msgId};
         }
-        const at = observation === undefined ? closed : this.session.pointOf(observation.returned);
+        const at = observation === undefined ? NOT_EXPOSED : this.session.pointOf(observation.returned);
         const reason = recipients === 0 ? "accepted_zero_recipients" : "none";
         close({outcome: "accepted", stage: "network", at, reason}, "resolved", closed);
       },
-      failed: (e) => {
-        const at = this.session.now();
+      failed: (e, clocks) => {
+        const closed = this.session.now();
         if (invoked === NOT_REACHED) {
-          close({outcome: "failed", stage: "local", at, reason: "encode_error"}, "resolved", at);
-        } else {
-          const message = e instanceof Error ? e.message : "";
-          const reason = /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other";
-          close({outcome: "failed", stage: "network", at, reason}, "resolved", at);
+          close({outcome: "failed", stage: "local", at: closed, reason: "encode_error"}, "resolved", closed);
+          return;
         }
+        if (clocks !== undefined) invoked = this.session.pointOf(clocks.invoked);
+        const at = clocks === undefined ? NOT_EXPOSED : this.session.pointOf(clocks.returned);
+        const message = e instanceof Error ? e.message : "";
+        const reason = /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other";
+        close({outcome: "failed", stage: "network", at, reason}, "resolved", closed);
       },
     };
   }
@@ -548,14 +552,15 @@ function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined
       network_result: hook(
         "available",
         "Eth2Gossipsub.publishObserved on the network thread: invoked is read immediately before gossipsub's " +
-          "publish, which compresses and sends the message, and the accepted result immediately after it " +
-          "returns, both clocks together; the record closes on the main thread when the result is back there. " +
+          "publish, which compresses and sends the message, and the result immediately after it returns or " +
+          "throws, both clocks together; the record closes on the main thread when the result is back there. " +
           "The call returns the number of recipients, accepted_zero_recipients when it is zero, which is also " +
           "what a duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub " +
-          "says so: its invoked is read on the main thread before the serialized message is handed to the network " +
-          "thread and its result when the failure is back, holding that hop. A failure of serialization is a " +
-          "local encode_error with the call not reached. The message of an accepted publication carries the " +
-          "gossip id gossipsub computed for it in that publish; a publication that failed has none exposed."
+          "says so. A failure of the hop to the network thread, as it closes, is failed, other, with neither the " +
+          "invocation nor the result exposed, as is the invocation of a publication still open at its expiry. " +
+          "A failure of serialization is a local encode_error with the call not reached. The message of an " +
+          "accepted publication carries the gossip id gossipsub computed for it in that publish; a publication " +
+          "that failed has none exposed."
       ),
       receipt: hook(
         "available",

@@ -256,6 +256,14 @@ describe("data serialization through worker boundary", () => {
     ...fromObjData("NetworkEvent", networkEventData),
     ...fromObjData("NetworkWorkerApi Parameters", workerApiParameters),
     ...fromObjData("NetworkWorkerApi ReturnType", workerApiReturnType),
+    {
+      id: "NetworkWorkerApi ReturnType - publishGossipObserved failed",
+      data: {
+        error: {name: "Error", message: "PublishError.NoPeersSubscribedToTopic", stack: "Error: at publish"},
+        invoked: {unixMs: 1600000000000, hrtimeNs: 1000000000n},
+        returned: {unixMs: 1600000000001, hrtimeNs: 1000000001n},
+      },
+    },
   ];
 
   for (const testCase of testCases) {

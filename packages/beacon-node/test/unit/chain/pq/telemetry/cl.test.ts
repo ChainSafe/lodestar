@@ -355,12 +355,14 @@ describe("ClTelemetry", () => {
 
     const noPeers = cl.envelopePublication(envelope);
     noPeers.requested(ENVELOPE_TOPIC, new Uint8Array(4));
-    noPeers.failed(Error("PublishError.NoPeersSubscribedToTopic"));
+    const clocks = getObservation(null);
+    noPeers.failed(Error("PublishError.NoPeersSubscribedToTopic"), clocks);
 
     const duplicate = cl.envelopePublication(envelope);
     duplicate.requested(ENVELOPE_TOPIC, new Uint8Array(4));
-    duplicate.failed(Error("PublishError.Duplicate"));
+    duplicate.failed(Error("PublishError.Duplicate"), getObservation(null));
 
+    // The hop to the network thread failed, gossipsub's publish may not have been called
     const other = cl.envelopePublication(envelope);
     other.requested(ENVELOPE_TOPIC, new Uint8Array(4));
     other.failed("not an error");
@@ -374,6 +376,12 @@ describe("ClTelemetry", () => {
       {outcome: "failed", stage: "network", reason: "other"},
     ]);
     expect(published[0]).toMatchObject({invoked: {missing: "not_reached"}});
+    expect(published[1].invoked).toEqual(session.pointOf(clocks.invoked));
+    expect((published[1].result as RecordData).at).toEqual(session.pointOf(clocks.returned));
+    expect(monoOf((published[1].result as RecordData).at)).toBeLessThanOrEqual(
+      monoOf((published[1].closed as RecordData).at)
+    );
+    expect(published[3]).toMatchObject({invoked: {missing: "not_exposed"}, result: {at: {missing: "not_exposed"}}});
     for (const publication of published) expect(publication.message).toEqual({missing: "not_exposed"});
     expect(published[0].object).toEqual({
       kind: "execution_payload_envelope",
@@ -397,6 +405,7 @@ describe("ClTelemetry", () => {
     expectValid();
     expect(dataOf(ClEvent.objectPublication)).toHaveLength(1);
     expect(dataOf(ClEvent.objectPublication)[0]).toMatchObject({
+      invoked: {missing: "not_exposed"},
       result: {outcome: "pending"},
       closed: {cause: "expired"},
     });
