@@ -166,6 +166,8 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env, defaultService
   // The exporter merges both, the signal-specific header winning
   for (const name of ["OTEL_EXPORTER_OTLP_LOGS_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"]) {
     for (const [i, item] of (env[name]?.trim() ? (env[name] as string).split(",") : []).entries()) {
+      // The exporter takes a raw ";" for the start of metadata, which it drops
+      if (item.includes(";")) throw Error(`Malformed item ${i} of ${name}: percent-encode a ; as %3B`);
       const separator = item.indexOf("=");
       const key = item.slice(0, separator).trim();
       const value = item.slice(separator + 1).trim();
@@ -202,10 +204,11 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env, defaultService
   }
 
   const resourceAttributes: Record<string, string> = {};
-  for (const item of (env.OTEL_RESOURCE_ATTRIBUTES ?? "").split(",")) {
+  const rawResourceAttributes = env.OTEL_RESOURCE_ATTRIBUTES?.trim();
+  for (const [i, item] of (rawResourceAttributes ? rawResourceAttributes.split(",") : []).entries()) {
     const separator = item.indexOf("=");
-    if (separator <= 0) continue;
     const key = item.slice(0, separator).trim();
+    if (separator <= 0 || key === "") throw Error(`Malformed item ${i} of OTEL_RESOURCE_ATTRIBUTES: use key=value`);
     try {
       resourceAttributes[key] = decodeURIComponent(item.slice(separator + 1).trim());
     } catch {

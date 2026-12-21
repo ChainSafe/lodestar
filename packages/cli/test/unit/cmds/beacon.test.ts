@@ -3,7 +3,7 @@ import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {multiaddr} from "@multiformats/multiaddr";
-import {describe, expect, it} from "vitest";
+import {beforeEach, describe, expect, it, vi} from "vitest";
 import {ENR, SignableENR} from "@chainsafe/enr";
 import {chainConfigToJson} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
@@ -18,6 +18,11 @@ import {testFilesDir, testLogger} from "../../utils.js";
 describe("cmds / beacon / args handler", () => {
   // Make tests faster skipping a network call
   process.env.SKIP_FETCH_NETWORK_BOOTNODES = "true";
+
+  beforeEach(() => {
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=lodestar-1");
+    return () => vi.unstubAllEnvs();
+  });
 
   it.each([
     ["mainnet", false],
@@ -210,6 +215,20 @@ describe("cmds / beacon / args handler", () => {
     ["an attestation producer without events", {telemetryAttestationProducer: "vc-3"}, "needs its event family"],
   ])("rejects %s", async (_, args, message) => {
     await expect(runBeaconHandlerInit({...args, metrics: true})).rejects.toThrow(message);
+  });
+
+  it("rejects measurement events with an exporter configuration they cannot use, before the beacon state", async () => {
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "");
+    await expect(runBeaconHandlerInit({telemetryEvents: "cl", metrics: true})).rejects.toThrow(
+      "Telemetry events need eth.node.id in OTEL_RESOURCE_ATTRIBUTES"
+    );
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=lodestar-1");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json");
+    await expect(runBeaconHandlerInit({telemetryEvents: "cl", metrics: true})).rejects.toThrow(
+      "Unsupported OTLP logs protocol"
+    );
+    // Without measurement events the exporter is not configured
+    await expect(runBeaconHandlerInit({discv5: false})).resolves.toBeDefined();
   });
 
   it("rejects measurement events without the metrics that account for their loss", async () => {

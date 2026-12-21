@@ -7,6 +7,7 @@ import {
   BUILDER_BID_LAG_BUFFER_MS,
   BeaconDb,
   BeaconNode,
+  readOtlpEnv,
 } from "@lodestar/beacon-node";
 import {ChainForkConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
@@ -207,6 +208,8 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     if (!args.metrics) {
       throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
     }
+    // Fails at startup rather than when the chain reads it, after checkpoint sync initialized the beacon state
+    readOtlpEnv();
     beaconNodeOptions.set({
       chain: {
         telemetry: {

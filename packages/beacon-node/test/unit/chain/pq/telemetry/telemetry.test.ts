@@ -165,9 +165,20 @@ describe("readOtlpEnv", () => {
 
   it("refuses a configuration it cannot export with", () => {
     expect(() => readOtlpEnv({})).toThrow("eth.node.id");
+    expect(() => readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: " "})).toThrow("eth.node.id");
     expect(() =>
       readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=a", OTEL_EXPORTER_OTLP_PROTOCOL: "http/json"})
     ).toThrow("Unsupported OTLP logs protocol");
+  });
+
+  it.each([
+    ["without a separator", "eth.node.id=a,deployment"],
+    ["with an empty key", "eth.node.id=a, =orb"],
+    ["of nothing", "eth.node.id=a,"],
+  ])("refuses a resource attribute %s", (_, attributes) => {
+    expect(() => readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: attributes})).toThrow(
+      "Malformed item 1 of OTEL_RESOURCE_ATTRIBUTES"
+    );
   });
 
   it("takes an empty variable as unset", () => {
@@ -230,6 +241,11 @@ describe("readOtlpEnv", () => {
         "item 1 of OTEL_EXPORTER_OTLP_HEADERS",
       ],
       ["a header that cannot be decoded", {OTEL_EXPORTER_OTLP_LOGS_HEADERS: "authorization=%E0%A4%A"}, "item 0"],
+      [
+        "a header value with a raw semicolon, where the exporter would cut it",
+        {OTEL_EXPORTER_OTLP_LOGS_HEADERS: "x-tenant=a,authorization=Bearer abc;def"},
+        "item 1 of OTEL_EXPORTER_OTLP_LOGS_HEADERS: percent-encode a ; as %3B",
+      ],
       ["an unreadable certificate", {OTEL_EXPORTER_OTLP_CERTIFICATE: path.join(tmpDir, "missing.pem")}, "Cannot read"],
       [
         "a certificate for a plain endpoint",
@@ -249,6 +265,16 @@ describe("readOtlpEnv", () => {
       expect(() => readOtlpEnv({...base, OTEL_EXPORTER_OTLP_HEADERS: "authorization=%E0%A4%A"})).toThrow(
         expect.objectContaining({message: expect.not.stringContaining("%E0")})
       );
+      expect(() => readOtlpEnv({...base, OTEL_EXPORTER_OTLP_HEADERS: "authorization=s3cr3t;x"})).toThrow(
+        expect.objectContaining({message: expect.not.stringContaining("s3cr3t")})
+      );
+    });
+
+    it("accepts a percent-encoded semicolon in a header value", () => {
+      expect(readOtlpEnv({...base, OTEL_EXPORTER_OTLP_HEADERS: "authorization=abc%3Bdef"}).secrets).toEqual([
+        "abc%3Bdef",
+        "abc;def",
+      ]);
     });
   });
 });
