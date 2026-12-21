@@ -347,7 +347,6 @@ pub fn request(
     now: Now,
 ) RequestError!RequestHandle {
     if (!self.receive_layout.protocols.contains(which)) return error.ProtocolDisabled;
-    if (!router.capabilities().request.contains(.{ .reqresp = which })) return error.ProtocolDisabled;
     const bounds = self.requestBounds(which);
     const identity = engine.peerId(conn) orelse return error.StaleHandle;
     try self.validateTransportCapacity(engine);
