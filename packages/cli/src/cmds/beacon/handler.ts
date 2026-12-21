@@ -208,6 +208,9 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
       }
       families.add(family);
     }
+    if (!args.metrics) {
+      throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
+    }
     beaconNodeOptions.set({
       chain: {
         telemetry: {

@@ -115,7 +115,7 @@ export const options: CliCommandOptions<ChainArgs> = {
   telemetryEvents: {
     type: "string",
     description:
-      "Export a comma-separated list of measurement profiles over OTLP logs. Use `cl` for blocks and payload envelopes, `cl-attestation` for individual attestations and subnet subscriptions, and `orbit` for Izar packing and signature verification. Requires `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+      "Export a comma-separated list of measurement profiles over OTLP logs. Use `cl` for blocks and payload envelopes, `cl-attestation` for individual attestations and subnet subscriptions, and `orbit` for Izar packing and signature verification. Requires `--metrics` and `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
     group: "chain",
   },
 

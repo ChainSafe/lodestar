@@ -125,7 +125,7 @@ describe("cmds / beacon / args handler", () => {
   });
 
   it.each(["orbit", "cl,orbit", "cl-attestation"])("keeps %s independent", async (telemetryEvents) => {
-    const {options} = await runBeaconHandlerInit({telemetryEvents, discv5: false});
+    const {options} = await runBeaconHandlerInit({telemetryEvents, metrics: true, discv5: false});
     expect(options.chain.telemetry?.families).toEqual(telemetryEvents.split(","));
   });
 
@@ -133,6 +133,7 @@ describe("cmds / beacon / args handler", () => {
     const {options, version} = await runBeaconHandlerInit({
       telemetryEvents: "orbit,cl-attestation,cl,orbit",
       telemetryAttestationSlots: "4,0",
+      metrics: true,
       discv5: false,
     });
     expect(options.chain.telemetry).toEqual({
@@ -149,6 +150,10 @@ describe("cmds / beacon / args handler", () => {
       await expect(runBeaconHandlerInit({telemetryEvents})).rejects.toThrow("Unknown telemetry event family");
     }
   );
+
+  it("rejects measurement events without the metrics that account for their loss", async () => {
+    await expect(runBeaconHandlerInit({telemetryEvents: "cl"})).rejects.toThrow("--telemetry-events needs --metrics");
+  });
 
   it("rejects repeated event flags", async () => {
     await expect(runBeaconHandlerInit({telemetryEvents: ["orbit", "cl"] as unknown as string})).rejects.toThrow(
