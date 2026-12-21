@@ -362,10 +362,14 @@ describe("ClTelemetry", () => {
     duplicate.requested(ENVELOPE_TOPIC, new Uint8Array(4));
     duplicate.failed(Error("PublishError.Duplicate"), getObservation(null));
 
-    // The hop to the network thread failed, gossipsub's publish may not have been called
     const other = cl.envelopePublication(envelope);
     other.requested(ENVELOPE_TOPIC, new Uint8Array(4));
-    other.failed("not an error");
+    other.failed("not an error", getObservation(null));
+
+    // The hop to the network thread failed, gossipsub's publish may not have been called
+    const hop = cl.envelopePublication(envelope);
+    hop.requested(ENVELOPE_TOPIC, new Uint8Array(4));
+    hop.failed(Error("worker terminated"));
 
     expectValid();
     const published = dataOf(ClEvent.objectPublication);
@@ -374,14 +378,20 @@ describe("ClTelemetry", () => {
       {outcome: "failed", stage: "network", reason: "no_peers"},
       {outcome: "duplicate_suppressed", stage: "network", reason: "duplicate"},
       {outcome: "failed", stage: "network", reason: "other"},
+      {outcome: "unknown"},
     ]);
+    expect(published[4]).toMatchObject({
+      invoked: {missing: "not_exposed"},
+      result: {outcome: "unknown"},
+      closed: {cause: "interrupted"},
+    });
     expect(published[0]).toMatchObject({invoked: {missing: "not_reached"}});
     expect(published[1].invoked).toEqual(session.pointOf(clocks.invoked));
     expect((published[1].result as RecordData).at).toEqual(session.pointOf(clocks.returned));
     expect(monoOf((published[1].result as RecordData).at)).toBeLessThanOrEqual(
       monoOf((published[1].closed as RecordData).at)
     );
-    expect(published[3]).toMatchObject({invoked: {missing: "not_exposed"}, result: {at: {missing: "not_exposed"}}});
+    expect(published[3].invoked).toMatchObject({process_id: session.processId});
     for (const publication of published) expect(publication.message).toEqual({missing: "not_exposed"});
     expect(published[0].object).toEqual({
       kind: "execution_payload_envelope",
@@ -392,7 +402,7 @@ describe("ClTelemetry", () => {
       signed_envelope_root: {missing: "not_exposed"},
     });
     const failed = records.filter((record) => record.event_name === ClEvent.objectPublication);
-    expect(failed.map(getErrorType)).toEqual(["encode_error", "no_peers", null, "other"]);
+    expect(failed.map(getErrorType)).toEqual(["encode_error", "no_peers", null, "other", null]);
   });
 
   it("closes a publication nothing comes of two slots after its handoff", async () => {
@@ -1155,7 +1165,7 @@ describe("ClTelemetry", () => {
   it("maps a record to log attributes under the prefix of its family", () => {
     const publish = cl.blockPublication(getBlock(90, 2));
     publish.requested(BLOCK_TOPIC, new Uint8Array(4));
-    publish.failed(Error("PublishError.NoPeersSubscribedToTopic"));
+    publish.failed(Error("PublishError.NoPeersSubscribedToTopic"), getObservation(null));
 
     const attributes = toLogAttributes(records[1]);
     expect(attributes["eth.telemetry.schema_version"]).toBe("eth.telemetry/0.6");

@@ -683,8 +683,13 @@ export class ClTelemetry {
           close({outcome: "failed", stage: "local", at: closed, reason: "encode_error"}, "resolved", closed);
           return;
         }
-        if (clocks !== undefined) invoked = this.session.pointOf(clocks.invoked);
-        const at = clocks === undefined ? NOT_EXPOSED : this.session.pointOf(clocks.returned);
+        // The hop to the network thread failed, which tells nothing of gossipsub's publish
+        if (clocks === undefined) {
+          close({outcome: "unknown"}, "interrupted", closed);
+          return;
+        }
+        invoked = this.session.pointOf(clocks.invoked);
+        const at = this.session.pointOf(clocks.returned);
         if (message.includes("Duplicate")) {
           close({outcome: "duplicate_suppressed", stage: "network", at, reason: "duplicate"}, "resolved", closed);
         } else {
@@ -1093,9 +1098,9 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
           "throws, both clocks together; the record closes on the main thread when the result is back there. " +
           "The call returns the number of recipients. Zero can also mean gossipsub suppressed a duplicate. " +
           "A call that throws is failed, no_peers when gossipsub says so, or duplicate_suppressed, duplicate, " +
-          "when it refuses a duplicate. A failure of the hop to the network thread, as it closes, is failed, " +
-          "other, with neither the invocation nor the result exposed, as is the invocation of a publication " +
-          "still open at its expiry. A failure of serialization is a local encode_error with the call not " +
+          "when it refuses a duplicate. A failure of the hop to the network thread, as it closes, tells nothing " +
+          "of the publish: unknown, interrupted, with the invocation not exposed, as is the invocation of a " +
+          "publication still open at its expiry. A failure of serialization is a local encode_error with the call not " +
           "reached. The message of an accepted publication carries the gossip id gossipsub computed for it in " +
           "that publish; a publication that failed has none exposed."
       ),

@@ -524,8 +524,13 @@ export class VoteTelemetry {
           close({outcome: "failed", stage: "local", at: closed, reason: "encode_error"}, "resolved", closed);
           return;
         }
-        if (clocks !== undefined) invoked = this.session.pointOf(clocks.invoked);
-        const at = clocks === undefined ? NOT_EXPOSED : this.session.pointOf(clocks.returned);
+        // The hop to the network thread failed, which tells nothing of gossipsub's publish
+        if (clocks === undefined) {
+          close({outcome: "unknown"}, "interrupted", closed);
+          return;
+        }
+        invoked = this.session.pointOf(clocks.invoked);
+        const at = this.session.pointOf(clocks.returned);
         const message = e instanceof Error ? e.message : "";
         const reason = /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other";
         close({outcome: "failed", stage: "network", at, reason}, "resolved", closed);
@@ -587,8 +592,9 @@ function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined
           "throws, both clocks together; the record closes on the main thread when the result is back there. " +
           "The call returns the number of recipients, accepted_zero_recipients when it is zero, which is also " +
           "what a duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub " +
-          "says so. A failure of the hop to the network thread, as it closes, is failed, other, with neither the " +
-          "invocation nor the result exposed, as is the invocation of a publication still open at its expiry. " +
+          "says so. A failure of the hop to the network thread, as it closes, tells nothing of the publish: " +
+          "unknown, interrupted, with the invocation not exposed, as is the invocation of a publication still " +
+          "open at its expiry. " +
           "A failure of serialization is a local encode_error with the call not reached. The message of an " +
           "accepted publication carries the gossip id gossipsub computed for it in that publish; a publication " +
           "that failed has none exposed."
