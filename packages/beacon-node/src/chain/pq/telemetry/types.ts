@@ -91,10 +91,15 @@ export interface PqTelemetryExporter {
   close(): Promise<void>;
 }
 
+/** What the network thread observed of one publish to gossip: the message id gossipsub computed for it, null if none */
+export type GossipPublishObservation = {msgId: string | null};
+/** A publish to gossip: the number of its recipients, with what the network thread observed of it */
+export type ObservedGossipPublish = {recipients: number; observation: GossipPublishObservation};
+
 /** Told of one publish to the network: when it is asked for, and what comes of it */
 export interface PqPublishObserver {
   requested(topic: string, data: Uint8Array): void;
-  returned(recipients: number): void;
+  returned(recipients: number, observation?: GossipPublishObservation): void;
   /** With what the publish threw. Without `requested` before it, the message could not be serialized. */
   failed(e: unknown): void;
 }

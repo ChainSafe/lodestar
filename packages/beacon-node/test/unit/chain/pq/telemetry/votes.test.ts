@@ -216,6 +216,9 @@ describe("VoteTelemetry", () => {
       expectValid("cl-attestation-context-1");
       const reasons = dataOf(ClEvent.objectPublication).map((publication) => (publication.result as RecordData).reason);
       expect(reasons).toEqual(["no_peers", "other"]);
+      for (const publication of dataOf(ClEvent.objectPublication)) {
+        expect(publication.message).toEqual({missing: "not_exposed"});
+      }
     });
 
     it("closes a publication without a result at its expiry", async () => {
@@ -266,19 +269,24 @@ describe("VoteTelemetry", () => {
       expect(dataOf(ClEvent.objectReceived).map((r) => r.attestation_subnet)).toEqual([3, 4, 3]);
     });
 
-    it("emits a schema-valid publication with the subnet of its route", () => {
+    it("emits a schema-valid publication with the subnet of its route and the message id of its publish", () => {
       expect(votes.votePublication(3, "01020304", () => getAttestationVote(3), 3)).toBeUndefined();
       const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
       observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      observer?.returned(2);
+      observer?.returned(2, {msgId: GOSSIP_ID});
+      const unidentified = votes.votePublication(13, "01020304", () => getAttestationVote(13), 3);
+      unidentified?.requested(ATTESTATION_TOPIC, new Uint8Array());
+      unidentified?.returned(2, {msgId: null});
       expectValid("cl-attestation-context-1");
-      const [publication] = dataOf(ClEvent.objectPublication);
+      const [publication, withoutId] = dataOf(ClEvent.objectPublication);
       expect(publication).toMatchObject({
         attestation_subnet: 3,
+        message: {topic: ATTESTATION_TOPIC, gossip_id: GOSSIP_ID},
         role: "api_submission",
         result: {outcome: "accepted"},
-        object: {kind: "single_attestation"},
+        object: {kind: "single_attestation", signed_vote_root: `0x${"22".repeat(32)}`},
       });
+      expect(withoutId.message).toEqual({missing: "not_exposed"});
     });
 
     it("emits the subscription history with the clocks read where it was observed", () => {

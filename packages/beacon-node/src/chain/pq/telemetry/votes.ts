@@ -16,6 +16,8 @@ import {
   ClEvent,
   ClockReading,
   Closed,
+  Message,
+  Missing,
   NOT_REACHED,
   Point,
   PqPublishObserver,
@@ -388,6 +390,8 @@ export class VoteTelemetry {
     const handoff = this.session.now();
     const object = getVoteObject(forkDigest, decode());
     let invoked: Point = NOT_REACHED;
+    let topic: string | null = null;
+    let message: Message | Missing<"not_exposed"> = {missing: "not_exposed"};
     let isClosed = false;
 
     const close = (result: PublicationResult, cause: Closed["cause"]): void => {
@@ -403,7 +407,7 @@ export class VoteTelemetry {
           publication,
           object_kind: this.kind,
           object,
-          message: {missing: "not_exposed"},
+          message,
           role: "api_submission",
           origin: {basis: "unknown"},
           handoff,
@@ -429,10 +433,12 @@ export class VoteTelemetry {
     this.openPublications.add(interrupt);
 
     return {
-      requested: () => {
+      requested: (requestedTopic) => {
         invoked = this.session.now();
+        topic = requestedTopic;
       },
-      returned: (recipients) =>
+      returned: (recipients, observation) => {
+        if (topic !== null && observation?.msgId) message = {topic, gossip_id: observation.msgId};
         close(
           {
             outcome: "accepted",
@@ -441,7 +447,8 @@ export class VoteTelemetry {
             reason: recipients === 0 ? "accepted_zero_recipients" : "none",
           },
           "resolved"
-        ),
+        );
+      },
       failed: (e) => {
         if (invoked === NOT_REACHED) {
           close({outcome: "failed", stage: "local", at: this.session.now(), reason: "encode_error"}, "resolved");
@@ -489,8 +496,9 @@ function getVoteCoverage(kind: VoteKind): RecordData {
           "settles, holding the hop to the worker and back, snappy compression and gossipsub's publish. The call " +
           "returns the number of recipients, accepted_zero_recipients when it is zero, which is also what a " +
           "duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub says so. " +
-          "A failure of serialization is a local encode_error with the call not reached. The gossip id is " +
-          "computed on the worker and is not exposed on a publication."
+          "A failure of serialization is a local encode_error with the call not reached. The message of an " +
+          "accepted publication carries the gossip id gossipsub computed for it in that publish, on the worker; " +
+          "a publication that failed has none exposed."
       ),
       receipt: hook(
         "available",

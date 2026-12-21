@@ -545,6 +545,8 @@ export class ClTelemetry {
     const publication = this.newRef("cl-publication");
     const handoff = this.now();
     let invoked: Point = NOT_REACHED;
+    let topic: string | null = null;
+    let message: ClMessage = MESSAGE_NOT_EXPOSED;
     let isClosed = false;
 
     const close = (result: PublicationResult, cause: Closed["cause"]): void => {
@@ -560,8 +562,7 @@ export class ClTelemetry {
           publication,
           object_kind: kind,
           object,
-          // The id of a message is gossipsub's to compute, on the network thread
-          message: MESSAGE_NOT_EXPOSED,
+          message,
           role: submission === undefined ? "unknown" : submission.locallyProduced ? "originator" : "api_submission",
           origin: submission?.locallyProduced
             ? {basis: "local_duty", reference: `proposal:${slot}`}
@@ -590,10 +591,12 @@ export class ClTelemetry {
     expiry.unref();
 
     return {
-      requested: () => {
+      requested: (requestedTopic) => {
         invoked = this.now();
+        topic = requestedTopic;
       },
-      returned: (recipients) =>
+      returned: (recipients, observation) => {
+        if (topic !== null && observation?.msgId) message = {topic, gossip_id: observation.msgId};
         close(
           {
             outcome: "accepted",
@@ -602,7 +605,8 @@ export class ClTelemetry {
             reason: recipients === 0 ? "accepted_zero_recipients" : "none",
           },
           "resolved"
-        ),
+        );
+      },
       failed: (e) => {
         const message = e instanceof Error ? e.message : "";
         if (invoked === NOT_REACHED) {
@@ -1012,8 +1016,8 @@ function getCoverage(kind: ClObjectKind): RecordData {
           "invoked to the result holds the hop to the worker and back, snappy compression and gossipsub's publish. " +
           "The call returns the number of recipients. Zero can also mean gossipsub suppressed a duplicate. " +
           "A call that throws is failed, no_peers when gossipsub says so. A failure of serialization is a local " +
-          "encode_error with the call not reached. The gossip id is computed on the worker and is not exposed on " +
-          "a publication."
+          "encode_error with the call not reached. The message of an accepted publication carries the gossip id " +
+          "gossipsub computed for it in that publish, on the worker; a publication that failed has none exposed."
       ),
       receipt: hook(
         "available",

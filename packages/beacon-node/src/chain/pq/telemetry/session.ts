@@ -136,8 +136,8 @@ export class TelemetrySession {
       requested: (topic, data) => {
         this.guard(hook, () => observer?.requested(topic, data));
       },
-      returned: (recipients) => {
-        this.guard(hook, () => observer?.returned(recipients));
+      returned: (recipients, observation) => {
+        this.guard(hook, () => observer?.returned(recipients, observation));
       },
       failed: (e) => {
         this.guard(hook, () => observer?.failed(e));

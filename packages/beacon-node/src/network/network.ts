@@ -33,7 +33,7 @@ import {
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
-import {PqPublishObserver} from "../chain/pq/telemetry/types.js";
+import {ObservedGossipPublish, PqPublishObserver} from "../chain/pq/telemetry/types.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -581,15 +581,21 @@ export class Network implements INetwork {
       allowPublishToZeroTopicPeers: gossipTopicAllowPublishToZeroPeers[topic.type] ? true : undefined,
       ...opts,
     };
-    observer?.requested(topicStr, messageData);
     let sentPeers: number;
-    try {
+    if (observer === undefined) {
       sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
-    } catch (e) {
-      observer?.failed(e);
-      throw e;
+    } else {
+      observer.requested(topicStr, messageData);
+      let published: ObservedGossipPublish;
+      try {
+        published = await this.core.publishGossipObserved(topicStr, messageData, publishOpts);
+      } catch (e) {
+        observer.failed(e);
+        throw e;
+      }
+      sentPeers = published.recipients;
+      observer.returned(sentPeers, published.observation);
     }
-    observer?.returned(sentPeers);
 
     this.logger.verbose("Publish to topic", {topic: topicStr, sentPeers, currentSlot: this.clock.currentSlot});
     return sentPeers;

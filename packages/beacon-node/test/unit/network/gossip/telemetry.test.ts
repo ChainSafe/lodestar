@@ -1,28 +1,38 @@
 import {generateKeyPair} from "@libp2p/crypto/keys";
+import type {Message} from "@libp2p/gossipsub";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
+import {msgIdFn, msgIdToStrFn} from "../../../../src/network/gossip/encoding.js";
 import {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
 import {GossipType} from "../../../../src/network/gossip/interface.js";
-import {stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
+import {GossipTopicCache, stringifyGossipTopic} from "../../../../src/network/gossip/topic.js";
 import {type Libp2p} from "../../../../src/network/interface.js";
 import {PeersData} from "../../../../src/network/peers/peersData.js";
 import {PendingGossipsubMessage} from "../../../../src/network/processor/types.js";
 import {CustodyConfig} from "../../../../src/util/dataColumns.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 
+type MsgIdFn = (msg: Message) => Uint8Array;
+
 const router = vi.hoisted(() => ({
   listeners: new Map<string, (event: {detail: unknown}) => void>(),
+  opts: {} as {msgIdFn?: MsgIdFn},
+  publish: undefined as unknown as (topic: string, data: Uint8Array) => Promise<{recipients: unknown[]}>,
 }));
 
 vi.mock("@libp2p/gossipsub", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@libp2p/gossipsub")>()),
-  gossipsub: () => () => ({
-    addEventListener: (type: string, listener: (event: {detail: unknown}) => void) =>
-      router.listeners.set(type, listener),
-    subscribe: () => {},
-  }),
+  gossipsub: (opts: {msgIdFn: MsgIdFn}) => {
+    router.opts = opts;
+    return () => ({
+      addEventListener: (type: string, listener: (event: {detail: unknown}) => void) =>
+        router.listeners.set(type, listener),
+      subscribe: () => {},
+      publish: (topic: string, data: Uint8Array) => router.publish(topic, data),
+    });
+  },
 }));
 
 describe("gossip telemetry on the network thread", async () => {
@@ -77,5 +87,56 @@ describe("gossip telemetry on the network thread", async () => {
     gossip.subscribeTopic(topic);
     const {message} = await deliver(stringifyGossipTopic(config, topic));
     expect(message.telemetryReceived).toBeUndefined();
+  });
+
+  describe("publish", () => {
+    const topic = {type: GossipType.beacon_attestation, boundary, subnet: 3} as const;
+    const topicStr = stringifyGossipTopic(config, topic);
+    const cache = new GossipTopicCache(config);
+    cache.setTopic(topicStr, topic);
+
+    function expectedMsgId(data: Uint8Array): string {
+      return msgIdToStrFn(msgIdFn(cache, {type: "unsigned", topic: topicStr, data}));
+    }
+
+    beforeEach(() => gossip.subscribeTopic(topic));
+
+    it("gives the message id gossipsub computed in the publish, not that of a message it took meanwhile", async () => {
+      const data = Uint8Array.from([1, 2, 3]);
+      const inbound = Uint8Array.from([4, 5, 6]);
+      router.publish = async (publishTopic, publishData) => {
+        await Promise.resolve();
+        router.opts.msgIdFn?.({type: "unsigned", topic: publishTopic, data: inbound});
+        router.opts.msgIdFn?.({type: "unsigned", topic: publishTopic, data: publishData});
+        return {recipients: [peerId, peerId]};
+      };
+      const published = await gossip.publishObserved(topicStr, data);
+      expect(published).toEqual({recipients: 2, observation: {msgId: expectedMsgId(data)}});
+      expect(published.observation.msgId).not.toBe(expectedMsgId(inbound));
+    });
+
+    it("gives no message id for a publish that computed none", async () => {
+      router.publish = async () => ({recipients: []});
+      expect(await gossip.publishObserved(topicStr, Uint8Array.from([1]))).toEqual({
+        recipients: 0,
+        observation: {msgId: null},
+      });
+    });
+
+    it("forgets a publish that threw", async () => {
+      const data = Uint8Array.from([1]);
+      router.publish = async () => {
+        throw Error("PublishError.NoPeersSubscribedToTopic");
+      };
+      await expect(gossip.publishObserved(topicStr, data)).rejects.toThrow("NoPeers");
+      router.publish = async (publishTopic, publishData) => {
+        router.opts.msgIdFn?.({type: "unsigned", topic: publishTopic, data: publishData});
+        return {recipients: []};
+      };
+      await gossip.publish(topicStr, data);
+      expect(await gossip.publishObserved(topicStr, Uint8Array.from([2]))).toMatchObject({
+        observation: {msgId: expectedMsgId(Uint8Array.from([2]))},
+      });
+    });
   });
 });

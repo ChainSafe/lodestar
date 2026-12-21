@@ -19,6 +19,7 @@ import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} 
 import {getSlotDurations} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
+import type {ObservedGossipPublish} from "../../chain/pq/telemetry/types.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
 import {NetworkEvent, NetworkEventBus, NetworkEventData} from "../events.js";
@@ -146,6 +147,8 @@ export class Eth2Gossipsub {
   // Internal caches
   private readonly gossipTopicCache: GossipTopicCache;
   private readonly telemetryReceiptTopics: ReadonlySet<GossipType>;
+  /** By the data of a publish observed for the telemetry, the message id gossipsub computed for it */
+  private readonly observedPublishes = new Map<Uint8Array, Uint8Array | null>();
 
   constructor(opts: Eth2GossipsubOpts, modules: Eth2GossipsubModules) {
     const {allowPublishToZeroPeers, gossipsubD, gossipsubDLow, gossipsubDHigh} = opts;
@@ -189,7 +192,11 @@ export class Eth2Gossipsub {
       // the default in gossipsub is 3s is not enough since lodestar suffers from I/O lag
       gossipsubIWantFollowupMs: 12 * 1000, // 12s
       fastMsgIdFn: fastMsgIdFn,
-      msgIdFn: msgIdFn.bind(msgIdFn, gossipTopicCache),
+      msgIdFn: (msg) => {
+        const msgId = msgIdFn(gossipTopicCache, msg);
+        if (this.observedPublishes.has(msg.data)) this.observedPublishes.set(msg.data, msgId);
+        return msgId;
+      },
       msgIdToStrFn: msgIdToStrFn,
       dataTransform: new DataTransformSnappy(gossipTopicCache, metrics),
       metricsRegister: metricsRegister as MetricsRegister | null,
@@ -267,6 +274,18 @@ export class Eth2Gossipsub {
 
   publish(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<PublishResult> {
     return this.gossipsub.publish(topic, data, opts);
+  }
+
+  /** As `publish`, with the message id gossipsub computed for the message it published */
+  async publishObserved(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish> {
+    this.observedPublishes.set(data, null);
+    try {
+      const {recipients} = await this.gossipsub.publish(topic, data, opts);
+      const msgId = this.observedPublishes.get(data) ?? null;
+      return {recipients: recipients.length, observation: {msgId: msgId === null ? null : msgIdToStrFn(msgId)}};
+    } finally {
+      this.observedPublishes.delete(data);
+    }
   }
 
   dumpPeerScoreStats(): PeerScoreStatsDump {

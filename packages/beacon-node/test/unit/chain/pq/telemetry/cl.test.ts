@@ -219,7 +219,7 @@ describe("ClTelemetry", () => {
     expect(cl.relatedAttempt(produced)).toEqual({missing: "not_applicable"});
     const publish = cl.blockPublication(produced);
     publish.requested(BLOCK_TOPIC, new Uint8Array(4));
-    publish.returned(3);
+    publish.returned(3, {msgId: GOSSIP_ID});
     // What comes of a publication is told once
     publish.failed(Error("late"));
 
@@ -229,7 +229,7 @@ describe("ClTelemetry", () => {
     expect(cl.relatedAttempt(handed)).toEqual({missing: "not_exposed"});
     const publishHanded = cl.blockPublication(handed);
     publishHanded.requested(BLOCK_TOPIC, new Uint8Array(4));
-    publishHanded.returned(0);
+    publishHanded.returned(0, {msgId: null});
     cl.blockImported(handed, BLOCK_ROOT);
     cl.blockImported(produced, BLOCK_ROOT);
 
@@ -247,7 +247,7 @@ describe("ClTelemetry", () => {
     expect(first).toMatchObject({
       object_kind: "beacon_block",
       object: {kind: "beacon_block", slot: 40, beacon_block_root: BLOCK_ROOT, proposer_index: 7},
-      message: {missing: "not_exposed"},
+      message: {topic: BLOCK_TOPIC, gossip_id: GOSSIP_ID},
       role: "originator",
       origin: {basis: "local_duty", reference: "proposal:40"},
       result: {outcome: "accepted", stage: "network", reason: "none"},
@@ -259,6 +259,7 @@ describe("ClTelemetry", () => {
     expect(monoOf(first.invoked) <= monoOf(result.at)).toBe(true);
     expect(monoOf(result.at) <= monoOf(closed.at)).toBe(true);
     expect(second).toMatchObject({
+      message: {missing: "not_exposed"},
       role: "api_submission",
       origin: {basis: "unknown"},
       result: {outcome: "accepted", reason: "accepted_zero_recipients"},
@@ -298,6 +299,7 @@ describe("ClTelemetry", () => {
       {outcome: "failed", stage: "network", reason: "other"},
     ]);
     expect(published[0]).toMatchObject({invoked: {missing: "not_reached"}});
+    for (const publication of published) expect(publication.message).toEqual({missing: "not_exposed"});
     expect(published[0].object).toEqual({
       kind: "execution_payload_envelope",
       slot: 50,
