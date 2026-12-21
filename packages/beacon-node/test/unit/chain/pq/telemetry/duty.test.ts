@@ -247,6 +247,28 @@ describe("Orbit validator client duty events", () => {
     expect(toLogAttributes(records.at(-1) as TelemetryRecord)["error.type"]).toBe(expected.reason);
   });
 
+  it("closes a proposal its request for a block abandoned at the client's timeout as a missed deadline", () => {
+    telemetry.onProposerDuties(2, rootA, [duty(70, 0)]);
+    const proposal = telemetry.onProposal(70, pk0);
+    proposal?.reached("signing");
+    proposal?.reached("construction");
+    const deadlineMs = slotMs(70) + 12_000;
+    proposal?.timedOut(deadlineMs);
+    proposal?.failed();
+
+    expect(dataOf(OrbitEvent.dutyCompleted)).toMatchObject([
+      {
+        outcome: "missed_deadline",
+        reason: "deadline",
+        closed: {cause: "resolved"},
+        deadline_unix_ns: String(BigInt(deadlineMs) * 1_000_000n),
+        proposal_attempt: {missing: "not_exposed"},
+        block_root: {missing: "not_reached"},
+        published_at: {missing: "not_reached"},
+      },
+    ]);
+  });
+
   it("leaves a publication that fails without a refusal open, unknown at its expiry", async () => {
     telemetry.onProposerDuties(2, rootA, [duty(70, 0)]);
     const proposal = telemetry.onProposal(70, pk0);

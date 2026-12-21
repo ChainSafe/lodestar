@@ -13,7 +13,7 @@ import {Closed, NOT_EXPOSED, NOT_REACHED, OrbitEvent, Ref, TimePoint} from "./ty
 /** A revision still open this many slots after the start of its slot is closed as it stands */
 const EXPIRY_SLOTS = 2;
 
-type DutyOutcome = "published" | "failed" | "cancelled" | "superseded" | "unknown";
+type DutyOutcome = "published" | "failed" | "cancelled" | "superseded" | "missed_deadline" | "unknown";
 
 /** The step a proposal acting on a revision reached last, `null` while none does */
 type RevisionStep = "started" | ProposalStep | "publishing" | null;
@@ -70,7 +70,7 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
       duty: {
         status: "available",
         description:
-          "BlockDutiesService.pollBeaconProposers as it handles the proposer duties of the beacon node, those of local validators that are doppelganger safe, from the current slot on. A duty is a slot and proposer. The same duty under a new dependent root supersedes its revision, schedule_changed at the Izar upgrade epoch, which redraws its proposers, and reorg otherwise. A duty no longer returned is cancelled, reorg under a new dependent root outside that epoch and other otherwise. A fetch with the same dependent root revises nothing, and a duty a proposal acts on is revised no more. Removing a key cancels its duties, other. BlockProposingService.createAndPublishBlockGloas closes it: failed by the step that threw, signing for the RANDAO reveal or the block, construction for produceBlockV4 and other for the checks of the block produced. A success status of publishBlockV2 is published: by the beacon-APIs a beacon node answers one once the block passed its broadcast validation and was broadcast, and Lodestar's only after its gossip publish call returned, or for a block it already knows, which it does not publish again. A 400 of the only beacon node, a refusal before the broadcast by the beacon-APIs and in Lodestar, is failed, publication. Any other failure of the publication, a 5xx that can follow the broadcast, a failed request or a 400 of one of several beacon nodes, another of which may have published, leaves the revision open, unknown at its expiry. The beacon node exposes no proposal attempt, CL publication or invocation time. There is no proposal cutoff. A revision open two slots after its slot starts expires. Shutdown cancels a revision, or leaves it unknown once its publication is requested.",
+          "BlockDutiesService.pollBeaconProposers as it handles the proposer duties of the beacon node, those of local validators that are doppelganger safe, from the current slot on. A duty is a slot and proposer. The same duty under a new dependent root supersedes its revision, schedule_changed at the Izar upgrade epoch, which redraws its proposers, and reorg otherwise. A duty no longer returned is cancelled, reorg under a new dependent root outside that epoch and other otherwise. A fetch with the same dependent root revises nothing, and a duty a proposal acts on is revised no more. Removing a key cancels its duties, other. BlockProposingService.createAndPublishBlockGloas closes it: failed by the step that threw, signing for the RANDAO reveal or the block, construction for produceBlockV4 and other for the checks of the block produced. A success status of publishBlockV2 is published: by the beacon-APIs a beacon node answers one once the block passed its broadcast validation and was broadcast, and Lodestar's only after its gossip publish call returned, or for a block it already knows, which it does not publish again. A 400 of the only beacon node, a refusal before the broadcast by the beacon-APIs and in Lodestar, is failed, publication. Any other failure of the publication, a 5xx that can follow the broadcast, a failed request or a 400 of one of several beacon nodes, another of which may have published, leaves the revision open, unknown at its expiry. The beacon node exposes no proposal attempt, CL publication or invocation time. A produceBlockV4 reaching the client's request timeout, one slot unless --http.requestTimeout sets it, abandons the proposal: missed_deadline at its start plus that timeout, or failed, construction, with fallback nodes or retries, which restart a request. A publication that times out stays open. A revision open two slots after its slot starts expires. Shutdown cancels a revision, or leaves it unknown once its publication is requested.",
       },
       packing: {status: "not_applicable", description: "The beacon node packs the block the validator client proposes"},
       verification: {status: "not_applicable", description: "The validator client verifies no blocks"},
@@ -155,6 +155,10 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
           }),
         published: () => guard(() => this.complete(revision, "published", "none", this.session.now())),
         refused: () => guard(() => this.complete(revision, "failed", "publication", this.session.now())),
+        timedOut: (deadlineMs) =>
+          guard(() =>
+            this.complete(revision, "missed_deadline", "deadline", this.session.now(), "resolved", deadlineMs)
+          ),
         failed: () =>
           guard(() => {
             // Another failure of the publication can follow the broadcast of the block
@@ -217,7 +221,8 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
     outcome: DutyOutcome,
     reason: string,
     at: TimePoint,
-    cause: Closed["cause"] = "resolved"
+    cause: Closed["cause"] = "resolved",
+    deadlineMs?: number
   ): void {
     if (this.open.get(revision.key) !== revision) return;
     this.open.delete(revision.key);
@@ -242,6 +247,7 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
           (revision.step === "signing" && revision.constructed && outcome !== "failed" ? NOT_EXPOSED : NOT_REACHED),
         cl_publication: publishing ? NOT_EXPOSED : NOT_REACHED,
         published_at: publishing ? NOT_EXPOSED : NOT_REACHED,
+        ...(deadlineMs === undefined ? {} : {deadline_unix_ns: String(BigInt(Math.floor(deadlineMs)) * 1_000_000n)}),
       },
       at
     );

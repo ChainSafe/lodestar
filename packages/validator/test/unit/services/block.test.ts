@@ -6,7 +6,7 @@ import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
 import {ProducedBlockSource, ssz} from "@lodestar/types";
-import {fromHex, sleep, toRootHex} from "@lodestar/utils";
+import {ErrorAborted, TimeoutError, fromHex, sleep, toRootHex} from "@lodestar/utils";
 import {BlockProposingService} from "../../../src/services/block.js";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
@@ -536,6 +536,69 @@ describe("BlockDutiesService", () => {
       api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
     });
 
+    const requestTimeoutMs = 12_000;
+
+    async function propose(singleRequest: boolean): Promise<string[]> {
+      const calls: string[] = [];
+      const observer: ProposalDutyObserver = {
+        onProposerDuties: () => {},
+        onDutiesRemoved: () => {},
+        onProposal: (slot, pubkey) => {
+          calls.push("onProposal");
+          expect([slot, pubkey]).toEqual([1, toHexString(pubkeys[0])]);
+          return {
+            reached: (step) => calls.push(`reached ${step}`),
+            publishing: (root) => calls.push(`publishing ${root}`),
+            published: () => calls.push("published"),
+            refused: () => calls.push("refused"),
+            timedOut: (deadlineMs) => calls.push(`timedOut ${deadlineMs}`),
+            failed: () => calls.push("failed"),
+          };
+        },
+      };
+      const clock = new ClockMock();
+      const duties = new BlockDutiesService(
+        gloasConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeaderTracker,
+        null
+      );
+      const service = new BlockProposingService(
+        gloasConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        duties,
+        null,
+        {
+          broadcastValidation: routes.beacon.BroadcastValidation.consensus,
+          blindedLocal: false,
+          payloadLocal: true,
+          singleRequest,
+          requestTimeoutMs,
+        },
+        observer
+      );
+      service["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]);
+      await sleep(20, controller.signal);
+      return calls;
+    }
+
+    it("tells it of a request for its block that reached the timeout of the only beacon node", async () => {
+      const startedMs = 1_800_000_000_000;
+      vi.useFakeTimers({toFake: ["Date"], now: startedMs});
+      try {
+        api.validator.produceBlockV4.mockRejectedValue(new TimeoutError("produceBlockV4 request"));
+        expect(await propose(true)).toEqual([...before, `timedOut ${startedMs + requestTimeoutMs}`, "failed"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each<[string, () => void, string[], boolean?]>([
       ["publishes", () => {}, [...toPublication, "published"]],
       [
@@ -588,54 +651,25 @@ describe("BlockDutiesService", () => {
         () => api.beacon.publishBlockV2.mockRejectedValue(Error("publish")),
         [...toPublication, "failed"],
       ],
+      [
+        "times out publishing, which may follow the broadcast",
+        () => api.beacon.publishBlockV2.mockRejectedValue(new TimeoutError("publishBlockV2 request")),
+        [...toPublication, "failed"],
+      ],
+      [
+        "times out producing with fallback beacon nodes, which can restart the request",
+        () => api.validator.produceBlockV4.mockRejectedValue(new TimeoutError("produceBlockV4 request")),
+        [...before, "failed"],
+        false,
+      ],
+      [
+        "is aborted producing",
+        () => api.validator.produceBlockV4.mockRejectedValue(new ErrorAborted("produceBlockV4 request")),
+        [...before, "failed"],
+      ],
     ])("tells it of a proposal that %s", async (_, arrange, expected, singleRequest = true) => {
       arrange();
-      const calls: string[] = [];
-      const observer: ProposalDutyObserver = {
-        onProposerDuties: () => {},
-        onDutiesRemoved: () => {},
-        onProposal: (slot, pubkey) => {
-          calls.push("onProposal");
-          expect([slot, pubkey]).toEqual([1, toHexString(pubkeys[0])]);
-          return {
-            reached: (step) => calls.push(`reached ${step}`),
-            publishing: (root) => calls.push(`publishing ${root}`),
-            published: () => calls.push("published"),
-            refused: () => calls.push("refused"),
-            failed: () => calls.push("failed"),
-          };
-        },
-      };
-      const clock = new ClockMock();
-      const duties = new BlockDutiesService(
-        gloasConfig,
-        loggerVc,
-        api,
-        clock,
-        validatorStore,
-        chainHeaderTracker,
-        null
-      );
-      const service = new BlockProposingService(
-        gloasConfig,
-        loggerVc,
-        api,
-        clock,
-        validatorStore,
-        duties,
-        null,
-        {
-          broadcastValidation: routes.beacon.BroadcastValidation.consensus,
-          blindedLocal: false,
-          payloadLocal: true,
-          singleRequest,
-        },
-        observer
-      );
-      service["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]);
-      await sleep(20, controller.signal);
-
-      expect(calls).toEqual(expected);
+      expect(await propose(singleRequest)).toEqual(expected);
     });
   });
 });

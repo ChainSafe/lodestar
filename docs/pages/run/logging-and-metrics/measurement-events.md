@@ -37,6 +37,7 @@ lodestar validator --metrics --telemetry-events=orbit --telemetry-deployment-ref
 - `--metrics` is required: its health metrics are on its own metrics endpoint, which the deployment collects beside the one of the beacon node.
 - `--telemetry-deployment-ref` is the `deployment_ref` of its contexts, as for the beacon node.
 - A duty is `published` when the beacon node answers its publication with a success status: by the beacon-APIs once the block passed broadcast validation and was broadcast, and in Lodestar's beacon node once its gossip publish call returned, or for a block it already knows, which it does not publish again. No publication attempt, CL publication or invocation time is exposed. A `400` of the only beacon node, a refusal before the broadcast, fails the duty with reason `publication`. Any other failure of the publication can follow the broadcast and leaves the duty `unknown` at its expiry.
+- The request for the block of a proposal times out after `--http.requestTimeout`, one slot by default, which abandons the proposal: with a single beacon node the duty is `missed_deadline`, its `deadline_unix_ns` the start of the request plus that timeout. With fallback beacon nodes, which can restart the request, it fails with reason `construction`.
 
 ## Exporter configuration
 

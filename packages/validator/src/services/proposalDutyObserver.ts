@@ -30,6 +30,8 @@ export interface ProposalObserver {
   published(): void;
   /** The only beacon node answered the publication with 400, which refuses a block before its broadcast */
   refused(): void;
+  /** The request for its block reached its timeout at `deadlineMs`, which abandons the proposal */
+  timedOut(deadlineMs: number): void;
   /** The proposal threw in the step it reached last */
   failed(): void;
 }

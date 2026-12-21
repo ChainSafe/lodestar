@@ -202,20 +202,17 @@ export class Validator {
     const loggerVc = getLoggerVc(logger, clock);
 
     let api: ApiClient;
+    let requestTimeoutMs: number | undefined;
     const {clientOrUrls, globalInit} = opts.api;
     if (typeof clientOrUrls === "string" || Array.isArray(clientOrUrls)) {
+      // Validator would need the beacon to respond within the slot
+      // See https://github.com/ChainSafe/lodestar/issues/5315 for rationale
+      requestTimeoutMs =
+        globalInit?.timeoutMs ?? Math.min(...getSlotDurations(config).map(([, slotDurationMs]) => slotDurationMs));
       api = getClient(
         {
           urls: typeof clientOrUrls === "string" ? [clientOrUrls] : clientOrUrls,
-          // Validator would need the beacon to respond within the slot
-          // See https://github.com/ChainSafe/lodestar/issues/5315 for rationale
-          globalInit: {
-            signal: controller.signal,
-            ...globalInit,
-            timeoutMs:
-              globalInit?.timeoutMs ??
-              Math.min(...getSlotDurations(config).map(([, slotDurationMs]) => slotDurationMs)),
-          },
+          globalInit: {signal: controller.signal, ...globalInit, timeoutMs: requestTimeoutMs},
         },
         {config, logger, metrics: metrics?.restApiClient}
       );
@@ -288,6 +285,7 @@ export class Validator {
         // configured, with multiple nodes the stateless flow allows publishing via any of them
         payloadLocal: opts.payloadLocal ?? api.httpClient.urlsInits.length <= 1,
         singleRequest: api.httpClient.urlsInits.length === 1 && !api.httpClient.urlsInits[0].retries,
+        requestTimeoutMs,
       },
       proposalDutyObserver
     );

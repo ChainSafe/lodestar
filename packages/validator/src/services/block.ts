@@ -26,6 +26,7 @@ import {
 } from "@lodestar/types";
 import {
   LodestarError,
+  TimeoutError,
   extendError,
   prettyBytes,
   prettyGweiToEth,
@@ -63,6 +64,8 @@ type BlockProposalOpts = {
   payloadLocal: boolean;
   /** Each request goes once to the only beacon node: no fallback node or retry sends it again */
   singleRequest?: boolean;
+  /** The timeout of a request to the beacon node, if the client sets it */
+  requestTimeoutMs?: number;
 };
 
 /** Excludes all p2p bids, builder API bids are excluded by not sending any builder entries */
@@ -279,6 +282,7 @@ export class BlockProposingService {
 
     // Step 1: Produce beacon block with execution payload bid
     proposal?.reached("construction");
+    const produceStartedMs = Date.now();
     const blockRes = await this.api.validator
       .produceBlockV4({
         slot,
@@ -295,6 +299,10 @@ export class BlockProposingService {
       })
       .catch((e: Error) => {
         this.metrics?.blockProposingErrors.inc({error: "produce"});
+        const {singleRequest, requestTimeoutMs} = this.opts;
+        if (e instanceof TimeoutError && singleRequest && requestTimeoutMs !== undefined) {
+          proposal?.timedOut(produceStartedMs + requestTimeoutMs);
+        }
         throw extendError(e, "Failed to produce block");
       });
     const blockOrContents = blockRes.value();
