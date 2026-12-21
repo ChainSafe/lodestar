@@ -371,9 +371,13 @@ export class BeaconChain implements IBeaconChain {
     this.metrics = metrics;
     this.validatorMonitor = validatorMonitor;
     this.genesisTime = anchorState.genesisTime;
+    const isIzarScheduled = config.IZAR_FORK_EPOCH !== Infinity;
     const telemetryFamilies = (opts.telemetry?.families ?? []).filter(
-      (family) => family !== "orbit" || config.IZAR_FORK_EPOCH !== Infinity
+      (family) => family !== "orbit" || isIzarScheduled
     );
+    if (!isIzarScheduled && opts.telemetry?.families.includes("orbit")) {
+      logger.warn("Ignoring telemetry event family orbit, the network schedules no Izar fork", {selector: "orbit"});
+    }
     if (opts.telemetry && telemetryFamilies.length > 0) {
       const otlpEnv = readOtlpEnv();
       logOtelDiagnostics(logger, otlpEnv.secrets);
