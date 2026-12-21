@@ -24,7 +24,7 @@ export class TimelinessForkChoice extends ForkChoice {
 
   /**
    * Drop the votes of the `lateSlot`. A block received late misses the attestation deadline of its slot, so its
-   * attesters vote for the parent instead.
+   * attesters do not vote for it.
    */
   onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void {
     if (attestation.data.slot === this.lateSlot) {
