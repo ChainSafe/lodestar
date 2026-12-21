@@ -39,10 +39,10 @@ positions: []u16,
 /// One key per live connection: its earliest QUIC timer, handshake limit, keep-alive or
 /// deferred close, in monotonic nanoseconds.
 timers: DeadlineHeap,
-pending: index_list.List = .{},
-dirty: index_list.List = .{},
-events: index_list.List = .{},
-released: index_list.List = .{},
+pending: index_list.LinkedList(Connection, .pending_link) = .{},
+dirty: index_list.LinkedList(Connection, .dirty_link) = .{},
+events: index_list.LinkedList(Connection, .event_link) = .{},
+released: index_list.LinkedList(Connection, .release_link) = .{},
 active_len: u16 = 0,
 admission: Admission,
 handshaking: u16 = 0,
@@ -173,10 +173,10 @@ pub fn retire(self: *Registry, index: u16) void {
 fn unlink(self: *Registry, index: u16) void {
     assert(index < self.slots.len);
     const slot = &self.slots[index];
-    if (slot.pending_link.linked) self.pending.remove(self.slots, "pending_link", index);
-    if (slot.dirty_link.linked) self.dirty.remove(self.slots, "dirty_link", index);
-    if (slot.event_link.linked) self.events.remove(self.slots, "event_link", index);
-    if (slot.release_link.linked) self.released.remove(self.slots, "release_link", index);
+    if (slot.pending_link.linked) self.pending.remove(self.slots, index);
+    if (slot.dirty_link.linked) self.dirty.remove(self.slots, index);
+    if (slot.event_link.linked) self.events.remove(self.slots, index);
+    if (slot.release_link.linked) self.released.remove(self.slots, index);
     self.timers.clear(index);
 }
 
@@ -359,8 +359,8 @@ pub fn markClosed(self: *Registry, slot: *Connection, reason: types.CloseReason)
     self.leaveOpen(slot);
     slot.markClosed(reason);
     self.removeRoute(index);
-    if (slot.pending_link.linked) self.pending.remove(self.slots, "pending_link", index);
-    if (slot.dirty_link.linked) self.dirty.remove(self.slots, "dirty_link", index);
+    if (slot.pending_link.linked) self.pending.remove(self.slots, index);
+    if (slot.dirty_link.linked) self.dirty.remove(self.slots, index);
     self.timers.clear(index);
     self.noteEvents(slot);
     assert(self.dialing <= self.outbound);
@@ -416,12 +416,12 @@ fn leaveHandshaking(self: *Registry, slot: *const Connection) void {
 }
 
 pub fn markPending(self: *Registry, slot: *Connection) void {
-    _ = self.pending.insert(self.slots, "pending_link", self.indexOf(slot));
+    _ = self.pending.insert(self.slots, self.indexOf(slot));
 }
 
 pub fn markDirty(self: *Registry, slot: *Connection) void {
     assert(slot.state == .handshaking or slot.state == .established);
-    _ = self.dirty.insert(self.slots, "dirty_link", self.indexOf(slot));
+    _ = self.dirty.insert(self.slots, self.indexOf(slot));
 }
 
 pub fn markLiveDirty(self: *Registry, slot: *Connection) void {
@@ -433,10 +433,10 @@ pub fn noteEvents(self: *Registry, slot: *Connection) void {
     const index = self.indexOf(slot);
     if (slot.state == .free) return;
     if (slot.hasEvents()) {
-        _ = self.events.insert(self.slots, "event_link", index);
+        _ = self.events.insert(self.slots, index);
     } else if (slot.event_link.linked) {
         // Retiring a routed stream can remove its last undelivered readiness event.
-        self.events.remove(self.slots, "event_link", index);
+        self.events.remove(self.slots, index);
     }
 }
 
@@ -453,7 +453,7 @@ pub fn pendDue(self: *Registry, now_ns: u64) u64 {
     var moved: u64 = 0;
     for (0..self.slots.len) |_| {
         const row = self.timers.popDue(now_ns) orelse break;
-        _ = self.pending.insert(self.slots, "pending_link", row);
+        _ = self.pending.insert(self.slots, row);
         moved += 1;
     }
     return moved;
@@ -467,7 +467,7 @@ pub fn nextPending(self: *const Registry) ?*Connection {
 
 pub fn finishPending(self: *Registry, slot: *Connection) void {
     const index = self.indexOf(slot);
-    if (slot.pending_link.linked) self.pending.remove(self.slots, "pending_link", index);
+    if (slot.pending_link.linked) self.pending.remove(self.slots, index);
 }
 
 pub fn nextDirty(self: *const Registry) ?types.ConnectionHandle {
@@ -490,9 +490,9 @@ pub fn requeueDirty(self: *Registry, conn: types.ConnectionHandle, drained: bool
     const slot = &self.slots[index];
     assert(slot.generation == conn.generation);
     if (slot.dirty_link.linked) {
-        self.dirty.remove(self.slots, "dirty_link", index);
+        self.dirty.remove(self.slots, index);
         const live = slot.state == .handshaking or slot.state == .established;
-        if (!drained and live) self.dirty.append(self.slots, "dirty_link", index);
+        if (!drained and live) self.dirty.append(self.slots, index);
     }
     return slot;
 }
@@ -527,8 +527,8 @@ pub fn drainEvents(self: *Registry, events: []Connection.Event) usize {
         assert(slot.state != .free);
         count += slot.drainEvents(self.toHandle(slot), events[count..]);
         if (slot.hasEvents()) break;
-        self.events.remove(self.slots, "event_link", index);
-        if (slot.close_event == .reported) _ = self.released.insert(self.slots, "release_link", index);
+        self.events.remove(self.slots, index);
+        if (slot.close_event == .reported) _ = self.released.insert(self.slots, index);
     }
     assert(count <= events.len);
     return count;
@@ -540,7 +540,7 @@ pub fn releasesPending(self: *const Registry) bool {
 
 pub fn releaseReported(self: *Registry) void {
     var released: usize = 0;
-    while (self.released.pop(self.slots, "release_link")) |row| : (released += 1) {
+    while (self.released.pop(self.slots)) |row| : (released += 1) {
         assert(released < self.slots.len);
         const index: u16 = @intCast(row);
         const slot = &self.slots[index];
