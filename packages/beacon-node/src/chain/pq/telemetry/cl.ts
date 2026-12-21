@@ -257,12 +257,15 @@ export class ClTelemetry {
 
   /**
    * The API is about to publish and import `object`. `blockRoot` is that of a block, which the API
-   * has computed. `locallyProduced` when this node built it for a proposer of its own.
+   * has computed. `locallyProduced` when this node built it for a proposer of its own: its later
+   * results have no receipt to belong to, while one handed over by a caller came from a delivery
+   * this node does not see.
    */
   noteSubmission(object: object, blockRoot: RootHex | null, locallyProduced: boolean): void {
     this.guard("cl.noteSubmission", () => {
       this.submissions.set(object, {blockRoot, locallyProduced});
-      this.owners.set(object, {receipt: REF_NOT_APPLICABLE, attempt: REF_NOT_APPLICABLE, message: MESSAGE_NOT_EXPOSED});
+      const ref = locallyProduced ? REF_NOT_APPLICABLE : REF_NOT_EXPOSED;
+      this.owners.set(object, {receipt: ref, attempt: ref, message: MESSAGE_NOT_EXPOSED});
     });
   }
 

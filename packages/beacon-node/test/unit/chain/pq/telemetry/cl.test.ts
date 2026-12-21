@@ -215,15 +215,23 @@ describe("ClTelemetry", () => {
 
     const handed = getBlock(41, 8);
     cl.noteSubmission(handed, BLOCK_ROOT, false);
+    // It has a delivery of its own, to a process this node does not see
+    expect(cl.relatedAttempt(handed)).toEqual({missing: "not_exposed"});
     const publishHanded = cl.blockPublication(handed);
     publishHanded.requested(BLOCK_TOPIC, new Uint8Array(4));
     publishHanded.returned(0);
+    cl.blockImported(handed, BLOCK_ROOT);
+    cl.blockImported(produced, BLOCK_ROOT);
 
     const publishUnknown = cl.blockPublication(getBlock(42, 9));
     publishUnknown.requested(BLOCK_TOPIC, new Uint8Array(4));
     publishUnknown.returned(1);
 
     expectValid();
+    expect(dataOf(ClEvent.objectStage)).toMatchObject([
+      {related_receipt: {missing: "not_exposed"}, related_attempt: {missing: "not_exposed"}},
+      {related_receipt: {missing: "not_applicable"}, related_attempt: {missing: "not_applicable"}},
+    ]);
     const [first, second, third] = dataOf(ClEvent.objectPublication);
     expect(dataOf(ClEvent.objectPublication)).toHaveLength(3);
     expect(first).toMatchObject({
