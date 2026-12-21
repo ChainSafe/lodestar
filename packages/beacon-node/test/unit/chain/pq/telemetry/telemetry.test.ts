@@ -16,6 +16,7 @@ import {
   TelemetryEvent,
   TelemetryRecord,
   TelemetrySession,
+  createOtlpLogExporter,
   logOtelDiagnostics,
   readOtlpEnv,
 } from "../../../../../src/chain/pq/telemetry/index.js";
@@ -270,12 +271,42 @@ describe("readOtlpEnv", () => {
       );
     });
 
+    it.each([
+      ["a value of more than printable ASCII", "authorization=Bearer%20s%C3%A9cret", "value of item 0", "cret"],
+      ["a value with a line break", "authorization=line%0Abreak", "value of item 0", "break"],
+      ["a key with a space", "x auth=abc", "key of item 0", "abc"],
+      ["a binary key", "x-token-bin=abc", "key of item 0", "abc"],
+    ])(
+      "refuses a header %s that gRPC or HTTP would refuse, without telling the value",
+      (_, headers, message, value) => {
+        for (const variable of ["OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"]) {
+          const read = (): unknown => readOtlpEnv({...base, [variable]: headers});
+          expect(read).toThrow(`Malformed ${message} of ${variable}`);
+          expect(read).toThrow(expect.objectContaining({message: expect.not.stringContaining(value)}));
+        }
+      }
+    );
+
     it("accepts a percent-encoded semicolon in a header value", () => {
       expect(readOtlpEnv({...base, OTEL_EXPORTER_OTLP_HEADERS: "authorization=abc%3Bdef"}).secrets).toEqual([
         "abc%3Bdef",
         "abc;def",
       ]);
     });
+  });
+});
+
+describe("createOtlpLogExporter", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("throws what the SDK refuses to be created with, without the header values", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "authorization=Bearer%20s%C3%A9cret");
+    const create = (): unknown => createOtlpLogExporter("grpc", ["Bearer%20s%C3%A9cret", "Bearer s\u00e9cret"]);
+    expect(create).toThrow("Failed to create the OTLP logs exporter: Error: Metadata string value");
+    expect(create).toThrow(expect.objectContaining({message: expect.not.stringContaining("cret")}));
+    expect(create).toThrow(expect.not.objectContaining({cause: expect.anything()}));
   });
 });
 

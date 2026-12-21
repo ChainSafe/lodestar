@@ -113,6 +113,13 @@ export type OtlpEnv = {
   secrets: string[];
 };
 
+/**
+ * What both transports take of a decoded header: the gRPC metadata of grpc-js, whose keys it lowercases and whose
+ * -bin keys need binary values, and the HTTP headers of Node
+ */
+const HEADER_KEY = /^[0-9a-z_.-]+$/;
+const HEADER_VALUE = /^[ -~]*$/;
+
 /** The value of the signal-specific variable of `setting`, or else of the general one, if either is set */
 function getOtlpSetting(env: NodeJS.ProcessEnv, setting: string): {name: string; value: string} | undefined {
   for (const name of [`OTEL_EXPORTER_OTLP_LOGS_${setting}`, `OTEL_EXPORTER_OTLP_${setting}`]) {
@@ -172,15 +179,23 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env, defaultService
       const key = item.slice(0, separator).trim();
       const value = item.slice(separator + 1).trim();
       let decoded: string;
+      let decodedKey: string;
       try {
         decoded = decodeURIComponent(value);
-        decodeURIComponent(key);
+        decodedKey = decodeURIComponent(key).toLowerCase();
       } catch {
         decoded = "";
+        decodedKey = "";
       }
       // Never with the value, which may be a credential
       if (separator <= 0 || key === "" || decoded === "") throw Error(`Malformed item ${i} of ${name}: use key=value`);
       secrets.push(value, decoded);
+      if (!HEADER_KEY.test(decodedKey) || decodedKey.endsWith("-bin")) {
+        throw Error(`Malformed key of item ${i} of ${name}: use letters, digits, _, . and -, not ending in -bin`);
+      }
+      if (!HEADER_VALUE.test(decoded)) {
+        throw Error(`Malformed value of item ${i} of ${name}: decoded, it may only hold printable ASCII`);
+      }
     }
   }
 
@@ -227,6 +242,11 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env, defaultService
 
 const MAX_DIAGNOSTIC_LENGTH = 1024;
 
+function redact(text: string, secrets: string[]): string {
+  for (const secret of secrets) text = text.replaceAll(secret, "<redacted>");
+  return text;
+}
+
 function formatDiagnostic(arg: unknown): string {
   if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
   if (arg instanceof Uint8Array) return `<${arg.length} bytes>`;
@@ -244,8 +264,7 @@ function formatDiagnostic(arg: unknown): string {
  */
 export function logOtelDiagnostics(logger: Logger, secrets: string[]): void {
   const log = (message: string, ...args: unknown[]): void => {
-    let text = [message, ...args.map(formatDiagnostic)].join(" ");
-    for (const secret of secrets) text = text.replaceAll(secret, "<redacted>");
+    const text = redact([message, ...args.map(formatDiagnostic)].join(" "), secrets);
     logger.warn("OpenTelemetry SDK diagnostic", {message: text.slice(0, MAX_DIAGNOSTIC_LENGTH)});
   };
   const ignore = (): void => {};
@@ -325,8 +344,12 @@ export type AcknowledgingLogExporter = LogRecordExporter & {
   takeResponse(): IExportLogsServiceResponse | Error | undefined;
 };
 
-/** The OTLP logs exporter of the SDK for `protocol`, with the serializer it decodes responses with wrapped to keep them */
-export function createOtlpLogExporter(protocol: OtlpProtocol): AcknowledgingLogExporter {
+/**
+ * The OTLP logs exporter of the SDK for `protocol`, with the serializer it decodes responses with wrapped to keep
+ * them. What its construction throws is thrown again as a message with `secrets` redacted, without the stack or cause
+ * that would repeat them.
+ */
+export function createOtlpLogExporter(protocol: OtlpProtocol, secrets: string[] = []): AcknowledgingLogExporter {
   let response: IExportLogsServiceResponse | Error | undefined;
   const serializer: ISerializer<ReadableLogRecord[], IExportLogsServiceResponse> = {
     serializeRequest: (logs) => ProtobufLogsSerializer.serializeRequest(logs),
@@ -340,25 +363,30 @@ export function createOtlpLogExporter(protocol: OtlpProtocol): AcknowledgingLogE
       }
     },
   };
-  const exporter = new OTLPExporterBase(
-    protocol === "grpc"
-      ? createOtlpGrpcExportDelegate(
-          convertLegacyOtlpGrpcOptions({}, "LOGS"),
-          serializer,
-          "otlp_grpc_log_exporter",
-          LogsExporterMetricsHelper,
-          undefined,
-          "LogsExportService",
-          "/opentelemetry.proto.collector.logs.v1.LogsService/Export"
-        )
-      : createOtlpHttpExportDelegate(
-          convertLegacyHttpOptions({}, "LOGS", "v1/logs", {"Content-Type": "application/x-protobuf"}),
-          serializer,
-          "otlp_http_log_exporter",
-          LogsExporterMetricsHelper,
-          undefined
-        )
-  );
+  let exporter: OTLPExporterBase<ReadableLogRecord[]>;
+  try {
+    exporter = new OTLPExporterBase(
+      protocol === "grpc"
+        ? createOtlpGrpcExportDelegate(
+            convertLegacyOtlpGrpcOptions({}, "LOGS"),
+            serializer,
+            "otlp_grpc_log_exporter",
+            LogsExporterMetricsHelper,
+            undefined,
+            "LogsExportService",
+            "/opentelemetry.proto.collector.logs.v1.LogsService/Export"
+          )
+        : createOtlpHttpExportDelegate(
+            convertLegacyHttpOptions({}, "LOGS", "v1/logs", {"Content-Type": "application/x-protobuf"}),
+            serializer,
+            "otlp_http_log_exporter",
+            LogsExporterMetricsHelper,
+            undefined
+          )
+    );
+  } catch (e) {
+    throw Error(`Failed to create the OTLP logs exporter: ${redact(formatDiagnostic(e), secrets)}`);
+  }
   return {
     export: (logs, done) => exporter.export(logs, done),
     forceFlush: () => exporter.forceFlush(),
@@ -436,7 +464,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     processId: string,
     private readonly metrics: PqTelemetryMetrics | null,
     private readonly logger: Logger,
-    exporter: AcknowledgingLogExporter = createOtlpLogExporter(env.protocol)
+    exporter: AcknowledgingLogExporter = createOtlpLogExporter(env.protocol, env.secrets)
   ) {
     if (env.resourceAttributes["service.instance.id"] !== undefined) {
       logger.warn("Ignoring service.instance.id of OTEL_RESOURCE_ATTRIBUTES, telemetry events identify this process", {
