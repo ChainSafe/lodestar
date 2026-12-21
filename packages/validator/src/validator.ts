@@ -287,6 +287,7 @@ export class Validator {
         // Default to keeping the payload local to the beacon node if only a single node is
         // configured, with multiple nodes the stateless flow allows publishing via any of them
         payloadLocal: opts.payloadLocal ?? api.httpClient.urlsInits.length <= 1,
+        singleRequest: api.httpClient.urlsInits.length === 1 && !api.httpClient.urlsInits[0].retries,
       },
       proposalDutyObserver
     );

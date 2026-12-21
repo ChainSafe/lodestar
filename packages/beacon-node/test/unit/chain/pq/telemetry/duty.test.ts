@@ -224,10 +224,11 @@ describe("Orbit validator client duty events", () => {
       {reason: "signing", block_root: {missing: "not_reached"}, published_at: {missing: "not_reached"}},
     ],
     [
-      "in its publication",
+      "as the beacon node refused its publication",
       (proposal) => {
         proposal?.reached("construction");
         proposal?.publishing(blockRoot);
+        proposal?.refused();
       },
       {
         reason: "publication",
@@ -244,6 +245,19 @@ describe("Orbit validator client duty events", () => {
     const [completed] = dataOf(OrbitEvent.dutyCompleted);
     expect(completed).toMatchObject({outcome: "failed", closed: {cause: "resolved"}, ...expected});
     expect(toLogAttributes(records.at(-1) as TelemetryRecord)["error.type"]).toBe(expected.reason);
+  });
+
+  it("leaves a publication that fails without a refusal open, unknown at its expiry", async () => {
+    telemetry.onProposerDuties(2, rootA, [duty(70, 0)]);
+    const proposal = telemetry.onProposal(70, pk0);
+    proposal?.reached("construction");
+    proposal?.publishing(blockRoot);
+    proposal?.failed();
+    expect(dataOf(OrbitEvent.dutyCompleted)).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(slotMs(72) - Date.now());
+    expect(dataOf(OrbitEvent.dutyCompleted)).toMatchObject([
+      {outcome: "unknown", reason: "none", closed: {cause: "expired"}, block_root: blockRoot},
+    ]);
   });
 
   it("expires a revision still open two slots after its slot starts", async () => {

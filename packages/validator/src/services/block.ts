@@ -1,4 +1,4 @@
-import {ApiClient, routes} from "@lodestar/api";
+import {ApiClient, HttpStatusCode, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   BUILDER_INDEX_SELF_BUILD,
@@ -61,6 +61,8 @@ type BlockProposalOpts = {
   broadcastValidation: routes.beacon.BroadcastValidation;
   blindedLocal: boolean;
   payloadLocal: boolean;
+  /** Each request goes once to the only beacon node: no fallback node or retry sends it again */
+  singleRequest?: boolean;
 };
 
 /** Excludes all p2p bids, builder API bids are excluded by not sending any builder entries */
@@ -335,19 +337,19 @@ export class BlockProposingService {
     // see the payload envelope before the block over gossip and have to queue it. There's also plenty of
     // time left in the slot to propagate the payload, so publishing it in parallel is unnecessary.
     proposal?.publishing(blockRootHex);
-    (
-      await this.api.beacon
-        .publishBlockV2({
-          signedBlockContents: {signedBlock} as SignedBlockContents<ForkPostGloas>,
-          broadcastValidation,
-          // Echo the winning builder url so any beacon node can forward the block to the builder
-          builderUrl: blockMeta.builderUrl,
-        })
-        .catch((e: Error) => {
-          this.metrics?.blockProposingErrors.inc({error: "publish"});
-          throw extendError(e, `Failed to publish block slot=${slot} blockRoot=${blockRootHex}`);
-        })
-    ).assertOk();
+    const publishRes = await this.api.beacon
+      .publishBlockV2({
+        signedBlockContents: {signedBlock} as SignedBlockContents<ForkPostGloas>,
+        broadcastValidation,
+        // Echo the winning builder url so any beacon node can forward the block to the builder
+        builderUrl: blockMeta.builderUrl,
+      })
+      .catch((e: Error) => {
+        this.metrics?.blockProposingErrors.inc({error: "publish"});
+        throw extendError(e, `Failed to publish block slot=${slot} blockRoot=${blockRootHex}`);
+      });
+    if (publishRes.status === HttpStatusCode.BAD_REQUEST && this.opts.singleRequest) proposal?.refused();
+    publishRes.assertOk();
     proposal?.published();
 
     this.logger.info("Published beacon block", {

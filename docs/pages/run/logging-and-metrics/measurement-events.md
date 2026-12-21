@@ -36,7 +36,7 @@ lodestar validator --metrics --telemetry-events=orbit --telemetry-deployment-ref
 - `eth.node.id` is the one of its beacon node. The validator client has a `service.instance.id` and an event sequence of its own.
 - `--metrics` is required: its health metrics are on its own metrics endpoint, which the deployment collects beside the one of the beacon node.
 - `--telemetry-deployment-ref` is the `deployment_ref` of its contexts, as for the beacon node.
-- The beacon node returns success for a block it already knows without publishing it, and can return an error after it published the block over gossip. A duty is `published` when the beacon node acknowledged its block, with no publication attempt, CL publication or invocation time exposed.
+- A duty is `published` when the beacon node answers its publication with a success status: by the beacon-APIs once the block passed broadcast validation and was broadcast, and in Lodestar's beacon node once its gossip publish call returned, or for a block it already knows, which it does not publish again. No publication attempt, CL publication or invocation time is exposed. A `400` of the only beacon node, a refusal before the broadcast, fails the duty with reason `publication`. Any other failure of the publication can follow the broadcast and leaves the duty `unknown` at its expiry.
 
 ## Exporter configuration
 

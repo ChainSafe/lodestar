@@ -70,7 +70,7 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
       duty: {
         status: "available",
         description:
-          "BlockDutiesService.pollBeaconProposers as it handles the proposer duties of the beacon node, those of local validators that are doppelganger safe, from the current slot on. A duty is a slot and proposer. The same duty under a new dependent root supersedes its revision, schedule_changed at the Izar upgrade epoch, which redraws its proposers, and reorg otherwise. A duty no longer returned is cancelled, reorg under a new dependent root outside that epoch and other otherwise. A fetch with the same dependent root revises nothing, and a duty a proposal acts on is revised no more. Removing a key cancels its duties, other. BlockProposingService.createAndPublishBlockGloas closes it: published when publishBlockV2 returns ok, otherwise failed by the step that threw, signing for the RANDAO reveal or the block, construction for produceBlockV4, other for the checks of the block produced and publication for publishBlockV2. The beacon node answers ok without publishing a block it already knows, and can answer an error after its gossip publication, so the acknowledgement is no proof of publication. The beacon node exposes no proposal attempt, CL publication or invocation time. There is no proposal cutoff. A revision open two slots after its slot starts expires. Shutdown cancels a revision, or leaves it unknown once its publication is requested.",
+          "BlockDutiesService.pollBeaconProposers as it handles the proposer duties of the beacon node, those of local validators that are doppelganger safe, from the current slot on. A duty is a slot and proposer. The same duty under a new dependent root supersedes its revision, schedule_changed at the Izar upgrade epoch, which redraws its proposers, and reorg otherwise. A duty no longer returned is cancelled, reorg under a new dependent root outside that epoch and other otherwise. A fetch with the same dependent root revises nothing, and a duty a proposal acts on is revised no more. Removing a key cancels its duties, other. BlockProposingService.createAndPublishBlockGloas closes it: failed by the step that threw, signing for the RANDAO reveal or the block, construction for produceBlockV4 and other for the checks of the block produced. A success status of publishBlockV2 is published: by the beacon-APIs a beacon node answers one once the block passed its broadcast validation and was broadcast, and Lodestar's only after its gossip publish call returned, or for a block it already knows, which it does not publish again. A 400 of the only beacon node, a refusal before the broadcast by the beacon-APIs and in Lodestar, is failed, publication. Any other failure of the publication, a 5xx that can follow the broadcast, a failed request or a 400 of one of several beacon nodes, another of which may have published, leaves the revision open, unknown at its expiry. The beacon node exposes no proposal attempt, CL publication or invocation time. There is no proposal cutoff. A revision open two slots after its slot starts expires. Shutdown cancels a revision, or leaves it unknown once its publication is requested.",
       },
       packing: {status: "not_applicable", description: "The beacon node packs the block the validator client proposes"},
       verification: {status: "not_applicable", description: "The validator client verifies no blocks"},
@@ -154,10 +154,13 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
             revision.step = "publishing";
           }),
         published: () => guard(() => this.complete(revision, "published", "none", this.session.now())),
+        refused: () => guard(() => this.complete(revision, "failed", "publication", this.session.now())),
         failed: () =>
-          guard(() =>
-            this.complete(revision, "failed", FAILURE_REASONS[revision.step ?? "started"], this.session.now())
-          ),
+          guard(() => {
+            // Another failure of the publication can follow the broadcast of the block
+            if (revision.step === "publishing") return;
+            this.complete(revision, "failed", FAILURE_REASONS[revision.step ?? "started"], this.session.now());
+          }),
       };
     });
   }

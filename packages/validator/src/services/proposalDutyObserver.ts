@@ -26,8 +26,10 @@ export interface ProposalObserver {
   reached(step: ProposalStep): void;
   /** The signed block of root `blockRoot` goes to the beacon node to be published */
   publishing(blockRoot: RootHex): void;
-  /** The beacon node acknowledged the publication */
+  /** The beacon node answered the publication with a success status */
   published(): void;
+  /** The only beacon node answered the publication with 400, which refuses a block before its broadcast */
+  refused(): void;
   /** The proposal threw in the step it reached last */
   failed(): void;
 }

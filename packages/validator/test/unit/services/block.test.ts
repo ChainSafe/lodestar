@@ -536,8 +536,13 @@ describe("BlockDutiesService", () => {
       api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
     });
 
-    it.each<[string, () => void, string[]]>([
+    it.each<[string, () => void, string[], boolean?]>([
       ["publishes", () => {}, [...toPublication, "published"]],
+      [
+        "is broadcast but not imported",
+        () => api.beacon.publishBlockV2.mockReturnValue(mockApiErrorResponse(HttpStatusCode.ACCEPTED)),
+        [...toPublication, "published"],
+      ],
       [
         "fails to produce",
         () => api.validator.produceBlockV4.mockRejectedValue(Error("produce")),
@@ -563,11 +568,27 @@ describe("BlockDutiesService", () => {
         [...before, "reached selection", "reached signing", "failed"],
       ],
       [
-        "fails the publication",
+        "the beacon node refuses to publish",
+        () => api.beacon.publishBlockV2.mockReturnValue(mockApiErrorResponse(HttpStatusCode.BAD_REQUEST)),
+        [...toPublication, "refused", "failed"],
+      ],
+      [
+        "one of several beacon nodes refuses to publish",
         () => api.beacon.publishBlockV2.mockReturnValue(mockApiErrorResponse(HttpStatusCode.BAD_REQUEST)),
         [...toPublication, "failed"],
+        false,
       ],
-    ])("tells it of a proposal that %s", async (_, arrange, expected) => {
+      [
+        "fails the beacon node's publication",
+        () => api.beacon.publishBlockV2.mockReturnValue(mockApiErrorResponse(HttpStatusCode.INTERNAL_SERVER_ERROR)),
+        [...toPublication, "failed"],
+      ],
+      [
+        "fails to publish",
+        () => api.beacon.publishBlockV2.mockRejectedValue(Error("publish")),
+        [...toPublication, "failed"],
+      ],
+    ])("tells it of a proposal that %s", async (_, arrange, expected, singleRequest = true) => {
       arrange();
       const calls: string[] = [];
       const observer: ProposalDutyObserver = {
@@ -580,6 +601,7 @@ describe("BlockDutiesService", () => {
             reached: (step) => calls.push(`reached ${step}`),
             publishing: (root) => calls.push(`publishing ${root}`),
             published: () => calls.push("published"),
+            refused: () => calls.push("refused"),
             failed: () => calls.push("failed"),
           };
         },
@@ -602,7 +624,12 @@ describe("BlockDutiesService", () => {
         validatorStore,
         duties,
         null,
-        {broadcastValidation: routes.beacon.BroadcastValidation.consensus, blindedLocal: false, payloadLocal: true},
+        {
+          broadcastValidation: routes.beacon.BroadcastValidation.consensus,
+          blindedLocal: false,
+          payloadLocal: true,
+          singleRequest,
+        },
         observer
       );
       service["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]);
