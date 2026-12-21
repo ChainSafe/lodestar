@@ -63,6 +63,27 @@ test "reqresp instances size outbound storage from their own protocols" {
     }
 }
 
+test "reqresp compact control admission rejects oversized handoffs before claiming a slot" {
+    var pair: support.Pair = .{};
+    try pair.init(.{}, .{});
+    defer pair.deinit();
+    const handles = try support.connectPair(&pair);
+    var router = try Router.init(std.testing.allocator, .{});
+    defer router.deinit();
+    var requests = try rr.init(std.testing.allocator, try control_fixture.controlOptions());
+    defer requests.deinit();
+    defer requests.cancelAll(&pair.server, &router, pair.now);
+    const stream = try inboundStream(&pair, handles.client);
+    var bytes: [Negotiator.inbox_capacity + 1]u8 = @splat(0);
+    try std.testing.expectError(error.InvalidHandoff, requests.accept(&pair.server, stream, .{
+        .protocol = .{ .reqresp = .ping_v1 },
+        .leftover = &bytes,
+        .fin = false,
+    }, pair.now));
+    try std.testing.expectEqual(@as(usize, 0), requests.pendingCounts().inbound);
+    _ = try requests.accept(&pair.server, stream, .{ .protocol = .{ .reqresp = .ping_v1 }, .leftover = &.{}, .fin = false }, pair.now);
+}
+
 test "reqresp control capacity protects outbound slots and retains terminal owners" {
     var pair: support.Pair = .{};
     try pair.init(.{}, .{});
