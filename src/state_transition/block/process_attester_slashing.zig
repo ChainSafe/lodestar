@@ -157,6 +157,6 @@ test "attester slashing identifies an invalid index in the second attestation" {
     var msg: [256]u8 = undefined;
     try std.testing.expectEqualStrings(
         "InvalidAttesterSlashingAttestationInvalid attestation_2.attesting_indices must increase position=1 previous=1 actual=1",
-        try std.fmt.bufPrint(&msg, "{f}", .{&diag.detail.?}),
+        try std.mem.print(&msg, "{f}", .{&diag.detail.?}),
     );
 }
