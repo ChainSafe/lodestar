@@ -1,6 +1,7 @@
 const std = @import("std");
 const Negotiator = @import("negotiate.zig").Negotiator;
 const Engine = @import("quic/Engine.zig");
+const limits = @import("quic/limits.zig");
 const types = @import("types.zig");
 const reqresp = @import("reqresp/protocol.zig");
 const capability = @import("capabilities.zig");
@@ -23,7 +24,7 @@ pub const Router = struct {
 
     /// Leftover bytes remain borrowed until the next router pump. The selected
     /// handler must copy or consume them synchronously, including a coalesced FIN.
-    /// The selection echo is queued, not necessarily sent.
+    /// For a listener, the selection reply is queued in QUIC but may not have been sent.
     pub const Selection = struct { protocol: Protocol, leftover: []const u8, fin: bool };
     pub const Outcome = struct {
         stream: Engine.StreamHandle,
@@ -35,17 +36,16 @@ pub const Router = struct {
     pub const Error = Negotiator.Error || error{ProtocolDisabled};
     pub const Options = struct {
         capabilities: ?capability.Directional = null,
-        negotiations_max: u16 = Negotiator.negotiations_max_default,
+        /// This and the next three options are passed to the negotiator; see `Negotiator.Options`.
+        outbound_max: u16 = Negotiator.outbound_max_default,
         outbound_control_reserved: u16 = 0,
-        outbound_reserved: ?u16 = null,
         inbound_per_connection_max: u16 = 16,
-        inbound_connections: u16 = 0,
+        inbound_connections: u16 = limits.connections_max_default,
 
         fn negotiation(options: Options) Negotiator.Options {
             return .{
-                .negotiations_max = options.negotiations_max,
+                .outbound_max = options.outbound_max,
                 .outbound_control_reserved = options.outbound_control_reserved,
-                .outbound_reserved = options.outbound_reserved,
                 .inbound_per_connection_max = options.inbound_per_connection_max,
                 .inbound_connections = options.inbound_connections,
             };

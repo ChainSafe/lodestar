@@ -14,30 +14,49 @@ const StreamHandle = Engine.StreamHandle;
 const StreamError = Engine.StreamError;
 
 pub const Negotiator = struct {
+    /// Increases each time a negotiation is released, in either direction, and never decreases.
+    /// Callers refused with `NegotiationTableFull` can retry when it changes.
     release_revision: u64 = 0,
     allocator: std.mem.Allocator,
-    entries: []Entry,
+    /// One item per stream being negotiated; unused items are `.free`.
+    /// `negotiations[0..outbound_max]` is for outbound streams, shared by all connections.
+    /// After that, each connection has `inbound_per_connection_max` items of its own for inbound
+    /// streams.
+    negotiations: []Negotiation,
+    /// How many concurrent outbound negotiations are kept for control requests such as Status,
+    /// Ping and Goodbye, so ordinary requests cannot block them by using the whole limit.
     outbound_control_reserved: u16 = 0,
-    outbound_reserved: u16,
+    /// How many inbound streams one connection may negotiate at once. Further streams are refused.
     inbound_per_connection_max: u16,
-    shared_capacity: u16,
-    /// Negotiating entries that can progress now: new, handed a stream event, or cut short.
+    /// How many outbound negotiations may be open at once across all connections, control requests
+    /// included.
+    outbound_max: u16,
+    /// Negotiations that can progress now: new, handed a stream event, or cut short.
     ready: index_list.List = .{},
     /// Outcomes waiting for output capacity, in completion order.
     pending: index_list.List = .{},
     /// Delivered outcomes whose leftover bytes stay borrowed until `releaseReported`.
     reported: index_list.List = .{},
-    /// Negotiating entries keyed on started_ms + timeout_ms.
+    /// Unfinished negotiations keyed on started_ms + timeout_ms.
     timeouts: DeadlineHeap,
-    /// Entries serviced by pump. An idle negotiator visits none.
+    /// Total times `pump` has advanced a negotiation.
     visits: u64 = 0,
 
-    pub const negotiations_max_default: u16 = 256;
-    pub const negotiations_max_ceiling: u16 = 4_096;
+    /// How many outbound negotiations may be open at once when the caller does not choose a limit.
+    pub const outbound_max_default: u16 = 256;
+    /// The largest `outbound_max` a caller may configure. This bounds the memory reserved for
+    /// outbound negotiations, which is all allocated at init.
+    pub const outbound_max_ceiling: u16 = 4_096;
+    /// Fails a negotiation that takes longer. `beginOutbound` callers can set their own limit.
     pub const negotiate_timeout_ms: u64 = 10_000;
+    /// How many protocols this node can offer to accept on an inbound stream.
     pub const supported_max = multistream.supported_max;
     pub const Protocol = multistream.Protocol;
+    /// Received bytes one negotiation can hold, enough for two of the longest messages. Up to this
+    /// many leftover bytes are handed to the selected protocol.
     pub const inbox_capacity: usize = 2 * multistream.message_length_max;
+    /// Bytes one negotiation can queue to send, enough for four of the longest messages. Also limits
+    /// the final response given to `finishSelected`.
     pub const outbox_capacity: usize = multistream.listener_write_max;
 
     pub const Error = error{ NegotiationTableFull, InvalidLimits } || multistream.Error ||
@@ -45,9 +64,13 @@ pub const Negotiator = struct {
 
     pub const Failure = enum { timeout, malformed, stream_closed, transport, overflow, exhausted };
 
-    /// The selection echo is queued in QUIC; resetting the write side can still discard it.
+    /// For a listener, the selection reply is queued in QUIC but may not have been sent.
+    /// Resetting the write side can discard it; use `finishSelected` to end with a final response.
     pub const Ready = struct {
+        /// Bytes read past the negotiation that belong to the selected protocol. Borrowed until
+        /// `releaseReported`, so copy or consume them before then.
         leftover: []const u8,
+        /// The peer finished or reset its side; nothing follows `leftover`.
         fin: bool,
     };
 
@@ -72,7 +95,7 @@ pub const Negotiator = struct {
         listener: multistream.Listener,
     };
 
-    const Entry = struct {
+    const Negotiation = struct {
         state: State = .free,
         control: bool = false,
         stream: StreamHandle = undefined,
@@ -84,9 +107,14 @@ pub const Negotiator = struct {
         candidates_len: u8 = 0,
         candidate: u8 = 0,
         pending_result: Outcome.Result = undefined,
+        /// The peer finished or reset its side, so it will send nothing more.
         fin_seen: bool = false,
+        /// `finishSelected` is sending the final response; the negotiation is released once QUIC has
+        /// accepted it, or on failure.
         finishing_selected: bool = false,
+        /// Send progress through `out_buffer`.
         outbox: stream_io.Outbox = .{},
+        /// Holds the bytes `outbox` is sending.
         out_buffer: [outbox_capacity]u8 = undefined,
         inbox: stream_io.Inbox(inbox_capacity) = .{},
         /// On `ready` while negotiating and able to progress without a new stream event.
@@ -96,56 +124,57 @@ pub const Negotiator = struct {
     };
 
     pub const Options = struct {
-        negotiations_max: u16 = negotiations_max_default,
+        /// How many outbound negotiations may be open at once across all connections.
+        outbound_max: u16 = outbound_max_default,
+        /// How many of `outbound_max` are kept for control requests.
         outbound_control_reserved: u16 = 0,
-        outbound_reserved: ?u16 = null,
+        /// How many inbound streams one connection may negotiate at once.
         inbound_per_connection_max: u16 = 16,
-        inbound_connections: u16 = 0,
+        /// The engine's `connections_max`; each connection has its own inbound negotiation limit.
+        /// TODO: reject a value below the engine's `connections_max` at setup. A smaller value
+        /// refuses every inbound stream on the connections past it.
+        inbound_connections: u16 = limits.connections_max_default,
     };
 
     pub fn validateOptions(options: Options) Error!void {
-        const negotiations_max = options.negotiations_max;
-        if (options.outbound_control_reserved > negotiations_max) return error.InvalidLimits;
+        const outbound_max = options.outbound_max;
+        if (options.outbound_control_reserved > outbound_max) return error.InvalidLimits;
         if (options.inbound_per_connection_max == 0 or options.inbound_per_connection_max > limits.peer_streams_bidi or
             options.inbound_connections > limits.connections_max_ceiling) return error.InvalidLimits;
-        if (options.outbound_reserved) |reserved| {
-            if (reserved > negotiations_max or reserved < options.outbound_control_reserved) return error.InvalidLimits;
-        }
-        if (negotiations_max == 0 or negotiations_max > negotiations_max_ceiling) {
+        if (outbound_max == 0 or outbound_max > outbound_max_ceiling) {
             return error.InvalidLimits;
         }
     }
 
     pub fn init(allocator: std.mem.Allocator, options: Options) Error!Negotiator {
         try validateOptions(options);
-        const negotiations_max = options.negotiations_max;
-        const entries = try allocator.alloc(Entry, @as(usize, negotiations_max) + @as(usize, options.inbound_connections) * options.inbound_per_connection_max);
-        errdefer allocator.free(entries);
-        @memset(entries, .{});
-        const timeouts = try DeadlineHeap.init(allocator, @intCast(entries.len));
+        const outbound_max = options.outbound_max;
+        const negotiations = try allocator.alloc(Negotiation, @as(usize, outbound_max) + @as(usize, options.inbound_connections) * options.inbound_per_connection_max);
+        errdefer allocator.free(negotiations);
+        @memset(negotiations, .{});
+        const timeouts = try DeadlineHeap.init(allocator, @intCast(negotiations.len));
         return .{
             .allocator = allocator,
-            .entries = entries,
+            .negotiations = negotiations,
             .timeouts = timeouts,
-            .shared_capacity = negotiations_max,
+            .outbound_max = outbound_max,
             .outbound_control_reserved = options.outbound_control_reserved,
-            .outbound_reserved = options.outbound_reserved orelse @min(negotiations_max, options.outbound_control_reserved + negotiations_max / 4),
             .inbound_per_connection_max = options.inbound_per_connection_max,
         };
     }
 
     pub fn deinit(self: *Negotiator) void {
         self.timeouts.deinit(self.allocator);
-        self.allocator.free(self.entries);
+        self.allocator.free(self.negotiations);
         self.* = undefined;
     }
 
-    pub fn active(self: *const Negotiator) usize {
+    pub fn negotiatingCount(self: *const Negotiator) usize {
         var count: usize = 0;
-        for (self.entries) |*entry| {
-            if (entry.state == .negotiating) count += 1;
+        for (self.negotiations) |*negotiation| {
+            if (negotiation.state == .negotiating) count += 1;
         }
-        assert(count <= self.entries.len);
+        assert(count <= self.negotiations.len);
         return count;
     }
 
@@ -162,30 +191,32 @@ pub const Negotiator = struct {
         const control = options.control;
         if (timeout_ms == 0) return error.InvalidLimits;
         if (protocols.len == 0 or protocols.len > candidates_max) return error.InvalidLimits;
-        for (protocols) |protocol| _ = try multistream.Dialer.init(protocol.id);
-        const index = self.claim(control) orelse return error.NegotiationTableFull;
-        const entry = &self.entries[index];
-        assert(entry.state == .free);
+        for (protocols) |protocol| {
+            if (protocol.id.len > multistream.protocol_id_length_max) return error.TooLong;
+        }
+        const index = self.findFreeOutbound(control) orelse return error.NegotiationTableFull;
+        const negotiation = &self.negotiations[index];
+        assert(negotiation.state == .free);
         const dialer = try multistream.Dialer.init(protocols[0].id);
-        @memcpy(entry.candidates[0..protocols.len], protocols);
-        entry.candidates_len = @intCast(protocols.len);
-        entry.candidate = 0;
-        const hello = try dialer.initialWrite(&entry.out_buffer);
+        @memcpy(negotiation.candidates[0..protocols.len], protocols);
+        negotiation.candidates_len = @intCast(protocols.len);
+        negotiation.candidate = 0;
+        const hello = try dialer.initialWrite(&negotiation.out_buffer);
         const stream = try engine.openStream(conn);
         engine.bindStream(stream, routeOf(index)) catch unreachable;
-        entry.control = control;
-        entry.stream = stream;
-        entry.started_ms = now.millis();
-        entry.timeout_ms = timeout_ms;
-        entry.role = .{ .dialer = dialer };
-        entry.selected = null;
-        entry.fin_seen = false;
-        entry.finishing_selected = false;
-        entry.inbox = .{};
-        entry.outbox = .{};
-        entry.outbox.queue(hello, false);
+        negotiation.control = control;
+        negotiation.stream = stream;
+        negotiation.started_ms = now.millis();
+        negotiation.timeout_ms = timeout_ms;
+        negotiation.role = .{ .dialer = dialer };
+        negotiation.selected = null;
+        negotiation.fin_seen = false;
+        negotiation.finishing_selected = false;
+        negotiation.inbox = .{};
+        negotiation.outbox = .{};
+        negotiation.outbox.queue(hello, false);
         self.begin(index);
-        assert(entry.outbox.bytes.len == hello.len);
+        assert(negotiation.outbox.bytes.len == hello.len);
         return stream;
     }
 
@@ -195,130 +226,118 @@ pub const Negotiator = struct {
         stream: StreamHandle,
         now: types.Now,
     ) Error!void {
-        if (self.entries.len > self.shared_capacity) {
-            const first = @as(usize, self.shared_capacity) + @as(usize, stream.conn.index) * self.inbound_per_connection_max;
-            if (first >= self.entries.len) return error.InvalidLimits;
-            for (first..first + self.inbound_per_connection_max) |index| {
-                if (self.entries[index].state != .free) continue;
-                self.initInbound(engine, index, stream, now);
-                return;
-            }
-            return error.NegotiationTableFull;
+        const first = @as(usize, self.outbound_max) + @as(usize, stream.conn.index) * self.inbound_per_connection_max;
+        if (first >= self.negotiations.len) return error.InvalidLimits;
+        for (first..first + self.inbound_per_connection_max) |index| {
+            if (self.negotiations[index].state != .free) continue;
+            self.initInbound(engine, index, stream, now);
+            return;
         }
-        var inbound: usize = 0;
-        var connection_inbound: usize = 0;
-        for (self.entries) |*entry| {
-            if (entry.state == .free or entry.role != .listener) continue;
-            inbound += 1;
-            if (std.meta.eql(entry.stream.conn, stream.conn)) connection_inbound += 1;
-        }
-        if (inbound >= self.entries.len - self.outbound_reserved or connection_inbound >= self.inbound_per_connection_max)
-            return error.NegotiationTableFull;
-        const index = self.claim(false) orelse return error.NegotiationTableFull;
-        self.initInbound(engine, index, stream, now);
+        return error.NegotiationTableFull;
     }
 
     fn initInbound(self: *Negotiator, engine: *Engine, index: usize, stream: StreamHandle, now: types.Now) void {
-        const entry = &self.entries[index];
-        assert(entry.state == .free);
-        // A stale handle has no events to route; its entry fails on the first read.
+        const negotiation = &self.negotiations[index];
+        assert(negotiation.state == .free);
+        // A stale handle has no events to route; its negotiation fails on the first read.
         engine.bindStream(stream, routeOf(index)) catch {};
-        entry.stream = stream;
-        entry.started_ms = now.millis();
-        entry.timeout_ms = negotiate_timeout_ms;
-        entry.control = false;
-        entry.role = .{ .listener = .{} };
-        entry.selected = null;
-        entry.fin_seen = false;
-        entry.finishing_selected = false;
-        entry.inbox = .{};
-        entry.outbox = .{};
+        negotiation.stream = stream;
+        negotiation.started_ms = now.millis();
+        negotiation.timeout_ms = negotiate_timeout_ms;
+        negotiation.control = false;
+        negotiation.role = .{ .listener = .{} };
+        negotiation.selected = null;
+        negotiation.fin_seen = false;
+        negotiation.finishing_selected = false;
+        negotiation.inbox = .{};
+        negotiation.outbox = .{};
         self.begin(index);
     }
 
     fn begin(self: *Negotiator, index: usize) void {
-        const entry = &self.entries[index];
-        assert(!entry.ready_link.linked and !entry.outcome_link.linked);
-        entry.state = .negotiating;
-        self.timeouts.set(@intCast(index), entry.started_ms +| entry.timeout_ms);
+        const negotiation = &self.negotiations[index];
+        assert(!negotiation.ready_link.linked and !negotiation.outcome_link.linked);
+        negotiation.state = .negotiating;
+        self.timeouts.set(@intCast(index), negotiation.started_ms +| negotiation.timeout_ms);
         self.markReady(index);
     }
 
     fn markReady(self: *Negotiator, index: usize) void {
-        assert(self.entries[index].state == .negotiating);
-        _ = self.ready.insert(self.entries, "ready_link", @intCast(index));
+        assert(self.negotiations[index].state == .negotiating);
+        _ = self.ready.insert(self.negotiations, "ready_link", @intCast(index));
     }
 
     /// Records an outcome for delivery. A pending outcome may be replaced by a later failure.
     fn settle(self: *Negotiator, index: usize, result: Outcome.Result) void {
-        const entry = &self.entries[index];
-        assert(entry.state == .negotiating or entry.state == .pending);
-        if (entry.ready_link.linked) self.ready.remove(self.entries, "ready_link", @intCast(index));
+        const negotiation = &self.negotiations[index];
+        assert(negotiation.state == .negotiating or negotiation.state == .pending);
+        if (negotiation.ready_link.linked) self.ready.remove(self.negotiations, "ready_link", @intCast(index));
         self.timeouts.clear(@intCast(index));
-        entry.pending_result = result;
-        if (entry.state == .negotiating) self.pending.append(self.entries, "outcome_link", @intCast(index));
-        entry.state = .pending;
+        negotiation.pending_result = result;
+        if (negotiation.state == .negotiating) self.pending.append(self.negotiations, "outcome_link", @intCast(index));
+        negotiation.state = .pending;
     }
 
     fn release(self: *Negotiator, index: usize) void {
-        const entry = &self.entries[index];
-        if (entry.state != .free) self.release_revision += 1;
-        if (entry.ready_link.linked) self.ready.remove(self.entries, "ready_link", @intCast(index));
-        switch (entry.state) {
-            .pending => self.pending.remove(self.entries, "outcome_link", @intCast(index)),
-            .reported => self.reported.remove(self.entries, "outcome_link", @intCast(index)),
+        const negotiation = &self.negotiations[index];
+        if (negotiation.state != .free) self.release_revision += 1;
+        if (negotiation.ready_link.linked) self.ready.remove(self.negotiations, "ready_link", @intCast(index));
+        switch (negotiation.state) {
+            .pending => self.pending.remove(self.negotiations, "outcome_link", @intCast(index)),
+            .reported => self.reported.remove(self.negotiations, "outcome_link", @intCast(index)),
             .negotiating, .free => {},
         }
         self.timeouts.clear(@intCast(index));
-        entry.state = .free;
+        negotiation.state = .free;
     }
 
-    /// A routed stream event for the entry at `row`. An event for a stream the entry no longer
-    /// holds is dropped.
-    pub fn streamReady(self: *Negotiator, row: u24, stream: StreamHandle) void {
-        if (row >= self.entries.len) return;
-        const entry = &self.entries[row];
-        if (entry.state != .negotiating or !std.meta.eql(entry.stream, stream)) return;
-        self.markReady(row);
+    /// Handles a stream event routed to `negotiations[index]`. The event is dropped if that item no
+    /// longer holds the stream.
+    pub fn streamReady(self: *Negotiator, index: u24, stream: StreamHandle) void {
+        if (index >= self.negotiations.len) return;
+        const negotiation = &self.negotiations[index];
+        if (negotiation.state != .negotiating or !std.meta.eql(negotiation.stream, stream)) return;
+        self.markReady(index);
     }
 
-    /// Output pressure alone is ready only when the host supplies outcome capacity. O(1).
     pub fn schedule(self: *const Negotiator, outcome_capacity: usize) types.Schedule {
         return .{
             .runnable = self.ready.len > 0 or self.reported.len > 0 or
+                // With no room for outcomes, `pump` cannot deliver any and the caller would spin.
                 (self.pending.len > 0 and outcome_capacity > 0),
             .deadline = time.optionalMilliseconds(if (self.timeouts.peek()) |top| top.deadline else null),
         };
     }
 
-    /// Retains a selected listener's existing row until a bounded final response and FIN are queued.
+    /// Keeps a selected listener's negotiation open until a bounded final response and FIN are queued.
     /// Call before releasing the outcome borrow; `bytes` are copied and may be stack-owned.
     pub fn finishSelected(self: *Negotiator, engine: *Engine, stream: StreamHandle, bytes: []const u8, now: types.Now) bool {
         if (bytes.len > outbox_capacity) return false;
-        var row = self.reported.head;
-        while (row != index_list.none) : (row = self.entries[row].outcome_link.next) {
-            const entry = &self.entries[row];
-            if (!std.meta.eql(entry.stream, stream)) continue;
-            if (entry.role != .listener or entry.pending_result != .ready) return false;
-            engine.bindStream(stream, routeOf(row)) catch return false;
-            self.reported.remove(self.entries, "outcome_link", row);
-            @memcpy(entry.out_buffer[0..bytes.len], bytes);
-            entry.outbox.queue(entry.out_buffer[0..bytes.len], true);
-            entry.finishing_selected = true;
-            entry.started_ms = now.millis();
-            self.begin(row);
+        var index = self.reported.head;
+        while (index != index_list.none) : (index = self.negotiations[index].outcome_link.next) {
+            const negotiation = &self.negotiations[index];
+            if (!std.meta.eql(negotiation.stream, stream)) continue;
+            if (negotiation.role != .listener or negotiation.pending_result != .ready) return false;
+            engine.bindStream(stream, routeOf(index)) catch return false;
+            self.reported.remove(self.negotiations, "outcome_link", index);
+            @memcpy(negotiation.out_buffer[0..bytes.len], bytes);
+            negotiation.outbox.queue(negotiation.out_buffer[0..bytes.len], true);
+            negotiation.finishing_selected = true;
+            negotiation.started_ms = now.millis();
+            self.begin(index);
             return true;
         }
         return false;
     }
 
-    /// Ends the leftover borrows of every delivered outcome, freeing their entries.
+    /// Ends the leftover borrows of every delivered outcome, freeing their negotiations.
     pub fn releaseReported(self: *Negotiator) void {
         var released: usize = 0;
-        while (self.reported.pop(self.entries, "outcome_link")) |row| : (released += 1) {
-            assert(released < self.entries.len);
-            assert(self.entries[row].state == .reported);
-            self.entries[row].state = .free;
+        while (self.reported.pop(self.negotiations, "outcome_link")) |index| : (released += 1) {
+            assert(released < self.negotiations.len);
+            assert(self.negotiations[index].state == .reported);
+            self.negotiations[index].state = .free;
+            self.release_revision += 1;
         }
     }
 
@@ -331,35 +350,35 @@ pub const Negotiator = struct {
     ) usize {
         assert(supported.len <= supported_max);
         self.releaseReported();
-        // An expired entry fails on its next advance.
+        // An expired negotiation fails on its next advance.
         var expired: usize = 0;
-        while (self.timeouts.popDue(now.millis())) |row| : (expired += 1) {
-            assert(expired < self.entries.len);
-            self.markReady(row);
+        while (self.timeouts.popDue(now.millis())) |index| : (expired += 1) {
+            assert(expired < self.negotiations.len);
+            self.markReady(index);
         }
-        // Entries re-marked while serviced wait for the next pump.
+        // Negotiations re-marked while serviced wait for the next pump.
         const serviced = self.ready.len;
         for (0..serviced) |_| {
-            const index = self.ready.pop(self.entries, "ready_link").?;
-            self.visits +|= 1;
+            const index = self.ready.pop(self.negotiations, "ready_link").?;
+            self.visits += 1;
             if (self.advance(engine, index, now, supported)) |outcome| self.settle(index, outcome.result);
         }
         var count: usize = 0;
         while (count < outcomes.len) : (count += 1) {
-            const index = self.pending.pop(self.entries, "outcome_link") orelse break;
-            const entry = &self.entries[index];
-            assert(entry.state == .pending);
+            const index = self.pending.pop(self.negotiations, "outcome_link") orelse break;
+            const negotiation = &self.negotiations[index];
+            assert(negotiation.state == .pending);
             outcomes[count] = .{
-                .stream = entry.stream,
-                .direction = direction(entry),
-                .protocol_index = switch (entry.role) {
-                    .dialer => entry.candidates[entry.candidate].index,
-                    .listener => entry.selected,
+                .stream = negotiation.stream,
+                .direction = direction(negotiation),
+                .protocol_index = switch (negotiation.role) {
+                    .dialer => negotiation.candidates[negotiation.candidate].index,
+                    .listener => negotiation.selected,
                 },
-                .result = entry.pending_result,
+                .result = negotiation.pending_result,
             };
-            entry.state = .reported;
-            self.reported.append(self.entries, "outcome_link", index);
+            negotiation.state = .reported;
+            self.reported.append(self.negotiations, "outcome_link", index);
         }
         assert(count <= outcomes.len);
         if (@import("builtin").is_test) self.checkInvariants(engine, now);
@@ -367,23 +386,23 @@ pub const Negotiator = struct {
     }
 
     pub fn connectionClosed(self: *Negotiator, engine: *Engine, conn: Handle) void {
-        for (self.entries, 0..) |*entry, index| {
-            if (entry.state != .negotiating and entry.state != .pending) continue;
-            if (!std.meta.eql(entry.stream.conn, conn)) continue;
-            if (entry.finishing_selected) {
-                engine.closeStream(entry.stream, types.app_error_negotiation_failed);
+        for (self.negotiations, 0..) |*negotiation, index| {
+            if (negotiation.state != .negotiating and negotiation.state != .pending) continue;
+            if (!std.meta.eql(negotiation.stream.conn, conn)) continue;
+            if (negotiation.finishing_selected) {
+                engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
                 self.release(index);
-            } else self.settle(index, fail(engine, entry, .stream_closed).result);
+            } else self.settle(index, fail(engine, negotiation, .stream_closed).result);
         }
     }
 
     pub fn cancel(self: *Negotiator, engine: *Engine, stream: StreamHandle) void {
         const bound = engine.route(stream);
         if (bound != null and bound.?.owner == .negotiation) {
-            const row = bound.?.row;
-            if (row < self.entries.len and self.entries[row].state != .free and std.meta.eql(self.entries[row].stream, stream)) self.release(row);
-        } else for (self.entries, 0..) |*entry, index| {
-            if (entry.state == .free or !std.meta.eql(entry.stream, stream)) continue;
+            const index = bound.?.row;
+            if (index < self.negotiations.len and self.negotiations[index].state != .free and std.meta.eql(self.negotiations[index].stream, stream)) self.release(index);
+        } else for (self.negotiations, 0..) |*negotiation, index| {
+            if (negotiation.state == .free or !std.meta.eql(negotiation.stream, stream)) continue;
             self.release(index);
         }
         engine.closeStream(stream, types.app_error_negotiation_failed);
@@ -391,105 +410,105 @@ pub const Negotiator = struct {
 
     /// Cancels current negotiations and ends outcome borrows. Future admission remains enabled.
     pub fn cancelAll(self: *Negotiator, engine: *Engine) void {
-        for (self.entries, 0..) |*entry, index| {
-            if (entry.state == .free) continue;
-            engine.closeStream(entry.stream, types.app_error_negotiation_failed);
+        for (self.negotiations, 0..) |*negotiation, index| {
+            if (negotiation.state == .free) continue;
+            engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
             self.release(index);
         }
     }
 
-    fn claim(self: *Negotiator, control: bool) ?usize {
+    fn findFreeOutbound(self: *Negotiator, control: bool) ?usize {
         if (!control and self.outbound_control_reserved > 0) {
             var ordinary: usize = 0;
-            for (self.entries[0..self.shared_capacity]) |*entry| {
-                if (entry.state != .free and !entry.control) ordinary += 1;
+            for (self.negotiations[0..self.outbound_max]) |*negotiation| {
+                if (negotiation.state != .free and !negotiation.control) ordinary += 1;
             }
-            if (ordinary >= self.shared_capacity - self.outbound_control_reserved) return null;
+            if (ordinary >= self.outbound_max - self.outbound_control_reserved) return null;
         }
-        for (self.entries[0..self.shared_capacity], 0..) |*entry, index| {
-            if (entry.state == .free) return index;
+        for (self.negotiations[0..self.outbound_max], 0..) |*negotiation, index| {
+            if (negotiation.state == .free) return index;
         }
         return null;
     }
 
-    /// Returns an outcome when negotiation ended. An entry that can progress without a new
+    /// Returns an outcome when negotiation ended. One that can progress without a new
     /// stream event goes back on `ready`.
     fn advance(self: *Negotiator, engine: *Engine, index: usize, now: types.Now, supported: []const Protocol) ?Outcome {
-        const entry = &self.entries[index];
-        assert(entry.state == .negotiating);
-        if (entry.finishing_selected) {
+        const negotiation = &self.negotiations[index];
+        assert(negotiation.state == .negotiating);
+        if (negotiation.finishing_selected) {
             self.finishSelectedWrite(engine, index, now);
             return null;
         }
-        const waited_ms = now.millis() -| entry.started_ms;
-        if (waited_ms >= entry.timeout_ms) return fail(engine, entry, .timeout);
-        const flushed = entry.outbox.pump(engine, entry.stream) catch |err|
-            return failStream(engine, entry, err);
+        const waited_ms = now.millis() -| negotiation.started_ms;
+        if (waited_ms >= negotiation.timeout_ms) return fail(engine, negotiation, .timeout);
+        const flushed = negotiation.outbox.pump(engine, negotiation.stream) catch |err|
+            return failStream(engine, negotiation, err);
         if (flushed != .done) {
             if (flushed == .yielded) self.markReady(index);
             return null;
         }
-        if (entry.selected != null) return readyOutcome(entry);
-        if (entry.inbox.free() == 0) return fail(engine, entry, .overflow);
-        const read = entry.inbox.fill(engine, entry.stream) catch |err|
-            return failStream(engine, entry, err);
-        if (entry.inbox.len == 0 and !read.fin) return null;
-        if (read.fin) entry.fin_seen = true;
+        if (negotiation.selected != null) return readyOutcome(negotiation);
+        if (negotiation.inbox.free() == 0) return fail(engine, negotiation, .overflow);
+        const read = negotiation.inbox.fill(engine, negotiation.stream) catch |err|
+            return failStream(engine, negotiation, err);
+        if (negotiation.inbox.len == 0 and !read.fin) return null;
+        if (read.fin) negotiation.fin_seen = true;
         var again = read.len > 0;
-        switch (entry.role) {
+        switch (negotiation.role) {
             .dialer => |*dialer| {
-                const outcome = dialer.feed(entry.inbox.slice()) catch
-                    return fail(engine, entry, .malformed);
-                entry.inbox.drop(outcome.consumed);
+                const outcome = dialer.feed(negotiation.inbox.slice()) catch
+                    return fail(engine, negotiation, .malformed);
+                negotiation.inbox.drop(outcome.consumed);
                 switch (outcome.status) {
-                    .accepted => return readyOutcome(entry),
+                    .accepted => return readyOutcome(negotiation),
                     .rejected => {
-                        if (!entry.fin_seen and entry.candidate + 1 < entry.candidates_len) {
-                            if (proposeNext(engine, entry, dialer)) |failed| return failed;
+                        if (!negotiation.fin_seen and negotiation.candidate + 1 < negotiation.candidates_len) {
+                            if (proposeNext(engine, negotiation, dialer)) |failed| return failed;
                             self.markReady(index);
                             return null;
                         }
-                        engine.closeStream(entry.stream, types.app_error_negotiation_failed);
-                        return .{ .stream = entry.stream, .result = .rejected };
+                        engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
+                        return .{ .stream = negotiation.stream, .result = .rejected };
                     },
                     .pending => {},
                 }
             },
             .listener => |*listener| {
-                const outcome = listener.feed(entry.inbox.slice(), supported, &entry.out_buffer) catch
-                    return fail(engine, entry, .malformed);
-                entry.inbox.drop(outcome.consumed);
+                const outcome = listener.feed(negotiation.inbox.slice(), supported, &negotiation.out_buffer) catch
+                    return fail(engine, negotiation, .malformed);
+                negotiation.inbox.drop(outcome.consumed);
                 if (outcome.write.len > 0) {
-                    entry.outbox.queue(outcome.write, false);
+                    negotiation.outbox.queue(outcome.write, false);
                     again = true;
                 }
                 switch (outcome.status) {
                     .selected => |selected| {
-                        entry.selected = selected;
-                        const replied = entry.outbox.pump(engine, entry.stream) catch |err|
-                            return failStream(engine, entry, err);
+                        negotiation.selected = selected;
+                        const replied = negotiation.outbox.pump(engine, negotiation.stream) catch |err|
+                            return failStream(engine, negotiation, err);
                         if (replied == .yielded) self.markReady(index);
-                        return if (replied == .done) readyOutcome(entry) else null;
+                        return if (replied == .done) readyOutcome(negotiation) else null;
                     },
-                    .failed => return fail(engine, entry, .exhausted),
+                    .failed => return fail(engine, negotiation, .exhausted),
                     .pending => {},
                 }
             },
         }
-        if (read.fin) return fail(engine, entry, .stream_closed);
+        if (read.fin) return fail(engine, negotiation, .stream_closed);
         if (again) self.markReady(index);
         return null;
     }
 
     fn finishSelectedWrite(self: *Negotiator, engine: *Engine, index: usize, now: types.Now) void {
-        const entry = &self.entries[index];
-        if (now.millis() -| entry.started_ms >= entry.timeout_ms) {
-            engine.closeStream(entry.stream, types.app_error_negotiation_failed);
+        const negotiation = &self.negotiations[index];
+        if (now.millis() -| negotiation.started_ms >= negotiation.timeout_ms) {
+            engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
             self.release(index);
             return;
         }
-        const progress = entry.outbox.pump(engine, entry.stream) catch {
-            engine.closeStream(entry.stream, types.app_error_negotiation_failed);
+        const progress = negotiation.outbox.pump(engine, negotiation.stream) catch {
+            engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
             self.release(index);
             return;
         };
@@ -497,37 +516,37 @@ pub const Negotiator = struct {
             .blocked => {},
             .yielded => self.markReady(index),
             .done => {
-                engine.shutdown(entry.stream, .read, 0);
+                engine.shutdown(negotiation.stream, .read, 0);
                 self.release(index);
             },
         }
     }
 
-    /// Test builds check, after every pump, that the lists and the heap match the entry states,
-    /// that no entry with work is off `ready`, and that each live stream routes to its entry.
+    /// Test builds check, after every pump, that the lists and the heap match the negotiation states,
+    /// that none with work is off `ready`, and that each live stream routes to its negotiation.
     fn checkInvariants(self: *const Negotiator, engine: *const Engine, now: types.Now) void {
         var marked: usize = 0;
         var outcomes: usize = 0;
-        for (self.entries, 0..) |*entry, index| {
-            marked += @intFromBool(entry.ready_link.linked);
-            outcomes += @intFromBool(entry.outcome_link.linked);
-            assert(!entry.ready_link.linked or entry.state == .negotiating);
-            assert(entry.outcome_link.linked == (entry.state == .pending or entry.state == .reported));
+        for (self.negotiations, 0..) |*negotiation, index| {
+            marked += @intFromBool(negotiation.ready_link.linked);
+            outcomes += @intFromBool(negotiation.outcome_link.linked);
+            assert(!negotiation.ready_link.linked or negotiation.state == .negotiating);
+            assert(negotiation.outcome_link.linked == (negotiation.state == .pending or negotiation.state == .reported));
             const key = self.timeouts.get(@intCast(index));
-            if (entry.state != .negotiating) {
+            if (negotiation.state != .negotiating) {
                 assert(key == null);
                 continue;
             }
-            assert(key.? == entry.started_ms +| entry.timeout_ms);
-            // An expired entry is serviced by the pump that sees its key due.
-            assert(key.? > now.millis() or entry.ready_link.linked);
-            const bound = engine.route(entry.stream) orelse continue;
+            assert(key.? == negotiation.started_ms +| negotiation.timeout_ms);
+            // An expired negotiation is serviced by the pump that sees its key due.
+            assert(key.? > now.millis() or negotiation.ready_link.linked);
+            const bound = engine.route(negotiation.stream) orelse continue;
             assert(bound.owner == .negotiation and bound.row == index);
-            if (entry.ready_link.linked) continue;
-            const stream = engine.streamWaits(entry.stream) orelse continue;
-            if (!entry.outbox.idle()) {
+            if (negotiation.ready_link.linked) continue;
+            const stream = engine.streamWaits(negotiation.stream) orelse continue;
+            if (!negotiation.outbox.idle()) {
                 assert(stream.write_waiting);
-            } else if (entry.selected == null) assert(!stream.read_open);
+            } else if (negotiation.selected == null) assert(!stream.read_open);
         }
         assert(marked == self.ready.len);
         assert(outcomes == self.pending.len + self.reported.len);
@@ -538,51 +557,52 @@ pub const Negotiator = struct {
     }
 
     /// Returns a failure when the next proposal cannot be encoded.
-    fn proposeNext(engine: *Engine, entry: *Entry, dialer: *multistream.Dialer) ?Outcome {
-        assert(entry.candidate + 1 < entry.candidates_len);
-        entry.candidate += 1;
+    fn proposeNext(engine: *Engine, negotiation: *Negotiation, dialer: *multistream.Dialer) ?Outcome {
+        assert(negotiation.candidate + 1 < negotiation.candidates_len);
+        negotiation.candidate += 1;
         dialer.* = .{
-            .protocol = entry.candidates[entry.candidate].id,
+            .protocol = negotiation.candidates[negotiation.candidate].id,
             .header_seen = true,
         };
-        const proposal = multistream.encodeMessage(dialer.protocol, &entry.out_buffer) catch
-            return fail(engine, entry, .transport);
-        entry.outbox.queue(proposal, false);
+        const proposal = multistream.encodeMessage(dialer.protocol, &negotiation.out_buffer) catch
+            return fail(engine, negotiation, .transport);
+        negotiation.outbox.queue(proposal, false);
         return null;
     }
 
-    fn direction(entry: *const Entry) types.Direction {
-        return switch (entry.role) {
+    fn direction(negotiation: *const Negotiation) types.Direction {
+        return switch (negotiation.role) {
             .dialer => .outbound,
             .listener => .inbound,
         };
     }
 
-    fn readyOutcome(entry: *const Entry) Outcome {
-        assert(entry.outbox.idle());
-        return .{ .stream = entry.stream, .result = .{ .ready = .{
-            .leftover = entry.inbox.slice(),
-            .fin = entry.fin_seen,
+    fn readyOutcome(negotiation: *const Negotiation) Outcome {
+        assert(negotiation.outbox.idle());
+        return .{ .stream = negotiation.stream, .result = .{ .ready = .{
+            .leftover = negotiation.inbox.slice(),
+            .fin = negotiation.fin_seen,
         } } };
     }
 
-    fn fail(engine: *Engine, entry: *const Entry, failure: Failure) Outcome {
-        engine.closeStream(entry.stream, types.app_error_negotiation_failed);
-        return .{ .stream = entry.stream, .result = .{ .failed = failure } };
+    fn fail(engine: *Engine, negotiation: *const Negotiation, failure: Failure) Outcome {
+        engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
+        return .{ .stream = negotiation.stream, .result = .{ .failed = failure } };
     }
 
-    fn failStream(engine: *Engine, entry: *const Entry, err: StreamError) Outcome {
+    fn failStream(engine: *Engine, negotiation: *const Negotiation, err: StreamError) Outcome {
         const failure: Failure = switch (err) {
             error.StaleHandle, error.UnknownStream, error.StreamStopped => .stream_closed,
             else => .transport,
         };
-        return fail(engine, entry, failure);
+        return fail(engine, negotiation, failure);
     }
 
     comptime {
-        assert(@sizeOf(Entry) <= 1_536);
+        // Memory budget per item, not a wire limit.
+        assert(@sizeOf(Negotiation) <= 1_536);
         assert(supported_max < std.math.maxInt(u8));
-        assert(negotiations_max_default <= negotiations_max_ceiling);
+        assert(outbound_max_default <= outbound_max_ceiling);
         assert(2 * multistream.message_length_max <= outbox_capacity);
     }
 };

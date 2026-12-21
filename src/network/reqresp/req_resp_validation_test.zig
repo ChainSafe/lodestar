@@ -180,5 +180,5 @@ test "reqresp validates all timeout durations before stream admission" {
             try std.testing.expectError(error.InvalidRequestOptions, setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .status_v1, &request, &sink, .{ .timeouts = policy }, setup.shared.pair.now));
         }
     }
-    try std.testing.expectEqual(@as(usize, 0), setup.shared.client.router.negotiator.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.shared.client.router.negotiator.negotiatingCount());
 }
