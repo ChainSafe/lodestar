@@ -16,6 +16,8 @@ import {
 } from "./types.js";
 
 const DROP_REASONS: DropReason[] = ["queue_full", "record_invalid", "export_rejected", "export_failed", "shutdown"];
+/** The wall clock resolution the contexts declare, that of `Date.now()` */
+const WALL_RESOLUTION_NS = 1_000_000n;
 /** The pending summaries a process tracks at once, which the `cl` contract bounds and shares */
 const MAX_PENDING_SUMMARIES = 4096;
 
@@ -73,10 +75,15 @@ export class TelemetrySession {
   /**
    * A reading of both clocks taken on another thread of the process, which shares them: the wall
    * clock in nanoseconds and `process.hrtime.bigint()`, read together where the observation was
-   * made.
+   * made. The wall clock is floored to the resolution of `now()`, so that points order alike on
+   * both clocks.
    */
   pointAt(wallNs: bigint, hrtimeNs: bigint): TimePoint {
-    return {process_id: this.processId, unix_ns: String(wallNs), mono_ns: String(hrtimeNs - this.originMonoNs)};
+    return {
+      process_id: this.processId,
+      unix_ns: String(wallNs - (wallNs % WALL_RESOLUTION_NS)),
+      mono_ns: String(hrtimeNs - this.originMonoNs),
+    };
   }
 
   pointOf(reading: ClockReading): TimePoint {

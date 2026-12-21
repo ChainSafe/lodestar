@@ -335,6 +335,34 @@ describe("Orbit beacon node events", () => {
     });
   });
 
+  it("floors the wall clock of native points to the declared resolution, so that it orders as the monotonic one", () => {
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const input = BlockInputNoData.createFromBlock({
+      block,
+      blockRootHex: root,
+      forkName: ForkName.izar,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+    });
+    const millisecondNs = BigInt(Date.now()) * 1_000_000n;
+    const monotonicNs = process.hrtime.bigint();
+    const started = {wallNs: millisecondNs + 1n, monotonicNs};
+    const finished = {wallNs: millisecondNs + 999_999n, monotonicNs: monotonicNs + 1000n};
+    orbit
+      .verifications([input], null)
+      .get(input)
+      ?.close("valid", {inputSignatures: 1, freshVerifications: 1, started, finished});
+    const data = records.find((r) => r.event_name === OrbitEvent.blockVerification)?.data as {
+      started: {unix_ns: string};
+      finished: {unix_ns: string};
+      closed: {at: {unix_ns: string}};
+    };
+    expect([data.started.unix_ns, data.finished.unix_ns]).toEqual([String(millisecondNs), String(millisecondNs)]);
+    expect(BigInt(data.finished.unix_ns) <= BigInt(data.closed.at.unix_ns)).toBe(true);
+  });
+
   it("links only the causal CL attempt and takes the signature phase of a block attempt from the native stats", async () => {
     const chain = getMockedBeaconChain({config});
     Object.defineProperty(chain, "serializedCache", {value: new SerializedCache()});
