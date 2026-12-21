@@ -39,27 +39,13 @@ pub const RejectReason = enum {
 
 /// Returns the log2 XOR distance, which is 0 for equal IDs and 256 when the top bits differ.
 pub fn logDistance(left: *const NodeId, right: *const NodeId) u16 {
-    for (left, right, 0..) |left_byte, right_byte, index| {
-        const difference = left_byte ^ right_byte;
-        if (difference == 0) continue;
-        const leading: u16 = @intCast(@clz(difference));
-        return @intCast(256 - index * 8 - leading);
-    }
-    return 0;
+    return 256 - @as(u16, @clz(std.mem.readInt(u256, left, .big) ^ std.mem.readInt(u256, right, .big)));
 }
 
 /// Returns true when `left` is strictly closer to `target` than `right`.
-pub fn xorCloser(
-    left: *const NodeId,
-    right: *const NodeId,
-    target: *const NodeId,
-) bool {
-    for (left, right, target) |left_byte, right_byte, target_byte| {
-        const left_distance = left_byte ^ target_byte;
-        const right_distance = right_byte ^ target_byte;
-        if (left_distance != right_distance) return left_distance < right_distance;
-    }
-    return false;
+pub fn xorCloser(left: *const NodeId, right: *const NodeId, target: *const NodeId) bool {
+    const target_value = std.mem.readInt(u256, target, .big);
+    return std.mem.readInt(u256, left, .big) ^ target_value < std.mem.readInt(u256, right, .big) ^ target_value;
 }
 
 /// Keeps `out[0..length]` ordered by XOR distance to `target`, dropping the farthest when full.

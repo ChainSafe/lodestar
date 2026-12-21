@@ -58,7 +58,7 @@ const Network = struct {
         switch (accepted.event) {
             .request => |request| {
                 var response: OutboundResponse = undefined;
-                try self.nodes[recipient].prepareResponse(&request, &response);
+                self.nodes[recipient].prepareResponse(&request, &response);
                 try std.testing.expectEqual(@as(u8, 1), response.packetCount());
                 out.length = try self.nodes[recipient].encodeResponsePacket(&out.bytes, &response, 0, now_ms);
             },

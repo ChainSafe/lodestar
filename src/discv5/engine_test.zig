@@ -106,7 +106,7 @@ const Pair = struct {
         request: *const Engine.AuthenticatedRequest,
     ) !void {
         var response: OutboundResponse = undefined;
-        try self.node_b.prepareResponse(request, &response);
+        self.node_b.prepareResponse(request, &response);
         try std.testing.expectEqual(@as(u8, 1), response.packetCount());
         const length = try self.node_b.encodeResponsePacket(
             &self.b_to_a,
@@ -140,7 +140,7 @@ const Pair = struct {
 
         var records: [2]enr.Record = undefined;
         const distance = types.logDistance(&self.record_a.node_id, &self.record_b.node_id);
-        const selected = try self.node_a.routing.findNodes(self.node_a.localRecord(), self.address_b, &.{ 0, distance }, &records);
+        const selected = self.node_a.routing.findNodes(self.node_a.localRecord(), self.address_b, &.{ 0, distance }, &records);
         try std.testing.expectEqual(@as(usize, 2), selected.len);
         try std.testing.expectEqual(self.record_a.node_id, selected[0].node_id);
         try std.testing.expectEqual(self.record_b.node_id, selected[1].node_id);
@@ -275,7 +275,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     try std.testing.expectEqual(.incoming, incoming.direction);
     var records: [1]enr.Record = undefined;
     const distance = types.logDistance(&pair.record_b.node_id, &pair.record_a.node_id);
-    try std.testing.expectEqual(@as(usize, 0), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 0), pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records).len);
     try pair.completePong(recovery.started, &request);
 
     // Pinging back verifies liveness, not independent outgoing selection.
@@ -285,7 +285,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expectEqual(@as(?u64, 7), pair.node_a.routing.get(&pair.record_b.node_id).?.last_verified_ms);
     var response: OutboundResponse = undefined;
-    try pair.node_a.prepareResponse(&received.accepted.event.request, &response);
+    pair.node_a.prepareResponse(&received.accepted.event.request, &response);
     try std.testing.expectEqual(@as(u8, 1), response.packetCount());
     const length = try pair.node_a.encodeResponsePacket(&pair.a_to_b, &response, 0, 10);
     const completed = try pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 11, &pair.scratch_b, &pair.b_to_a);
@@ -293,7 +293,7 @@ test "inbound authentication retains contacts without verifying liveness or chan
     const verified = pair.node_b.routing.get(&pair.record_a.node_id).?.*;
     try std.testing.expectEqual(@as(?u64, 11), verified.last_verified_ms);
     try std.testing.expectEqual(.incoming, verified.direction);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.routing.findNodes(pair.node_b.localRecord(), pair.address_a, &.{distance}, &records).len);
 }
 
 test "paired engines recover a session and complete one call without queues" {
@@ -327,7 +327,7 @@ test "paired engines return the local record for FINDNODE distance zero" {
     const received = try pair.node_a.receive(pair.b_to_a[0..started.packet_length], pair.address_b, 9, &pair.scratch_a, &pair.a_to_b);
     try std.testing.expect(received.accepted.event == .request);
     var response: OutboundResponse = undefined;
-    try pair.node_a.prepareResponse(
+    pair.node_a.prepareResponse(
         &received.accepted.event.request,
         &response,
     );
@@ -372,7 +372,7 @@ test "paired engines answer FINDNODE after skipping invalid distances" {
         try std.testing.expect(received == .accepted);
         try std.testing.expectEqualSlices(u16, case.distances, received.accepted.event.request.message.find_node.distances);
         var response: OutboundResponse = undefined;
-        try pair.node_a.prepareResponse(&received.accepted.event.request, &response);
+        pair.node_a.prepareResponse(&received.accepted.event.request, &response);
         try std.testing.expectEqual(@as(u8, 1), response.packetCount());
         const length = try pair.node_a.encodeResponsePacket(&pair.a_to_b, &response, 0, 4);
         const completed = try pair.node_b.receive(pair.a_to_b[0..length], pair.address_a, 5, &pair.scratch_b, &pair.b_to_a);
@@ -941,7 +941,7 @@ test "receiver session expiry is recovered by a new handshake that completes the
     try std.testing.expect(received.accepted.event == .request);
     try std.testing.expect(pair.node_b.channel.sessions.hasSession(pair.peerA()));
     var response: OutboundResponse = undefined;
-    try pair.node_b.prepareResponse(&received.accepted.event.request, &response);
+    pair.node_b.prepareResponse(&received.accepted.event.request, &response);
     try std.testing.expectEqual(@as(u8, 1), response.packetCount());
     const length = try pair.node_b.encodeResponsePacket(&pair.b_to_a, &response, 0, 1_010);
     const completed = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 1_011, &pair.scratch_a, &pair.a_to_b);
@@ -994,7 +994,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const distance = types.logDistance(&pair.record_a.node_id, &pair.record_b.node_id);
     var records: [2]enr.Record = undefined;
     const requester = loopback(3, 9_009);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records).len);
 
     const ping_message = pair.ping(1);
     const started = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &ping_message, 2, &pair.a_to_b);
@@ -1006,7 +1006,7 @@ test "an authenticated request from a peer's other listed address keeps its entr
     const entry = pair.node_b.routing.get(&pair.record_a.node_id).?.*;
     try std.testing.expectEqual(pair.peerA(), entry.peer);
     try std.testing.expectEqual(@as(?u64, 1), entry.last_verified_ms);
-    try std.testing.expectEqual(@as(usize, 1), (try pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records)).len);
+    try std.testing.expectEqual(@as(usize, 1), pair.node_b.routing.findNodes(pair.node_b.localRecord(), requester, &.{distance}, &records).len);
 }
 
 test "receive completes recovery inline and resends the same challenge" {
@@ -1061,7 +1061,7 @@ test "receive completes recovery inline and resends the same challenge" {
     try std.testing.expect(authenticated.accepted.event == .request);
 
     var pending: OutboundResponse = undefined;
-    try pair.node_b.prepareResponse(&authenticated.accepted.event.request, &pending);
+    pair.node_b.prepareResponse(&authenticated.accepted.event.request, &pending);
     try std.testing.expectEqual(@as(u8, 1), pending.packetCount());
     const pong_len = try pair.node_b.encodeResponsePacket(&pair.b_to_a, &pending, 0, 6);
     const completed = try pair.node_a.receive(pair.b_to_a[0..pong_len], pair.address_b, 7, &pair.scratch_a, &pair.a_to_b);

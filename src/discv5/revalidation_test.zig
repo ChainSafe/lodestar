@@ -291,7 +291,7 @@ const Swarm = struct {
             switch (accepted.event) {
                 .none, .response, .failed => {},
                 .request => |*request| {
-                    try node.core.prepareResponse(request, &node.response);
+                    node.core.prepareResponse(request, &node.response);
                     for (0..node.response.packetCount()) |index| {
                         const length = try node.core.encodeResponsePacket(&out, &node.response, @intCast(index), self.now_ms);
                         self.reply(datagram, out[0..length]);
