@@ -17,6 +17,7 @@ import {
   ScannedSlotsTerminationReason,
 } from "../../chain/opPools/aggregatedAttestationPool.js";
 import {InsertOutcome} from "../../chain/opPools/types.js";
+import type {TelemetryHook} from "../../chain/pq/telemetry/guard.js";
 import type {DropReason, TelemetryEvent} from "../../chain/pq/telemetry/types.js";
 import {RegenCaller, RegenFnName} from "../../chain/regen/interface.js";
 import {ReprocessStatus} from "../../chain/reprocess.js";
@@ -506,6 +507,11 @@ export function createLodestarMetrics(
         name: "pq_measurement_export_rejected_submissions_total",
         help: "Total count of pq measurement record submissions a receiver rejected in a partial acknowledgement, announcements of a context again included. Overlaps pq_measurement_dropped_total",
         labelNames: ["event"],
+      }),
+      hookFailures: register.counter<{hook: TelemetryHook}>({
+        name: "pq_measurement_hook_failures_total",
+        help: "Total count of exceptions a pq measurement hook threw, each losing what the hook was observing",
+        labelNames: ["hook"],
       }),
       observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
         name: "pq_measurement_observation_losses_total",

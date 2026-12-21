@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {Logger} from "@lodestar/utils";
 import {PqTelemetryMetrics, UNKNOWN_EVENT} from "./exporter.js";
-import {TelemetryGuard} from "./guard.js";
+import {SESSION_HOOKS, TelemetryGuard, TelemetryHook} from "./guard.js";
 import {
   DropReason,
   PqPublishObserver,
@@ -26,7 +26,7 @@ export class TelemetrySession {
   readonly processId = randomUUID();
   private readonly originMonoNs = process.hrtime.bigint();
   private readonly exporter: PqTelemetryExporter;
-  private readonly hooks: TelemetryGuard;
+  private readonly hooks: TelemetryGuard<TelemetryHook>;
   private readonly closers: (() => void)[] = [];
   private eventSeq = 0;
   private refCount = 0;
@@ -38,7 +38,8 @@ export class TelemetrySession {
     readonly metrics: PqTelemetryMetrics | null,
     logger: Logger
   ) {
-    this.hooks = new TelemetryGuard(logger);
+    this.hooks = new TelemetryGuard<TelemetryHook>(logger, (hook) => metrics?.hookFailures.inc({hook}));
+    this.registerHooks(SESSION_HOOKS);
     this.exporter = createExporter(this.processId);
     metrics?.exportErrors.inc(0);
     metrics?.dropped.inc({event: UNKNOWN_EVENT, reason: "export_rejected"}, 0);
@@ -52,6 +53,11 @@ export class TelemetrySession {
       this.metrics?.rejectedSubmissions.inc({event}, 0);
       for (const reason of DROP_REASONS) this.metrics?.dropped.inc({event, reason}, 0);
     }
+  }
+
+  /** Makes the failure counters of `hooks` read zero before the first of them runs */
+  registerHooks(hooks: readonly TelemetryHook[]): void {
+    for (const hook of hooks) this.metrics?.hookFailures.inc({hook}, 0);
   }
 
   /** Now on both clocks, each read where this is called: the wall clock with its steps, to the millisecond */
@@ -114,12 +120,12 @@ export class TelemetrySession {
    * Runs a hook, which the code that is measured calls: what it throws is logged and goes no
    * further. Gives what `fn` returns, or undefined if it throws.
    */
-  guard<T>(hook: string, fn: () => T): T | undefined {
+  guard<T>(hook: TelemetryHook, fn: () => T): T | undefined {
     return this.hooks.run(hook, fn);
   }
 
   /** The observer `create` makes, kept from throwing into the publish it is told of: one of nothing if `create` throws */
-  publishObserver(hook: string, create: () => PqPublishObserver | undefined): PqPublishObserver {
+  publishObserver(hook: TelemetryHook, create: () => PqPublishObserver | undefined): PqPublishObserver {
     const observer = this.guard(hook, create);
     return {
       requested: (topic, data) => {

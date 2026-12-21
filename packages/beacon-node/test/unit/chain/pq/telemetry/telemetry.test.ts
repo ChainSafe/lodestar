@@ -24,7 +24,11 @@ const PROCESS_ID = "11111111-1111-4111-8111-111111111111";
 const ENV = {nodeId: "bn", serviceName: "lodestar-bn", protocol: "grpc" as const, resourceAttributes: {}, secrets: []};
 
 /** The counters of one exporter, of which only those that moved are given */
-function createCounters(): {metrics: PqTelemetryMetrics; moved: () => Record<string, number>} {
+function createCounters(): {
+  metrics: PqTelemetryMetrics;
+  counts: Map<string, number>;
+  moved: () => Record<string, number>;
+} {
   const counts = new Map<string, number>();
   const add = (key: string, value = 1): void => void counts.set(key, (counts.get(key) ?? 0) + value);
   return {
@@ -33,8 +37,10 @@ function createCounters(): {metrics: PqTelemetryMetrics; moved: () => Record<str
       dropped: {inc: ({event, reason}, value) => add(`dropped ${event} ${reason}`, value)},
       exportErrors: {inc: (value) => add("exportErrors", value)},
       rejectedSubmissions: {inc: ({event}, value) => add(`rejected ${event}`, value)},
+      hookFailures: {inc: ({hook}, value) => add(`hook failures ${hook}`, value)},
       observationLosses: {inc: ({event, reason}, value) => add(`lost ${event} ${reason}`, value)},
     },
+    counts,
     moved: () => Object.fromEntries(Array.from(counts).filter(([, value]) => value !== 0)),
   };
 }
@@ -268,6 +274,7 @@ it("reclaims OTLP capacity after synchronous SDK and batch exporter failures", a
     dropped: {inc: vi.fn()},
     exportErrors: {inc: vi.fn()},
     rejectedSubmissions: {inc: vi.fn()},
+    hookFailures: {inc: vi.fn()},
   };
   let exported = 0;
   let failBatch = true;
@@ -525,4 +532,26 @@ it("identifies the process by its own service.instance.id, and warns of a config
   expect(warn.mock.calls.map((call) => [call[0], call[1]])).toEqual([
     [expect.stringContaining("service.instance.id"), {processId: PROCESS_ID}],
   ]);
+});
+
+it("counts the failures of the hooks of the session from zero", async () => {
+  const {metrics, counts, moved} = createCounters();
+  const logger = testLogger();
+  vi.spyOn(logger, LogLevel.warn).mockImplementation(() => {});
+  const session = new TelemetrySession(
+    {nodeId: "bn", serviceName: "lodestar-bn"},
+    () => ({
+      export: () => {
+        throw Error("exporter broken");
+      },
+      close: async () => {},
+    }),
+    metrics,
+    logger
+  );
+  expect(counts.get("hook failures close")).toBe(0);
+  session.reannounce(getRecord(ClEvent.context, 0));
+  session.reannounce(getRecord(ClEvent.context, 0));
+  await session.close();
+  expect(moved()).toEqual({"hook failures reannounce": 2});
 });

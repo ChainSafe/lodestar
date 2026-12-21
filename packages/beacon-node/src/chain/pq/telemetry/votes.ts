@@ -4,6 +4,7 @@ import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {SingleAttestation, Slot, phase0, sszTypesFor} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
+import {VOTE_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
   ClEvent,
@@ -131,6 +132,7 @@ export class VoteTelemetry {
       ClEvent.attestationSubscription,
     ];
     session.registerEvents(events);
+    session.registerHooks(VOTE_HOOKS);
     for (const event of events) {
       for (const reason of LOSS_REASONS) this.countLoss(event, reason, 0);
     }

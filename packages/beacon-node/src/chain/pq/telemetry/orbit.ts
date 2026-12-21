@@ -13,6 +13,7 @@ import type {IBlockInput} from "../../blocks/blockInput/index.js";
 import type {IzarPackingBudget} from "../../opPools/izarAttestationPool.js";
 import type {ClTelemetry, ClTelemetryOpts} from "./cl.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
+import {ORBIT_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, OrbitEvent, RecordData, TelemetryRecord} from "./types.js";
 
@@ -91,6 +92,7 @@ export class OrbitTelemetry {
     private readonly session: TelemetrySession
   ) {
     session.registerEvents(Object.values(OrbitEvent));
+    session.registerHooks(ORBIT_HOOKS);
     this.context(computeStartSlotAtEpoch(config.IZAR_FORK_EPOCH));
     const announce = setInterval(() => {
       for (const context of this.contexts.values()) session.reannounce(context);

@@ -3,14 +3,65 @@ import {Logger} from "@lodestar/utils";
 /** A hook that keeps failing is logged once in this long, with how often it failed in between */
 const HOOK_FAILURE_LOG_INTERVAL_MS = 60_000;
 
-/** Instrumentation failures cannot block imports or publication. */
-export class TelemetryGuard {
-  private readonly failures = new Map<string, {loggedMs: number; unlogged: number}>();
+/** The hooks of the session and of each family, the bounded vocabulary their failures are counted by */
+export const SESSION_HOOKS = ["reannounce", "close"] as const;
+export const CL_HOOKS = [
+  "cl.received",
+  "cl.attempt.onAdmitted",
+  "cl.attempt.onDecodeStart",
+  "cl.attempt.onDecodeFailed",
+  "cl.attempt.onNotDecoded",
+  "cl.attempt.onDecoded",
+  "cl.attempt.onValidationStart",
+  "cl.attempt.onAccepted",
+  "cl.attempt.onRefused",
+  "cl.attempt.expire",
+  "cl.expireAttempts",
+  "cl.noteSubmission",
+  "cl.blockPublication",
+  "cl.envelopePublication",
+  "cl.publicationExpiry",
+  "cl.interrupt",
+  "cl.blockImported",
+  "cl.envelopeDataAvailability",
+  "cl.envelopeExecution",
+  "cl.envelopeImported",
+] as const;
+export const VOTE_HOOKS = [
+  "votes.received",
+  "votes.publication",
+  "votes.publicationExpiry",
+  "votes.attnetSubscription",
+  "votes.countLoss",
+] as const;
+export const ORBIT_HOOKS = [
+  "orbit.proposal",
+  "orbit.proposal.headProposer",
+  "orbit.proposal.proposer",
+  "orbit.proposal.close",
+  "orbit.packing.start",
+  "orbit.packing.finish",
+  "orbit.verification",
+  "orbit.verification.close",
+] as const;
+export type TelemetryHook =
+  | (typeof SESSION_HOOKS)[number]
+  | (typeof CL_HOOKS)[number]
+  | (typeof VOTE_HOOKS)[number]
+  | (typeof ORBIT_HOOKS)[number];
 
-  constructor(private readonly logger: Logger) {}
+/** Instrumentation failures cannot block imports or publication. */
+export class TelemetryGuard<Hook extends string = string> {
+  private readonly failures = new Map<Hook, {loggedMs: number; unlogged: number}>();
+
+  /** `countFailure` is told of every failure, the observation of which the hook lost */
+  constructor(
+    private readonly logger: Logger,
+    private readonly countFailure?: (hook: Hook) => void
+  ) {}
 
   /** What `fn` returns, or undefined if it throws */
-  run<T>(hook: string, fn: () => T): T | undefined {
+  run<T>(hook: Hook, fn: () => T): T | undefined {
     try {
       return fn();
     } catch (e) {
@@ -20,7 +71,12 @@ export class TelemetryGuard {
   }
 
   /** `hook` threw `e`, or what it began rejected with it */
-  failed(hook: string, e: unknown): void {
+  failed(hook: Hook, e: unknown): void {
+    try {
+      this.countFailure?.(hook);
+    } catch {
+      // A counter that throws loses the count, not the log
+    }
     try {
       const nowMs = Date.now();
       const failure = this.failures.get(hook);

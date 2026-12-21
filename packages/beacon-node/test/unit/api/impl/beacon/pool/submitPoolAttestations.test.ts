@@ -101,6 +101,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
         dropped: {inc: vi.fn()},
         exportErrors: {inc: vi.fn()},
         rejectedSubmissions: {inc: vi.fn()},
+        hookFailures: {inc: vi.fn()},
         observationLosses,
       },
       modules.logger

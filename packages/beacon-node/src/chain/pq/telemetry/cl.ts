@@ -10,6 +10,7 @@ import {
   GossipActionError,
 } from "../../errors/index.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
+import {CL_HOOKS, TelemetryHook} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
   ADMISSION_ACCEPTED,
@@ -117,6 +118,7 @@ export class ClTelemetry {
   ) {
     this.summaryTimeoutNs = BigInt(SUMMARY_TIMEOUT_SLOTS * opts.slotDurationMs) * 1_000_000n;
     session.registerEvents(Object.values(ClEvent));
+    session.registerHooks(CL_HOOKS);
     session.metrics?.observationLosses.inc({event: ClEvent.objectProcessed, reason: "capacity"}, 0);
 
     this.context = this.emit(
@@ -174,7 +176,7 @@ export class ClTelemetry {
     return this.session.emit(event, CONTEXT_ID, data, at);
   }
 
-  guard<T>(hook: string, fn: () => T): T | undefined {
+  guard<T>(hook: TelemetryHook, fn: () => T): T | undefined {
     return this.session.guard(hook, fn);
   }
 

@@ -76,6 +76,20 @@ describe("TelemetryGuard", () => {
     expect(warn.mock.calls[2][1]).toEqual({hook: "a", unlogged: 99});
   });
 
+  it("counts every failure, those it does not log too", () => {
+    const counted: string[] = [];
+    const guard = new TelemetryGuard(logger, (hook) => {
+      counted.push(hook);
+    });
+    for (let i = 0; i < 3; i++) {
+      guard.run("a", () => {
+        throw Error("broken");
+      });
+    }
+    expect(counted).toEqual(["a", "a", "a"]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not throw when its logger does", () => {
     warn.mockImplementation(() => {
       throw Error("no log");
@@ -218,7 +232,7 @@ describe("telemetry that fails", () => {
   });
 
   it("gives an observer of nothing when one cannot be made", () => {
-    const observer = session.publishObserver("test.publish", () => {
+    const observer = session.publishObserver("cl.blockPublication", () => {
       throw Error("cannot observe");
     });
     expect(() => {
@@ -226,6 +240,6 @@ describe("telemetry that fails", () => {
       observer.returned(1);
       observer.failed(Error("x"));
     }).not.toThrow();
-    expect(failedHooks()).toEqual(["test.publish"]);
+    expect(failedHooks()).toEqual(["cl.blockPublication"]);
   });
 });

@@ -19,6 +19,7 @@ import {
   type ReadableLogRecord,
 } from "@opentelemetry/sdk-logs";
 import {Logger} from "@lodestar/utils";
+import type {TelemetryHook} from "./guard.js";
 import {
   ClEvent,
   DropReason,
@@ -51,6 +52,8 @@ export type PqTelemetryMetrics = {
   exportErrors: {inc(value?: number): void};
   /** Submissions a receiver rejected in a valid partial acknowledgement, which the drops of the records overlap */
   rejectedSubmissions: {inc(labels: {event: TelemetryEvent | typeof UNKNOWN_EVENT}, value?: number): void};
+  /** Exceptions of measurement hooks, each losing what its hook was observing */
+  hookFailures: {inc(labels: {hook: TelemetryHook}, value?: number): void};
   /** Measurements lost before a record could be generated */
   observationLosses: {
     inc(labels: {event: TelemetryEvent; reason: "capacity" | "other"}, value?: number): void;
