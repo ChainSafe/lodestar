@@ -153,8 +153,38 @@ describe("Orbit beacon node events", () => {
     const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
     expect(attempt?.data).toMatchObject({
       packing: {
-        eligible: {scope: "examined", core: 100, orbit: orbitCount},
+        eligible: {scope: "snapshot", core: 100, orbit: orbitCount},
         selected: {core: 100, orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK},
+      },
+    });
+  });
+
+  it("counts eligibility over the examined part only once the signature cap stops the examination", () => {
+    const committee = Uint32Array.from({length: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 10}, (_, i) => i);
+    const capState = {
+      ...state,
+      getAttestingSet: () => ({orbit: []}),
+      getCurrentEpochParticipation: () => 0,
+      getShufflingAtEpoch: () => ({committeesPerSlot: 1, committees: [[committee]]}),
+    } as unknown as IBeaconStateView;
+    const pool = new IzarAttestationPool();
+    for (const attesterIndex of committee) {
+      const vote = ssz.izar.SingleAttestation.defaultValue();
+      vote.attesterIndex = attesterIndex;
+      pool.add(vote, root);
+    }
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.setProposer(capState);
+    const build = proposal?.build();
+    const packing = proposal?.startPacking();
+    pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, [], packing?.budget);
+    packing?.finish(true);
+    build?.close(root);
+    const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
+    expect(attempt?.data).toMatchObject({
+      packing: {
+        eligible: {scope: "examined", core: MAX_ATTESTATION_SIGNATURES_PER_BLOCK, orbit: 0},
+        selected: {core: MAX_ATTESTATION_SIGNATURES_PER_BLOCK, orbit: 0},
       },
     });
   });
@@ -197,7 +227,7 @@ describe("Orbit beacon node events", () => {
       outcome: "failed",
       packing: {
         outcome: "completed",
-        eligible: {scope: "examined", core: 1, orbit: 1},
+        eligible: {scope: "snapshot", core: 1, orbit: 1},
         selected: {core: 1, orbit: 1},
         ordinary_limit: MAX_ATTESTATION_SIGNATURES_PER_BLOCK - 3,
         attester_slashing: {selected: 3, reserved: 3},

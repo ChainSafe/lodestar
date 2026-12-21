@@ -24,6 +24,7 @@ const TIMELY_SOURCE_INCLUSION_DELAY = Math.floor(Math.sqrt(SLOTS_PER_EPOCH));
 /**
  * What a packing attempt reports for the `orbit` measurement profile. `eligibleCore` and `eligibleOrbit` count the
  * examined attesters that pass every check but the signature and orbit limits, before those limits exclude them.
+ * `stoppedEarly` when the signature or attestation limit left candidates of the pool unexamined.
  */
 export type IzarPackingBudget = {
   slashingSignatures: number;
@@ -31,6 +32,7 @@ export type IzarPackingBudget = {
   orbitBudget: number;
   eligibleCore: number;
   eligibleOrbit: number;
+  stoppedEarly: boolean;
 };
 
 type Attester = {committeeIndex: number; signature: Uint8Array};
@@ -128,7 +130,10 @@ export class IzarAttestationPool {
     const attestations: Attestation<ForkPostIzar>[] = [];
 
     for (const group of groups) {
-      if (signatureBudget === 0 || attestations.length === MAX_ATTESTATIONS_PQ) break;
+      if (signatureBudget === 0 || attestations.length === MAX_ATTESTATIONS_PQ) {
+        if (packing) packing.stoppedEarly = true;
+        break;
+      }
 
       const {data} = group;
       if (validateAttestationDataFn(data) !== null) continue;
@@ -143,7 +148,10 @@ export class IzarAttestationPool {
 
       const included = new Map<ValidatorIndex, Attester>();
       for (const [attesterIndex, attester] of group.attesters) {
-        if (signatureBudget === 0) break;
+        if (signatureBudget === 0) {
+          if (packing) packing.stoppedEarly = true;
+          break;
+        }
         if (attester.committeeIndex >= committeesPerSlot) continue;
         if (this.isCredited(state, stateEpoch, epoch, attesterIndex)) continue;
         if (!getBeaconCommittee(shuffling, data.slot, attester.committeeIndex).includes(attesterIndex)) continue;
