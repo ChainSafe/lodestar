@@ -465,7 +465,9 @@ export class NetworkProcessor {
 
   private onPendingGossipsubMessage = (message: PendingGossipsubMessage): void => {
     const topicType = message.topic.type;
-    if (isClObjectTopic(topicType)) {
+    const {fork} = message.topic.boundary;
+    // The `cl` profile covers the blocks of the split-envelope model only, from gloas on
+    if (isClObjectTopic(topicType) && isForkPostGloas(fork)) {
       this.chain.clTelemetry?.received(
         topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
         message.msg.topic,
@@ -474,7 +476,6 @@ export class NetworkProcessor {
         message.telemetryReceived
       );
     }
-    const {fork} = message.topic.boundary;
     const telemetry = this.chain.attestationTelemetry;
     if (message.topic.type === GossipType.beacon_attestation && telemetry && isForkPostElectra(fork)) {
       const {subnet} = message.topic;

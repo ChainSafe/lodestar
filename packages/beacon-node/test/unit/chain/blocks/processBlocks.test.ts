@@ -460,8 +460,22 @@ describe("chain / blocks / processBlocks", () => {
         null,
         testLogger()
       );
+      // The family measures the blocks of slots from gloas on
+      const gloasConfig = createBeaconConfig(
+        {
+          ...configDef,
+          ALTAIR_FORK_EPOCH: 0,
+          BELLATRIX_FORK_EPOCH: 0,
+          CAPELLA_FORK_EPOCH: 0,
+          DENEB_FORK_EPOCH: 0,
+          ELECTRA_FORK_EPOCH: 0,
+          FULU_FORK_EPOCH: 0,
+          GLOAS_FORK_EPOCH: 0,
+        },
+        Buffer.alloc(32)
+      );
       const cl = new ClTelemetry(
-        createBeaconConfig(config, Buffer.alloc(32)),
+        gloasConfig,
         {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
         session
       );

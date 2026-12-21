@@ -15,6 +15,7 @@ lodestar beacon --metrics --telemetry-events=cl,orbit --telemetry-deployment-ref
 ```
 
 - `--telemetry-events` takes a comma-separated list of `cl`, `cl-attestation` and `orbit`, given once. `orbit` is ignored with a warning on a network that schedules no Izar fork.
+- `cl` measures the blocks of slots from Gloas on, the split-envelope model of the contract: a block of an earlier fork has no receipt, publication or import record.
 - `--metrics` is required: the loss accounting of the events is only exposed on the Prometheus endpoint.
 - `--telemetry-deployment-ref` is the `deployment_ref` of the context of every family, at most 256 characters. Without it, contexts name `unknown`.
 - `--telemetry-attestation-slots` limits `cl-attestation` to the given slot positions of each epoch.

@@ -12,7 +12,20 @@ import {
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
-const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+// Blocks are measured from gloas on
+const config = createBeaconConfig(
+  {
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+  },
+  Buffer.alloc(32, 0x01)
+);
 
 const TOPIC = "/eth2/01020304/beacon_block/ssz_snappy";
 const GOSSIP_ID = `0x${"ab".repeat(20)}`;

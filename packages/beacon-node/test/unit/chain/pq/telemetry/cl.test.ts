@@ -42,7 +42,20 @@ const ajv = new Ajv2020Pkg.default({allErrors: true, strict: false});
 ajv.addFormat("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const validate = ajv.compile(JSON.parse(fs.readFileSync(schemaPath, "utf8")));
 
-const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+// Blocks are measured from gloas on, which begins at slot 32
+const config = createBeaconConfig(
+  {
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 1,
+  },
+  Buffer.alloc(32, 0x01)
+);
 
 const BLOCK_TOPIC = "/eth2/01020304/beacon_block/ssz_snappy";
 const ENVELOPE_TOPIC = "/eth2/01020304/execution_payload/ssz_snappy";
@@ -283,6 +296,22 @@ describe("ClTelemetry", () => {
       object: {beacon_block_root: {missing: "not_exposed"}},
     });
     expect(first.publication).not.toEqual(second.publication);
+  });
+
+  it("records no publication or import of a block of a slot before gloas", () => {
+    for (const block of [getBlock(31, 1), getBlock(32, 1)]) {
+      const input = {blockRootHex: BLOCK_ROOT, getBlock: () => block} as unknown as IBlockInput;
+      const publication = cl.blockPublication(block);
+      publication.requested(BLOCK_TOPIC, new Uint8Array());
+      publication.returned(1, getObservation(GOSSIP_ID));
+      cl.blockImported(block, BLOCK_ROOT);
+      cl.blocksNotImported([input], Error("x"), () => false);
+    }
+
+    expectValid();
+    const slotOf = (data: RecordData): unknown => (data.object as {slot: number}).slot;
+    expect(dataOf(ClEvent.objectPublication).map(slotOf)).toEqual([32]);
+    expect(dataOf(ClEvent.objectStage).map(slotOf)).toEqual([32, 32]);
   });
 
   it("records a publication that fails by what it failed at", () => {

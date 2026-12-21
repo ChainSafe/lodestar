@@ -1,6 +1,12 @@
 import {BeaconConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, ForkAll} from "@lodestar/params";
-import {ExecutionPayloadEnvelope, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope} from "@lodestar/types";
+import {BUILDER_INDEX_SELF_BUILD, ForkAll, isForkPostGloas} from "@lodestar/params";
+import {
+  ExecutionPayloadEnvelope,
+  RootHex,
+  SignedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
+  Slot,
+} from "@lodestar/types";
 import {TimeoutError, isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus, NewPayloadCallFailure} from "../../../execution/engine/interface.js";
 import {isQueueErrorAborted} from "../../../util/queue/index.js";
@@ -53,6 +59,9 @@ const OBSERVATION_LOSSES = [
   [ClEvent.objectProcessed, "capacity"],
   [ClEvent.objectPublication, "capacity"],
 ] as const;
+/** Split-envelope profiles use only import on blocks, other fork models need an agreement of their own */
+const BLOCK_SCOPE =
+  "Only blocks of slots from gloas on are recorded, the split-envelope model of this profile, with no data availability or execution of their own.";
 /** `BUILDER_INDEX_SELF_BUILD` as the uint64 it is on the wire */
 const BUILDER_INDEX_SELF_BUILD_UINT64 = "18446744073709551615";
 
@@ -138,7 +147,7 @@ export class ClTelemetry {
   private readonly submissions = new WeakMap<object, Submission>();
 
   constructor(
-    config: BeaconConfig,
+    private readonly config: BeaconConfig,
     private readonly opts: ClTelemetryOpts,
     private readonly session: TelemetrySession
   ) {
@@ -384,6 +393,7 @@ export class ClTelemetry {
 
   blockPublication(signedBlock: SignedBeaconBlock<ForkAll>): PqPublishObserver {
     return this.session.publishObserver("cl.blockPublication", () => {
+      if (!this.isMeasuredBlock(signedBlock.message.slot)) return undefined;
       const submission = this.submissions.get(signedBlock);
       return this.publication(
         "beacon_block",
@@ -407,7 +417,8 @@ export class ClTelemetry {
 
   /** `signedBlock` is in fork choice */
   blockImported(signedBlock: SignedBeaconBlock<ForkAll>, blockRoot: RootHex): void {
-    this.guard("cl.blockImported", () =>
+    this.guard("cl.blockImported", () => {
+      if (!this.isMeasuredBlock(signedBlock.message.slot)) return;
       this.stage(
         "beacon_block",
         getBlockObject(signedBlock.message, blockRoot),
@@ -415,8 +426,8 @@ export class ClTelemetry {
         "import",
         "success",
         "none"
-      )
-    );
+      );
+    });
   }
 
   /**
@@ -433,8 +444,8 @@ export class ClTelemetry {
     this.guard("cl.blocksNotImported", () => {
       const named = e instanceof BlockError ? e.signedBlock : null;
       for (const blockInput of blocks) {
-        if (isImported(blockInput.blockRootHex)) continue;
         const block = blockInput.getBlock();
+        if (!this.isMeasuredBlock(block.message.slot) || isImported(blockInput.blockRootHex)) continue;
         const retry = retries?.get(blockInput);
         retry?.settle(...getRetryDisposition(e, block === named));
         const [outcome, reason] = isAborted(e) || block === named ? getImportFailure(e) : ["error", "other"];
@@ -498,6 +509,11 @@ export class ClTelemetry {
   /** The payload of `signedEnvelope` is in fork choice */
   envelopeImported(signedEnvelope: SignedExecutionPayloadEnvelope): void {
     this.guard("cl.envelopeImported", () => this.envelopeStage(signedEnvelope, "import", "success", "none"));
+  }
+
+  /** The blocks of the split-envelope model the profile covers, those of slots from gloas on */
+  private isMeasuredBlock(slot: Slot): boolean {
+    return isForkPostGloas(this.config.getForkName(slot));
   }
 
   private envelopeStage(
@@ -1017,7 +1033,8 @@ function getCoverage(kind: ClObjectKind): RecordData {
       handoff: hook(
         "available",
         isBlock
-          ? "Network.publishBeaconBlock on entry, on the main thread, before SSZ serialization. Its only caller is the publishBlock API."
+          ? "Network.publishBeaconBlock on entry, on the main thread, before SSZ serialization. Its only caller is the publishBlock API. " +
+              BLOCK_SCOPE
           : "Network.publishSignedExecutionPayloadEnvelope on entry, on the main thread, before SSZ serialization. Its only caller is the publishExecutionPayloadEnvelope API."
       ),
       network_result: hook(
@@ -1038,7 +1055,10 @@ function getCoverage(kind: ClObjectKind): RecordData {
           "decompression and deduplication: both clocks are read together there, before the yield to the event " +
           "loop and the hop to the main thread. The record is made at NetworkProcessor.onPendingGossipsubMessage, " +
           "on the main thread, before any gate, queue or decoding, where every delivery begins an attempt. " +
-          "Blocks and envelopes from req/resp, the API and sync are not instrumented."
+          "Blocks and envelopes from req/resp, the API and sync are not instrumented." +
+          (isBlock
+            ? ` ${BLOCK_SCOPE} A block on a beacon_block topic of an earlier fork has no receipt or attempt.`
+            : "")
       ),
       decode: hook(
         "available",
@@ -1082,7 +1102,8 @@ function getCoverage(kind: ClObjectKind): RecordData {
               "import, that ends without a block of it in fork choice is that block's failure at the return: for " +
               "the block its error names, invalid_object when that block is invalid, rpc_error for an execution " +
               "engine error, other otherwise, the other blocks of a range sync segment other. An abort, the queue " +
-              "of BlockProcessor refusing the job on shutdown included, is cancelled, and a full queue other."
+              "of BlockProcessor refusing the job on shutdown included, is cancelled, and a full queue other. " +
+              BLOCK_SCOPE
           : "importExecutionPayload after forkChoice.onExecutionPayload returned, before the head and any event: of " +
               "every import, from gossip, the API and sync. An import that throws is a failure at its return: " +
               "invalid_object when the envelope is invalid, the engine finds it so or its block's payload chain " +

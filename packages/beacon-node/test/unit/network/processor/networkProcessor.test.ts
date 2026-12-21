@@ -470,9 +470,9 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     }
 
     function block(slot: number): Uint8Array {
-      const signedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
+      const signedBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
       signedBlock.message.slot = slot;
-      return ssz.phase0.SignedBeaconBlock.serialize(signedBlock);
+      return ssz.gloas.SignedBeaconBlock.serialize(signedBlock);
     }
 
     function envelope(slot: number, rootByte = 0xdd): Uint8Array {
@@ -488,9 +488,16 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
 
     it("times the receipt of a block by the clocks of its delivery on the network thread", () => {
       const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
-      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, processor, at);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, processor, at);
       const received = records.find((record) => record.event_name === ClEvent.objectReceived);
       expect(received?.data.received).toEqual(session.pointOf(at));
+    });
+
+    it("measures no block on a topic of a fork before gloas", () => {
+      deliver(GossipType.beacon_block, ForkName.fulu, block(clockSlot));
+      expect(records.filter((record) => record.event_name !== ClEvent.context)).toEqual([]);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot));
+      expect(records.filter((record) => record.event_name === ClEvent.objectReceived)).toHaveLength(1);
     });
 
     it("times the receipt of a vote by the clocks of its delivery on the network thread", () => {
@@ -533,12 +540,12 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     it("closes the attempt of a message every gate before the queue ends", () => {
       const unreadable = block(0);
       unreadable[100 + 4] = 1;
-      deliver(GossipType.beacon_block, ForkName.phase0, unreadable);
-      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot - 33));
-      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot + 1));
+      deliver(GossipType.beacon_block, ForkName.gloas, unreadable);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot - 33));
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot + 1));
       const fatal = "16Uiu2HAmFatalPeer" as PeerIdStr;
       (processor as unknown as {onFatalPeer: (peer: PeerIdStr) => void}).onFatalPeer(fatal);
-      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), fatal);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), fatal);
 
       expect(processed().map(({outcome, reason}) => [outcome, reason])).toEqual([
         ["rejected", "invalid"],
@@ -595,7 +602,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       function fillQueue(): void {
         // The first is taken into work, the queue holds the rest
         for (let i = 0; i <= BLOCK_QUEUE_LENGTH; i++) {
-          deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+          deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
         }
         expect(queued.dumpGossipQueue(GossipType.beacon_block)).toHaveLength(BLOCK_QUEUE_LENGTH);
       }
@@ -603,7 +610,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       it("records the refusal of a block the full queue drops as it is added", () => {
         fillQueue();
         expect(processed()).toHaveLength(0);
-        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
 
         const [refused] = processed();
         expect(processed()).toHaveLength(1);
@@ -635,12 +642,12 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
 
       it("closes a block dropped on dequeue from a sender found fatal while it waited as dropped", async () => {
         const fatal = "16Uiu2HAmFatalPeer" as PeerIdStr;
-        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
-        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), fatal, queued);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), fatal, queued);
         // The block in work settles, the next arrival then takes the waiting one from the queue
         await new Promise((resolve) => setTimeout(resolve, 0));
         (queued as unknown as {onFatalPeer: (peer: PeerIdStr) => void}).onFatalPeer(fatal);
-        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
 
         expect(processed()).toMatchObject([
           {
