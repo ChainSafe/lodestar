@@ -15,6 +15,7 @@ import {
 } from "../../../../../src/chain/errors/index.js";
 import {
   ClEvent,
+  ClGossipAttempt,
   ClTelemetry,
   PqTelemetryExporter,
   PqTelemetryMetrics,
@@ -435,7 +436,7 @@ describe("ClTelemetry", () => {
     expect(errorTypes).toEqual(["invalid", null, null, null, "other"]);
   });
 
-  it("closes a message that is not decoded, and gives one never queued no summary", () => {
+  it("closes a message that is not decoded", () => {
     // Its submission to the queue was not seen
     const undecodable = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, undecodable);
@@ -465,10 +466,6 @@ describe("ClTelemetry", () => {
     cl.attempt(malformed)?.onDecodeStart();
     cl.attempt(malformed)?.onNotDecoded(Error("not decodable"));
 
-    const gated = new Uint8Array(8);
-    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, gated);
-    cl.attempt(gated)?.onRefused(Error("gate"));
-
     expectValid();
     expect(dataOf(ClEvent.objectReceived)).toHaveLength(2);
     const processed = dataOf(ClEvent.objectProcessed);
@@ -496,6 +493,103 @@ describe("ClTelemetry", () => {
     expect(processed[2].attempt).not.toEqual(processed[1].attempt);
     expect(processed[2].validation_finished).toEqual(processed[2].decode_finished);
     expect(monoOf(processed[2].validation_started) <= monoOf(processed[2].decode_started)).toBe(true);
+  });
+
+  it("closes an attempt a gate ends before the queue, with neither submission nor admission reached", () => {
+    const gates: [(attempt: ClGossipAttempt | undefined) => void, string, string][] = [
+      [(attempt) => attempt?.onGated("rejected", "invalid"), "rejected", "invalid"],
+      [(attempt) => attempt?.onGated("ignored", "other"), "ignored", "other"],
+      [(attempt) => attempt?.onGated("dropped", "queue_full"), "dropped", "queue_full"],
+      [(attempt) => attempt?.onHeld(), "deferred", "other"],
+    ];
+    for (const [gate] of gates) {
+      const bytes = new Uint8Array(8);
+      cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, bytes);
+      gate(cl.attempt(bytes));
+      // What follows the gate is not of that attempt
+      cl.attempt(bytes)?.onAdmitted();
+    }
+
+    expectValid();
+    const [received] = dataOf(ClEvent.objectReceived);
+    const processed = dataOf(ClEvent.objectProcessed);
+    expect(processed.map((data) => [data.outcome, data.reason])).toEqual(
+      gates.map(([, outcome, reason]) => [outcome, reason])
+    );
+    for (const data of processed) {
+      expect(data).toMatchObject({
+        receipt: received.receipt,
+        object: {missing: "not_decoded"},
+        submitted: {missing: "not_reached"},
+        admission: {outcome: "not_reached"},
+        decode_started: {missing: "not_reached"},
+        validation_started: {missing: "not_reached"},
+        closed: {cause: "resolved"},
+      });
+      expect(monoOf((data.closed as {at: unknown}).at) >= monoOf(received.received)).toBe(true);
+    }
+    expect(new Set(processed.map((data) => (data.attempt as {id: string}).id)).size).toBe(gates.length);
+  });
+
+  it("takes up a held message as a fresh attempt on its first receipt", () => {
+    const bytes = new Uint8Array(8);
+    const envelope = getEnvelope(85, 2);
+    cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, bytes);
+    const held = cl.attempt(bytes);
+    held?.onHeld();
+    cl.retry(bytes);
+    const released = cl.attempt(bytes);
+    expect(released).not.toBe(held);
+    released?.onAdmitted();
+    released?.onValidationStart();
+    released?.onDecodeStart();
+    released?.onDecoded(() => getEnvelopeObject(envelope.message));
+    released?.onAccepted(envelope, () => getEnvelopeObject(envelope.message));
+    cl.envelopeImported(envelope);
+
+    expectValid();
+    const [received] = dataOf(ClEvent.objectReceived);
+    const [deferred, accepted] = dataOf(ClEvent.objectProcessed);
+    expect(dataOf(ClEvent.objectReceived)).toHaveLength(1);
+    expect(deferred).toMatchObject({outcome: "deferred", receipt: received.receipt});
+    expect(accepted).toMatchObject({outcome: "accepted", receipt: received.receipt});
+    expect(accepted.attempt).not.toEqual(deferred.attempt);
+    expect(monoOf(accepted.submitted) >= monoOf((deferred.closed as {at: unknown}).at)).toBe(true);
+    expect(dataOf(ClEvent.objectStage)).toMatchObject([{related_attempt: accepted.attempt}]);
+  });
+
+  it("counts the expiry of an attempt from its delivery until it is submitted, then from its submission", async () => {
+    await session.close();
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "hrtime"]});
+    try {
+      start();
+      const slotNs = BigInt(SLOT_DURATION_MS) * 1_000_000n;
+      const neverSubmitted = new Uint8Array(8);
+      cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, neverSubmitted);
+      const submittedLate = new Uint8Array(8);
+      cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, submittedLate);
+      vi.advanceTimersByTime(SLOT_DURATION_MS);
+      cl.attempt(submittedLate)?.onAdmitted();
+
+      vi.advanceTimersByTime(SLOT_DURATION_MS);
+      const [unsubmitted] = dataOf(ClEvent.objectProcessed);
+      expect(dataOf(ClEvent.objectProcessed)).toHaveLength(1);
+      expect(unsubmitted).toMatchObject({
+        outcome: "unknown",
+        submitted: {missing: "not_reached"},
+        admission: {outcome: "not_reached"},
+        closed: {cause: "expired"},
+      });
+      const [received] = dataOf(ClEvent.objectReceived);
+      expect(monoOf((unsubmitted.closed as {at: unknown}).at) - monoOf(received.received)).toBe(2n * slotNs);
+
+      vi.advanceTimersByTime(SLOT_DURATION_MS);
+      const [, submitted] = dataOf(ClEvent.objectProcessed);
+      expect(monoOf((submitted.closed as {at: unknown}).at) - monoOf(submitted.submitted)).toBe(2n * slotNs);
+      expectValid();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes an attempt still open two slots after it was submitted with its expiry", async () => {

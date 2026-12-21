@@ -44,9 +44,10 @@ export type Message = {topic: string; gossip_id: string};
  * it is given, so an attempt is accepted or its submission is unknown: a later eviction to make
  * room is not observed.
  */
-export type Admission = {outcome: "accepted"; at: Missing<"not_exposed">} | {outcome: "unknown"};
+export type Admission = {outcome: "accepted"; at: Missing<"not_exposed">} | {outcome: "unknown" | "not_reached"};
 export const ADMISSION_ACCEPTED: Admission = {outcome: "accepted", at: {missing: "not_exposed"}};
 export const ADMISSION_UNKNOWN: Admission = {outcome: "unknown"};
+export const ADMISSION_NOT_REACHED: Admission = {outcome: "not_reached"};
 
 /** The summary of an attempt or a publication, closed with what came of it, at its expiry, or on shutdown */
 export type Closed = {at: TimePoint; cause: "resolved" | "expired" | "interrupted"};

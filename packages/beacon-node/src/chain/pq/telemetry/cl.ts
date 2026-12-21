@@ -14,6 +14,7 @@ import {CL_HOOKS, TelemetryHook} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
   ADMISSION_ACCEPTED,
+  ADMISSION_NOT_REACHED,
   ADMISSION_UNKNOWN,
   ClEvent,
   Closed,
@@ -223,7 +224,9 @@ export class ClTelemetry {
           );
         }
       }
-      this.attempts.set(data, new ClGossipAttempt(this, kind, message, receipt));
+      const attempt = new ClGossipAttempt(this, kind, message, receipt);
+      attempt.begin(received);
+      this.attempts.set(data, attempt);
     });
   }
 
@@ -232,15 +235,31 @@ export class ClTelemetry {
     return this.attempts.get(data);
   }
 
+  /** The message of gossip with these bytes is taken up again after its hold: a fresh attempt on its first receipt */
+  retry(data: Uint8Array): void {
+    this.guard("cl.retry", () => {
+      const previous = this.attempts.get(data);
+      if (previous !== undefined) this.attempts.set(data, previous.again());
+    });
+  }
+
   /** Tracks an attempt until it closes, within the pending summaries the process shares */
-  track(attempt: ClGossipAttempt): boolean {
+  track(attempt: ClGossipAttempt, begun: TimePoint): boolean {
     if (this.open.size >= MAX_TRACKED || !this.session.takeSummarySlot()) {
       this.session.metrics?.observationLosses.inc({event: ClEvent.objectProcessed, reason: "capacity"});
       return false;
     }
+    this.restartHorizon(attempt, begun);
+    return true;
+  }
+
+  /** The two slots of an open attempt count from `at` on: its start, then its submission */
+  restartHorizon(attempt: ClGossipAttempt, at: TimePoint): void {
+    // Each horizon starts now, so reinsertion keeps the set ordered by deadline
+    this.open.delete(attempt);
+    attempt.horizonMonoNs = BigInt(at.mono_ns);
     this.open.add(attempt);
     this.scheduleExpiry();
-    return true;
   }
 
   untrack(attempt: ClGossipAttempt): void {
@@ -479,7 +498,7 @@ export class ClTelemetry {
   private scheduleExpiry(): void {
     const oldest = this.open.values().next().value;
     if (this.expiryTimer !== null || oldest === undefined) return;
-    const remainingNs = oldest.admittedMonoNs + this.summaryTimeoutNs - BigInt(this.now().mono_ns);
+    const remainingNs = oldest.horizonMonoNs + this.summaryTimeoutNs - BigInt(this.now().mono_ns);
     const delayMs = remainingNs > 0n ? Number((remainingNs + 999_999n) / 1_000_000n) : 0;
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = null;
@@ -492,19 +511,19 @@ export class ClTelemetry {
   private expireAttempts(): void {
     const nowNs = BigInt(this.now().mono_ns);
     for (const attempt of this.open) {
-      if (nowNs - attempt.admittedMonoNs < this.summaryTimeoutNs) break;
+      if (nowNs - attempt.horizonMonoNs < this.summaryTimeoutNs) break;
       attempt.expire();
     }
   }
 }
 
 /**
- * A block or an envelope from gossip, from when the network hands it over to what its validation
- * makes of it. Copies share the first receipt. One never queued has no summary.
+ * A block or an envelope from gossip, from when the network hands it over, or a hold releases it,
+ * to what its gates or its validation make of it. Copies and retries share the first receipt.
  */
 export class ClGossipAttempt {
-  /** When the attempt began, which its expiry is counted from */
-  admittedMonoNs = 0n;
+  /** What its expiry counts from: when it began, then its submission */
+  horizonMonoNs = 0n;
   private attempt: Ref | null = null;
   private submitted: Point = NOT_REACHED;
   private decodeStarted: Point = NOT_REACHED;
@@ -521,27 +540,49 @@ export class ClGossipAttempt {
     private readonly receipt: Receipt
   ) {}
 
-  /** It went into the queue of its topic */
-  onAdmitted(): void {
-    this.cl.guard("cl.attempt.onAdmitted", () => this.admit(true));
+  /** Begins it at `begun`: its delivery, or its release from a hold. Untracked for want of room, it has no summary. */
+  begin(begun: TimePoint): void {
+    if (this.cl.track(this, begun)) {
+      this.attempt = this.cl.newRef("cl-attempt");
+    } else {
+      this.closed = true;
+    }
   }
 
-  /** Begins the attempt, if it has not begun: one whose handler runs without its submission seen has it unknown */
-  private admit(isSubmitted: boolean): void {
-    if (this.attempt !== null || this.closed) return;
-    const begun = this.cl.now();
-    if (!this.cl.track(this)) {
-      this.closed = true;
-      return;
-    }
-    this.submitted = isSubmitted ? begun : NOT_EXPOSED;
-    this.admittedMonoNs = BigInt(begun.mono_ns);
-    this.attempt = this.cl.newRef("cl-attempt");
+  /** A fresh attempt at the same delivery, begun now */
+  again(): ClGossipAttempt {
+    const attempt = new ClGossipAttempt(this.cl, this.kind, this.message, this.receipt);
+    attempt.begin(this.cl.now());
+    return attempt;
+  }
+
+  /** It went into the queue of its topic */
+  onAdmitted(): void {
+    this.cl.guard("cl.attempt.onAdmitted", () => {
+      if (this.closed || this.submitted !== NOT_REACHED) return;
+      this.submitted = this.cl.now();
+      this.cl.restartHorizon(this, this.submitted);
+    });
+  }
+
+  /** A gate before the queue of its topic ended it, with what the gate made of it */
+  onGated(outcome: "rejected" | "ignored" | "dropped", reason: "invalid" | "queue_full" | "other"): void {
+    this.cl.guard("cl.attempt.onGated", () => this.close(outcome, reason));
+  }
+
+  /** Held before the queue of its topic until its block is known, which releases it as a fresh attempt */
+  onHeld(): void {
+    this.cl.guard("cl.attempt.onHeld", () => this.close("deferred", "other"));
+  }
+
+  /** Its handler runs: a submission not seen is not known */
+  private noteWork(): void {
+    if (this.submitted === NOT_REACHED) this.submitted = NOT_EXPOSED;
   }
 
   onDecodeStart(): void {
     this.cl.guard("cl.attempt.onDecodeStart", () => {
-      this.admit(false);
+      this.noteWork();
       this.decodeStarted = this.cl.now();
     });
   }
@@ -571,7 +612,7 @@ export class ClGossipAttempt {
 
   onValidationStart(): void {
     this.cl.guard("cl.attempt.onValidationStart", () => {
-      this.admit(false);
+      this.noteWork();
       this.validationStarted = this.cl.now();
     });
   }
@@ -641,7 +682,12 @@ export class ClGossipAttempt {
         outcome,
         reason,
         submitted: this.submitted,
-        admission: this.submitted === NOT_EXPOSED ? ADMISSION_UNKNOWN : ADMISSION_ACCEPTED,
+        admission:
+          this.submitted === NOT_REACHED
+            ? ADMISSION_NOT_REACHED
+            : this.submitted === NOT_EXPOSED
+              ? ADMISSION_UNKNOWN
+              : ADMISSION_ACCEPTED,
         closed: {at: closed, cause},
         // Import, data availability and execution are told by stage records of their own
         ...(this.kind === "beacon_block"
@@ -716,6 +762,7 @@ function getCoverage(kind: ClObjectKind): RecordData {
         "available",
         "NetworkProcessor.onPendingGossipsubMessage, on the main thread: when the network worker has handed the " +
           "message over, after gossipsub's decompression and deduplication, before any gate, queue or decoding. " +
+          "Every delivery begins an attempt there. " +
           "Blocks and envelopes from req/resp, the API and sync are not instrumented."
       ),
       decode: hook(
@@ -735,12 +782,18 @@ function getCoverage(kind: ClObjectKind): RecordData {
             "of the parent payload on the serialized bytes, through decoding to the settlement of " +
             "validateGossipExecutionPayloadEnvelope in the execution_payload gossip handler: the gossip checks and " +
             "the builder signature, including the state lookup and inline XMSS at Izar or BLS before it. ") +
-          "Decoding and validation run in the handler, after the queue. The first attempt of a message only: one " +
-          "left to sync for an unknown block or parent closes as deferred and what sync later does with it is not " +
-          "measured. submitted is NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every " +
-          "message: a later eviction to make room is not observed. A message dropped by a gate before the queue " +
-          "has a receipt and no summary. One still open two slots after submission closes with its expiry: " +
-          "pending once its decoding or validation began, unknown before, as it may have been evicted."
+          "Decoding and validation run in the handler, after the queue. An attempt begins at receipt. Before the " +
+          "queue, NetworkProcessor.onPendingGossipsubMessage ends it as ignored, other, for a sender found fatal, " +
+          "as rejected, invalid, when no slot can be read from the bytes, and as ignored, other, for a slot out of " +
+          "the gossip range. An envelope whose block is not in fork choice is held: dropped, queue_full, at a cap " +
+          "of the hold, dropped, other, for a slot already pruned, otherwise deferred, other. Its release on the " +
+          "import of the block is a fresh attempt on the same receipt, while a held message pruned 3 slots on or " +
+          "dropped has no further summary. One left to sync for an unknown block or parent closes as deferred and " +
+          "what sync later does with it is not measured. submitted is " +
+          "NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every message: a later eviction " +
+          "to make room is not observed. One still open two slots after it began, or after its submission once " +
+          "submitted, closes with its expiry: pending once its decoding or validation began, unknown before, as " +
+          "it may have been evicted."
       ),
       import: hook(
         "available",

@@ -7,7 +7,10 @@ const HOOK_FAILURE_LOG_INTERVAL_MS = 60_000;
 export const SESSION_HOOKS = ["reannounce", "close"] as const;
 export const CL_HOOKS = [
   "cl.received",
+  "cl.retry",
   "cl.attempt.onAdmitted",
+  "cl.attempt.onGated",
+  "cl.attempt.onHeld",
   "cl.attempt.onDecodeStart",
   "cl.attempt.onDecodeFailed",
   "cl.attempt.onNotDecoded",

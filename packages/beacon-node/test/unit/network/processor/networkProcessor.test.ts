@@ -1,12 +1,22 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {Mock, beforeEach, describe, expect, it, vi} from "vitest";
+import {routes} from "@lodestar/api";
+import {createBeaconConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName, GENESIS_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {MapDef} from "@lodestar/utils";
 import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {GossipErrorCode} from "../../../../src/chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../../../src/chain/interface.js";
+import {
+  ClEvent,
+  ClTelemetry,
+  RecordData,
+  TelemetryRecord,
+  TelemetrySession,
+} from "../../../../src/chain/pq/telemetry/index.js";
 import {IBeaconDb} from "../../../../src/db/interface.js";
 import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import {GossipType} from "../../../../src/network/gossip/interface.js";
@@ -403,6 +413,117 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       // the payload slot is emitted only once per root
       processPayloadAttestationMessage(0xef);
       expect(unknownEnvelopeBlockRootSlotSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("telemetry of blocks and envelopes", () => {
+    let records: TelemetryRecord[];
+    let session: TelemetrySession;
+    let msgCount: number;
+
+    beforeEach(() => {
+      records = [];
+      msgCount = 0;
+      session = new TelemetrySession(
+        {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+        () => ({export: (record) => void records.push(record), close: async () => {}}),
+        null,
+        testLogger()
+      );
+      (chain as {clTelemetry: ClTelemetry}).clTelemetry = new ClTelemetry(
+        createBeaconConfig(config, Buffer.alloc(32)),
+        {
+          deploymentRef: "test",
+          clientCommit: "test",
+          genesisTime: 0,
+          slotDurationMs: 12_000,
+          getCurrentSlot: () => clockSlot,
+        },
+        session
+      );
+      return async () => session.close();
+    });
+
+    function deliver(topicType: GossipType, fork: ForkName, data: Uint8Array, source = peerIdStr): void {
+      (processor as unknown as {events: NetworkEventBus}).events.emit(NetworkEvent.pendingGossipsubMessage, {
+        topic: {type: topicType, boundary: {fork, epoch: GENESIS_EPOCH}},
+        msg: {data, topic: `/eth2/00000000/${topicType}/ssz_snappy`},
+        msgId: `0x${(++msgCount).toString(16).padStart(40, "0")}`,
+        propagationSource: source,
+        clientAgent: "",
+        clientVersion: "",
+        seenTimestampSec: 0,
+        startProcessUnixSec: null,
+      } as unknown as PendingGossipsubMessage);
+    }
+
+    function block(slot: number): Uint8Array {
+      const signedBlock = ssz.phase0.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = slot;
+      return ssz.phase0.SignedBeaconBlock.serialize(signedBlock);
+    }
+
+    function envelope(slot: number, rootByte = 0xdd): Uint8Array {
+      const signedEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+      signedEnvelope.message.payload.slotNumber = slot;
+      signedEnvelope.message.beaconBlockRoot = Buffer.alloc(32, rootByte);
+      return ssz.gloas.SignedExecutionPayloadEnvelope.serialize(signedEnvelope);
+    }
+
+    function processed(): RecordData[] {
+      return records.filter((record) => record.event_name === ClEvent.objectProcessed).map((record) => record.data);
+    }
+
+    it("closes the attempt of a message every gate before the queue ends", () => {
+      const unreadable = block(0);
+      unreadable[100 + 4] = 1;
+      deliver(GossipType.beacon_block, ForkName.phase0, unreadable);
+      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot - 33));
+      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot + 1));
+      const fatal = "16Uiu2HAmFatalPeer" as PeerIdStr;
+      (processor as unknown as {onFatalPeer: (peer: PeerIdStr) => void}).onFatalPeer(fatal);
+      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), fatal);
+
+      expect(processed().map(({outcome, reason}) => [outcome, reason])).toEqual([
+        ["rejected", "invalid"],
+        ["ignored", "other"],
+        ["ignored", "other"],
+        ["ignored", "other"],
+      ]);
+      for (const data of processed()) {
+        expect(data).toMatchObject({submitted: {missing: "not_reached"}, admission: {outcome: "not_reached"}});
+      }
+    });
+
+    it("closes an envelope held for its unknown block as deferred, and one the hold refuses as dropped", () => {
+      for (let i = 0; i <= MAX_EXECUTION_PAYLOAD_PER_ROOT; i++) {
+        deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot));
+      }
+      deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE));
+
+      expect(processed().map(({outcome, reason}) => [outcome, reason])).toEqual([
+        ...Array.from({length: MAX_EXECUTION_PAYLOAD_PER_ROOT}, () => ["deferred", "other"]),
+        ["dropped", "queue_full"],
+        ["dropped", "other"],
+      ]);
+    });
+
+    it("takes up a held envelope as a fresh attempt on its receipt once its block is imported", async () => {
+      deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot));
+      emitter.emit(routes.events.EventType.block, {
+        block: `0x${"dd".repeat(32)}`,
+        executionOptimistic: false,
+        slot: clockSlot,
+      });
+      // The released attempt has no handler here to settle it
+      await session.close();
+
+      const [received] = records.filter((record) => record.event_name === ClEvent.objectReceived);
+      const [deferred, released] = processed();
+      expect(deferred).toMatchObject({outcome: "deferred", receipt: received.data.receipt});
+      expect(released).toMatchObject({receipt: received.data.receipt, closed: {cause: "interrupted"}});
+      expect(released.attempt).not.toEqual(deferred.attempt);
+      expect(released.submitted).toHaveProperty("mono_ns");
     });
   });
 

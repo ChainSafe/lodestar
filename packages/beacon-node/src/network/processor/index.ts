@@ -8,6 +8,7 @@ import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {GossipErrorCode} from "../../chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import type {ClGossipAttempt} from "../../chain/pq/telemetry/cl.js";
 import {IBeaconDb} from "../../db/interface.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {ClockEvent} from "../../util/clock.js";
@@ -142,6 +143,11 @@ const executeGossipWorkOrderObj: Record<GossipType, WorkOpts> = {
   [GossipType.proposer_preferences]: {},
 };
 const executeGossipWorkOrder = Object.keys(executeGossipWorkOrderObj) as (keyof typeof executeGossipWorkOrderObj)[];
+
+/** The topics of the objects the `cl` telemetry family measures */
+function isClObjectTopic(type: GossipType): boolean {
+  return type === GossipType.beacon_block || type === GossipType.execution_payload;
+}
 
 // TODO: Arbitrary constant, check metrics
 const MAX_JOBS_SUBMITTED_PER_TICK = 128;
@@ -448,9 +454,14 @@ export class NetworkProcessor {
     this.fatalPeers.set(peer, this.chain.clock.currentSlot);
   };
 
+  /** The telemetry attempt of a block or an envelope */
+  private clAttempt(message: PendingGossipsubMessage): ClGossipAttempt | undefined {
+    return isClObjectTopic(message.topic.type) ? this.chain.clTelemetry?.attempt(message.msg.data) : undefined;
+  }
+
   private onPendingGossipsubMessage = (message: PendingGossipsubMessage): void => {
     const topicType = message.topic.type;
-    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
+    if (isClObjectTopic(topicType)) {
       this.chain.clTelemetry?.received(
         topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
         message.msg.topic,
@@ -479,6 +490,7 @@ export class NetworkProcessor {
     }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});
+      this.clAttempt(message)?.onGated("ignored", "other");
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       return;
     }
@@ -512,6 +524,7 @@ export class NetworkProcessor {
         propagationSource,
         acceptance: TopicValidatorResult.Reject,
       });
+      this.clAttempt(message)?.onGated("rejected", "invalid");
       return;
     }
 
@@ -530,6 +543,7 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.PAST_SLOT,
       });
+      this.clAttempt(message)?.onGated("ignored", "other");
       return;
     }
 
@@ -543,6 +557,7 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.FUTURE_SLOT,
       });
+      this.clAttempt(message)?.onGated("ignored", "other");
       return;
     }
 
@@ -717,10 +732,12 @@ export class NetworkProcessor {
     // global message-count cap - cheapest check first
     if (this.awaitingBlockMessageCount > MAX_QUEUED_UNKNOWN_BLOCK_GOSSIP_OBJECTS) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
     if (slot <= this.chain.clock.currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE) {
       metric?.reject.inc({reason: ReprocessRejectReason.expired, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "other");
       return;
     }
     // per-(root, topic) message cap: e.g. <= NUMBER_OF_COLUMNS columns per root
@@ -730,16 +747,19 @@ export class NetworkProcessor {
       (this.awaitingMessagesByBlockRoot.get(root)?.get(topicType)?.size ?? 0) >= perRootCap
     ) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_topic_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
     if (!this.tryReserveBufferedRoot(slot, root)) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_root_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
 
     metric?.queue.inc({topic: topicType});
     this.awaitingMessagesByBlockRoot.getOrDefault(root).getOrDefault(topicType).add(message);
     this.awaitingBlockMessageCount++;
+    this.clAttempt(message)?.onHeld();
   }
 
   /** Payload counterpart of maybeAwaitBlock */
@@ -823,9 +843,7 @@ export class NetworkProcessor {
   private pushPendingGossipsubMessageToQueue(message: PendingGossipsubMessage): void {
     const topicType = message.topic.type;
     message.queueAddedMs = Date.now();
-    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
-      this.chain.clTelemetry?.attempt(message.msg.data)?.onAdmitted();
-    }
+    this.clAttempt(message)?.onAdmitted();
     const droppedCount = this.gossipQueues[topicType].add(message);
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
@@ -868,6 +886,7 @@ export class NetworkProcessor {
           nowSec - message.seenTimestampSec
         );
         this.metrics?.awaitingBlockGossipMessages.resolve.inc({topic: topicType});
+        if (isClObjectTopic(topicType)) this.chain.clTelemetry?.retry(message.msg.data);
         this.pushPendingGossipsubMessageToQueue(message);
         count++;
         // don't want to block the event loop, worse case it'd wait for 16_084 / 1024 * 50ms = 800ms which is not a big deal
