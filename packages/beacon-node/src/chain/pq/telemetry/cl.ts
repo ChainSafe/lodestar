@@ -1,7 +1,7 @@
 import {BeaconConfig} from "@lodestar/config";
 import {BUILDER_INDEX_SELF_BUILD, ForkAll} from "@lodestar/params";
 import {ExecutionPayloadEnvelope, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope} from "@lodestar/types";
-import {isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
+import {TimeoutError, isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus, NewPayloadCallFailure} from "../../../execution/engine/interface.js";
 import {isQueueErrorAborted} from "../../../util/queue/index.js";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
@@ -359,16 +359,24 @@ export class ClTelemetry {
     this.guard("cl.envelopeNotImported", () => this.envelopeStage(signedEnvelope, "import", ...getImportFailure(e)));
   }
 
-  /** The wait for the data of the payload of `signedEnvelope` ended: with all of it, or at its timeout */
-  envelopeDataAvailability(signedEnvelope: SignedExecutionPayloadEnvelope, available: boolean): void {
+  /** The data of the payload of `signedEnvelope` is all there, at once or once its wait ended */
+  envelopeDataAvailable(signedEnvelope: SignedExecutionPayloadEnvelope): void {
     this.guard("cl.envelopeDataAvailability", () =>
-      this.envelopeStage(
-        signedEnvelope,
-        "data_availability",
-        available ? "success" : "error",
-        available ? "none" : "timeout"
-      )
+      this.envelopeStage(signedEnvelope, "data_availability", "success", "none")
     );
+  }
+
+  /** The wait for the data of the payload of `signedEnvelope` ended with `e`: its timeout, an abort or another error */
+  envelopeDataUnavailable(signedEnvelope: SignedExecutionPayloadEnvelope, e: unknown): void {
+    this.guard("cl.envelopeDataAvailability", () => {
+      const [outcome, reason] =
+        e instanceof TimeoutError
+          ? ["error", "timeout"]
+          : isAborted(e)
+            ? ["cancelled", "cancelled"]
+            : ["error", "other"];
+      this.envelopeStage(signedEnvelope, "data_availability", outcome, reason);
+    });
   }
 
   /**
@@ -933,10 +941,13 @@ function getCoverage(kind: ClObjectKind): RecordData {
         ? hook("not_applicable", "A block carries no payload data of its own from gloas on")
         : hook(
             "available",
-            "PayloadEnvelopeProcessor.waitForDataAndImport when verifyPayloadsDataAvailability settles: all sampled " +
-              "columns present, or its timeout of one slot. It runs once the envelope is present, before the " +
-              "execution engine and the import, whichever of envelope and data came first. Range sync awaits " +
-              "data in verifyBlocksInEpoch, which is not exposed."
+            "verifyPayloadsDataAvailability as the wait for the sampled columns of an envelope settles, or at once " +
+              "when they are all present: success, error, timeout at its timeout of one slot, cancelled when " +
+              "aborted, error, other for another failure. Gossip, the API and unknown block sync run it in " +
+              "PayloadEnvelopeProcessor.waitForDataAndImport once the envelope is present, before the execution " +
+              "engine and the import, whichever of envelope and data came first. Range sync runs it in " +
+              "verifyBlocksInEpoch for the envelopes of a segment, where a failure of the segment aborts the " +
+              "other waits, and in processBlocks for the envelopes of blocks already known."
           ),
       execution_validation: isBlock
         ? hook("not_applicable", "The payload of a block is validated with its envelope from gloas on")

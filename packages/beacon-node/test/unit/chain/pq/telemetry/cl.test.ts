@@ -5,7 +5,7 @@ import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {BUILDER_INDEX_SELF_BUILD} from "@lodestar/params";
 import {izar, ssz} from "@lodestar/types";
-import {ErrorAborted, sleep} from "@lodestar/utils";
+import {ErrorAborted, TimeoutError, sleep} from "@lodestar/utils";
 import type {IBlockInput} from "../../../../../src/chain/blocks/blockInput/index.js";
 import {PayloadError, PayloadErrorCode} from "../../../../../src/chain/blocks/importExecutionPayload.js";
 import type {PayloadEnvelopeInput} from "../../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
@@ -752,13 +752,15 @@ describe("ClTelemetry", () => {
     attempt?.onValidationStart();
     attempt?.onAccepted(envelope, () => getEnvelopeObject(envelope.message));
 
-    cl.envelopeDataAvailability(envelope, true);
+    cl.envelopeDataAvailable(envelope);
     await executed(envelope, ExecutionPayloadStatus.VALID);
     cl.envelopeImported(envelope);
 
     const submitted = getEnvelope(81, BUILDER_INDEX_SELF_BUILD);
     cl.noteSubmission(submitted, null, true);
-    cl.envelopeDataAvailability(submitted, false);
+    cl.envelopeDataUnavailable(submitted, new TimeoutError());
+    cl.envelopeDataUnavailable(submitted, new ErrorAborted("shutdown"));
+    cl.envelopeDataUnavailable(submitted, Error("unexpected"));
     for (const status of [
       ExecutionPayloadStatus.SYNCING,
       ExecutionPayloadStatus.ACCEPTED,
@@ -783,6 +785,8 @@ describe("ClTelemetry", () => {
       ["execution", "valid", "none"],
       ["import", "success", "none"],
       ["data_availability", "error", "timeout"],
+      ["data_availability", "cancelled", "cancelled"],
+      ["data_availability", "error", "other"],
       ["execution", "syncing", "none"],
       ["execution", "accepted", "none"],
       ["execution", "invalid", "invalid_object"],
@@ -806,7 +810,7 @@ describe("ClTelemetry", () => {
       message: {missing: "not_exposed"},
       object: {builder_index: "18446744073709551615"},
     });
-    expect(stages[12]).toMatchObject({
+    expect(stages[14]).toMatchObject({
       related_receipt: {missing: "not_exposed"},
       related_attempt: {missing: "not_exposed"},
     });
@@ -817,6 +821,8 @@ describe("ClTelemetry", () => {
       null,
       null,
       "timeout",
+      null,
+      "other",
       null,
       null,
       "invalid_object",

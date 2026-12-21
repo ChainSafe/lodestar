@@ -312,7 +312,8 @@ async function importPayloadEnvelopesOfKnownBlocks(
   const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
     this.config,
     payloadInputs,
-    new AbortController().signal
+    new AbortController().signal,
+    this.clTelemetry
   );
   for (let i = 0; i < payloadInputs.length; i++) {
     this.logger.debug("Importing payload envelope of known block", {

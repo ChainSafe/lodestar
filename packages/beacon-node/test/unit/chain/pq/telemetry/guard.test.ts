@@ -170,7 +170,7 @@ describe("telemetry that fails", () => {
       publish.failed(Error("publish failed"));
     }
     cl.blockImported(block, ROOT);
-    cl.envelopeDataAvailability(envelope, true);
+    cl.envelopeDataAvailable(envelope);
     const answered = Promise.resolve({status: ExecutionPayloadStatus.VALID});
     cl.envelopeExecution(envelope, answered);
     await answered;
