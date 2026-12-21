@@ -2,6 +2,7 @@ import {fastify} from "fastify";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import {Logger} from "@lodestar/logger";
 import {BYTES_PER_FIELD_ELEMENT, CELLS_PER_EXT_BLOB, FIELD_ELEMENTS_PER_BLOB, ForkName} from "@lodestar/params";
+import {ssz} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {defaultExecutionEngineHttpOpts} from "../../../src/execution/engine/http.js";
 import {
@@ -12,7 +13,7 @@ import {
   serializeExecutionPayloadBodyV2,
 } from "../../../src/execution/engine/types.js";
 import {RpcPayload} from "../../../src/execution/engine/utils.js";
-import {IExecutionEngine, initializeExecutionEngine} from "../../../src/execution/index.js";
+import {ExecutionPayloadStatus, IExecutionEngine, initializeExecutionEngine} from "../../../src/execution/index.js";
 
 describe("ExecutionEngine / http", () => {
   const afterCallbacks: (() => Promise<void> | void)[] = [];
@@ -282,5 +283,47 @@ describe("ExecutionEngine / http", () => {
     await expect(executionEngine.getPayload(ForkName.bellatrix, request.params[0])).rejects.toThrow(
       "JSON RPC error: unknown payload, engine_getPayload"
     );
+  });
+});
+
+describe("ExecutionEngine / http / a newPayload call that does not complete", () => {
+  const REQUEST_TIMEOUT_MS = 50;
+  let baseUrl: string;
+  let closeServer: () => Promise<void>;
+
+  beforeAll(async () => {
+    const server = fastify({logger: false});
+    // Answers nothing but the client version within the request timeout
+    server.post("/", async (req) => {
+      if ((req.body as RpcPayload).method === "engine_getClientVersionV1") return [];
+      await new Promise((resolve) => setTimeout(resolve, 20 * REQUEST_TIMEOUT_MS));
+      return {};
+    });
+    baseUrl = await server.listen({port: 0});
+    closeServer = () => server.close();
+  });
+  afterAll(async () => closeServer());
+
+  function notifyNewPayload(signal: AbortSignal): ReturnType<IExecutionEngine["notifyNewPayload"]> {
+    const engine = initializeExecutionEngine(
+      {mode: "http", urls: [baseUrl], retries: 0, retryDelay: 0, timeout: REQUEST_TIMEOUT_MS},
+      {signal, logger: console as unknown as Logger}
+    );
+    const payload = ssz.bellatrix.ExecutionPayload.defaultValue();
+    return engine.notifyNewPayload(ForkName.bellatrix, payload);
+  }
+
+  it("tells a call that reached its timeout", async () => {
+    const controller = new AbortController();
+    const result = await notifyNewPayload(controller.signal);
+    controller.abort();
+    expect(result).toMatchObject({status: ExecutionPayloadStatus.UNAVAILABLE, callFailure: "timeout"});
+  });
+
+  it("tells a call that was aborted", async () => {
+    const controller = new AbortController();
+    const pending = notifyNewPayload(controller.signal);
+    setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS / 5);
+    expect(await pending).toMatchObject({status: ExecutionPayloadStatus.UNAVAILABLE, callFailure: "aborted"});
   });
 });

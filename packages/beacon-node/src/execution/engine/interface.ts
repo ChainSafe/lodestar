@@ -115,7 +115,11 @@ export type ExecutePayloadResponse =
         | ExecutionPayloadStatus.UNAVAILABLE;
       latestValidHash: null;
       validationError: string;
+      /** Set when the call itself did not complete: it reached its timeout, or it was aborted */
+      callFailure?: NewPayloadCallFailure;
     };
+
+export type NewPayloadCallFailure = "timeout" | "aborted";
 
 export type PayloadStatusResult = {
   status: ExecutionPayloadStatus;

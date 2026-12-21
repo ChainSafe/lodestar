@@ -2,7 +2,7 @@ import {BeaconConfig} from "@lodestar/config";
 import {BUILDER_INDEX_SELF_BUILD, ForkAll} from "@lodestar/params";
 import {ExecutionPayloadEnvelope, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
-import {ExecutionPayloadStatus} from "../../../execution/engine/interface.js";
+import {ExecutionPayloadStatus, NewPayloadCallFailure} from "../../../execution/engine/interface.js";
 import {
   BlockErrorCode,
   ExecutionPayloadEnvelopeErrorCode,
@@ -344,12 +344,12 @@ export class ClTelemetry {
    */
   envelopeExecution(
     signedEnvelope: SignedExecutionPayloadEnvelope,
-    newPayload: Promise<{status: ExecutionPayloadStatus}>
+    newPayload: Promise<{status: ExecutionPayloadStatus; callFailure?: NewPayloadCallFailure}>
   ): void {
     void newPayload.then(
-      ({status}) => {
+      (response) => {
         this.guard("cl.envelopeExecution", () => {
-          const disposition = getExecutionDisposition(status);
+          const disposition = getExecutionDisposition(response);
           if (disposition !== null) this.envelopeStage(signedEnvelope, "execution", ...disposition);
         });
       },
@@ -720,7 +720,13 @@ export class ClGossipAttempt {
 }
 
 /** Null for a status that is no answer of the engine */
-function getExecutionDisposition(status: ExecutionPayloadStatus): [outcome: string, reason: string] | null {
+function getExecutionDisposition({
+  status,
+  callFailure,
+}: {
+  status: ExecutionPayloadStatus;
+  callFailure?: NewPayloadCallFailure;
+}): [outcome: string, reason: string] | null {
   switch (status) {
     case ExecutionPayloadStatus.VALID:
       return ["valid", "none"];
@@ -733,8 +739,13 @@ function getExecutionDisposition(status: ExecutionPayloadStatus): [outcome: stri
     case ExecutionPayloadStatus.INVALID_BLOCK_HASH:
       return ["invalid", "invalid_block_hash"];
     case ExecutionPayloadStatus.ELERROR:
-    case ExecutionPayloadStatus.UNAVAILABLE:
       return ["error", "rpc_error"];
+    case ExecutionPayloadStatus.UNAVAILABLE:
+      return callFailure === "timeout"
+        ? ["error", "timeout"]
+        : callFailure === "aborted"
+          ? ["cancelled", "cancelled"]
+          : ["error", "rpc_error"];
     default:
       return null;
   }
@@ -838,8 +849,10 @@ function getCoverage(kind: ClObjectKind): RecordData {
         : hook(
             "available",
             "importExecutionPayload when executionEngine.notifyNewPayload resolves, with the status as the engine " +
-              "client returns it, before it is mapped for fork choice. A call that rejects has no record. Retries " +
-              "inside the engine client are not told apart."
+              "client returns it, before it is mapped for fork choice. An error response of the engine is error, " +
+              "rpc_error, a call that reached its request timeout error, timeout, an aborted one cancelled, any " +
+              "other failure of the call error, rpc_error. A call that rejects, on arguments it refuses before " +
+              "sending, has no record. Retries inside the engine client are not told apart."
           ),
     },
     receipt_after_decompression: "yes",

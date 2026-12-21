@@ -726,8 +726,12 @@ describe("ClTelemetry", () => {
   });
 
   it("records what the import of an envelope comes to, against the delivery that brought it", async () => {
-    const executed = async (of: izar.SignedExecutionPayloadEnvelope, status: ExecutionPayloadStatus): Promise<void> => {
-      const answered = Promise.resolve({status});
+    const executed = async (
+      of: izar.SignedExecutionPayloadEnvelope,
+      status: ExecutionPayloadStatus,
+      callFailure?: "timeout" | "aborted"
+    ): Promise<void> => {
+      const answered = Promise.resolve({status, callFailure});
       cl.envelopeExecution(of, answered);
       await answered;
     };
@@ -760,6 +764,8 @@ describe("ClTelemetry", () => {
     ]) {
       await executed(submitted, status);
     }
+    await executed(submitted, ExecutionPayloadStatus.UNAVAILABLE, "timeout");
+    await executed(submitted, ExecutionPayloadStatus.UNAVAILABLE, "aborted");
     // From sync, say: nothing ties it to a delivery this node saw
     cl.envelopeImported(getEnvelope(82, 6));
 
@@ -778,6 +784,8 @@ describe("ClTelemetry", () => {
       ["execution", "invalid", "invalid_block_hash"],
       ["execution", "error", "rpc_error"],
       ["execution", "error", "rpc_error"],
+      ["execution", "error", "timeout"],
+      ["execution", "cancelled", "cancelled"],
       ["import", "success", "none"],
     ]);
     for (const stage of stages.slice(0, 3)) {
@@ -793,7 +801,7 @@ describe("ClTelemetry", () => {
       message: {missing: "not_exposed"},
       object: {builder_index: "18446744073709551615"},
     });
-    expect(stages[10]).toMatchObject({
+    expect(stages[12]).toMatchObject({
       related_receipt: {missing: "not_exposed"},
       related_attempt: {missing: "not_exposed"},
     });
@@ -810,6 +818,8 @@ describe("ClTelemetry", () => {
       "invalid_block_hash",
       "rpc_error",
       "rpc_error",
+      "timeout",
+      null,
       null,
     ]);
   });
