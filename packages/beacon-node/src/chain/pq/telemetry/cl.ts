@@ -62,6 +62,8 @@ type Receipt = Ref | Missing<"not_exposed">;
 type RelatedRef = Ref | Missing<"not_exposed" | "not_applicable">;
 /** By block of a job of the block processor, the CL attempt it is processed for */
 export type ClJobAttempts = ReadonlyMap<IBlockInput, RelatedRef>;
+/** By block of a job of the block processor, the retry of a deferred attempt the job is */
+export type ClJobRetries = ReadonlyMap<IBlockInput, ClGossipAttempt>;
 
 const MESSAGE_NOT_EXPOSED: ClMessage = {missing: "not_exposed"};
 const REF_NOT_EXPOSED: RelatedRef = {missing: "not_exposed"};
@@ -131,8 +133,6 @@ export class ClTelemetry {
   private readonly owners = new WeakMap<object, Owner>();
   /** By the signed block a gossip attempt left to sync, that attempt */
   private readonly deferred = new WeakMap<object, ClGossipAttempt>();
-  /** By the signed block, its latest retry by sync */
-  private readonly retries = new WeakMap<object, ClGossipAttempt>();
   /** By block, the gossip attempt that handed it to the block processor, until a job of it is pushed */
   private readonly handOvers = new WeakMap<IBlockInput, RelatedRef>();
   private readonly submissions = new WeakMap<object, Submission>();
@@ -290,7 +290,7 @@ export class ClTelemetry {
   }
 
   relatedAttempt(signedBlock: SignedBeaconBlock<ForkAll>): RelatedRef {
-    return this.owners.get(signedBlock)?.attempt ?? this.retries.get(signedBlock)?.ref ?? REF_NOT_EXPOSED;
+    return this.owners.get(signedBlock)?.attempt ?? REF_NOT_EXPOSED;
   }
 
   /** `signedBlock` was left to sync by `attempt`: what the block processor later does with it retries that attempt */
@@ -298,7 +298,10 @@ export class ClTelemetry {
     this.deferred.set(signedBlock, attempt);
   }
 
-  /** The blocks of a job about to be pushed to the block processor that retry a deferred attempt: their fresh attempts */
+  /**
+   * The blocks of a job about to be pushed to the block processor that retry a deferred attempt:
+   * their fresh attempts, which the hooks of that job are given. Jobs of the same block can overlap.
+   */
   blockRetries(blocks: IBlockInput[]): Map<IBlockInput, ClGossipAttempt> {
     const retries = new Map<IBlockInput, ClGossipAttempt>();
     this.guard("cl.blockRetry", () => {
@@ -308,7 +311,6 @@ export class ClTelemetry {
         if (deferred === undefined) continue;
         const retry = deferred.again(getBlockObject(block.message, blockInput.blockRootHex));
         retry.onSubmitted();
-        this.retries.set(block, retry);
         retries.set(blockInput, retry);
       }
     });
@@ -324,7 +326,7 @@ export class ClTelemetry {
    * By block of a job about to be pushed to the block processor, the CL attempt it is processed for:
    * its retry, or the gossip attempt that handed it over. A block without either has none.
    */
-  jobAttempts(blocks: IBlockInput[], retries: ReadonlyMap<IBlockInput, ClGossipAttempt>): Map<IBlockInput, RelatedRef> {
+  jobAttempts(blocks: IBlockInput[], retries: ClJobRetries): Map<IBlockInput, RelatedRef> {
     const attempts = new Map<IBlockInput, RelatedRef>();
     this.guard("cl.handOver", () => {
       for (const blockInput of blocks) {
@@ -337,29 +339,31 @@ export class ClTelemetry {
     return attempts;
   }
 
-  /** The block processor begins the job of `blocks` */
-  blocksValidating(blocks: IBlockInput[]): void {
+  /** The block processor begins the job of `blocks`, whose retries are `retries` */
+  blocksValidating(blocks: IBlockInput[], retries?: ClJobRetries): void {
     this.guard("cl.blockRetry", () => {
-      for (const blockInput of blocks) this.retries.get(blockInput.getBlock())?.onValidationStart();
+      for (const blockInput of blocks) retries?.get(blockInput)?.onValidationStart();
     });
   }
 
-  /** `blocks` passed their verification and are about to be imported */
-  blocksVerified(blocks: IBlockInput[]): void {
+  /** `blocks` of the job with `retries` passed their verification: the job imports them */
+  blocksVerified(blocks: IBlockInput[], retries?: ClJobRetries): void {
     this.guard("cl.blockRetry", () => {
       for (const blockInput of blocks) {
+        const retry = retries?.get(blockInput);
+        if (retry === undefined) continue;
         const block = blockInput.getBlock();
-        this.retries.get(block)?.onAccepted(block, () => getBlockObject(block.message, blockInput.blockRootHex));
+        this.own(block, retry.owner);
+        retry.onAccepted(block, () => getBlockObject(block.message, blockInput.blockRootHex));
       }
     });
   }
 
-  /** The job of `blocks` is over: a retry it did not settle was skipped, as a block known or finalized */
-  blocksSettled(blocks: IBlockInput[], isImported: (blockRootHex: RootHex) => boolean): void {
+  /** The job of `blocks` is over: a retry of `retries` it did not settle was skipped, as a block known or finalized */
+  blocksSettled(blocks: IBlockInput[], isImported: (blockRootHex: RootHex) => boolean, retries?: ClJobRetries): void {
     this.guard("cl.blockRetry", () => {
       for (const blockInput of blocks) {
-        const retry = this.retries.get(blockInput.getBlock());
-        retry?.settle("ignored", isImported(blockInput.blockRootHex) ? "duplicate" : "other");
+        retries?.get(blockInput)?.settle("ignored", isImported(blockInput.blockRootHex) ? "duplicate" : "other");
       }
     });
   }
@@ -416,16 +420,23 @@ export class ClTelemetry {
   }
 
   /**
-   * The processing of `blocks` in one job ended with `e`. Those not in fork choice by `isImported`
-   * were not imported: the block `e` names by what it says, the others as an error of their job.
+   * The processing of `blocks` in one job, with `retries`, ended with `e`. Those not in fork choice
+   * by `isImported` were not imported: the block `e` names by what it says, the others as an error
+   * of their job.
    */
-  blocksNotImported(blocks: IBlockInput[], e: unknown, isImported: (blockRootHex: RootHex) => boolean): void {
+  blocksNotImported(
+    blocks: IBlockInput[],
+    e: unknown,
+    isImported: (blockRootHex: RootHex) => boolean,
+    retries?: ClJobRetries
+  ): void {
     this.guard("cl.blocksNotImported", () => {
       const named = e instanceof BlockError ? e.signedBlock : null;
       for (const blockInput of blocks) {
         if (isImported(blockInput.blockRootHex)) continue;
         const block = blockInput.getBlock();
-        this.retries.get(block)?.settle(...getRetryDisposition(e, block === named));
+        const retry = retries?.get(blockInput);
+        retry?.settle(...getRetryDisposition(e, block === named));
         const [outcome, reason] = isAborted(e) || block === named ? getImportFailure(e) : ["error", "other"];
         this.stage(
           "beacon_block",
@@ -433,7 +444,8 @@ export class ClTelemetry {
           block,
           "import",
           outcome,
-          reason
+          reason,
+          retry?.owner
         );
       }
     });
@@ -510,10 +522,10 @@ export class ClTelemetry {
     signedObject: object,
     stage: string,
     outcome: string,
-    reason: string
+    reason: string,
+    owner = this.owners.get(signedObject)
   ): void {
     const observed = this.now();
-    const owner = this.owners.get(signedObject) ?? this.retries.get(signedObject)?.owner;
     this.emit(
       ClEvent.objectStage,
       {

@@ -887,24 +887,26 @@ describe("ClTelemetry", () => {
     const retries = cl.blockRetries([input]);
     const [first] = retries.values();
     first.onQueued(null);
-    expect(cl.relatedAttempt(block)).toEqual(first.ref);
     expect(cl.jobAttempts([input], retries)).toEqual(new Map([[input, first.ref]]));
-    cl.blocksValidating([input]);
+    cl.blocksValidating([input], retries);
     cl.blocksNotImported(
       [input],
       new BlockError(block, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: BLOCK_ROOT}),
-      () => false
+      () => false,
+      retries
     );
     // Its parent imported meanwhile, it is
-    const [second] = cl.blockRetries([input]).values();
-    cl.blocksValidating([input]);
+    const secondRetries = cl.blockRetries([input]);
+    const [second] = secondRetries.values();
+    cl.blocksValidating([input], secondRetries);
     second.onQueued(null);
-    cl.blocksVerified([input]);
-    cl.blocksSettled([input], () => true);
+    cl.blocksVerified([input], secondRetries);
+    expect(cl.relatedAttempt(block)).toEqual(second.ref);
+    cl.blocksSettled([input], () => true, secondRetries);
     cl.blockImported(block, BLOCK_ROOT);
     // Imported by another path before it ran
-    cl.blockRetries([input]);
-    cl.blocksSettled([input], () => true);
+    const lastRetries = cl.blockRetries([input]);
+    cl.blocksSettled([input], () => true, lastRetries);
 
     expectValid();
     const [received] = dataOf(ClEvent.objectReceived);
@@ -933,6 +935,40 @@ describe("ClTelemetry", () => {
       ["error", retried.attempt],
       ["success", accepted.attempt],
     ]);
+  });
+
+  it("keeps each of two jobs of one block left to sync to its own retry", () => {
+    const bytes = new Uint8Array(8);
+    const block = getBlock(97, 5);
+    const input = {blockRootHex: BLOCK_ROOT, getBlock: () => block} as unknown as IBlockInput;
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
+    cl.attempt(bytes)?.onRefused(
+      new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: BLOCK_ROOT}),
+      block
+    );
+    // Range sync and unknown block sync push a job of the same block before either runs
+    const rangeSync = cl.blockRetries([input]);
+    const blockSync = cl.blockRetries([input]);
+    const [first] = rangeSync.values();
+    const [second] = blockSync.values();
+    cl.blocksValidating([input], rangeSync);
+    cl.blocksVerified([input], rangeSync);
+    cl.blockImported(block, BLOCK_ROOT);
+    cl.blocksSettled([input], () => true, rangeSync);
+    cl.blocksValidating([input], blockSync);
+    cl.blocksSettled([input], () => true, blockSync);
+
+    expectValid();
+    const processed = dataOf(ClEvent.objectProcessed);
+    expect(processed.map((data) => [data.attempt, data.outcome, data.reason])).toEqual([
+      [expect.anything(), "deferred", "unknown_parent"],
+      [first.ref, "accepted", "none"],
+      [second.ref, "ignored", "duplicate"],
+    ]);
+    for (const data of processed.slice(1)) {
+      expect(monoOf(data.validation_finished) >= monoOf(data.validation_started)).toBe(true);
+    }
+    expect(dataOf(ClEvent.objectStage).map((stage) => stage.related_attempt)).toEqual([first.ref]);
   });
 
   it("records the imports that fail by what they failed with", () => {

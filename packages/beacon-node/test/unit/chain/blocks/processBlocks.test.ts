@@ -558,6 +558,54 @@ describe("chain / blocks / processBlocks", () => {
       expect(ownerAtImport).toEqual(retry.attempt);
     });
 
+    it("keeps each of two overlapping jobs of a block left to sync to its own retry", async () => {
+      const cl = chain.clTelemetry as ClTelemetry;
+      const bytes = new Uint8Array(8);
+      const block = blockInput.getBlock();
+      cl.received("beacon_block", "/eth2/00000000/beacon_block/ssz_snappy", `0x${"ab".repeat(20)}`, bytes);
+      cl.attempt(bytes)?.onRefused(
+        new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: "0x00"}),
+        block
+      );
+      vi.mocked(verifyBlocksInEpoch).mockResolvedValue({
+        postStates: [{forkName: ForkName.deneb} as IBeaconStateView],
+        proposerBalanceDeltas: [0],
+        segmentExecStatus: {execAborted: null, executionStatuses: [ExecutionStatus.Valid], executionTime: 0},
+        blockDAStatuses: [DataAvailabilityStatus.Available],
+        payloadDAStatuses: new Map(),
+        indexedAttestationsByBlock: [[]],
+      });
+      // The second job finds the block the first imported
+      vi.mocked(verifyBlocksSanityChecks).mockReturnValueOnce({
+        relevantBlocks: [blockInput],
+        parentSlots: [slot - 1],
+        parentBlock: generateProtoBlock({slot: slot - 1}),
+      });
+      vi.mocked(verifyBlocksSanityChecks).mockReturnValueOnce({relevantBlocks: [], parentSlots: [], parentBlock: null});
+      let imported = false;
+      chain.forkChoice.hasBlockHex.mockImplementation(() => imported);
+      let ownerAtImport: unknown;
+      vi.mocked(importBlock).mockImplementation(async () => {
+        ownerAtImport = cl.relatedAttempt(block);
+        imported = true;
+      });
+
+      const processor = new BlockProcessor(chain as unknown as BeaconChain, null, {}, new AbortController().signal);
+      // Range sync and unknown block sync share the block input of the root
+      await Promise.all([
+        processor.processBlocksJob([blockInput], null),
+        processor.processBlocksJob([blockInput], null),
+      ]);
+
+      const [deferred, first, second] = records
+        .filter((record) => record.event_name === ClEvent.objectProcessed)
+        .map(({data}) => data);
+      expect(deferred).toMatchObject({outcome: "deferred", reason: "unknown_parent"});
+      expect(first).toMatchObject({outcome: "accepted", receipt: deferred.receipt});
+      expect(second).toMatchObject({outcome: "ignored", reason: "duplicate", receipt: deferred.receipt});
+      expect(ownerAtImport).toEqual(first.attempt);
+    });
+
     it("records the blocks of a job the queue of the processor refuses on shutdown as cancelled", async () => {
       const controller = new AbortController();
       controller.abort();

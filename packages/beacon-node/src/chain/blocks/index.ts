@@ -10,7 +10,7 @@ import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode, isBlockErrorAborted} from "../errors/index.js";
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../forkChoice/index.js";
 import {BlockProcessOpts} from "../options.js";
-import type {ClGossipAttempt, ClJobAttempts} from "../pq/telemetry/cl.js";
+import type {ClGossipAttempt, ClJobAttempts, ClJobRetries} from "../pq/telemetry/cl.js";
 import {IBlockInput} from "./blockInput/types.js";
 import {importBlock, importsBlockAttestations} from "./importBlock.js";
 import {PayloadError, PayloadErrorCode, importExecutionPayload} from "./importExecutionPayload.js";
@@ -25,14 +25,19 @@ export {AttestationImportOpt, type ImportBlockOpts} from "./types.js";
 
 const QUEUE_MAX_LENGTH = 256;
 
+type BlocksJob = [
+  IBlockInput[],
+  Map<Slot, PayloadEnvelopeInput> | null,
+  ImportBlockOpts,
+  ClJobAttempts | undefined,
+  ClJobRetries | undefined,
+];
+
 /**
  * BlockProcessor processes block jobs in a queued fashion, one after the other.
  */
 export class BlockProcessor {
-  readonly jobQueue: JobItemQueue<
-    [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts, ClJobAttempts | undefined],
-    ProcessBlocksResult
-  >;
+  readonly jobQueue: JobItemQueue<BlocksJob, ProcessBlocksResult>;
 
   constructor(
     private readonly chain: BeaconChain,
@@ -40,12 +45,9 @@ export class BlockProcessor {
     opts: BlockProcessOpts,
     signal: AbortSignal
   ) {
-    this.jobQueue = new JobItemQueue<
-      [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts, ClJobAttempts | undefined],
-      ProcessBlocksResult
-    >(
-      (job, payloadEnvelopes, importOpts, clAttempts) => {
-        return processBlocks.call(chain, job, payloadEnvelopes, {...opts, ...importOpts}, clAttempts);
+    this.jobQueue = new JobItemQueue<BlocksJob, ProcessBlocksResult>(
+      (job, payloadEnvelopes, importOpts, clAttempts, clRetries) => {
+        return processBlocks.call(chain, job, payloadEnvelopes, {...opts, ...importOpts}, clAttempts, clRetries);
       },
       {maxLength: QUEUE_MAX_LENGTH, noYieldIfOneItem: true, signal},
       metrics?.blockProcessorQueue ?? undefined
@@ -60,7 +62,7 @@ export class BlockProcessor {
     const cl = this.chain.clTelemetry;
     const retries = cl?.blockRetries(job) ?? new Map<IBlockInput, ClGossipAttempt>();
     try {
-      const result = this.jobQueue.push(job, payloadEnvelopes, opts, cl?.jobAttempts(job, retries));
+      const result = this.jobQueue.push(job, payloadEnvelopes, opts, cl?.jobAttempts(job, retries), retries);
       for (const retry of retries.values()) retry.onQueued(null);
       return await result;
     } catch (e) {
@@ -68,7 +70,7 @@ export class BlockProcessor {
       if (e instanceof QueueError) {
         // A retry the queue took already is not refused by a later abort of it
         for (const retry of retries.values()) retry.onQueued(isQueueErrorAborted(e) ? "shutdown" : "queue_full");
-        cl?.blocksNotImported(job, e, (root) => this.chain.forkChoice.hasBlockHex(root));
+        cl?.blocksNotImported(job, e, (root) => this.chain.forkChoice.hasBlockHex(root), retries);
       }
       throw e;
     }
@@ -90,7 +92,8 @@ export async function processBlocks(
   blocks: IBlockInput[],
   payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
   opts: BlockProcessOpts & ImportBlockOpts,
-  clAttempts?: ClJobAttempts
+  clAttempts?: ClJobAttempts,
+  clRetries?: ClJobRetries
 ): Promise<ProcessBlocksResult> {
   const emptyResult: ProcessBlocksResult = {orphaned: [], skipped: false};
   if (blocks.length === 0) {
@@ -98,7 +101,7 @@ export async function processBlocks(
   }
 
   const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry, clAttempts);
-  this.clTelemetry?.blocksValidating(blocks);
+  this.clTelemetry?.blocksValidating(blocks, clRetries);
   let blocksToImport = blocks;
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
@@ -166,7 +169,7 @@ export async function processBlocks(
       }
       throw segmentExecStatus.execAborted.execError;
     }
-    this.clTelemetry?.blocksVerified(relevantBlocks);
+    this.clTelemetry?.blocksVerified(relevantBlocks, clRetries);
 
     for (const blockInput of relevantBlocks) {
       const block = blockInput.getBlock().message;
@@ -224,7 +227,7 @@ export async function processBlocks(
   } catch (e) {
     const cl = this.clTelemetry;
     if (cl) {
-      cl.blocksNotImported(blocksToImport, e, (root) => this.forkChoice.hasBlockHex(root));
+      cl.blocksNotImported(blocksToImport, e, (root) => this.forkChoice.hasBlockHex(root), clRetries);
       // The data of a payload not available is no import of it
       if (
         e instanceof PayloadError &&
@@ -269,7 +272,7 @@ export async function processBlocks(
     if (verifications) {
       for (const attempt of verifications.values()) attempt.close("not_reached");
     }
-    this.clTelemetry?.blocksSettled(blocks, (root) => this.forkChoice.hasBlockHex(root));
+    this.clTelemetry?.blocksSettled(blocks, (root) => this.forkChoice.hasBlockHex(root), clRetries);
   }
 }
 
