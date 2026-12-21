@@ -11,7 +11,6 @@ import {sleep} from "@lodestar/utils";
 import {
   ClEvent,
   ClTelemetry,
-  DecodedVote,
   OtlpPqTelemetryExporter,
   PqTelemetryExporter,
   PqTelemetryMetrics,
@@ -19,9 +18,11 @@ import {
   TelemetryEvent,
   TelemetryRecord,
   TelemetrySession,
+  VoteIdentity,
   VoteTelemetry,
   allVoteSlotPositions,
   getForkDigestFromTopic,
+  getVoteFromSingleAttestationSerialized,
   parseVoteSlotPositions,
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {getSlotFromBeaconAttestationSerialized} from "../../../../../src/util/sszBytes.js";
@@ -75,13 +76,15 @@ class Counters implements PqTelemetryMetrics {
   }
 }
 
-function getAttestationVote(slot: number): DecodedVote {
-  const value = ssz.izar.SingleAttestation.defaultValue();
-  value.committeeIndex = 1;
-  value.attesterIndex = 42;
-  value.data.slot = slot;
-  value.data.beaconBlockRoot = Buffer.alloc(32, 0x11);
-  return {kind: "single_attestation", value, signedVoteRoot: ssz.izar.SingleAttestation.hashTreeRoot(value)};
+function getAttestationVote(slot: number): VoteIdentity {
+  return {
+    kind: "single_attestation",
+    slot,
+    committeeIndex: "1",
+    attesterIndex: "42",
+    beaconBlockRoot: `0x${"11".repeat(32)}`,
+    signedVoteRoot: `0x${"22".repeat(32)}`,
+  };
 }
 
 describe("parseVoteSlotPositions", () => {
@@ -357,15 +360,13 @@ describe("VoteTelemetry", () => {
       expect(dataOf(ClEvent.objectReceived)).toHaveLength(16385);
     });
 
-    it("counts an unreadable identity and a failing decode as losses", () => {
+    it("counts an unreadable digest and an unreadable identity as losses", () => {
       const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
       votes.voteReceived("/eth2/xx020304/beacon_attestation_3/ssz_snappy", GOSSIP_ID, 13, 3, () =>
         getAttestationVote(13)
       );
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(1);
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 13, 3, () => {
-        throw Error("bad vote");
-      });
+      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 13, 3, () => null);
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(2);
       votes.countReceiptLoss();
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(3);
@@ -445,23 +446,52 @@ describe("VoteTelemetry", () => {
   });
 
   describe("from serialized bytes, as the receipt hook reads them", () => {
-    it("reads the slot and decodes an Izar single attestation", () => {
+    function getSerializedVote(): Uint8Array {
       const full = ssz.izar.SingleAttestation.defaultValue();
       full.committeeIndex = 1;
       full.attesterIndex = 42;
       full.data.slot = 10;
+      full.data.index = 1;
       full.data.beaconBlockRoot = Buffer.alloc(32, 0x11);
-      const expectedRoot = ssz.izar.SingleAttestation.hashTreeRoot(full);
-      const bytes = ssz.izar.SingleAttestation.serialize(full);
-      expect(getSlotFromBeaconAttestationSerialized(ForkName.izar, bytes)).toBe(10);
-      const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
-      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () => {
-        const value = ssz.izar.SingleAttestation.deserialize(bytes);
-        return {kind: "single_attestation", value, signedVoteRoot: ssz.izar.SingleAttestation.hashTreeRoot(value)};
-      });
+      return ssz.izar.SingleAttestation.serialize(full);
+    }
+
+    it("reads the identity of an Izar single attestation without decoding or hashing it", () => {
+      const bytes = getSerializedVote();
+      const deserialize = vi.spyOn(ssz.izar.SingleAttestation, "deserialize");
+      const hashTreeRoot = vi.spyOn(ssz.izar.SingleAttestation, "hashTreeRoot");
+      try {
+        expect(getSlotFromBeaconAttestationSerialized(ForkName.izar, bytes)).toBe(10);
+        const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
+        votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () =>
+          getVoteFromSingleAttestationSerialized(ForkName.izar, bytes)
+        );
+        expect(deserialize).not.toHaveBeenCalled();
+        expect(hashTreeRoot).not.toHaveBeenCalled();
+      } finally {
+        deserialize.mockRestore();
+        hashTreeRoot.mockRestore();
+      }
+      expectValid("cl-attestation-context-1");
       const [received] = dataOf(ClEvent.objectReceived);
-      expect((received.object as RecordData).attester_index).toBe("42");
-      expect((received.object as RecordData).signed_vote_root).toBe(`0x${Buffer.from(expectedRoot).toString("hex")}`);
+      expect(received.object).toEqual({
+        kind: "single_attestation",
+        fork_digest: "0x01020304",
+        slot: 10,
+        committee_index: "1",
+        attester_index: "42",
+        beacon_block_root: `0x${"11".repeat(32)}`,
+        signed_vote_root: {missing: "not_exposed"},
+      });
+      expect(received.message).toEqual({topic: ATTESTATION_TOPIC, gossip_id: GOSSIP_ID});
+    });
+
+    it("reads no identity from bytes of the wrong size or an index beyond 32 bits", () => {
+      const bytes = getSerializedVote();
+      expect(getVoteFromSingleAttestationSerialized(ForkName.izar, bytes.subarray(1))).toBeNull();
+      const wide = Uint8Array.from(bytes);
+      wide[8 + 4] = 1;
+      expect(getVoteFromSingleAttestationSerialized(ForkName.izar, wide)).toBeNull();
     });
   });
 });

@@ -504,18 +504,30 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       (chain as {attestationTelemetry: VoteTelemetry}).attestationTelemetry = votes;
       const vote = ssz.izar.SingleAttestation.defaultValue();
       vote.data.slot = clockSlot;
+      vote.attesterIndex = 42;
       const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
-      deliver(
-        GossipType.beacon_attestation,
-        ForkName.izar,
-        ssz.izar.SingleAttestation.serialize(vote),
-        peerIdStr,
-        processor,
-        at
-      );
+      const hashTreeRoot = vi.spyOn(ssz.izar.SingleAttestation, "hashTreeRoot");
+      try {
+        deliver(
+          GossipType.beacon_attestation,
+          ForkName.izar,
+          ssz.izar.SingleAttestation.serialize(vote),
+          peerIdStr,
+          processor,
+          at
+        );
+        expect(hashTreeRoot).not.toHaveBeenCalled();
+      } finally {
+        hashTreeRoot.mockRestore();
+      }
       const received = records.find((record) => record.event_name === ClEvent.objectReceived);
       expect(received?.context_id).toBe("cl-attestation-context-1");
       expect(received?.data.received).toEqual(session.pointOf(at));
+      expect(received?.data.object).toMatchObject({
+        slot: clockSlot,
+        attester_index: "42",
+        signed_vote_root: {missing: "not_exposed"},
+      });
     });
 
     it("closes the attempt of a message every gate before the queue ends", () => {

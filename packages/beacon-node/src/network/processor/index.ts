@@ -2,13 +2,14 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
 import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {RootHex, Slot, SlotRootHex, sszTypesFor} from "@lodestar/types";
+import {RootHex, Slot, SlotRootHex} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {GossipErrorCode} from "../../chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../chain/interface.js";
 import type {ClGossipAttempt} from "../../chain/pq/telemetry/cl.js";
+import {getVoteFromSingleAttestationSerialized} from "../../chain/pq/telemetry/votes.js";
 import {IBeaconDb} from "../../db/interface.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {ClockEvent} from "../../util/clock.js";
@@ -486,15 +487,7 @@ export class NetworkProcessor {
           message.msgId,
           slot,
           subnet,
-          () => {
-            const type = sszTypesFor(fork).SingleAttestation;
-            const value = type.deserialize(message.msg.data);
-            return {
-              kind: "single_attestation",
-              value,
-              signedVoteRoot: type.hashTreeRoot(value),
-            };
-          },
+          () => getVoteFromSingleAttestationSerialized(fork, message.msg.data),
           message.telemetryReceived
         );
       }

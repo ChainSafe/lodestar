@@ -1,8 +1,14 @@
 import {BeaconConfig} from "@lodestar/config";
-import {ForkPostElectra, isForkPostElectra} from "@lodestar/params";
+import {ForkName, ForkPostElectra, isForkPostElectra} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
-import {SingleAttestation, Slot, phase0, sszTypesFor} from "@lodestar/types";
+import {RootHex, SingleAttestation, Slot, sszTypesFor} from "@lodestar/types";
 import {toHex, toRootHex} from "@lodestar/utils";
+import {
+  getAttesterIndexFromSingleAttestationSerialized,
+  getBlockRootFromSingleAttestationSerialized,
+  getCommitteeIndexFromSingleAttestationSerialized,
+  getSlotFromSingleAttestationSerialized,
+} from "../../../util/sszBytes.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {VOTE_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
@@ -45,14 +51,18 @@ export type VoteTelemetryOpts = {
   getCurrentSlot: () => Slot;
 };
 
-export type SingleAttestationValue = {
-  committeeIndex: number;
-  attesterIndex: number;
-  data: phase0.AttestationData;
+/**
+ * The identity of a sampled vote: its claims, the indices as uint64 decimal strings, and the root of
+ * the whole signed container, null where it is not computed
+ */
+export type VoteIdentity = {
+  kind: VoteKind;
+  slot: Slot;
+  committeeIndex: string;
+  attesterIndex: string;
+  beaconBlockRoot: RootHex;
+  signedVoteRoot: RootHex | null;
 };
-
-/** The identity of a sampled vote: its decoded value and the root of the whole signed container */
-export type DecodedVote = {kind: VoteKind; value: SingleAttestationValue; signedVoteRoot: Uint8Array};
 
 /** What the subscription recorder of the network thread observed, clocks read where it ran */
 export type AttnetSubscriptionUpdate = {
@@ -87,6 +97,26 @@ export function parseVoteSlotPositions(input: string, slotsPerEpoch: number): nu
 /** Every position of the epoch, the policy of an enabled profile without its flag */
 export function allVoteSlotPositions(slotsPerEpoch: number): number[] {
   return Array.from({length: slotsPerEpoch}, (_, position) => position);
+}
+
+/**
+ * The identity of a vote read from the fixed offsets of its serialized `SingleAttestation`, without
+ * decoding or hashing it. Null unless `data` has the size of one and its indices fit in 32 bits.
+ */
+export function getVoteFromSingleAttestationSerialized(fork: ForkName, data: Uint8Array): VoteIdentity | null {
+  const slot = getSlotFromSingleAttestationSerialized(fork, data);
+  const committeeIndex = getCommitteeIndexFromSingleAttestationSerialized(fork, data);
+  const attesterIndex = getAttesterIndexFromSingleAttestationSerialized(fork, data);
+  const beaconBlockRoot = getBlockRootFromSingleAttestationSerialized(fork, data);
+  if (slot === null || committeeIndex === null || attesterIndex === null || beaconBlockRoot === null) return null;
+  return {
+    kind: "single_attestation",
+    slot,
+    committeeIndex: String(committeeIndex),
+    attesterIndex: String(attesterIndex),
+    beaconBlockRoot,
+    signedVoteRoot: null,
+  };
 }
 
 /** The fork digest a gossip topic names, `0x` hex, or null if the topic is not of that form */
@@ -207,16 +237,17 @@ export class VoteTelemetry {
 
   /**
    * A vote of this kind came from gossip. `slot` is read from the serialized bytes before this is
-   * called, so an unsampled vote costs nothing more; `decode` runs for a sampled vote only, after
-   * the receipt is timed. `subnet` is the subnet of the topic the attestation came on. `at` is when
-   * gossipsub delivered it, on the network thread; without it, now.
+   * called, so an unsampled vote costs nothing more; `read` runs for a sampled vote only, after the
+   * receipt is timed, and gives null for an identity it cannot read. `subnet` is the subnet of the
+   * topic the attestation came on. `at` is when gossipsub delivered it, on the network thread;
+   * without it, now.
    */
   voteReceived(
     topic: string,
     gossipId: string,
     slot: Slot,
     subnet: number | null,
-    decode: () => DecodedVote,
+    read: () => VoteIdentity | null,
     at?: ClockReading
   ): void {
     this.session.guard("votes.received", () => {
@@ -228,10 +259,8 @@ export class VoteTelemetry {
         return;
       }
       if (!this.takeReceiptBudget(`${topic}:${gossipId}:${subnet}`)) return;
-      let vote: DecodedVote;
-      try {
-        vote = decode();
-      } catch (_e) {
+      const vote = read();
+      if (vote === null) {
         this.countLoss(ClEvent.objectReceived, "other");
         return;
       }
@@ -263,8 +292,11 @@ export class VoteTelemetry {
         this.config.forkBoundary2ForkDigestHex(boundary),
         () => ({
           kind: "single_attestation",
-          value: single,
-          signedVoteRoot: sszTypesFor(fork).SingleAttestation.hashTreeRoot(single),
+          slot,
+          committeeIndex: String(single.committeeIndex),
+          attesterIndex: String(single.attesterIndex),
+          beaconBlockRoot: toRootHex(single.data.beaconBlockRoot),
+          signedVoteRoot: toRootHex(sszTypesFor(fork).SingleAttestation.hashTreeRoot(single)),
         }),
         subnet
       );
@@ -280,7 +312,7 @@ export class VoteTelemetry {
   votePublication(
     slot: Slot,
     forkDigestHex: string,
-    decode: () => DecodedVote,
+    decode: () => VoteIdentity,
     subnet?: number
   ): PqPublishObserver | undefined {
     const hook = "votes.publication";
@@ -351,7 +383,7 @@ export class VoteTelemetry {
     return !suppressed;
   }
 
-  private publication(forkDigest: string, decode: () => DecodedVote, subnet: number | null): PqPublishObserver {
+  private publication(forkDigest: string, decode: () => VoteIdentity, subnet: number | null): PqPublishObserver {
     const publication = this.session.newRef("cl-vote-publication");
     const handoff = this.session.now();
     const object = getVoteObject(forkDigest, decode());
@@ -427,16 +459,15 @@ export class VoteTelemetry {
   }
 }
 
-function getVoteObject(forkDigest: string, vote: DecodedVote): RecordData {
-  const {kind, value, signedVoteRoot} = vote;
+function getVoteObject(forkDigest: string, vote: VoteIdentity): RecordData {
   return {
-    kind,
+    kind: vote.kind,
     fork_digest: forkDigest,
-    slot: value.data.slot,
-    committee_index: String(value.committeeIndex),
-    attester_index: String(value.attesterIndex),
-    beacon_block_root: toRootHex(value.data.beaconBlockRoot),
-    signed_vote_root: toRootHex(signedVoteRoot),
+    slot: vote.slot,
+    committee_index: vote.committeeIndex,
+    attester_index: vote.attesterIndex,
+    beacon_block_root: vote.beaconBlockRoot,
+    signed_vote_root: vote.signedVoteRoot ?? {missing: "not_exposed"},
   };
 }
 
@@ -447,8 +478,9 @@ function getVoteCoverage(kind: VoteKind): RecordData {
       handoff: hook(
         "available",
         "The submitPoolAttestationsV2 API handler, on the main thread, one vote at a time, after the gossip " +
-          "checks of the vote and before Network.publishBeaconAttestation. The validator client submits over " +
-          "HTTP and its signing time is not captured."
+          "checks of the vote and before Network.publishBeaconAttestation. The signed root of the vote is " +
+          "computed there, after the handoff is timed. The validator client submits over HTTP and its signing " +
+          "time is not captured."
       ),
       network_result: hook(
         "available",
@@ -466,16 +498,17 @@ function getVoteCoverage(kind: VoteKind): RecordData {
           "decompression and deduplication: both clocks are read together there, before the yield to the event " +
           "loop and the hop to the main thread. The record is made at NetworkProcessor.onPendingGossipsubMessage, " +
           "on the main thread, before any gate, queue or decoding. " +
-          "The slot is read from the serialized bytes to decide sampling; a sampled vote is then decoded and its " +
-          "signed root computed synchronously at the hook, after the receipt is timed, bounded by the size of " +
-          "one vote. A sampled vote whose slot, route or identity cannot be read is counted as an observation " +
-          "loss with reason other, and one beyond the declared receipt budget with reason capacity. The budget " +
-          "window is counted on the receiver's clock."
+          "The slot is read from the serialized bytes to decide sampling. A sampled vote then has its slot, outer " +
+          "committee index, attester index and block root read from their fixed offsets in the bytes, without " +
+          "decoding or hashing: a receipt is identified by its gossip id, its signed_vote_root is not exposed. " +
+          "A sampled vote whose slot, route or identity cannot be read, an index beyond 32 bits included, is " +
+          "counted as an observation loss with reason other, and one beyond the declared receipt budget with " +
+          "reason capacity. The budget window is counted on the receiver's clock."
       ),
       decode: hook(
         "not_exposed",
         "The vote the gossip handler decodes for validation is not measured: this profile emits no processing " +
-          "events. The telemetry decodes its own copy of a sampled vote after the receipt point."
+          "events. The telemetry does not decode a received vote."
       ),
       validation: hook(
         "not_exposed",
