@@ -549,13 +549,12 @@ export class ClTelemetry {
     let message: ClMessage = MESSAGE_NOT_EXPOSED;
     let isClosed = false;
 
-    const close = (result: PublicationResult, cause: Closed["cause"]): void => {
+    const close = (result: PublicationResult, cause: Closed["cause"], closed = this.now()): void => {
       if (isClosed) return;
       isClosed = true;
       clearTimeout(expiry);
       this.openPublications.delete(interrupt);
       this.session.releaseSummarySlot();
-      const closed = "at" in result ? result.at : this.now();
       this.emit(
         ClEvent.objectPublication,
         {
@@ -596,26 +595,25 @@ export class ClTelemetry {
         topic = requestedTopic;
       },
       returned: (recipients, observation) => {
-        if (topic !== null && observation?.msgId) message = {topic, gossip_id: observation.msgId};
-        close(
-          {
-            outcome: "accepted",
-            stage: "network",
-            at: this.now(),
-            reason: recipients === 0 ? "accepted_zero_recipients" : "none",
-          },
-          "resolved"
-        );
+        const closed = this.now();
+        if (observation !== undefined) {
+          invoked = this.session.pointOf(observation.invoked);
+          if (topic !== null && observation.msgId !== null) message = {topic, gossip_id: observation.msgId};
+        }
+        const at = observation === undefined ? closed : this.session.pointOf(observation.returned);
+        const reason = recipients === 0 ? "accepted_zero_recipients" : "none";
+        close({outcome: "accepted", stage: "network", at, reason}, "resolved", closed);
       },
       failed: (e) => {
+        const at = this.now();
         const message = e instanceof Error ? e.message : "";
         if (invoked === NOT_REACHED) {
-          close({outcome: "failed", stage: "local", at: this.now(), reason: "encode_error"}, "resolved");
+          close({outcome: "failed", stage: "local", at, reason: "encode_error"}, "resolved", at);
         } else if (message.includes("Duplicate")) {
-          close({outcome: "duplicate_suppressed", stage: "network", at: this.now(), reason: "duplicate"}, "resolved");
+          close({outcome: "duplicate_suppressed", stage: "network", at, reason: "duplicate"}, "resolved", at);
         } else {
           const reason = /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other";
-          close({outcome: "failed", stage: "network", at: this.now(), reason}, "resolved");
+          close({outcome: "failed", stage: "network", at, reason}, "resolved", at);
         }
       },
     };
@@ -1012,12 +1010,15 @@ function getCoverage(kind: ClObjectKind): RecordData {
       ),
       network_result: hook(
         "available",
-        "Network.publishGossip around the call that hands the serialized message to the network worker thread: " +
-          "invoked to the result holds the hop to the worker and back, snappy compression and gossipsub's publish. " +
+        "Eth2Gossipsub.publishObserved on the network thread: invoked is read immediately before gossipsub's " +
+          "publish, which compresses and sends the message, and the accepted result immediately after it " +
+          "returns, both clocks together; the record closes on the main thread when the result is back there. " +
           "The call returns the number of recipients. Zero can also mean gossipsub suppressed a duplicate. " +
-          "A call that throws is failed, no_peers when gossipsub says so. A failure of serialization is a local " +
-          "encode_error with the call not reached. The message of an accepted publication carries the gossip id " +
-          "gossipsub computed for it in that publish, on the worker; a publication that failed has none exposed."
+          "A call that throws is failed, no_peers when gossipsub says so: its invoked is read on the main thread " +
+          "before the serialized message is handed to the network thread and its result when the failure is " +
+          "back, holding that hop. A failure of serialization is a local encode_error with the call not reached. " +
+          "The message of an accepted publication carries the gossip id gossipsub computed for it in that " +
+          "publish; a publication that failed has none exposed."
       ),
       receipt: hook(
         "available",

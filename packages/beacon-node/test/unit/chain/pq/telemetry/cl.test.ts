@@ -21,6 +21,7 @@ import {
   ClEvent,
   ClGossipAttempt,
   ClTelemetry,
+  GossipPublishObservation,
   PqTelemetryExporter,
   PqTelemetryMetrics,
   RecordData,
@@ -74,6 +75,12 @@ class Counters implements PqTelemetryMetrics {
   private add(key: string, value: number): void {
     this.counts.set(key, (this.counts.get(key) ?? 0) + value);
   }
+}
+
+/** What the network thread observes of a publish, its clocks read now */
+function getObservation(msgId: string | null): GossipPublishObservation {
+  const invoked = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
+  return {msgId, invoked, returned: {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()}};
 }
 
 function getBlock(slot: number, proposerIndex: number): izar.SignedBeaconBlock {
@@ -219,7 +226,8 @@ describe("ClTelemetry", () => {
     expect(cl.relatedAttempt(produced)).toEqual({missing: "not_applicable"});
     const publish = cl.blockPublication(produced);
     publish.requested(BLOCK_TOPIC, new Uint8Array(4));
-    publish.returned(3, {msgId: GOSSIP_ID});
+    const observation = getObservation(GOSSIP_ID);
+    publish.returned(3, observation);
     // What comes of a publication is told once
     publish.failed(Error("late"));
 
@@ -229,7 +237,7 @@ describe("ClTelemetry", () => {
     expect(cl.relatedAttempt(handed)).toEqual({missing: "not_exposed"});
     const publishHanded = cl.blockPublication(handed);
     publishHanded.requested(BLOCK_TOPIC, new Uint8Array(4));
-    publishHanded.returned(0, {msgId: null});
+    publishHanded.returned(0, getObservation(null));
     cl.blockImported(handed, BLOCK_ROOT);
     cl.blockImported(produced, BLOCK_ROOT);
 
@@ -254,7 +262,12 @@ describe("ClTelemetry", () => {
     });
     const result = first.result as {at: unknown};
     const closed = first.closed as {at: unknown};
-    expect(first.closed).toEqual({at: result.at, cause: "resolved"});
+    expect(first.invoked).toEqual(session.pointOf(observation.invoked));
+    expect(result.at).toEqual(session.pointOf(observation.returned));
+    expect(first.closed).toMatchObject({cause: "resolved"});
+    expect(records.find((record) => record.data === first)?.timestamp_unix_ns).toBe(
+      (closed.at as {unix_ns: string}).unix_ns
+    );
     expect(monoOf(first.handoff) <= monoOf(first.invoked)).toBe(true);
     expect(monoOf(first.invoked) <= monoOf(result.at)).toBe(true);
     expect(monoOf(result.at) <= monoOf(closed.at)).toBe(true);

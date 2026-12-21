@@ -111,16 +111,33 @@ describe("gossip telemetry on the network thread", async () => {
         return {recipients: [peerId, peerId]};
       };
       const published = await gossip.publishObserved(topicStr, data);
-      expect(published).toEqual({recipients: 2, observation: {msgId: expectedMsgId(data)}});
+      expect(published).toMatchObject({recipients: 2, observation: {msgId: expectedMsgId(data)}});
       expect(published.observation.msgId).not.toBe(expectedMsgId(inbound));
     });
 
     it("gives no message id for a publish that computed none", async () => {
       router.publish = async () => ({recipients: []});
-      expect(await gossip.publishObserved(topicStr, Uint8Array.from([1]))).toEqual({
+      expect(await gossip.publishObserved(topicStr, Uint8Array.from([1]))).toMatchObject({
         recipients: 0,
         observation: {msgId: null},
       });
+    });
+
+    it("reads both clocks immediately around gossipsub's publish", async () => {
+      let during = 0n;
+      router.publish = async () => {
+        during = process.hrtime.bigint();
+        await Promise.resolve();
+        return {recipients: []};
+      };
+      const before = process.hrtime.bigint();
+      const {observation} = await gossip.publishObserved(topicStr, Uint8Array.from([1]));
+      const after = process.hrtime.bigint();
+      expect(observation.invoked.hrtimeNs).toBeGreaterThanOrEqual(before);
+      expect(observation.invoked.hrtimeNs).toBeLessThanOrEqual(during);
+      expect(observation.returned.hrtimeNs).toBeGreaterThanOrEqual(during);
+      expect(observation.returned.hrtimeNs).toBeLessThanOrEqual(after);
+      expect(observation.returned.unixMs).toBeGreaterThanOrEqual(observation.invoked.unixMs);
     });
 
     it("forgets a publish that threw", async () => {

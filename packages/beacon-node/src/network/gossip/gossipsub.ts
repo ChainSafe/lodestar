@@ -276,13 +276,18 @@ export class Eth2Gossipsub {
     return this.gossipsub.publish(topic, data, opts);
   }
 
-  /** As `publish`, with the message id gossipsub computed for the message it published */
+  /** As `publish`, with the message id gossipsub computed for the message it published and the clocks around the call */
   async publishObserved(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish> {
     this.observedPublishes.set(data, null);
     try {
+      const invoked = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
       const {recipients} = await this.gossipsub.publish(topic, data, opts);
+      const returned = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
       const msgId = this.observedPublishes.get(data) ?? null;
-      return {recipients: recipients.length, observation: {msgId: msgId === null ? null : msgIdToStrFn(msgId)}};
+      return {
+        recipients: recipients.length,
+        observation: {msgId: msgId === null ? null : msgIdToStrFn(msgId), invoked, returned},
+      };
     } finally {
       this.observedPublishes.delete(data);
     }

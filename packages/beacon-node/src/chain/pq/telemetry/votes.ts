@@ -394,13 +394,12 @@ export class VoteTelemetry {
     let message: Message | Missing<"not_exposed"> = {missing: "not_exposed"};
     let isClosed = false;
 
-    const close = (result: PublicationResult, cause: Closed["cause"]): void => {
+    const close = (result: PublicationResult, cause: Closed["cause"], closed = this.session.now()): void => {
       if (isClosed) return;
       isClosed = true;
       clearTimeout(expiry);
       this.openPublications.delete(interrupt);
       this.session.releaseSummarySlot();
-      const closed = "at" in result ? result.at : this.session.now();
       this.emit(
         ClEvent.objectPublication,
         {
@@ -438,24 +437,23 @@ export class VoteTelemetry {
         topic = requestedTopic;
       },
       returned: (recipients, observation) => {
-        if (topic !== null && observation?.msgId) message = {topic, gossip_id: observation.msgId};
-        close(
-          {
-            outcome: "accepted",
-            stage: "network",
-            at: this.session.now(),
-            reason: recipients === 0 ? "accepted_zero_recipients" : "none",
-          },
-          "resolved"
-        );
+        const closed = this.session.now();
+        if (observation !== undefined) {
+          invoked = this.session.pointOf(observation.invoked);
+          if (topic !== null && observation.msgId !== null) message = {topic, gossip_id: observation.msgId};
+        }
+        const at = observation === undefined ? closed : this.session.pointOf(observation.returned);
+        const reason = recipients === 0 ? "accepted_zero_recipients" : "none";
+        close({outcome: "accepted", stage: "network", at, reason}, "resolved", closed);
       },
       failed: (e) => {
+        const at = this.session.now();
         if (invoked === NOT_REACHED) {
-          close({outcome: "failed", stage: "local", at: this.session.now(), reason: "encode_error"}, "resolved");
+          close({outcome: "failed", stage: "local", at, reason: "encode_error"}, "resolved", at);
         } else {
           const message = e instanceof Error ? e.message : "";
           const reason = /NoPeers|InsufficientPeers/.test(message) ? "no_peers" : "other";
-          close({outcome: "failed", stage: "network", at: this.session.now(), reason}, "resolved");
+          close({outcome: "failed", stage: "network", at, reason}, "resolved", at);
         }
       },
     };
@@ -491,14 +489,15 @@ function getVoteCoverage(kind: VoteKind): RecordData {
       ),
       network_result: hook(
         "available",
-        "Network.publishGossip around the call that hands the serialized message to the network worker thread: " +
-          "invoked is stamped after SSZ serialization, immediately before that call, and the result when it " +
-          "settles, holding the hop to the worker and back, snappy compression and gossipsub's publish. The call " +
-          "returns the number of recipients, accepted_zero_recipients when it is zero, which is also what a " +
-          "duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub says so. " +
-          "A failure of serialization is a local encode_error with the call not reached. The message of an " +
-          "accepted publication carries the gossip id gossipsub computed for it in that publish, on the worker; " +
-          "a publication that failed has none exposed."
+        "Eth2Gossipsub.publishObserved on the network thread: invoked is read immediately before gossipsub's " +
+          "publish, which compresses and sends the message, and the accepted result immediately after it " +
+          "returns, both clocks together; the record closes on the main thread when the result is back there. " +
+          "The call returns the number of recipients, accepted_zero_recipients when it is zero, which is also " +
+          "what a duplicate gossipsub suppressed returns. A call that throws is failed, no_peers when gossipsub " +
+          "says so: its invoked is read on the main thread before the serialized message is handed to the network " +
+          "thread and its result when the failure is back, holding that hop. A failure of serialization is a " +
+          "local encode_error with the call not reached. The message of an accepted publication carries the " +
+          "gossip id gossipsub computed for it in that publish; a publication that failed has none exposed."
       ),
       receipt: hook(
         "available",

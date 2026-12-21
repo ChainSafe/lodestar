@@ -99,6 +99,7 @@ describe("data serialization through worker boundary", () => {
       clientVersion: "NA",
       seenTimestampSec: 1600000000,
       startProcessUnixSec: 1600000000,
+      telemetryReceived: {unixMs: 1600000000000, hrtimeNs: 1000000000n},
     },
     [NetworkEvent.gossipMessageValidationResult]: {
       msgId: ZERO_HASH_HEX,
@@ -219,7 +220,14 @@ describe("data serialization through worker boundary", () => {
     updateStatus: null,
     addLocalProposalSlots: null,
     publishGossip: 1,
-    publishGossipObserved: {recipients: 1, observation: {msgId: ZERO_HASH_HEX}},
+    publishGossipObserved: {
+      recipients: 1,
+      observation: {
+        msgId: ZERO_HASH_HEX,
+        invoked: {unixMs: 1600000000000, hrtimeNs: 1000000000n},
+        returned: {unixMs: 1600000000001, hrtimeNs: 1000000001n},
+      },
+    },
     close: null,
     scrapeMetrics: "test-metrics",
     writeProfile: "",

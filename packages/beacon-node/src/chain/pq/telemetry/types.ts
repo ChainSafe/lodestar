@@ -91,8 +91,11 @@ export interface PqTelemetryExporter {
   close(): Promise<void>;
 }
 
-/** What the network thread observed of one publish to gossip: the message id gossipsub computed for it, null if none */
-export type GossipPublishObservation = {msgId: string | null};
+/**
+ * What the network thread observed of one publish to gossip: the message id gossipsub computed for
+ * it, null if none, and both clocks read immediately before gossipsub's publish and after it returned
+ */
+export type GossipPublishObservation = {msgId: string | null; invoked: ClockReading; returned: ClockReading};
 /** A publish to gossip: the number of its recipients, with what the network thread observed of it */
 export type ObservedGossipPublish = {recipients: number; observation: GossipPublishObservation};
 

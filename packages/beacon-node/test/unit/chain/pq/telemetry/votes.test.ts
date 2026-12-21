@@ -11,6 +11,7 @@ import {sleep} from "@lodestar/utils";
 import {
   ClEvent,
   ClTelemetry,
+  GossipPublishObservation,
   OtlpPqTelemetryExporter,
   PqTelemetryExporter,
   PqTelemetryMetrics,
@@ -74,6 +75,11 @@ class Counters implements PqTelemetryMetrics {
   private add(key: string, value: number): void {
     this.counts.set(key, (this.counts.get(key) ?? 0) + value);
   }
+}
+
+function getObservation(msgId: string | null): GossipPublishObservation {
+  const invoked = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
+  return {msgId, invoked, returned: {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()}};
 }
 
 function getAttestationVote(slot: number): VoteIdentity {
@@ -273,10 +279,11 @@ describe("VoteTelemetry", () => {
       expect(votes.votePublication(3, "01020304", () => getAttestationVote(3), 3)).toBeUndefined();
       const observer = votes.votePublication(10, "01020304", () => getAttestationVote(10), 3);
       observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      observer?.returned(2, {msgId: GOSSIP_ID});
+      const observation = getObservation(GOSSIP_ID);
+      observer?.returned(2, observation);
       const unidentified = votes.votePublication(13, "01020304", () => getAttestationVote(13), 3);
       unidentified?.requested(ATTESTATION_TOPIC, new Uint8Array());
-      unidentified?.returned(2, {msgId: null});
+      unidentified?.returned(2, getObservation(null));
       expectValid("cl-attestation-context-1");
       const [publication, withoutId] = dataOf(ClEvent.objectPublication);
       expect(publication).toMatchObject({
@@ -287,6 +294,10 @@ describe("VoteTelemetry", () => {
         object: {kind: "single_attestation", signed_vote_root: `0x${"22".repeat(32)}`},
       });
       expect(withoutId.message).toEqual({missing: "not_exposed"});
+      expect(publication.invoked).toEqual(session.pointOf(observation.invoked));
+      expect((publication.result as RecordData).at).toEqual(session.pointOf(observation.returned));
+      const closedAt = (publication.closed as {at: {mono_ns: string}}).at;
+      expect(BigInt(closedAt.mono_ns)).toBeGreaterThanOrEqual(BigInt(session.pointOf(observation.returned).mono_ns));
     });
 
     it("emits the subscription history with the clocks read where it was observed", () => {

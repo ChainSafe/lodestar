@@ -13,7 +13,11 @@ describe("network - publish observed for the telemetry", () => {
     createChainForkConfig({...configDef, ALTAIR_FORK_EPOCH: 0, BELLATRIX_FORK_EPOCH: 0, ELECTRA_FORK_EPOCH: 0}),
     Buffer.alloc(32, 0)
   );
-  const observation = {msgId: `0x${"ab".repeat(20)}`};
+  const observation = {
+    msgId: `0x${"ab".repeat(20)}`,
+    invoked: {unixMs: 1_800_000_000_000, hrtimeNs: 1_000n},
+    returned: {unixMs: 1_800_000_000_001, hrtimeNs: 2_000n},
+  };
   let core: {publishGossip: ReturnType<typeof vi.fn>; publishGossipObserved: ReturnType<typeof vi.fn>};
   let network: Network;
 
