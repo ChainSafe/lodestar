@@ -64,7 +64,7 @@ The standard variables configure it. A signal-specific `OTEL_EXPORTER_OTLP_LOGS_
 
 `service.instance.id` is a UUID made at every start of the process, the `process_id` of its events. A `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` is ignored with a warning. The process logs it at startup, with the node id and the families, in the `Exporting telemetry events` line, which maps each process lifetime to its metrics target.
 
-Records are exported in the instrumentation scope `lodestar-pq-telemetry`, version `6`, with their event name as `EventName` and as display body, severity `INFO` and their source time as timestamp. Warnings and errors of the SDK are logged as warnings, with header values and endpoint credentials redacted.
+Records are exported in the instrumentation scope `lodestar-pq-telemetry`, version `7`, with their event name as `EventName` and as display body, severity `INFO` and their source time as timestamp. Warnings and errors of the SDK are logged as warnings, with header values and endpoint credentials redacted.
 
 ## Delivery and bounds
 
