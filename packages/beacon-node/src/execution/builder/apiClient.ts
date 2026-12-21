@@ -85,15 +85,24 @@ export class BuilderApiClient {
   /**
    * Fan out bid requests to the builders named by the entries, one request per unique
    * `(url, auth.message.data)` pair. Errors and empty responses (204) are logged and filtered
-   * out so a single unresponsive builder never fails block production.
+   * out so a single unresponsive builder never fails block production. Builders are given
+   * `bidDeadline`, capped at the time left until `cutoffMs` into the slot, and no request is
+   * sent past the cutoff.
    */
   async getExecutionPayloadBids(
     entries: routes.validator.BuilderEntry[],
     slot: Slot,
     parentHash: Root,
     parentRoot: Root,
-    proposerPubkey: BLSPubkey
+    proposerPubkey: BLSPubkey,
+    cutoffMs: number
   ): Promise<BuilderApiBid[]> {
+    const timeoutMs = Math.min(this.bidDeadline, Math.floor(cutoffMs - this.clock.msFromSlot(slot)));
+    if (timeoutMs <= 0) {
+      this.logger?.debug("Skipping builder bid requests past the block production cutoff", {slot, cutoffMs});
+      return [];
+    }
+
     const seenRequests = new Set<string>();
     const requests: {url: BuilderUrl; entry: routes.validator.BuilderEntry}[] = [];
 
@@ -141,10 +150,10 @@ export class BuilderApiClient {
               proposerPubkey,
               requestAuth: entry.auth,
               dateMilliseconds: Date.now(),
-              timeoutMs: this.bidDeadline,
+              timeoutMs,
             },
             // Event loop lag must not discard bids that arrived in time
-            {timeoutMs: this.bidDeadline + BUILDER_BID_LAG_BUFFER_MS}
+            {timeoutMs: timeoutMs + BUILDER_BID_LAG_BUFFER_MS}
           );
           const signedBid = res.value();
           if (signedBid === undefined) {

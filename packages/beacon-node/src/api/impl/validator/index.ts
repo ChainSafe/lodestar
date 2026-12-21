@@ -1000,6 +1000,11 @@ export function getValidatorApi(
       }
       const circuitBreakerActive = chain.builderCircuitBreaker.isActive(slot, parentBlock);
 
+      // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
+      // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
+      const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
+      const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
+
       // Fire builder API bid requests while the local payload is built, one request per entry.
       // Any entry failure yields no bid and never fails block production.
       let builderApiBidsPromise: Promise<BuilderApiBid[]> = Promise.resolve([]);
@@ -1012,7 +1017,8 @@ export function getValidatorApi(
             slot,
             fromHex(bidParentBlockHash),
             parentBlockRoot,
-            proposerPubkey
+            proposerPubkey,
+            cutoffMs
           );
         } catch (e) {
           logger.warn("Unable to request builder API bids", {slot}, e as Error);
@@ -1025,11 +1031,6 @@ export function getValidatorApi(
         builderConfig.builders.length > 0 ||
         (!circuitBreakerActive &&
           chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex) !== null);
-
-      // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
-      // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
-      const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
-      const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
 
       // Give p2p bids the same time to bid up as granted to builder API bid requests via the advertised
       // deadline, the pool is read once the deadline passed and the bid requests settled. A late request

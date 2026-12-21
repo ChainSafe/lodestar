@@ -27,6 +27,7 @@ const bls = {
   canAcceptWork: vi.fn(),
 } satisfies IBlsVerifier;
 const clock = {msFromSlot: () => 250} as unknown as IClock;
+const cutoffMs = 2000;
 
 describe("execution/builder/apiClient", () => {
   afterEach(() => {
@@ -47,7 +48,8 @@ describe("execution/builder/apiClient", () => {
       slot,
       new Uint8Array(32),
       new Uint8Array(32),
-      new Uint8Array(48)
+      new Uint8Array(48),
+      cutoffMs
     );
 
     expect(bids).toEqual([
@@ -63,9 +65,52 @@ describe("execution/builder/apiClient", () => {
     getExecutionPayloadBid.mockResolvedValue({value: () => ssz.gloas.SignedExecutionPayloadBid.defaultValue()});
 
     const client = new BuilderApiClient({bidDeadline: 800}, config, clock, bls);
-    await client.getExecutionPayloadBids([entry], slot, new Uint8Array(32), new Uint8Array(32), new Uint8Array(48));
+    await client.getExecutionPayloadBids(
+      [entry],
+      slot,
+      new Uint8Array(32),
+      new Uint8Array(32),
+      new Uint8Array(48),
+      cutoffMs
+    );
 
     expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 800}), {timeoutMs: 1050});
+  });
+
+  it("caps the advertised bid deadline at the time left until the cutoff", async () => {
+    const slot = 1;
+    const entry = getBuilderEntry("https://builder.example.com", slot);
+    getExecutionPayloadBid.mockResolvedValue({value: () => ssz.gloas.SignedExecutionPayloadBid.defaultValue()});
+
+    const client = new BuilderApiClient({bidDeadline: 500}, config, clock, bls);
+    await client.getExecutionPayloadBids(
+      [entry],
+      slot,
+      new Uint8Array(32),
+      new Uint8Array(32),
+      new Uint8Array(48),
+      600
+    );
+
+    expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 350}), {timeoutMs: 600});
+  });
+
+  it("does not request bids past the cutoff", async () => {
+    const slot = 1;
+    const entry = getBuilderEntry("https://builder.example.com", slot);
+
+    const client = new BuilderApiClient({}, config, clock, bls);
+    const bids = await client.getExecutionPayloadBids(
+      [entry],
+      slot,
+      new Uint8Array(32),
+      new Uint8Array(32),
+      new Uint8Array(48),
+      250
+    );
+
+    expect(bids).toEqual([]);
+    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
   });
 
   it("ignores builder urls that cannot be safely returned in the response header", async () => {
@@ -83,7 +128,8 @@ describe("execution/builder/apiClient", () => {
       slot,
       new Uint8Array(32),
       new Uint8Array(32),
-      new Uint8Array(48)
+      new Uint8Array(48),
+      cutoffMs
     );
 
     expect(bids).toEqual([
@@ -140,7 +186,8 @@ describe("execution/builder/apiClient", () => {
       slot,
       new Uint8Array(32),
       new Uint8Array(32),
-      proposerPubkey
+      proposerPubkey,
+      cutoffMs
     );
 
     expect(bids).toEqual([]);
@@ -158,10 +205,24 @@ describe("execution/builder/apiClient", () => {
 
     const client = new BuilderApiClient({}, config, clock, bls);
     expect(
-      await client.getExecutionPayloadBids([entry], slot, new Uint8Array(32), new Uint8Array(32), proposerPubkey)
+      await client.getExecutionPayloadBids(
+        [entry],
+        slot,
+        new Uint8Array(32),
+        new Uint8Array(32),
+        proposerPubkey,
+        cutoffMs
+      )
     ).toEqual([]);
     expect(
-      await client.getExecutionPayloadBids([entry], slot, new Uint8Array(32), new Uint8Array(32), proposerPubkey)
+      await client.getExecutionPayloadBids(
+        [entry],
+        slot,
+        new Uint8Array(32),
+        new Uint8Array(32),
+        proposerPubkey,
+        cutoffMs
+      )
     ).toEqual([{url: "https://builder.example.com", entry, signedBid, receivedMs: expect.any(Number)}]);
 
     expect(verifySignatureSets).toHaveBeenCalledTimes(2);
@@ -188,7 +249,8 @@ describe("execution/builder/apiClient", () => {
       slot,
       new Uint8Array(32),
       new Uint8Array(32),
-      new Uint8Array(48)
+      new Uint8Array(48),
+      cutoffMs
     );
 
     expect(bids.map((bid) => bid.signedBid.message.builderIndex)).toEqual([1, 0]);
@@ -229,7 +291,8 @@ async function getClientWithBuilder(url: string) {
     1,
     new Uint8Array(32),
     new Uint8Array(32),
-    new Uint8Array(48)
+    new Uint8Array(48),
+    cutoffMs
   );
   vi.clearAllMocks();
   return {client, logger};
