@@ -383,6 +383,11 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     private readonly logger: Logger,
     exporter: AcknowledgingLogExporter = createOtlpLogExporter(env.protocol)
   ) {
+    if (env.resourceAttributes["service.instance.id"] !== undefined) {
+      logger.warn("Ignoring service.instance.id of OTEL_RESOURCE_ATTRIBUTES, telemetry events identify this process", {
+        processId,
+      });
+    }
     const counting = this.counting(exporter);
     this.records = new BatchLogRecordProcessor({exporter: counting, maxQueueSize: SDK_QUEUE_SIZE});
     this.contexts = new BatchLogRecordProcessor({
@@ -394,7 +399,6 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       resource: resourceFromAttributes({
         ...env.resourceAttributes,
         "service.name": env.serviceName,
-        // Of this start of the process, whatever the environment names
         "service.instance.id": processId,
       }),
       logRecordLimits: {attributeCountLimit: MAX_ATTRIBUTES, attributeValueLengthLimit: Infinity},

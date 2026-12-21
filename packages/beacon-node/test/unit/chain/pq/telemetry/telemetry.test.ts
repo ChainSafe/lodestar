@@ -509,3 +509,20 @@ describe("a record the SDK would not export whole", () => {
     expect((exported.attributes["eth.cl.value"] as string).length).toBe(100_000);
   });
 });
+
+it("identifies the process by its own service.instance.id, and warns of a configured one", async () => {
+  const logger = testLogger();
+  const warn = vi.spyOn(logger, LogLevel.warn).mockImplementation(() => {});
+  const exporter = getScriptedExporter(() => ({code: 0, response: {}}));
+  const env = {...ENV, resourceAttributes: {"service.instance.id": "static", "deployment.environment": "orb"}};
+  const otlp = new OtlpPqTelemetryExporter(env, PROCESS_ID, null, logger, exporter);
+  otlp.export(getRecord(ClEvent.objectReceived, 0));
+  await otlp.close();
+  expect(exporter.calls[0][0].resource.attributes).toMatchObject({
+    "service.instance.id": PROCESS_ID,
+    "deployment.environment": "orb",
+  });
+  expect(warn.mock.calls.map((call) => [call[0], call[1]])).toEqual([
+    [expect.stringContaining("service.instance.id"), {processId: PROCESS_ID}],
+  ]);
+});
