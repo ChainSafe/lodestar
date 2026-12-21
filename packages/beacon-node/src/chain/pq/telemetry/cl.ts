@@ -8,6 +8,7 @@ import {
   Slot,
 } from "@lodestar/types";
 import {TimeoutError, isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
+import type {ExecutionEngineOpts} from "../../../execution/engine/index.js";
 import {ExecutionPayloadStatus, NewPayloadCallFailure} from "../../../execution/engine/interface.js";
 import {isQueueErrorAborted} from "../../../util/queue/index.js";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
@@ -92,6 +93,8 @@ export type ClTelemetryOpts = {
   genesisTime: number;
   slotDurationMs: number;
   getCurrentSlot: () => number;
+  /** Only an engine of mode http, the default, validates payloads with an execution client */
+  executionEngineMode?: ExecutionEngineOpts["mode"];
 };
 
 export function getBlockObject(block: SignedBeaconBlock<ForkAll>["message"], blockRoot: RootHex | null): RecordData {
@@ -128,6 +131,7 @@ export function getEnvelopeObject(envelope: ExecutionPayloadEnvelope): RecordDat
 export class ClTelemetry {
   private readonly context: TelemetryRecord;
   private readonly summaryTimeoutNs: bigint;
+  private readonly hasExecutionClient: boolean;
   /** By the bytes of the message, which the network processor and the gossip handler both hold */
   private readonly attempts = new WeakMap<Uint8Array, ClGossipAttempt>();
   /** The attempts admitted and not closed, oldest first */
@@ -152,6 +156,7 @@ export class ClTelemetry {
     private readonly session: TelemetrySession
   ) {
     this.summaryTimeoutNs = BigInt(SUMMARY_TIMEOUT_SLOTS * opts.slotDurationMs) * 1_000_000n;
+    this.hasExecutionClient = (opts.executionEngineMode ?? "http") === "http";
     session.registerEvents(Object.values(ClEvent));
     session.registerHooks(CL_HOOKS);
     for (const [event, reason] of OBSERVATION_LOSSES) session.metrics?.observationLosses.inc({event, reason}, 0);
@@ -177,7 +182,10 @@ export class ClTelemetry {
           monotonic_resolution_ns: "1",
           monotonic_origin: "process.hrtime.bigint() when the telemetry of the process began",
         },
-        coverage: [getCoverage("beacon_block"), getCoverage("execution_payload_envelope")],
+        coverage: [
+          getCoverage("beacon_block", this.hasExecutionClient),
+          getCoverage("execution_payload_envelope", this.hasExecutionClient),
+        ],
         limits: {
           dedup_slots: DEDUP_SLOTS,
           max_tracked_receipts: MAX_TRACKED,
@@ -489,12 +497,14 @@ export class ClTelemetry {
 
   /**
    * Tells of the answer of the execution engine to `newPayload` for the payload of `signedEnvelope`
-   * when it comes, whatever is awaited beside it. A call that rejects is not told of.
+   * when it comes, whatever is awaited beside it. A call that rejects is not told of, nor any answer
+   * of an engine that is no execution client.
    */
   envelopeExecution(
     signedEnvelope: SignedExecutionPayloadEnvelope,
     newPayload: Promise<{status: ExecutionPayloadStatus; callFailure?: NewPayloadCallFailure}>
   ): void {
+    if (!this.hasExecutionClient) return;
     void newPayload.then(
       (response) => {
         this.guard("cl.envelopeExecution", () => {
@@ -1025,7 +1035,7 @@ function getIgnoreDisposition(code: string): [outcome: string, reason: string] {
   }
 }
 
-function getCoverage(kind: ClObjectKind): RecordData {
+function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordData {
   const isBlock = kind === "beacon_block";
   return {
     object_kind: kind,
@@ -1126,14 +1136,19 @@ function getCoverage(kind: ClObjectKind): RecordData {
           ),
       execution_validation: isBlock
         ? hook("not_applicable", "The payload of a block is validated with its envelope from gloas on")
-        : hook(
-            "available",
-            "importExecutionPayload when executionEngine.notifyNewPayload resolves, with the status as the engine " +
-              "client returns it, before it is mapped for fork choice. An error response of the engine is error, " +
-              "rpc_error, a call that reached its request timeout error, timeout, an aborted one cancelled, any " +
-              "other failure of the call error, rpc_error. A call that rejects, on arguments it refuses before " +
-              "sending, has no record. Retries inside the engine client are not told apart."
-          ),
+        : hasExecutionClient
+          ? hook(
+              "available",
+              "importExecutionPayload when executionEngine.notifyNewPayload resolves, with the status as the engine " +
+                "client returns it, before it is mapped for fork choice. An error response of the engine is error, " +
+                "rpc_error, a call that reached its request timeout error, timeout, an aborted one cancelled, any " +
+                "other failure of the call error, rpc_error. A call that rejects, on arguments it refuses before " +
+                "sending, has no record. Retries inside the engine client are not told apart."
+            )
+          : hook(
+              "not_applicable",
+              "The execution engine is a mock or disabled, no execution client validates a payload: no execution result is recorded"
+            ),
     },
     receipt_after_decompression: "yes",
     receipt_after_deduplication: "yes",

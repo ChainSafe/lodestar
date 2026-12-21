@@ -203,6 +203,39 @@ describe("ClTelemetry", () => {
     }
   });
 
+  it("declares no execution results without an execution client, and records none", async () => {
+    for (const executionEngineMode of ["mock", "disabled"] as const) {
+      records = [];
+      const engineless = new TelemetrySession(
+        {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+        () => ({export: (record) => void records.push(record), close: async () => {}}),
+        null,
+        testLogger()
+      );
+      const mocked = new ClTelemetry(
+        config,
+        {
+          deploymentRef: "run-1/nodes.json",
+          clientCommit: "v0/abcdef",
+          genesisTime: 1_800_000_000,
+          slotDurationMs: SLOT_DURATION_MS,
+          getCurrentSlot: () => 0,
+          executionEngineMode,
+        },
+        engineless
+      );
+      const answered = Promise.resolve({status: ExecutionPayloadStatus.VALID});
+      mocked.envelopeExecution(getEnvelope(80, 5), answered);
+      await answered;
+      await engineless.close();
+
+      expectValid();
+      expect(records.map((record) => record.event_name)).toEqual([ClEvent.context]);
+      const [, envelope] = dataOf(ClEvent.context)[0].coverage as {hooks: RecordData}[];
+      expect(envelope.hooks.execution_validation, executionEngineMode).toMatchObject({status: "not_applicable"});
+    }
+  });
+
   it("reads both clocks where a point is made", () => {
     const before = BigInt(Date.now()) * 1_000_000n;
     const point = cl.now();

@@ -75,7 +75,7 @@ import {IBeaconDb} from "../db/index.js";
 import {decodeArchivedEnvelope} from "../db/repositories/index.js";
 import {BuilderApiClient, BuilderApiClientOpts} from "../execution/builder/apiClient.js";
 import {BuilderStatus} from "../execution/builder/http.js";
-import {IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
+import {ExecutionEngineOpts, IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BufferPool} from "../util/bufferPool.js";
@@ -339,6 +339,7 @@ export class BeaconChain implements IBeaconChain {
       earliestAvailableSlot,
       custodyUpdateSlot,
       executionEngine,
+      executionEngineMode,
       executionBuilder,
       builderApiClientOpts,
     }: {
@@ -360,6 +361,8 @@ export class BeaconChain implements IBeaconChain {
       earliestAvailableSlot: Slot;
       custodyUpdateSlot?: Slot;
       executionEngine: IExecutionEngine;
+      /** The mode `executionEngine` was initialized with */
+      executionEngineMode?: ExecutionEngineOpts["mode"];
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
     }
@@ -395,6 +398,7 @@ export class BeaconChain implements IBeaconChain {
         genesisTime: this.genesisTime,
         slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
         getCurrentSlot: () => this.clock.currentSlot,
+        executionEngineMode,
       };
       if (telemetryFamilies.includes("cl")) {
         this.clTelemetry = new ClTelemetry(config, telemetryOpts, this.telemetry);

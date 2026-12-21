@@ -320,6 +320,7 @@ export class BeaconNode {
         signal,
         logger: logger.child({module: LoggerModule.execution}),
       }),
+      executionEngineMode: executionEngineOpts.mode,
       executionBuilder: opts.executionBuilder.enabled
         ? initializeExecutionBuilder(opts.executionBuilder, config, metrics, logger)
         : undefined,
