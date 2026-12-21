@@ -18,7 +18,7 @@ import {toHex, toRootHex} from "@lodestar/utils";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
 import {BlockError, BlockErrorCode} from "../../errors/index.js";
 import type {IzarPackingBudget} from "../../opPools/izarAttestationPool.js";
-import type {ClJobAttempts, ClTelemetry, ClTelemetryOpts} from "./cl.js";
+import {type ClJobAttempts, type ClTelemetry, type ClTelemetryOpts, isAborted} from "./cl.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {ORBIT_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
@@ -123,8 +123,12 @@ export type OrbitProposal = {
   build(): OrbitBuild | undefined;
 };
 
-/** Closes with the root of the candidate it assembled, or without one when it failed */
-export type OrbitBuild = {close(root?: RootHex): void};
+export type OrbitBuild = {
+  /** Closes with the root of the candidate it assembled, or without one when it failed */
+  close(root?: RootHex): void;
+  /** Closes it for `error`: cancelled when the shutdown aborted it, failed otherwise */
+  fail(error: unknown): void;
+};
 
 export type OrbitVerification = {
   inputSignatures?: number;
@@ -221,12 +225,12 @@ export class OrbitTelemetry {
       packing: {
         status: "available",
         description:
-          "One attempt per chain.produceBlock call of produceBlockV4: the build of the local engine payload, and the build of the best bid once one arrives. Both carry the one packing of produceCommonBlockBody they share, as it stands when the build closes. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The scope is snapshot when every candidate of the pool was examined, examined when the signature cap or the attestation cap stopped the examination with candidates left. A build closes, selected or not, when produceBlockWrapper has assembled its candidate and its root, when it fails, or after two slots.",
+          "One attempt per chain.produceBlock call of produceBlockV4: the build of the local engine payload, and the build of the best bid once one arrives. Both carry the one packing of produceCommonBlockBody they share, as it stands when the build closes. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The scope is snapshot when every candidate of the pool was examined, examined when the signature cap or the attestation cap stopped the examination with candidates left. A build closes, selected or not, when produceBlockWrapper has assembled its candidate and its root, when it fails, cancelled, shutdown when the shutdown aborts it, or after two slots.",
       },
       verification: {
         status: "available",
         description:
-          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME, floored to the declared millisecond, and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A block whose parent or parent payload is unknown, left to sync, is not_reached, deferred. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
+          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME, floored to the declared millisecond, and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A block whose parent or parent payload is unknown, left to sync, is not_reached, deferred. One whose job the shutdown aborts before the phase is not_reached, cancelled. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
       },
     });
     session.onClose(() => {
@@ -297,7 +301,10 @@ export class OrbitTelemetry {
         const timeout = setTimeout(() => finish("expired"), 2 * this.opts.slotDurationMs);
         timeout.unref();
         this.open.add(interrupt);
-        return {close: (root) => finish("resolved", root)};
+        return {
+          close: (root) => finish("resolved", root),
+          fail: (error) => finish(isAborted(error) ? "shutdown" : "resolved"),
+        };
       };
       return {
         build: () => session.guard("orbit.proposal.build", build),
@@ -391,7 +398,11 @@ export class OrbitTelemetry {
                 ? {
                     outcome: "not_reached",
                     reason:
-                      outcome === "interrupted" ? "cancelled" : isDeferredBy(error, input) ? "deferred" : "early_gate",
+                      outcome === "interrupted" || isAborted(error)
+                        ? "cancelled"
+                        : isDeferredBy(error, input)
+                          ? "deferred"
+                          : "early_gate",
                     started: NOT_REACHED,
                     finished: NOT_REACHED,
                     counts_coverage: "not_reached",

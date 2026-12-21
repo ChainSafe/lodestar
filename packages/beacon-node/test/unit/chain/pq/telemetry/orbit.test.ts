@@ -13,9 +13,10 @@ import {
 } from "@lodestar/params";
 import {AttestationSignatureStats, IBeaconStateView, StateTransitionOpts} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
+import {ErrorAborted} from "@lodestar/utils";
 import {BlockInputNoData, BlockInputSource} from "../../../../../src/chain/blocks/blockInput/index.js";
 import {verifyBlocksInEpoch} from "../../../../../src/chain/blocks/verifyBlock.js";
-import {BlockErrorCode} from "../../../../../src/chain/errors/index.js";
+import {BlockError, BlockErrorCode} from "../../../../../src/chain/errors/index.js";
 import {IzarAttestationPool} from "../../../../../src/chain/opPools/izarAttestationPool.js";
 import {
   ClEvent,
@@ -28,6 +29,8 @@ import {
   toLogAttributes,
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {BlockType, produceCommonBlockBody} from "../../../../../src/chain/produceBlock/produceBlockBody.js";
+import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
+import {QueueError, QueueErrorCode} from "../../../../../src/util/queue/index.js";
 import {SerializedCache} from "../../../../../src/util/serializedCache.js";
 import {getMockedBeaconChain} from "../../../../mocks/mockedBeaconChain.js";
 import {generateProtoBlock} from "../../../../utils/typeGenerator.js";
@@ -341,6 +344,52 @@ describe("Orbit beacon node events", () => {
       expect(data.packing).toEqual(attempts[0].packing);
     }
     expect(attempts[0].packing).toMatchObject({outcome: "completed", selected: {core: 0, orbit: 0}});
+  });
+
+  it("closes a build the shutdown aborts as cancelled, and one that failed otherwise as failed", async () => {
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.build()?.fail(new ErrorAborted("produceBlock"));
+    proposal?.build()?.fail(new QueueError({code: QueueErrorCode.QUEUE_ABORTED}));
+    proposal?.build()?.fail(Error("no payload"));
+    await session.close();
+    const attempts = records.filter((r) => r.event_name === OrbitEvent.proposalAttempt).map((r) => r.data);
+    expect(attempts.map(({outcome, reason}) => [outcome, reason])).toEqual([
+      ["cancelled", "shutdown"],
+      ["cancelled", "shutdown"],
+      ["failed", "construction"],
+    ]);
+  });
+
+  it("closes a verification whose job the shutdown aborts as not reached for its cancellation", async () => {
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const input = BlockInputNoData.createFromBlock({
+      block,
+      blockRootHex: root,
+      forkName: ForkName.izar,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+    });
+    for (const error of [
+      new ErrorAborted("regen"),
+      new QueueError({code: QueueErrorCode.QUEUE_ABORTED}),
+      new BlockError(block, {
+        code: BlockErrorCode.EXECUTION_ENGINE_ERROR,
+        execStatus: ExecutionPayloadStatus.UNAVAILABLE,
+        errorMessage: QueueErrorCode.QUEUE_ABORTED,
+      }),
+      new BlockError(block, {code: BlockErrorCode.PRESTATE_MISSING, error: Error("no state")}),
+    ]) {
+      orbit.verifications([input], null).get(input)?.close("not_reached", null, error);
+    }
+    const verifications = records.filter((r) => r.event_name === OrbitEvent.blockVerification);
+    expect(verifications.map((r) => [r.data.outcome, r.data.reason])).toEqual([
+      ["not_reached", "cancelled"],
+      ["not_reached", "cancelled"],
+      ["not_reached", "cancelled"],
+      ["not_reached", "early_gate"],
+    ]);
   });
 
   it("closes a verification still open at shutdown as not reached for its cancellation", async () => {

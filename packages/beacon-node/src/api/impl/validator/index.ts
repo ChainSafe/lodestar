@@ -1232,7 +1232,7 @@ export function getValidatorApi(
         try {
           return await chain.produceBlock({...(await baseAttrsPromise), orbitBuild: engineBuild});
         } catch (e) {
-          engineBuild?.close();
+          engineBuild?.fail(e);
           throw e;
         }
       }).then((engineBlock) => {
@@ -1258,7 +1258,7 @@ export function getValidatorApi(
               orbitBuild: bidBuild,
             });
           } catch (e) {
-            bidBuild?.close();
+            bidBuild?.fail(e);
             throw e;
           }
         });

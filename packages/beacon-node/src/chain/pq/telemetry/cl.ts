@@ -982,7 +982,8 @@ function getExecutionDisposition({
   }
 }
 
-function isAborted(e: unknown): boolean {
+/** Work the shutdown ended: an abort, the queue of the work refusing it included */
+export function isAborted(e: unknown): boolean {
   return isErrorAborted(e) || isQueueErrorAborted(e) || isBlockErrorAborted(e);
 }
 
