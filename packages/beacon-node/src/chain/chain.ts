@@ -417,6 +417,7 @@ export class BeaconChain implements IBeaconChain {
       logger.info("Exporting telemetry events", {
         families: telemetryFamilies.join(","),
         nodeId: otlpEnv.nodeId,
+        processId: this.telemetry.processId,
         protocol: otlpEnv.protocol,
       });
     }
