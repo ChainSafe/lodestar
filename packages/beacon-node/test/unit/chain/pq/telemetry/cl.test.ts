@@ -412,6 +412,36 @@ describe("ClTelemetry", () => {
     expect(getErrorType(records[1])).toBeNull();
   });
 
+  it("closes a publication its expiry timer wakes early for only once two slots passed since its handoff", () => {
+    const timers: {run: () => void; ms: number}[] = [];
+    const base = process.hrtime.bigint();
+    let elapsedNs = 0n;
+    const hrtime = vi.spyOn(process.hrtime, "bigint").mockImplementation(() => base + elapsedNs);
+    const timeout = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms: number) => {
+      timers.push({run, ms});
+      return {unref: () => {}};
+    }) as unknown as typeof setTimeout);
+    const twoSlotsNs = 2n * BigInt(SLOT_DURATION_MS) * 1_000_000n;
+    try {
+      const publish = cl.blockPublication(getBlock(60, 1));
+      publish.requested(BLOCK_TOPIC, new Uint8Array(4));
+      expect(timers.map(({ms}) => ms)).toEqual([2 * SLOT_DURATION_MS]);
+      elapsedNs = twoSlotsNs - 999_000n;
+      timers[0].run();
+      expect(dataOf(ClEvent.objectPublication)).toHaveLength(0);
+      expect(timers.map(({ms}) => ms)).toEqual([2 * SLOT_DURATION_MS, 1]);
+      elapsedNs = twoSlotsNs;
+      timers[1].run();
+    } finally {
+      hrtime.mockRestore();
+      timeout.mockRestore();
+    }
+    expectValid();
+    const [publication] = dataOf(ClEvent.objectPublication);
+    expect(publication).toMatchObject({result: {outcome: "pending"}, closed: {cause: "expired"}});
+    expect(monoOf((publication.closed as RecordData).at) - monoOf(publication.handoff)).toBe(twoSlotsNs);
+  });
+
   it("records a block from gossip: its receipt, what validation made of it, and its import", () => {
     const bytes = new Uint8Array(100);
     const block = getBlock(70, 3);

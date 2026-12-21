@@ -587,6 +587,7 @@ export class ClTelemetry {
     let topic: string | null = null;
     let message: ClMessage = MESSAGE_NOT_EXPOSED;
     let isClosed = false;
+    let expiry: NodeJS.Timeout | undefined;
 
     const close = (result: PublicationResult, cause: Closed["cause"], closed = this.now()): void => {
       if (isClosed) return;
@@ -619,14 +620,23 @@ export class ClTelemetry {
       );
     };
     this.openPublications.add(interrupt);
-    const expiry = setTimeout(
-      () =>
-        this.guard("cl.publicationExpiry", () =>
-          close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "expired")
-        ),
-      Number(this.summaryTimeoutNs / 1_000_000n)
-    );
-    expiry.unref();
+    // A timer can run up to a millisecond early, so it closes only once two slots have passed on the monotonic clock
+    const armExpiry = (delayNs: bigint): void => {
+      expiry = setTimeout(
+        () =>
+          this.guard("cl.publicationExpiry", () => {
+            const remainingNs = BigInt(handoff.mono_ns) + this.summaryTimeoutNs - BigInt(this.now().mono_ns);
+            if (remainingNs > 0n) {
+              armExpiry(remainingNs);
+            } else {
+              close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "expired");
+            }
+          }),
+        Number((delayNs + 999_999n) / 1_000_000n)
+      );
+      expiry.unref();
+    };
+    armExpiry(this.summaryTimeoutNs);
 
     return {
       requested: (requestedTopic) => {

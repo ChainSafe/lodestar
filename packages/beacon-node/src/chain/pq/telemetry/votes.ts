@@ -447,6 +447,7 @@ export class VoteTelemetry {
     let topic: string | null = null;
     let message: Message | Missing<"not_exposed"> = {missing: "not_exposed"};
     let isClosed = false;
+    let expiry: NodeJS.Timeout | undefined;
 
     const close = (result: PublicationResult, cause: Closed["cause"], closed = this.session.now()): void => {
       if (isClosed) return;
@@ -474,14 +475,23 @@ export class VoteTelemetry {
     const interrupt = (): void => {
       close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "interrupted");
     };
-    const expiry = setTimeout(
-      () =>
-        this.session.guard("votes.publicationExpiry", () =>
-          close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "expired")
-        ),
-      Number(this.summaryTimeoutNs / 1_000_000n)
-    );
-    expiry.unref();
+    // A timer can run up to a millisecond early, so it closes only once two slots have passed on the monotonic clock
+    const armExpiry = (delayNs: bigint): void => {
+      expiry = setTimeout(
+        () =>
+          this.session.guard("votes.publicationExpiry", () => {
+            const remainingNs = BigInt(handoff.mono_ns) + this.summaryTimeoutNs - BigInt(this.session.now().mono_ns);
+            if (remainingNs > 0n) {
+              armExpiry(remainingNs);
+            } else {
+              close({outcome: invoked === NOT_REACHED ? "unknown" : "pending"}, "expired");
+            }
+          }),
+        Number((delayNs + 999_999n) / 1_000_000n)
+      );
+      expiry.unref();
+    };
+    armExpiry(this.summaryTimeoutNs);
     this.openPublications.add(interrupt);
 
     return {
