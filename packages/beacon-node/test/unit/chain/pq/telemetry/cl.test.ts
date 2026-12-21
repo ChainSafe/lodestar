@@ -935,9 +935,12 @@ describe("ClTelemetry", () => {
     attempt?.onAccepted(envelope, () => getEnvelopeObject(envelope.message));
 
     cl.envelopeDataAvailable(envelope);
-    // A read of the same data on a retry is no decision
+    // A read of the same data on a retry is no decision, nor is a concurrent wait for it
     cl.envelopeDataPresent(envelope);
+    cl.envelopeDataAvailable(envelope);
     await executed(envelope, ExecutionPayloadStatus.VALID);
+    cl.envelopeImported(envelope);
+    // A concurrent import finds the payload in fork choice
     cl.envelopeImported(envelope);
 
     const submitted = getEnvelope(81, BUILDER_INDEX_SELF_BUILD);

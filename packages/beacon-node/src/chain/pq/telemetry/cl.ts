@@ -150,8 +150,10 @@ export class ClTelemetry {
   /** By block, the gossip attempt that handed it to the block processor, until a job of it is pushed */
   private readonly handOvers = new WeakMap<IBlockInput, RelatedRef>();
   private readonly submissions = new WeakMap<object, Submission>();
-  /** The signed envelopes whose data was found available */
+  /** The signed envelopes whose data was found available, a decision told once */
   private readonly dataAvailable = new WeakSet<SignedExecutionPayloadEnvelope>();
+  /** The signed envelopes whose payload was imported, a success told once */
+  private readonly imported = new WeakSet<SignedExecutionPayloadEnvelope>();
 
   constructor(
     private readonly config: BeaconConfig,
@@ -488,9 +490,10 @@ export class ClTelemetry {
     });
   }
 
-  /** The wait for the data of the payload of `signedEnvelope` ended with all of it there */
+  /** The wait for the data of the payload of `signedEnvelope` ended with all of it there: another wait for it adds none */
   envelopeDataAvailable(signedEnvelope: SignedExecutionPayloadEnvelope): void {
     this.guard("cl.envelopeDataAvailability", () => {
+      if (this.dataAvailable.has(signedEnvelope)) return;
       this.dataAvailable.add(signedEnvelope);
       this.envelopeStage(signedEnvelope, "data_availability", "success", "none");
     });
@@ -539,9 +542,13 @@ export class ClTelemetry {
     );
   }
 
-  /** The payload of `signedEnvelope` is in fork choice */
+  /** The payload of `signedEnvelope` is in fork choice: a concurrent import that finds it there adds none */
   envelopeImported(signedEnvelope: SignedExecutionPayloadEnvelope): void {
-    this.guard("cl.envelopeImported", () => this.envelopeStage(signedEnvelope, "import", "success", "none"));
+    this.guard("cl.envelopeImported", () => {
+      if (this.imported.has(signedEnvelope)) return;
+      this.imported.add(signedEnvelope);
+      this.envelopeStage(signedEnvelope, "import", "success", "none");
+    });
   }
 
   /** The blocks of the split-envelope model the profile covers, those of slots from gloas on */
@@ -1166,7 +1173,8 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
               "is invalid, rpc_error for an engine error, other otherwise, the wait for room in the write queue " +
               "included, cancelled when aborted, the queue of PayloadEnvelopeProcessor refusing it on shutdown " +
               "included. A throw once fork choice holds the payload, of a step after the import, is no failure " +
-              "of it. One of a range sync segment aborted before its import began has no record."
+              "of it. An envelope has one success: a concurrent import, which returns as fork choice already " +
+              "holds the payload, adds none. One of a range sync segment aborted before its import began has no record."
       ),
       payload_available: isBlock
         ? hook("not_applicable", "A block carries no payload data of its own from gloas on")
@@ -1178,9 +1186,9 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
               "PayloadEnvelopeProcessor.waitForDataAndImport once the envelope is present, before the execution " +
               "engine and the import, whichever of envelope and data came first. Range sync runs it in " +
               "verifyBlocksInEpoch for the envelopes of a segment, where a failure of the segment aborts the " +
-              "other waits, and in processBlocks for the envelopes of blocks already known. Data all present " +
-              "without a wait is one decision for an envelope: a later read of it, on a retry or for a block " +
-              "already known, adds none. An envelope outside the data availability window, as in finalized " +
+              "other waits, and in processBlocks for the envelopes of blocks already known. Data found " +
+              "available is one decision for an envelope: a later read of it, on a retry or for a block already " +
+              "known, and a concurrent wait, of range sync and PayloadEnvelopeProcessor at once, add none. An envelope outside the data availability window, as in finalized " +
               "sync, bypasses the decision and has no record."
           ),
       execution_validation: isBlock
