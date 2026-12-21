@@ -42,7 +42,8 @@ export async function verifyPayloadsDataAvailability(
           }
         )
       );
-    } else if (signedEnvelope !== null) {
+    } else if (signedEnvelope !== null && !payloadInput.daOutOfRange) {
+      // Out of the data availability window there is no decision on the data, only its bypass
       cl?.envelopeDataAvailable(signedEnvelope);
     }
   }

@@ -249,6 +249,18 @@ describe("verifyPayloadsDataAvailability / telemetry", () => {
     ]);
   });
 
+  it("records no decision for an envelope that bypasses it outside the data availability window", async () => {
+    const {payloadInput} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0], daOutOfRange: true});
+    const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
+      config,
+      [payloadInput],
+      new AbortController().signal,
+      cl
+    );
+    expect(dataAvailabilityStatuses).toEqual([DataAvailabilityStatus.OutOfRange]);
+    expect(decisions()).toEqual([]);
+  });
+
   it("records a wait that reaches its timeout, and one that is aborted", async () => {
     vi.useFakeTimers();
     try {

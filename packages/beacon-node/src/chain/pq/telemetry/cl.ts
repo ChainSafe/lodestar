@@ -947,7 +947,8 @@ function getCoverage(kind: ClObjectKind): RecordData {
               "PayloadEnvelopeProcessor.waitForDataAndImport once the envelope is present, before the execution " +
               "engine and the import, whichever of envelope and data came first. Range sync runs it in " +
               "verifyBlocksInEpoch for the envelopes of a segment, where a failure of the segment aborts the " +
-              "other waits, and in processBlocks for the envelopes of blocks already known."
+              "other waits, and in processBlocks for the envelopes of blocks already known. An envelope outside " +
+              "the data availability window, as in finalized sync, bypasses the decision and has no record."
           ),
       execution_validation: isBlock
         ? hook("not_applicable", "The payload of a block is validated with its envelope from gloas on")
