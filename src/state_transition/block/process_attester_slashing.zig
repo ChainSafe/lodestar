@@ -47,7 +47,7 @@ pub fn processAttesterSlashing(
         io,
         config,
         epoch_cache,
-        try state.validatorsCount(),
+        state,
         attester_slashing,
         verify_signature,
         diag,
@@ -95,7 +95,7 @@ pub fn assertValidAttesterSlashing(
     io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
-    validators_count: usize,
+    state: *BeaconState(fork),
     attester_slashing: *const ForkTypes(fork).AttesterSlashing.Type,
     verify_signatures: bool,
     diag: ?*Diagnostics,
@@ -117,7 +117,7 @@ pub fn assertValidAttesterSlashing(
             io,
             config,
             epoch_cache,
-            validators_count,
+            state,
             &attestations[i],
             verify_signatures,
             error.InvalidAttesterSlashingAttestationInvalid,
@@ -136,20 +136,20 @@ test "attester slashing identifies an invalid index in the second attestation" {
     var state = try TestCachedBeaconState.init(allocator, &pool, 16);
     defer state.deinit();
 
-    var slashing = types.phase0.AttesterSlashing.default_value;
-    defer types.phase0.AttesterSlashing.value.deinit(allocator, &slashing);
+    var slashing = types.electra.AttesterSlashing.default_value;
+    defer types.electra.AttesterSlashing.value.deinit(allocator, &slashing);
     slashing.attestation_2.data.beacon_block_root[0] = 1;
     try slashing.attestation_1.attesting_indices.append(allocator, 0);
     try slashing.attestation_2.attesting_indices.appendSlice(allocator, &.{ 1, 1 });
 
     var diag: Diagnostics = .{};
     try std.testing.expectError(error.InvalidAttesterSlashingAttestationInvalid, assertValidAttesterSlashing(
-        .phase0,
+        .electra,
         allocator,
         std.testing.io,
         state.cached_state.config,
         state.cached_state.epoch_cache,
-        16,
+        state.cached_state.state.castToFork(.electra),
         &slashing,
         false,
         &diag,

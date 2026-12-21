@@ -4,6 +4,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const preset = @import("preset").preset;
 const ForkTypes = @import("fork_types").ForkTypes;
+const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getIndexedAttestationSignatureSet = @import("../signature_sets/indexed_attestation.zig").getIndexedAttestationSignatureSet;
@@ -19,7 +20,7 @@ pub fn validateIndexedAttestation(
     io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
-    validators_count: usize,
+    state: *BeaconState(fork),
     indexed_attestation: *const ForkTypes(fork).IndexedAttestation.Type,
     verify_signature: bool,
     comptime invalid: anytype,
@@ -46,6 +47,7 @@ pub fn validateIndexedAttestation(
         }
     }
     const highest = indices[indices.len - 1];
+    const validators_count = try state.validatorsCount();
     if (highest >= validators_count) {
         try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices validator_index={d} validator_count={d}", .{ highest, validators_count });
     }
@@ -60,10 +62,13 @@ pub fn validateIndexedAttestation(
         const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_ATTESTER, computeStartSlotAtEpoch(indexed_attestation.data.target.epoch));
         var signing_root: [32]u8 = undefined;
         try computeSigningRoot(types.phase0.AttestationData, &indexed_attestation.data, domain, &signing_root);
+        // The keys come from the state, as an attester slashing can name exited validators and the shared cache holds the
+        // key of the branches where a validator is active
+        var validators = try state.validators();
         for (indices, signatures) |index, *signature| {
-            const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, index) orelse
-                try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices unknown validator_index={d}", .{index});
-            if (!pq.xmssVerify(&pubkey, &signing_root, signature)) {
+            var validator: ForkTypes(fork).Validator.Type = undefined;
+            try validators.getValue(@intCast(index), &validator);
+            if (!pq.xmssVerify(&validator.pubkey, &signing_root, signature)) {
                 try Diagnostics.fail(diag, invalid, field ++ ".signature validator_index={d}", .{index});
             }
         }

@@ -14,6 +14,7 @@ import {
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
   MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
   XMSS_PUBKEY_SIZE,
   XMSS_SIGNATURE_SIZE,
   ZERO_HASH,
@@ -87,6 +88,12 @@ const pubkeyCache = {
     return keys.get(index)?.publicKey();
   },
 } as Partial<PubkeyCache> as PubkeyCache;
+/** A cache that holds the key of the other validator, as a cache can when branches give a validator different keys */
+const swappedPubkeyCache = {
+  getXmssPubkey(index: ValidatorIndex): Uint8Array | undefined {
+    return keys.get(index === 10 ? 11 : 10)?.publicKey();
+  },
+} as Partial<PubkeyCache> as PubkeyCache;
 
 beforeAll(async () => {
   for (const index of validatorIndices) {
@@ -100,9 +107,14 @@ async function sign(index: ValidatorIndex, signingRoot: Root, leaf = 0): Promise
   return key.sign(xmssMessage(signingRoot), leaf);
 }
 
-function slashableValidator(): phase0.Validator {
+/** A slashable validator whose key in the state is its leanXMSS key, if it has one */
+function slashableValidator(index: ValidatorIndex): phase0.Validator {
+  const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE);
+  const xmssPubkey = keys.get(index)?.publicKey();
+  if (xmssPubkey !== undefined) pubkey.set(xmssPubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
   return {
     ...ssz.phase0.Validator.defaultValue(),
+    pubkey,
     activationEpoch: 0,
     exitEpoch: FAR_FUTURE_EPOCH,
     withdrawableEpoch: FAR_FUTURE_EPOCH,
@@ -298,19 +310,20 @@ describe("izar gossip validation", () => {
     const slot = computeStartSlotAtEpoch(3);
     const config = getIzarConfig();
 
-    function getChain(): IBeaconChain {
+    function getChain(cache = pubkeyCache): IBeaconChain {
       return {
         config,
         opts: defaultChainOptions,
         clock: new ClockStatic(slot),
-        pubkeyCache,
+        pubkeyCache: cache,
         opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
+            forkName: ForkName.izar,
             slot,
             epoch: 3,
             validatorCount: 64,
-            getValidator: () => slashableValidator(),
+            getValidator: (index: ValidatorIndex) => slashableValidator(index),
           }) as Partial<IBeaconStateView> as IBeaconStateView,
       } as Partial<IBeaconChain> as IBeaconChain;
     }
@@ -329,6 +342,12 @@ describe("izar gossip validation", () => {
 
     it("accepts a slashing with a leanXMSS signature of each attester", async () => {
       await expect(validateGossipAttesterSlashing(getChain(), await getSlashing())).resolves.toHaveLength(2);
+    });
+
+    it("verifies each attester with its key in the head state, not the cached one", async () => {
+      await expect(
+        validateGossipAttesterSlashing(getChain(swappedPubkeyCache), await getSlashing())
+      ).resolves.toHaveLength(2);
     });
 
     it("rejects a slashing with more signatures than a block can include", async () => {
@@ -367,17 +386,18 @@ describe("izar gossip validation", () => {
     const slot = computeStartSlotAtEpoch(3);
     const config = getIzarConfig();
 
-    function getChain(): IBeaconChain {
+    function getChain(cache = pubkeyCache): IBeaconChain {
       return {
         config,
         clock: new ClockStatic(slot),
-        pubkeyCache,
+        pubkeyCache: cache,
         opPool: {hasSeenProposerSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
+            forkName: ForkName.izar,
             slot,
             validatorCount: 64,
-            getValidator: () => slashableValidator(),
+            getValidator: (index: ValidatorIndex) => slashableValidator(index),
           }) as Partial<IBeaconStateView> as IBeaconStateView,
       } as Partial<IBeaconChain> as IBeaconChain;
     }
@@ -397,6 +417,12 @@ describe("izar gossip validation", () => {
 
     it("accepts headers signed with the proposer's leanXMSS key", async () => {
       await expect(validateGossipProposerSlashing(getChain(), await getSlashing())).resolves.toBeDefined();
+    });
+
+    it("verifies the headers with the proposer's key in the head state, not the cached one", async () => {
+      await expect(
+        validateGossipProposerSlashing(getChain(swappedPubkeyCache), await getSlashing())
+      ).resolves.toBeDefined();
     });
 
     it("rejects a header signed by another key", async () => {

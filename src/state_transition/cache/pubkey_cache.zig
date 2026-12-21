@@ -29,6 +29,7 @@ const pq_registration_cache = @import("./pq_registration_cache.zig");
 const PqPubkey = types.primitive.PQPubkey.Type;
 const PqPubkeyContext = pq_registration_cache.PqPubkeyContext;
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
+const izar = @import("../utils/izar.zig");
 
 const HashKey = [std.hash.SipHash64(1, 3).key_length]u8;
 pub const uncompress_batch_size = 1000;
@@ -110,7 +111,10 @@ pub const PubkeyCache = struct {
     /// index only by a registration that is finalized in the state, which rules out the branch with the old index, so
     /// the last insert wins
     xmss_indices: XmssPubkeyMap,
-    /// The XMSS public key of every validator index, with the same caveat as `xmss_indices`
+    /// The XMSS public key of every validator index. Until the Izar fork epoch is finalized, an upgrade can give a
+    /// validator its registered key on one branch and the key derived from its BLS key on another, where it is exited.
+    /// The derived key never replaces another key, so the entry is the key of every branch where the validator is
+    /// active. Signers that may not be active, such as those of slashings, must take their key from the state
     xmss_pubkeys: std.ArrayList(PqPubkey),
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
@@ -207,10 +211,15 @@ pub const PubkeyCache = struct {
 
         const context: PqPubkeyContext = .{ .hash_key = self.hash_key };
         try self.xmss_indices.ensureTotalCapacityContext(self.allocator, @intCast(validators.len), context);
-        if (self.xmss_pubkeys.items.len < validators.len) try self.xmss_pubkeys.resize(self.allocator, validators.len);
+        const known = self.xmss_pubkeys.items.len;
+        if (known < validators.len) try self.xmss_pubkeys.resize(self.allocator, validators.len);
         for (validators, 0..) |validator, index| {
             try self.xmss_indices.putContext(self.allocator, validator.pubkey, @intCast(index), context);
-            self.xmss_pubkeys.items[index] = validator.pubkey;
+            if (index >= known) {
+                self.xmss_pubkeys.items[index] = validator.pubkey;
+            } else {
+                self.replaceXmssPubkeyUnlocked(index, &validator.pubkey);
+            }
         }
     }
 
@@ -222,8 +231,18 @@ pub const PubkeyCache = struct {
         if (index == self.xmss_pubkeys.items.len) {
             try self.xmss_pubkeys.append(self.allocator, pubkey);
         } else {
-            self.xmss_pubkeys.items[@intCast(index)] = pubkey;
+            self.replaceXmssPubkeyUnlocked(@intCast(index), &pubkey);
         }
+    }
+
+    fn replaceXmssPubkeyUnlocked(self: *PubkeyCache, index: usize, pubkey: *const PqPubkey) void {
+        const entry = &self.xmss_pubkeys.items[index];
+        if (std.mem.eql(u8, entry, pubkey)) return;
+        if (izar.isLegacyDigestShape(pubkey) and index < self.entries.count()) {
+            const legacy = izar.computeLegacyXmssPubkey(&self.entries.keys()[index]);
+            if (std.mem.eql(u8, &legacy, pubkey)) return;
+        }
+        entry.* = pubkey.*;
     }
 
     pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: PqPubkey) ?u64 {

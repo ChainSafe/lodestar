@@ -117,15 +117,15 @@ pub fn assertValidProposerSlashing(
 
     // verify signatures
     if (comptime fork.gte(.izar)) {
-        // [Modified in PQ:EIP8530] Both headers are signed with the proposer's XMSS key
+        // Both headers are signed with the proposer's XMSS key. It comes from the state, as the proposer may have exited
+        // and the shared cache holds the key of the branches where it is active
         if (verify_signature) {
-            const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, header_1.proposer_index) orelse
-                try Diagnostics.fail(diag, error.PubkeyNotFound, "proposer_index={d}", .{header_1.proposer_index});
+            const pubkey = &proposer.pubkey;
             for ([_]*const ForkTypes(fork).SignedBeaconBlockHeader.Type{ &proposer_slashing.signed_header_1, &proposer_slashing.signed_header_2 }, 0..) |signed_header, index| {
                 const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, signed_header.message.slot);
                 var signing_root: [32]u8 = undefined;
                 try computeSigningRoot(types.phase0.BeaconBlockHeader, &signed_header.message, domain, &signing_root);
-                if (!pq.xmssVerify(&pubkey, &signing_root, &signed_header.signature)) try Diagnostics.fail(
+                if (!pq.xmssVerify(pubkey, &signing_root, &signed_header.signature)) try Diagnostics.fail(
                     diag,
                     error.InvalidProposerSlashingSignature,
                     "header={d} slot={d} proposer_index={d}",

@@ -8,7 +8,12 @@ import {
   XMSS_SIGNATURE_SIZE,
   isForkPostIzar,
 } from "@lodestar/params";
-import {ISignatureSet, SignatureSetType} from "@lodestar/state-transition";
+import {
+  IBeaconStateView,
+  ISignatureSet,
+  SignatureSetType,
+  createSingleSignatureSetFromComponents,
+} from "@lodestar/state-transition";
 import {BLSPubkey, Root, ValidatorIndex} from "@lodestar/types";
 
 /** [New in PQ:EIP8530] The message leanXMSS signs: the signing root followed by zero bytes */
@@ -37,6 +42,19 @@ export function getValidatorPubkeyAtFork(pubkeyCache: PubkeyCache, fork: ForkNam
   const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE);
   pubkey.set(xmssPubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
   return pubkey;
+}
+
+/**
+ * The set of a slashing checked against `state`, with the signer's key from `state`. A slashing can name an exited
+ * validator, whose key can differ between branches until the Izar fork epoch is finalized, while the cache holds the
+ * key of the branches where it is active
+ */
+export function toStateXmssSignatureSet(state: IBeaconStateView, set: ISignatureSet): ISignatureSet {
+  if (set.type !== SignatureSetType.indexed || !isForkPostIzar(state.forkName)) {
+    return set;
+  }
+  const pubkey = state.getValidator(set.index).pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH);
+  return createSingleSignatureSetFromComponents(pubkey, set.signingRoot, set.signature);
 }
 
 /** Whether the cache has a key of validator `index`, BLS or, from Izar, XMSS */

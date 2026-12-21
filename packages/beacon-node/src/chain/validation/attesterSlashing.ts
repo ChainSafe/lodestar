@@ -13,7 +13,7 @@ import {AttesterSlashing, Domain, ssz} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
-import {verifyXmssSignatureSets} from "../xmss.js";
+import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 
 export async function validateApiAttesterSlashing(
   chain: IBeaconChain,
@@ -164,7 +164,8 @@ async function validateIzarAttesterSlashing(
       createIndexedSignatureSetFromComponents(index, signingRoot, attestation.signature[j])
     );
   });
-  if (!(await verifyXmssSignatureSets(chain.pubkeyCache, signatureSets))) {
+  const stateSignatureSets = signatureSets.map((set) => toStateXmssSignatureSet(state, set));
+  if (!(await verifyXmssSignatureSets(chain.pubkeyCache, stateSignatureSets))) {
     throw new AttesterSlashingError(GossipAction.REJECT, {
       code: AttesterSlashingErrorCode.INVALID_SIGNATURE,
     });
