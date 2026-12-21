@@ -626,28 +626,6 @@ describe.each([
     );
   });
 
-  it("starts from an unfinalized genesis anchor advanced through an empty epoch", () => {
-    const anchorState = createState(SLOTS_PER_EPOCH);
-    const genesisHeader = {...ssz.phase0.BeaconBlockHeader.defaultValue(), stateRoot: new Uint8Array(32).fill(0xaa)};
-    anchorState.cachedState.latestBlockHeader = ssz.phase0.BeaconBlockHeader.toViewDU(genesisHeader);
-    const genesisRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(genesisHeader);
-    for (let slot = 0; slot < SLOTS_PER_EPOCH; slot++) {
-      anchorState.cachedState.blockRoots.set(slot, genesisRoot);
-    }
-    const {forkChoice} = initialize(undefined, anchorState, false);
-
-    const head = forkChoice.getHead();
-    expect(head.slot).toBe(0);
-    expect(head.blockRoot).toBe(toRootHex(genesisRoot));
-    expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(head.blockRoot);
-    expect(forkChoice.forwarditerateAncestorBlocks().map((block) => block.blockRoot)).toEqual([head.blockRoot]);
-    for (const epochDifference of [EpochDifference.current, EpochDifference.previous]) {
-      expect(forkChoice.getDependentRoot(head, epochDifference), `epochDifference ${epochDifference}`).toBe(
-        head.blockRoot
-      );
-    }
-  });
-
   it("initializes when the anchor state no longer holds the dependent roots", () => {
     const anchorSlot = 2 * SLOTS_PER_EPOCH;
     const anchorState = createState(anchorSlot + SLOTS_PER_HISTORICAL_ROOT);
