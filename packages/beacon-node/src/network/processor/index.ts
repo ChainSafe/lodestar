@@ -850,7 +850,7 @@ export class NetworkProcessor {
     clAttempt?.onSubmitted();
     const droppedCount = this.gossipQueues[topicType].add(message);
     // The FIFO queues of blocks and envelopes drop the newest message when full, which is this one
-    clAttempt?.onQueued(droppedCount === 0);
+    clAttempt?.onQueued(droppedCount === 0 ? null : "queue_full");
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       this.metrics?.gossipValidationQueue.droppedJobs.inc({topic: message.topic.type}, droppedCount);

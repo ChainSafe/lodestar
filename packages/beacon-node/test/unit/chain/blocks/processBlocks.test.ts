@@ -23,7 +23,7 @@ import {assertLinearChainSegment} from "../../../../src/chain/blocks/utils/chain
 import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksSanityChecks} from "../../../../src/chain/blocks/verifyBlocksSanityChecks.js";
 import type {BeaconChain} from "../../../../src/chain/chain.js";
-import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
+import {BlockError, BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
 import {ClEvent, ClTelemetry, TelemetryRecord, TelemetrySession} from "../../../../src/chain/pq/telemetry/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/engine/interface.js";
@@ -506,6 +506,48 @@ describe("chain / blocks / processBlocks", () => {
         await expect(processBlocks.call(chain, [blockInput], null, {})).rejects.toBe(error);
       }
       expect(stages()).toEqual([["import", "error", "invalid_object"]]);
+    });
+
+    it("records the job sync gives a block left to it as a retry of the gossip attempt that deferred it", async () => {
+      const cl = chain.clTelemetry as ClTelemetry;
+      const bytes = new Uint8Array(8);
+      const block = blockInput.getBlock();
+      cl.received("beacon_block", "/eth2/00000000/beacon_block/ssz_snappy", `0x${"ab".repeat(20)}`, bytes);
+      cl.attempt(bytes)?.onRefused(
+        new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: "0x00"}),
+        block
+      );
+      vi.mocked(verifyBlocksInEpoch).mockResolvedValue({
+        postStates: [{forkName: ForkName.deneb} as IBeaconStateView],
+        proposerBalanceDeltas: [0],
+        segmentExecStatus: {execAborted: null, executionStatuses: [ExecutionStatus.Valid], executionTime: 0},
+        blockDAStatuses: [DataAvailabilityStatus.Available],
+        payloadDAStatuses: new Map(),
+        indexedAttestationsByBlock: [[]],
+      });
+      let ownerAtImport: unknown;
+      vi.mocked(importBlock).mockImplementation(async () => {
+        ownerAtImport = cl.relatedAttempt(block);
+      });
+
+      const processor = new BlockProcessor(chain as unknown as BeaconChain, null, {}, new AbortController().signal);
+      await processor.processBlocksJob([blockInput], null);
+
+      const [deferred, retry] = records
+        .filter((record) => record.event_name === ClEvent.objectProcessed)
+        .map(({data}) => data);
+      expect(deferred).toMatchObject({outcome: "deferred", reason: "unknown_parent"});
+      expect(retry).toMatchObject({outcome: "accepted", receipt: deferred.receipt, admission: {outcome: "accepted"}});
+      const points = [
+        retry.submitted,
+        (retry.admission as {at: unknown}).at,
+        retry.validation_started,
+        retry.validation_finished,
+      ];
+      const monos = points.map((point) => BigInt((point as {mono_ns: string}).mono_ns));
+      expect(monos).toEqual([...monos].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+      // The import that follows belongs to the retry
+      expect(ownerAtImport).toEqual(retry.attempt);
     });
 
     it("records the blocks of a job the queue of the processor refuses on shutdown as cancelled", async () => {

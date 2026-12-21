@@ -768,7 +768,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           }
         });
       } catch (e) {
-        clAttempt?.onRefused(e);
+        clAttempt?.onRefused(e, signedBlock);
         // Spec: IGNORE the block, ie not to re-publish to peers
         // but we should still import an equivocating (REPEAT_PROPOSAL) block into fork choice because we don't
         // know if this block (or the 1st known block with same slot) will become canonical yet

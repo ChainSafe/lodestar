@@ -25,6 +25,7 @@ import {
   Closed,
   Message,
   Missing,
+  NOT_APPLICABLE,
   NOT_EXPOSED,
   NOT_REACHED,
   Point,
@@ -125,6 +126,10 @@ export class ClTelemetry {
   private incompleteUntil = 0;
   /** By the signed object the chain imports */
   private readonly owners = new WeakMap<object, Owner>();
+  /** By the signed block a gossip attempt left to sync, that attempt */
+  private readonly deferred = new WeakMap<object, ClGossipAttempt>();
+  /** By the signed block, its latest retry by sync */
+  private readonly retries = new WeakMap<object, ClGossipAttempt>();
   private readonly submissions = new WeakMap<object, Submission>();
 
   constructor(
@@ -277,7 +282,58 @@ export class ClTelemetry {
   }
 
   relatedAttempt(signedBlock: SignedBeaconBlock<ForkAll>): RelatedRef {
-    return this.owners.get(signedBlock)?.attempt ?? REF_NOT_EXPOSED;
+    return this.owners.get(signedBlock)?.attempt ?? this.retries.get(signedBlock)?.ref ?? REF_NOT_EXPOSED;
+  }
+
+  /** `signedBlock` was left to sync by `attempt`: what the block processor later does with it retries that attempt */
+  awaitRetry(signedBlock: object, attempt: ClGossipAttempt): void {
+    this.deferred.set(signedBlock, attempt);
+  }
+
+  /** The blocks of a job about to be pushed to the block processor that retry a deferred attempt: their fresh attempts */
+  blockRetries(blocks: IBlockInput[]): ClGossipAttempt[] {
+    return (
+      this.guard("cl.blockRetry", () => {
+        const retries: ClGossipAttempt[] = [];
+        for (const blockInput of blocks) {
+          const block = blockInput.getBlock();
+          const deferred = this.deferred.get(block);
+          if (deferred === undefined) continue;
+          const retry = deferred.again(getBlockObject(block.message, blockInput.blockRootHex));
+          retry.onSubmitted();
+          this.retries.set(block, retry);
+          retries.push(retry);
+        }
+        return retries;
+      }) ?? []
+    );
+  }
+
+  /** The block processor begins the job of `blocks` */
+  blocksValidating(blocks: IBlockInput[]): void {
+    this.guard("cl.blockRetry", () => {
+      for (const blockInput of blocks) this.retries.get(blockInput.getBlock())?.onValidationStart();
+    });
+  }
+
+  /** `blocks` passed their verification and are about to be imported */
+  blocksVerified(blocks: IBlockInput[]): void {
+    this.guard("cl.blockRetry", () => {
+      for (const blockInput of blocks) {
+        const block = blockInput.getBlock();
+        this.retries.get(block)?.onAccepted(block, () => getBlockObject(block.message, blockInput.blockRootHex));
+      }
+    });
+  }
+
+  /** The job of `blocks` is over: a retry it did not settle was skipped, as a block known or finalized */
+  blocksSettled(blocks: IBlockInput[], isImported: (blockRootHex: RootHex) => boolean): void {
+    this.guard("cl.blockRetry", () => {
+      for (const blockInput of blocks) {
+        const retry = this.retries.get(blockInput.getBlock());
+        retry?.settle("ignored", isImported(blockInput.blockRootHex) ? "duplicate" : "other");
+      }
+    });
   }
 
   /**
@@ -341,6 +397,7 @@ export class ClTelemetry {
       for (const blockInput of blocks) {
         if (isImported(blockInput.blockRootHex)) continue;
         const block = blockInput.getBlock();
+        this.retries.get(block)?.settle(...getRetryDisposition(e, block === named));
         const [outcome, reason] = isAborted(e) || block === named ? getImportFailure(e) : ["error", "other"];
         this.stage(
           "beacon_block",
@@ -428,7 +485,7 @@ export class ClTelemetry {
     reason: string
   ): void {
     const observed = this.now();
-    const owner = this.owners.get(signedObject);
+    const owner = this.owners.get(signedObject) ?? this.retries.get(signedObject)?.owner;
     this.emit(
       ClEvent.objectStage,
       {
@@ -559,8 +616,9 @@ export class ClTelemetry {
 }
 
 /**
- * A block or an envelope from gossip, from when the network hands it over, or a hold releases it,
- * to what its gates or its validation make of it. Copies and retries share the first receipt.
+ * A block or an envelope from gossip, from when the network hands it over, a hold releases it or
+ * sync processes it again, to what its gates or its validation make of it. Copies and retries
+ * share the first receipt.
  */
 export class ClGossipAttempt {
   /** What its expiry counts from: when it began, then its submission */
@@ -591,14 +649,28 @@ export class ClGossipAttempt {
     }
   }
 
-  /** A fresh attempt at the same delivery, begun now */
-  again(): ClGossipAttempt {
+  get ref(): RelatedRef {
+    return this.attempt ?? REF_NOT_EXPOSED;
+  }
+
+  /** What it carries to the results of the object it processed */
+  get owner(): Owner {
+    return {receipt: this.receipt, attempt: this.ref, message: this.message};
+  }
+
+  /** A fresh attempt at the same delivery, begun now: of the object already decoded into `object`, if given */
+  again(object?: RecordData): ClGossipAttempt {
     const attempt = new ClGossipAttempt(this.cl, this.kind, this.message, this.receipt);
+    if (object !== undefined) {
+      attempt.decodeStarted = NOT_APPLICABLE;
+      attempt.decodeFinished = NOT_APPLICABLE;
+      attempt.object = object;
+    }
     attempt.begin(this.cl.now());
     return attempt;
   }
 
-  /** It is about to be added to the queue of its topic */
+  /** It is about to be added to its queue */
   onSubmitted(): void {
     this.cl.guard("cl.attempt.onSubmitted", () => {
       if (this.closed || this.submitted !== NOT_REACHED) return;
@@ -608,15 +680,15 @@ export class ClGossipAttempt {
     });
   }
 
-  /** The queue of its topic took it, or dropped it as it was added for want of room */
-  onQueued(accepted: boolean): void {
+  /** Its queue took it, or refused it as it was added: for want of room, or as it shuts down */
+  onQueued(refusal: "queue_full" | "shutdown" | null): void {
     this.cl.guard("cl.attempt.onQueued", () => {
       if (this.closed || this.admission !== ADMISSION_NOT_REACHED || !("mono_ns" in this.submitted)) return;
       const at = this.cl.now();
-      if (accepted) {
+      if (refusal === null) {
         this.admission = {outcome: "accepted", at};
       } else {
-        this.admission = {outcome: "rejected", at, reason: "queue_full"};
+        this.admission = {outcome: "rejected", at, reason: refusal};
         this.close("not_reached", "none");
       }
     });
@@ -637,16 +709,19 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onHeld", () => this.close("deferred", "other"));
   }
 
-  /** Its handler runs: a submission not seen is not known */
-  private noteWork(): void {
+  /** Its work begins at `at`: a submission not seen is not known, one dispatched before its add returned was taken then */
+  private noteWork(at: TimePoint): void {
     if (this.submitted === NOT_REACHED) this.submitted = NOT_EXPOSED;
-    if (this.admission === ADMISSION_NOT_REACHED) this.admission = ADMISSION_UNKNOWN;
+    if (this.admission === ADMISSION_NOT_REACHED) {
+      this.admission = "mono_ns" in this.submitted ? {outcome: "accepted", at} : ADMISSION_UNKNOWN;
+    }
   }
 
   onDecodeStart(): void {
     this.cl.guard("cl.attempt.onDecodeStart", () => {
-      this.noteWork();
-      this.decodeStarted = this.cl.now();
+      const at = this.cl.now();
+      this.noteWork(at);
+      this.decodeStarted = at;
     });
   }
 
@@ -675,8 +750,9 @@ export class ClGossipAttempt {
 
   onValidationStart(): void {
     this.cl.guard("cl.attempt.onValidationStart", () => {
-      this.noteWork();
-      this.validationStarted = this.cl.now();
+      const at = this.cl.now();
+      this.noteWork(at);
+      this.validationStarted = at;
     });
   }
 
@@ -685,16 +761,26 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onAccepted", () => {
       this.validationFinished = this.cl.now();
       this.object = getObject();
-      if (this.attempt !== null && !this.closed) {
-        this.cl.own(signedObject, {receipt: this.receipt, attempt: this.attempt, message: this.message});
-      }
+      if (this.attempt !== null && !this.closed) this.cl.own(signedObject, this.owner);
       this.close("accepted", "none");
     });
   }
 
-  /** It was refused with `e`: before its validation began, or by it */
-  onRefused(e: unknown): void {
-    this.cl.guard("cl.attempt.onRefused", () => this.refuse(e));
+  /** It was refused with `e`: before its validation began, or by it. `signedBlock` is the block it may leave to sync. */
+  onRefused(e: unknown, signedBlock?: object): void {
+    this.cl.guard("cl.attempt.onRefused", () => {
+      this.refuse(e);
+      if (signedBlock !== undefined && e instanceof GossipActionError && isLeftToSync(e.type.code)) {
+        this.cl.awaitRetry(signedBlock, this);
+      }
+    });
+  }
+
+  /** Its work ended in `outcome` for `reason` */
+  settle(outcome: string, reason: string): void {
+    if (this.closed) return;
+    if (this.validationStarted !== NOT_REACHED) this.validationFinished = this.cl.now();
+    this.close(outcome, reason);
   }
 
   /** Still open at its expiry: pending once its queue took it or its work began, unknown otherwise */
@@ -716,14 +802,12 @@ export class ClGossipAttempt {
   }
 
   private refuse(e: unknown): void {
-    if (this.validationStarted !== NOT_REACHED) this.validationFinished = this.cl.now();
     if (!(e instanceof GossipActionError)) {
-      this.close("error", "other");
+      this.settle("error", "other");
     } else if (e.action === GossipAction.REJECT) {
-      this.close("rejected", "invalid");
+      this.settle("rejected", "invalid");
     } else {
-      const [outcome, reason] = getIgnoreDisposition(e.type.code);
-      this.close(outcome, reason);
+      this.settle(...getIgnoreDisposition(e.type.code));
     }
   }
 
@@ -823,6 +907,28 @@ const INVALID_BLOCK_CODES = new Set<string>([
   BlockErrorCode.PARENT_EXECUTION_INVALID,
 ]);
 
+/** The gossip validation of a block hands it to sync for these */
+function isLeftToSync(code: string): boolean {
+  return code === BlockErrorCode.PARENT_BLOCK_UNKNOWN || code === BlockErrorCode.PARENT_PAYLOAD_UNKNOWN;
+}
+
+/** What a retry by sync came to, by the error of its job: `isNamed` when that error is of its block */
+function getRetryDisposition(e: unknown, isNamed: boolean): [outcome: string, reason: string] {
+  if (isAborted(e)) return ["cancelled", "cancelled"];
+  if (!isNamed || !(e instanceof BlockError)) return ["error", "other"];
+  switch (e.type.code) {
+    case BlockErrorCode.PARENT_BLOCK_UNKNOWN:
+    case BlockErrorCode.PARENT_PAYLOAD_UNKNOWN:
+      return ["deferred", "unknown_parent"];
+    case BlockErrorCode.PRESTATE_MISSING:
+      return ["deferred", "other"];
+    case BlockErrorCode.WOULD_REVERT_FINALIZED_SLOT:
+    case BlockErrorCode.GENESIS_BLOCK:
+      return ["ignored", "other"];
+  }
+  return INVALID_BLOCK_CODES.has(e.type.code) ? ["rejected", "invalid"] : ["error", "other"];
+}
+
 /** What a failed import of a block or an envelope came to */
 function getImportFailure(e: unknown): [outcome: string, reason: string] {
   if (isAborted(e)) return ["cancelled", "cancelled"];
@@ -913,8 +1019,11 @@ function getCoverage(kind: ClObjectKind): RecordData {
           "the gossip range. An envelope whose block is not in fork choice is held: dropped, queue_full, at a cap " +
           "of the hold, dropped, other, for a slot already pruned, otherwise deferred, other. Its release on the " +
           "import of the block is a fresh attempt on the same receipt, while a held message pruned 3 slots on or " +
-          "dropped has no further summary. One left to sync for an unknown block or parent closes as deferred and " +
-          "what sync later does with it is not measured. submitted and admission are " +
+          "dropped has no further summary. A block left to sync for an unknown parent closes as deferred, and " +
+          "every job BlockInputSync later gives the block processor for it is a fresh attempt on the same " +
+          "receipt: submitted and admitted at BlockProcessor.processBlocksJob, no decode, validation from the " +
+          "start of processBlocks to the end of its verification, closed with what the job made of it, and the " +
+          "owner of its import. submitted and admission are " +
           "NetworkProcessor.pushPendingGossipsubMessageToQueue before and after the add to the queue of the topic. " +
           "That queue drops the newest message when full, the one just added, which is rejected, queue_full, and " +
           "never evicts one it took: one dropped on dequeue from a sender found fatal since, or by dropAllJobs, " +

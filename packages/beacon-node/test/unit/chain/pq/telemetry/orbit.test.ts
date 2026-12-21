@@ -278,7 +278,7 @@ describe("Orbit beacon node events", () => {
     cl.received("beacon_block", "/eth2/01020304/beacon_block/ssz_snappy", `0x${"aa".repeat(20)}`, bytes);
     const attempt = cl.attempt(bytes);
     attempt?.onSubmitted();
-    attempt?.onQueued(true);
+    attempt?.onQueued(null);
     attempt?.onDecodeStart();
     attempt?.onDecoded(() => getBlockObject(block.message, null));
     attempt?.onValidationStart();

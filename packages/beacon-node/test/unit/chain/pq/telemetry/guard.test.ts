@@ -154,7 +154,7 @@ describe("telemetry that fails", () => {
     cl.received("beacon_block", TOPIC, GOSSIP_ID, blockBytes);
     const attempt = cl.attempt(blockBytes);
     attempt?.onSubmitted();
-    attempt?.onQueued(true);
+    attempt?.onQueued(null);
     attempt?.onDecodeStart();
     attempt?.onDecoded(() => ({kind: "beacon_block"}));
     attempt?.onValidationStart();

@@ -29,6 +29,7 @@ export const CL_HOOKS = [
   "cl.interrupt",
   "cl.blockImported",
   "cl.blocksNotImported",
+  "cl.blockRetry",
   "cl.envelopeNotImported",
   "cl.envelopeDataAvailability",
   "cl.envelopeExecution",

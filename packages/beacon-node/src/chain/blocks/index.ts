@@ -56,12 +56,18 @@ export class BlockProcessor {
     payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
     opts: ImportBlockOpts = {}
   ): Promise<ProcessBlocksResult> {
+    const cl = this.chain.clTelemetry;
+    const retries = cl?.blockRetries(job) ?? [];
     try {
-      return await this.jobQueue.push(job, payloadEnvelopes, opts);
+      const result = this.jobQueue.push(job, payloadEnvelopes, opts);
+      for (const retry of retries) retry.onQueued(null);
+      return await result;
     } catch (e) {
       // processBlocks throws no QueueError of its own, this is the queue refusing the job
       if (e instanceof QueueError) {
-        this.chain.clTelemetry?.blocksNotImported(job, e, (root) => this.chain.forkChoice.hasBlockHex(root));
+        // A retry the queue took already is not refused by a later abort of it
+        for (const retry of retries) retry.onQueued(isQueueErrorAborted(e) ? "shutdown" : "queue_full");
+        cl?.blocksNotImported(job, e, (root) => this.chain.forkChoice.hasBlockHex(root));
       }
       throw e;
     }
@@ -90,6 +96,7 @@ export async function processBlocks(
   }
 
   const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry);
+  this.clTelemetry?.blocksValidating(blocks);
   let blocksToImport = blocks;
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
@@ -154,6 +161,7 @@ export async function processBlocks(
       }
       throw segmentExecStatus.execAborted.execError;
     }
+    this.clTelemetry?.blocksVerified(relevantBlocks);
 
     for (const blockInput of relevantBlocks) {
       const block = blockInput.getBlock().message;
@@ -256,6 +264,7 @@ export async function processBlocks(
     if (verifications) {
       for (const attempt of verifications.values()) attempt.close("not_reached");
     }
+    this.clTelemetry?.blocksSettled(blocks, (root) => this.forkChoice.hasBlockHex(root));
   }
 }
 
