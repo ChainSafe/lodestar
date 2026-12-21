@@ -92,7 +92,7 @@ All series of the enabled families start at zero.
 | `pq_measurement_observation_losses_total`          | Observations lost before a record was made of them. `event`, `reason`: `capacity`, `withheld`, `other`.                                                                 |
 | `pq_measurement_hook_failures_total`               | Exceptions of a measurement hook, each losing what it was observing. `hook`, of a fixed set.                                                                            |
 
-`withheld` counts the `cl-attestation` receipts held back because their first delivery cannot be proven: a new vote in the four slots after a `capacity` loss, or one withheld before. It is coverage held back, not lost tracking, and reads apart from `capacity` and `other`.
+`withheld` counts the receipts held back because their first delivery cannot be proven: a new vote of `cl-attestation` in the four slots after a `capacity` loss, a new block or envelope of `cl` in the 64 slots after one, or one withheld before. It is coverage held back, not lost tracking, and reads apart from `capacity` and `other`.
 
 ## What is not observed
 

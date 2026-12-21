@@ -49,7 +49,7 @@ const MAX_TRACKED = 4096;
 /** The observations of this family that can be lost, by their event and why */
 const OBSERVATION_LOSSES = [
   [ClEvent.objectReceived, "capacity"],
-  [ClEvent.objectReceived, "other"],
+  [ClEvent.objectReceived, "withheld"],
   [ClEvent.objectProcessed, "capacity"],
   [ClEvent.objectPublication, "capacity"],
 ] as const;
@@ -233,7 +233,7 @@ export class ClTelemetry {
         if (!suppressed) receipt = this.newRef("cl-receipt");
         this.receipts.set(key, {expires: slot + DEDUP_SLOTS, receipt});
         if (suppressed) {
-          this.session.metrics?.observationLosses.inc({event: ClEvent.objectReceived, reason: "other"});
+          this.session.metrics?.observationLosses.inc({event: ClEvent.objectReceived, reason: "withheld"});
         } else {
           this.emit(
             ClEvent.objectReceived,

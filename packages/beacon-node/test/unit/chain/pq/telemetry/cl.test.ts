@@ -182,7 +182,7 @@ describe("ClTelemetry", () => {
     }
     for (const loss of [
       `${ClEvent.objectReceived} capacity`,
-      `${ClEvent.objectReceived} other`,
+      `${ClEvent.objectReceived} withheld`,
       `${ClEvent.objectProcessed} capacity`,
       `${ClEvent.objectPublication} capacity`,
     ]) {
@@ -736,6 +736,22 @@ describe("ClTelemetry", () => {
     ]);
     expect(dataOf(ClEvent.objectProcessed)).toMatchObject([{closed: {cause: "interrupted"}, outcome: "pending"}]);
     expectValid();
+  });
+
+  it("withholds the receipts it cannot prove first after it ran out of room, and counts them as withheld", () => {
+    receiverSlot = 1;
+    const receive = (gossipId: string): void =>
+      cl.received("execution_payload_envelope", ENVELOPE_TOPIC, gossipId, new Uint8Array());
+    for (let i = 0; i < 4096; i++) receive(`0x${i.toString(16).padStart(40, "0")}`);
+    receiverSlot = 2;
+    receive(`0x${"ee".repeat(20)}`);
+    expect(counters.counts.get(`lost ${ClEvent.objectReceived} capacity`)).toBe(1);
+    // Room again, a delivery in the window a copy before it may have been lost in, then a copy of it
+    receiverSlot = 65;
+    receive(`0x${"dd".repeat(20)}`);
+    receive(`0x${"dd".repeat(20)}`);
+    expect(counters.counts.get(`lost ${ClEvent.objectReceived} withheld`)).toBe(2);
+    expect(dataOf(ClEvent.objectReceived)).toHaveLength(4096);
   });
 
   it("tracks no more attempts than it may, and counts those it does not", () => {
