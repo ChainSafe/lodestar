@@ -331,14 +331,15 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
         attributes: toLogAttributes(record),
       });
     } catch (e) {
+      // Refused before any export call, as it would be again
       this.pending--;
-      this.metrics?.exportErrors.inc();
       if (context) {
         context.pending = false;
+        context.dropped = true;
       } else {
         this.addPending(record.event_name, -1);
-        this.drop(record.event_name, "export_failed");
       }
+      this.drop(record.event_name, "record_invalid");
       this.logger.debug("Failed to emit pq telemetry", {event: record.event_name}, e as Error);
     } finally {
       this.emitting = null;

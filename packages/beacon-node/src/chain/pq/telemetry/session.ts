@@ -14,7 +14,7 @@ import {
   TimePoint,
 } from "./types.js";
 
-const DROP_REASONS: DropReason[] = ["queue_full", "export_rejected", "export_failed", "shutdown"];
+const DROP_REASONS: DropReason[] = ["queue_full", "record_invalid", "export_rejected", "export_failed", "shutdown"];
 /** The pending summaries a process tracks at once, which the `cl` contract bounds and shares */
 const MAX_PENDING_SUMMARIES = 4096;
 

@@ -200,9 +200,12 @@ it("reclaims OTLP capacity after synchronous SDK and batch exporter failures", a
     await session.close();
   }
   expect(exported).toBe(8192);
-  expect(metrics.exportErrors.inc).toHaveBeenCalledTimes(2);
-  expect(metrics.dropped.inc).toHaveBeenCalledTimes(2);
-  expect(metrics.dropped.inc).toHaveBeenCalledWith({event: ClEvent.objectReceived, reason: "export_failed"}, 1);
+  // The SDK refused one record before any export call was made, and one call failed
+  expect(metrics.exportErrors.inc).toHaveBeenCalledTimes(1);
+  expect(metrics.dropped.inc.mock.calls).toEqual([
+    [{event: ClEvent.objectReceived, reason: "record_invalid"}, 1],
+    [{event: ClEvent.objectReceived, reason: "export_failed"}, 1],
+  ]);
 });
 
 describe("the acknowledgement of an export call", () => {
