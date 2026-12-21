@@ -131,7 +131,8 @@ pub const Negotiator = struct {
         /// How many inbound streams one connection may negotiate at once.
         inbound_per_connection_max: u16 = 16,
         /// The engine's `connections_max`; each connection has its own inbound negotiation limit.
-        /// TODO: validate this with the other per-connection capacities.
+        /// TODO: reject a value below the engine's `connections_max` at setup. A smaller value
+        /// refuses every inbound stream on the connections past it.
         inbound_connections: u16 = limits.connections_max_default,
     };
 
