@@ -1722,7 +1722,7 @@ pub const Store = struct {
 
         // Payloads in the justified checkpoint's chain are never invalidated. Starting from the
         // justified `pending` node skips a Gloas block's own payload, which is not part of the
-        // checkpoint. A zero-hash payload belongs to one block only, so `block < j` covers it.
+        // checkpoint. Blocks outside that chain stay open to invalidation, whatever their index.
         const justified = self.blockIndex(self.justified_checkpoint.root);
         var justified_payloads: std.bit_set.Dynamic = try .initEmpty(self.allocator, self.payloads.len);
         defer justified_payloads.deinit(self.allocator);
@@ -1730,7 +1730,7 @@ pub const Store = struct {
             var justified_chain = self.payloadChain(pendingNode(j));
             while (justified_chain.next()) |block| {
                 const payload = own_payloads[block];
-                if (std.mem.eql(u8, &self.payloadHash(payload), &constants.ZERO_HASH)) continue;
+                if (payload >= PRE_MERGE_PAYLOAD) continue;
                 justified_payloads.set(payload);
             }
         }
@@ -1745,7 +1745,7 @@ pub const Store = struct {
             const shares_justified_payload = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
             // A justified anchor ancestor has no known payloads, so protect the anchor and its ancestors directly.
             const protected = (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count) or
-                if (justified) |j| block < j or shares_justified_payload else false;
+                if (justified) |_| shares_justified_payload else false;
             if (!conflict and !protected) continue;
             if (judged == .child_payload and conflict) return .contradiction;
             count = if (judged == .from_block) @min(i, 1) else i;
