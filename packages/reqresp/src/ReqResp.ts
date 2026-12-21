@@ -170,24 +170,32 @@ export class ReqResp {
     // don't increase this.reqCount until we know request will be sent
     const requestId = this.reqCount + 1;
 
-    for (const version of versions) {
-      const protocolID = this.formatProtocolID({method, version, encoding});
-      const protocol = this.registeredProtocols.get(protocolID);
-      if (!protocol) {
-        throw Error(`Request to send to protocol ${protocolID} but it has not been declared`);
-      }
+    try {
+      for (const version of versions) {
+        const protocolID = this.formatProtocolID({method, version, encoding});
+        const protocol = this.registeredProtocols.get(protocolID);
+        if (!protocol) {
+          throw Error(`Request to send to protocol ${protocolID} but it has not been declared`);
+        }
 
-      const allows = this.selfRateLimiter.allows(peerIdStr, protocolID, requestId);
-      if (allows !== true) {
-        // we technically don't send request in this case but would be nice just to track this in the same `outgoingErrorReasons` metric
-        this.metrics?.outgoingErrorReasons.inc({reason: RequestErrorCode.REQUEST_SELF_RATE_LIMITED});
-        const rateLimitedUntilMs = typeof allows === "number" ? allows : undefined;
-        throw new RequestError({code: RequestErrorCode.REQUEST_SELF_RATE_LIMITED, rateLimitedUntilMs});
-        // don't call this.onOutgoingRequestError() to penalize peer
-      }
+        const allows = this.selfRateLimiter.allows(peerIdStr, protocolID, requestId);
+        if (allows !== true) {
+          // we technically don't send request in this case but would be nice just to track this in the same `outgoingErrorReasons` metric
+          this.metrics?.outgoingErrorReasons.inc({reason: RequestErrorCode.REQUEST_SELF_RATE_LIMITED});
+          const rateLimitedUntilMs = typeof allows === "number" ? allows : undefined;
+          throw new RequestError({code: RequestErrorCode.REQUEST_SELF_RATE_LIMITED, rateLimitedUntilMs});
+          // don't call this.onOutgoingRequestError() to penalize peer
+        }
 
-      protocols.push(protocol);
-      protocolIDs.push(protocolID);
+        protocols.push(protocol);
+        protocolIDs.push(protocolID);
+      }
+    } catch (e) {
+      for (const protocolID of protocolIDs) {
+        this.selfRateLimiter.requestCompleted(peerIdStr, protocolID, requestId);
+      }
+      timer?.();
+      throw e;
     }
 
     // requestId is now the same to reqCount

@@ -5,10 +5,11 @@ import {Logger} from "@lodestar/utils";
 import {RespStatus} from "../../src/interface.js";
 import {ReqResp} from "../../src/ReqResp.js";
 import {RateLimiterQuota} from "../../src/rate_limiter/rateLimiterGRCA.js";
-import {Protocol} from "../../src/types.js";
+import {Encoding, Protocol} from "../../src/types.js";
 import {getEmptyHandler, sszSnappyPing} from "../fixtures/messages.js";
 import {numberToStringProtocol, numberToStringProtocolDialOnly, pingProtocol} from "../fixtures/protocols.js";
 import {createMockStream} from "../utils/mockStream.js";
+import {getValidPeerId} from "../utils/peer.js";
 import {responseEncode} from "../utils/response.js";
 
 describe("ResResp", () => {
@@ -106,6 +107,64 @@ describe("ResResp", () => {
       );
       // New limits should be applied
       expect(updatedLimit?.["msPerToken"]).toBe(updatedMsPerToken);
+    });
+  });
+
+  describe("sendRequest selfRateLimiter cleanup", () => {
+    it("releases already-acquired slots when a later version is not registered", async () => {
+      const peerId = getValidPeerId();
+      await reqresp.registerProtocol(numberToStringProtocol);
+      const v1ProtocolID = "/eth2/beacon_chain/req/number_to_string/1/ssz_snappy";
+
+      await expect(
+        (async () => {
+          for await (const _ of reqresp.sendRequest(
+            peerId,
+            "number_to_string",
+            [1, 2],
+            Encoding.SSZ_SNAPPY,
+            new Uint8Array()
+          )) {
+            // no-op
+          }
+        })()
+      ).rejects.toThrow("has not been declared");
+
+      const activeRequests = reqresp["selfRateLimiter"]["rateLimitersPerPeer"]
+        .get(peerId.toString())
+        ?.get(v1ProtocolID)?.activeRequests;
+      expect(activeRequests?.size ?? 0).toBe(0);
+    });
+
+    it("releases already-acquired slots when a later version is self-rate-limited", async () => {
+      const peerId = getValidPeerId();
+      const v1Protocol = numberToStringProtocol;
+      const v2Protocol: Protocol = {...numberToStringProtocol, version: 2};
+      await reqresp.registerProtocol(v1Protocol);
+      await reqresp.registerProtocol(v2Protocol);
+
+      const v1ProtocolID = "/eth2/beacon_chain/req/number_to_string/1/ssz_snappy";
+      const v2ProtocolID = "/eth2/beacon_chain/req/number_to_string/2/ssz_snappy";
+      reqresp["selfRateLimiter"].onRateLimited(peerId.toString(), v2ProtocolID, Date.now() + 60_000);
+
+      await expect(
+        (async () => {
+          for await (const _ of reqresp.sendRequest(
+            peerId,
+            "number_to_string",
+            [1, 2],
+            Encoding.SSZ_SNAPPY,
+            new Uint8Array()
+          )) {
+            // no-op
+          }
+        })()
+      ).rejects.toThrow("REQUEST_ERROR_SELF_RATE_LIMITED");
+
+      const activeRequests = reqresp["selfRateLimiter"]["rateLimitersPerPeer"]
+        .get(peerId.toString())
+        ?.get(v1ProtocolID)?.activeRequests;
+      expect(activeRequests?.size ?? 0).toBe(0);
     });
   });
 });
