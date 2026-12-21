@@ -141,14 +141,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
     }
   });
 
-  it("records a vote already known as a publication suppressed before the call", async () => {
-    vi.mocked(validateGossipFnRetryUnknownRoot<AttestationValidationResult>).mockRejectedValue(
-      new AttestationError(GossipAction.IGNORE, {
-        code: AttestationErrorCode.ATTESTATION_ALREADY_KNOWN,
-        targetEpoch: 0,
-        validatorIndex: 0,
-      })
-    );
+  it("records a copy of a vote it published, found already known, as a publication suppressed before the call", async () => {
     const records: TelemetryRecord[] = [];
     const session = new TelemetrySession(
       {nodeId: "bn", serviceName: "lodestar-bn"},
@@ -165,12 +158,34 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
         session
       );
       Object.defineProperty(modules.chain, "attestationTelemetry", {value: votes});
+      const attestation = ssz.electra.SingleAttestation.defaultValue();
+      // A different vote of the same validator for the same target epoch, which the gossip checks find known too.
+      // Copied before hashing, which caches the root of the attestation data on it.
+      const competing = {...attestation, data: {...attestation.data, beaconBlockRoot: Buffer.alloc(32, 1)}};
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledOnce();
 
-      await api.submitPoolAttestationsV2({signedAttestations: [ssz.electra.SingleAttestation.defaultValue()]});
+      vi.mocked(validateGossipFnRetryUnknownRoot<AttestationValidationResult>).mockRejectedValue(
+        new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.ATTESTATION_ALREADY_KNOWN,
+          targetEpoch: 0,
+          validatorIndex: 0,
+        })
+      );
+      await api.submitPoolAttestationsV2({signedAttestations: [{...attestation}, competing]});
 
-      expect(modules.network.publishBeaconAttestation).not.toHaveBeenCalled();
-      const publication = records.find((record) => record.event_name === ClEvent.objectPublication);
-      expect(publication?.data).toMatchObject({
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledOnce();
+      const suppressed = records.filter(
+        (record) =>
+          record.event_name === ClEvent.objectPublication &&
+          (record.data.result as {outcome: string}).outcome === "duplicate_suppressed"
+      );
+      expect(suppressed).toHaveLength(1);
+      expect(suppressed[0].data).toMatchObject({
+        object: {
+          fork_digest: {missing: "not_exposed"},
+          signed_vote_root: toRootHex(ssz.electra.SingleAttestation.hashTreeRoot(attestation)),
+        },
         invoked: {missing: "not_reached"},
         result: {outcome: "duplicate_suppressed", stage: "local", reason: "duplicate"},
       });

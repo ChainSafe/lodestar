@@ -21,6 +21,7 @@ lodestar beacon --metrics --telemetry-events=cl,orbit --telemetry-deployment-ref
 - `--metrics` is required: the loss accounting of the events is only exposed on the Prometheus endpoint.
 - `--telemetry-deployment-ref` is the `deployment_ref` of the context of every family, at most 256 characters. Without it, contexts name `unknown`.
 - `--telemetry-attestation-slots` limits `cl-attestation` to the given slot positions of each epoch.
+- A vote the API refuses as already known, by a vote of its validator for the same target epoch seen before, is a `duplicate_suppressed` publication of `cl-attestation` only when its signed root is that of a vote handed off for publication in the last two epochs. Its fork digest and subnet are not exposed. A different vote of the validator, or a copy first seen on gossip, has no record.
 - `--telemetry-attestation-producer` names, in at most 256 characters, the validator client that produces every attestation submitted to the API of this node, as the deployment mapping resolves it. `cl-attestation` then publishes those votes with role `originator` and origin `{basis: "configured_producer", reference}`, which makes them eligible origins. Without it, they are `api_submission` of unknown origin. It needs `cl-attestation` in `--telemetry-events`. Set it only where one producer submits to the node, a node shared by several validator clients or fed by a fallback setup cannot name the origin of a vote.
 
 Enabling events does not enable tracing or the export of ordinary logs.

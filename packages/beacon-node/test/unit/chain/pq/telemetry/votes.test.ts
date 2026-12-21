@@ -6,9 +6,9 @@ import Ajv2020Pkg from "ajv/dist/2020.js";
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName} from "@lodestar/params";
-import {Slot, ssz} from "@lodestar/types";
-import {sleep} from "@lodestar/utils";
+import {ForkName, ForkPostElectra} from "@lodestar/params";
+import {SingleAttestation, Slot, ssz} from "@lodestar/types";
+import {sleep, toRootHex} from "@lodestar/utils";
 import {
   ClEvent,
   ClTelemetry,
@@ -40,6 +40,17 @@ ajv.addFormat("uuid", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const validate = ajv.compile(JSON.parse(fs.readFileSync(schemaPath, "utf8")));
 
 const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+const electraConfig = createBeaconConfig(
+  {
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+  },
+  Buffer.alloc(32, 0x01)
+);
 
 const ATTESTATION_TOPIC = "/eth2/01020304/beacon_attestation_3/ssz_snappy";
 const GOSSIP_ID = `0x${"ab".repeat(20)}`;
@@ -217,31 +228,33 @@ describe("VoteTelemetry", () => {
       expect(loss).toHaveBeenCalledTimes(2);
     });
 
-    it("closes a vote the api found already known as a local duplicate suppression", () => {
-      const electraConfig = createBeaconConfig(
-        {
-          ...defaultChainConfig,
-          ALTAIR_FORK_EPOCH: 0,
-          BELLATRIX_FORK_EPOCH: 0,
-          CAPELLA_FORK_EPOCH: 0,
-          DENEB_FORK_EPOCH: 0,
-          ELECTRA_FORK_EPOCH: 0,
-        },
-        Buffer.alloc(32, 0x01)
-      );
+    it("closes only a copy of a vote handed off before that the api found already known as a local duplicate", () => {
       records = [];
       const known = new VoteTelemetry(electraConfig, "single_attestation", SAMPLING, OPTS, session);
       const attestation = ssz.electra.SingleAttestation.defaultValue();
       attestation.data.slot = 10;
       attestation.attesterIndex = 42;
+      // Another vote of the same validator for the same target epoch, which the gossip checks also find known.
+      // Copied before hashing, which caches the root of the attestation data on it.
+      const competing = {...attestation, data: {...attestation.data, beaconBlockRoot: Buffer.alloc(32, 0x33)}};
       known.attestationKnown(attestation);
-      known.attestationKnown({...attestation, data: {...attestation.data, slot: 11}});
+      const observer = known.attestationPublication(attestation, 3);
+      observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
+      observer?.returned(1, getObservation(GOSSIP_ID));
+      known.attestationKnown(attestation);
+      known.attestationKnown(competing);
       expectValid("cl-attestation-context-1");
       const publications = records.filter((record) => record.event_name === ClEvent.objectPublication);
-      expect(publications).toHaveLength(1);
-      const digest = electraConfig.forkBoundary2ForkDigestHex(electraConfig.getForkBoundaryAtEpoch(1));
-      expect(publications[0].data).toMatchObject({
-        object: {slot: 10, attester_index: "42", fork_digest: `0x${digest}`},
+      expect(publications).toHaveLength(2);
+      const signedVoteRoot = toRootHex(ssz.electra.SingleAttestation.hashTreeRoot(attestation));
+      expect(publications[0].data).toMatchObject({object: {signed_vote_root: signedVoteRoot}});
+      expect(publications[1].data).toMatchObject({
+        object: {
+          slot: 10,
+          attester_index: "42",
+          fork_digest: {missing: "not_exposed"},
+          signed_vote_root: signedVoteRoot,
+        },
         message: {missing: "not_exposed"},
         role: "api_submission",
         invoked: {missing: "not_reached"},
@@ -249,7 +262,29 @@ describe("VoteTelemetry", () => {
         closed: {cause: "resolved"},
         attestation_subnet: {missing: "not_exposed"},
       });
-      expect(getErrorType(publications[0])).toBeNull();
+      expect(getErrorType(publications[1])).toBeNull();
+    });
+
+    it("forgets the signed roots of votes older than the previous epoch", () => {
+      const known = new VoteTelemetry(electraConfig, "single_attestation", SAMPLING, OPTS, session);
+      const attestationAt = (slot: number): SingleAttestation<ForkPostElectra> => {
+        const attestation = ssz.electra.SingleAttestation.defaultValue();
+        attestation.data.slot = slot;
+        return attestation;
+      };
+      const [old, recent, latest] = [2, 18, 21].map(attestationAt);
+      known.attestationPublication(old, 3)?.returned(1, getObservation(GOSSIP_ID));
+      receiver.slot = 2 + 2 * SAMPLING.slotsPerEpoch;
+      known.attestationPublication(recent, 3)?.returned(1, getObservation(GOSSIP_ID));
+      receiver.slot++;
+      known.attestationPublication(latest, 3)?.returned(1, getObservation(GOSSIP_ID));
+      known.attestationKnown(old);
+      known.attestationKnown(recent);
+      expectValid("cl-attestation-context-1");
+      const duplicates = dataOf(ClEvent.objectPublication).filter(
+        (publication) => (publication.result as RecordData).outcome === "duplicate_suppressed"
+      );
+      expect(duplicates.map((publication) => (publication.object as RecordData).slot)).toEqual([18]);
     });
 
     it("tells no peers from another network failure, by the clocks of the network thread", () => {

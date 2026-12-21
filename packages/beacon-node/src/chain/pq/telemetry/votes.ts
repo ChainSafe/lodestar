@@ -36,6 +36,9 @@ const DEDUP_SLOTS = 4;
 const MAX_TRACKED_ATTESTATION = 16384;
 /** The epoch lengths the contract supports */
 const MAX_SLOTS_PER_EPOCH = 64;
+/** Gossip checks refuse a vote older than the previous epoch before they find it known */
+const PUBLISHED_ROOT_EPOCHS = 2;
+const MAX_PUBLISHED_ROOTS = 16384;
 /** The reasons of the observation-loss counter every event of the profile can lose an observation for */
 const LOSS_REASONS = ["capacity", "other"] as const;
 
@@ -164,6 +167,8 @@ export class VoteTelemetry {
   private readonly openPublications = new Set<() => void>();
   /** The last sequence seen of each subscription stream, to count records lost on the way here */
   private readonly subscriptionSeqs = new Map<string, number>();
+  /** By signed root, the slot of each vote handed off for publication, oldest first */
+  private readonly publishedRoots = new Map<RootHex, Slot>();
 
   constructor(
     private readonly config: BeaconConfig,
@@ -325,20 +330,20 @@ export class VoteTelemetry {
 
   /**
    * The gossip checks of the API found the vote it was handed already known, a vote of its validator
-   * for the same target epoch seen before: its publication is suppressed on this node, before the call
+   * for the same target epoch seen before. Only a copy of a vote handed off for publication before is
+   * a duplicate whose publication is suppressed on this node, before the call; any other has no record.
    */
   attestationKnown(attestation: SingleAttestation): void {
     this.session.guard("votes.known", () => {
       const slot = attestation.data.slot;
       if (!this.isSampled(slot)) return;
       const handoff = this.session.now();
-      const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
-      const {fork} = boundary;
+      const fork = this.config.getForkName(slot);
       if (!isForkPostElectra(fork)) return;
-      const object = getVoteObject(
-        `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`,
-        getVoteFromSingleAttestation(fork, attestation as SingleAttestation<ForkPostElectra>)
-      );
+      const vote = getVoteFromSingleAttestation(fork, attestation as SingleAttestation<ForkPostElectra>);
+      if (vote.signedVoteRoot === null || !this.publishedRoots.has(vote.signedVoteRoot)) return;
+      // Refused before it was encoded for a topic
+      const object = getVoteObject(NOT_EXPOSED, vote);
       const at = this.session.now();
       this.emit(
         ClEvent.objectPublication,
@@ -442,7 +447,9 @@ export class VoteTelemetry {
   private publication(forkDigest: string, decode: () => VoteIdentity, subnet: number | null): PqPublishObserver {
     const publication = this.session.newRef("cl-vote-publication");
     const handoff = this.session.now();
-    const object = getVoteObject(forkDigest, decode());
+    const vote = decode();
+    this.notePublishedRoot(vote);
+    const object = getVoteObject(forkDigest, vote);
     let invoked: Point = NOT_REACHED;
     let topic: string | null = null;
     let message: Message | Missing<"not_exposed"> = {missing: "not_exposed"};
@@ -525,12 +532,23 @@ export class VoteTelemetry {
     };
   }
 
+  private notePublishedRoot({slot, signedVoteRoot}: VoteIdentity): void {
+    if (signedVoteRoot === null) return;
+    const oldestSlot = this.getCurrentSlot() - PUBLISHED_ROOT_EPOCHS * this.sampling.slotsPerEpoch;
+    for (const [root, rootSlot] of this.publishedRoots) {
+      if (rootSlot >= oldestSlot && this.publishedRoots.size < MAX_PUBLISHED_ROOTS) break;
+      this.publishedRoots.delete(root);
+    }
+    this.publishedRoots.delete(signedVoteRoot);
+    this.publishedRoots.set(signedVoteRoot, slot);
+  }
+
   private emit(event: ClEvent, data: RecordData, at: ReturnType<TelemetrySession["now"]>): TelemetryRecord {
     return this.session.emit(event, this.contextId, data, at);
   }
 }
 
-function getVoteObject(forkDigest: string, vote: VoteIdentity): RecordData {
+function getVoteObject(forkDigest: string | Missing<"not_exposed">, vote: VoteIdentity): RecordData {
   return {
     kind: vote.kind,
     fork_digest: forkDigest,
@@ -551,9 +569,11 @@ function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined
         "The submitPoolAttestationsV2 API handler, on the main thread, one vote at a time, after the gossip " +
           "checks of the vote and before Network.publishBeaconAttestation. The signed root of the vote is " +
           "computed there, after the handoff is timed. The validator client submits over HTTP and its signing " +
-          "time is not captured. A vote the gossip checks find already known, one of its validator for the " +
-          "same target epoch seen before, is handed off there and closed at once as a local " +
-          "duplicate_suppressed, duplicate, with the call not reached and its route not exposed. " +
+          "time is not captured. A vote the gossip checks find already known, of a validator with a vote for " +
+          "the same target epoch seen before, is handed off there. When its signed root is that of a vote " +
+          "handed off for publication in the last two epochs it is closed at once as a local " +
+          "duplicate_suppressed, duplicate, with the call not reached and its fork digest and route not " +
+          "exposed. Any other, a different vote of the validator or one first seen on gossip, has no record. " +
           (attestationProducer === undefined
             ? "Every vote is an api_submission of unknown origin."
             : "Every vote the API is handed is attributed to the producer the operator configured for this node " +
