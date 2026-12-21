@@ -817,6 +817,11 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onDropped", () => this.close("dropped", "other"));
   }
 
+  /** Discarded from its queue as the processor stops, before its handler ran */
+  onCancelled(): void {
+    this.cl.guard("cl.attempt.onCancelled", () => this.close("cancelled", "cancelled"));
+  }
+
   /** A gate before the queue of its topic ended it, with what the gate made of it */
   onGated(outcome: "rejected" | "ignored" | "dropped", reason: "invalid" | "queue_full" | "other"): void {
     this.cl.guard("cl.attempt.onGated", () => this.close(outcome, reason));
@@ -1153,8 +1158,8 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
           "owner of its import. submitted and admission are " +
           "NetworkProcessor.pushPendingGossipsubMessageToQueue before and after the add to the queue of the topic. " +
           "That queue drops the newest message when full, the one just added, which is rejected, queue_full, and " +
-          "never evicts one it took: one dropped on dequeue from a sender found fatal since, or by dropAllJobs, " +
-          "closes as dropped, other. One still open two slots after it began, or after its submission once " +
+          "never evicts one it took: one dropped on dequeue from a sender found fatal since, or by dropAllJobs " +
+          "as gossip is unsubscribed, closes as dropped, other, and one the shutdown discards as cancelled. One still open two slots after it began, or after its submission once " +
           "submitted, closes with its expiry: pending once its queue took it, unknown otherwise."
       ),
       import: hook(

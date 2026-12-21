@@ -708,7 +708,7 @@ describe("ClTelemetry", () => {
     expect(new Set(processed.map((data) => (data.attempt as {id: string}).id)).size).toBe(gates.length);
   });
 
-  it("closes an attempt its queue refuses as it is added, and one dropped from it", () => {
+  it("closes an attempt its queue refuses as it is added, and one dropped or cancelled from it", () => {
     const refused = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, refused);
     cl.attempt(refused)?.onSubmitted();
@@ -719,10 +719,16 @@ describe("ClTelemetry", () => {
     cl.attempt(dropped)?.onSubmitted();
     cl.attempt(dropped)?.onQueued(null);
     cl.attempt(dropped)?.onDropped();
+    const cancelled = new Uint8Array(8);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, cancelled);
+    cl.attempt(cancelled)?.onSubmitted();
+    cl.attempt(cancelled)?.onQueued(null);
+    cl.attempt(cancelled)?.onCancelled();
 
     expectValid();
-    const [rejected, discarded] = dataOf(ClEvent.objectProcessed);
-    expect(dataOf(ClEvent.objectProcessed)).toHaveLength(2);
+    const [rejected, discarded, stopped] = dataOf(ClEvent.objectProcessed);
+    expect(dataOf(ClEvent.objectProcessed)).toHaveLength(3);
+    expect(stopped).toMatchObject({outcome: "cancelled", reason: "cancelled", admission: {outcome: "accepted"}});
     expect(rejected).toMatchObject({
       outcome: "not_reached",
       reason: "none",

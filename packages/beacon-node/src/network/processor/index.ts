@@ -353,14 +353,19 @@ export class NetworkProcessor {
     this.chain.emitter.off(routes.events.EventType.block, this.onBlockProcessed);
     this.chain.emitter.off(routes.events.EventType.executionPayload, this.onPayloadEnvelopeProcessed);
     this.chain.clock.off(ClockEvent.slot, this.onClockSlot);
-    this.dropAllJobs();
+    this.dropAllJobs(true);
   }
 
-  dropAllJobs(): void {
+  /** `stopping` when the processor stops, which cancels the queued work */
+  dropAllJobs(stopping = false): void {
     this.jobGeneration = Symbol();
     for (const topic of executeGossipWorkOrder) {
       if (this.chain.clTelemetry !== null && isClObjectTopic(topic)) {
-        for (const message of this.gossipQueues[topic].getAll()) this.clAttempt(message)?.onDropped();
+        for (const message of this.gossipQueues[topic].getAll()) {
+          const attempt = this.clAttempt(message);
+          if (stopping) attempt?.onCancelled();
+          else attempt?.onDropped();
+        }
       }
       this.gossipQueues[topic].clear();
     }

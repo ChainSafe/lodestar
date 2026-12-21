@@ -11,6 +11,7 @@ export const CL_HOOKS = [
   "cl.attempt.onSubmitted",
   "cl.attempt.onQueued",
   "cl.attempt.onDropped",
+  "cl.attempt.onCancelled",
   "cl.attempt.onGated",
   "cl.attempt.onHeld",
   "cl.attempt.onDecodeStart",

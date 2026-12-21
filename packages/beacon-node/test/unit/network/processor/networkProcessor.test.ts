@@ -19,6 +19,7 @@ import {
   TelemetrySession,
   VoteTelemetry,
   allVoteSlotPositions,
+  getErrorType,
 } from "../../../../src/chain/pq/telemetry/index.js";
 import {IBeaconDb} from "../../../../src/db/interface.js";
 import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
@@ -638,6 +639,24 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
         for (const data of processed()) {
           expect(data).toMatchObject({outcome: "dropped", reason: "other", admission: {outcome: "accepted"}});
         }
+      });
+
+      it("closes the blocks the stop of the processor discards as cancelled", async () => {
+        fillQueue();
+        await queued.stop();
+
+        expect(processed()).toHaveLength(BLOCK_QUEUE_LENGTH);
+        for (const data of processed()) {
+          expect(data).toMatchObject({
+            outcome: "cancelled",
+            reason: "cancelled",
+            admission: {outcome: "accepted"},
+            validation_started: {missing: "not_reached"},
+          });
+        }
+        expect(records.filter((record) => record.event_name === ClEvent.objectProcessed).map(getErrorType)).toEqual(
+          Array.from({length: BLOCK_QUEUE_LENGTH}, () => null)
+        );
       });
 
       it("closes a block dropped on dequeue from a sender found fatal while it waited as dropped", async () => {
