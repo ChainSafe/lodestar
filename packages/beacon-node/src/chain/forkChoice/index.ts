@@ -608,7 +608,7 @@ function getLowestAnchorAncestorSlot(state: IBeaconStateView, finalizedSlot: Slo
   // Spec weigh_justification_and_finalization finalizes a checkpoint at most 3 epochs before the epoch it processes,
   // and the state's next epoch transition processes its own epoch
   const earliestFinalizableSlot = computeStartSlotAtEpoch(computeEpochAtSlot(state.slot) - 3);
-  // The next finalized checkpoint is newer than the finalized block, whose dependent roots are populated in the fork choice constructor
+  // The next finalized checkpoint is newer than the finalized block, whose dependent roots getFinalizedBlock reads
   if (earliestFinalizableSlot <= finalizedSlot) return finalizedSlot + 1;
   const checkpointBlockEpoch = computeEpochAtSlot(getLatestBlockSlotAtOrBefore(state, earliestFinalizableSlot));
   const previousDependentRootSlot = computeStartSlotAtEpoch(checkpointBlockEpoch - 1) - 1;
