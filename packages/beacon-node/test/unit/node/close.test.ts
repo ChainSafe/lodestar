@@ -8,12 +8,12 @@ function fixture() {
     sync: vi.fn<() => void>(),
     restApi: vi.fn(async () => {}),
     network: vi.fn(async () => {}),
-    metrics: vi.fn(async () => {}),
     monitoring: vi.fn(async () => {}),
     persist: vi.fn(async () => {}),
     chain: vi.fn(async () => {}),
     abort: vi.spyOn(controller, "abort"),
     telemetry: vi.fn(async () => {}),
+    metrics: vi.fn(async () => {}),
     db: vi.fn(async () => {}),
   };
   const node = Object.create(BeaconNode.prototype) as BeaconNode;
@@ -63,6 +63,7 @@ describe("beacon node close", () => {
     expect(steps.chain).toHaveBeenCalledOnce();
     expect(controller.signal.aborted).toBe(true);
     expect(steps.telemetry).not.toHaveBeenCalled();
+    expect(steps.metrics).not.toHaveBeenCalled();
     expect(steps.db).not.toHaveBeenCalled();
 
     await vi.runAllTimersAsync();

@@ -438,7 +438,6 @@ export class BeaconNode {
       () => this.sync.close(),
       () => this.restApi?.close(),
       () => this.network.close(),
-      () => this.metricsServer?.close(),
       () => this.monitoring?.close(),
       () => this.chain.persistToDisk(),
       () => this.chain.close(),
@@ -449,6 +448,8 @@ export class BeaconNode {
       () => sleep(DELAY_BEFORE_CLOSING_DB_MS),
       // After every producer, the chain jobs the aborts end included
       () => this.chain.telemetry?.close(),
+      // After the telemetry, for the losses its drain counts to be scraped
+      () => this.metricsServer?.close(),
       () => this.db.close(),
     ]) {
       try {

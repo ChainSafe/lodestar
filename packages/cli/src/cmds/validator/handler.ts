@@ -174,6 +174,36 @@ export async function validatorHandler(
   const register = args.metrics || args["monitoring.endpoint"] ? new RegistryMetricCreator() : null;
   const metrics = register && getMetrics(register, {version, commit, network});
 
+  let createProposalDutyObserver: CreateProposalDutyObserver | undefined;
+  if (telemetry !== null && register !== null) {
+    const {otlpEnv, deploymentRef} = telemetry;
+    logOtelDiagnostics(logger, otlpEnv.secrets);
+    const telemetryMetrics = createPqTelemetryMetrics(register);
+    const session = new TelemetrySession(
+      otlpEnv,
+      (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
+      telemetryMetrics,
+      logger
+    );
+    // After the abort, which ends every proposal it observes, and before the metrics server, for the losses its
+    // drain counts to be scraped
+    onGracefulShutdownCbs.push(() => session.close());
+    createProposalDutyObserver = (beaconConfig, clock) =>
+      new OrbitDutyTelemetry(
+        beaconConfig,
+        clock,
+        {deploymentRef, clientCommit: version, genesisTime: clock.genesisTime},
+        session,
+        abortController.signal
+      );
+    logger.info("Exporting telemetry events", {
+      families: "orbit",
+      nodeId: otlpEnv.nodeId,
+      processId: session.processId,
+      protocol: otlpEnv.protocol,
+    });
+  }
+
   // Start metrics server if metrics are enabled.
   // Collect NodeJS metrics defined in the Lodestar repo
 
@@ -189,35 +219,6 @@ export async function validatorHandler(
 
       onGracefulShutdownCbs.push(() => metricsServer.close());
     }
-  }
-
-  let telemetrySession: TelemetrySession | null = null;
-  let createProposalDutyObserver: CreateProposalDutyObserver | undefined;
-  if (telemetry !== null && register !== null) {
-    const {otlpEnv, deploymentRef} = telemetry;
-    logOtelDiagnostics(logger, otlpEnv.secrets);
-    const telemetryMetrics = createPqTelemetryMetrics(register);
-    const session = new TelemetrySession(
-      otlpEnv,
-      (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
-      telemetryMetrics,
-      logger
-    );
-    telemetrySession = session;
-    createProposalDutyObserver = (beaconConfig, clock) =>
-      new OrbitDutyTelemetry(
-        beaconConfig,
-        clock,
-        {deploymentRef, clientCommit: version, genesisTime: clock.genesisTime},
-        session,
-        abortController.signal
-      );
-    logger.info("Exporting telemetry events", {
-      families: "orbit",
-      nodeId: otlpEnv.nodeId,
-      processId: session.processId,
-      protocol: otlpEnv.protocol,
-    });
   }
 
   if (args["monitoring.endpoint"]) {
@@ -284,10 +285,6 @@ export async function validatorHandler(
   );
 
   onGracefulShutdownCbs.push(() => validator.close());
-  if (telemetrySession !== null) {
-    const session = telemetrySession;
-    onGracefulShutdownCbs.push(() => session.close());
-  }
 
   // Start keymanager API backend
   // Only if keymanagerEnabled flag is set to true

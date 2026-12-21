@@ -86,7 +86,7 @@ The response of a successful call is decoded for its `partial_success`. Its `rej
 
 ## Health metrics
 
-All series of the enabled families start at zero.
+All series of the enabled families start at zero. The beacon node and the validator client close their metrics server only after the telemetry drained at shutdown, so a scrape then reads what the drain dropped.
 
 | Metric                                             | Unit and labels                                                                                                                                                         |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
