@@ -1,7 +1,12 @@
 import {describe, expect, it} from "vitest";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
-import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
+import {
+  AttestationSignatureStats,
+  DataAvailabilityStatus,
+  IBeaconStateView,
+  StateTransitionOpts,
+} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
 import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
@@ -46,6 +51,45 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
     if (type.code === BlockErrorCode.PER_BLOCK_PROCESSING_ERROR) {
       expect(type.blockRoot).toBe(blockRootHex);
       expect(type.error.message).toBe("invalid attestation");
+    }
+  });
+
+  it("returns the attestation signature stats of an Izar block whose signatures it verifies", async () => {
+    const filled: AttestationSignatureStats = {
+      inputSignatures: 3,
+      freshVerifications: 3,
+      started: {wallNs: 1n, monotonicNs: 2n},
+      finished: {wallNs: 3n, monotonicNs: 4n},
+    };
+    // Only the fork of the input selects the stats
+    const block = ssz.deneb.SignedBeaconBlock.defaultValue();
+    const postState = {hashTreeRoot: () => block.message.stateRoot, getBalance: () => 0} as unknown as IBeaconStateView;
+    const preState = {
+      getBalance: () => 0,
+      stateTransition: (_input: unknown, options: StateTransitionOpts) => {
+        if (options.attestationSignatureStats) Object.assign(options.attestationSignatureStats, filled);
+        return postState;
+      },
+    } as unknown as IBeaconStateView;
+    const blockInput = new MockBlockInput({forkName: ForkName.izar, slot: 1});
+    blockInput.block = block;
+
+    for (const [validSignatures, expected] of [
+      [false, filled],
+      [true, null],
+    ] as const) {
+      const {attestationSignatureStats} = await verifyBlocksStateTransitionOnly(
+        preState,
+        [blockInput],
+        [DataAvailabilityStatus.Available],
+        new SerializedCache(),
+        testLogger(),
+        null,
+        null,
+        new AbortController().signal,
+        {validSignatures}
+      );
+      expect(attestationSignatureStats).toEqual([expected]);
     }
   });
 });
