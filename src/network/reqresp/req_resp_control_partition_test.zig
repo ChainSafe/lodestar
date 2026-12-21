@@ -74,7 +74,7 @@ test "reqresp drain retains blocked terminals across control and application ins
         @as(usize, 0),
         requests.pump(&pair.client, &router, pair.now, &.{}),
     );
-    try std.testing.expectEqual(0, router.negotiator.active());
+    try std.testing.expectEqual(0, router.negotiator.negotiatingCount());
     // Each instance delivers its terminals in the order they were latched.
     var output: [1]rr.Event = undefined;
     try std.testing.expectEqual(1, controls.pump(&pair.client, &router, pair.now, &output));
