@@ -196,7 +196,7 @@ fn validateQuota(quota: quota_config.Quota) error{InvalidQuota}!void {
 fn charge(cost: u128, quota: quota_config.Quota) u128 {
     const period = @as(u128, quota.period_ms) * ns_per_ms;
     // `validateQuota` rejects a quota with no tokens.
-    return std.math.divCeil(u128, cost * period, quota.tokens) catch unreachable;
+    return @divCeil(cost * period, quota.tokens);
 }
 
 fn eligible(previous: u128, cost: u128, quota: quota_config.Quota) u128 {
