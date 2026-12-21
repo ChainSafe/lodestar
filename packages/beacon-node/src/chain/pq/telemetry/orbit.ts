@@ -11,7 +11,7 @@ import {RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
 import type {IzarPackingBudget} from "../../opPools/izarAttestationPool.js";
-import type {ClTelemetry, ClTelemetryOpts} from "./cl.js";
+import type {ClJobAttempts, ClTelemetry, ClTelemetryOpts} from "./cl.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {ORBIT_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
@@ -85,6 +85,8 @@ export type OrbitProposal = {
 export type OrbitVerification = {
   inputSignatures?: number;
   close(outcome: "valid" | "not_reached" | "error", error?: unknown): void;
+  /** Ends it without a record: its block was skipped as known or finalized and never entered validation */
+  discard(): void;
 };
 
 /** Beacon-node hooks of https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887/spec/orbit.md */
@@ -148,7 +150,7 @@ export class OrbitTelemetry {
             verification: {
               status: "available",
               description:
-                "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline without a result cache. No phase clocks or partial fresh count exposed. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result.",
+                "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline without a result cache. No phase clocks or partial fresh count exposed. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
             },
           },
           signature_limits: {
@@ -263,7 +265,15 @@ export class OrbitTelemetry {
     });
   }
 
-  verifications(inputs: IBlockInput[], cl: ClTelemetry | null): Map<IBlockInput, OrbitVerification> {
+  /**
+   * The verification attempts of the decoded blocks of a job. `clAttempts` gives, by block, the CL
+   * processing attempt that handed it over: another processing of the block shares its root, not its cause.
+   */
+  verifications(
+    inputs: IBlockInput[],
+    cl: ClTelemetry | null,
+    clAttempts?: ClJobAttempts
+  ): Map<IBlockInput, OrbitVerification> {
     const attempts = new Map<IBlockInput, OrbitVerification>();
     const session = this.session;
     for (const input of inputs) {
@@ -271,7 +281,7 @@ export class OrbitTelemetry {
         if (!isForkPostIzar(input.forkName) || !input.hasBlock() || attempts.has(input)) return;
         const context = this.context(input.slot);
         const attempt = session.newRef("orbit-verification");
-        const clProcessing = cl?.relatedAttempt(input.getBlock()) ?? NOT_APPLICABLE;
+        const clProcessing = cl === null ? NOT_APPLICABLE : (clAttempts?.get(input) ?? NOT_EXPOSED);
         if (!session.takeSummarySlot()) {
           session.metrics?.observationLosses.inc({event: OrbitEvent.blockVerification, reason: "capacity"});
           return;
@@ -327,7 +337,14 @@ export class OrbitTelemetry {
           });
         };
         const interrupt = (): void => close("interrupted");
-        const verification: OrbitVerification = {close};
+        const verification: OrbitVerification = {
+          close,
+          discard: () => {
+            if (!attempts.delete(input)) return;
+            this.open.delete(interrupt);
+            session.releaseSummarySlot();
+          },
+        };
         this.open.add(interrupt);
         attempts.set(input, verification);
       });

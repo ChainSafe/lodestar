@@ -676,6 +676,28 @@ describe("getGossipHandlers", () => {
     expect(prune).toHaveBeenCalledOnce();
   });
 
+  it("hands a block that passed gossip validation to the block processor for the attempt that validated it", async () => {
+    const records: TelemetryRecord[] = [];
+    const session = new TelemetrySession(
+      {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+      () => ({export: (record) => void records.push(record), close: async () => {}}),
+      null,
+      testLogger()
+    );
+    const cl = new ClTelemetry(
+      denebConfig,
+      {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 1},
+      session
+    );
+    const {blockInput} = await runBeaconBlockProcessingError(denebConfig, BlockErrorCode.EXECUTION_ENGINE_ERROR, {cl});
+    const [processed] = records.filter((record) => record.event_name === ClEvent.objectProcessed);
+    expect(processed.data).toMatchObject({outcome: "accepted"});
+    // The mocked processBlock pushes no job, which would have taken it
+    expect(cl.jobAttempts([blockInput], new Map())).toEqual(new Map([[blockInput, processed.data.attempt]]));
+    expect(cl.jobAttempts([blockInput], new Map()).size).toBe(0);
+    await session.close();
+  });
+
   it("imports a signature-verified REPEAT_PROPOSAL (equivocating) block into fork choice but keeps IGNORE", async () => {
     const {processBlock, threw, getByBlock} = await runBeaconBlockRepeatProposal(denebConfig, {recorded: true});
     expect(getByBlock).toHaveBeenCalledOnce();
@@ -756,7 +778,7 @@ describe("getGossipHandlers", () => {
     const {threw, leftToSync} = await runBeaconBlockUnknownParent(gloasConfig, BlockErrorCode.PARENT_BLOCK_UNKNOWN, cl);
     expect(threw).toBe(true);
     expect(leftToSync).toBeDefined();
-    const [retry] = cl.blockRetries(leftToSync ? [leftToSync] : []);
+    const [retry] = cl.blockRetries(leftToSync ? [leftToSync] : []).values();
     await session.close();
 
     const processed = records.filter((record) => record.event_name === ClEvent.objectProcessed).map((r) => r.data);
@@ -1029,11 +1051,12 @@ async function runBeaconBlockProcessingError(
     | BlockErrorCode.EXECUTION_ENGINE_ERROR
     | BlockErrorCode.EXECUTION_ENGINE_INVALID
     | BlockErrorCode.DATA_UNAVAILABLE,
-  {missingData = false}: {missingData?: boolean} = {}
+  {missingData = false, cl = null}: {missingData?: boolean; cl?: ClTelemetry | null} = {}
 ): Promise<{
   core: Pick<INetworkCore, "reportPeer">;
   peerIdStr: PeerIdStr;
   prune: ReturnType<typeof vi.fn>;
+  blockInput: IBlockInput;
 }> {
   const logger = testLogger();
   const peerIdStr = "16Uiu2HAmTestGossipPeer" as PeerIdStr;
@@ -1056,6 +1079,7 @@ async function runBeaconBlockProcessingError(
   const core = {reportPeer: vi.fn()} as Pick<INetworkCore, "reportPeer">;
   const prune = vi.fn();
   const chain = {
+    clTelemetry: cl,
     clock: new ClockStopped(1),
     custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
     emitter: new ChainEventEmitter(),
@@ -1092,10 +1116,10 @@ async function runBeaconBlockProcessingError(
   );
   const beaconBlockHandler = handlers[GossipType.beacon_block] as SequentialGossipHandler<GossipType.beacon_block>;
 
+  const serializedData = ssz.deneb.SignedBeaconBlock.serialize(signedBlock);
+  cl?.received("beacon_block", "/eth2/00000000/beacon_block/ssz_snappy", `0x${"ab".repeat(20)}`, serializedData);
   await beaconBlockHandler({
-    gossipData: {
-      serializedData: ssz.deneb.SignedBeaconBlock.serialize(signedBlock),
-    },
+    gossipData: {serializedData},
     peerIdStr,
     seenTimestampSec: 0,
     topic: {
@@ -1109,7 +1133,7 @@ async function runBeaconBlockProcessingError(
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  return {core, peerIdStr, prune};
+  return {core, peerIdStr, prune, blockInput};
 }
 
 async function runBeaconBlockRepeatProposal(

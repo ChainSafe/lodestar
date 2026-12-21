@@ -67,7 +67,7 @@ import {
   SyncCommitteeErrorCode,
 } from "../../chain/errors/index.js";
 import {IBeaconChain} from "../../chain/interface.js";
-import {getBlockObject, getEnvelopeObject} from "../../chain/pq/telemetry/cl.js";
+import {ClGossipAttempt, getBlockObject, getEnvelopeObject} from "../../chain/pq/telemetry/cl.js";
 import {
   validateGossipFuluDataColumnSidecar,
   validateGossipGloasDataColumnSidecar,
@@ -616,7 +616,12 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     }
   }
 
-  function handleValidBeaconBlock(blockInput: IBlockInput, peerIdStr: string, seenTimestampSec: number): void {
+  function handleValidBeaconBlock(
+    blockInput: IBlockInput,
+    peerIdStr: string,
+    seenTimestampSec: number,
+    clAttempt: ClGossipAttempt | undefined
+  ): void {
     const signedBlock = blockInput.getBlock();
     const slot = signedBlock.message.slot;
 
@@ -645,6 +650,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       metrics?.blockInputFetchStats.totalDataAvailableBlockInputBlobs.inc(blobCount);
     }
 
+    if (clAttempt) chain.clTelemetry?.handOver(blockInput, clAttempt);
     chain
       .processBlock(blockInput, {
         // block may be downloaded and processed by UnknownBlockSync
@@ -758,7 +764,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         callAfterIO(() => {
           try {
             chain.serializedCache.set(signedBlock, serializedData);
-            handleValidBeaconBlock(blockInput, peerIdStr, seenTimestampSec);
+            handleValidBeaconBlock(blockInput, peerIdStr, seenTimestampSec, clAttempt);
           } catch (e) {
             logger.debug(
               "Error handling gossip block",
@@ -804,7 +810,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
           chain.serializedCache.set(signedBlock, serializedData);
           // this is technically not a valid gossip block but gossip validation is a cheap subset of checks
           // this runs the full state transition, so importing an equivocating-but-valid block here is safe.
-          handleValidBeaconBlock(blockInput, peerIdStr, seenTimestampSec);
+          handleValidBeaconBlock(blockInput, peerIdStr, seenTimestampSec, clAttempt);
         }
         // rethrow so gossipValidatorFn maps IGNORE -> TopicValidatorResult.Ignore (message not forwarded)
         throw e;

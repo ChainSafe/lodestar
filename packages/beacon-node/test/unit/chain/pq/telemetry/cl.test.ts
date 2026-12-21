@@ -852,13 +852,15 @@ describe("ClTelemetry", () => {
     );
     // Not left to sync, so no retry of anything
     expect(
-      cl.blockRetries([{blockRootHex: BLOCK_ROOT, getBlock: () => getBlock(97, 6)} as unknown as IBlockInput])
-    ).toEqual([]);
+      cl.blockRetries([{blockRootHex: BLOCK_ROOT, getBlock: () => getBlock(97, 6)} as unknown as IBlockInput]).size
+    ).toBe(0);
 
     // Its parent still unknown
-    const [first] = cl.blockRetries([input]);
+    const retries = cl.blockRetries([input]);
+    const [first] = retries.values();
     first.onQueued(null);
     expect(cl.relatedAttempt(block)).toEqual(first.ref);
+    expect(cl.jobAttempts([input], retries)).toEqual(new Map([[input, first.ref]]));
     cl.blocksValidating([input]);
     cl.blocksNotImported(
       [input],
@@ -866,7 +868,7 @@ describe("ClTelemetry", () => {
       () => false
     );
     // Its parent imported meanwhile, it is
-    const [second] = cl.blockRetries([input]);
+    const [second] = cl.blockRetries([input]).values();
     cl.blocksValidating([input]);
     second.onQueued(null);
     cl.blocksVerified([input]);

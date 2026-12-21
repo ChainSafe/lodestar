@@ -8,7 +8,7 @@ import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transiti
 import {ssz} from "@lodestar/types";
 import {ErrorAborted, toRootHex} from "@lodestar/utils";
 import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
-import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
+import {BlockInputSource, IBlockInput} from "../../../../src/chain/blocks/blockInput/types.js";
 import {importBlock} from "../../../../src/chain/blocks/importBlock.js";
 import {
   PayloadError,
@@ -24,7 +24,15 @@ import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksSanityChecks} from "../../../../src/chain/blocks/verifyBlocksSanityChecks.js";
 import type {BeaconChain} from "../../../../src/chain/chain.js";
 import {BlockError, BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
-import {ClEvent, ClTelemetry, TelemetryRecord, TelemetrySession} from "../../../../src/chain/pq/telemetry/index.js";
+import {
+  ClEvent,
+  ClTelemetry,
+  OrbitEvent,
+  OrbitTelemetry,
+  TelemetryRecord,
+  TelemetrySession,
+  getBlockObject,
+} from "../../../../src/chain/pq/telemetry/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/engine/interface.js";
 import {QueueError} from "../../../../src/util/queue/index.js";
@@ -556,6 +564,112 @@ describe("chain / blocks / processBlocks", () => {
       const processor = new BlockProcessor(chain as unknown as BeaconChain, null, {}, controller.signal);
       await expect(processor.processBlocksJob([blockInput], null)).rejects.toThrow(QueueError);
       expect(stages()).toEqual([["import", "cancelled", "cancelled"]]);
+    });
+  });
+
+  describe("orbit verifications of the blocks of a job", () => {
+    const izarConfig = createBeaconConfig(
+      {
+        ...configDef,
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 0,
+        DENEB_FORK_EPOCH: 0,
+        ELECTRA_FORK_EPOCH: 0,
+        FULU_FORK_EPOCH: 0,
+        GLOAS_FORK_EPOCH: 0,
+        HEZE_FORK_EPOCH: 0,
+        IZAR_FORK_EPOCH: 0,
+      },
+      Buffer.alloc(32, 1)
+    );
+    const topic = "/eth2/00000000/beacon_block/ssz_snappy";
+    let records: TelemetryRecord[];
+    let cl: ClTelemetry;
+    let izarInput: IBlockInput;
+
+    beforeEach(() => {
+      records = [];
+      const session = new TelemetrySession(
+        {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+        () => ({export: (record) => void records.push(record), close: async () => {}}),
+        null,
+        testLogger()
+      );
+      const opts = {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000};
+      cl = new ClTelemetry(izarConfig, {...opts, getCurrentSlot: () => 0}, session);
+      Object.defineProperty(chain, "clTelemetry", {value: cl});
+      Object.defineProperty(chain, "orbitTelemetry", {
+        value: new OrbitTelemetry(izarConfig, {...opts, getCurrentSlot: () => 0}, session),
+      });
+      const block = ssz.izar.SignedBeaconBlock.defaultValue();
+      block.message.slot = slot;
+      izarInput = BlockInputNoData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.izar,
+        source: BlockInputSource.gossip,
+        seenTimestampSec: 0,
+        daOutOfRange: false,
+      });
+      vi.mocked(verifyBlocksSanityChecks).mockReturnValue({
+        relevantBlocks: [izarInput],
+        parentSlots: [slot - 1],
+        parentBlock: generateProtoBlock({slot: slot - 1}),
+      });
+      vi.mocked(verifyBlocksInEpoch).mockRejectedValue(
+        new BlockError(izarInput.getBlock(), {code: BlockErrorCode.KNOWN_BAD_BLOCK})
+      );
+      return async () => session.close();
+    });
+
+    function verifications(): Record<string, unknown>[] {
+      return records.filter((record) => record.event_name === OrbitEvent.blockVerification).map(({data}) => data);
+    }
+
+    it("records none of a block skipped as known, and one an early gate ends", async () => {
+      vi.mocked(verifyBlocksSanityChecks).mockReturnValueOnce({relevantBlocks: [], parentSlots: [], parentBlock: null});
+      await processBlocks.call(chain, [izarInput], null, {ignoreIfKnown: true});
+      expect(verifications()).toEqual([]);
+
+      const gate = new BlockError(izarInput.getBlock(), {
+        code: BlockErrorCode.PARENT_BLOCK_UNKNOWN,
+        parentRoot: "0x00",
+      });
+      vi.mocked(verifyBlocksSanityChecks).mockImplementationOnce(() => {
+        throw gate;
+      });
+      await expect(processBlocks.call(chain, [izarInput], null, {})).rejects.toBe(gate);
+      expect(verifications()).toMatchObject([{outcome: "not_reached", reason: "early_gate"}]);
+    });
+
+    it("links each verification to the CL attempt its job was pushed for", async () => {
+      const processor = new BlockProcessor(chain as unknown as BeaconChain, null, {}, new AbortController().signal);
+      const block = izarInput.getBlock();
+      const accepted = new Uint8Array(8);
+      cl.received("beacon_block", topic, `0x${"ab".repeat(20)}`, accepted);
+      const gossip = cl.attempt(accepted);
+      gossip?.onAccepted(block, () => getBlockObject(block.message, izarInput.blockRootHex));
+      if (gossip) cl.handOver(izarInput, gossip);
+      await expect(processor.processBlocksJob([izarInput], null)).rejects.toThrow();
+      // Another processing of the same block, which the gossip attempt did not hand over
+      await expect(processor.processBlocksJob([izarInput], null)).rejects.toThrow();
+      const deferred = new Uint8Array(8);
+      cl.received("beacon_block", topic, `0x${"cd".repeat(20)}`, deferred);
+      cl.attempt(deferred)?.onRefused(
+        new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot: "0x00"}),
+        block
+      );
+      await expect(processor.processBlocksJob([izarInput], null)).rejects.toThrow();
+
+      const processed = records.filter((record) => record.event_name === ClEvent.objectProcessed).map(({data}) => data);
+      expect(processed.map(({outcome}) => outcome)).toEqual(["accepted", "deferred", "rejected"]);
+      expect(verifications().map(({cl_processing}) => cl_processing)).toEqual([
+        gossip?.ref,
+        {missing: "not_exposed"},
+        processed[2].attempt,
+      ]);
+      expect(new Set(verifications().map(({block_root}) => block_root))).toEqual(new Set([izarInput.blockRootHex]));
     });
   });
 

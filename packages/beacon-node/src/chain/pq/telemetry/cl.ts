@@ -59,6 +59,8 @@ export type ClObjectKind = "beacon_block" | "execution_payload_envelope";
 type ClMessage = Message | Missing<"not_exposed" | "not_applicable">;
 type Receipt = Ref | Missing<"not_exposed">;
 type RelatedRef = Ref | Missing<"not_exposed" | "not_applicable">;
+/** By block of a job of the block processor, the CL attempt it is processed for */
+export type ClJobAttempts = ReadonlyMap<IBlockInput, RelatedRef>;
 
 const MESSAGE_NOT_EXPOSED: ClMessage = {missing: "not_exposed"};
 const REF_NOT_EXPOSED: RelatedRef = {missing: "not_exposed"};
@@ -130,6 +132,8 @@ export class ClTelemetry {
   private readonly deferred = new WeakMap<object, ClGossipAttempt>();
   /** By the signed block, its latest retry by sync */
   private readonly retries = new WeakMap<object, ClGossipAttempt>();
+  /** By block, the gossip attempt that handed it to the block processor, until a job of it is pushed */
+  private readonly handOvers = new WeakMap<IBlockInput, RelatedRef>();
   private readonly submissions = new WeakMap<object, Submission>();
 
   constructor(
@@ -291,22 +295,42 @@ export class ClTelemetry {
   }
 
   /** The blocks of a job about to be pushed to the block processor that retry a deferred attempt: their fresh attempts */
-  blockRetries(blocks: IBlockInput[]): ClGossipAttempt[] {
-    return (
-      this.guard("cl.blockRetry", () => {
-        const retries: ClGossipAttempt[] = [];
-        for (const blockInput of blocks) {
-          const block = blockInput.getBlock();
-          const deferred = this.deferred.get(block);
-          if (deferred === undefined) continue;
-          const retry = deferred.again(getBlockObject(block.message, blockInput.blockRootHex));
-          retry.onSubmitted();
-          this.retries.set(block, retry);
-          retries.push(retry);
-        }
-        return retries;
-      }) ?? []
-    );
+  blockRetries(blocks: IBlockInput[]): Map<IBlockInput, ClGossipAttempt> {
+    const retries = new Map<IBlockInput, ClGossipAttempt>();
+    this.guard("cl.blockRetry", () => {
+      for (const blockInput of blocks) {
+        const block = blockInput.getBlock();
+        const deferred = this.deferred.get(block);
+        if (deferred === undefined) continue;
+        const retry = deferred.again(getBlockObject(block.message, blockInput.blockRootHex));
+        retry.onSubmitted();
+        this.retries.set(block, retry);
+        retries.set(blockInput, retry);
+      }
+    });
+    return retries;
+  }
+
+  /** The gossip handler hands `blockInput`, which `attempt` processed, to the block processor */
+  handOver(blockInput: IBlockInput, attempt: ClGossipAttempt): void {
+    this.handOvers.set(blockInput, attempt.ref);
+  }
+
+  /**
+   * By block of a job about to be pushed to the block processor, the CL attempt it is processed for:
+   * its retry, or the gossip attempt that handed it over. A block without either has none.
+   */
+  jobAttempts(blocks: IBlockInput[], retries: ReadonlyMap<IBlockInput, ClGossipAttempt>): Map<IBlockInput, RelatedRef> {
+    const attempts = new Map<IBlockInput, RelatedRef>();
+    this.guard("cl.handOver", () => {
+      for (const blockInput of blocks) {
+        const handedOver = this.handOvers.get(blockInput);
+        this.handOvers.delete(blockInput);
+        const attempt = retries.get(blockInput)?.ref ?? handedOver;
+        if (attempt !== undefined) attempts.set(blockInput, attempt);
+      }
+    });
+    return attempts;
   }
 
   /** The block processor begins the job of `blocks` */

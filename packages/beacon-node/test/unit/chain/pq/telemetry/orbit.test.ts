@@ -257,6 +257,31 @@ describe("Orbit beacon node events", () => {
     });
   });
 
+  it("links no CL attempt that did not hand the block over, and records none of a discarded attempt", async () => {
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const input = BlockInputNoData.createFromBlock({
+      block,
+      blockRootHex: root,
+      forkName: ForkName.izar,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+    });
+    const cl = new ClTelemetry(config, opts, session);
+    const bytes = new Uint8Array(4);
+    cl.received("beacon_block", "/eth2/01020304/beacon_block/ssz_snappy", `0x${"aa".repeat(20)}`, bytes);
+    cl.attempt(bytes)?.onAccepted(block, () => getBlockObject(block.message, root));
+    // The gossip attempt owns the import of the block, not the cause of another processing of it
+    orbit.verifications([input], cl).get(input)?.close("not_reached");
+    orbit.verifications([input], cl).get(input)?.discard();
+    await session.close();
+    const verifications = records.filter((r) => r.event_name === OrbitEvent.blockVerification);
+    expect(verifications.map((r) => r.data)).toMatchObject([
+      {outcome: "not_reached", reason: "early_gate", block_root: root, cl_processing: {missing: "not_exposed"}},
+    ]);
+  });
+
   it("closes a verification still open at shutdown as not reached for its cancellation", async () => {
     const block = ssz.izar.SignedBeaconBlock.defaultValue();
     block.message.slot = 1;
@@ -316,7 +341,7 @@ describe("Orbit beacon node events", () => {
         [input],
         null,
         {skipVerifyExecutionPayload: true, validSignatures},
-        orbit.verifications([input], cl)
+        orbit.verifications([input], cl, attempt && new Map([[input, attempt.ref]]))
       );
     await expect(run()).rejects.toMatchObject({type: {code: BlockErrorCode.INVALID_STATE_ROOT}});
     const first = records.at(-1);

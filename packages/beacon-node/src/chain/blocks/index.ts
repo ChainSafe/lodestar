@@ -10,6 +10,7 @@ import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode, isBlockErrorAborted} from "../errors/index.js";
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../forkChoice/index.js";
 import {BlockProcessOpts} from "../options.js";
+import type {ClGossipAttempt, ClJobAttempts} from "../pq/telemetry/cl.js";
 import {IBlockInput} from "./blockInput/types.js";
 import {importBlock, importsBlockAttestations} from "./importBlock.js";
 import {PayloadError, PayloadErrorCode, importExecutionPayload} from "./importExecutionPayload.js";
@@ -29,7 +30,7 @@ const QUEUE_MAX_LENGTH = 256;
  */
 export class BlockProcessor {
   readonly jobQueue: JobItemQueue<
-    [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts],
+    [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts, ClJobAttempts | undefined],
     ProcessBlocksResult
   >;
 
@@ -40,11 +41,11 @@ export class BlockProcessor {
     signal: AbortSignal
   ) {
     this.jobQueue = new JobItemQueue<
-      [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts],
+      [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts, ClJobAttempts | undefined],
       ProcessBlocksResult
     >(
-      (job, payloadEnvelopes, importOpts) => {
-        return processBlocks.call(chain, job, payloadEnvelopes, {...opts, ...importOpts});
+      (job, payloadEnvelopes, importOpts, clAttempts) => {
+        return processBlocks.call(chain, job, payloadEnvelopes, {...opts, ...importOpts}, clAttempts);
       },
       {maxLength: QUEUE_MAX_LENGTH, noYieldIfOneItem: true, signal},
       metrics?.blockProcessorQueue ?? undefined
@@ -57,16 +58,16 @@ export class BlockProcessor {
     opts: ImportBlockOpts = {}
   ): Promise<ProcessBlocksResult> {
     const cl = this.chain.clTelemetry;
-    const retries = cl?.blockRetries(job) ?? [];
+    const retries = cl?.blockRetries(job) ?? new Map<IBlockInput, ClGossipAttempt>();
     try {
-      const result = this.jobQueue.push(job, payloadEnvelopes, opts);
-      for (const retry of retries) retry.onQueued(null);
+      const result = this.jobQueue.push(job, payloadEnvelopes, opts, cl?.jobAttempts(job, retries));
+      for (const retry of retries.values()) retry.onQueued(null);
       return await result;
     } catch (e) {
       // processBlocks throws no QueueError of its own, this is the queue refusing the job
       if (e instanceof QueueError) {
         // A retry the queue took already is not refused by a later abort of it
-        for (const retry of retries) retry.onQueued(isQueueErrorAborted(e) ? "shutdown" : "queue_full");
+        for (const retry of retries.values()) retry.onQueued(isQueueErrorAborted(e) ? "shutdown" : "queue_full");
         cl?.blocksNotImported(job, e, (root) => this.chain.forkChoice.hasBlockHex(root));
       }
       throw e;
@@ -88,19 +89,23 @@ export async function processBlocks(
   this: BeaconChain,
   blocks: IBlockInput[],
   payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
-  opts: BlockProcessOpts & ImportBlockOpts
+  opts: BlockProcessOpts & ImportBlockOpts,
+  clAttempts?: ClJobAttempts
 ): Promise<ProcessBlocksResult> {
   const emptyResult: ProcessBlocksResult = {orphaned: [], skipped: false};
   if (blocks.length === 0) {
     return emptyResult; // TODO: or throw?
   }
 
-  const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry);
+  const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry, clAttempts);
   this.clTelemetry?.blocksValidating(blocks);
   let blocksToImport = blocks;
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
     blocksToImport = relevantBlocks;
+    for (const [blockInput, verification] of verifications ?? []) {
+      if (!relevantBlocks.includes(blockInput)) verification.discard();
+    }
 
     // No relevant blocks, skip verifyBlocksInEpoch()
     if (relevantBlocks.length === 0 || parentBlock === null) {
