@@ -9,7 +9,7 @@ import {
   getCommitteeIndexFromSingleAttestationSerialized,
   getSlotFromSingleAttestationSerialized,
 } from "../../../util/sszBytes.js";
-import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
+import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION, ObservationLossReason} from "./exporter.js";
 import {VOTE_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
@@ -32,9 +32,8 @@ const DEDUP_SLOTS = 4;
 const MAX_TRACKED_ATTESTATION = 16384;
 /** The epoch lengths the contract supports */
 const MAX_SLOTS_PER_EPOCH = 64;
-/** The reasons of the observation-loss counter, the contract's bounded vocabulary */
+/** The reasons of the observation-loss counter every event of the profile can lose an observation for */
 const LOSS_REASONS = ["capacity", "other"] as const;
-type LossReason = (typeof LOSS_REASONS)[number];
 
 export type VoteKind = "single_attestation";
 
@@ -168,6 +167,7 @@ export class VoteTelemetry {
     for (const event of events) {
       for (const reason of LOSS_REASONS) this.countLoss(event, reason, 0);
     }
+    this.countLoss(ClEvent.objectReceived, "withheld", 0);
 
     const samplingPolicy: RecordData = {
       slots_per_epoch: sampling.slotsPerEpoch,
@@ -356,7 +356,7 @@ export class VoteTelemetry {
     });
   };
 
-  private countLoss(event: ClEvent, reason: LossReason, count = 1): void {
+  private countLoss(event: ClEvent, reason: ObservationLossReason, count = 1): void {
     this.session.guard("votes.countLoss", () => this.session.metrics?.observationLosses.inc({event, reason}, count));
   }
 
@@ -379,7 +379,7 @@ export class VoteTelemetry {
     const suppressed = previous !== undefined || slot < this.incompleteUntil;
     if (previous) this.receipts.delete(key);
     this.receipts.set(key, {expires, suppressed});
-    if (suppressed) this.countLoss(ClEvent.objectReceived, "other");
+    if (suppressed) this.countLoss(ClEvent.objectReceived, "withheld");
     return !suppressed;
   }
 
@@ -503,7 +503,9 @@ function getVoteCoverage(kind: VoteKind): RecordData {
           "decoding or hashing: a receipt is identified by its gossip id, its signed_vote_root is not exposed. " +
           "A sampled vote whose slot, route or identity cannot be read, an index beyond 32 bits included, is " +
           "counted as an observation loss with reason other, and one beyond the declared receipt budget with " +
-          "reason capacity. The budget window is counted on the receiver's clock."
+          "reason capacity. A delivery whose first receipt cannot be proven, of a new key in the window after " +
+          "such a capacity loss or of a key withheld before, keeps a recovery marker and is counted with reason " +
+          "withheld. The budget window is counted on the receiver's clock."
       ),
       decode: hook(
         "not_exposed",

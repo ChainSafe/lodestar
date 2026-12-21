@@ -160,6 +160,7 @@ describe("VoteTelemetry", () => {
       const [context] = dataOf(ClEvent.context);
       expect(context.attestation_sampling).toEqual({slots_per_epoch: 8, slot_positions: [2, 5]});
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} capacity`)).toBe(0);
+      expect(counters.counts.get(`lost ${ClEvent.objectReceived} withheld`)).toBe(0);
       expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(0);
       expect((context.attestation_subscriptions as RecordData).status).toBe("available");
       expect((context.coverage as RecordData[])[0].object_kind).toBe("single_attestation");
@@ -357,6 +358,27 @@ describe("VoteTelemetry", () => {
 
       receiver.slot += 4;
       votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () => vote);
+      expect(dataOf(ClEvent.objectReceived)).toHaveLength(16385);
+    });
+
+    it("withholds a new key in the window after a capacity loss, counted apart from other losses", () => {
+      const votes = new VoteTelemetry(config, "single_attestation", SAMPLING, OPTS, session);
+      const vote = getAttestationVote(10);
+      const id = (i: number): string => `0x${i.toString(16).padStart(40, "0")}`;
+      for (let i = 0; i < 8192; i++) votes.voteReceived(ATTESTATION_TOPIC, id(i), 10, 3, () => vote);
+      receiver.slot = 3;
+      for (let i = 8192; i < 16385; i++) votes.voteReceived(ATTESTATION_TOPIC, id(i), 10, 3, () => vote);
+      expect(counters.counts.get(`lost ${ClEvent.objectReceived} capacity`)).toBe(1);
+
+      receiver.slot = 4;
+      votes.voteReceived(ATTESTATION_TOPIC, id(16385), 10, 3, () => vote);
+      votes.voteReceived(ATTESTATION_TOPIC, id(16385), 10, 3, () => vote);
+      expect(dataOf(ClEvent.objectReceived)).toHaveLength(16384);
+      expect(counters.counts.get(`lost ${ClEvent.objectReceived} withheld`)).toBe(2);
+      expect(counters.counts.get(`lost ${ClEvent.objectReceived} other`)).toBe(0);
+
+      receiver.slot = 8;
+      votes.voteReceived(ATTESTATION_TOPIC, id(16385), 10, 3, () => vote);
       expect(dataOf(ClEvent.objectReceived)).toHaveLength(16385);
     });
 

@@ -57,9 +57,15 @@ export type PqTelemetryMetrics = {
   hookFailures: {inc(labels: {hook: TelemetryHook}, value?: number): void};
   /** Measurements lost before a record could be generated */
   observationLosses: {
-    inc(labels: {event: TelemetryEvent; reason: "capacity" | "other"}, value?: number): void;
+    inc(labels: {event: TelemetryEvent; reason: ObservationLossReason}, value?: number): void;
   };
 };
+
+/**
+ * Why an observation was lost: `capacity` for a key the tracking had no room for, `withheld` for a
+ * delivery whose first receipt a recovery marker could not prove, `other` for the rest
+ */
+export type ObservationLossReason = "capacity" | "withheld" | "other";
 
 /** Named as the pq measurement contract recommends, for the reports of every client to read */
 export function createPqTelemetryMetrics(register: RegistryMetricCreator): PqTelemetryMetrics {
@@ -88,7 +94,7 @@ export function createPqTelemetryMetrics(register: RegistryMetricCreator): PqTel
       help: "Total count of exceptions a pq measurement hook threw, each losing what the hook was observing",
       labelNames: ["hook"],
     }),
-    observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
+    observationLosses: register.counter<{event: TelemetryEvent; reason: ObservationLossReason}>({
       name: "pq_measurement_observation_losses_total",
       help: "Total count of observations lost before a measurement record was made of them: gossip messages, receipts, publications and subscription records",
       labelNames: ["event", "reason"],
