@@ -116,6 +116,7 @@ const Merge = struct {
     }
 
     fn message(self: *Merge, bytes: []const u8) Error!void {
+        if (bytes.len > frame_max) return error.FrameLimit;
         var reader = pb.Reader.init(bytes);
         var fields: usize = 0;
         while (!reader.atEnd()) {
