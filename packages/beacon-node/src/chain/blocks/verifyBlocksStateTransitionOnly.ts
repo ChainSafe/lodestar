@@ -86,7 +86,7 @@ export async function verifyBlocksStateTransitionOnly(
         {metrics: metrics?.stateTransition, validatorMonitor}
       );
     } catch (e) {
-      verification?.close(validSignatures ? "not_reached" : "error", e);
+      verification?.close("error", signatureStats, e);
       throw new BlockError(block, {
         code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
         blockRoot: blocks[i].blockRootHex,
@@ -94,7 +94,7 @@ export async function verifyBlocksStateTransitionOnly(
       });
     }
 
-    verification?.close(validSignatures ? "not_reached" : "valid");
+    verification?.close("valid", signatureStats);
 
     const hashTreeRootTimer = metrics?.stateHashTreeRootTime.startTimer({
       source: StateHashTreeRootSource.blockTransition,

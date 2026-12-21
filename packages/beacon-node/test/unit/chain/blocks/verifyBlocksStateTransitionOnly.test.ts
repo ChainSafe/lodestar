@@ -54,7 +54,7 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
     }
   });
 
-  it("returns the attestation signature stats of an Izar block whose signatures it verifies", async () => {
+  it("returns the attestation signature stats only of an Izar block whose signatures it verifies", async () => {
     const filled: AttestationSignatureStats = {
       inputSignatures: 3,
       freshVerifications: 3,
@@ -71,13 +71,15 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
         return postState;
       },
     } as unknown as IBeaconStateView;
-    const blockInput = new MockBlockInput({forkName: ForkName.izar, slot: 1});
-    blockInput.block = block;
 
-    for (const [validSignatures, expected] of [
-      [false, filled],
-      [true, null],
+    for (const [forkName, opts, expected] of [
+      [ForkName.izar, {validSignatures: false}, filled],
+      [ForkName.izar, {validSignatures: true}, null],
+      [ForkName.heze, {validSignatures: false}, null],
+      [ForkName.heze, {validSignatures: false, disableBlsBatchVerify: true}, null],
     ] as const) {
+      const blockInput = new MockBlockInput({forkName, slot: 1});
+      blockInput.block = block;
       const {attestationSignatureStats} = await verifyBlocksStateTransitionOnly(
         preState,
         [blockInput],
@@ -87,9 +89,9 @@ describe("chain / blocks / verifyBlocksStateTransitionOnly", () => {
         null,
         null,
         new AbortController().signal,
-        {validSignatures}
+        opts
       );
-      expect(attestationSignatureStats).toEqual([expected]);
+      expect(attestationSignatureStats, `${forkName} ${JSON.stringify(opts)}`).toEqual([expected]);
     }
   });
 });

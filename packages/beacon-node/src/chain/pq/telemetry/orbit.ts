@@ -6,7 +6,13 @@ import {
   XMSS_SIGNATURE_SIZE,
   isForkPostIzar,
 } from "@lodestar/params";
-import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {
+  AttestationSignatureStats,
+  ClockPoint,
+  IBeaconStateView,
+  computeEpochAtSlot,
+  computeStartSlotAtEpoch,
+} from "@lodestar/state-transition";
 import {RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
@@ -15,7 +21,7 @@ import type {ClJobAttempts, ClTelemetry, ClTelemetryOpts} from "./cl.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {ORBIT_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
-import {NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, OrbitEvent, RecordData, TelemetryRecord} from "./types.js";
+import {NOT_APPLICABLE, NOT_EXPOSED, NOT_REACHED, OrbitEvent, Point, RecordData, TelemetryRecord} from "./types.js";
 
 const CONTEXT_ANNOUNCE_INTERVAL_MS = 10 * 60 * 1000;
 /** The observations of this family that can be lost, by their event and why */
@@ -89,7 +95,9 @@ export type OrbitBuild = {close(root?: RootHex): void};
 
 export type OrbitVerification = {
   inputSignatures?: number;
-  close(outcome: "valid" | "not_reached" | "error", error?: unknown): void;
+  close(outcome: "not_reached"): void;
+  /** Closes it at the end of its transition, whose `stats` are null when it verified no signatures */
+  close(outcome: "valid" | "error", stats: AttestationSignatureStats | null, error?: unknown): void;
   /** Ends it without a record: its block was skipped as known or finalized and never entered validation */
   discard(): void;
 };
@@ -184,7 +192,7 @@ export class OrbitTelemetry {
       verification: {
         status: "available",
         description:
-          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline without a result cache. No phase clocks or partial fresh count exposed. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
+          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
       },
     });
     session.onClose(() => {
@@ -314,7 +322,11 @@ export class OrbitTelemetry {
           session.metrics?.observationLosses.inc({event: OrbitEvent.blockVerification, reason: "capacity"});
           return;
         }
-        const close = (outcome: "valid" | "not_reached" | "error" | "interrupted", error?: unknown): void => {
+        const close = (
+          outcome: "valid" | "not_reached" | "error" | "interrupted",
+          stats: AttestationSignatureStats | null = null,
+          error?: unknown
+        ): void => {
           session.guard("orbit.verification.close", () => {
             if (!attempts.delete(input)) return;
             this.open.delete(interrupt);
@@ -322,10 +334,9 @@ export class OrbitTelemetry {
             const at = session.now();
             const code = outcome === "error" && error instanceof Error && "code" in error ? error.code : undefined;
             // The combined cap is checked before operations. The orbit cap is checked after all XMSS calls.
-            const valid = outcome === "valid" || code === "TooManyOrbitAttestationSignatures";
+            const valid = stats !== null && (outcome === "valid" || code === "TooManyOrbitAttestationSignatures");
             const skipped =
-              outcome === "not_reached" ||
-              outcome === "interrupted" ||
+              stats === null ||
               (typeof code === "string" && BEFORE_ATTESTATION_VERIFICATION.has(code)) ||
               (code === "PubkeyNotFound" && error instanceof Error && error.message.includes("proposer_index="));
             const invalid =
@@ -334,7 +345,8 @@ export class OrbitTelemetry {
               error.message.includes("attestation.signature slot=");
             const result = valid ? "valid" : skipped ? "not_reached" : invalid ? "invalid" : "unknown";
             const count = verification.inputSignatures;
-            const point = skipped ? NOT_REACHED : valid && count === 0 ? NOT_APPLICABLE : NOT_EXPOSED;
+            const clock = (point: ClockPoint | null): Point =>
+              point === null ? NOT_APPLICABLE : session.pointAt(point.wallNs, point.monotonicNs);
             session.emit(
               OrbitEvent.blockVerification,
               context,
@@ -353,11 +365,11 @@ export class OrbitTelemetry {
                       : invalid
                         ? "invalid_signature"
                         : "none",
-                started: point,
-                finished: point,
+                started: skipped ? NOT_REACHED : valid ? clock(stats.started) : NOT_EXPOSED,
+                finished: skipped ? NOT_REACHED : valid ? clock(stats.finished) : NOT_EXPOSED,
                 input_signatures: count ?? NOT_EXPOSED,
-                counts_coverage: skipped ? "not_reached" : valid && count !== undefined ? "complete" : "partial",
-                fresh_verifications: skipped ? NOT_REACHED : valid && count !== undefined ? count : NOT_EXPOSED,
+                counts_coverage: skipped ? "not_reached" : valid ? "complete" : "partial",
+                fresh_verifications: skipped ? NOT_REACHED : valid ? stats.freshVerifications : NOT_EXPOSED,
                 cache_hits: skipped ? NOT_REACHED : 0,
               },
               at

@@ -11,7 +11,7 @@ import {
   MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
   XMSS_SIGNATURE_SIZE,
 } from "@lodestar/params";
-import {IBeaconStateView} from "@lodestar/state-transition";
+import {AttestationSignatureStats, IBeaconStateView, StateTransitionOpts} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {BlockInputNoData, BlockInputSource} from "../../../../../src/chain/blocks/blockInput/index.js";
 import {verifyBlocksInEpoch} from "../../../../../src/chain/blocks/verifyBlock.js";
@@ -335,7 +335,7 @@ describe("Orbit beacon node events", () => {
     });
   });
 
-  it("links only the causal CL attempt and counts ordinary XMSS before a later state root failure", async () => {
+  it("links only the causal CL attempt and times ordinary XMSS by the native stats before a later state root failure", async () => {
     const chain = getMockedBeaconChain({config});
     Object.defineProperty(chain, "serializedCache", {value: new SerializedCache()});
     const block = ssz.izar.SignedBeaconBlock.defaultValue();
@@ -363,7 +363,13 @@ describe("Orbit beacon node events", () => {
     attempt?.onDecoded(() => getBlockObject(block.message, null));
     attempt?.onValidationStart();
     attempt?.onAccepted(block, () => getBlockObject(block.message, root));
-    const transition = vi.fn(() => ({hashTreeRoot: () => Buffer.alloc(32, 8)}));
+    const started = {wallNs: BigInt(Date.now()) * 1_000_000n, monotonicNs: process.hrtime.bigint()};
+    const finished = {wallNs: started.wallNs + 3000n, monotonicNs: started.monotonicNs + 2000n};
+    let native: AttestationSignatureStats = {inputSignatures: 2, freshVerifications: 2, started, finished};
+    const transition = vi.fn((_input: unknown, options: StateTransitionOpts) => {
+      if (options.attestationSignatureStats) Object.assign(options.attestationSignatureStats, native);
+      return {hashTreeRoot: () => Buffer.alloc(32, 8)};
+    });
     chain.regen.getPreState.mockResolvedValue({...state, stateTransition: transition} as unknown as IBeaconStateView);
     const run = (validSignatures = false) =>
       verifyBlocksInEpoch.call(
@@ -384,7 +390,8 @@ describe("Orbit beacon node events", () => {
       fresh_verifications: 2,
       cache_hits: 0,
       counts_coverage: "complete",
-      started: {missing: "not_exposed"},
+      started: session.pointAt(started.wallNs, started.monotonicNs),
+      finished: session.pointAt(finished.wallNs, finished.monotonicNs),
     });
     transition.mockImplementationOnce(() => {
       throw Object.assign(Error("attestation.signature slot=0 validator_index=2"), {code: "InvalidSignature"});
@@ -442,7 +449,8 @@ describe("Orbit beacon node events", () => {
     });
     await expect(run()).rejects.toThrow();
     expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
-    transition.mockImplementationOnce(() => {
+    transition.mockImplementationOnce((_input, options) => {
+      if (options.attestationSignatureStats) Object.assign(options.attestationSignatureStats, native);
       throw Object.assign(Error("orbit cap"), {code: "TooManyOrbitAttestationSignatures"});
     });
     await expect(run()).rejects.toThrow();
@@ -453,11 +461,16 @@ describe("Orbit beacon node events", () => {
     await expect(run(true)).rejects.toThrow();
     expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", counts_coverage: "not_reached"});
     block.message.body.attestations = [];
+    native = {inputSignatures: 0, freshVerifications: 0, started: null, finished: null};
     await expect(run()).rejects.toThrow();
     expect(records.at(-1)?.data).toMatchObject({
       outcome: "valid",
+      input_signatures: 0,
+      counts_coverage: "complete",
       fresh_verifications: 0,
+      cache_hits: 0,
       started: {missing: "not_applicable"},
+      finished: {missing: "not_applicable"},
     });
   });
 });
