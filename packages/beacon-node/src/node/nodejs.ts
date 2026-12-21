@@ -437,7 +437,6 @@ export class BeaconNode {
       () => this.sync.close(),
       () => this.restApi?.close(),
       () => this.network.close(),
-      () => this.chain.telemetry?.close(),
       () => this.metricsServer?.close(),
       () => this.monitoring?.close(),
       () => this.chain.persistToDisk(),
@@ -447,6 +446,8 @@ export class BeaconNode {
       // fire and schedule a new operation after abort, leaving it stuck and delaying shutdown.
       () => this.controller?.abort(),
       () => sleep(DELAY_BEFORE_CLOSING_DB_MS),
+      // After every producer, the chain jobs the aborts end included
+      () => this.chain.telemetry?.close(),
       () => this.db.close(),
     ]) {
       try {
