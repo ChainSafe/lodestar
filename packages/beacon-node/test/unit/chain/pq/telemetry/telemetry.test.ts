@@ -353,3 +353,29 @@ describe("a context announced again", () => {
     expect(moved()).toEqual({[`generated ${ClEvent.context}`]: 1});
   });
 });
+
+it("counts what the shutdown deadline abandons once, and nothing of a late answer", async () => {
+  vi.useFakeTimers();
+  try {
+    const {metrics, moved} = createCounters();
+    const exporter = getScriptedExporter(() => "hold");
+    const otlp = new OtlpPqTelemetryExporter(ENV, PROCESS_ID, metrics, testLogger(), exporter);
+    otlp.export(getRecord(ClEvent.context, 0));
+    for (let i = 1; i < 6; i++) otlp.export(getRecord(i < 4 ? ClEvent.objectReceived : ClEvent.objectProcessed, i));
+    const closing = otlp.close();
+    await vi.advanceTimersByTimeAsync(5000);
+    await closing;
+    const abandoned = {
+      [`dropped ${ClEvent.context} shutdown`]: 1,
+      [`dropped ${ClEvent.objectReceived} shutdown`]: 3,
+      [`dropped ${ClEvent.objectProcessed} shutdown`]: 2,
+    };
+    expect(moved()).toEqual(abandoned);
+    exporter.release({code: 0, response: {}});
+    exporter.release({code: 1});
+    expect(exporter.calls).toHaveLength(2);
+    expect(moved()).toEqual(abandoned);
+  } finally {
+    vi.useRealTimers();
+  }
+});

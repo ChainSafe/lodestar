@@ -247,7 +247,13 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   /** The context `export` is handing the SDK, if it is one */
   private emitting: RetainedContext | null = null;
   private pending = 0;
+  /** Of the records handed to the SDK and not settled, those that are no retained context */
+  private readonly pendingRecords = new Map<TelemetryEvent, number>(
+    [...Object.values(ClEvent), ...Object.values(OrbitEvent)].map((event) => [event, 0])
+  );
   private closed = false;
+  /** Whatever was not settled when the exporter closed is counted lost, and what settles later is not counted */
+  private abandoned = false;
 
   constructor(
     env: OtlpEnv,
@@ -307,7 +313,11 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       return;
     }
     this.pending++;
-    if (context) context.pending = true;
+    if (context) {
+      context.pending = true;
+    } else {
+      this.addPending(record.event_name, 1);
+    }
 
     try {
       const unixNs = BigInt(record.timestamp_unix_ns);
@@ -326,6 +336,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       if (context) {
         context.pending = false;
       } else {
+        this.addPending(record.event_name, -1);
         this.drop(record.event_name, "export_failed");
       }
       this.logger.debug("Failed to emit pq telemetry", {event: record.event_name}, e as Error);
@@ -349,6 +360,11 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       this.logger.warn("Failed to flush pq telemetry", {}, e as Error);
     } finally {
       clearTimeout(timer);
+      this.abandoned = true;
+      for (const [event, count] of this.pendingRecords) {
+        if (count > 0) this.drop(event, "shutdown", count);
+        this.pendingRecords.set(event, 0);
+      }
       for (const context of this.retained.values()) {
         if (context.acknowledged || context.dropped) continue;
         context.dropped = true;
@@ -369,11 +385,16 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     return context;
   }
 
+  private addPending(event: TelemetryEvent, count: number): void {
+    this.pendingRecords.set(event, (this.pendingRecords.get(event) ?? 0) + count);
+  }
+
   private drop(event: TelemetryEvent | typeof UNKNOWN_EVENT, reason: DropReason, count = 1): void {
     this.metrics?.dropped.inc({event, reason}, count);
   }
 
   private settle(logs: ReadableLogRecord[], rejected: number | null, error: Error | undefined): void {
+    if (this.abandoned) return;
     this.pending -= logs.length;
     const contexts: RetainedContext[] = [];
     const records: ReadableLogRecord[] = [];
@@ -383,6 +404,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
         context.pending = false;
         contexts.push(context);
       } else {
+        this.addPending(log.eventName as TelemetryEvent, -1);
         records.push(log);
       }
     }
