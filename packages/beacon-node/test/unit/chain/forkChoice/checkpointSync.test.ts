@@ -370,6 +370,17 @@ describe.each([
       next: {finalizedEpoch: 5, justifiedEpoch: 8, childSlot: 9 * SLOTS_PER_EPOCH},
     },
     {
+      name: "justified block and the first scanned slot at skipped slots",
+      anchorSlot: 8 * SLOTS_PER_EPOCH + 2,
+      finalizedEpoch: 2,
+      justifiedEpoch: 3,
+      skippedSlots: [96, 127],
+      // The justified block and the first scanned block keep their real slots
+      ancestorSlots: [64, 95, 126, ...range(128, 258)],
+      resolvedFromSlot: 127,
+      next: {finalizedEpoch: 5, justifiedEpoch: 8, childSlot: 9 * SLOTS_PER_EPOCH},
+    },
+    {
       name: "justified block in the finalized block's epoch and skipped anchor epoch boundaries",
       anchorSlot: 8 * SLOTS_PER_EPOCH + 2,
       finalizedEpoch: 6,

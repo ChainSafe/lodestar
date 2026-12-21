@@ -331,7 +331,7 @@ export function initializeNativeForkChoice(
   if (anchorFinalizedBlock !== null) {
     const candidates: [string, Slot][] = [
       [finalizedRoot, anchorFinalizedBlock.slot],
-      [justifiedRoot, computeStartSlotAtEpoch(justifiedCheckpoint.epoch)],
+      [justifiedRoot, getLatestBlockSlotAtOrBefore(state, computeStartSlotAtEpoch(justifiedCheckpoint.epoch))],
       [block.parentRoot, blockHeader.slot - 1],
     ];
     for (let slot = getLowestAnchorAncestorSlot(state, anchorFinalizedBlock.slot); slot < blockHeader.slot; slot++) {
@@ -507,7 +507,10 @@ export function initializeForkChoiceFromUnfinalizedState(
 
   // the justified block, and every block from getLowestAnchorAncestorSlot to the head's parent
   const candidates: [RootHex, Slot][] = [
-    [toRootHex(justifiedCheckpoint.root), computeStartSlotAtEpoch(justifiedCheckpoint.epoch)],
+    [
+      toRootHex(justifiedCheckpoint.root),
+      getLatestBlockSlotAtOrBefore(unfinalizedState, computeStartSlotAtEpoch(justifiedCheckpoint.epoch)),
+    ],
     [headBlock.parentRoot, blockHeader.slot - 1],
   ];
   for (
@@ -564,8 +567,12 @@ function isInBlockRoots(state: IBeaconStateView, slot: Slot): boolean {
   return slot >= 0 && slot < state.slot && state.slot <= slot + SLOTS_PER_HISTORICAL_ROOT;
 }
 
-/** A skipped slot repeats the root of the block before it in the state's block roots */
+/**
+ * A skipped slot repeats the root of the block before it in the state's block roots. Return the slot unchanged
+ * where the block roots do not hold it: an upper bound on the block's slot.
+ */
 function getLatestBlockSlotAtOrBefore(state: IBeaconStateView, slot: Slot): Slot {
+  if (!isInBlockRoots(state, slot)) return slot;
   const blockRoot = toRootHex(state.getBlockRootAtSlot(slot));
   while (isInBlockRoots(state, slot - 1) && toRootHex(state.getBlockRootAtSlot(slot - 1)) === blockRoot) slot--;
   return slot;
@@ -579,10 +586,7 @@ function getFinalizedBlock(
   state: IBeaconStateView,
   finalizedCheckpoint: phase0.Checkpoint
 ): {slot: Slot; parentRoot: RootHex; dependentRoots: FinalizedBlockDependentRoots | null} {
-  const checkpointSlot = computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
-  const slot = isInBlockRoots(state, checkpointSlot)
-    ? getLatestBlockSlotAtOrBefore(state, checkpointSlot)
-    : checkpointSlot;
+  const slot = getLatestBlockSlotAtOrBefore(state, computeStartSlotAtEpoch(finalizedCheckpoint.epoch));
   if (!isInBlockRoots(state, slot - 1)) return {slot, parentRoot: ZERO_HASH_HEX, dependentRoots: null};
   return {
     slot,
@@ -612,7 +616,11 @@ function getLowestAnchorAncestorSlot(state: IBeaconStateView, finalizedSlot: Slo
   if (earliestFinalizableSlot <= finalizedSlot) return finalizedSlot + 1;
   const checkpointBlockEpoch = computeEpochAtSlot(getLatestBlockSlotAtOrBefore(state, earliestFinalizableSlot));
   const previousDependentRootSlot = computeStartSlotAtEpoch(checkpointBlockEpoch - 1) - 1;
-  return Math.max(previousDependentRootSlot, finalizedSlot + 1, state.slot - SLOTS_PER_HISTORICAL_ROOT);
+  // A skipped slot holds the root of an earlier block, which the scan would otherwise give this slot
+  return getLatestBlockSlotAtOrBefore(
+    state,
+    Math.max(previousDependentRootSlot, finalizedSlot + 1, state.slot - SLOTS_PER_HISTORICAL_ROOT)
+  );
 }
 
 /**
