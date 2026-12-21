@@ -87,7 +87,7 @@ import type {BeaconChain} from "../chain.js";
 import {ForkChoiceExecutionEngine} from "../forkChoiceExecutionEngine.js";
 import {CommonBlockBody} from "../interface.js";
 import {ProposerPreferencesPool} from "../opPools/index.js";
-import type {OrbitProposal} from "../pq/telemetry/index.js";
+import type {OrbitBuild, OrbitProposal} from "../pq/telemetry/index.js";
 import {validateBlobsAndKzgCommitments, validateCellsAndKzgCommitments} from "./validateBlobsAndKzgCommitments.js";
 
 // Time to provide the EL to generate a payload from new payload id
@@ -115,6 +115,7 @@ export enum BlockProductionStep {
 
 export type BlockAttributes = {
   orbitProposal?: OrbitProposal;
+  orbitBuild?: OrbitBuild;
   randaoReveal: BLSSignature;
   graffiti: Bytes32;
   slot: Slot;

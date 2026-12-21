@@ -1227,9 +1227,15 @@ export function getValidatorApi(
       // use abort controller to stop waiting for the bid block if the engine block will be selected
       const controller = new AbortController();
 
-      const enginePromise: ReturnType<typeof chain.produceBlock> = timed(ProducedBlockSource.engine, async () =>
-        chain.produceBlock(await baseAttrsPromise)
-      ).then((engineBlock) => {
+      const engineBuild = orbitProposal?.build();
+      const enginePromise: ReturnType<typeof chain.produceBlock> = timed(ProducedBlockSource.engine, async () => {
+        try {
+          return await chain.produceBlock({...(await baseAttrsPromise), orbitBuild: engineBuild});
+        } catch (e) {
+          engineBuild?.close();
+          throw e;
+        }
+      }).then((engineBlock) => {
         // No need to wait for the bid block if the engine block will always be selected, either
         // due to suspected builder censorship, or because no builders are configured and the
         // boost factor of 0 always prefers the local block over p2p bids
@@ -1243,9 +1249,19 @@ export function getValidatorApi(
           throw new NoBidReceived();
         }
         metrics?.blockProductionRequests.inc({source: ProducedBlockSource.builder});
-        return timed(ProducedBlockSource.builder, async () =>
-          chain.produceBlock({...(await baseAttrsPromise), builderBid: candidate.signedBid})
-        );
+        const bidBuild = orbitProposal?.build();
+        return timed(ProducedBlockSource.builder, async () => {
+          try {
+            return await chain.produceBlock({
+              ...(await baseAttrsPromise),
+              builderBid: candidate.signedBid,
+              orbitBuild: bidBuild,
+            });
+          } catch (e) {
+            bidBuild?.close();
+            throw e;
+          }
+        });
       });
 
       const [engineResult, bidBlockResult] = await resolveOrRacePromises([enginePromise, bidBlockPromise], {
@@ -1377,7 +1393,6 @@ export function getValidatorApi(
           {...logCtx, engineReason: String(engineReason), bidReason: String(bidReason)},
           engineReason instanceof Error ? engineReason : undefined
         );
-        orbitProposal?.close();
         throw Error(`Block production failed: engine=${String(engineReason)} builder=${String(bidReason)}`);
       }
 
@@ -1389,7 +1404,6 @@ export function getValidatorApi(
       metrics?.blockProductionExecutionPayloadValue.observe({source}, Number(formatWeiToEth(executionPayloadValue)));
 
       const blockRoot = toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block));
-      orbitProposal?.close(blockRoot);
       logger.verbose("Produced block", {
         ...logCtx,
         executionPayloadValue: prettyWeiToEth(executionPayloadValue),

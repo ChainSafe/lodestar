@@ -45,6 +45,7 @@ export const VOTE_HOOKS = [
 ] as const;
 export const ORBIT_HOOKS = [
   "orbit.proposal",
+  "orbit.proposal.build",
   "orbit.proposal.headProposer",
   "orbit.proposal.proposer",
   "orbit.proposal.close",

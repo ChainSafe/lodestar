@@ -1432,6 +1432,7 @@ export class BeaconChain implements IBeaconChain {
     // Track the produced block for consensus broadcast validations, later validation, etc.
     this.blockProductionCache.set(blockRootHex, produceResult);
     this.metrics?.blockProductionCacheSize.set(this.blockProductionCache.size);
+    blockAttributes.orbitBuild?.close(blockRootHex);
 
     return {block, executionPayloadValue, consensusBlockValue: gweiToWei(proposerReward), shouldOverrideBuilder};
   }

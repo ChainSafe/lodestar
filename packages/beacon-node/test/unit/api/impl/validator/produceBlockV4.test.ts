@@ -3,7 +3,7 @@ import {createBeaconConfig, createChainForkConfig, defaultChainConfig} from "@lo
 import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {BUILDER_INDEX_SELF_BUILD, ForkName, MAX_EXECUTION_PAYMENT} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {BeaconBlock, gloas, ssz} from "@lodestar/types";
 import {defer, fromHex, toRootHex} from "@lodestar/utils";
 import {EngineBlockSelectionReason, getValidatorApi} from "../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../src/api/options.js";
@@ -101,86 +101,139 @@ describe("api/validator - produceBlockV4", () => {
     vi.clearAllMocks();
   });
 
-  it.each(["rejection", "timeout"])(
-    "reports a single failed Izar proposal on state regeneration %s",
-    async (failure) => {
-      const izarConfig = createBeaconConfig(
-        {...chainConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
-        genesisValidatorsRoot
-      );
-      const slotDurationMs = izarConfig.getSlotDurationMs(ForkName.izar);
-      const records: TelemetryRecord[] = [];
-      const session = new TelemetrySession(
+  describe("orbit telemetry of an Izar proposal", () => {
+    const izarConfig = createBeaconConfig(
+      {...chainConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+      genesisValidatorsRoot
+    );
+    const slotDurationMs = izarConfig.getSlotDurationMs(ForkName.izar);
+    const state = {forkName: ForkName.izar, getBeaconProposer: () => 7} as unknown as IBeaconStateView;
+    const engineRoot = toRootHex(Buffer.alloc(32, 0xe));
+    const bidRoot = toRootHex(Buffer.alloc(32, 0xb));
+    // The production API types its blocks as of the forks before Izar
+    const izarEngineBlock = {...ssz.izar.BeaconBlock.defaultValue(), slot, proposerIndex: 7} as unknown as BeaconBlock;
+    const izarBidBlock = {...izarEngineBlock, stateRoot: Buffer.alloc(32, 1)};
+    let records: TelemetryRecord[];
+    let session: TelemetrySession;
+    let izarApi: ReturnType<typeof getValidatorApi>;
+
+    beforeEach(() => {
+      records = [];
+      session = new TelemetrySession(
         {nodeId: "bn-1", serviceName: "lodestar-bn"},
         () => ({export: (record) => records.push(record), close: async () => {}}),
         null,
         modules.logger
       );
       vi.useFakeTimers();
-      try {
-        const orbitTelemetry = new OrbitTelemetry(
-          izarConfig,
-          {
-            deploymentRef: "run-1/nodes.json",
-            clientCommit: "test",
-            genesisTime: 0,
-            slotDurationMs,
-            getCurrentSlot: () => slot,
-          },
-          session
-        );
-        Object.defineProperty(modules.chain, "orbitTelemetry", {value: orbitTelemetry});
-        const izarApi = getValidatorApi(defaultApiOptions, {...modules, config: izarConfig});
-        const state = {forkName: ForkName.izar, getBeaconProposer: () => 7} as unknown as IBeaconStateView;
-        modules.chain.getHeadState.mockReturnValue(state);
-        modules.chain.forkChoice.shouldBuildOnFull.mockReturnValue(false);
-        modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
-        const regen = defer<IBeaconStateView>();
-        modules.chain.regen.getBlockSlotState.mockReturnValue(regen.promise);
-        const result = izarApi.produceBlockV4({
-          slot,
-          randaoReveal,
-          graffiti,
-          feeRecipient,
-          includePayload: false,
-          builderConfig: getBuilderConfig(),
-        });
-        const engineReason = failure === "rejection" ? "Error: regen failed" : "pending";
-        const failed = expect(result).rejects.toThrow(`Block production failed: engine=${engineReason}`);
-        await vi.advanceTimersByTimeAsync(0);
-        if (failure === "rejection") {
-          regen.reject(Error("regen failed"));
-        } else {
-          // A head in the next epoch can no longer look up the proposer of this slot.
-          modules.chain.getHeadState.mockImplementation(() => {
-            throw Error("EpochTooFar");
-          });
+      const orbitTelemetry = new OrbitTelemetry(
+        izarConfig,
+        {
+          deploymentRef: "run-1/nodes.json",
+          clientCommit: "test",
+          genesisTime: 0,
+          slotDurationMs,
+          getCurrentSlot: () => slot,
+        },
+        session
+      );
+      Object.defineProperty(modules.chain, "orbitTelemetry", {value: orbitTelemetry});
+      izarApi = getValidatorApi(defaultApiOptions, {...modules, config: izarConfig});
+      modules.chain.getHeadState.mockReturnValue(state);
+      modules.chain.forkChoice.shouldBuildOnFull.mockReturnValue(false);
+      // As produceBlockWrapper, which closes a build with the root of the candidate it assembled
+      modules.chain.produceBlock.mockImplementation(
+        async (attrs: {builderBid?: unknown; orbitBuild?: {close(root?: string): void}}) => {
+          attrs.orbitBuild?.close(attrs.builderBid !== undefined ? bidRoot : engineRoot);
+          return {
+            block: attrs.builderBid !== undefined ? izarBidBlock : izarEngineBlock,
+            executionPayloadValue: 0n,
+            consensusBlockValue: 0n,
+          };
         }
-        await vi.advanceTimersByTimeAsync(slotDurationMs);
-        await failed;
-        expect(records.filter((record) => record.event_name === OrbitEvent.proposalAttempt)).toMatchObject([
+      );
+    });
+
+    afterEach(async () => {
+      await session.close();
+      vi.useRealTimers();
+    });
+
+    function attempts(): Record<string, unknown>[] {
+      return records.filter((record) => record.event_name === OrbitEvent.proposalAttempt).map(({data}) => data);
+    }
+
+    it.each(["rejection", "timeout"])("reports the engine build on state regeneration %s", async (failure) => {
+      modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
+      const regen = defer<IBeaconStateView>();
+      modules.chain.regen.getBlockSlotState.mockReturnValue(regen.promise);
+      const result = izarApi.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: getBuilderConfig(),
+      });
+      const engineReason = failure === "rejection" ? "Error: regen failed" : "pending";
+      const failed = expect(result).rejects.toThrow(`Block production failed: engine=${engineReason}`);
+      await vi.advanceTimersByTimeAsync(0);
+      if (failure === "rejection") {
+        regen.reject(Error("regen failed"));
+      } else {
+        // A head in the next epoch can no longer look up the proposer of this slot.
+        modules.chain.getHeadState.mockImplementation(() => {
+          throw Error("EpochTooFar");
+        });
+      }
+      await vi.advanceTimersByTimeAsync(slotDurationMs);
+      await failed;
+      if (failure === "rejection") {
+        expect(attempts()).toMatchObject([
           {
-            data: {
-              outcome: "failed",
-              reason: "construction",
-              closed: {cause: "resolved"},
-              proposer_index: 7,
-              parent_root: parentBlock.blockRoot,
-              packing: {outcome: "not_reached"},
-            },
+            outcome: "failed",
+            reason: "construction",
+            closed: {cause: "resolved"},
+            proposer_index: 7,
+            parent_root: parentBlock.blockRoot,
+            candidate_root: {missing: "not_reached"},
+            packing: {outcome: "not_reached"},
           },
         ]);
-        if (failure === "timeout") {
-          regen.resolve(state);
-          await vi.advanceTimersByTimeAsync(2 * slotDurationMs);
-          expect(records.filter((record) => record.event_name === OrbitEvent.proposalAttempt)).toHaveLength(1);
-        }
-      } finally {
-        await session.close();
-        vi.useRealTimers();
+        return;
       }
-    }
-  );
+      // The build outlives the production that gave up on it
+      expect(attempts()).toHaveLength(0);
+      regen.resolve(state);
+      await vi.advanceTimersByTimeAsync(2 * slotDurationMs);
+      expect(attempts()).toMatchObject([
+        {outcome: "built", closed: {cause: "resolved"}, proposer_index: 7, candidate_root: engineRoot},
+      ]);
+    });
+
+    it("records the engine and the bid build, the one not selected included", async () => {
+      modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+      modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
+      modules.chain.regen.getBlockSlotState.mockResolvedValue(state);
+      const result = izarApi.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: getBuilderConfig(),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await result).data).toEqual(izarBidBlock);
+      const [first, second] = attempts();
+      expect(attempts().map(({outcome, candidate_root}) => [outcome, candidate_root])).toEqual([
+        ["built", engineRoot],
+        ["built", bidRoot],
+      ]);
+      expect(first.attempt).not.toEqual(second.attempt);
+      expect(first.packing).toEqual(second.packing);
+    });
+  });
 
   it("picks builder bid block when bid value is higher", async () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);

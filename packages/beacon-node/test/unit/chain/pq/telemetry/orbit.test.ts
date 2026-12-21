@@ -145,10 +145,11 @@ describe("Orbit beacon node events", () => {
     }
     const proposal = orbit.proposal(1, parentRoot, () => 6);
     proposal?.setProposer(capState);
+    const build = proposal?.build();
     const packing = proposal?.startPacking();
     pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, [], packing?.budget);
     packing?.finish(true);
-    proposal?.close(root);
+    build?.close(root);
     const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
     expect(attempt?.data).toMatchObject({
       packing: {
@@ -170,13 +171,14 @@ describe("Orbit beacon node events", () => {
     slashing.attestation2.attestingIndices = [4];
     const proposal = orbit.proposal(1, parentRoot, () => 6);
     proposal?.setProposer(state);
+    const build = proposal?.build();
     const packing = proposal?.startPacking();
     const packed = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [slashing], packing?.budget);
     expect(pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [])).toEqual(packed);
     packing?.finish(true);
     expect(packed[0].signature).toHaveLength(2);
-    proposal?.close();
-    proposal?.close(root);
+    build?.close();
+    build?.close(root);
     expect(records.map((r) => r.event_name)).toEqual([OrbitEvent.context, OrbitEvent.proposalAttempt]);
     expect(records[0].data).toMatchObject({
       fork_digest: `0x${config.forkBoundary2ForkDigestHex(config.getForkBoundaryAtEpoch(0))}`,
@@ -211,8 +213,9 @@ describe("Orbit beacon node events", () => {
     const pool = new IzarAttestationPool();
     const chain = getMockedBeaconChain({config});
     Object.defineProperty(chain, "izarAttestationPool", {value: pool});
-    const build = async () => {
+    const produce = async () => {
       const proposal = orbit.proposal(1, parentRoot, () => 6);
+      const build = proposal?.build();
       try {
         await produceCommonBlockBody.call(chain, BlockType.Full, {
           slot: 1,
@@ -223,12 +226,12 @@ describe("Orbit beacon node events", () => {
           randaoReveal: ssz.izar.VRFProof.serialize(ssz.izar.VRFProof.defaultValue()),
           orbitProposal: proposal,
         });
-        proposal?.close(root);
+        build?.close(root);
       } finally {
-        proposal?.close();
+        build?.close();
       }
     };
-    await build();
+    await produce();
     expect(records[1].data).toMatchObject({
       outcome: "built",
       candidate_root: root,
@@ -237,7 +240,7 @@ describe("Orbit beacon node events", () => {
     vi.spyOn(pool, "getAttestationsForBlock").mockImplementationOnce(() => {
       throw Error("packing failed");
     });
-    await expect(build()).rejects.toThrow("packing failed");
+    await expect(produce()).rejects.toThrow("packing failed");
     expect(records[2].data).toMatchObject({
       outcome: "failed",
       packing: {
@@ -246,7 +249,7 @@ describe("Orbit beacon node events", () => {
         selected: {core: {missing: "not_reached"}},
       },
     });
-    orbit.proposal(1, parentRoot, () => 6);
+    orbit.proposal(1, parentRoot, () => 6)?.build();
     await session.close();
     expect(records[3].data).toMatchObject({
       outcome: "cancelled",
@@ -280,6 +283,34 @@ describe("Orbit beacon node events", () => {
     expect(verifications.map((r) => r.data)).toMatchObject([
       {outcome: "not_reached", reason: "early_gate", block_root: root, cl_processing: {missing: "not_exposed"}},
     ]);
+  });
+
+  it("records each build of a proposal with the packing the builds share", async () => {
+    const proposal = orbit.proposal(1, parentRoot, () => 6);
+    proposal?.setProposer(state);
+    const engine = proposal?.build();
+    const packing = proposal?.startPacking();
+    new IzarAttestationPool().getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [], packing?.budget);
+    packing?.finish(true);
+    const bid = proposal?.build();
+    const unselected = proposal?.build();
+    bid?.close();
+    engine?.close(root);
+    const bidRoot = `0x${"33".repeat(32)}`;
+    unselected?.close(bidRoot);
+    await session.close();
+    const attempts = records.filter((r) => r.event_name === OrbitEvent.proposalAttempt).map((r) => r.data);
+    expect(attempts.map(({outcome, candidate_root}) => [outcome, candidate_root])).toEqual([
+      ["failed", {missing: "not_reached"}],
+      ["built", root],
+      ["built", bidRoot],
+    ]);
+    expect(new Set(attempts.map(({attempt}) => (attempt as {id: string}).id)).size).toBe(3);
+    for (const data of attempts) {
+      expect(data).toMatchObject({proposer_index: 7, parent_root: parentRoot, duty: {missing: "not_exposed"}});
+      expect(data.packing).toEqual(attempts[0].packing);
+    }
+    expect(attempts[0].packing).toMatchObject({outcome: "completed", selected: {core: 0, orbit: 0}});
   });
 
   it("closes a verification still open at shutdown as not reached for its cancellation", async () => {

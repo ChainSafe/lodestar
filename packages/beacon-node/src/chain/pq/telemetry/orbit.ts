@@ -76,11 +76,16 @@ const BEFORE_ATTESTATION_VERIFICATION = new Set([
   "AttestingSetNotFound",
 ]);
 
+/** The production of a block for a proposal, whose builds share its one packing */
 export type OrbitProposal = {
   setProposer(state: IBeaconStateView): void;
   startPacking(): {budget: IzarPackingBudget; finish(completed: boolean): void};
-  close(root?: RootHex): void;
+  /** Begins a build of a candidate, which is its own attempt */
+  build(): OrbitBuild | undefined;
 };
+
+/** Closes with the root of the candidate it assembled, or without one when it failed */
+export type OrbitBuild = {close(root?: RootHex): void};
 
 export type OrbitVerification = {
   inputSignatures?: number;
@@ -145,7 +150,7 @@ export class OrbitTelemetry {
             packing: {
               status: "available",
               description:
-                "One produceBlockV4 attempt shared across engine and bid. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The signature cap stops examination early. Closes at candidate selection, failure or two slots.",
+                "One attempt per chain.produceBlock call of produceBlockV4: the build of the local engine payload, and the build of the best bid once one arrives. Both carry the one packing of produceCommonBlockBody they share, as it stands when the build closes. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The signature cap stops examination early. A build closes, selected or not, when produceBlockWrapper has assembled its candidate and its root, when it fails, or after two slots.",
             },
             verification: {
               status: "available",
@@ -171,11 +176,6 @@ export class OrbitTelemetry {
     const session = this.session;
     return session.guard("orbit.proposal", () => {
       const context = this.context(slot);
-      const attempt = session.newRef("orbit-proposal");
-      if (!session.takeSummarySlot()) {
-        session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "capacity"});
-        return undefined;
-      }
       // After an epoch boundary the head can no longer look up the previous slot's proposer.
       let proposerIndex = session.guard("orbit.proposal.headProposer", getHeadProposer);
       let packing: RecordData = {
@@ -188,49 +188,57 @@ export class OrbitTelemetry {
         attester_slashing: {selected: NOT_REACHED, reserved: NOT_REACHED},
         ordinary_limit: NOT_REACHED,
       };
-      const finish = (cause: "resolved" | "expired" | "shutdown", root?: RootHex): void => {
-        session.guard("orbit.proposal.close", () => {
-          if (!this.open.delete(interrupt)) return;
-          clearTimeout(timeout);
-          session.releaseSummarySlot();
-          if (proposerIndex === undefined) {
-            session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "other"});
-            return;
-          }
-          const at = session.now();
-          const outcome =
-            cause === "expired"
-              ? "unknown"
-              : cause === "shutdown"
-                ? "cancelled"
-                : root === undefined
-                  ? "failed"
-                  : "built";
-          session.emit(
-            OrbitEvent.proposalAttempt,
-            context,
-            {
-              attempt,
-              slot,
-              proposer_index: proposerIndex,
-              parent_root: parentRoot,
-              duty: NOT_EXPOSED,
-              closed: {at, cause: cause === "expired" ? "expired" : "resolved"},
-              outcome,
-              reason: outcome === "failed" ? "construction" : outcome === "cancelled" ? "shutdown" : "none",
-              candidate_root: root ?? (cause === "expired" ? NOT_EXPOSED : NOT_REACHED),
-              packing,
-            },
-            at
-          );
-        });
+      const build = (): OrbitBuild | undefined => {
+        const attempt = session.newRef("orbit-proposal");
+        if (!session.takeSummarySlot()) {
+          session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "capacity"});
+          return undefined;
+        }
+        const finish = (cause: "resolved" | "expired" | "shutdown", root?: RootHex): void => {
+          session.guard("orbit.proposal.close", () => {
+            if (!this.open.delete(interrupt)) return;
+            clearTimeout(timeout);
+            session.releaseSummarySlot();
+            if (proposerIndex === undefined) {
+              session.metrics?.observationLosses.inc({event: OrbitEvent.proposalAttempt, reason: "other"});
+              return;
+            }
+            const at = session.now();
+            const outcome =
+              cause === "expired"
+                ? "unknown"
+                : cause === "shutdown"
+                  ? "cancelled"
+                  : root === undefined
+                    ? "failed"
+                    : "built";
+            session.emit(
+              OrbitEvent.proposalAttempt,
+              context,
+              {
+                attempt,
+                slot,
+                proposer_index: proposerIndex,
+                parent_root: parentRoot,
+                duty: NOT_EXPOSED,
+                closed: {at, cause: cause === "expired" ? "expired" : "resolved"},
+                outcome,
+                reason: outcome === "failed" ? "construction" : outcome === "cancelled" ? "shutdown" : "none",
+                candidate_root: root ?? (cause === "expired" ? NOT_EXPOSED : NOT_REACHED),
+                packing,
+              },
+              at
+            );
+          });
+        };
+        const interrupt = (): void => finish("shutdown");
+        const timeout = setTimeout(() => finish("expired"), 2 * this.opts.slotDurationMs);
+        timeout.unref();
+        this.open.add(interrupt);
+        return {close: (root) => finish("resolved", root)};
       };
-      const interrupt = (): void => finish("shutdown");
-      const timeout = setTimeout(() => finish("expired"), 2 * this.opts.slotDurationMs);
-      timeout.unref();
-      this.open.add(interrupt);
       return {
-        close: (root) => finish("resolved", root),
+        build: () => session.guard("orbit.proposal.build", build),
         setProposer(state) {
           proposerIndex =
             session.guard("orbit.proposal.proposer", () => state.getBeaconProposer(slot)) ?? proposerIndex;
