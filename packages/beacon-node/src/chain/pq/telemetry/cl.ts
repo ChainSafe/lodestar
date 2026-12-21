@@ -872,7 +872,8 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onAccepted", () => {
       this.validationFinished = this.cl.now();
       this.object = getObject();
-      if (this.attempt !== null && !this.closed) this.cl.own(signedObject, this.owner);
+      // Also when its summary expired or never began: the later results still belong to its refs
+      if (this.attempt !== null || "id" in this.receipt) this.cl.own(signedObject, this.owner);
       this.close("accepted", "none");
     });
   }

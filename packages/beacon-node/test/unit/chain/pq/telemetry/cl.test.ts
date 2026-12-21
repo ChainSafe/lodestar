@@ -514,6 +514,33 @@ describe("ClTelemetry", () => {
     });
   });
 
+  it("carries the refs of an attempt to the results of its object when it is accepted after its summary closed", async () => {
+    const expired = getBlock(70, 3);
+    const late = new Uint8Array(100);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, late);
+    await sleep(4 * SLOT_DURATION_MS);
+    cl.attempt(late)?.onAccepted(expired, () => getBlockObject(expired.message, BLOCK_ROOT));
+    cl.blockImported(expired, BLOCK_ROOT);
+
+    // Without room for its summary, an attempt has its receipt only
+    while (session.takeSummarySlot());
+    const untracked = getBlock(71, 3);
+    const bytes = new Uint8Array(100);
+    cl.received("beacon_block", BLOCK_TOPIC, `0x${"cd".repeat(20)}`, bytes);
+    cl.attempt(bytes)?.onAccepted(untracked, () => getBlockObject(untracked.message, BLOCK_ROOT));
+    cl.blockImported(untracked, BLOCK_ROOT);
+
+    expectValid();
+    const [first, second] = dataOf(ClEvent.objectReceived);
+    const [processed] = dataOf(ClEvent.objectProcessed);
+    expect(processed).toMatchObject({outcome: "unknown", closed: {cause: "expired"}});
+    expect(dataOf(ClEvent.objectProcessed)).toHaveLength(1);
+    expect(dataOf(ClEvent.objectStage)).toMatchObject([
+      {related_receipt: first.receipt, related_attempt: processed.attempt},
+      {related_receipt: second.receipt, related_attempt: {missing: "not_exposed"}},
+    ]);
+  });
+
   it("times a receipt and begins its attempt by the clocks read where gossipsub delivered it", () => {
     const bytes = new Uint8Array(100);
     const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
