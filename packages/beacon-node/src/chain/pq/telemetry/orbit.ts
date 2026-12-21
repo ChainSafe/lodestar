@@ -31,8 +31,8 @@ const OBSERVATION_LOSSES = [
   [OrbitEvent.blockVerification, "capacity"],
 ] as const;
 
-// These native failures precede the first ordinary XMSS check in process_block.zig and
-// process_operations.zig. Errors shared with later operations or individual attestations are ambiguous.
+// These native failures precede the attestations in process_block.zig and process_operations.zig. The stats
+// of a block without attestation signatures cannot tell whether its transition failed before them.
 const BEFORE_ATTESTATION_VERIFICATION = new Set([
   "outdatedSlot",
   "InvalidProposerIndex",
@@ -81,6 +81,28 @@ const BEFORE_ATTESTATION_VERIFICATION = new Set([
   "CurrentTargetUnslashedBalanceUnderflow",
   "AttestingSetNotFound",
 ]);
+
+type VerificationOutcome = "valid" | "invalid" | "failed" | "not_reached" | "unknown";
+
+/**
+ * The outcome of the ordinary signature phase of a transition that verified signatures and threw `error`. A failed
+ * xmssVerify throws at once, so that a phase that verified every position passed before the failure.
+ */
+function failedTransitionPhase(
+  stats: AttestationSignatureStats,
+  inputSignatures: number | undefined,
+  error: unknown
+): VerificationOutcome {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  const message = error instanceof Error ? error.message : "";
+  if (code === "InvalidSignature" && message.includes("attestation.signature slot=")) return "invalid";
+  if (stats.started !== null) return stats.freshVerifications === stats.inputSignatures ? "valid" : "failed";
+  if ((inputSignatures ?? stats.inputSignatures) > 0) return "not_reached";
+  const beforeAttestations =
+    (typeof code === "string" && BEFORE_ATTESTATION_VERIFICATION.has(code)) ||
+    (code === "PubkeyNotFound" && message.includes("proposer_index="));
+  return beforeAttestations ? "not_reached" : "unknown";
+}
 
 /** The production of a block for a proposal, whose builds share its one packing */
 export type OrbitProposal = {
@@ -192,7 +214,7 @@ export class OrbitTelemetry {
       verification: {
         status: "available",
         description:
-          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
+          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
       },
     });
     session.onClose(() => {
@@ -332,21 +354,35 @@ export class OrbitTelemetry {
             this.open.delete(interrupt);
             session.releaseSummarySlot();
             const at = session.now();
-            const code = outcome === "error" && error instanceof Error && "code" in error ? error.code : undefined;
-            // The combined cap is checked before operations. The orbit cap is checked after all XMSS calls.
-            const valid = stats !== null && (outcome === "valid" || code === "TooManyOrbitAttestationSignatures");
-            const skipped =
-              stats === null ||
-              (typeof code === "string" && BEFORE_ATTESTATION_VERIFICATION.has(code)) ||
-              (code === "PubkeyNotFound" && error instanceof Error && error.message.includes("proposer_index="));
-            const invalid =
-              code === "InvalidSignature" &&
-              error instanceof Error &&
-              error.message.includes("attestation.signature slot=");
-            const result = valid ? "valid" : skipped ? "not_reached" : invalid ? "invalid" : "unknown";
             const count = verification.inputSignatures;
+            const result: VerificationOutcome =
+              stats === null
+                ? "not_reached"
+                : outcome === "valid"
+                  ? "valid"
+                  : failedTransitionPhase(stats, count, error);
             const clock = (point: ClockPoint | null): Point =>
               point === null ? NOT_APPLICABLE : session.pointAt(point.wallNs, point.monotonicNs);
+            const phase: RecordData =
+              stats === null || result === "not_reached"
+                ? {
+                    outcome: "not_reached",
+                    reason: outcome === "interrupted" ? "cancelled" : "early_gate",
+                    started: NOT_REACHED,
+                    finished: NOT_REACHED,
+                    counts_coverage: "not_reached",
+                    fresh_verifications: NOT_REACHED,
+                    cache_hits: NOT_REACHED,
+                  }
+                : {
+                    outcome: result,
+                    reason: result === "invalid" ? "invalid_signature" : result === "failed" ? "other" : "none",
+                    started: clock(stats.started),
+                    finished: result === "failed" ? NOT_EXPOSED : clock(stats.finished),
+                    counts_coverage: "complete",
+                    fresh_verifications: stats.freshVerifications,
+                    cache_hits: 0,
+                  };
             session.emit(
               OrbitEvent.blockVerification,
               context,
@@ -356,21 +392,8 @@ export class OrbitTelemetry {
                 block_root: input.blockRootHex,
                 cl_processing: clProcessing,
                 closed: {at, cause: result === "unknown" ? "interrupted" : "resolved"},
-                outcome: result,
-                reason:
-                  outcome === "interrupted"
-                    ? "cancelled"
-                    : skipped
-                      ? "early_gate"
-                      : invalid
-                        ? "invalid_signature"
-                        : "none",
-                started: skipped ? NOT_REACHED : valid ? clock(stats.started) : NOT_EXPOSED,
-                finished: skipped ? NOT_REACHED : valid ? clock(stats.finished) : NOT_EXPOSED,
                 input_signatures: count ?? NOT_EXPOSED,
-                counts_coverage: skipped ? "not_reached" : valid ? "complete" : "partial",
-                fresh_verifications: skipped ? NOT_REACHED : valid ? stats.freshVerifications : NOT_EXPOSED,
-                cache_hits: skipped ? NOT_REACHED : 0,
+                ...phase,
               },
               at
             );

@@ -335,7 +335,7 @@ describe("Orbit beacon node events", () => {
     });
   });
 
-  it("links only the causal CL attempt and times ordinary XMSS by the native stats before a later state root failure", async () => {
+  it("links only the causal CL attempt and takes the signature phase of a block attempt from the native stats", async () => {
     const chain = getMockedBeaconChain({config});
     Object.defineProperty(chain, "serializedCache", {value: new SerializedCache()});
     const block = ssz.izar.SignedBeaconBlock.defaultValue();
@@ -393,84 +393,140 @@ describe("Orbit beacon node events", () => {
       started: session.pointAt(started.wallNs, started.monotonicNs),
       finished: session.pointAt(finished.wallNs, finished.monotonicNs),
     });
-    transition.mockImplementationOnce(() => {
-      throw Object.assign(Error("attestation.signature slot=0 validator_index=2"), {code: "InvalidSignature"});
-    });
-    await expect(run()).rejects.toMatchObject({type: {code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR}});
-    const retry = records.at(-1);
-    if (!retry) throw Error("Missing retry");
-    expect(retry.data).toMatchObject({
-      outcome: "invalid",
-      counts_coverage: "partial",
-      fresh_verifications: {missing: "not_exposed"},
-      cache_hits: 0,
-    });
-    expect(retry.data.attempt).not.toEqual(first?.data.attempt);
-    expect(toLogAttributes(retry)["error.type"]).toBe("invalid_signature");
-    transition.mockImplementationOnce(() => {
-      throw Object.assign(Error("proposer.signature"), {code: "InvalidSignature"});
-    });
-    await expect(run()).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
-    for (const code of [
-      "BidSlotMismatch",
-      "BlockProposerSlashed",
-      "InvalidProposerIndex",
-      "ParentExecutionRequestsRootMismatch",
-      "InvalidNextWithdrawalBuilderIndex",
-      "SelfBuildNonZeroSignature",
-      "InvalidVrfProof",
-      "InvalidSignatureCounts",
-      "InvalidProposerSlashingSignature",
-      "InvalidAttesterSlashingAttestationInvalid",
-      "AttestingSetNotFound",
-    ]) {
-      transition.mockImplementationOnce(() => {
-        throw Object.assign(Error(code), {code});
+    const fail = (error: Error, stats: AttestationSignatureStats, validSignatures = false) => {
+      transition.mockImplementationOnce((_input, options) => {
+        if (options.attestationSignatureStats) Object.assign(options.attestationSignatureStats, stats);
+        throw error;
       });
-      await expect(run(), code).rejects.toThrow();
-      expect(records.at(-1)?.data, code).toMatchObject({
-        outcome: "not_reached",
-        reason: "early_gate",
-        closed: {cause: "resolved"},
-        input_signatures: 2,
-        counts_coverage: "not_reached",
-        fresh_verifications: {missing: "not_reached"},
-        cache_hits: {missing: "not_reached"},
-      });
-    }
-    transition.mockImplementationOnce(() => {
-      throw Object.assign(Error("proposer_index=2"), {code: "PubkeyNotFound"});
-    });
-    await expect(run()).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", reason: "early_gate"});
-    transition.mockImplementationOnce(() => {
-      throw Object.assign(Error("validator_index=2"), {code: "PubkeyNotFound"});
-    });
-    await expect(run()).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({outcome: "unknown", closed: {cause: "interrupted"}});
-    transition.mockImplementationOnce((_input, options) => {
-      if (options.attestationSignatureStats) Object.assign(options.attestationSignatureStats, native);
-      throw Object.assign(Error("orbit cap"), {code: "TooManyOrbitAttestationSignatures"});
-    });
-    await expect(run()).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({outcome: "valid", fresh_verifications: 2});
-    transition.mockImplementationOnce(() => {
-      throw Object.assign(Error("orbit cap on trusted block"), {code: "TooManyOrbitAttestationSignatures"});
-    });
-    await expect(run(true)).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({outcome: "not_reached", counts_coverage: "not_reached"});
-    block.message.body.attestations = [];
-    native = {inputSignatures: 0, freshVerifications: 0, started: null, finished: null};
-    await expect(run()).rejects.toThrow();
-    expect(records.at(-1)?.data).toMatchObject({
+      return run(validSignatures);
+    };
+    const nativeError = (code: string, message = code): Error => Object.assign(Error(message), {code});
+    const afterFirst = {wallNs: started.wallNs + 1000n, monotonicNs: started.monotonicNs + 1000n};
+    const startedPoint = session.pointAt(started.wallNs, started.monotonicNs);
+    const passed = {
       outcome: "valid",
+      reason: "none",
+      closed: {cause: "resolved"},
+      started: startedPoint,
+      finished: session.pointAt(finished.wallNs, finished.monotonicNs),
+      counts_coverage: "complete",
+      fresh_verifications: 2,
+      cache_hits: 0,
+    };
+    const notReached = {
+      outcome: "not_reached",
+      reason: "early_gate",
+      closed: {cause: "resolved"},
+      started: {missing: "not_reached"},
+      finished: {missing: "not_reached"},
+      counts_coverage: "not_reached",
+      fresh_verifications: {missing: "not_reached"},
+      cache_hits: {missing: "not_reached"},
+    };
+    const failures: [string, Error, AttestationSignatureStats, Record<string, unknown>, string | undefined][] = [
+      [
+        "an invalid attestation signature",
+        nativeError("InvalidSignature", "attestation.signature slot=0 validator_index=1"),
+        {inputSignatures: 2, freshVerifications: 1, started, finished: afterFirst},
+        {
+          outcome: "invalid",
+          reason: "invalid_signature",
+          closed: {cause: "resolved"},
+          started: startedPoint,
+          finished: session.pointAt(afterFirst.wallNs, afterFirst.monotonicNs),
+          counts_coverage: "complete",
+          fresh_verifications: 1,
+          cache_hits: 0,
+        },
+        "invalid_signature",
+      ],
+      [
+        "a missing attester key",
+        nativeError("PubkeyNotFound", "validator_index=2"),
+        {inputSignatures: 2, freshVerifications: 1, started, finished: afterFirst},
+        {
+          outcome: "failed",
+          reason: "other",
+          closed: {cause: "resolved"},
+          started: startedPoint,
+          finished: {missing: "not_exposed"},
+          counts_coverage: "complete",
+          fresh_verifications: 1,
+          cache_hits: 0,
+        },
+        "other",
+      ],
+      ["the orbit cap", nativeError("TooManyOrbitAttestationSignatures"), native, passed, undefined],
+      ["a participation check", nativeError("InvalidAttestationSource"), native, passed, undefined],
+      ["a voluntary exit", nativeError("InvalidVoluntaryExit"), native, passed, undefined],
+      [
+        "the proposer signature",
+        nativeError("InvalidSignature", "proposer.signature"),
+        {inputSignatures: 0, freshVerifications: 0, started: null, finished: null},
+        notReached,
+        undefined,
+      ],
+      [
+        "the first attestation",
+        nativeError("InvalidAttestationSlotNotWithInInclusionWindow"),
+        {inputSignatures: 2, freshVerifications: 0, started: null, finished: null},
+        notReached,
+        undefined,
+      ],
+    ];
+    for (const [name, error, stats, expected, errorType] of failures) {
+      await expect(fail(error, stats), name).rejects.toMatchObject({
+        type: {code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR},
+      });
+      const record = records.at(-1);
+      if (!record) throw Error(`Missing record of ${name}`);
+      expect(record.data, name).toMatchObject({input_signatures: 2, ...expected});
+      expect(toLogAttributes(record)["error.type"], name).toBe(errorType);
+    }
+    const attempts = records.filter((r) => r.event_name === OrbitEvent.blockVerification).map((r) => r.data.attempt);
+    expect(new Set(attempts.map((a) => (a as {id: string}).id)).size).toBe(failures.length + 1);
+    await expect(fail(nativeError("TooManyOrbitAttestationSignatures"), native, true)).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({...notReached, input_signatures: 2});
+
+    block.message.body.attestations = [];
+    const empty = {inputSignatures: 0, freshVerifications: 0, started: null, finished: null};
+    for (const [code, message] of [
+      ["BidSlotMismatch"],
+      ["BlockProposerSlashed"],
+      ["InvalidProposerIndex"],
+      ["ParentExecutionRequestsRootMismatch"],
+      ["InvalidNextWithdrawalBuilderIndex"],
+      ["SelfBuildNonZeroSignature"],
+      ["InvalidVrfProof"],
+      ["InvalidSignatureCounts"],
+      ["InvalidProposerSlashingSignature"],
+      ["InvalidAttesterSlashingAttestationInvalid"],
+      ["AttestingSetNotFound"],
+      ["PubkeyNotFound", "proposer_index=2"],
+    ]) {
+      await expect(fail(nativeError(code, message), empty), code).rejects.toThrow();
+      expect(records.at(-1)?.data, code).toMatchObject({...notReached, input_signatures: 0});
+    }
+    await expect(fail(nativeError("InvalidVoluntaryExit"), empty)).rejects.toThrow();
+    expect(records.at(-1)?.data).toMatchObject({
+      outcome: "unknown",
+      reason: "none",
+      closed: {cause: "interrupted"},
+      started: {missing: "not_applicable"},
+      finished: {missing: "not_applicable"},
       input_signatures: 0,
       counts_coverage: "complete",
       fresh_verifications: 0,
       cache_hits: 0,
+    });
+    native = empty;
+    await expect(run()).rejects.toMatchObject({type: {code: BlockErrorCode.INVALID_STATE_ROOT}});
+    expect(records.at(-1)?.data).toMatchObject({
+      ...passed,
       started: {missing: "not_applicable"},
       finished: {missing: "not_applicable"},
+      input_signatures: 0,
+      fresh_verifications: 0,
     });
   });
 });
