@@ -1,6 +1,7 @@
 import type {Message} from "@libp2p/gossipsub";
 import {ForkName} from "@lodestar/params";
 import {Slot, SlotOptionalRoot} from "@lodestar/types";
+import type {ClockReading} from "../../chain/pq/telemetry/types.js";
 import {PeerIdStr} from "../../util/peerId.js";
 import {GossipTopic, GossipType} from "../gossip/index.js";
 
@@ -19,6 +20,8 @@ export type PendingGossipsubMessage = {
   clientVersion: string;
   seenTimestampSec: number;
   startProcessUnixSec: number | null;
+  /** Both clocks as gossipsub delivered it on the network thread, for a topic the telemetry measures */
+  telemetryReceived?: ClockReading;
   // specific properties for IndexedGossipQueueMinSize, for beacon_attestation topic only
   indexed?: string;
   queueAddedMs?: number;

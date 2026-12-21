@@ -8,6 +8,7 @@ import {VOTE_HOOKS} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
   ClEvent,
+  ClockReading,
   Closed,
   NOT_REACHED,
   Point,
@@ -207,12 +208,20 @@ export class VoteTelemetry {
   /**
    * A vote of this kind came from gossip. `slot` is read from the serialized bytes before this is
    * called, so an unsampled vote costs nothing more; `decode` runs for a sampled vote only, after
-   * the receipt is timed. `subnet` is the subnet of the topic the attestation came on.
+   * the receipt is timed. `subnet` is the subnet of the topic the attestation came on. `at` is when
+   * gossipsub delivered it, on the network thread; without it, now.
    */
-  voteReceived(topic: string, gossipId: string, slot: Slot, subnet: number | null, decode: () => DecodedVote): void {
+  voteReceived(
+    topic: string,
+    gossipId: string,
+    slot: Slot,
+    subnet: number | null,
+    decode: () => DecodedVote,
+    at?: ClockReading
+  ): void {
     this.session.guard("votes.received", () => {
       if (!this.isSampled(slot)) return;
-      const received = this.session.now();
+      const received = at === undefined ? this.session.now() : this.session.pointOf(at);
       const forkDigest = getForkDigestFromTopic(topic);
       if (forkDigest === null) {
         this.countLoss(ClEvent.objectReceived, "other");
@@ -453,8 +462,10 @@ function getVoteCoverage(kind: VoteKind): RecordData {
       ),
       receipt: hook(
         "available",
-        "NetworkProcessor.onPendingGossipsubMessage, on the main thread: when the network worker has handed the " +
-          "message over, after gossipsub's decompression and deduplication, before any gate, queue or decoding. " +
+        "Eth2Gossipsub.onGossipsubMessage, on the network thread, when gossipsub delivers the message after its " +
+          "decompression and deduplication: both clocks are read together there, before the yield to the event " +
+          "loop and the hop to the main thread. The record is made at NetworkProcessor.onPendingGossipsubMessage, " +
+          "on the main thread, before any gate, queue or decoding. " +
           "The slot is read from the serialized bytes to decide sampling; a sampled vote is then decoded and its " +
           "signed root computed synchronously at the hook, after the receipt is timed, bounded by the size of " +
           "one vote. A sampled vote whose slot, route or identity cannot be read is counted as an observation " +

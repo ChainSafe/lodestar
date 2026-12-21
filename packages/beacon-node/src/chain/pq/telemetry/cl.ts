@@ -22,6 +22,7 @@ import {
   ADMISSION_UNKNOWN,
   Admission,
   ClEvent,
+  ClockReading,
   Closed,
   Message,
   Missing,
@@ -203,10 +204,13 @@ export class ClTelemetry {
     return this.session.guard(hook, fn);
   }
 
-  /** A message of `kind` came from gossip, with the bytes the gossip handler will be given */
-  received(kind: ClObjectKind, topic: string, gossipId: string, data: Uint8Array): void {
+  /**
+   * A message of `kind` came from gossip, with the bytes the gossip handler will be given. `at` is
+   * when gossipsub delivered it, on the network thread; without it, now.
+   */
+  received(kind: ClObjectKind, topic: string, gossipId: string, data: Uint8Array, at?: ClockReading): void {
     this.guard("cl.received", () => {
-      const received = this.now();
+      const received = at === undefined ? this.now() : this.session.pointOf(at);
       const message = {topic, gossip_id: gossipId};
       const key = `${kind}:${topic}:${gossipId}`;
       const slot = Math.max(this.latestReceiptSlot, this.opts.getCurrentSlot());
@@ -1013,9 +1017,10 @@ function getCoverage(kind: ClObjectKind): RecordData {
       ),
       receipt: hook(
         "available",
-        "NetworkProcessor.onPendingGossipsubMessage, on the main thread: when the network worker has handed the " +
-          "message over, after gossipsub's decompression and deduplication, before any gate, queue or decoding. " +
-          "Every delivery begins an attempt there. " +
+        "Eth2Gossipsub.onGossipsubMessage, on the network thread, when gossipsub delivers the message after its " +
+          "decompression and deduplication: both clocks are read together there, before the yield to the event " +
+          "loop and the hop to the main thread. The record is made at NetworkProcessor.onPendingGossipsubMessage, " +
+          "on the main thread, before any gate, queue or decoding, where every delivery begins an attempt. " +
           "Blocks and envelopes from req/resp, the API and sync are not instrumented."
       ),
       decode: hook(

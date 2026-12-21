@@ -388,6 +388,19 @@ describe("ClTelemetry", () => {
     });
   });
 
+  it("times a receipt and begins its attempt by the clocks read where gossipsub delivered it", () => {
+    const bytes = new Uint8Array(100);
+    const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes, at);
+    cl.attempt(bytes)?.onGated("ignored", "other");
+    expectValid();
+    const [received] = dataOf(ClEvent.objectReceived);
+    expect(received.received).toEqual(session.pointOf(at));
+    expect(records[1].timestamp_unix_ns).toBe("1800000000123000000");
+    const [processed] = dataOf(ClEvent.objectProcessed);
+    expect(monoOf((processed.closed as {at: unknown}).at)).toBeGreaterThanOrEqual(monoOf(received.received));
+  });
+
   it("closes a message that is refused by how it was refused", () => {
     const refusals: [unknown, string, string][] = [
       [

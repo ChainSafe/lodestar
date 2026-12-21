@@ -96,6 +96,8 @@ export type Eth2GossipsubOpts = {
    * or ENR strings (e.g., "enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOo...")
    */
   directPeers?: string[];
+  /** The topics whose deliveries the telemetry times, on this thread as gossipsub hands them over */
+  telemetryReceiptTopics?: GossipType[];
 };
 
 export type ForkBoundaryLabel = string;
@@ -143,6 +145,7 @@ export class Eth2Gossipsub {
 
   // Internal caches
   private readonly gossipTopicCache: GossipTopicCache;
+  private readonly telemetryReceiptTopics: ReadonlySet<GossipType>;
 
   constructor(opts: Eth2GossipsubOpts, modules: Eth2GossipsubModules) {
     const {allowPublishToZeroPeers, gossipsubD, gossipsubDLow, gossipsubDHigh} = opts;
@@ -220,6 +223,7 @@ export class Eth2Gossipsub {
     this.events = events;
     this.libp2p = modules.libp2p;
     this.gossipTopicCache = gossipTopicCache;
+    this.telemetryReceiptTopics = new Set(opts.telemetryReceiptTopics);
 
     this.gossipsub.addEventListener("gossipsub:message", this.onGossipsubMessage.bind(this));
     this.events.on(NetworkEvent.gossipMessageValidationResult, this.onValidationResult.bind(this));
@@ -410,7 +414,11 @@ export class Eth2Gossipsub {
     const topic = this.gossipTopicCache.getTopic(msg.topic);
 
     // Get seenTimestamp before adding the message to the queue or add async delays
-    const seenTimestampSec = Date.now() / 1000;
+    const seenTimestampMs = Date.now();
+    const seenTimestampSec = seenTimestampMs / 1000;
+    const telemetryReceived = this.telemetryReceiptTopics.has(topic.type)
+      ? {unixMs: seenTimestampMs, hrtimeNs: process.hrtime.bigint()}
+      : undefined;
 
     const peerIdStr = propagationSource.toString();
     const clientAgent = this.peersData.getPeerKind(peerIdStr) ?? "Unknown";
@@ -427,6 +435,7 @@ export class Eth2Gossipsub {
         clientAgent,
         seenTimestampSec,
         startProcessUnixSec: null,
+        telemetryReceived,
       });
     };
 

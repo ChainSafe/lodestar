@@ -469,7 +469,8 @@ export class NetworkProcessor {
         topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
         message.msg.topic,
         message.msgId,
-        message.msg.data
+        message.msg.data,
+        message.telemetryReceived
       );
     }
     const {fork} = message.topic.boundary;
@@ -480,15 +481,22 @@ export class NetworkProcessor {
       if (slot === null) {
         telemetry.countReceiptLoss();
       } else {
-        telemetry.voteReceived(message.msg.topic, message.msgId, slot, subnet, () => {
-          const type = sszTypesFor(fork).SingleAttestation;
-          const value = type.deserialize(message.msg.data);
-          return {
-            kind: "single_attestation",
-            value,
-            signedVoteRoot: type.hashTreeRoot(value),
-          };
-        });
+        telemetry.voteReceived(
+          message.msg.topic,
+          message.msgId,
+          slot,
+          subnet,
+          () => {
+            const type = sszTypesFor(fork).SingleAttestation;
+            const value = type.deserialize(message.msg.data);
+            return {
+              kind: "single_attestation",
+              value,
+              signedVoteRoot: type.hashTreeRoot(value),
+            };
+          },
+          message.telemetryReceived
+        );
       }
     }
     if (this.fatalPeers.has(message.propagationSource)) {

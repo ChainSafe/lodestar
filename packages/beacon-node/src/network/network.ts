@@ -179,6 +179,10 @@ export class Network implements INetwork {
       opts: {
         ...opts,
         clAttnetSubscriptions: Boolean(chain.attestationTelemetry),
+        telemetryReceiptTopics: [
+          ...(chain.clTelemetry ? [GossipType.beacon_block, GossipType.execution_payload] : []),
+          ...(chain.attestationTelemetry ? [GossipType.beacon_attestation] : []),
+        ],
         peerStoreDir,
         metadataFile,
         metricsEnabled: Boolean(metrics),

@@ -33,6 +33,8 @@ export type DropReason = "queue_full" | "record_invalid" | "export_rejected" | "
 export const UNKNOWN_DEPLOYMENT_REF = "unknown";
 
 export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
+/** `Date.now()` and `process.hrtime.bigint()` read together, on whichever thread of the process observed the occurrence */
+export type ClockReading = {unixMs: number; hrtimeNs: bigint};
 export type Missing<R extends string> = {missing: R};
 export type Point = TimePoint | Missing<"not_reached" | "not_exposed" | "not_applicable">;
 export const NOT_EXPOSED: Point = {missing: "not_exposed"};

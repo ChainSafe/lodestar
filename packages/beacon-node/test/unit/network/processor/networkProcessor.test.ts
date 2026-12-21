@@ -13,9 +13,12 @@ import {IBeaconChain} from "../../../../src/chain/interface.js";
 import {
   ClEvent,
   ClTelemetry,
+  ClockReading,
   RecordData,
   TelemetryRecord,
   TelemetrySession,
+  VoteTelemetry,
+  allVoteSlotPositions,
 } from "../../../../src/chain/pq/telemetry/index.js";
 import {IBeaconDb} from "../../../../src/db/interface.js";
 import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
@@ -450,7 +453,8 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       fork: ForkName,
       data: Uint8Array,
       source = peerIdStr,
-      to: NetworkProcessor = processor
+      to: NetworkProcessor = processor,
+      telemetryReceived?: ClockReading
     ): void {
       (to as unknown as {events: NetworkEventBus}).events.emit(NetworkEvent.pendingGossipsubMessage, {
         topic: {type: topicType, boundary: {fork, epoch: GENESIS_EPOCH}},
@@ -461,6 +465,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
         clientVersion: "",
         seenTimestampSec: 0,
         startProcessUnixSec: null,
+        telemetryReceived,
       } as unknown as PendingGossipsubMessage);
     }
 
@@ -480,6 +485,38 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     function processed(): RecordData[] {
       return records.filter((record) => record.event_name === ClEvent.objectProcessed).map((record) => record.data);
     }
+
+    it("times the receipt of a block by the clocks of its delivery on the network thread", () => {
+      const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
+      deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, processor, at);
+      const received = records.find((record) => record.event_name === ClEvent.objectReceived);
+      expect(received?.data.received).toEqual(session.pointOf(at));
+    });
+
+    it("times the receipt of a vote by the clocks of its delivery on the network thread", () => {
+      const votes = new VoteTelemetry(
+        createBeaconConfig(config, Buffer.alloc(32)),
+        "single_attestation",
+        {slotsPerEpoch: 32, slotPositions: allVoteSlotPositions(32)},
+        {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
+        session
+      );
+      (chain as {attestationTelemetry: VoteTelemetry}).attestationTelemetry = votes;
+      const vote = ssz.izar.SingleAttestation.defaultValue();
+      vote.data.slot = clockSlot;
+      const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
+      deliver(
+        GossipType.beacon_attestation,
+        ForkName.izar,
+        ssz.izar.SingleAttestation.serialize(vote),
+        peerIdStr,
+        processor,
+        at
+      );
+      const received = records.find((record) => record.event_name === ClEvent.objectReceived);
+      expect(received?.context_id).toBe("cl-attestation-context-1");
+      expect(received?.data.received).toEqual(session.pointOf(at));
+    });
 
     it("closes the attempt of a message every gate before the queue ends", () => {
       const unreadable = block(0);

@@ -241,6 +241,15 @@ describe("VoteTelemetry", () => {
       expect(object.attester_index).toBe("42");
     });
 
+    it("times a receipt by the clocks read where gossipsub delivered it", () => {
+      const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
+      votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, () => getAttestationVote(10), at);
+      expectValid("cl-attestation-context-1");
+      const record = records.find((r) => r.event_name === ClEvent.objectReceived);
+      expect(record?.data.received).toEqual(session.pointOf(at));
+      expect(record?.timestamp_unix_ns).toBe("1800000000123000000");
+    });
+
     it("deduplicates within four receiver slots per route before decoding", () => {
       const decode = vi.fn(() => getAttestationVote(10));
       votes.voteReceived(ATTESTATION_TOPIC, GOSSIP_ID, 10, 3, decode);

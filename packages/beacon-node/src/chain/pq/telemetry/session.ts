@@ -3,6 +3,7 @@ import {Logger} from "@lodestar/utils";
 import {PqTelemetryMetrics, UNKNOWN_EVENT} from "./exporter.js";
 import {SESSION_HOOKS, TelemetryGuard, TelemetryHook} from "./guard.js";
 import {
+  ClockReading,
   DropReason,
   PqPublishObserver,
   PqTelemetryExporter,
@@ -76,6 +77,10 @@ export class TelemetrySession {
    */
   pointAt(wallNs: bigint, hrtimeNs: bigint): TimePoint {
     return {process_id: this.processId, unix_ns: String(wallNs), mono_ns: String(hrtimeNs - this.originMonoNs)};
+  }
+
+  pointOf(reading: ClockReading): TimePoint {
+    return this.pointAt(BigInt(reading.unixMs) * 1_000_000n, reading.hrtimeNs);
   }
 
   /** Claims one of the pending summaries the process may track at once. False when all are taken. */
