@@ -59,14 +59,9 @@ pub fn Inbox(comptime capacity: usize) type {
             return self.buffer[0..self.len];
         }
 
-        pub fn free(self: *const Self) usize {
+        pub fn fill(self: *Self, engine: *Engine, stream: StreamHandle) (StreamError || error{Overflow})!types.Read {
             assert(self.len <= capacity);
-            return capacity - self.len;
-        }
-
-        pub fn fill(self: *Self, engine: *Engine, stream: StreamHandle) StreamError!types.Read {
-            assert(self.len <= capacity);
-            if (self.len == capacity) return .{ .len = 0, .fin = false };
+            if (self.len == capacity) return error.Overflow;
             const read = try engine.read(stream, self.buffer[self.len..]);
             assert(read.len <= capacity - self.len);
             self.len += read.len;
@@ -83,9 +78,30 @@ pub fn Inbox(comptime capacity: usize) type {
         pub fn drop(self: *Self, count: usize) void {
             assert(count <= self.len);
             const kept = self.len - count;
-            std.mem.copyForwards(u8, self.buffer[0..kept], self.buffer[count..self.len]);
-            self.len -= count;
+            @memmove(self.buffer[0..kept], self.buffer[count..self.len]);
+            self.len = kept;
             assert(self.len <= capacity);
         }
     };
+}
+
+test "full inbox reports overflow without consuming pending stream bytes" {
+    const support = @import("quic/test_support.zig");
+    var pair: support.Pair = .{};
+    try pair.init(.{}, .{});
+    defer pair.deinit();
+    const handles = try support.connectPair(&pair);
+    const stream = try pair.client.openStream(handles.client);
+    try std.testing.expectEqual(@as(usize, 4), try pair.client.write(stream, "abcd", true));
+    try pair.pump();
+    var events: [8]Engine.Event = undefined;
+    const inbound = try support.expectStreamOpened(pair.events(&pair.server, &events)[0], handles.server);
+
+    var inbox: Inbox(3) = .{};
+    _ = try inbox.fill(&pair.server, inbound);
+    try std.testing.expectError(error.Overflow, inbox.fill(&pair.server, inbound));
+    try std.testing.expectEqualStrings("abc", inbox.slice());
+    inbox.drop(1);
+    _ = try inbox.fill(&pair.server, inbound);
+    try std.testing.expectEqualStrings("bcd", inbox.slice());
 }
