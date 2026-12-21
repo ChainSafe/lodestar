@@ -493,7 +493,7 @@ export function createLodestarMetrics(
         help: "Total count of pq measurement records made for export",
         labelNames: ["event"],
       }),
-      dropped: register.counter<{event: TelemetryEvent; reason: DropReason}>({
+      dropped: register.counter<{event: TelemetryEvent | "unknown"; reason: DropReason}>({
         name: "pq_measurement_dropped_total",
         help: "Total count of pq measurement records made and not delivered",
         labelNames: ["event", "reason"],

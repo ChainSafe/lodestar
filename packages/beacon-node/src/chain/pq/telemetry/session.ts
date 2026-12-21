@@ -1,6 +1,6 @@
 import {randomUUID} from "node:crypto";
 import {Logger} from "@lodestar/utils";
-import {PqTelemetryMetrics} from "./exporter.js";
+import {PqTelemetryMetrics, UNKNOWN_EVENT} from "./exporter.js";
 import {TelemetryGuard} from "./guard.js";
 import {
   DropReason,
@@ -14,7 +14,7 @@ import {
   TimePoint,
 } from "./types.js";
 
-const DROP_REASONS: DropReason[] = ["queue_full", "export_failed", "shutdown"];
+const DROP_REASONS: DropReason[] = ["queue_full", "export_rejected", "export_failed", "shutdown"];
 /** The pending summaries a process tracks at once, which the `cl` contract bounds and shares */
 const MAX_PENDING_SUMMARIES = 4096;
 
@@ -41,6 +41,7 @@ export class TelemetrySession {
     this.hooks = new TelemetryGuard(logger);
     this.exporter = createExporter(this.processId);
     metrics?.exportErrors.inc(0);
+    metrics?.dropped.inc({event: UNKNOWN_EVENT, reason: "export_rejected"}, 0);
   }
 
   /** Makes the counters of `events` read zero before the first of them is made */

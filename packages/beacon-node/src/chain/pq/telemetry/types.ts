@@ -25,7 +25,7 @@ export type TelemetryEvent = ClEvent | OrbitEvent;
 export type TelemetryFamily = "cl" | "cl-attestation" | "orbit";
 
 /** Why a record this process made is not delivered */
-export type DropReason = "queue_full" | "export_failed" | "shutdown";
+export type DropReason = "queue_full" | "export_rejected" | "export_failed" | "shutdown";
 
 export type TimePoint = {process_id: string; unix_ns: string; mono_ns: string};
 export type Missing<R extends string> = {missing: R};

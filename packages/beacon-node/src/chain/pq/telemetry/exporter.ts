@@ -1,6 +1,13 @@
 import {type AnyValueMap, SeverityNumber} from "@opentelemetry/api-logs";
-import {OTLPLogExporter as OtlpGrpcLogExporter} from "@opentelemetry/exporter-logs-otlp-grpc";
-import {OTLPLogExporter as OtlpHttpLogExporter} from "@opentelemetry/exporter-logs-otlp-proto";
+import {OTLPExporterBase} from "@opentelemetry/otlp-exporter-base";
+import {convertLegacyHttpOptions, createOtlpHttpExportDelegate} from "@opentelemetry/otlp-exporter-base/node-http";
+import {convertLegacyOtlpGrpcOptions, createOtlpGrpcExportDelegate} from "@opentelemetry/otlp-grpc-exporter-base";
+import {
+  type IExportLogsServiceResponse,
+  type ISerializer,
+  LogsExporterMetricsHelper,
+  ProtobufLogsSerializer,
+} from "@opentelemetry/otlp-transformer";
 import {resourceFromAttributes} from "@opentelemetry/resources";
 import {
   BatchLogRecordProcessor,
@@ -30,9 +37,12 @@ const MAX_PENDING_RECORDS = 8192;
 const SDK_QUEUE_SIZE = 2 * MAX_PENDING_RECORDS;
 const CLOSE_TIMEOUT_MS = 5000;
 
+/** The event a receiver's rejection is counted under when the records it may be of are of several events */
+export const UNKNOWN_EVENT = "unknown";
+
 export type PqTelemetryMetrics = {
   generated: {inc(labels: {event: TelemetryEvent}, value?: number): void};
-  dropped: {inc(labels: {event: TelemetryEvent; reason: DropReason}, value?: number): void};
+  dropped: {inc(labels: {event: TelemetryEvent | typeof UNKNOWN_EVENT; reason: DropReason}, value?: number): void};
   exportErrors: {inc(value?: number): void};
   /** Measurements lost before a record could be generated */
   observationLosses: {
@@ -134,12 +144,80 @@ export function toLogAttributes(record: TelemetryRecord): AnyValueMap {
   return attributes as AnyValueMap;
 }
 
+/** A logs exporter that keeps what the receiver answered to the call whose callback runs */
+export type AcknowledgingLogExporter = LogRecordExporter & {
+  /**
+   * Read in the callback of an export call, which the SDK runs right after decoding the response:
+   * the decoded response, the error decoding threw, or undefined for a call that got no body
+   */
+  takeResponse(): IExportLogsServiceResponse | Error | undefined;
+};
+
+/** The OTLP logs exporter of the SDK for `protocol`, with the serializer it decodes responses with wrapped to keep them */
+export function createOtlpLogExporter(protocol: OtlpProtocol): AcknowledgingLogExporter {
+  let response: IExportLogsServiceResponse | Error | undefined;
+  const serializer: ISerializer<ReadableLogRecord[], IExportLogsServiceResponse> = {
+    serializeRequest: (logs) => ProtobufLogsSerializer.serializeRequest(logs),
+    deserializeResponse: (data) => {
+      try {
+        response = ProtobufLogsSerializer.deserializeResponse(data);
+        return response;
+      } catch (e) {
+        response = e as Error;
+        throw e;
+      }
+    },
+  };
+  const exporter = new OTLPExporterBase(
+    protocol === "grpc"
+      ? createOtlpGrpcExportDelegate(
+          convertLegacyOtlpGrpcOptions({}, "LOGS"),
+          serializer,
+          "otlp_grpc_log_exporter",
+          LogsExporterMetricsHelper,
+          undefined,
+          "LogsExportService",
+          "/opentelemetry.proto.collector.logs.v1.LogsService/Export"
+        )
+      : createOtlpHttpExportDelegate(
+          convertLegacyHttpOptions({}, "LOGS", "v1/logs", {"Content-Type": "application/x-protobuf"}),
+          serializer,
+          "otlp_http_log_exporter",
+          LogsExporterMetricsHelper,
+          undefined
+        )
+  );
+  return {
+    export: (logs, done) => exporter.export(logs, done),
+    forceFlush: () => exporter.forceFlush(),
+    shutdown: () => exporter.shutdown(),
+    takeResponse: () => {
+      const taken = response;
+      response = undefined;
+      return taken;
+    },
+  };
+}
+
+/**
+ * The records a receiver rejected of a call it answered with success, as its `partial_success` tells,
+ * or null if the answer is not a valid acknowledgement of the `count` records sent
+ *
+ * https://github.com/open-telemetry/opentelemetry-proto/blob/v1.11.0/opentelemetry/proto/collector/logs/v1/logs_service.proto#L38-L69
+ */
+export function getRejectedCount(
+  response: IExportLogsServiceResponse | Error | undefined,
+  count: number
+): number | null {
+  if (response === undefined || response instanceof Error) return null;
+  const rejected = response.partialSuccess?.rejectedLogRecords ?? 0;
+  return Number.isSafeInteger(rejected) && rejected >= 0 && rejected <= count ? rejected : null;
+}
+
 /**
  * Exports records as OTLP logs, in batches and off the path of a duty: a record that the queue has
- * no room for, or that a failed export call held, is dropped and counted.
- *
- * A collector's partial rejection of a batch is not surfaced by the exporters of the SDK, so it is
- * not counted: only an export call that fails as a whole is.
+ * no room for, that a failed export call held or that the receiver rejected is dropped and counted.
+ * One failed call is one call to the exporter of the SDK, whose network retries are not seen.
  */
 export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private readonly provider: LoggerProvider;
@@ -151,7 +229,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     processId: string,
     private readonly metrics: PqTelemetryMetrics | null,
     private readonly logger: Logger,
-    exporter: LogRecordExporter = env.protocol === "grpc" ? new OtlpGrpcLogExporter() : new OtlpHttpLogExporter()
+    exporter: AcknowledgingLogExporter = createOtlpLogExporter(env.protocol)
   ) {
     this.provider = new LoggerProvider({
       resource: resourceFromAttributes({
@@ -207,24 +285,35 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     }
   }
 
-  private drop(event: TelemetryEvent, reason: DropReason): void {
-    this.metrics?.dropped.inc({event, reason});
+  private drop(event: TelemetryEvent | typeof UNKNOWN_EVENT, reason: DropReason, count = 1): void {
+    this.metrics?.dropped.inc({event, reason}, count);
   }
 
-  private counting(exporter: LogRecordExporter): LogRecordExporter {
+  private counting(exporter: AcknowledgingLogExporter): LogRecordExporter {
     return {
       export: (logs: ReadableLogRecord[], resultCallback) => {
         let settled = false;
         const finish: typeof resultCallback = (result) => {
           if (settled) return;
           settled = true;
+          const response = exporter.takeResponse();
           this.pending -= logs.length;
           resultCallback(result);
           // 0 is success
-          if (result.code !== 0) {
+          const rejected = result.code === 0 ? getRejectedCount(response, logs.length) : null;
+          if (rejected === null) {
             this.metrics?.exportErrors.inc();
             for (const log of logs) this.drop(log.eventName as TelemetryEvent, "export_failed");
-            this.logger.debug("Failed to export pq telemetry", {records: logs.length}, result.error);
+            this.logger.debug(
+              "Failed to export pq telemetry",
+              {records: logs.length},
+              result.error ?? (response instanceof Error ? response : Error("Invalid acknowledgement"))
+            );
+          } else if (rejected > 0) {
+            const event = logs.every((log) => log.eventName === logs[0].eventName)
+              ? (logs[0].eventName as TelemetryEvent)
+              : UNKNOWN_EVENT;
+            this.drop(event, "export_rejected", rejected);
           }
         };
         try {
