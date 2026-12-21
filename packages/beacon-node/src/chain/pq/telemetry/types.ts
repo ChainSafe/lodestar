@@ -2,6 +2,8 @@ export const SCHEMA_VERSION = "eth.telemetry/0.6";
 
 export enum OrbitEvent {
   context = "eth.orbit.context",
+  dutyScheduled = "eth.orbit.duty_scheduled",
+  dutyCompleted = "eth.orbit.duty_completed",
   proposalAttempt = "eth.orbit.proposal_attempt",
   blockVerification = "eth.orbit.block_verification",
 }

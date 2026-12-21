@@ -54,11 +54,19 @@ export const ORBIT_HOOKS = [
   "orbit.verification",
   "orbit.verification.close",
 ] as const;
+export const ORBIT_DUTY_HOOKS = [
+  "orbit.duty.discovered",
+  "orbit.duty.removed",
+  "orbit.duty.proposal",
+  "orbit.duty.expire",
+  "orbit.duty.shutdown",
+] as const;
 export type TelemetryHook =
   | (typeof SESSION_HOOKS)[number]
   | (typeof CL_HOOKS)[number]
   | (typeof VOTE_HOOKS)[number]
-  | (typeof ORBIT_HOOKS)[number];
+  | (typeof ORBIT_HOOKS)[number]
+  | (typeof ORBIT_DUTY_HOOKS)[number];
 
 /** Instrumentation failures cannot block imports or publication. */
 export class TelemetryGuard<Hook extends string = string> {

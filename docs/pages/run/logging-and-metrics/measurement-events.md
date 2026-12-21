@@ -4,7 +4,7 @@ title: Measurement Events
 
 # Measurement Events
 
-The beacon node can export the measurement events of the [PQ measurement contract](https://github.com/ethDreamer/pq-measurement-spec/tree/fbd01887e8869c4a4c8415082b25b15324648a5e) as OTLP logs. It is the only Lodestar process that emits them: the validator client emits none.
+The beacon node and the validator client can export the measurement events of the [PQ measurement contract](https://github.com/ethDreamer/pq-measurement-spec/tree/fbd01887e8869c4a4c8415082b25b15324648a5e) as OTLP logs. The validator client emits only the proposal duties of the `orbit` family.
 
 ## Enabling events
 
@@ -20,6 +20,20 @@ lodestar beacon --metrics --telemetry-events=cl,orbit --telemetry-deployment-ref
 - `--telemetry-attestation-slots` limits `cl-attestation` to the given slot positions of each epoch.
 
 Enabling events does not enable tracing or the export of ordinary logs.
+
+### Validator client
+
+```bash
+OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://otel-collector:4317 \
+OTEL_RESOURCE_ATTRIBUTES=eth.node.id=lodestar-1 \
+lodestar validator --metrics --telemetry-events=orbit --telemetry-deployment-ref=orb-devnet-1/nodes.json
+```
+
+- `--telemetry-events` takes `orbit` only, given once: `eth.orbit.duty_scheduled` and `eth.orbit.duty_completed` for the block proposal duties of Izar slots the validator client schedules. The beacon node emits the packing and verification events of the family, and no duties. `orbit` is ignored with a warning on a network that schedules no Izar fork.
+- `eth.node.id` is the one of its beacon node. The validator client has a `service.instance.id` and an event sequence of its own.
+- `--metrics` is required: its health metrics are on its own metrics endpoint, which the deployment collects beside the one of the beacon node.
+- `--telemetry-deployment-ref` is the `deployment_ref` of its contexts, as for the beacon node.
+- The beacon node returns success for a block it already knows without publishing it, and can return an error after it published the block over gossip. A duty is `published` when the beacon node acknowledged its block, with no publication attempt, CL publication or invocation time exposed.
 
 ## Exporter configuration
 
@@ -45,9 +59,9 @@ The standard variables configure it. A signal-specific `OTEL_EXPORTER_OTLP_LOGS_
 | `..._TIMEOUT`                                                 | Milliseconds of one export call, a positive integer, 10000 by default.                                              |
 | `..._CERTIFICATE`, `..._CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | Readable PEM files, for an `https` endpoint only. The client certificate and key are given together.                |
 | `OTEL_RESOURCE_ATTRIBUTES`                                    | Must hold `eth.node.id`. Other attributes are kept as resource attributes.                                          |
-| `OTEL_SERVICE_NAME`                                           | `service.name`, `lodestar-bn` by default.                                                                           |
+| `OTEL_SERVICE_NAME`                                           | `service.name`, `lodestar-bn` or `lodestar-vc` by default.                                                          |
 
-`service.instance.id` is a UUID made at every start of the node, the `process_id` of its events. A `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` is ignored with a warning. The node logs it at startup, with the node id and the families, in the `Exporting telemetry events` line, which maps each process lifetime to its metrics target.
+`service.instance.id` is a UUID made at every start of the process, the `process_id` of its events. A `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` is ignored with a warning. The process logs it at startup, with the node id and the families, in the `Exporting telemetry events` line, which maps each process lifetime to its metrics target.
 
 Records are exported in the instrumentation scope `lodestar-pq-telemetry`, version `6`, with their event name as `EventName` and as display body, severity `INFO` and their source time as timestamp. Warnings and errors of the SDK are logged as warnings, with header values and endpoint credentials redacted.
 

@@ -93,6 +93,9 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "metrics.port"?: number;
     "metrics.address"?: string;
 
+    telemetryEvents?: string;
+    telemetryDeploymentRef?: string;
+
     "monitoring.endpoint"?: string;
     "monitoring.interval"?: number;
     "monitoring.initialDelay"?: number;
@@ -469,6 +472,22 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description: "Listen address for the Prometheus metrics HTTP server",
     defaultDescription: String(validatorMetricsDefaultOptions.address),
     group: "metrics",
+  },
+
+  // Telemetry
+
+  telemetryEvents: {
+    type: "string",
+    description:
+      "Export a comma-separated list of measurement profiles over OTLP logs. Use `orbit` for the block proposal duties of Izar slots. Requires `--metrics` and `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`, the same as the beacon node's",
+    group: "telemetry",
+  },
+
+  telemetryDeploymentRef: {
+    type: "string",
+    description:
+      "The operator's reference to the deployment mapping, at most 256 characters, that the context of every telemetry event family names as `deployment_ref`. Without it, `unknown`",
+    group: "telemetry",
   },
 
   // Monitoring

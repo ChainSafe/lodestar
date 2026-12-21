@@ -1,17 +1,18 @@
 import {Mocked, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
-import {routes} from "@lodestar/api";
+import {HttpStatusCode, routes} from "@lodestar/api";
 import {ChainForkConfig, createChainForkConfig} from "@lodestar/config";
 import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
 import {ProducedBlockSource, ssz} from "@lodestar/types";
-import {fromHex, sleep} from "@lodestar/utils";
+import {fromHex, sleep, toRootHex} from "@lodestar/utils";
 import {BlockProposingService} from "../../../src/services/block.js";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
+import {ProposalDutyObserver} from "../../../src/services/proposalDutyObserver.js";
 import {ValidatorStore} from "../../../src/services/validatorStore.js";
-import {getApiClientStub, mockApiResponse} from "../../utils/apiStub.js";
+import {getApiClientStub, mockApiErrorResponse, mockApiResponse} from "../../utils/apiStub.js";
 import {ClockMock} from "../../utils/clock.js";
 import {loggerVc} from "../../utils/logger.js";
 import {ZERO_HASH_HEX} from "../../utils/types.js";
@@ -501,5 +502,113 @@ describe("BlockDutiesService", () => {
         expect(validatorStore.signExecutionPayloadEnvelope).toHaveBeenCalledTimes(envelopeSigned ? 1 : 0);
       }
     );
+  });
+
+  describe("proposal duty observer", () => {
+    const gloasConfig = createChainForkConfig({...mainnetConfig, GLOAS_FORK_EPOCH: 0});
+    const block = ssz.gloas.BeaconBlock.defaultValue();
+    block.body.signedExecutionPayloadBid.message.builderIndex = 1;
+    const blockRoot = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block));
+    const produced = {
+      data: block,
+      meta: {
+        version: ForkName.gloas,
+        executionPayloadValue: 1n,
+        consensusBlockValue: 1n,
+        executionPayloadIncluded: false,
+      },
+    };
+    const before = ["onProposal", "reached signing", "reached construction"];
+    const toPublication = [...before, "reached selection", "reached signing", `publishing ${blockRoot}`];
+
+    beforeEach(() => {
+      validatorStore.signRandao.mockResolvedValue(block.body.randaoReveal);
+      validatorStore.signBlock.mockResolvedValue(ssz.gloas.SignedBeaconBlock.defaultValue());
+      validatorStore.getBuilderSelectionParams.mockReturnValue({
+        selection: routes.validator.BuilderSelection.MaxProfit,
+        boostFactor: 100n,
+      });
+      validatorStore.getBuilderMinBid.mockReturnValue(0n);
+      validatorStore.getResolvedBuilderEntries.mockReturnValue([]);
+      validatorStore.getFeeRecipient.mockReturnValue(`0x${"cc".repeat(20)}`);
+      validatorStore.shouldCheckFeeRecipient.mockReturnValue(false);
+      api.validator.produceBlockV4.mockResolvedValue(mockApiResponse(produced));
+      api.beacon.publishBlockV2.mockResolvedValue(mockApiResponse({}));
+    });
+
+    it.each<[string, () => void, string[]]>([
+      ["publishes", () => {}, [...toPublication, "published"]],
+      [
+        "fails to produce",
+        () => api.validator.produceBlockV4.mockRejectedValue(Error("produce")),
+        [...before, "failed"],
+      ],
+      [
+        "fails the beacon node's production",
+        () => api.validator.produceBlockV4.mockReturnValue(mockApiErrorResponse(HttpStatusCode.INTERNAL_SERVER_ERROR)),
+        [...before, "failed"],
+      ],
+      [
+        "fails the selection of a builder bid it may not use",
+        () =>
+          validatorStore.getBuilderSelectionParams.mockReturnValue({
+            selection: routes.validator.BuilderSelection.ExecutionOnly,
+            boostFactor: 0n,
+          }),
+        [...before, "reached selection", "failed"],
+      ],
+      [
+        "fails to sign",
+        () => validatorStore.signBlock.mockRejectedValue(Error("sign")),
+        [...before, "reached selection", "reached signing", "failed"],
+      ],
+      [
+        "fails the publication",
+        () => api.beacon.publishBlockV2.mockReturnValue(mockApiErrorResponse(HttpStatusCode.BAD_REQUEST)),
+        [...toPublication, "failed"],
+      ],
+    ])("tells it of a proposal that %s", async (_, arrange, expected) => {
+      arrange();
+      const calls: string[] = [];
+      const observer: ProposalDutyObserver = {
+        onProposerDuties: () => {},
+        onDutiesRemoved: () => {},
+        onProposal: (slot, pubkey) => {
+          calls.push("onProposal");
+          expect([slot, pubkey]).toEqual([1, toHexString(pubkeys[0])]);
+          return {
+            reached: (step) => calls.push(`reached ${step}`),
+            publishing: (root) => calls.push(`publishing ${root}`),
+            published: () => calls.push("published"),
+            failed: () => calls.push("failed"),
+          };
+        },
+      };
+      const clock = new ClockMock();
+      const duties = new BlockDutiesService(
+        gloasConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeaderTracker,
+        null
+      );
+      const service = new BlockProposingService(
+        gloasConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        duties,
+        null,
+        {broadcastValidation: routes.beacon.BroadcastValidation.consensus, blindedLocal: false, payloadLocal: true},
+        observer
+      );
+      service["dutiesService"]["notifyBlockProductionFn"](1, [pubkeys[0]]);
+      await sleep(20, controller.signal);
+
+      expect(calls).toEqual(expected);
+    });
   });
 });

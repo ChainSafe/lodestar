@@ -19,6 +19,7 @@ import {
   type ReadableLogRecord,
 } from "@opentelemetry/sdk-logs";
 import {Logger} from "@lodestar/utils";
+import type {RegistryMetricCreator} from "../../../metrics/utils/registryMetricCreator.js";
 import type {TelemetryHook} from "./guard.js";
 import {
   ClEvent,
@@ -60,6 +61,41 @@ export type PqTelemetryMetrics = {
   };
 };
 
+/** Named as the pq measurement contract recommends, for the reports of every client to read */
+export function createPqTelemetryMetrics(register: RegistryMetricCreator): PqTelemetryMetrics {
+  return {
+    generated: register.counter<{event: TelemetryEvent}>({
+      name: "pq_measurement_generated_total",
+      help: "Total count of pq measurement records made for export",
+      labelNames: ["event"],
+    }),
+    dropped: register.counter<{event: TelemetryEvent | "unknown"; reason: DropReason}>({
+      name: "pq_measurement_dropped_total",
+      help: "Total count of pq measurement records made and not delivered",
+      labelNames: ["event", "reason"],
+    }),
+    exportErrors: register.counter({
+      name: "pq_measurement_export_errors_total",
+      help: "Total count of failed calls to export pq measurement records",
+    }),
+    rejectedSubmissions: register.counter<{event: TelemetryEvent | "unknown"}>({
+      name: "pq_measurement_export_rejected_submissions_total",
+      help: "Total count of pq measurement record submissions a receiver rejected in a partial acknowledgement, announcements of a context again included. Overlaps pq_measurement_dropped_total",
+      labelNames: ["event"],
+    }),
+    hookFailures: register.counter<{hook: TelemetryHook}>({
+      name: "pq_measurement_hook_failures_total",
+      help: "Total count of exceptions a pq measurement hook threw, each losing what the hook was observing",
+      labelNames: ["hook"],
+    }),
+    observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
+      name: "pq_measurement_observation_losses_total",
+      help: "Total count of observations lost before a measurement record was made of them: gossip messages, receipts, publications and subscription records",
+      labelNames: ["event", "reason"],
+    }),
+  };
+}
+
 export type OtlpProtocol = "grpc" | "http/protobuf";
 
 export type OtlpEnv = {
@@ -86,7 +122,7 @@ function getOtlpSetting(env: NodeJS.ProcessEnv, setting: string): {name: string;
  * checked here: an empty variable is unset, and a value the exporter would ignore or could not use
  * throws.
  */
-export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
+export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env, defaultServiceName = "lodestar-bn"): OtlpEnv {
   const protocol = getOtlpSetting(env, "PROTOCOL")?.value ?? "grpc";
   if (protocol !== "grpc" && protocol !== "http/protobuf") {
     throw Error(`Unsupported OTLP logs protocol ${protocol}: use grpc or http/protobuf`);
@@ -176,7 +212,7 @@ export function readOtlpEnv(env: NodeJS.ProcessEnv = process.env): OtlpEnv {
   }
 
   // As the OpenTelemetry SDKs resolve it: OTEL_SERVICE_NAME wins over a service.name resource attribute
-  const serviceName = env.OTEL_SERVICE_NAME?.trim() || resourceAttributes["service.name"]?.trim() || "lodestar-bn";
+  const serviceName = env.OTEL_SERVICE_NAME?.trim() || resourceAttributes["service.name"]?.trim() || defaultServiceName;
   return {nodeId, serviceName, protocol, resourceAttributes, secrets: secrets.filter((secret) => secret !== "")};
 }
 
@@ -229,6 +265,9 @@ export function getErrorType({event_name, data}: TelemetryRecord): string | null
       break;
     case ClEvent.objectPublication:
       checks = [[data.result, "outcome", ["failed"], "reason"]];
+      break;
+    case OrbitEvent.dutyCompleted:
+      checks = [[data, "outcome", ["failed", "missed_deadline"], "reason"]];
       break;
     case OrbitEvent.proposalAttempt:
       checks = [[data, "outcome", ["failed"], "reason"]];

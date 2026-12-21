@@ -94,31 +94,31 @@ export type OrbitVerification = {
   discard(): void;
 };
 
-/** Beacon-node hooks of https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887/spec/orbit.md */
-export class OrbitTelemetry {
+export type OrbitContextOpts = Pick<ClTelemetryOpts, "deploymentRef" | "clientCommit" | "genesisTime">;
+type OrbitHook = {status: "available" | "not_exposed" | "not_applicable"; description: string};
+/** What the hooks of a process observe, and where */
+export type OrbitHooks = {duty: OrbitHook; packing: OrbitHook; verification: OrbitHook};
+
+/** The contexts of the orbit family a process emits, one for each fork its records are of */
+export class OrbitContexts {
   private readonly contexts = new Map<string, TelemetryRecord>();
-  private readonly open = new Set<() => void>();
 
   constructor(
     private readonly config: BeaconConfig,
-    private readonly opts: ClTelemetryOpts,
-    private readonly session: TelemetrySession
+    private readonly opts: OrbitContextOpts,
+    private readonly session: TelemetrySession,
+    private readonly hooks: OrbitHooks
   ) {
-    session.registerEvents(Object.values(OrbitEvent));
-    session.registerHooks(ORBIT_HOOKS);
-    for (const [event, reason] of OBSERVATION_LOSSES) session.metrics?.observationLosses.inc({event, reason}, 0);
-    this.context(computeStartSlotAtEpoch(config.IZAR_FORK_EPOCH));
+    this.get(computeStartSlotAtEpoch(config.IZAR_FORK_EPOCH));
     const announce = setInterval(() => {
       for (const context of this.contexts.values()) session.reannounce(context);
     }, CONTEXT_ANNOUNCE_INTERVAL_MS);
     announce.unref();
-    session.onClose(() => {
-      clearInterval(announce);
-      for (const close of this.open) close();
-    });
+    session.onClose(() => clearInterval(announce));
   }
 
-  private context(slot: Slot): string {
+  /** The id of the context of the fork of `slot`, which is established the first time */
+  get(slot: Slot): string {
     const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
     const digest = toHex(this.config.forkBoundary2ForkDigest(boundary));
     const id = `orbit-context-${digest}`;
@@ -142,22 +142,7 @@ export class OrbitTelemetry {
             monotonic_resolution_ns: "1",
             monotonic_origin: "process.hrtime.bigint() at telemetry session start",
           },
-          hooks: {
-            duty: {
-              status: "not_applicable",
-              description: "The validator client owns proposal duties. The BN receives no duty reference.",
-            },
-            packing: {
-              status: "available",
-              description:
-                "One attempt per chain.produceBlock call of produceBlockV4: the build of the local engine payload, and the build of the best bid once one arrives. Both carry the one packing of produceCommonBlockBody they share, as it stands when the build closes. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The signature cap stops examination early. A build closes, selected or not, when produceBlockWrapper has assembled its candidate and its root, when it fails, or after two slots.",
-            },
-            verification: {
-              status: "available",
-              description:
-                "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline without a result cache. No phase clocks or partial fresh count exposed. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
-            },
-          },
+          hooks: this.hooks,
           signature_limits: {
             total: MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
             orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
@@ -171,11 +156,46 @@ export class OrbitTelemetry {
     }
     return id;
   }
+}
+
+/** Beacon-node hooks of https://github.com/ethDreamer/pq-measurement-spec/blob/fbd01887/spec/orbit.md */
+export class OrbitTelemetry {
+  private readonly contexts: OrbitContexts;
+  private readonly open = new Set<() => void>();
+
+  constructor(
+    config: BeaconConfig,
+    private readonly opts: ClTelemetryOpts,
+    private readonly session: TelemetrySession
+  ) {
+    session.registerEvents([OrbitEvent.context, OrbitEvent.proposalAttempt, OrbitEvent.blockVerification]);
+    session.registerHooks(ORBIT_HOOKS);
+    for (const [event, reason] of OBSERVATION_LOSSES) session.metrics?.observationLosses.inc({event, reason}, 0);
+    this.contexts = new OrbitContexts(config, opts, session, {
+      duty: {
+        status: "not_applicable",
+        description: "The validator client owns proposal duties. The BN receives no duty reference.",
+      },
+      packing: {
+        status: "available",
+        description:
+          "One attempt per chain.produceBlock call of produceBlockV4: the build of the local engine payload, and the build of the best bid once one arrives. Both carry the one packing of produceCommonBlockBody they share, as it stands when the build closes. The head supplies the proposer index if the production state is unavailable. Timing includes the synchronous IzarAttestationPool.getAttestationsForBlock and its metrics timer. Entry fixes the view. Candidates count as eligible after the committee and participation checks, before the orbit cap excludes them. The signature cap stops examination early. A build closes, selected or not, when produceBlockWrapper has assembled its candidate and its root, when it fails, or after two slots.",
+      },
+      verification: {
+        status: "available",
+        description:
+          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline without a result cache. No phase clocks or partial fresh count exposed. Close at transition return before state-root checks, early gate or interruption. Other native failures can obscure the phase result. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
+      },
+    });
+    session.onClose(() => {
+      for (const close of this.open) close();
+    });
+  }
 
   proposal(slot: Slot, parentRoot: RootHex, getHeadProposer: () => ValidatorIndex): OrbitProposal | undefined {
     const session = this.session;
     return session.guard("orbit.proposal", () => {
-      const context = this.context(slot);
+      const context = this.contexts.get(slot);
       // After an epoch boundary the head can no longer look up the previous slot's proposer.
       let proposerIndex = session.guard("orbit.proposal.headProposer", getHeadProposer);
       let packing: RecordData = {
@@ -287,7 +307,7 @@ export class OrbitTelemetry {
     for (const input of inputs) {
       session.guard("orbit.verification", () => {
         if (!isForkPostIzar(input.forkName) || !input.hasBlock() || attempts.has(input)) return;
-        const context = this.context(input.slot);
+        const context = this.contexts.get(input.slot);
         const attempt = session.newRef("orbit-verification");
         const clProcessing = cl === null ? NOT_APPLICABLE : (clAttempts?.get(input) ?? NOT_EXPOSED);
         if (!session.takeSummarySlot()) {

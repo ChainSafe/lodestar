@@ -463,4 +463,40 @@ describe("BlockDutiesService", () => {
       1: {dependentRoot: ZERO_HASH_HEX, data: dutiesRemoved},
     });
   });
+
+  it("tells its proposal duty observer of each fetch of the duties it acts on, and of a removed key", async () => {
+    const duties: routes.validator.ProposerDutyList = [
+      {slot: 1, validatorIndex: 0, pubkey: pubkeys[0]},
+      {slot: 2, validatorIndex: 1, pubkey: pubkeys[1]},
+    ];
+    const dependentRoot = toHex(Buffer.alloc(32, 1));
+    api.validator.getProposerDuties.mockResolvedValue(
+      mockApiResponse({data: duties, meta: {dependentRoot, executionOptimistic: false}})
+    );
+    // Not doppelganger safe, so not acted on
+    vi.spyOn(validatorStore, "isDoppelgangerSafe").mockImplementation((pubkey) => pubkey !== toHex(pubkeys[1]));
+    const observer = {onProposerDuties: vi.fn(), onDutiesRemoved: vi.fn(), onProposal: vi.fn()};
+    const clock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      preFuluConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      null,
+      observer
+    );
+    const notifyBlockProductionFn = vi.fn(() => expect(observer.onProposerDuties).toHaveBeenCalled());
+    dutiesService.setNotifyBlockProductionFn(notifyBlockProductionFn);
+
+    await clock.tickSlotFns(1, controller.signal);
+    await clock.tickEpochFns(0, controller.signal);
+    dutiesService.removeDutiesForKey(toHex(pubkeys[0]));
+
+    // Before the proposers of the slot are notified
+    expect(notifyBlockProductionFn).toHaveBeenCalledOnce();
+    expect(observer.onProposerDuties).toHaveBeenCalledExactlyOnceWith(0, dependentRoot, [duties[0]]);
+    expect(observer.onDutiesRemoved).toHaveBeenCalledExactlyOnceWith(toHex(pubkeys[0]));
+  });
 });

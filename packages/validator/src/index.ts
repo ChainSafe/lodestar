@@ -3,6 +3,12 @@ export {waitForGenesis} from "./genesis.js";
 export {type Metrics, getMetrics} from "./metrics.js";
 export * from "./repositories/index.js";
 export type {
+  CreateProposalDutyObserver,
+  ProposalDutyObserver,
+  ProposalObserver,
+  ProposalStep,
+} from "./services/proposalDutyObserver.js";
+export type {
   ProposerConfig,
   Signer,
   SignerLocal,

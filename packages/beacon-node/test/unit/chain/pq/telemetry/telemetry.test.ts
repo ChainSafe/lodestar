@@ -156,6 +156,13 @@ describe("readOtlpEnv", () => {
     ).toBe("bn");
   });
 
+  it("names the service of a process by its role without a configured name", () => {
+    expect(readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=vc-1"}, "lodestar-vc").serviceName).toBe("lodestar-vc");
+    expect(
+      readOtlpEnv({OTEL_RESOURCE_ATTRIBUTES: "eth.node.id=vc-1", OTEL_SERVICE_NAME: "vc"}, "lodestar-vc")
+    ).toMatchObject({serviceName: "vc"});
+  });
+
   it("refuses a configuration it cannot export with", () => {
     expect(() => readOtlpEnv({})).toThrow("eth.node.id");
     expect(() =>

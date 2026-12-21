@@ -29,6 +29,7 @@ import {ValidatorEventEmitter} from "./services/emitter.js";
 import {ExternalSignerOptions, pollExternalSignerPubkeys} from "./services/externalSignerSync.js";
 import {IndicesService} from "./services/indices.js";
 import {pollBuilderValidatorRegistration, pollPrepareBeaconProposer} from "./services/prepareBeaconProposer.js";
+import {CreateProposalDutyObserver} from "./services/proposalDutyObserver.js";
 import {ProposalPreferencesService} from "./services/proposalPreferences.js";
 import {PtcService} from "./services/ptc.js";
 import {SyncCommitteeService} from "./services/syncCommittee.js";
@@ -89,6 +90,7 @@ export type ValidatorOptions = {
   payloadLocal?: boolean;
   externalSigner?: ExternalSignerOptions;
   clock?: ClockOptions;
+  createProposalDutyObserver?: CreateProposalDutyObserver;
 };
 
 // TODO: Extend the timeout, and let it be customizable
@@ -259,6 +261,7 @@ export class Validator {
     const chainHeaderTracker = new ChainHeaderTracker(config, logger, api, emitter);
     const syncingStatusTracker = new SyncingStatusTracker(logger, api, clock, metrics);
 
+    const proposalDutyObserver = opts.createProposalDutyObserver?.(config, clock) ?? null;
     const blockDutiesService = new BlockDutiesService(
       config,
       loggerVc,
@@ -266,7 +269,8 @@ export class Validator {
       clock,
       validatorStore,
       chainHeaderTracker,
-      metrics
+      metrics,
+      proposalDutyObserver
     );
 
     const blockProposingService = new BlockProposingService(
@@ -283,7 +287,8 @@ export class Validator {
         // Default to keeping the payload local to the beacon node if only a single node is
         // configured, with multiple nodes the stateless flow allows publishing via any of them
         payloadLocal: opts.payloadLocal ?? api.httpClient.urlsInits.length <= 1,
-      }
+      },
+      proposalDutyObserver
     );
 
     const attestationService = new AttestationService(

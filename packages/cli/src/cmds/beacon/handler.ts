@@ -29,6 +29,7 @@ import {
   pruneOldFilesInDir,
   writeFile600Perm,
 } from "../../util/index.js";
+import {parseTelemetryDeploymentRef, parseTelemetryEvents} from "../../util/telemetry.js";
 import {getVersionData} from "../../util/version.js";
 import {initBeaconState} from "./initBeaconState.js";
 import {initPrivateKeyAndEnr} from "./initPeerIdAndEnr.js";
@@ -198,43 +199,22 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     },
   });
   if (args.telemetryEvents !== undefined) {
-    if (Array.isArray(args.telemetryEvents)) {
-      throw new YargsError("--telemetry-events may be given once");
-    }
-    const families = new Set<"cl" | "cl-attestation" | "orbit">();
-    for (const family of args.telemetryEvents.split(",")) {
-      if (family !== "cl" && family !== "cl-attestation" && family !== "orbit") {
-        throw new YargsError(`Unknown telemetry event family '${family}': cl, cl-attestation and orbit are supported`);
-      }
-      families.add(family);
-    }
+    const families = parseTelemetryEvents(args.telemetryEvents, ["cl", "cl-attestation", "orbit"] as const);
     if (!args.metrics) {
       throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
-    }
-    const deploymentRef = args.telemetryDeploymentRef;
-    if (
-      deploymentRef !== undefined &&
-      (typeof deploymentRef !== "string" ||
-        deploymentRef === "" ||
-        deploymentRef !== deploymentRef.trim() ||
-        Array.from(deploymentRef).length > 256)
-    ) {
-      throw new YargsError(
-        "--telemetry-deployment-ref takes one value of 1 to 256 characters, without surrounding spaces"
-      );
     }
     beaconNodeOptions.set({
       chain: {
         telemetry: {
           version,
-          families: Array.from(families),
+          families,
           attestationSlotPositions: parseVoteSlotsArg(
             args.telemetryAttestationSlots,
             "telemetry-attestation-slots",
-            families.has("cl-attestation"),
+            families.includes("cl-attestation"),
             SLOTS_PER_EPOCH
           ),
-          deploymentRef,
+          deploymentRef: parseTelemetryDeploymentRef(args.telemetryDeploymentRef),
         },
       },
     });

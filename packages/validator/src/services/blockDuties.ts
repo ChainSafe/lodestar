@@ -8,6 +8,7 @@ import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {ChainHeaderTracker, HeadEventData} from "./chainHeaderTracker.js";
+import {ProposalDutyObserver} from "./proposalDutyObserver.js";
 import {ValidatorStore} from "./validatorStore.js";
 
 /**
@@ -64,7 +65,8 @@ export class BlockDutiesService {
     private readonly clock: IClock,
     private readonly validatorStore: ValidatorStore,
     chainHeaderTracker: ChainHeaderTracker,
-    private readonly metrics: Metrics | null
+    private readonly metrics: Metrics | null,
+    private readonly proposalObserver: ProposalDutyObserver | null = null
   ) {
     clock.runEveryEpoch(this.runEveryEpochTask);
     clock.runEverySlot(this.runEverySlotTask);
@@ -123,6 +125,7 @@ export class BlockDutiesService {
         return toPubkeyHex(proposer.pubkey) !== pubkey;
       });
     }
+    this.proposalObserver?.onDutiesRemoved(pubkey);
   }
 
   /**
@@ -341,6 +344,7 @@ export class BlockDutiesService {
     // dep_root change. In practice the same BN serves both calls so they return identical
     // payloads — accept the rare race rather than serialising fetches.
     this.proposers.set(epoch, {dependentRoot, data: relevantDuties});
+    this.proposalObserver?.onProposerDuties(epoch, dependentRoot, relevantDuties);
 
     if (prior && prior.dependentRoot !== dependentRoot) {
       this.metrics?.proposerDutiesReorg.inc();
