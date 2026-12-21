@@ -111,6 +111,8 @@ export class ClTelemetry {
   private readonly attempts = new WeakMap<Uint8Array, ClGossipAttempt>();
   /** The attempts admitted and not closed, oldest first */
   private readonly open = new Set<ClGossipAttempt>();
+  /** Set for the deadline of the oldest open attempt, or earlier */
+  private expiryTimer: NodeJS.Timeout | null = null;
   private readonly openPublications = new Set<() => void>();
   private readonly receipts = new Map<string, {expires: number; receipt: Receipt}>();
   private latestReceiptSlot = 0;
@@ -162,11 +164,9 @@ export class ClTelemetry {
 
     const announce = setInterval(() => session.reannounce(this.context), CONTEXT_ANNOUNCE_INTERVAL_MS);
     announce.unref();
-    const expire = setInterval(() => this.guard("cl.expireAttempts", () => this.expireAttempts()), opts.slotDurationMs);
-    expire.unref();
     session.onClose(() => {
       clearInterval(announce);
-      clearInterval(expire);
+      if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
       for (const attempt of this.open) attempt.expire("interrupted");
       for (const close of this.openPublications) close();
     });
@@ -239,6 +239,7 @@ export class ClTelemetry {
       return false;
     }
     this.open.add(attempt);
+    this.scheduleExpiry();
     return true;
   }
 
@@ -469,6 +470,23 @@ export class ClTelemetry {
         }
       },
     };
+  }
+
+  /**
+   * Wakes at the deadline of the oldest open attempt. One closed before it wakes the timer early,
+   * which then waits for the next.
+   */
+  private scheduleExpiry(): void {
+    const oldest = this.open.values().next().value;
+    if (this.expiryTimer !== null || oldest === undefined) return;
+    const remainingNs = oldest.admittedMonoNs + this.summaryTimeoutNs - BigInt(this.now().mono_ns);
+    const delayMs = remainingNs > 0n ? Number((remainingNs + 999_999n) / 1_000_000n) : 0;
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = null;
+      this.guard("cl.expireAttempts", () => this.expireAttempts());
+      this.guard("cl.expireAttempts", () => this.scheduleExpiry());
+    }, delayMs);
+    this.expiryTimer.unref();
   }
 
   private expireAttempts(): void {

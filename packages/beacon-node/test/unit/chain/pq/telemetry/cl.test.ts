@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import Ajv2020Pkg from "ajv/dist/2020.js";
-import {beforeEach, describe, expect, it} from "vitest";
+import {beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {BUILDER_INDEX_SELF_BUILD} from "@lodestar/params";
@@ -93,7 +93,8 @@ describe("ClTelemetry", () => {
   let cl: ClTelemetry;
 
   let receiverSlot: number;
-  beforeEach(() => {
+  /** A session and its family, which a test can start again under fake timers */
+  function start(): void {
     receiverSlot = 0;
     records = [];
     counters = new Counters();
@@ -115,6 +116,9 @@ describe("ClTelemetry", () => {
       },
       session
     );
+  }
+  beforeEach(() => {
+    start();
     return async () => session.close();
   });
 
@@ -515,6 +519,34 @@ describe("ClTelemetry", () => {
     ]);
     const expired = records.filter((record) => record.event_name === ClEvent.objectProcessed);
     expect(expired.map(getErrorType)).toEqual([null, null]);
+  });
+
+  it("expires an attempt at the first opportunity two slots after it began, not a slot later", async () => {
+    await session.close();
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "hrtime"]});
+    try {
+      start();
+      const slotNs = BigInt(SLOT_DURATION_MS) * 1_000_000n;
+      const first = new Uint8Array(8);
+      cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, first);
+      cl.attempt(first)?.onAdmitted();
+      vi.advanceTimersByTime(SLOT_DURATION_MS / 2);
+      const second = new Uint8Array(8);
+      cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, second);
+      cl.attempt(second)?.onAdmitted();
+      // The oldest closes before its deadline, the timer then waits for the next
+      cl.attempt(first)?.onRefused(Error("x"));
+
+      vi.advanceTimersByTime(2 * SLOT_DURATION_MS - 1);
+      expect(dataOf(ClEvent.objectProcessed)).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      const [, expired] = dataOf(ClEvent.objectProcessed);
+      expect(expired).toMatchObject({closed: {cause: "expired"}});
+      expect(monoOf((expired.closed as {at: unknown}).at) - monoOf(expired.submitted)).toBe(2n * slotNs);
+      expectValid();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a first receipt across copies for 64 receiver slots", () => {
