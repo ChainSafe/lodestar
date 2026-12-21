@@ -14,6 +14,7 @@ const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buil
 const processAttestationPhase0 = @import("./process_attestation_phase0.zig").processAttestationPhase0;
 const Node = @import("persistent_merkle_tree").Node;
 const processAttestationsAltair = @import("./process_attestation_altair.zig").processAttestationsAltair;
+const AttestationSignatureStats = @import("./process_attestation_altair.zig").AttestationSignatureStats;
 
 pub fn processAttestations(
     comptime fork: ForkSeq,
@@ -27,6 +28,7 @@ pub fn processAttestations(
     attestations: []const ForkTypes(fork).Attestation.Type,
     parent_slot: ?u64,
     verify_signatures: bool,
+    signature_stats: ?*AttestationSignatureStats,
     diag: ?*Diagnostics,
 ) !void {
     errdefer Diagnostics.fallback(
@@ -62,6 +64,7 @@ pub fn processAttestations(
             attestations,
             parent_slot,
             verify_signatures,
+            signature_stats,
             diag,
         );
     }
@@ -93,6 +96,7 @@ test "process attestations - sanity" {
             electra.items,
             null,
             true,
+            null,
             null,
         ),
     );

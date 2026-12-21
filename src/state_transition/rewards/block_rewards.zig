@@ -172,6 +172,7 @@ fn computeAttestationsReward(
         body.inner.attestations.items,
         null,
         false,
+        null,
         diag,
     );
 

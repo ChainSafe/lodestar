@@ -34,9 +34,11 @@ const processParentExecutionPayload = @import("process_parent_execution_payload.
 const isParentBlockFull = @import("../utils/gloas.zig").isParentBlockFull;
 const gloas_withdrawals = @import("process_withdrawals_gloas.zig");
 const processExecutionPayloadBid = @import("process_execution_payload_bid.zig").processExecutionPayloadBid;
+const AttestationSignatureStats = @import("process_attestation_altair.zig").AttestationSignatureStats;
 
 pub const ProcessBlockOpts = struct {
     diagnostics: ?*Diagnostics = null,
+    attestation_signature_stats: ?*AttestationSignatureStats = null,
     verify_signature: bool = true,
     parent_slot: ?u64 = null,
 };
@@ -59,6 +61,7 @@ pub fn processBlock(
 ) !void {
     const diag = opts.diagnostics;
     if (diag) |d| d.* = .{};
+    if (opts.attestation_signature_stats) |s| s.* = .{};
     var step: []const u8 = "processParentExecutionPayload";
     errdefer Diagnostics.fallback(
         diag,
