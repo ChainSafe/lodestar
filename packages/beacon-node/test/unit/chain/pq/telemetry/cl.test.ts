@@ -576,6 +576,16 @@ describe("ClTelemetry", () => {
         "duplicate",
       ],
       [
+        // An equivocating sibling of a block seen before
+        new BlockGossipError(GossipAction.IGNORE, {
+          code: BlockErrorCode.REPEAT_PROPOSAL,
+          proposerIndex: 4,
+          root: BLOCK_ROOT,
+        }),
+        "ignored",
+        "other",
+      ],
+      [
         new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
           code: ExecutionPayloadEnvelopeErrorCode.BLOCK_ROOT_UNKNOWN,
           blockRoot: BLOCK_ROOT,
@@ -607,7 +617,7 @@ describe("ClTelemetry", () => {
       expect(data.validation_finished).toHaveProperty("mono_ns");
     }
     const errorTypes = records.filter((record) => record.event_name === ClEvent.objectProcessed).map(getErrorType);
-    expect(errorTypes).toEqual(["invalid", null, null, null, "other"]);
+    expect(errorTypes).toEqual(["invalid", null, null, null, null, "other"]);
   });
 
   it("closes a message that is not decoded", () => {

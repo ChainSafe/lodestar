@@ -1096,11 +1096,13 @@ function getImportFailure(e: unknown): [outcome: string, reason: string] {
   return ["error", "other"];
 }
 
-/** What an ignored message came to: sync takes up one whose parent is unknown, so that one is deferred */
+/**
+ * What an ignored message came to: sync takes up one whose parent is unknown, so that one is deferred. A repeat
+ * proposal is a block of another root by the same proposer for the same slot, no copy.
+ */
 function getIgnoreDisposition(code: string): [outcome: string, reason: string] {
   switch (code) {
     case BlockErrorCode.ALREADY_KNOWN:
-    case BlockErrorCode.REPEAT_PROPOSAL:
     case ExecutionPayloadEnvelopeErrorCode.ENVELOPE_ALREADY_KNOWN:
       return ["ignored", "duplicate"];
     case BlockErrorCode.PARENT_BLOCK_UNKNOWN:
