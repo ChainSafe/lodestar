@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ApiError, ApplicationMethods} from "@lodestar/api/server";
-import {PayloadStatus} from "@lodestar/fork-choice";
+import {PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {
   BUILDER_INDEX_SELF_BUILD,
   ForkPostBellatrix,
@@ -84,7 +84,7 @@ import {ApiOptions} from "../../../options.js";
 import {ValidationError} from "../../errors.js";
 import {ApiModules} from "../../types.js";
 import {assertUniqueItems} from "../../utils.js";
-import {getBlockResponse, isOrphanedFinalizedPayload, toBeaconHeaderResponse} from "./utils.js";
+import {getBlockResponse, getRetainedCanonicalNode, toBeaconHeaderResponse} from "./utils.js";
 
 type PublishBlockOpts = ImportBlockOpts;
 
@@ -1097,9 +1097,11 @@ export function getBeaconBlockApi(
       if (!payloadFinalized && fullBlock === null) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
-      if (payloadFinalized && isOrphanedFinalizedPayload(chain.forkChoice, slot, blockRootHex)) {
+      const retained = payloadFinalized ? getRetainedCanonicalNode(chain.forkChoice, slot, blockRootHex) : null;
+      if (retained?.payloadStatus === PayloadStatus.EMPTY) {
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
+      const payloadBlock = fullBlock ?? (retained?.payloadStatus === PayloadStatus.FULL ? retained : null);
 
       let data: Uint8Array | SignedExecutionPayloadEnvelope | null;
       try {
@@ -1126,7 +1128,7 @@ export function getBeaconBlockApi(
       return {
         data,
         meta: {
-          executionOptimistic: fullBlock !== null && isOptimisticBlock(fullBlock),
+          executionOptimistic: payloadBlock !== null && isOptimisticBlock(payloadBlock),
           finalized: payloadFinalized,
           version: fork,
         },
@@ -1238,13 +1240,16 @@ export function getBeaconBlockApi(
 
       let payloadExecutionOptimistic = executionOptimistic;
       let payloadFinalized = finalized;
+      let retained: ProtoBlock | null = null;
       if (isForkPostGloas(fork)) {
         payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        if (payloadFinalized && isOrphanedFinalizedPayload(chain.forkChoice, block.message.slot, blockRootHex)) {
-          throw new ApiError(404, `Blobs not found for slot=${block.message.slot} root=${blockRootHex}`);
-        }
+        retained = payloadFinalized
+          ? getRetainedCanonicalNode(chain.forkChoice, block.message.slot, blockRootHex)
+          : null;
         const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
+        payloadExecutionOptimistic = payloadFinalized
+          ? retained?.payloadStatus === PayloadStatus.FULL && isOptimisticBlock(retained)
+          : fullBlock === null || isOptimisticBlock(fullBlock);
       }
 
       let blobs: deneb.Blobs;
@@ -1262,6 +1267,9 @@ export function getBeaconBlockApi(
         const blobCount = blobKzgCommitments.length;
 
         if (blobCount > 0) {
+          if (retained?.payloadStatus === PayloadStatus.EMPTY) {
+            throw new ApiError(404, `Blobs not found for slot=${block.message.slot} root=${blockRootHex}`);
+          }
           const dataColumnSidecars = await chain.getDataColumnSidecars(block.message.slot, blockRootHex);
 
           if (dataColumnSidecars.length === 0) {

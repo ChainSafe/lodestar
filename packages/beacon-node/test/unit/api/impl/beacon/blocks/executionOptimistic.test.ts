@@ -167,6 +167,54 @@ describe("Gloas execution payload responses", () => {
       expect(columns.data).toEqual(sidecars);
       expect(columns.meta).toMatchObject({executionOptimistic: false, finalized: true});
     });
+
+    it("reports a retained FULL payload that is still syncing as optimistic by slot", async () => {
+      modules.forkChoice.getCanonicalBlockAtSlot.mockReturnValue(
+        generateProtoBlock({
+          blockRoot: blockId,
+          slot: block.message.slot,
+          payloadStatus: PayloadStatus.FULL,
+          executionStatus: ExecutionStatus.Syncing,
+        })
+      );
+      const sidecars = Array.from({length: NUMBER_OF_COLUMNS}, (_, index) => ({...sidecar, index}));
+      modules.chain.getDataColumnSidecars = vi.fn().mockResolvedValue(sidecars);
+      const id = String(block.message.slot);
+      const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+      const payload = await api.getSignedExecutionPayloadEnvelope({blockId: id});
+      const blobs = await api.getBlobs({blockId: id});
+      const columns = await getDebugApi(modules).getDebugDataColumnSidecars({blockId: id});
+
+      expect(payload.meta).toMatchObject({executionOptimistic: true, finalized: true});
+      expect(blobs.meta).toMatchObject({executionOptimistic: true, finalized: true});
+      expect(columns.meta).toMatchObject({executionOptimistic: true, finalized: true});
+    });
+
+    it("serves no blobs or columns for an orphaned payload without commitments", async () => {
+      const emptyBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+      emptyBlock.message.slot = block.message.slot;
+      const emptyBlockId = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(emptyBlock.message));
+      modules.chain.getCanonicalBlockAtSlot.mockResolvedValue({
+        block: emptyBlock,
+        executionOptimistic: false,
+        finalized: true,
+      });
+      modules.forkChoice.getCanonicalBlockAtSlot.mockReturnValue(
+        generateProtoBlock({blockRoot: emptyBlockId, slot: block.message.slot, payloadStatus: PayloadStatus.EMPTY})
+      );
+      const id = String(block.message.slot);
+      const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+      const blobs = await api.getBlobs({blockId: id});
+      const columns = await getDebugApi(modules).getDebugDataColumnSidecars({blockId: id});
+
+      expect(blobs.data).toEqual([]);
+      expect(blobs.meta).toMatchObject({executionOptimistic: false, finalized: true});
+      expect(columns.data).toEqual([]);
+      expect(columns.meta).toMatchObject({executionOptimistic: false, finalized: true});
+      await expect(api.getSignedExecutionPayloadEnvelope({blockId: id})).rejects.toMatchObject({statusCode: 404});
+    });
   });
 });
 

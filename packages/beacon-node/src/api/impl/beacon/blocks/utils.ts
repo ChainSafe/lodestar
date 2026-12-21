@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {IForkChoice, PayloadStatus} from "@lodestar/fork-choice";
+import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {blockToHeader} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isRootHex} from "@lodestar/utils";
@@ -76,9 +76,14 @@ export async function getBlockResponse(
 
 /**
  * Only check strict finalized ancestors; the checkpoint's own payload is still open.
- * Before archival, the hot DB can still hold the orphaned FULL envelope and columns.
+ * Before archival, fork choice can still hold the block's canonical node: EMPTY means the hot DB can still hold the
+ * orphaned FULL envelope and columns, FULL carries the payload's execution status.
  */
-export function isOrphanedFinalizedPayload(forkChoice: IForkChoice, slot: Slot, blockRootHex: RootHex): boolean {
+export function getRetainedCanonicalNode(
+  forkChoice: IForkChoice,
+  slot: Slot,
+  blockRootHex: RootHex
+): ProtoBlock | null {
   const canonical = forkChoice.getCanonicalBlockAtSlot(slot);
-  return canonical?.blockRoot === blockRootHex && canonical.payloadStatus === PayloadStatus.EMPTY;
+  return canonical?.blockRoot === blockRootHex ? canonical : null;
 }
