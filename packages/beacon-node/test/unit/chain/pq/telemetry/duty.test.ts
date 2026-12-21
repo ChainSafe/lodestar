@@ -233,8 +233,8 @@ describe("Orbit validator client duty events", () => {
       {
         reason: "publication",
         block_root: blockRoot,
-        cl_publication: {missing: "not_exposed"},
-        published_at: {missing: "not_exposed"},
+        cl_publication: {missing: "not_reached"},
+        published_at: {missing: "not_reached"},
       },
     ],
   ])("fails a proposal that threw %s", (_, steps, expected) => {
