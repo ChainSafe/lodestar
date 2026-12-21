@@ -265,6 +265,29 @@ describe("Orbit validator client duty events", () => {
     expect(dataOf(OrbitEvent.dutyCompleted)[1]).toMatchObject({slot: 71, proposal_attempt: {missing: "not_exposed"}});
   });
 
+  it("exposes no block root of a proposal signing its block, and has none of one signing its RANDAO reveal", () => {
+    telemetry.onProposerDuties(2, rootA, [duty(70, 0), duty(71, 1)]);
+    telemetry.onProposal(70, pk0)?.reached("signing");
+    const signingBlock = telemetry.onProposal(71, pk1);
+    for (const step of ["signing", "construction", "selection", "signing"] as const) signingBlock?.reached(step);
+    controller.abort();
+
+    expect(dataOf(OrbitEvent.dutyCompleted)).toMatchObject([
+      {
+        slot: 70,
+        outcome: "cancelled",
+        proposal_attempt: {missing: "not_reached"},
+        block_root: {missing: "not_reached"},
+      },
+      {
+        slot: 71,
+        outcome: "cancelled",
+        proposal_attempt: {missing: "not_exposed"},
+        block_root: {missing: "not_exposed"},
+      },
+    ]);
+  });
+
   it("cancels the duties of a removed key", () => {
     telemetry.onProposerDuties(2, rootA, [duty(70, 0), duty(72, 1)]);
     telemetry.onDutiesRemoved(pk0);

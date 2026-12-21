@@ -232,9 +232,11 @@ export class OrbitDutyTelemetry implements ProposalDutyObserver {
         outcome,
         reason,
         proposal_attempt: revision.constructed ? NOT_EXPOSED : NOT_REACHED,
-        // A block being signed may have been signed by the time the proposal is no longer observed
+        // A block being signed may have been signed by the time the proposal is no longer observed, a RANDAO
+        // reveal being signed precedes its block
         block_root:
-          revision.blockRoot ?? (revision.step === "signing" && outcome !== "failed" ? NOT_EXPOSED : NOT_REACHED),
+          revision.blockRoot ??
+          (revision.step === "signing" && revision.constructed && outcome !== "failed" ? NOT_EXPOSED : NOT_REACHED),
         cl_publication: publishing ? NOT_EXPOSED : NOT_REACHED,
         published_at: publishing ? NOT_EXPOSED : NOT_REACHED,
       },
