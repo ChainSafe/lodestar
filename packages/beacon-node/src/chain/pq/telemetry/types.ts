@@ -40,12 +40,14 @@ export type Ref = {process_id: string; id: string};
 /** A gossip message of the `cl` family, by the topic it is on and its message id */
 export type Message = {topic: string; gossip_id: string};
 /**
- * What the queue an attempt was submitted to made of it. Every gossip queue of this node takes what
- * it is given, so an attempt is accepted or its submission is unknown: a later eviction to make
- * room is not observed.
+ * What the queue an attempt was submitted to made of it, when its add returned. The queues of
+ * blocks and envelopes drop the newest message when full, the one just added, and evict none they
+ * took.
  */
-export type Admission = {outcome: "accepted"; at: Missing<"not_exposed">} | {outcome: "unknown" | "not_reached"};
-export const ADMISSION_ACCEPTED: Admission = {outcome: "accepted", at: {missing: "not_exposed"}};
+export type Admission =
+  | {outcome: "accepted"; at: TimePoint}
+  | {outcome: "rejected"; at: TimePoint; reason: "queue_full"}
+  | {outcome: "unknown" | "not_reached"};
 export const ADMISSION_UNKNOWN: Admission = {outcome: "unknown"};
 export const ADMISSION_NOT_REACHED: Admission = {outcome: "not_reached"};
 

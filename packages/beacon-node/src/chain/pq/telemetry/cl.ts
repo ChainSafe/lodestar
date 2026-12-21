@@ -13,9 +13,9 @@ import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {CL_HOOKS, TelemetryHook} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
-  ADMISSION_ACCEPTED,
   ADMISSION_NOT_REACHED,
   ADMISSION_UNKNOWN,
+  Admission,
   ClEvent,
   Closed,
   Message,
@@ -526,6 +526,7 @@ export class ClGossipAttempt {
   horizonMonoNs = 0n;
   private attempt: Ref | null = null;
   private submitted: Point = NOT_REACHED;
+  private admission: Admission = ADMISSION_NOT_REACHED;
   private decodeStarted: Point = NOT_REACHED;
   private decodeFinished: Point = NOT_REACHED;
   private validationStarted: Point = NOT_REACHED;
@@ -556,13 +557,33 @@ export class ClGossipAttempt {
     return attempt;
   }
 
-  /** It went into the queue of its topic */
-  onAdmitted(): void {
-    this.cl.guard("cl.attempt.onAdmitted", () => {
+  /** It is about to be added to the queue of its topic */
+  onSubmitted(): void {
+    this.cl.guard("cl.attempt.onSubmitted", () => {
       if (this.closed || this.submitted !== NOT_REACHED) return;
-      this.submitted = this.cl.now();
-      this.cl.restartHorizon(this, this.submitted);
+      const submitted = this.cl.now();
+      this.submitted = submitted;
+      this.cl.restartHorizon(this, submitted);
     });
+  }
+
+  /** The queue of its topic took it, or dropped it as it was added for want of room */
+  onQueued(accepted: boolean): void {
+    this.cl.guard("cl.attempt.onQueued", () => {
+      if (this.closed || this.admission !== ADMISSION_NOT_REACHED || !("mono_ns" in this.submitted)) return;
+      const at = this.cl.now();
+      if (accepted) {
+        this.admission = {outcome: "accepted", at};
+      } else {
+        this.admission = {outcome: "rejected", at, reason: "queue_full"};
+        this.close("not_reached", "none");
+      }
+    });
+  }
+
+  /** Taken from its queue and discarded before its handler ran */
+  onDropped(): void {
+    this.cl.guard("cl.attempt.onDropped", () => this.close("dropped", "other"));
   }
 
   /** A gate before the queue of its topic ended it, with what the gate made of it */
@@ -578,6 +599,7 @@ export class ClGossipAttempt {
   /** Its handler runs: a submission not seen is not known */
   private noteWork(): void {
     if (this.submitted === NOT_REACHED) this.submitted = NOT_EXPOSED;
+    if (this.admission === ADMISSION_NOT_REACHED) this.admission = ADMISSION_UNKNOWN;
   }
 
   onDecodeStart(): void {
@@ -634,11 +656,14 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onRefused", () => this.refuse(e));
   }
 
-  /** Still open at its expiry: pending once its work began, unknown if it may have left the queue unseen */
+  /** Still open at its expiry: pending once its queue took it or its work began, unknown otherwise */
   expire(cause: "expired" | "interrupted" = "expired"): void {
     this.cl.guard("cl.attempt.expire", () => {
-      const hasBegun = this.decodeStarted !== NOT_REACHED || this.validationStarted !== NOT_REACHED;
-      this.close(hasBegun ? "pending" : "unknown", "none", cause);
+      const isPending =
+        this.admission.outcome === "accepted" ||
+        this.decodeStarted !== NOT_REACHED ||
+        this.validationStarted !== NOT_REACHED;
+      this.close(isPending ? "pending" : "unknown", "none", cause);
     });
   }
 
@@ -682,12 +707,7 @@ export class ClGossipAttempt {
         outcome,
         reason,
         submitted: this.submitted,
-        admission:
-          this.submitted === NOT_REACHED
-            ? ADMISSION_NOT_REACHED
-            : this.submitted === NOT_EXPOSED
-              ? ADMISSION_UNKNOWN
-              : ADMISSION_ACCEPTED,
+        admission: this.admission,
         closed: {at: closed, cause},
         // Import, data availability and execution are told by stage records of their own
         ...(this.kind === "beacon_block"
@@ -789,11 +809,12 @@ function getCoverage(kind: ClObjectKind): RecordData {
           "of the hold, dropped, other, for a slot already pruned, otherwise deferred, other. Its release on the " +
           "import of the block is a fresh attempt on the same receipt, while a held message pruned 3 slots on or " +
           "dropped has no further summary. One left to sync for an unknown block or parent closes as deferred and " +
-          "what sync later does with it is not measured. submitted is " +
-          "NetworkProcessor.pushPendingGossipsubMessageToQueue, whose queue takes every message: a later eviction " +
-          "to make room is not observed. One still open two slots after it began, or after its submission once " +
-          "submitted, closes with its expiry: pending once its decoding or validation began, unknown before, as " +
-          "it may have been evicted."
+          "what sync later does with it is not measured. submitted and admission are " +
+          "NetworkProcessor.pushPendingGossipsubMessageToQueue before and after the add to the queue of the topic. " +
+          "That queue drops the newest message when full, the one just added, which is rejected, queue_full, and " +
+          "never evicts one it took: one dropped on dequeue from a sender found fatal since, or by dropAllJobs, " +
+          "closes as dropped, other. One still open two slots after it began, or after its submission once " +
+          "submitted, closes with its expiry: pending once its queue took it, unknown otherwise."
       ),
       import: hook(
         "available",

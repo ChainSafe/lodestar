@@ -358,6 +358,9 @@ export class NetworkProcessor {
   dropAllJobs(): void {
     this.jobGeneration = Symbol();
     for (const topic of executeGossipWorkOrder) {
+      if (this.chain.clTelemetry !== null && isClObjectTopic(topic)) {
+        for (const message of this.gossipQueues[topic].getAll()) this.clAttempt(message)?.onDropped();
+      }
       this.gossipQueues[topic].clear();
     }
     this.awaitingMessagesByBlockRoot.clear();
@@ -843,8 +846,11 @@ export class NetworkProcessor {
   private pushPendingGossipsubMessageToQueue(message: PendingGossipsubMessage): void {
     const topicType = message.topic.type;
     message.queueAddedMs = Date.now();
-    this.clAttempt(message)?.onAdmitted();
+    const clAttempt = this.clAttempt(message);
+    clAttempt?.onSubmitted();
     const droppedCount = this.gossipQueues[topicType].add(message);
+    // The FIFO queues of blocks and envelopes drop the newest message when full, which is this one
+    clAttempt?.onQueued(droppedCount === 0);
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       this.metrics?.gossipValidationQueue.droppedJobs.inc({topic: message.topic.type}, droppedCount);
@@ -1094,6 +1100,7 @@ export class NetworkProcessor {
           topic: messageOrArray.topic.type,
           error: GossipErrorCode.FATAL_PEER,
         });
+        this.clAttempt(messageOrArray)?.onDropped();
         return;
       }
     }

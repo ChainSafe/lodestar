@@ -8,7 +8,9 @@ export const SESSION_HOOKS = ["reannounce", "close"] as const;
 export const CL_HOOKS = [
   "cl.received",
   "cl.retry",
-  "cl.attempt.onAdmitted",
+  "cl.attempt.onSubmitted",
+  "cl.attempt.onQueued",
+  "cl.attempt.onDropped",
   "cl.attempt.onGated",
   "cl.attempt.onHeld",
   "cl.attempt.onDecodeStart",

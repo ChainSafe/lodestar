@@ -329,7 +329,8 @@ describe("ClTelemetry", () => {
     expect(records.map((record) => record.event_name)).toEqual([ClEvent.context, ClEvent.objectReceived]);
 
     const attempt = cl.attempt(bytes);
-    attempt?.onAdmitted();
+    attempt?.onSubmitted();
+    attempt?.onQueued(true);
     attempt?.onDecodeStart();
     attempt?.onDecoded(() => getBlockObject(block.message, null));
     attempt?.onValidationStart();
@@ -354,13 +355,14 @@ describe("ClTelemetry", () => {
       message,
       outcome: "accepted",
       reason: "none",
-      admission: {outcome: "accepted", at: {missing: "not_exposed"}},
+      admission: {outcome: "accepted"},
       closed: {cause: "resolved"},
       readiness_gaps: {data_availability: "not_applicable", execution: "not_applicable"},
     });
     const points = [
       received.received,
       processed.submitted,
+      (processed.admission as {at: unknown}).at,
       processed.decode_started,
       processed.decode_finished,
       processed.validation_started,
@@ -416,7 +418,8 @@ describe("ClTelemetry", () => {
       const bytes = new Uint8Array(8);
       cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
       const attempt = cl.attempt(bytes);
-      attempt?.onAdmitted();
+      attempt?.onSubmitted();
+      attempt?.onQueued(true);
       attempt?.onDecodeStart();
       attempt?.onDecoded(() => getBlockObject(getBlock(71, 4).message, null));
       attempt?.onValidationStart();
@@ -446,7 +449,8 @@ describe("ClTelemetry", () => {
     // Refused on its bytes by a check of validation, before anything decodes it
     const refused = new Uint8Array(8);
     cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, refused);
-    cl.attempt(refused)?.onAdmitted();
+    cl.attempt(refused)?.onSubmitted();
+    cl.attempt(refused)?.onQueued(true);
     cl.attempt(refused)?.onValidationStart();
     cl.attempt(refused)?.onNotDecoded(
       new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
@@ -461,7 +465,8 @@ describe("ClTelemetry", () => {
     // Past that check, and not decodable
     const malformed = new Uint8Array(8);
     cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, malformed);
-    cl.attempt(malformed)?.onAdmitted();
+    cl.attempt(malformed)?.onSubmitted();
+    cl.attempt(malformed)?.onQueued(true);
     cl.attempt(malformed)?.onValidationStart();
     cl.attempt(malformed)?.onDecodeStart();
     cl.attempt(malformed)?.onNotDecoded(Error("not decodable"));
@@ -507,7 +512,8 @@ describe("ClTelemetry", () => {
       cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, bytes);
       gate(cl.attempt(bytes));
       // What follows the gate is not of that attempt
-      cl.attempt(bytes)?.onAdmitted();
+      cl.attempt(bytes)?.onSubmitted();
+      cl.attempt(bytes)?.onQueued(true);
     }
 
     expectValid();
@@ -531,6 +537,33 @@ describe("ClTelemetry", () => {
     expect(new Set(processed.map((data) => (data.attempt as {id: string}).id)).size).toBe(gates.length);
   });
 
+  it("closes an attempt its queue refuses as it is added, and one dropped from it", () => {
+    const refused = new Uint8Array(8);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, refused);
+    cl.attempt(refused)?.onSubmitted();
+    cl.attempt(refused)?.onQueued(false);
+    cl.attempt(refused)?.onDecodeStart();
+    const dropped = new Uint8Array(8);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, dropped);
+    cl.attempt(dropped)?.onSubmitted();
+    cl.attempt(dropped)?.onQueued(true);
+    cl.attempt(dropped)?.onDropped();
+
+    expectValid();
+    const [rejected, discarded] = dataOf(ClEvent.objectProcessed);
+    expect(dataOf(ClEvent.objectProcessed)).toHaveLength(2);
+    expect(rejected).toMatchObject({
+      outcome: "not_reached",
+      reason: "none",
+      admission: {outcome: "rejected", reason: "queue_full"},
+      decode_started: {missing: "not_reached"},
+      validation_started: {missing: "not_reached"},
+      closed: {cause: "resolved"},
+    });
+    expect(monoOf((rejected.admission as {at: unknown}).at) >= monoOf(rejected.submitted)).toBe(true);
+    expect(discarded).toMatchObject({outcome: "dropped", reason: "other", admission: {outcome: "accepted"}});
+  });
+
   it("takes up a held message as a fresh attempt on its first receipt", () => {
     const bytes = new Uint8Array(8);
     const envelope = getEnvelope(85, 2);
@@ -540,7 +573,8 @@ describe("ClTelemetry", () => {
     cl.retry(bytes);
     const released = cl.attempt(bytes);
     expect(released).not.toBe(held);
-    released?.onAdmitted();
+    released?.onSubmitted();
+    released?.onQueued(true);
     released?.onValidationStart();
     released?.onDecodeStart();
     released?.onDecoded(() => getEnvelopeObject(envelope.message));
@@ -569,7 +603,8 @@ describe("ClTelemetry", () => {
       const submittedLate = new Uint8Array(8);
       cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, submittedLate);
       vi.advanceTimersByTime(SLOT_DURATION_MS);
-      cl.attempt(submittedLate)?.onAdmitted();
+      cl.attempt(submittedLate)?.onSubmitted();
+      cl.attempt(submittedLate)?.onQueued(true);
 
       vi.advanceTimersByTime(SLOT_DURATION_MS);
       const [unsubmitted] = dataOf(ClEvent.objectProcessed);
@@ -595,10 +630,12 @@ describe("ClTelemetry", () => {
   it("closes an attempt still open two slots after it was submitted with its expiry", async () => {
     const queued = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, queued);
-    cl.attempt(queued)?.onAdmitted();
+    cl.attempt(queued)?.onSubmitted();
+    cl.attempt(queued)?.onQueued(true);
     const validating = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, validating);
-    cl.attempt(validating)?.onAdmitted();
+    cl.attempt(validating)?.onSubmitted();
+    cl.attempt(validating)?.onQueued(true);
     cl.attempt(validating)?.onDecodeStart();
     cl.attempt(validating)?.onDecoded(() => getBlockObject(getBlock(72, 4).message, null));
     cl.attempt(validating)?.onValidationStart();
@@ -607,8 +644,9 @@ describe("ClTelemetry", () => {
 
     expectValid();
     const processed = dataOf(ClEvent.objectProcessed);
+    // The queue evicts none it took: one still in it is known to be pending
     expect(processed).toMatchObject([
-      {outcome: "unknown", reason: "none", decode_started: {missing: "not_reached"}, closed: {cause: "expired"}},
+      {outcome: "pending", reason: "none", decode_started: {missing: "not_reached"}, closed: {cause: "expired"}},
       {outcome: "pending", reason: "none", validation_finished: {missing: "not_reached"}, closed: {cause: "expired"}},
     ]);
     const expired = records.filter((record) => record.event_name === ClEvent.objectProcessed);
@@ -623,11 +661,13 @@ describe("ClTelemetry", () => {
       const slotNs = BigInt(SLOT_DURATION_MS) * 1_000_000n;
       const first = new Uint8Array(8);
       cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, first);
-      cl.attempt(first)?.onAdmitted();
+      cl.attempt(first)?.onSubmitted();
+      cl.attempt(first)?.onQueued(true);
       vi.advanceTimersByTime(SLOT_DURATION_MS / 2);
       const second = new Uint8Array(8);
       cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, second);
-      cl.attempt(second)?.onAdmitted();
+      cl.attempt(second)?.onSubmitted();
+      cl.attempt(second)?.onQueued(true);
       // The oldest closes before its deadline, the timer then waits for the next
       cl.attempt(first)?.onRefused(Error("x"));
 
@@ -654,13 +694,14 @@ describe("ClTelemetry", () => {
     publication.requested(BLOCK_TOPIC, new Uint8Array());
     const bytes = new Uint8Array(1);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
-    cl.attempt(bytes)?.onAdmitted();
+    cl.attempt(bytes)?.onSubmitted();
+    cl.attempt(bytes)?.onQueued(true);
     await session.close();
     publication.returned(1);
     expect(dataOf(ClEvent.objectPublication)).toMatchObject([
       {closed: {cause: "interrupted"}, result: {outcome: "pending"}},
     ]);
-    expect(dataOf(ClEvent.objectProcessed)).toMatchObject([{closed: {cause: "interrupted"}, outcome: "unknown"}]);
+    expect(dataOf(ClEvent.objectProcessed)).toMatchObject([{closed: {cause: "interrupted"}, outcome: "pending"}]);
     expectValid();
   });
 
@@ -668,7 +709,8 @@ describe("ClTelemetry", () => {
     const admit = (): Uint8Array => {
       const bytes = new Uint8Array(1);
       cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
-      cl.attempt(bytes)?.onAdmitted();
+      cl.attempt(bytes)?.onSubmitted();
+      cl.attempt(bytes)?.onQueued(true);
       return bytes;
     };
     const tracked = admit();
@@ -694,7 +736,8 @@ describe("ClTelemetry", () => {
     const envelope = getEnvelope(80, 5);
     cl.received("execution_payload_envelope", ENVELOPE_TOPIC, GOSSIP_ID, bytes);
     const attempt = cl.attempt(bytes);
-    attempt?.onAdmitted();
+    attempt?.onSubmitted();
+    attempt?.onQueued(true);
     attempt?.onDecodeStart();
     attempt?.onDecoded(() => getEnvelopeObject(envelope.message));
     attempt?.onValidationStart();

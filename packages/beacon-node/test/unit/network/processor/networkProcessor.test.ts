@@ -53,6 +53,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
   let unknownEnvelopeBlockRootSpy: Mock<(data: unknown) => void>;
   let unknownEnvelopeBlockRootSlotSpy: Mock<(data: unknown) => void>;
   let reportPeerSpy: Mock<(peer: PeerIdStr, action: PeerAction, actionName: string) => void>;
+  let modules: NetworkProcessorModules;
 
   beforeEach(() => {
     emitter = new ChainEventEmitter();
@@ -80,7 +81,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       blsThreadPoolCanAcceptWork: vi.fn().mockReturnValue(false),
     } as unknown as IBeaconChain;
 
-    const modules = {
+    modules = {
       chain,
       core: {reportPeer: reportPeerSpy},
       db: null as unknown as IBeaconDb,
@@ -444,8 +445,14 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       return async () => session.close();
     });
 
-    function deliver(topicType: GossipType, fork: ForkName, data: Uint8Array, source = peerIdStr): void {
-      (processor as unknown as {events: NetworkEventBus}).events.emit(NetworkEvent.pendingGossipsubMessage, {
+    function deliver(
+      topicType: GossipType,
+      fork: ForkName,
+      data: Uint8Array,
+      source = peerIdStr,
+      to: NetworkProcessor = processor
+    ): void {
+      (to as unknown as {events: NetworkEventBus}).events.emit(NetworkEvent.pendingGossipsubMessage, {
         topic: {type: topicType, boundary: {fork, epoch: GENESIS_EPOCH}},
         msg: {data, topic: `/eth2/00000000/${topicType}/ssz_snappy`},
         msgId: `0x${(++msgCount).toString(16).padStart(40, "0")}`,
@@ -524,6 +531,77 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       expect(released).toMatchObject({receipt: received.data.receipt, closed: {cause: "interrupted"}});
       expect(released.attempt).not.toEqual(deferred.attempt);
       expect(released.submitted).toHaveProperty("mono_ns");
+    });
+
+    describe("while blocks wait in their queue", () => {
+      const BLOCK_QUEUE_LENGTH = 1024;
+      let queued: NetworkProcessor;
+
+      beforeEach(() => {
+        // One block in work at a time keeps the others in the queue
+        queued = new NetworkProcessor({...modules, events: new NetworkEventBus()}, {maxGossipTopicConcurrency: 0});
+        return async () => queued.stop();
+      });
+
+      function fillQueue(): void {
+        // The first is taken into work, the queue holds the rest
+        for (let i = 0; i <= BLOCK_QUEUE_LENGTH; i++) {
+          deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+        }
+        expect(queued.dumpGossipQueue(GossipType.beacon_block)).toHaveLength(BLOCK_QUEUE_LENGTH);
+      }
+
+      it("records the refusal of a block the full queue drops as it is added", () => {
+        fillQueue();
+        expect(processed()).toHaveLength(0);
+        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+
+        const [refused] = processed();
+        expect(processed()).toHaveLength(1);
+        expect(refused).toMatchObject({
+          outcome: "not_reached",
+          reason: "none",
+          admission: {outcome: "rejected", reason: "queue_full"},
+          validation_started: {missing: "not_reached"},
+          closed: {cause: "resolved"},
+        });
+        const admission = refused.admission as {at: {mono_ns: string}};
+        expect(BigInt(admission.at.mono_ns) >= BigInt((refused.submitted as {mono_ns: string}).mono_ns)).toBe(true);
+        // The queue dropped this very message, not one it held
+        const {gossip_id} = refused.message as {gossip_id: string};
+        expect(queued.dumpGossipQueue(GossipType.beacon_block).map((message) => message.msgId)).not.toContain(
+          gossip_id
+        );
+      });
+
+      it("closes the blocks dropAllJobs discards as dropped", () => {
+        fillQueue();
+        queued.dropAllJobs();
+
+        expect(processed()).toHaveLength(BLOCK_QUEUE_LENGTH);
+        for (const data of processed()) {
+          expect(data).toMatchObject({outcome: "dropped", reason: "other", admission: {outcome: "accepted"}});
+        }
+      });
+
+      it("closes a block dropped on dequeue from a sender found fatal while it waited as dropped", async () => {
+        const fatal = "16Uiu2HAmFatalPeer" as PeerIdStr;
+        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), fatal, queued);
+        // The block in work settles, the next arrival then takes the waiting one from the queue
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        (queued as unknown as {onFatalPeer: (peer: PeerIdStr) => void}).onFatalPeer(fatal);
+        deliver(GossipType.beacon_block, ForkName.phase0, block(clockSlot), peerIdStr, queued);
+
+        expect(processed()).toMatchObject([
+          {
+            outcome: "dropped",
+            reason: "other",
+            admission: {outcome: "accepted"},
+            decode_started: {missing: "not_reached"},
+          },
+        ]);
+      });
     });
   });
 
