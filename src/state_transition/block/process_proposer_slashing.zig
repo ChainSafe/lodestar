@@ -117,8 +117,8 @@ pub fn assertValidProposerSlashing(
 
     // verify signatures
     if (comptime fork.gte(.izar)) {
-        // [Modified in PQ:EIP8530] Both headers are signed with the proposer's XMSS key. It comes from the state, as the
-        // proposer may have exited and the shared cache holds the key of the branches where it is active
+        // Both headers are signed with the proposer's XMSS key. It comes from the state, as the proposer may have exited
+        // and the shared cache holds the key of the branches where it is active
         if (verify_signature) {
             const pubkey = &proposer.pubkey;
             for ([_]*const ForkTypes(fork).SignedBeaconBlockHeader.Type{ &proposer_slashing.signed_header_1, &proposer_slashing.signed_header_2 }, 0..) |signed_header, index| {

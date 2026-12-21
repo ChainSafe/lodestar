@@ -500,14 +500,13 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             indexed.attesting_indices = indices;
             indexed.data = data;
             indexed.signature = attestation.signature;
-            const validator_count = try target_state.state.validatorsCount();
             try state_transition.validateIndexedAttestation(
                 fork,
                 self.allocator,
                 self.io,
                 target_state.config,
                 target_state.epoch_cache,
-                validator_count,
+                try target_state.state.tryCastToFork(fork),
                 &indexed,
                 self.bls_setting.verify(),
                 error.InvalidIndexedAttestation,
@@ -530,7 +529,6 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         /// Spec `on_attester_slashing`: both attestations verified against the justified state.
         fn processAttesterSlashing(self: *Self, slashing: *ForkTypes.AttesterSlashing.Type) !void {
             const justified_state = self.block_states.get(self.store.justified_checkpoint.root) orelse return error.UnknownJustifiedRoot;
-            const validator_count = try justified_state.state.validatorsCount();
             for ([_]*const ForkTypes.IndexedAttestation.Type{ &slashing.attestation_1, &slashing.attestation_2 }) |attestation| {
                 try state_transition.validateIndexedAttestation(
                     fork,
@@ -538,7 +536,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                     self.io,
                     justified_state.config,
                     justified_state.epoch_cache,
-                    validator_count,
+                    try justified_state.state.tryCastToFork(fork),
                     attestation,
                     self.bls_setting.verify(),
                     error.InvalidIndexedAttestation,
