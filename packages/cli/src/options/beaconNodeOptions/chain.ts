@@ -39,6 +39,8 @@ export type ChainArgs = {
   emitPayloadAttributes?: boolean;
   telemetryEvents?: string;
   telemetryAttestationSlots?: string;
+  telemetryDeploymentRef?: string;
+  telemetryAttestationProducer?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -115,7 +117,7 @@ export const options: CliCommandOptions<ChainArgs> = {
   telemetryEvents: {
     type: "string",
     description:
-      "Export a comma-separated list of measurement profiles over OTLP logs. Use `cl` for blocks and payload envelopes, `cl-attestation` for individual attestations and subnet subscriptions, and `orbit` for Izar packing and signature verification. Requires `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+      "Export a comma-separated list of measurement profiles over OTLP logs. Use `cl` for blocks and payload envelopes, `cl-attestation` for individual attestations and subnet subscriptions, and `orbit` for Izar packing and signature verification. Requires `--metrics` and `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
     group: "chain",
   },
 
@@ -123,6 +125,20 @@ export const options: CliCommandOptions<ChainArgs> = {
     type: "string",
     description:
       "The zero-based slot positions of each epoch the `cl-attestation` telemetry measures, comma-separated. Without it, every slot is measured",
+    group: "chain",
+  },
+
+  telemetryDeploymentRef: {
+    type: "string",
+    description:
+      "The operator's reference to the deployment mapping, at most 256 characters, that the context of every telemetry event family names as `deployment_ref`. Without it, `unknown`",
+    group: "chain",
+  },
+
+  telemetryAttestationProducer: {
+    type: "string",
+    description:
+      "The deployment's reference to the validator client that produces every attestation submitted to this node's API, at most 256 characters. The `cl-attestation` telemetry then publishes those votes as `originator` with this `configured_producer` origin. Without it, as `api_submission`. Needs `--telemetry-deployment-ref`, the deployment that pins the producer",
     group: "chain",
   },
 

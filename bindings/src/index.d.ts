@@ -188,6 +188,30 @@ export interface TransitionOpts {
   dataAvailabilityStatus?: "Available" | "PreData" | "OutOfRange" | "NotRequired";
   /** Source of block processing for the process-block timing metric. Default: "block". */
   source?: "block" | "regen" | "get_historical_state";
+  /** Overwritten with the stats of the block's processing, also when it throws. Untouched for undecodable bytes. */
+  attestationSignatureStats?: AttestationSignatureStats;
+}
+
+/** A reading of the wall clock and of the clock of `process.hrtime.bigint()`, in nanoseconds. */
+export interface ClockPoint {
+  wallNs: bigint;
+  monotonicNs: bigint;
+}
+
+/**
+ * The XMSS verification of the signatures of an Izar block's attestations, excluding attester slashings. Left at
+ * zero and null unless the transition verifies signatures of an Izar block. The interval from `started` to `finished`
+ * also spans the processing of each attestation between their verifications.
+ */
+export interface AttestationSignatureStats {
+  /** The signatures of the block's attestations. */
+  inputSignatures: number;
+  /** The XMSS verifications begun, including one that failed. */
+  freshVerifications: number;
+  /** Before the signature work of the first attestation, if any began. */
+  started: ClockPoint | null;
+  /** After the last XMSS verification returned, if any did. */
+  finished: ClockPoint | null;
 }
 
 interface ProposerRewards {

@@ -5,6 +5,7 @@ pub const stateTransition = @import("state_transition.zig").stateTransition;
 pub const processSlots = @import("state_transition.zig").processSlots;
 pub const Diagnostics = @import("diagnostics.zig").Diagnostics;
 pub const TransitionOpts = @import("state_transition.zig").TransitionOpts;
+pub const AttestationSignatureStats = @import("block/process_attestation_altair.zig").AttestationSignatureStats;
 
 pub const metrics = @import("metrics.zig");
 pub const ValidatorMonitor = @import("ValidatorMonitor.zig");

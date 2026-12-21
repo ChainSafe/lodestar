@@ -11,6 +11,7 @@ import type {LoggerNode} from "@lodestar/logger/node";
 import {ResponseIncoming, ResponseOutgoing} from "@lodestar/reqresp";
 import {Slot, Status} from "@lodestar/types";
 import {withTimeout} from "@lodestar/utils";
+import type {ObservedGossipPublish} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {AsyncIterableBridgeCaller, AsyncIterableBridgeHandler} from "../../util/asyncIterableToEvents.js";
@@ -259,6 +260,9 @@ export class WorkerNetworkCore implements INetworkCore {
   }
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number> {
     return this.getApi().publishGossip(topic, data, opts);
+  }
+  publishGossipObserved(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish> {
+    return this.getApi().publishGossipObserved(topic, data, opts);
   }
 
   // Custody

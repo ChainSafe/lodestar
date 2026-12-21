@@ -33,7 +33,7 @@ import {
 import {defer, prettyPrintIndices, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../chain/blocks/blockInput/types.js";
 import {ChainEvent, IBeaconChain} from "../chain/index.js";
-import {PqPublishObserver} from "../chain/pq/telemetry/types.js";
+import {ObservedGossipPublish, PqPublishObserver} from "../chain/pq/telemetry/types.js";
 import {computeSubnetForDataColumnSidecar} from "../chain/validation/dataColumnSidecar.js";
 import {GoodByeReasonCode} from "../constants/index.js";
 import {IBeaconDb} from "../db/interface.js";
@@ -179,6 +179,10 @@ export class Network implements INetwork {
       opts: {
         ...opts,
         clAttnetSubscriptions: Boolean(chain.attestationTelemetry),
+        telemetryReceiptTopics: [
+          ...(chain.clTelemetry ? [GossipType.beacon_block, GossipType.execution_payload] : []),
+          ...(chain.attestationTelemetry ? [GossipType.beacon_attestation] : []),
+        ],
         peerStoreDir,
         metadataFile,
         metricsEnabled: Boolean(metrics),
@@ -577,15 +581,29 @@ export class Network implements INetwork {
       allowPublishToZeroTopicPeers: gossipTopicAllowPublishToZeroPeers[topic.type] ? true : undefined,
       ...opts,
     };
-    observer?.requested(topicStr, messageData);
     let sentPeers: number;
-    try {
+    if (observer === undefined) {
       sentPeers = await this.core.publishGossip(topicStr, messageData, publishOpts);
-    } catch (e) {
-      observer?.failed(e);
-      throw e;
+    } else {
+      observer.requested(topicStr, messageData);
+      let published: ObservedGossipPublish;
+      try {
+        published = await this.core.publishGossipObserved(topicStr, messageData, publishOpts);
+      } catch (e) {
+        observer.failed(e);
+        throw e;
+      }
+      if ("error" in published) {
+        const {error, invoked, returned} = published;
+        // As the worker boundary rebuilds the error of a rejection
+        const e = Object.assign(Error(error.message), {name: error.name});
+        if (error.stack !== undefined) e.stack = error.stack;
+        observer.failed(e, {invoked, returned});
+        throw e;
+      }
+      sentPeers = published.recipients;
+      observer.returned(sentPeers, published.observation);
     }
-    observer?.returned(sentPeers);
 
     this.logger.verbose("Publish to topic", {topic: topicStr, sentPeers, currentSlot: this.clock.currentSlot});
     return sentPeers;

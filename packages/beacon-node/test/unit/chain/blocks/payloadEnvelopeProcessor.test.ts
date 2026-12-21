@@ -1,10 +1,16 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {DataAvailabilityStatus} from "@lodestar/state-transition";
+import {ssz} from "@lodestar/types";
+import {toRootHex} from "@lodestar/utils";
 import {importExecutionPayload} from "../../../../src/chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeProcessor} from "../../../../src/chain/blocks/payloadEnvelopeProcessor.js";
 import {verifyPayloadsDataAvailability} from "../../../../src/chain/blocks/verifyPayloadsDataAvailability.js";
 import type {BeaconChain} from "../../../../src/chain/chain.js";
+import {ClEvent, ClTelemetry, TelemetryRecord, TelemetrySession} from "../../../../src/chain/pq/telemetry/index.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/seenCache/seenPayloadEnvelopeInput.js";
+import {QueueError} from "../../../../src/util/queue/index.js";
 
 vi.mock("../../../../src/chain/blocks/importExecutionPayload.js");
 vi.mock("../../../../src/chain/blocks/verifyPayloadsDataAvailability.js");
@@ -185,6 +191,55 @@ describe("chain / blocks / PayloadEnvelopeProcessor", () => {
     }
     await all;
     expect(importExecutionPayload).toHaveBeenCalledTimes(18);
+  });
+
+  it("should record a failed import, and one its queue cancels on shutdown", async () => {
+    const records: TelemetryRecord[] = [];
+    const session = new TelemetrySession(
+      {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+      () => ({export: (record) => void records.push(record), close: async () => {}}),
+      null,
+      testLogger()
+    );
+    const cl = new ClTelemetry(
+      createBeaconConfig(defaultChainConfig, Buffer.alloc(32)),
+      {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
+      session
+    );
+    const hasPayloadHexUnsafe = vi.fn().mockReturnValue(false);
+    processor = new PayloadEnvelopeProcessor(
+      {config: {}, clTelemetry: cl, forkChoice: {hasPayloadHexUnsafe}} as unknown as BeaconChain,
+      null,
+      abortController.signal
+    );
+    const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+    const withEnvelope = (): PayloadEnvelopeInput =>
+      ({hasPayloadEnvelope: () => true, getPayloadEnvelope: () => envelope}) as unknown as PayloadEnvelopeInput;
+
+    vi.mocked(importExecutionPayload).mockRejectedValueOnce(new Error("IMPORT_FAILED"));
+    await expect(processor.processPayloadEnvelopeJob(withEnvelope())).rejects.toThrow("IMPORT_FAILED");
+
+    // A step after fork choice took the payload threw: it was imported
+    hasPayloadHexUnsafe.mockReturnValueOnce(true);
+    vi.mocked(importExecutionPayload).mockRejectedValueOnce(new Error("HEAD_FAILED"));
+    await expect(processor.processPayloadEnvelopeJob(withEnvelope())).rejects.toThrow("HEAD_FAILED");
+    expect(hasPayloadHexUnsafe).toHaveBeenLastCalledWith(toRootHex(envelope.message.beaconBlockRoot));
+
+    vi.mocked(importExecutionPayload).mockReturnValue(new Promise(() => {}));
+    void processor.processPayloadEnvelopeJob(withEnvelope());
+    const queued = processor.processPayloadEnvelopeJob(withEnvelope());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    abortController.abort();
+    await expect(queued).rejects.toThrow(QueueError);
+    await session.close();
+
+    const stages = records
+      .filter((record) => record.event_name === ClEvent.objectStage && record.data.stage === "import")
+      .map(({data}) => data);
+    expect(stages.map((data) => [data.stage, data.outcome, data.reason])).toEqual([
+      ["import", "error", "other"],
+      ["import", "cancelled", "cancelled"],
+    ]);
   });
 
   it("should surface a data availability failure without running the import", async () => {

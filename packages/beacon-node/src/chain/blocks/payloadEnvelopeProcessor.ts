@@ -3,7 +3,7 @@ import {Metrics} from "../../metrics/metrics.js";
 import {JobItemQueue} from "../../util/queue/index.js";
 import type {BeaconChain} from "../chain.js";
 import {PayloadEnvelopeInput} from "../seenCache/seenPayloadEnvelopeInput.js";
-import {PayloadError, PayloadErrorCode, importExecutionPayload} from "./importExecutionPayload.js";
+import {importExecutionPayload} from "./importExecutionPayload.js";
 import {ImportPayloadOpts} from "./types.js";
 import {verifyPayloadsDataAvailability} from "./verifyPayloadsDataAvailability.js";
 
@@ -59,32 +59,26 @@ export class PayloadEnvelopeProcessor {
 
   private async waitForDataAndImport(payloadInput: PayloadEnvelopeInput, opts: ImportPayloadOpts): Promise<void> {
     const cl = this.chain.clTelemetry;
-    let dataAvailabilityStatuses: DataAvailabilityStatus[];
+    const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
+      this.chain.config,
+      [payloadInput],
+      this.signal,
+      cl
+    );
+
     try {
-      ({dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
-        this.chain.config,
-        [payloadInput],
-        this.signal
-      ));
+      while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
+        await this.jobQueue.waitForSpace();
+      }
+
+      return await this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
     } catch (e) {
-      if (
-        cl &&
-        e instanceof PayloadError &&
-        e.type.code === PayloadErrorCode.DATA_UNAVAILABLE &&
-        payloadInput.hasPayloadEnvelope()
-      ) {
-        cl.envelopeDataAvailability(payloadInput.getPayloadEnvelope(), false);
+      if (cl && payloadInput.hasPayloadEnvelope()) {
+        cl.envelopeNotImported(payloadInput.getPayloadEnvelope(), e, (root) =>
+          this.chain.forkChoice.hasPayloadHexUnsafe(root)
+        );
       }
       throw e;
     }
-    if (cl && payloadInput.hasPayloadEnvelope()) {
-      cl.envelopeDataAvailability(payloadInput.getPayloadEnvelope(), true);
-    }
-
-    while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
-      await this.jobQueue.waitForSpace();
-    }
-
-    return this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
   }
 }

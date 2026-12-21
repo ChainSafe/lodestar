@@ -37,6 +37,34 @@ const TIMELY_TARGET = 1 << c.TIMELY_TARGET_FLAG_INDEX;
 const TIMELY_HEAD = 1 << c.TIMELY_HEAD_FLAG_INDEX;
 const SLOTS_PER_EPOCH_SQRT = std.math.sqrt(preset.SLOTS_PER_EPOCH);
 
+/// The XMSS verification of the signatures of an Izar block's attestations, excluding those of its
+/// attester slashings. Filled only when signatures are verified. The interval from `started` to
+/// `finished` also spans the processing of each attestation between their verifications.
+pub const AttestationSignatureStats = struct {
+    pub const Point = struct {
+        /// `std.Io.Clock.real`, nanoseconds since the Unix epoch
+        wall_ns: i64,
+        /// `std.Io.Clock.awake`: `CLOCK_MONOTONIC` on Linux, as Node's `process.hrtime.bigint()`
+        monotonic_ns: i64,
+
+        pub fn now(io: std.Io) Point {
+            return .{
+                .wall_ns = std.math.lossyCast(i64, std.Io.Clock.real.now(io).nanoseconds),
+                .monotonic_ns = std.math.lossyCast(i64, std.Io.Clock.awake.now(io).nanoseconds),
+            };
+        }
+    };
+
+    /// The signatures of the block's attestations
+    input_signatures: u64 = 0,
+    /// The `xmssVerify` calls begun, including one that failed
+    fresh_verifications: u64 = 0,
+    /// Before the signature work of the first attestation, if any began
+    started: ?Point = null,
+    /// After the last `xmssVerify` returned, if any did
+    finished: ?Point = null,
+};
+
 /// AT = AttestationType
 /// for phase0 it's `types.phase0.Attestation.Type`
 /// for electra it's `types.electra.Attestation.Type`
@@ -52,6 +80,7 @@ pub fn processAttestationsAltair(
     attestations: []const ForkTypes(fork).Attestation.Type,
     parent_slot: ?u64,
     verify_signature: bool,
+    stats: ?*AttestationSignatureStats,
     diag: ?*Diagnostics,
 ) !void {
     errdefer Diagnostics.fallback(
@@ -75,10 +104,14 @@ pub fn processAttestationsAltair(
     var proposer_reward: u64 = 0;
     const flag_weights = comptime participationFlagWeights(fork);
 
+    const signature_stats: ?*AttestationSignatureStats = if (fork.gte(.izar) and verify_signature) stats else null;
     var max_bit_len: usize = 0;
+    var signature_count: u64 = 0;
     for (attestations) |*attestation| {
         max_bit_len = @max(max_bit_len, attestation.aggregation_bits.bit_len);
+        if (comptime fork.gte(.izar)) signature_count += attestation.signature.items.len;
     }
+    if (signature_stats) |s| s.input_signatures = signature_count;
 
     const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, max_bit_len);
     defer allocator.free(attesting_indices_buffer);
@@ -111,7 +144,7 @@ pub fn processAttestationsAltair(
         // Unlike phase0 which calls validateIndexedAttestation, altair+ only verifies the signature
         // since the other checks (sorting, bounds) are already done in validateAttestation above.
         if (comptime fork.gte(.izar)) {
-            try verifyXmssAttestation(allocator, io, config, epoch_cache, attestation, attesting_indices, verify_signature, diag);
+            try verifyXmssAttestation(allocator, io, config, epoch_cache, attestation, attesting_indices, verify_signature, signature_stats, diag);
         } else if (verify_signature) {
             const sig_set = try getAttestationWithIndicesSignatureSet(
                 allocator,
@@ -247,6 +280,7 @@ fn verifyXmssAttestation(
     attestation: *const ForkTypes(.izar).Attestation.Type,
     attesting_indices: []const ValidatorIndex,
     verify_signature: bool,
+    stats: ?*AttestationSignatureStats,
     diag: ?*Diagnostics,
 ) !void {
     const signatures = attestation.signature.items;
@@ -257,6 +291,9 @@ fn verifyXmssAttestation(
         .{ attestation.data.slot, attesting_indices.len, signatures.len },
     );
     if (!verify_signature) return;
+    if (stats) |s| {
+        if (s.started == null) s.started = .now(io);
+    }
 
     const sorted = try allocator.dupe(ValidatorIndex, attesting_indices);
     defer allocator.free(sorted);
@@ -268,7 +305,13 @@ fn verifyXmssAttestation(
     for (sorted, signatures) |index, *signature| {
         const pubkey = epoch_cache.pubkey_cache.getXmssPubkey(io, index) orelse
             try Diagnostics.fail(diag, error.PubkeyNotFound, "validator_index={d}", .{index});
-        if (!pq.xmssVerify(&pubkey, &signing_root, signature)) try Diagnostics.fail(
+        if (stats) |s| {
+            std.debug.assert(s.fresh_verifications < s.input_signatures);
+            s.fresh_verifications += 1;
+        }
+        const valid = pq.xmssVerify(&pubkey, &signing_root, signature);
+        if (stats) |s| s.finished = .now(io);
+        if (!valid) try Diagnostics.fail(
             diag,
             error.InvalidSignature,
             "attestation.signature slot={d} validator_index={d}",

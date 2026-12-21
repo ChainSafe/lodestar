@@ -1,8 +1,9 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
-import {createChainForkConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ExecutionStatus} from "@lodestar/fork-choice";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
 import {DataAvailabilityStatus, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
@@ -16,6 +17,7 @@ import {verifyBlocksExecutionPayload} from "../../../../src/chain/blocks/verifyB
 import {verifyBlocksSignatures} from "../../../../src/chain/blocks/verifyBlocksSignatures.js";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
 import {BlockErrorCode} from "../../../../src/chain/errors/index.js";
+import {ClEvent, ClTelemetry, TelemetryRecord, TelemetrySession} from "../../../../src/chain/pq/telemetry/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
@@ -176,6 +178,20 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     });
     vi.mocked(verifyBlocksSignatures).mockResolvedValue({verifySignaturesTime: 0});
 
+    const records: TelemetryRecord[] = [];
+    const session = new TelemetrySession(
+      {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+      () => ({export: (record) => void records.push(record), close: async () => {}}),
+      null,
+      testLogger()
+    );
+    const cl = new ClTelemetry(
+      createBeaconConfig(config, Buffer.alloc(32)),
+      {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
+      session
+    );
+    Object.defineProperty(chain, "clTelemetry", {value: cl});
+
     const result = await verifyBlocksInEpoch.call(
       chain,
       generateProtoBlock({slot: 0}),
@@ -183,6 +199,13 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
       new Map([[block.message.slot, payloadInput]]),
       {verifyOnly: true}
     );
+    await session.close();
+    // Range sync decides on the data of each envelope it imports
+    expect(
+      records
+        .filter((record) => record.event_name === ClEvent.objectStage)
+        .map(({data}) => [data.stage, data.outcome, data.reason])
+    ).toEqual(hasEnvelope ? [["data_availability", "success", "none"]] : []);
 
     expect(result.indexedAttestationsByBlock).toEqual([
       [{data: attestation.data, signature: attestation.signature, attestingIndices: [30, 10]}],

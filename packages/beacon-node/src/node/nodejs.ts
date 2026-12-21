@@ -320,6 +320,7 @@ export class BeaconNode {
         signal,
         logger: logger.child({module: LoggerModule.execution}),
       }),
+      executionEngineMode: executionEngineOpts.mode,
       executionBuilder: opts.executionBuilder.enabled
         ? initializeExecutionBuilder(opts.executionBuilder, config, metrics, logger)
         : undefined,
@@ -437,8 +438,6 @@ export class BeaconNode {
       () => this.sync.close(),
       () => this.restApi?.close(),
       () => this.network.close(),
-      () => this.chain.telemetry?.close(),
-      () => this.metricsServer?.close(),
       () => this.monitoring?.close(),
       () => this.chain.persistToDisk(),
       () => this.chain.close(),
@@ -447,6 +446,10 @@ export class BeaconNode {
       // fire and schedule a new operation after abort, leaving it stuck and delaying shutdown.
       () => this.controller?.abort(),
       () => sleep(DELAY_BEFORE_CLOSING_DB_MS),
+      // After every producer, the chain jobs the aborts end included
+      () => this.chain.telemetry?.close(),
+      // After the telemetry, for the losses its drain counts to be scraped
+      () => this.metricsServer?.close(),
       () => this.db.close(),
     ]) {
       try {

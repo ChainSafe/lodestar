@@ -10,6 +10,7 @@ import {isForkPostFulu, isForkPostIzar} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {Epoch, Slot, Status, fulu, sszTypesFor} from "@lodestar/types";
 import {formatNodePeer} from "../../api/impl/node/utils.js";
+import type {ObservedGossipPublish} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {ClockEvent, IClock} from "../../util/clock.js";
@@ -390,6 +391,10 @@ export class NetworkCore implements INetworkCore {
   async publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts | undefined): Promise<number> {
     const {recipients} = await this.gossip.publish(topic, data, opts);
     return recipients.length;
+  }
+
+  publishGossipObserved(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish> {
+    return this.gossip.publishObserved(topic, data, opts);
   }
 
   /**

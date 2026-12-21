@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {createChainForkConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {DataAvailabilityStatus} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
@@ -8,6 +9,7 @@ import {PayloadError, PayloadErrorCode} from "../../../../src/chain/blocks/impor
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
 import {verifyPayloadsDataAvailability} from "../../../../src/chain/blocks/verifyPayloadsDataAvailability.js";
+import {ClEvent, ClTelemetry, TelemetryRecord, TelemetrySession} from "../../../../src/chain/pq/telemetry/index.js";
 
 const config = createChainForkConfig({SLOT_DURATION_MS: 12_000});
 
@@ -197,6 +199,116 @@ describe("verifyPayloadsDataAvailability", () => {
     const controller = new AbortController();
     const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(config, [payloadInput], controller.signal);
     expect(dataAvailabilityStatuses).toEqual([DataAvailabilityStatus.OutOfRange]);
+  });
+});
+
+describe("verifyPayloadsDataAvailability / telemetry", () => {
+  let records: TelemetryRecord[];
+  let session: TelemetrySession;
+  let cl: ClTelemetry;
+
+  beforeEach(() => {
+    records = [];
+    session = new TelemetrySession(
+      {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+      () => ({export: (record) => void records.push(record), close: async () => {}}),
+      null,
+      testLogger()
+    );
+    cl = new ClTelemetry(
+      createBeaconConfig(config, Buffer.alloc(32)),
+      {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
+      session
+    );
+    return async () => session.close();
+  });
+
+  function decisions(): [unknown, unknown][] {
+    return records
+      .filter((record) => record.event_name === ClEvent.objectStage)
+      .map(({data}) => {
+        expect(data.stage).toBe("data_availability");
+        return [data.outcome, data.reason];
+      });
+  }
+
+  it("records the decision on data present at once, and on data that arrives later", async () => {
+    const {payloadInput: present} = buildPayloadEnvelopeInput({blobCount: 0, sampledColumns: [0]});
+    const {payloadInput: later} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0]});
+    const verified = verifyPayloadsDataAvailability(config, [present, later], new AbortController().signal, cl);
+    expect(decisions()).toEqual([["success", "none"]]);
+    later.addColumn({
+      columnSidecar: buildColumnSidecar(0),
+      source: PayloadEnvelopeInputSource.gossip,
+      seenTimestampSec: Date.now() / 1000,
+    });
+    await verified;
+    expect(decisions()).toEqual([
+      ["success", "none"],
+      ["success", "none"],
+    ]);
+  });
+
+  it("records data present without a wait once for an envelope, unless a wait ran", async () => {
+    const {payloadInput: present} = buildPayloadEnvelopeInput({blobCount: 0, sampledColumns: [0]});
+    await verifyPayloadsDataAvailability(config, [present], new AbortController().signal, cl);
+    await verifyPayloadsDataAvailability(config, [present], new AbortController().signal, cl);
+    expect(decisions()).toEqual([["success", "none"]]);
+
+    const controller = new AbortController();
+    const {payloadInput: later} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0]});
+    const aborted = verifyPayloadsDataAvailability(config, [later], controller.signal, cl);
+    controller.abort();
+    await expect(aborted).rejects.toThrow();
+    later.addColumn({
+      columnSidecar: buildColumnSidecar(0),
+      source: PayloadEnvelopeInputSource.gossip,
+      seenTimestampSec: Date.now() / 1000,
+    });
+    // Its retry finds the data that arrived since, the first decision of success on it
+    await verifyPayloadsDataAvailability(config, [later], new AbortController().signal, cl);
+    await verifyPayloadsDataAvailability(config, [later], new AbortController().signal, cl);
+    expect(decisions()).toEqual([
+      ["success", "none"],
+      ["cancelled", "cancelled"],
+      ["success", "none"],
+    ]);
+  });
+
+  it("records no decision for an envelope that bypasses it outside the data availability window", async () => {
+    const {payloadInput} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0], daOutOfRange: true});
+    const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
+      config,
+      [payloadInput],
+      new AbortController().signal,
+      cl
+    );
+    expect(dataAvailabilityStatuses).toEqual([DataAvailabilityStatus.OutOfRange]);
+    expect(decisions()).toEqual([]);
+  });
+
+  it("records a wait that reaches its timeout, and one that is aborted", async () => {
+    vi.useFakeTimers();
+    try {
+      const {payloadInput: timedOut} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0]});
+      const timeout = verifyPayloadsDataAvailability(config, [timedOut], new AbortController().signal, cl);
+      const assertion = expect(timeout).rejects.toBeInstanceOf(PayloadError);
+      await vi.advanceTimersByTimeAsync(12_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const controller = new AbortController();
+    const {payloadInput: aborted} = buildPayloadEnvelopeInput({blobCount: 1, sampledColumns: [0]});
+    const abort = verifyPayloadsDataAvailability(config, [aborted], controller.signal, cl);
+    controller.abort();
+    await expect(abort).rejects.toThrow();
+
+    expect(decisions()).toEqual([
+      ["error", "timeout"],
+      ["cancelled", "cancelled"],
+    ]);
   });
 });
 

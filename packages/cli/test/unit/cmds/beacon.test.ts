@@ -3,7 +3,7 @@ import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {multiaddr} from "@multiformats/multiaddr";
-import {describe, expect, it} from "vitest";
+import {beforeEach, describe, expect, it, vi} from "vitest";
 import {ENR, SignableENR} from "@chainsafe/enr";
 import {chainConfigToJson} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
@@ -18,6 +18,11 @@ import {testFilesDir, testLogger} from "../../utils.js";
 describe("cmds / beacon / args handler", () => {
   // Make tests faster skipping a network call
   process.env.SKIP_FETCH_NETWORK_BOOTNODES = "true";
+
+  beforeEach(() => {
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=lodestar-1");
+    return () => vi.unstubAllEnvs();
+  });
 
   it.each([
     ["mainnet", false],
@@ -125,7 +130,7 @@ describe("cmds / beacon / args handler", () => {
   });
 
   it.each(["orbit", "cl,orbit", "cl-attestation"])("keeps %s independent", async (telemetryEvents) => {
-    const {options} = await runBeaconHandlerInit({telemetryEvents, discv5: false});
+    const {options} = await runBeaconHandlerInit({telemetryEvents, metrics: true, discv5: false});
     expect(options.chain.telemetry?.families).toEqual(telemetryEvents.split(","));
   });
 
@@ -133,12 +138,15 @@ describe("cmds / beacon / args handler", () => {
     const {options, version} = await runBeaconHandlerInit({
       telemetryEvents: "orbit,cl-attestation,cl,orbit",
       telemetryAttestationSlots: "4,0",
+      metrics: true,
       discv5: false,
     });
     expect(options.chain.telemetry).toEqual({
       version,
       families: ["orbit", "cl-attestation", "cl"],
       attestationSlotPositions: [0, 4],
+      deploymentRef: undefined,
+      attestationProducer: undefined,
     });
     expect(options.network.subscribeAllSubnets).toBeFalsy();
   });
@@ -149,6 +157,89 @@ describe("cmds / beacon / args handler", () => {
       await expect(runBeaconHandlerInit({telemetryEvents})).rejects.toThrow("Unknown telemetry event family");
     }
   );
+
+  it("names the deployment of every family as the operator gives it", async () => {
+    const {options} = await runBeaconHandlerInit({
+      telemetryEvents: "cl,orbit",
+      telemetryDeploymentRef: "orb-devnet-1/nodes.json",
+      metrics: true,
+      discv5: false,
+    });
+    expect(options.chain.telemetry?.deploymentRef).toBe("orb-devnet-1/nodes.json");
+  });
+
+  it("names the configured producer of the attestations the API is handed", async () => {
+    const {options} = await runBeaconHandlerInit({
+      telemetryEvents: "cl-attestation",
+      telemetryAttestationProducer: "orb-devnet-1/vc-3",
+      telemetryDeploymentRef: "orb-devnet-1/nodes.json",
+      metrics: true,
+      discv5: false,
+    });
+    expect(options.chain.telemetry?.attestationProducer).toBe("orb-devnet-1/vc-3");
+  });
+
+  it.each<[string, Partial<BeaconArgs>, string]>([
+    ["an empty deployment ref", {telemetryEvents: "cl", telemetryDeploymentRef: ""}, "1 to 256 characters"],
+    ["a deployment ref too long", {telemetryEvents: "cl", telemetryDeploymentRef: "a".repeat(257)}, "1 to 256"],
+    [
+      "a repeated deployment ref",
+      {telemetryEvents: "cl", telemetryDeploymentRef: ["a", "b"] as unknown as string},
+      "takes one value",
+    ],
+    ["a deployment ref without events", {telemetryDeploymentRef: "a"}, "needs --telemetry-events"],
+    [
+      "an empty attestation producer",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: ""},
+      "1 to 256 characters",
+    ],
+    [
+      "an attestation producer too long",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: "a".repeat(257)},
+      "1 to 256 characters",
+    ],
+    [
+      "an attestation producer with surrounding spaces",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: " vc-3"},
+      "without surrounding spaces",
+    ],
+    [
+      "a repeated attestation producer",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: ["a", "b"] as unknown as string},
+      "takes one value",
+    ],
+    [
+      "an attestation producer without its family",
+      {telemetryEvents: "cl", telemetryAttestationProducer: "vc-3"},
+      "needs its event family",
+    ],
+    ["an attestation producer without events", {telemetryAttestationProducer: "vc-3"}, "needs its event family"],
+    [
+      "an attestation producer without the deployment that pins it",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: "vc-3"},
+      "--telemetry-attestation-producer needs --telemetry-deployment-ref",
+    ],
+  ])("rejects %s", async (_, args, message) => {
+    await expect(runBeaconHandlerInit({...args, metrics: true})).rejects.toThrow(message);
+  });
+
+  it("rejects measurement events with an exporter configuration they cannot use, before the beacon state", async () => {
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "");
+    await expect(runBeaconHandlerInit({telemetryEvents: "cl", metrics: true})).rejects.toThrow(
+      "Telemetry events need eth.node.id in OTEL_RESOURCE_ATTRIBUTES"
+    );
+    vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=lodestar-1");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json");
+    await expect(runBeaconHandlerInit({telemetryEvents: "cl", metrics: true})).rejects.toThrow(
+      "Unsupported OTLP logs protocol"
+    );
+    // Without measurement events the exporter is not configured
+    await expect(runBeaconHandlerInit({discv5: false})).resolves.toBeDefined();
+  });
+
+  it("rejects measurement events without the metrics that account for their loss", async () => {
+    await expect(runBeaconHandlerInit({telemetryEvents: "cl"})).rejects.toThrow("--telemetry-events needs --metrics");
+  });
 
   it("rejects repeated event flags", async () => {
     await expect(runBeaconHandlerInit({telemetryEvents: ["orbit", "cl"] as unknown as string})).rejects.toThrow(

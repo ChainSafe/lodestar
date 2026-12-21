@@ -7,6 +7,7 @@ import {
   BUILDER_BID_LAG_BUFFER_MS,
   BeaconDb,
   BeaconNode,
+  readOtlpEnv,
 } from "@lodestar/beacon-node";
 import {ChainForkConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
@@ -29,6 +30,11 @@ import {
   pruneOldFilesInDir,
   writeFile600Perm,
 } from "../../util/index.js";
+import {
+  parseTelemetryAttestationProducer,
+  parseTelemetryDeploymentRef,
+  parseTelemetryEvents,
+} from "../../util/telemetry.js";
 import {getVersionData} from "../../util/version.js";
 import {initBeaconState} from "./initBeaconState.js";
 import {initPrivateKeyAndEnr} from "./initPeerIdAndEnr.js";
@@ -198,32 +204,39 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     },
   });
   if (args.telemetryEvents !== undefined) {
-    if (Array.isArray(args.telemetryEvents)) {
-      throw new YargsError("--telemetry-events may be given once");
+    const families = parseTelemetryEvents(args.telemetryEvents, ["cl", "cl-attestation", "orbit"] as const);
+    if (!args.metrics) {
+      throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
     }
-    const families = new Set<"cl" | "cl-attestation" | "orbit">();
-    for (const family of args.telemetryEvents.split(",")) {
-      if (family !== "cl" && family !== "cl-attestation" && family !== "orbit") {
-        throw new YargsError(`Unknown telemetry event family '${family}': cl, cl-attestation and orbit are supported`);
-      }
-      families.add(family);
-    }
+    // Fails at startup rather than when the chain reads it, after checkpoint sync initialized the beacon state
+    readOtlpEnv();
+    const deploymentRef = parseTelemetryDeploymentRef(args.telemetryDeploymentRef);
     beaconNodeOptions.set({
       chain: {
         telemetry: {
           version,
-          families: Array.from(families),
+          families,
           attestationSlotPositions: parseVoteSlotsArg(
             args.telemetryAttestationSlots,
             "telemetry-attestation-slots",
-            families.has("cl-attestation"),
+            families.includes("cl-attestation"),
             SLOTS_PER_EPOCH
+          ),
+          deploymentRef,
+          attestationProducer: parseTelemetryAttestationProducer(
+            args.telemetryAttestationProducer,
+            families.includes("cl-attestation"),
+            deploymentRef
           ),
         },
       },
     });
   } else if (args.telemetryAttestationSlots !== undefined) {
     throw new YargsError("--telemetry-attestation-slots needs its event family in --telemetry-events");
+  } else if (args.telemetryAttestationProducer !== undefined) {
+    throw new YargsError("--telemetry-attestation-producer needs its event family in --telemetry-events");
+  } else if (args.telemetryDeploymentRef !== undefined) {
+    throw new YargsError("--telemetry-deployment-ref needs --telemetry-events");
   }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});

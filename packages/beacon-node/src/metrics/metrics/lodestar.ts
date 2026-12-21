@@ -17,7 +17,7 @@ import {
   ScannedSlotsTerminationReason,
 } from "../../chain/opPools/aggregatedAttestationPool.js";
 import {InsertOutcome} from "../../chain/opPools/types.js";
-import type {DropReason, TelemetryEvent} from "../../chain/pq/telemetry/types.js";
+import {createPqTelemetryMetrics} from "../../chain/pq/telemetry/exporter.js";
 import {RegenCaller, RegenFnName} from "../../chain/regen/interface.js";
 import {ReprocessStatus} from "../../chain/reprocess.js";
 import {RejectReason} from "../../chain/seenCache/seenAttestationData.js";
@@ -486,28 +486,7 @@ export function createLodestarMetrics(
       }),
     },
 
-    // Named as the pq measurement contract recommends, for the reports of every client to read
-    pqTelemetry: {
-      generated: register.counter<{event: TelemetryEvent}>({
-        name: "pq_measurement_generated_total",
-        help: "Total count of pq measurement records made for export",
-        labelNames: ["event"],
-      }),
-      dropped: register.counter<{event: TelemetryEvent; reason: DropReason}>({
-        name: "pq_measurement_dropped_total",
-        help: "Total count of pq measurement records made and not delivered",
-        labelNames: ["event", "reason"],
-      }),
-      exportErrors: register.counter({
-        name: "pq_measurement_export_errors_total",
-        help: "Total count of failed calls to export pq measurement records",
-      }),
-      observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
-        name: "pq_measurement_observation_losses_total",
-        help: "Total count of observations lost before a measurement record was made of them: gossip messages, receipts, publications and subscription records",
-        labelNames: ["event", "reason"],
-      }),
-    },
+    pqTelemetry: createPqTelemetryMetrics(register),
 
     blsThreadPool: {
       jobsWorkerTime: register.counter<{workerId: number}>({

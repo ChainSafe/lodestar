@@ -12,7 +12,20 @@ import {
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
 
-const config = createBeaconConfig(defaultChainConfig, Buffer.alloc(32, 0x01));
+// Blocks are measured from gloas on
+const config = createBeaconConfig(
+  {
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+  },
+  Buffer.alloc(32, 0x01)
+);
 
 const TOPIC = "/eth2/01020304/beacon_block/ssz_snappy";
 const GOSSIP_ID = `0x${"ab".repeat(20)}`;
@@ -76,6 +89,20 @@ describe("TelemetryGuard", () => {
     expect(warn.mock.calls[2][1]).toEqual({hook: "a", unlogged: 99});
   });
 
+  it("counts every failure, those it does not log too", () => {
+    const counted: string[] = [];
+    const guard = new TelemetryGuard(logger, (hook) => {
+      counted.push(hook);
+    });
+    for (let i = 0; i < 3; i++) {
+      guard.run("a", () => {
+        throw Error("broken");
+      });
+    }
+    expect(counted).toEqual(["a", "a", "a"]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not throw when its logger does", () => {
     warn.mockImplementation(() => {
       throw Error("no log");
@@ -114,7 +141,7 @@ describe("telemetry that fails", () => {
     cl = new ClTelemetry(
       config,
       {
-        nodeId: "lodestar-1",
+        deploymentRef: "run-1/nodes.json",
         clientCommit: "v0/abcdef",
         genesisTime: 1_800_000_000,
         slotDurationMs: 10,
@@ -139,7 +166,8 @@ describe("telemetry that fails", () => {
     const blockBytes = new Uint8Array(8);
     cl.received("beacon_block", TOPIC, GOSSIP_ID, blockBytes);
     const attempt = cl.attempt(blockBytes);
-    attempt?.onAdmitted();
+    attempt?.onSubmitted();
+    attempt?.onQueued(null);
     attempt?.onDecodeStart();
     attempt?.onDecoded(() => ({kind: "beacon_block"}));
     attempt?.onValidationStart();
@@ -155,7 +183,7 @@ describe("telemetry that fails", () => {
       publish.failed(Error("publish failed"));
     }
     cl.blockImported(block, ROOT);
-    cl.envelopeDataAvailability(envelope, true);
+    cl.envelopeDataAvailable(envelope);
     const answered = Promise.resolve({status: ExecutionPayloadStatus.VALID});
     cl.envelopeExecution(envelope, answered);
     await answered;
@@ -218,7 +246,7 @@ describe("telemetry that fails", () => {
   });
 
   it("gives an observer of nothing when one cannot be made", () => {
-    const observer = session.publishObserver("test.publish", () => {
+    const observer = session.publishObserver("cl.blockPublication", () => {
       throw Error("cannot observe");
     });
     expect(() => {
@@ -226,6 +254,6 @@ describe("telemetry that fails", () => {
       observer.returned(1);
       observer.failed(Error("x"));
     }).not.toThrow();
-    expect(failedHooks()).toEqual(["test.publish"]);
+    expect(failedHooks()).toEqual(["cl.blockPublication"]);
   });
 });

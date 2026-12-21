@@ -306,7 +306,7 @@ describe("api - beacon - publishBlockV2", () => {
           )
         ).toBe(true);
         expect(modules.network.publishBeaconBlock).toHaveBeenCalledWith(signedBlock);
-        expect(modules.chain.processBlock).toHaveBeenCalledWith(blockInput, {});
+        expect(modules.chain.processBlock).toHaveBeenCalledWith(blockInput, {retainsUnknownParent: true});
       }
     );
 

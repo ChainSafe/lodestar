@@ -1,4 +1,4 @@
-import {ApiClient, routes} from "@lodestar/api";
+import {ApiClient, HttpStatusCode, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   BUILDER_INDEX_SELF_BUILD,
@@ -26,6 +26,7 @@ import {
 } from "@lodestar/types";
 import {
   LodestarError,
+  TimeoutError,
   extendError,
   prettyBytes,
   prettyGweiToEth,
@@ -38,6 +39,7 @@ import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {BlockDutiesService, GENESIS_SLOT} from "./blockDuties.js";
+import {ProposalDutyObserver, ProposalObserver} from "./proposalDutyObserver.js";
 import {ValidatorStore} from "./validatorStore.js";
 
 // The following combination of blocks and blobs can be produced
@@ -60,6 +62,10 @@ type BlockProposalOpts = {
   broadcastValidation: routes.beacon.BroadcastValidation;
   blindedLocal: boolean;
   payloadLocal: boolean;
+  /** Each request goes once to the only beacon node: no fallback node or retry sends it again */
+  singleRequest?: boolean;
+  /** The timeout of a request to the beacon node, if the client sets it */
+  requestTimeoutMs?: number;
 };
 
 /** Excludes all p2p bids, builder API bids are excluded by not sending any builder entries */
@@ -79,7 +85,8 @@ export class BlockProposingService {
     private readonly validatorStore: ValidatorStore,
     dutiesService: BlockDutiesService,
     private readonly metrics: Metrics | null,
-    private readonly opts: BlockProposalOpts
+    private readonly opts: BlockProposalOpts,
+    private readonly proposalObserver: ProposalDutyObserver | null = null
   ) {
     this.dutiesService = dutiesService;
     this.dutiesService.setNotifyBlockProductionFn(this.notifyBlockProductionFn);
@@ -119,7 +126,11 @@ export class BlockProposingService {
 
       // Gloas uses different block production flow
       if (isForkPostGloas(fork)) {
-        return this.createAndPublishBlockGloas(pubkey, slot);
+        const proposal = this.proposalObserver?.onProposal(slot, pubkeyHex);
+        return this.createAndPublishBlockGloas(pubkey, slot, proposal).catch((e) => {
+          proposal?.failed();
+          throw e;
+        });
       }
 
       const randaoReveal = await this.validatorStore.signRandao(pubkey, slot);
@@ -209,12 +220,13 @@ export class BlockProposingService {
    *        attaches the cached blobs and KZG proofs
    *    - Builder bid: the builder reveals the envelope, so the proposer does nothing further
    */
-  private async createAndPublishBlockGloas(pubkey: BLSPubkey, slot: Slot): Promise<void> {
+  private async createAndPublishBlockGloas(pubkey: BLSPubkey, slot: Slot, proposal?: ProposalObserver): Promise<void> {
     const pubkeyHex = toPubkeyHex(pubkey);
     const logCtx = {slot, validator: prettyBytes(pubkeyHex)};
     const debugLogCtx = {slot, validator: pubkeyHex};
 
     const isPostIzar = isForkPostIzar(this.config.getForkName(slot));
+    proposal?.reached("signing");
     const randaoReveal = isPostIzar
       ? ssz.izar.VRFProof.serialize(this.validatorStore.getVrfProof(pubkey, slot))
       : await this.validatorStore.signRandao(pubkey, slot);
@@ -269,6 +281,8 @@ export class BlockProposingService {
     ).filter((entry) => entry !== null);
 
     // Step 1: Produce beacon block with execution payload bid
+    proposal?.reached("construction");
+    const produceStartedMs = Date.now();
     const blockRes = await this.api.validator
       .produceBlockV4({
         slot,
@@ -285,6 +299,10 @@ export class BlockProposingService {
       })
       .catch((e: Error) => {
         this.metrics?.blockProposingErrors.inc({error: "produce"});
+        const {singleRequest, requestTimeoutMs} = this.opts;
+        if (e instanceof TimeoutError && singleRequest && requestTimeoutMs !== undefined) {
+          proposal?.timedOut(produceStartedMs + requestTimeoutMs);
+        }
         throw extendError(e, "Failed to produce block");
       });
     const blockOrContents = blockRes.value();
@@ -293,6 +311,7 @@ export class BlockProposingService {
     const block = executionPayloadIncluded
       ? (blockOrContents as BlockContents<ForkPostGloas>).block
       : (blockOrContents as BeaconBlock<ForkPostGloas>);
+    proposal?.reached("selection");
     const {builderIndex} = block.body.signedExecutionPayloadBid.message;
     const isSelfBuild = builderIndex === BUILDER_INDEX_SELF_BUILD;
     if (isExecutionOnly && !isSelfBuild) {
@@ -319,24 +338,27 @@ export class BlockProposingService {
     this.metrics?.blocksProduced.inc();
 
     // Step 2: Sign and publish the beacon block
+    proposal?.reached("signing");
     const signedBlock = await this.validatorStore.signBlock(pubkey, block, slot, this.logger);
 
     // Publish the block first so it propagates as soon as possible. This reduces the chance other nodes
     // see the payload envelope before the block over gossip and have to queue it. There's also plenty of
     // time left in the slot to propagate the payload, so publishing it in parallel is unnecessary.
-    (
-      await this.api.beacon
-        .publishBlockV2({
-          signedBlockContents: {signedBlock} as SignedBlockContents<ForkPostGloas>,
-          broadcastValidation,
-          // Echo the winning builder url so any beacon node can forward the block to the builder
-          builderUrl: blockMeta.builderUrl,
-        })
-        .catch((e: Error) => {
-          this.metrics?.blockProposingErrors.inc({error: "publish"});
-          throw extendError(e, `Failed to publish block slot=${slot} blockRoot=${blockRootHex}`);
-        })
-    ).assertOk();
+    proposal?.publishing(blockRootHex);
+    const publishRes = await this.api.beacon
+      .publishBlockV2({
+        signedBlockContents: {signedBlock} as SignedBlockContents<ForkPostGloas>,
+        broadcastValidation,
+        // Echo the winning builder url so any beacon node can forward the block to the builder
+        builderUrl: blockMeta.builderUrl,
+      })
+      .catch((e: Error) => {
+        this.metrics?.blockProposingErrors.inc({error: "publish"});
+        throw extendError(e, `Failed to publish block slot=${slot} blockRoot=${blockRootHex}`);
+      });
+    if (publishRes.status === HttpStatusCode.BAD_REQUEST && this.opts.singleRequest) proposal?.refused();
+    publishRes.assertOk();
+    proposal?.published();
 
     this.logger.info("Published beacon block", {
       ...logCtx,

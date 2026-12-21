@@ -228,10 +228,19 @@ export function getBeaconBlockApi(
       case routes.beacon.BroadcastValidation.consensus: {
         // check if this beacon node produced the block else run validations
         if (!blockLocallyProduced) {
-          const verifications = chain.orbitTelemetry?.verifications([blockForImport], chain.clTelemetry);
+          const verifications = chain.orbitTelemetry?.verifications(
+            [blockForImport],
+            chain.clTelemetry,
+            undefined,
+            true
+          );
           const parentBlock = chain.forkChoice.getBlockDefaultStatus(signedBlock.message.parentRoot);
           if (parentBlock === null) {
-            verifications?.get(blockForImport)?.close("not_reached");
+            const parentUnknown = new BlockError(signedBlock, {
+              code: BlockErrorCode.PARENT_BLOCK_UNKNOWN,
+              parentRoot: toRootHex(signedBlock.message.parentRoot),
+            });
+            verifications?.get(blockForImport)?.close("not_reached", null, parentUnknown);
             chain.emitter.emit(ChainEvent.blockUnknownParent, {
               blockInput: blockForImport,
               peer: IDENTITY_PEER_ID,
@@ -243,10 +252,7 @@ export function getBeaconBlockApi(
               "api_reject_parent_unknown",
               blockRoot
             );
-            throw new BlockError(signedBlock, {
-              code: BlockErrorCode.PARENT_BLOCK_UNKNOWN,
-              parentRoot: toRootHex(signedBlock.message.parentRoot),
-            });
+            throw parentUnknown;
           }
 
           try {
@@ -264,7 +270,7 @@ export function getBeaconBlockApi(
               verifications
             );
           } catch (error) {
-            verifications?.get(blockForImport)?.close("not_reached");
+            verifications?.get(blockForImport)?.close("not_reached", null, error);
             chain.logger.error("Consensus checks failed while publishing the block", valLogMeta, error as Error);
             chain.persistInvalidSszValue(
               chain.config.getForkTypes(slot).SignedBeaconBlock,
@@ -379,7 +385,7 @@ export function getBeaconBlockApi(
       ...dataColumnSidecars.map((dataColumnSidecar) => () => network.publishDataColumnSidecar(dataColumnSidecar)),
       () =>
         // there is no rush to persist block since we published it to gossip anyway
-        chain.processBlock(blockForImport, opts).catch((e) => {
+        chain.processBlock(blockForImport, {...opts, retainsUnknownParent: true}).catch((e) => {
           if (e instanceof BlockError) {
             switch (e.type.code) {
               case BlockErrorCode.ALREADY_KNOWN:

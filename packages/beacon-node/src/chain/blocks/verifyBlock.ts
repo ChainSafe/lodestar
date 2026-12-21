@@ -175,7 +175,8 @@ export async function verifyBlocksInEpoch(
             const {dataAvailabilityStatuses, availableTimeMs} = await verifyPayloadsDataAvailability(
               this.config,
               payloadInputsForDa,
-              abortController.signal
+              abortController.signal,
+              this.clTelemetry
             );
 
             const payloadDAStatuses = new Map<Slot, DataAvailabilityStatus>();

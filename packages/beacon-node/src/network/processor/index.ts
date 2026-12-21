@@ -2,12 +2,14 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
 import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {RootHex, Slot, SlotRootHex, sszTypesFor} from "@lodestar/types";
+import {RootHex, Slot, SlotRootHex} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
 import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {GossipErrorCode} from "../../chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import type {ClGossipAttempt} from "../../chain/pq/telemetry/cl.js";
+import {getVoteFromSingleAttestationSerialized} from "../../chain/pq/telemetry/votes.js";
 import {IBeaconDb} from "../../db/interface.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {ClockEvent} from "../../util/clock.js";
@@ -142,6 +144,11 @@ const executeGossipWorkOrderObj: Record<GossipType, WorkOpts> = {
   [GossipType.proposer_preferences]: {},
 };
 const executeGossipWorkOrder = Object.keys(executeGossipWorkOrderObj) as (keyof typeof executeGossipWorkOrderObj)[];
+
+/** The topics of the objects the `cl` telemetry family measures */
+function isClObjectTopic(type: GossipType): boolean {
+  return type === GossipType.beacon_block || type === GossipType.execution_payload;
+}
 
 // TODO: Arbitrary constant, check metrics
 const MAX_JOBS_SUBMITTED_PER_TICK = 128;
@@ -346,12 +353,20 @@ export class NetworkProcessor {
     this.chain.emitter.off(routes.events.EventType.block, this.onBlockProcessed);
     this.chain.emitter.off(routes.events.EventType.executionPayload, this.onPayloadEnvelopeProcessed);
     this.chain.clock.off(ClockEvent.slot, this.onClockSlot);
-    this.dropAllJobs();
+    this.dropAllJobs(true);
   }
 
-  dropAllJobs(): void {
+  /** `stopping` when the processor stops, which cancels the queued work */
+  dropAllJobs(stopping = false): void {
     this.jobGeneration = Symbol();
     for (const topic of executeGossipWorkOrder) {
+      if (this.chain.clTelemetry !== null && isClObjectTopic(topic)) {
+        for (const message of this.gossipQueues[topic].getAll()) {
+          const attempt = this.clAttempt(message);
+          if (stopping) attempt?.onCancelled();
+          else attempt?.onDropped();
+        }
+      }
       this.gossipQueues[topic].clear();
     }
     this.awaitingMessagesByBlockRoot.clear();
@@ -448,17 +463,24 @@ export class NetworkProcessor {
     this.fatalPeers.set(peer, this.chain.clock.currentSlot);
   };
 
+  /** The telemetry attempt of a block or an envelope */
+  private clAttempt(message: PendingGossipsubMessage): ClGossipAttempt | undefined {
+    return isClObjectTopic(message.topic.type) ? this.chain.clTelemetry?.attempt(message.msg.data) : undefined;
+  }
+
   private onPendingGossipsubMessage = (message: PendingGossipsubMessage): void => {
     const topicType = message.topic.type;
-    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
+    const {fork} = message.topic.boundary;
+    // The `cl` profile covers the blocks of the split-envelope model only, from gloas on
+    if (isClObjectTopic(topicType) && isForkPostGloas(fork)) {
       this.chain.clTelemetry?.received(
         topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
         message.msg.topic,
         message.msgId,
-        message.msg.data
+        message.msg.data,
+        message.telemetryReceived
       );
     }
-    const {fork} = message.topic.boundary;
     const telemetry = this.chain.attestationTelemetry;
     if (message.topic.type === GossipType.beacon_attestation && telemetry && isForkPostElectra(fork)) {
       const {subnet} = message.topic;
@@ -466,19 +488,19 @@ export class NetworkProcessor {
       if (slot === null) {
         telemetry.countReceiptLoss();
       } else {
-        telemetry.voteReceived(message.msg.topic, message.msgId, slot, subnet, () => {
-          const type = sszTypesFor(fork).SingleAttestation;
-          const value = type.deserialize(message.msg.data);
-          return {
-            kind: "single_attestation",
-            value,
-            signedVoteRoot: type.hashTreeRoot(value),
-          };
-        });
+        telemetry.voteReceived(
+          message.msg.topic,
+          message.msgId,
+          slot,
+          subnet,
+          () => getVoteFromSingleAttestationSerialized(fork, message.msg.data),
+          message.telemetryReceived
+        );
       }
     }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});
+      this.clAttempt(message)?.onGated("ignored", "other");
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       return;
     }
@@ -512,6 +534,7 @@ export class NetworkProcessor {
         propagationSource,
         acceptance: TopicValidatorResult.Reject,
       });
+      this.clAttempt(message)?.onGated("rejected", "invalid");
       return;
     }
 
@@ -530,9 +553,13 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.PAST_SLOT,
       });
+      this.clAttempt(message)?.onGated("ignored", "other");
       return;
     }
 
+    // For a block this is its gossip [IGNORE] rule of a future slot, an acceptance rule its validation times
+    const blockAttempt = topicType === GossipType.beacon_block ? this.clAttempt(message) : undefined;
+    const futureSlotCheck = blockAttempt?.startInlineCheck();
     // DOS protection: drop far-future messages before allocating any unknown-root tracking entry.
     // Bound each topic to what its gossip validator accepts; only execution_payload_bid accepts the next slot.
     const latestPermissableSlot =
@@ -543,6 +570,11 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.FUTURE_SLOT,
       });
+      if (blockAttempt !== undefined) {
+        blockAttempt.onIgnoredInline(futureSlotCheck);
+      } else {
+        this.clAttempt(message)?.onGated("ignored", "other");
+      }
       return;
     }
 
@@ -717,10 +749,12 @@ export class NetworkProcessor {
     // global message-count cap - cheapest check first
     if (this.awaitingBlockMessageCount > MAX_QUEUED_UNKNOWN_BLOCK_GOSSIP_OBJECTS) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
     if (slot <= this.chain.clock.currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE) {
       metric?.reject.inc({reason: ReprocessRejectReason.expired, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "other");
       return;
     }
     // per-(root, topic) message cap: e.g. <= NUMBER_OF_COLUMNS columns per root
@@ -730,16 +764,19 @@ export class NetworkProcessor {
       (this.awaitingMessagesByBlockRoot.get(root)?.get(topicType)?.size ?? 0) >= perRootCap
     ) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_topic_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
     if (!this.tryReserveBufferedRoot(slot, root)) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_root_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
 
     metric?.queue.inc({topic: topicType});
     this.awaitingMessagesByBlockRoot.getOrDefault(root).getOrDefault(topicType).add(message);
     this.awaitingBlockMessageCount++;
+    this.clAttempt(message)?.onHeld();
   }
 
   /** Payload counterpart of maybeAwaitBlock */
@@ -823,10 +860,11 @@ export class NetworkProcessor {
   private pushPendingGossipsubMessageToQueue(message: PendingGossipsubMessage): void {
     const topicType = message.topic.type;
     message.queueAddedMs = Date.now();
-    if (topicType === GossipType.beacon_block || topicType === GossipType.execution_payload) {
-      this.chain.clTelemetry?.attempt(message.msg.data)?.onAdmitted();
-    }
+    const clAttempt = this.clAttempt(message);
+    clAttempt?.onSubmitted();
     const droppedCount = this.gossipQueues[topicType].add(message);
+    // The FIFO queues of blocks and envelopes drop the newest message when full, which is this one
+    clAttempt?.onQueued(droppedCount === 0 ? null : "queue_full");
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       this.metrics?.gossipValidationQueue.droppedJobs.inc({topic: message.topic.type}, droppedCount);
@@ -868,6 +906,7 @@ export class NetworkProcessor {
           nowSec - message.seenTimestampSec
         );
         this.metrics?.awaitingBlockGossipMessages.resolve.inc({topic: topicType});
+        if (isClObjectTopic(topicType)) this.chain.clTelemetry?.retry(message.msg.data);
         this.pushPendingGossipsubMessageToQueue(message);
         count++;
         // don't want to block the event loop, worse case it'd wait for 16_084 / 1024 * 50ms = 800ms which is not a big deal
@@ -1075,6 +1114,7 @@ export class NetworkProcessor {
           topic: messageOrArray.topic.type,
           error: GossipErrorCode.FATAL_PEER,
         });
+        this.clAttempt(messageOrArray)?.onDropped();
         return;
       }
     }

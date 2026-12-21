@@ -19,6 +19,7 @@ import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} 
 import {getSlotDurations} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
+import type {ObservedGossipPublish} from "../../chain/pq/telemetry/types.js";
 import {RegistryMetricCreator} from "../../metrics/index.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
 import {NetworkEvent, NetworkEventBus, NetworkEventData} from "../events.js";
@@ -96,6 +97,8 @@ export type Eth2GossipsubOpts = {
    * or ENR strings (e.g., "enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOo...")
    */
   directPeers?: string[];
+  /** The topics whose deliveries the telemetry times, on this thread as gossipsub hands them over */
+  telemetryReceiptTopics?: GossipType[];
 };
 
 export type ForkBoundaryLabel = string;
@@ -143,6 +146,9 @@ export class Eth2Gossipsub {
 
   // Internal caches
   private readonly gossipTopicCache: GossipTopicCache;
+  private readonly telemetryReceiptTopics: ReadonlySet<GossipType>;
+  /** By the data of a publish observed for the telemetry, the message id gossipsub computed for it */
+  private readonly observedPublishes = new Map<Uint8Array, Uint8Array | null>();
 
   constructor(opts: Eth2GossipsubOpts, modules: Eth2GossipsubModules) {
     const {allowPublishToZeroPeers, gossipsubD, gossipsubDLow, gossipsubDHigh} = opts;
@@ -186,7 +192,11 @@ export class Eth2Gossipsub {
       // the default in gossipsub is 3s is not enough since lodestar suffers from I/O lag
       gossipsubIWantFollowupMs: 12 * 1000, // 12s
       fastMsgIdFn: fastMsgIdFn,
-      msgIdFn: msgIdFn.bind(msgIdFn, gossipTopicCache),
+      msgIdFn: (msg) => {
+        const msgId = msgIdFn(gossipTopicCache, msg);
+        if (this.observedPublishes.has(msg.data)) this.observedPublishes.set(msg.data, msgId);
+        return msgId;
+      },
       msgIdToStrFn: msgIdToStrFn,
       dataTransform: new DataTransformSnappy(gossipTopicCache, metrics),
       metricsRegister: metricsRegister as MetricsRegister | null,
@@ -220,6 +230,7 @@ export class Eth2Gossipsub {
     this.events = events;
     this.libp2p = modules.libp2p;
     this.gossipTopicCache = gossipTopicCache;
+    this.telemetryReceiptTopics = new Set(opts.telemetryReceiptTopics);
 
     this.gossipsub.addEventListener("gossipsub:message", this.onGossipsubMessage.bind(this));
     this.events.on(NetworkEvent.gossipMessageValidationResult, this.onValidationResult.bind(this));
@@ -263,6 +274,35 @@ export class Eth2Gossipsub {
 
   publish(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<PublishResult> {
     return this.gossipsub.publish(topic, data, opts);
+  }
+
+  /**
+   * As `publish`, with the message id gossipsub computed for the message it published and the clocks
+   * around the call. A publish that throws resolves with its error and clocks, which a rejection
+   * could not carry across the worker boundary.
+   */
+  async publishObserved(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish> {
+    this.observedPublishes.set(data, null);
+    try {
+      const invoked = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
+      let published: PublishResult;
+      try {
+        published = await this.gossipsub.publish(topic, data, opts);
+      } catch (e) {
+        const returned = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
+        const error =
+          e instanceof Error ? {name: e.name, message: e.message, stack: e.stack} : {name: "Error", message: String(e)};
+        return {error, invoked, returned};
+      }
+      const returned = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
+      const msgId = this.observedPublishes.get(data) ?? null;
+      return {
+        recipients: published.recipients.length,
+        observation: {msgId: msgId === null ? null : msgIdToStrFn(msgId), invoked, returned},
+      };
+    } finally {
+      this.observedPublishes.delete(data);
+    }
   }
 
   dumpPeerScoreStats(): PeerScoreStatsDump {
@@ -410,7 +450,11 @@ export class Eth2Gossipsub {
     const topic = this.gossipTopicCache.getTopic(msg.topic);
 
     // Get seenTimestamp before adding the message to the queue or add async delays
-    const seenTimestampSec = Date.now() / 1000;
+    const seenTimestampMs = Date.now();
+    const seenTimestampSec = seenTimestampMs / 1000;
+    const telemetryReceived = this.telemetryReceiptTopics.has(topic.type)
+      ? {unixMs: seenTimestampMs, hrtimeNs: process.hrtime.bigint()}
+      : undefined;
 
     const peerIdStr = propagationSource.toString();
     const clientAgent = this.peersData.getPeerKind(peerIdStr) ?? "Unknown";
@@ -427,6 +471,7 @@ export class Eth2Gossipsub {
         clientAgent,
         seenTimestampSec,
         startProcessUnixSec: null,
+        telemetryReceived,
       });
     };
 

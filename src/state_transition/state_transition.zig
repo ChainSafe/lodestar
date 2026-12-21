@@ -18,6 +18,7 @@ const AnySignedBeaconBlock = @import("fork_types").AnySignedBeaconBlock;
 const EpochCache = @import("./cache/epoch_cache.zig").EpochCache;
 const verifyProposerSignature = @import("./signature_sets/proposer.zig").verifyProposerSignature;
 pub const processBlock = @import("./block/process_block.zig").processBlock;
+const AttestationSignatureStats = @import("./block/process_attestation_altair.zig").AttestationSignatureStats;
 const EpochTransitionCache = @import("cache/epoch_transition_cache.zig").EpochTransitionCache;
 const processEpoch = @import("epoch/process_epoch.zig").processEpoch;
 const computeEpochAtSlot = @import("utils/epoch.zig").computeEpochAtSlot;
@@ -220,6 +221,7 @@ pub fn processSlots(
 
 pub const TransitionOpts = struct {
     diagnostics: ?*Diagnostics = null,
+    attestation_signature_stats: ?*AttestationSignatureStats = null,
     verify_state_root: bool = true,
     verify_proposer: bool = true,
     /// NOTE: verifying BLS signatures is expensive - make sure to turn this off for tests.
@@ -249,6 +251,7 @@ pub fn stateTransition(
 ) !*CachedBeaconState {
     const diag = opts.diagnostics;
     if (diag) |d| d.* = .{};
+    if (opts.attestation_signature_stats) |s| s.* = .{};
 
     const block = signed_block.beaconBlock();
     const block_slot = block.slot();
@@ -328,7 +331,11 @@ pub fn stateTransition(
                             bt,
                             block.castToFork(bt, f),
                             opts.block_external_data,
-                            .{ .verify_signature = opts.verify_signatures, .diagnostics = opts.diagnostics },
+                            .{
+                                .verify_signature = opts.verify_signatures,
+                                .diagnostics = opts.diagnostics,
+                                .attestation_signature_stats = opts.attestation_signature_stats,
+                            },
                         );
                     }
                 },

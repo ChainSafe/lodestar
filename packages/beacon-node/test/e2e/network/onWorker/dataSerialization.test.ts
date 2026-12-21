@@ -99,6 +99,7 @@ describe("data serialization through worker boundary", () => {
       clientVersion: "NA",
       seenTimestampSec: 1600000000,
       startProcessUnixSec: 1600000000,
+      telemetryReceived: {unixMs: 1600000000000, hrtimeNs: 1000000000n},
     },
     [NetworkEvent.gossipMessageValidationResult]: {
       msgId: ZERO_HASH_HEX,
@@ -146,6 +147,7 @@ describe("data serialization through worker boundary", () => {
     updateStatus: [statusZero],
     addLocalProposalSlots: [[0]],
     publishGossip: ["test-topic", bytes, {allowPublishToZeroTopicPeers: true, ignoreDuplicatePublishError: true}],
+    publishGossipObserved: ["test-topic", bytes, {ignoreDuplicatePublishError: true}],
     close: [],
     scrapeMetrics: [],
     writeProfile: [0, ""],
@@ -218,6 +220,14 @@ describe("data serialization through worker boundary", () => {
     updateStatus: null,
     addLocalProposalSlots: null,
     publishGossip: 1,
+    publishGossipObserved: {
+      recipients: 1,
+      observation: {
+        msgId: ZERO_HASH_HEX,
+        invoked: {unixMs: 1600000000000, hrtimeNs: 1000000000n},
+        returned: {unixMs: 1600000000001, hrtimeNs: 1000000001n},
+      },
+    },
     close: null,
     scrapeMetrics: "test-metrics",
     writeProfile: "",
@@ -246,6 +256,14 @@ describe("data serialization through worker boundary", () => {
     ...fromObjData("NetworkEvent", networkEventData),
     ...fromObjData("NetworkWorkerApi Parameters", workerApiParameters),
     ...fromObjData("NetworkWorkerApi ReturnType", workerApiReturnType),
+    {
+      id: "NetworkWorkerApi ReturnType - publishGossipObserved failed",
+      data: {
+        error: {name: "Error", message: "PublishError.NoPeersSubscribedToTopic", stack: "Error: at publish"},
+        invoked: {unixMs: 1600000000000, hrtimeNs: 1000000000n},
+        returned: {unixMs: 1600000000001, hrtimeNs: 1000000001n},
+      },
+    },
   ];
 
   for (const testCase of testCases) {

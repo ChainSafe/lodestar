@@ -180,6 +180,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         attestations[0..],
                         if (fork.gte(.gloas)) try state.latestBlockHeaderSlot() else null,
                         verify,
+                        null,
                         diag,
                     );
                 },

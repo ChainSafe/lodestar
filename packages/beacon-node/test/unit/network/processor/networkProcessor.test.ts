@@ -1,12 +1,26 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {Mock, beforeEach, describe, expect, it, vi} from "vitest";
+import {routes} from "@lodestar/api";
+import {createBeaconConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName, GENESIS_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {MapDef} from "@lodestar/utils";
 import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {GossipErrorCode} from "../../../../src/chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../../../src/chain/interface.js";
+import {
+  ClEvent,
+  ClTelemetry,
+  ClockReading,
+  RecordData,
+  TelemetryRecord,
+  TelemetrySession,
+  VoteTelemetry,
+  allVoteSlotPositions,
+  getErrorType,
+} from "../../../../src/chain/pq/telemetry/index.js";
 import {IBeaconDb} from "../../../../src/db/interface.js";
 import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import {GossipType} from "../../../../src/network/gossip/interface.js";
@@ -43,6 +57,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
   let unknownEnvelopeBlockRootSpy: Mock<(data: unknown) => void>;
   let unknownEnvelopeBlockRootSlotSpy: Mock<(data: unknown) => void>;
   let reportPeerSpy: Mock<(peer: PeerIdStr, action: PeerAction, actionName: string) => void>;
+  let modules: NetworkProcessorModules;
 
   beforeEach(() => {
     emitter = new ChainEventEmitter();
@@ -70,7 +85,7 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       blsThreadPoolCanAcceptWork: vi.fn().mockReturnValue(false),
     } as unknown as IBeaconChain;
 
-    const modules = {
+    modules = {
       chain,
       core: {reportPeer: reportPeerSpy},
       db: null as unknown as IBeaconDb,
@@ -403,6 +418,287 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       // the payload slot is emitted only once per root
       processPayloadAttestationMessage(0xef);
       expect(unknownEnvelopeBlockRootSlotSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("telemetry of blocks and envelopes", () => {
+    let records: TelemetryRecord[];
+    let session: TelemetrySession;
+    let msgCount: number;
+
+    beforeEach(() => {
+      records = [];
+      msgCount = 0;
+      session = new TelemetrySession(
+        {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+        () => ({export: (record) => void records.push(record), close: async () => {}}),
+        null,
+        testLogger()
+      );
+      (chain as {clTelemetry: ClTelemetry}).clTelemetry = new ClTelemetry(
+        createBeaconConfig(config, Buffer.alloc(32)),
+        {
+          deploymentRef: "test",
+          clientCommit: "test",
+          genesisTime: 0,
+          slotDurationMs: 12_000,
+          getCurrentSlot: () => clockSlot,
+        },
+        session
+      );
+      return async () => session.close();
+    });
+
+    function deliver(
+      topicType: GossipType,
+      fork: ForkName,
+      data: Uint8Array,
+      source = peerIdStr,
+      to: NetworkProcessor = processor,
+      telemetryReceived?: ClockReading
+    ): void {
+      (to as unknown as {events: NetworkEventBus}).events.emit(NetworkEvent.pendingGossipsubMessage, {
+        topic: {type: topicType, boundary: {fork, epoch: GENESIS_EPOCH}},
+        msg: {data, topic: `/eth2/00000000/${topicType}/ssz_snappy`},
+        msgId: `0x${(++msgCount).toString(16).padStart(40, "0")}`,
+        propagationSource: source,
+        clientAgent: "",
+        clientVersion: "",
+        seenTimestampSec: 0,
+        startProcessUnixSec: null,
+        telemetryReceived,
+      } as unknown as PendingGossipsubMessage);
+    }
+
+    function block(slot: number): Uint8Array {
+      const signedBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = slot;
+      return ssz.gloas.SignedBeaconBlock.serialize(signedBlock);
+    }
+
+    function envelope(slot: number, rootByte = 0xdd): Uint8Array {
+      const signedEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+      signedEnvelope.message.payload.slotNumber = slot;
+      signedEnvelope.message.beaconBlockRoot = Buffer.alloc(32, rootByte);
+      return ssz.gloas.SignedExecutionPayloadEnvelope.serialize(signedEnvelope);
+    }
+
+    function processed(): RecordData[] {
+      return records.filter((record) => record.event_name === ClEvent.objectProcessed).map((record) => record.data);
+    }
+
+    it("times the receipt of a block by the clocks of its delivery on the network thread", () => {
+      const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, processor, at);
+      const received = records.find((record) => record.event_name === ClEvent.objectReceived);
+      expect(received?.data.received).toEqual(session.pointOf(at));
+    });
+
+    it("measures no block on a topic of a fork before gloas", () => {
+      deliver(GossipType.beacon_block, ForkName.fulu, block(clockSlot));
+      expect(records.filter((record) => record.event_name !== ClEvent.context)).toEqual([]);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot));
+      expect(records.filter((record) => record.event_name === ClEvent.objectReceived)).toHaveLength(1);
+    });
+
+    it("times the receipt of a vote by the clocks of its delivery on the network thread", () => {
+      const votes = new VoteTelemetry(
+        createBeaconConfig(config, Buffer.alloc(32)),
+        "single_attestation",
+        {slotsPerEpoch: 32, slotPositions: allVoteSlotPositions(32)},
+        {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
+        session
+      );
+      (chain as {attestationTelemetry: VoteTelemetry}).attestationTelemetry = votes;
+      const vote = ssz.izar.SingleAttestation.defaultValue();
+      vote.data.slot = clockSlot;
+      vote.attesterIndex = 42;
+      const at = {unixMs: 1_800_000_000_123, hrtimeNs: process.hrtime.bigint()};
+      const hashTreeRoot = vi.spyOn(ssz.izar.SingleAttestation, "hashTreeRoot");
+      try {
+        deliver(
+          GossipType.beacon_attestation,
+          ForkName.izar,
+          ssz.izar.SingleAttestation.serialize(vote),
+          peerIdStr,
+          processor,
+          at
+        );
+        expect(hashTreeRoot).not.toHaveBeenCalled();
+      } finally {
+        hashTreeRoot.mockRestore();
+      }
+      const received = records.find((record) => record.event_name === ClEvent.objectReceived);
+      expect(received?.context_id).toBe("cl-attestation-context-1");
+      expect(received?.data.received).toEqual(session.pointOf(at));
+      expect(received?.data.object).toMatchObject({
+        slot: clockSlot,
+        attester_index: "42",
+        signed_vote_root: {missing: "not_exposed"},
+      });
+    });
+
+    it("closes the attempt of a message every gate before the queue ends", () => {
+      const unreadable = block(0);
+      unreadable[100 + 4] = 1;
+      deliver(GossipType.beacon_block, ForkName.gloas, unreadable);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot - 33));
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot + 1));
+      const fatal = "16Uiu2HAmFatalPeer" as PeerIdStr;
+      (processor as unknown as {onFatalPeer: (peer: PeerIdStr) => void}).onFatalPeer(fatal);
+      deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), fatal);
+
+      expect(processed().map(({outcome, reason}) => [outcome, reason])).toEqual([
+        ["rejected", "invalid"],
+        ["ignored", "other"],
+        ["ignored", "other"],
+        ["ignored", "other"],
+      ]);
+      const [unreadableData, pastData, futureData, fatalData] = processed();
+      for (const data of [unreadableData, pastData, fatalData]) {
+        expect(data).toMatchObject({
+          submitted: {missing: "not_reached"},
+          admission: {outcome: "not_reached"},
+          validation_started: {missing: "not_reached"},
+        });
+      }
+      // The gossip rule of a future block is an acceptance rule, checked before the queue on the slot of its bytes
+      expect(futureData).toMatchObject({
+        submitted: {missing: "not_applicable"},
+        admission: {outcome: "not_applicable"},
+        decode_started: {missing: "not_reached"},
+      });
+      const started = BigInt((futureData.validation_started as {mono_ns: string}).mono_ns);
+      const finished = BigInt((futureData.validation_finished as {mono_ns: string}).mono_ns);
+      expect(started <= finished).toBe(true);
+      expect(finished <= BigInt((futureData.closed as {at: {mono_ns: string}}).at.mono_ns)).toBe(true);
+    });
+
+    it("closes an envelope of a future slot at its gate, with no validation of it", () => {
+      deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot + 1));
+      expect(processed()).toMatchObject([
+        {outcome: "ignored", reason: "other", validation_started: {missing: "not_reached"}},
+      ]);
+    });
+
+    it("closes an envelope held for its unknown block as deferred, and one the hold refuses as dropped", () => {
+      for (let i = 0; i <= MAX_EXECUTION_PAYLOAD_PER_ROOT; i++) {
+        deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot));
+      }
+      deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE));
+
+      expect(processed().map(({outcome, reason}) => [outcome, reason])).toEqual([
+        ...Array.from({length: MAX_EXECUTION_PAYLOAD_PER_ROOT}, () => ["deferred", "other"]),
+        ["dropped", "queue_full"],
+        ["dropped", "other"],
+      ]);
+    });
+
+    it("takes up a held envelope as a fresh attempt on its receipt once its block is imported", async () => {
+      deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot));
+      emitter.emit(routes.events.EventType.block, {
+        block: `0x${"dd".repeat(32)}`,
+        executionOptimistic: false,
+        slot: clockSlot,
+      });
+      // The released attempt has no handler here to settle it
+      await session.close();
+
+      const [received] = records.filter((record) => record.event_name === ClEvent.objectReceived);
+      const [deferred, released] = processed();
+      expect(deferred).toMatchObject({outcome: "deferred", receipt: received.data.receipt});
+      expect(released).toMatchObject({receipt: received.data.receipt, closed: {cause: "interrupted"}});
+      expect(released.attempt).not.toEqual(deferred.attempt);
+      expect(released.submitted).toHaveProperty("mono_ns");
+    });
+
+    describe("while blocks wait in their queue", () => {
+      const BLOCK_QUEUE_LENGTH = 1024;
+      let queued: NetworkProcessor;
+
+      beforeEach(() => {
+        // One block in work at a time keeps the others in the queue
+        queued = new NetworkProcessor({...modules, events: new NetworkEventBus()}, {maxGossipTopicConcurrency: 0});
+        return async () => queued.stop();
+      });
+
+      function fillQueue(): void {
+        // The first is taken into work, the queue holds the rest
+        for (let i = 0; i <= BLOCK_QUEUE_LENGTH; i++) {
+          deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
+        }
+        expect(queued.dumpGossipQueue(GossipType.beacon_block)).toHaveLength(BLOCK_QUEUE_LENGTH);
+      }
+
+      it("records the refusal of a block the full queue drops as it is added", () => {
+        fillQueue();
+        expect(processed()).toHaveLength(0);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
+
+        const [refused] = processed();
+        expect(processed()).toHaveLength(1);
+        expect(refused).toMatchObject({
+          outcome: "not_reached",
+          reason: "none",
+          admission: {outcome: "rejected", reason: "queue_full"},
+          validation_started: {missing: "not_reached"},
+          closed: {cause: "resolved"},
+        });
+        const admission = refused.admission as {at: {mono_ns: string}};
+        expect(BigInt(admission.at.mono_ns) >= BigInt((refused.submitted as {mono_ns: string}).mono_ns)).toBe(true);
+        // The queue dropped this very message, not one it held
+        const {gossip_id} = refused.message as {gossip_id: string};
+        expect(queued.dumpGossipQueue(GossipType.beacon_block).map((message) => message.msgId)).not.toContain(
+          gossip_id
+        );
+      });
+
+      it("closes the blocks dropAllJobs discards as dropped", () => {
+        fillQueue();
+        queued.dropAllJobs();
+
+        expect(processed()).toHaveLength(BLOCK_QUEUE_LENGTH);
+        for (const data of processed()) {
+          expect(data).toMatchObject({outcome: "dropped", reason: "other", admission: {outcome: "accepted"}});
+        }
+      });
+
+      it("closes the blocks the stop of the processor discards as cancelled", async () => {
+        fillQueue();
+        await queued.stop();
+
+        expect(processed()).toHaveLength(BLOCK_QUEUE_LENGTH);
+        for (const data of processed()) {
+          expect(data).toMatchObject({
+            outcome: "cancelled",
+            reason: "cancelled",
+            admission: {outcome: "accepted"},
+            validation_started: {missing: "not_reached"},
+          });
+        }
+        expect(records.filter((record) => record.event_name === ClEvent.objectProcessed).map(getErrorType)).toEqual(
+          Array.from({length: BLOCK_QUEUE_LENGTH}, () => null)
+        );
+      });
+
+      it("closes a block dropped on dequeue from a sender found fatal while it waited as dropped", async () => {
+        const fatal = "16Uiu2HAmFatalPeer" as PeerIdStr;
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), fatal, queued);
+        // The block in work settles, the next arrival then takes the waiting one from the queue
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        (queued as unknown as {onFatalPeer: (peer: PeerIdStr) => void}).onFatalPeer(fatal);
+        deliver(GossipType.beacon_block, ForkName.gloas, block(clockSlot), peerIdStr, queued);
+
+        expect(processed()).toMatchObject([
+          {
+            outcome: "dropped",
+            reason: "other",
+            admission: {outcome: "accepted"},
+            decode_started: {missing: "not_reached"},
+          },
+        ]);
+      });
     });
   });
 

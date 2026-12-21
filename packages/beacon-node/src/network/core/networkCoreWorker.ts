@@ -149,6 +149,7 @@ const libp2pWorkerApi: NetworkWorkerApi = {
 
   // sendReqRespRequest - handled via events with AsyncIterableBridgeHandler
   publishGossip: (topic, data, opts) => core.publishGossip(topic, data, opts),
+  publishGossipObserved: (topic, data, opts) => core.publishGossipObserved(topic, data, opts),
 
   setTargetGroupCount: (count) => core.setTargetGroupCount(count),
 

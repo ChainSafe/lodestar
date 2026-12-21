@@ -75,7 +75,7 @@ import {IBeaconDb} from "../db/index.js";
 import {decodeArchivedEnvelope} from "../db/repositories/index.js";
 import {BuilderApiClient, BuilderApiClientOpts} from "../execution/builder/apiClient.js";
 import {BuilderStatus} from "../execution/builder/http.js";
-import {IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
+import {ExecutionEngineOpts, IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BufferPool} from "../util/bufferPool.js";
@@ -126,8 +126,10 @@ import {
   OrbitTelemetry,
   OtlpPqTelemetryExporter,
   TelemetrySession,
+  UNKNOWN_DEPLOYMENT_REF,
   VoteTelemetry,
   allVoteSlotPositions,
+  logOtelDiagnostics,
   readOtlpEnv,
 } from "./pq/telemetry/index.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
@@ -337,6 +339,7 @@ export class BeaconChain implements IBeaconChain {
       earliestAvailableSlot,
       custodyUpdateSlot,
       executionEngine,
+      executionEngineMode,
       executionBuilder,
       builderApiClientOpts,
     }: {
@@ -358,6 +361,8 @@ export class BeaconChain implements IBeaconChain {
       earliestAvailableSlot: Slot;
       custodyUpdateSlot?: Slot;
       executionEngine: IExecutionEngine;
+      /** The mode `executionEngine` was initialized with */
+      executionEngineMode?: ExecutionEngineOpts["mode"];
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
     }
@@ -370,11 +375,16 @@ export class BeaconChain implements IBeaconChain {
     this.metrics = metrics;
     this.validatorMonitor = validatorMonitor;
     this.genesisTime = anchorState.genesisTime;
+    const isIzarScheduled = config.IZAR_FORK_EPOCH !== Infinity;
     const telemetryFamilies = (opts.telemetry?.families ?? []).filter(
-      (family) => family !== "orbit" || config.IZAR_FORK_EPOCH !== Infinity
+      (family) => family !== "orbit" || isIzarScheduled
     );
+    if (!isIzarScheduled && opts.telemetry?.families.includes("orbit")) {
+      logger.warn("Ignoring telemetry event family orbit, the network schedules no Izar fork", {selector: "orbit"});
+    }
     if (opts.telemetry && telemetryFamilies.length > 0) {
       const otlpEnv = readOtlpEnv();
+      logOtelDiagnostics(logger, otlpEnv.secrets);
       const telemetryMetrics = metrics?.pqTelemetry ?? null;
       this.telemetry = new TelemetrySession(
         otlpEnv,
@@ -383,11 +393,12 @@ export class BeaconChain implements IBeaconChain {
         logger
       );
       const telemetryOpts = {
-        nodeId: otlpEnv.nodeId,
+        deploymentRef: opts.telemetry.deploymentRef ?? UNKNOWN_DEPLOYMENT_REF,
         clientCommit: opts.telemetry.version,
         genesisTime: this.genesisTime,
         slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
         getCurrentSlot: () => this.clock.currentSlot,
+        executionEngineMode,
       };
       if (telemetryFamilies.includes("cl")) {
         this.clTelemetry = new ClTelemetry(config, telemetryOpts, this.telemetry);
@@ -403,13 +414,14 @@ export class BeaconChain implements IBeaconChain {
             slotsPerEpoch: SLOTS_PER_EPOCH,
             slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
           },
-          telemetryOpts,
+          {...telemetryOpts, attestationProducer: opts.telemetry.attestationProducer},
           this.telemetry
         );
       }
       logger.info("Exporting telemetry events", {
         families: telemetryFamilies.join(","),
         nodeId: otlpEnv.nodeId,
+        processId: this.telemetry.processId,
         protocol: otlpEnv.protocol,
       });
     }
@@ -1424,6 +1436,7 @@ export class BeaconChain implements IBeaconChain {
     // Track the produced block for consensus broadcast validations, later validation, etc.
     this.blockProductionCache.set(blockRootHex, produceResult);
     this.metrics?.blockProductionCacheSize.set(this.blockProductionCache.size);
+    blockAttributes.orbitBuild?.close(blockRootHex);
 
     return {block, executionPayloadValue, consensusBlockValue: gweiToWei(proposerReward), shouldOverrideBuilder};
   }

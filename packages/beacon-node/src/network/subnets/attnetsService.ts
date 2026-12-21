@@ -63,11 +63,14 @@ export class AttnetsService implements IAttnetsService {
   private localProposalSlots = new Set<Slot>();
   /**
    * The effective subscriptions per fork digest as the `cl-attestation` telemetry sees them, with
-   * the sequence its records of a stream are numbered in and the last epoch a snapshot was sent
+   * the sequence its records of a stream are numbered in and the last epoch a snapshot was sent.
+   * The next sequence of a stream no longer tracked is kept, for the stream to continue in when it
+   * resumes: one per fork digest of the process.
    */
   private readonly subscriptionTelemetry?: {
     guard: TelemetryGuard;
     streams: Map<string, AttnetSubscriptionStream>;
+    resumeSeqs: Map<string, number>;
   };
 
   constructor(
@@ -82,7 +85,8 @@ export class AttnetsService implements IAttnetsService {
     private readonly events?: INetworkEventBus
   ) {
     if (events && opts.clAttnetSubscriptions) {
-      this.subscriptionTelemetry = {guard: new TelemetryGuard(logger), streams: new Map()};
+      this.subscriptionTelemetry = {guard: new TelemetryGuard(logger), streams: new Map(), resumeSeqs: new Map()};
+      this.snapshotAttnetSubscriptions(this.clock.currentEpoch);
     }
     // if subscribeAllSubnets, we act like we have >= ATTESTATION_SUBNET_COUNT validators connecting to this node
     // so that we have enough subnet topic peers, see https://github.com/ChainSafe/lodestar/issues/4921
@@ -379,11 +383,16 @@ export class AttnetsService implements IAttnetsService {
 
   private getAttnetSubscriptionStream(
     streams: Map<string, AttnetSubscriptionStream>,
-    forkDigest: string
+    forkDigest: string,
+    epoch = this.clock.currentEpoch
   ): AttnetSubscriptionStream {
     let stream = streams.get(forkDigest);
     if (stream === undefined) {
-      stream = {seq: 0, subnets: this.transportAttnetSubnets(forkDigest), snapshotEpoch: this.clock.currentEpoch};
+      stream = {
+        seq: this.subscriptionTelemetry?.resumeSeqs.get(forkDigest) ?? 0,
+        subnets: this.transportAttnetSubnets(forkDigest),
+        snapshotEpoch: epoch,
+      };
       streams.set(forkDigest, stream);
       this.emitAttnetSubscription(
         forkDigest,
@@ -409,21 +418,23 @@ export class AttnetsService implements IAttnetsService {
 
   private snapshotAttnetSubscriptions(epoch: Epoch): void {
     if (!this.subscriptionTelemetry) return;
-    const {guard, streams} = this.subscriptionTelemetry;
+    const {guard, streams, resumeSeqs} = this.subscriptionTelemetry;
     guard.run("attnets.snapshotSubscriptions", () => {
       const activeDigests = new Set(
         getActiveForkBoundaries(this.config, epoch).map(
           (boundary) => `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`
         )
       );
+      for (const forkDigest of activeDigests) this.getAttnetSubscriptionStream(streams, forkDigest, epoch);
       for (const [forkDigest, stream] of streams) {
-        if (!activeDigests.has(forkDigest) && stream.subnets.size === 0) {
+        if (stream.snapshotEpoch === epoch) continue;
+        const transportSubnets = this.transportAttnetSubnets(forkDigest);
+        if (!activeDigests.has(forkDigest) && stream.subnets.size === 0 && transportSubnets.size === 0) {
+          resumeSeqs.set(forkDigest, stream.seq);
           streams.delete(forkDigest);
           continue;
         }
-        if (stream.snapshotEpoch === epoch) continue;
         stream.snapshotEpoch = epoch;
-        const transportSubnets = this.transportAttnetSubnets(forkDigest);
         const drifted =
           transportSubnets.size !== stream.subnets.size ||
           Array.from(transportSubnets).some((subnet) => !stream.subnets.has(subnet));
