@@ -249,9 +249,33 @@ describe("Orbit beacon node events", () => {
     orbit.proposal(1, parentRoot, () => 6);
     await session.close();
     expect(records[3].data).toMatchObject({
-      outcome: "unknown",
-      closed: {cause: "interrupted"},
+      outcome: "cancelled",
+      reason: "shutdown",
+      closed: {cause: "resolved"},
+      candidate_root: {missing: "not_reached"},
       packing: {outcome: "not_reached"},
+    });
+  });
+
+  it("closes a verification still open at shutdown as not reached for its cancellation", async () => {
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    const input = BlockInputNoData.createFromBlock({
+      block,
+      blockRootHex: root,
+      forkName: ForkName.izar,
+      source: BlockInputSource.gossip,
+      seenTimestampSec: 0,
+      daOutOfRange: false,
+    });
+    orbit.verifications([input], null);
+    await session.close();
+    expect(records.at(-1)?.data).toMatchObject({
+      outcome: "not_reached",
+      reason: "cancelled",
+      closed: {cause: "resolved"},
+      cl_processing: {missing: "not_applicable"},
+      counts_coverage: "not_reached",
     });
   });
 

@@ -186,7 +186,7 @@ export class OrbitTelemetry {
         attester_slashing: {selected: NOT_REACHED, reserved: NOT_REACHED},
         ordinary_limit: NOT_REACHED,
       };
-      const finish = (cause: "resolved" | "expired" | "interrupted", root?: RootHex): void => {
+      const finish = (cause: "resolved" | "expired" | "shutdown", root?: RootHex): void => {
         session.guard("orbit.proposal.close", () => {
           if (!this.open.delete(interrupt)) return;
           clearTimeout(timeout);
@@ -196,7 +196,14 @@ export class OrbitTelemetry {
             return;
           }
           const at = session.now();
-          const outcome = cause !== "resolved" ? "unknown" : root === undefined ? "failed" : "built";
+          const outcome =
+            cause === "expired"
+              ? "unknown"
+              : cause === "shutdown"
+                ? "cancelled"
+                : root === undefined
+                  ? "failed"
+                  : "built";
           session.emit(
             OrbitEvent.proposalAttempt,
             context,
@@ -206,17 +213,17 @@ export class OrbitTelemetry {
               proposer_index: proposerIndex,
               parent_root: parentRoot,
               duty: NOT_EXPOSED,
-              closed: {at, cause},
+              closed: {at, cause: cause === "expired" ? "expired" : "resolved"},
               outcome,
-              reason: outcome === "failed" ? "construction" : "none",
-              candidate_root: root ?? (cause === "resolved" ? NOT_REACHED : NOT_EXPOSED),
+              reason: outcome === "failed" ? "construction" : outcome === "cancelled" ? "shutdown" : "none",
+              candidate_root: root ?? (cause === "expired" ? NOT_EXPOSED : NOT_REACHED),
               packing,
             },
             at
           );
         });
       };
-      const interrupt = (): void => finish("interrupted");
+      const interrupt = (): void => finish("shutdown");
       const timeout = setTimeout(() => finish("expired"), 2 * this.opts.slotDurationMs);
       timeout.unref();
       this.open.add(interrupt);
@@ -269,51 +276,58 @@ export class OrbitTelemetry {
           session.metrics?.observationLosses.inc({event: OrbitEvent.blockVerification, reason: "capacity"});
           return;
         }
-        const interrupt = (): void => verification.close("not_reached");
-        const verification: OrbitVerification = {
-          close: (outcome, error) => {
-            session.guard("orbit.verification.close", () => {
-              if (!attempts.delete(input)) return;
-              this.open.delete(interrupt);
-              session.releaseSummarySlot();
-              const at = session.now();
-              const code = outcome === "error" && error instanceof Error && "code" in error ? error.code : undefined;
-              // The combined cap is checked before operations. The orbit cap is checked after all XMSS calls.
-              const valid = outcome === "valid" || code === "TooManyOrbitAttestationSignatures";
-              const skipped =
-                outcome === "not_reached" ||
-                (typeof code === "string" && BEFORE_ATTESTATION_VERIFICATION.has(code)) ||
-                (code === "PubkeyNotFound" && error instanceof Error && error.message.includes("proposer_index="));
-              const invalid =
-                code === "InvalidSignature" &&
-                error instanceof Error &&
-                error.message.includes("attestation.signature slot=");
-              const result = valid ? "valid" : skipped ? "not_reached" : invalid ? "invalid" : "unknown";
-              const count = verification.inputSignatures;
-              const point = skipped ? NOT_REACHED : valid && count === 0 ? NOT_APPLICABLE : NOT_EXPOSED;
-              session.emit(
-                OrbitEvent.blockVerification,
-                context,
-                {
-                  attempt,
-                  slot: input.slot,
-                  block_root: input.blockRootHex,
-                  cl_processing: clProcessing,
-                  closed: {at, cause: result === "unknown" ? "interrupted" : "resolved"},
-                  outcome: result,
-                  reason: skipped ? "early_gate" : invalid ? "invalid_signature" : "none",
-                  started: point,
-                  finished: point,
-                  input_signatures: count ?? NOT_EXPOSED,
-                  counts_coverage: skipped ? "not_reached" : valid && count !== undefined ? "complete" : "partial",
-                  fresh_verifications: skipped ? NOT_REACHED : valid && count !== undefined ? count : NOT_EXPOSED,
-                  cache_hits: skipped ? NOT_REACHED : 0,
-                },
-                at
-              );
-            });
-          },
+        const close = (outcome: "valid" | "not_reached" | "error" | "interrupted", error?: unknown): void => {
+          session.guard("orbit.verification.close", () => {
+            if (!attempts.delete(input)) return;
+            this.open.delete(interrupt);
+            session.releaseSummarySlot();
+            const at = session.now();
+            const code = outcome === "error" && error instanceof Error && "code" in error ? error.code : undefined;
+            // The combined cap is checked before operations. The orbit cap is checked after all XMSS calls.
+            const valid = outcome === "valid" || code === "TooManyOrbitAttestationSignatures";
+            const skipped =
+              outcome === "not_reached" ||
+              outcome === "interrupted" ||
+              (typeof code === "string" && BEFORE_ATTESTATION_VERIFICATION.has(code)) ||
+              (code === "PubkeyNotFound" && error instanceof Error && error.message.includes("proposer_index="));
+            const invalid =
+              code === "InvalidSignature" &&
+              error instanceof Error &&
+              error.message.includes("attestation.signature slot=");
+            const result = valid ? "valid" : skipped ? "not_reached" : invalid ? "invalid" : "unknown";
+            const count = verification.inputSignatures;
+            const point = skipped ? NOT_REACHED : valid && count === 0 ? NOT_APPLICABLE : NOT_EXPOSED;
+            session.emit(
+              OrbitEvent.blockVerification,
+              context,
+              {
+                attempt,
+                slot: input.slot,
+                block_root: input.blockRootHex,
+                cl_processing: clProcessing,
+                closed: {at, cause: result === "unknown" ? "interrupted" : "resolved"},
+                outcome: result,
+                reason:
+                  outcome === "interrupted"
+                    ? "cancelled"
+                    : skipped
+                      ? "early_gate"
+                      : invalid
+                        ? "invalid_signature"
+                        : "none",
+                started: point,
+                finished: point,
+                input_signatures: count ?? NOT_EXPOSED,
+                counts_coverage: skipped ? "not_reached" : valid && count !== undefined ? "complete" : "partial",
+                fresh_verifications: skipped ? NOT_REACHED : valid && count !== undefined ? count : NOT_EXPOSED,
+                cache_hits: skipped ? NOT_REACHED : 0,
+              },
+              at
+            );
+          });
         };
+        const interrupt = (): void => close("interrupted");
+        const verification: OrbitVerification = {close};
         this.open.add(interrupt);
         attempts.set(input, verification);
       });
