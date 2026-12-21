@@ -10,8 +10,8 @@ import {
 import {
   ATTESTING_SET_EPOCHS,
   ATTESTING_SET_LIMIT,
-  MAX_ATTESTATIONS_PQ,
-  MAX_ATTESTER_SLASHINGS_PQ,
+  MAX_ATTESTATIONS_IZAR,
+  MAX_ATTESTER_SLASHINGS_IZAR,
   MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_COMMITTEES_PER_SLOT,
   MAX_PROPOSER_SLASHINGS,
@@ -132,7 +132,7 @@ export const Attestation = new ProgressiveContainerType(
 
 export const Attestations = new ProgressiveListCompositeType(Attestation, {
   typeName: "Attestations",
-  limit: MAX_ATTESTATIONS_PQ,
+  limit: MAX_ATTESTATIONS_IZAR,
 });
 
 export const IndexedAttestation = new ProgressiveContainerType(
@@ -166,7 +166,7 @@ export const AttesterSlashing = new ContainerType(
 
 export const AttesterSlashings = new ProgressiveListCompositeType(AttesterSlashing, {
   typeName: "AttesterSlashings",
-  limit: MAX_ATTESTER_SLASHINGS_PQ,
+  limit: MAX_ATTESTER_SLASHINGS_IZAR,
 });
 
 export const Builder = new ContainerType(

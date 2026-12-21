@@ -17,8 +17,8 @@ import {NodeId} from "./interface.js";
 export function computeSubscribedSubnet(config: ChainForkConfig, nodeId: NodeId, epoch: Epoch): number[] {
   // [Modified in PQ:EIP8558]
   const isPostIzar = config.getForkSeq(computeStartSlotAtEpoch(epoch)) >= ForkSeq.izar;
-  const subnetCount = isPostIzar ? config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT;
-  const subnetsPerNode = isPostIzar ? config.SUBNETS_PER_NODE_PQ : config.SUBNETS_PER_NODE;
+  const subnetCount = isPostIzar ? config.ATTESTATION_SUBNET_COUNT_IZAR : ATTESTATION_SUBNET_COUNT;
+  const subnetsPerNode = isPostIzar ? config.SUBNETS_PER_NODE_IZAR : config.SUBNETS_PER_NODE;
   const subnets: number[] = [];
   for (let index = 0; index < subnetsPerNode; index++) {
     subnets.push(computeSubscribedSubnetByIndex(config, nodeId, epoch, index, subnetCount));

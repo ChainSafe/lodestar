@@ -278,7 +278,7 @@ export function getCoreTopicsAtFork(
   // [Modified in PQ:EIP8390:EIP8530] BLS changes, sync committees and the light client protocol are removed
   if (isForkPostIzar(fork)) {
     // [Modified in PQ:EIP8558] every node subscribes to the attestation subnets
-    for (let subnet = 0; subnet < networkConfig.config.ATTESTATION_SUBNET_COUNT_PQ; subnet++) {
+    for (let subnet = 0; subnet < networkConfig.config.ATTESTATION_SUBNET_COUNT_IZAR; subnet++) {
       topics.push({type: GossipType.beacon_attestation, subnet});
     }
     return topics;

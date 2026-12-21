@@ -271,8 +271,8 @@ function getAllTopicsScoreParams(
       const attesterCount = Math.min(activeValidatorCount, config.CORE_SIZE + config.ORBIT_SIZE);
       if (attesterCount === 0) throw Error("attesterCount === 0");
       const beaconAttestationParams = getTopicScoreParams(config, precomputedParams, {
-        topicWeight: 1 / config.ATTESTATION_SUBNET_COUNT_PQ,
-        expectedMessageRate: attesterCount / config.ATTESTATION_SUBNET_COUNT_PQ / SLOTS_PER_EPOCH,
+        topicWeight: 1 / config.ATTESTATION_SUBNET_COUNT_IZAR,
+        expectedMessageRate: attesterCount / config.ATTESTATION_SUBNET_COUNT_IZAR / SLOTS_PER_EPOCH,
         firstMessageDecayTime: epochDurationMs,
         meshMessageInfo: {
           decaySlots: SLOTS_PER_EPOCH * 4,
@@ -281,7 +281,7 @@ function getAllTopicsScoreParams(
           currentSlot,
         },
       });
-      for (let subnet = 0; subnet < config.ATTESTATION_SUBNET_COUNT_PQ; subnet++) {
+      for (let subnet = 0; subnet < config.ATTESTATION_SUBNET_COUNT_IZAR; subnet++) {
         topicsParams[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet, boundary})] =
           beaconAttestationParams;
       }

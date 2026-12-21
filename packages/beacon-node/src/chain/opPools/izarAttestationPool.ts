@@ -3,7 +3,7 @@ import {ChainConfig} from "@lodestar/config";
 import {IForkChoice} from "@lodestar/fork-choice";
 import {
   ForkPostIzar,
-  MAX_ATTESTATIONS_PQ,
+  MAX_ATTESTATIONS_IZAR,
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
   MAX_COMMITTEES_PER_SLOT,
   MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
@@ -95,7 +95,7 @@ export class IzarAttestationPool {
 
   /**
    * `compute_block_attestations` over the pool: the attestations of the block at `state.slot`, at most
-   * `MAX_ATTESTATIONS_PQ` of them with the signatures `attesterSlashings` leave of
+   * `MAX_ATTESTATIONS_IZAR` of them with the signatures `attesterSlashings` leave of
    * `MAX_ATTESTATION_SIGNATURES_PER_BLOCK`, at most `MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK` of the orbit.
    *
    * Data are taken in the order of the reward they bring: the previous slot's, then those still timely for the
@@ -130,7 +130,7 @@ export class IzarAttestationPool {
     const attestations: Attestation<ForkPostIzar>[] = [];
 
     for (const group of groups) {
-      if (signatureBudget === 0 || attestations.length === MAX_ATTESTATIONS_PQ) {
+      if (signatureBudget === 0 || attestations.length === MAX_ATTESTATIONS_IZAR) {
         if (packing) packing.stoppedEarly = true;
         break;
       }

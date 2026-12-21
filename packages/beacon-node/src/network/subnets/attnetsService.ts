@@ -129,7 +129,7 @@ export class AttnetsService implements IAttnetsService {
     // could be overlap, PeerDiscovery will handle it
     const subnets = [...shortLivedSubnets, ...longLivedSubnets];
     if (isForkPostIzar(this.config.getForkName(this.clock.currentSlot))) {
-      return subnets.filter(({subnet}) => subnet < this.config.ATTESTATION_SUBNET_COUNT_PQ);
+      return subnets.filter(({subnet}) => subnet < this.config.ATTESTATION_SUBNET_COUNT_IZAR);
     }
     return subnets;
   }
