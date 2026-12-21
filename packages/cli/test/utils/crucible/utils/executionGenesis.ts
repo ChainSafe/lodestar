@@ -102,8 +102,6 @@ export const getNethermindChainSpec = (options: ExecutionGenesisOptions): Record
   return {
     name: "simulation-dev",
     dataDir: "goerli",
-    // Nethermind no longer supports Clique (NethermindEth/nethermind#14421).
-    // TTD is 0, so the pre-merge engine is never used and Ethash is just a placeholder.
     engine: {Ethash: {}},
     params: {
       accountStartNonce: "0x0",
