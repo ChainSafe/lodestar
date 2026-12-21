@@ -430,9 +430,8 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // Repeat the bid limit, ban and highest value checks after the awaited signature verification to prevent
-  // concurrent bids for the same tuple from all passing validation, and a builder banned meanwhile from
-  // raising the highest value again.
+  // Repeat the bid limit check after the awaited signature verification to prevent concurrent bids
+  // for the same builder and tuple from all passing validation.
   if (
     (chain.seenExecutionPayloadBids.get(bid.slot, bid.builderIndex, bidParentBlockHash, bidParentBlockRoot)?.count ??
       0) >= bidLimit
@@ -447,6 +446,8 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // Repeat the ban check, a builder banned during the awaited signature verification must not raise the highest
+  // value again.
   if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
     chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
@@ -456,6 +457,8 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // Repeat the highest value check, a concurrent bid for the same tuple may have raised it during the awaited
+  // signature verification. Checking and recording it without an await in between keeps the two atomic.
   const latestHighestValue = chain.seenExecutionPayloadBids.getHighestValue(
     bid.slot,
     bidParentBlockHash,
