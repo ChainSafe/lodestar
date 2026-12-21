@@ -5,8 +5,12 @@ import {createBeaconConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {BUILDER_INDEX_SELF_BUILD} from "@lodestar/params";
 import {izar, ssz} from "@lodestar/types";
-import {sleep} from "@lodestar/utils";
+import {ErrorAborted, sleep} from "@lodestar/utils";
+import type {IBlockInput} from "../../../../../src/chain/blocks/blockInput/index.js";
+import {PayloadError, PayloadErrorCode} from "../../../../../src/chain/blocks/importExecutionPayload.js";
+import type {PayloadEnvelopeInput} from "../../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {
+  BlockError,
   BlockErrorCode,
   BlockGossipError,
   ExecutionPayloadEnvelopeError,
@@ -29,6 +33,7 @@ import {
   toLogAttributes,
 } from "../../../../../src/chain/pq/telemetry/index.js";
 import {ExecutionPayloadStatus} from "../../../../../src/execution/engine/interface.js";
+import {QueueError, QueueErrorCode} from "../../../../../src/util/queue/index.js";
 
 // The schema of ethDreamer/pq-measurement-spec at fbd01887e8869c4a4c8415082b25b15324648a5e
 const schemaPath = new URL("../../../../fixtures/pqTelemetry/cl.schema.json", import.meta.url);
@@ -822,6 +827,66 @@ describe("ClTelemetry", () => {
       null,
       null,
     ]);
+  });
+
+  it("records the imports that fail by what they failed with", () => {
+    const [invalid, sibling, known] = [93, 94, 95].map((slot) => getBlock(slot, 1));
+    const rootOf = (slot: number): string => `0x${slot.toString(16).padStart(64, "0")}`;
+    const inputs = [invalid, sibling, known].map(
+      (block) => ({blockRootHex: rootOf(block.message.slot), getBlock: () => block}) as unknown as IBlockInput
+    );
+    const isImported = (root: string): boolean => root === rootOf(95);
+    cl.blocksNotImported(inputs, new BlockError(invalid, {code: BlockErrorCode.KNOWN_BAD_BLOCK}), isImported);
+    cl.blocksNotImported(inputs.slice(0, 1), new ErrorAborted("shutdown"), isImported);
+    cl.blocksNotImported(
+      inputs.slice(0, 1),
+      new BlockError(invalid, {
+        code: BlockErrorCode.EXECUTION_ENGINE_ERROR,
+        execStatus: ExecutionPayloadStatus.ELERROR,
+        errorMessage: "engine",
+      }),
+      isImported
+    );
+
+    const envelope = getEnvelope(96, 3);
+    const payloadInput = {} as PayloadEnvelopeInput;
+    for (const error of [
+      new PayloadError(payloadInput, {
+        code: PayloadErrorCode.EXECUTION_ENGINE_INVALID,
+        execStatus: ExecutionPayloadStatus.INVALID,
+        errorMessage: "",
+      }),
+      new PayloadError(payloadInput, {
+        code: PayloadErrorCode.EXECUTION_ENGINE_ERROR,
+        execStatus: ExecutionPayloadStatus.INVALID_BLOCK_HASH,
+        errorMessage: "",
+      }),
+      new PayloadError(payloadInput, {
+        code: PayloadErrorCode.EXECUTION_ENGINE_ERROR,
+        execStatus: ExecutionPayloadStatus.UNAVAILABLE,
+        errorMessage: "",
+      }),
+      new QueueError({code: QueueErrorCode.QUEUE_ABORTED}),
+      new PayloadError(payloadInput, {code: PayloadErrorCode.BLOCK_NOT_IN_FORK_CHOICE, blockRootHex: BLOCK_ROOT}),
+    ]) {
+      cl.envelopeNotImported(envelope, error);
+    }
+
+    expectValid();
+    const stages = dataOf(ClEvent.objectStage);
+    expect(stages.map((stage) => [(stage.object as {slot: number}).slot, stage.outcome, stage.reason])).toEqual([
+      [93, "error", "invalid_object"],
+      // Not imported for the failure of another block of its segment
+      [94, "error", "other"],
+      [93, "cancelled", "cancelled"],
+      [93, "error", "rpc_error"],
+      [96, "error", "invalid_object"],
+      [96, "error", "invalid_object"],
+      [96, "error", "rpc_error"],
+      [96, "cancelled", "cancelled"],
+      [96, "error", "other"],
+    ]);
+    for (const stage of stages) expect(stage.stage).toBe("import");
   });
 
   it("maps a record to log attributes under the prefix of its family", () => {

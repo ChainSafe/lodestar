@@ -1,13 +1,18 @@
 import {BeaconConfig} from "@lodestar/config";
 import {BUILDER_INDEX_SELF_BUILD, ForkAll} from "@lodestar/params";
 import {ExecutionPayloadEnvelope, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope} from "@lodestar/types";
-import {toHex, toRootHex} from "@lodestar/utils";
+import {isErrorAborted, toHex, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus, NewPayloadCallFailure} from "../../../execution/engine/interface.js";
+import {isQueueErrorAborted} from "../../../util/queue/index.js";
+import type {IBlockInput} from "../../blocks/blockInput/index.js";
+import {PayloadError, PayloadErrorCode} from "../../blocks/importExecutionPayload.js";
 import {
+  BlockError,
   BlockErrorCode,
   ExecutionPayloadEnvelopeErrorCode,
   GossipAction,
   GossipActionError,
+  isBlockErrorAborted,
 } from "../../errors/index.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {CL_HOOKS, TelemetryHook} from "./guard.js";
@@ -324,6 +329,34 @@ export class ClTelemetry {
         "none"
       )
     );
+  }
+
+  /**
+   * The processing of `blocks` in one job ended with `e`. Those not in fork choice by `isImported`
+   * were not imported: the block `e` names by what it says, the others as an error of their job.
+   */
+  blocksNotImported(blocks: IBlockInput[], e: unknown, isImported: (blockRootHex: RootHex) => boolean): void {
+    this.guard("cl.blocksNotImported", () => {
+      const named = e instanceof BlockError ? e.signedBlock : null;
+      for (const blockInput of blocks) {
+        if (isImported(blockInput.blockRootHex)) continue;
+        const block = blockInput.getBlock();
+        const [outcome, reason] = isAborted(e) || block === named ? getImportFailure(e) : ["error", "other"];
+        this.stage(
+          "beacon_block",
+          getBlockObject(block.message, blockInput.blockRootHex),
+          block,
+          "import",
+          outcome,
+          reason
+        );
+      }
+    });
+  }
+
+  /** The import of `signedEnvelope` threw `e` */
+  envelopeNotImported(signedEnvelope: SignedExecutionPayloadEnvelope, e: unknown): void {
+    this.guard("cl.envelopeNotImported", () => this.envelopeStage(signedEnvelope, "import", ...getImportFailure(e)));
   }
 
   /** The wait for the data of the payload of `signedEnvelope` ended: with all of it, or at its timeout */
@@ -751,6 +784,59 @@ function getExecutionDisposition({
   }
 }
 
+function isAborted(e: unknown): boolean {
+  return isErrorAborted(e) || isQueueErrorAborted(e) || isBlockErrorAborted(e);
+}
+
+/** The codes of a block found invalid in its processing, by itself or by the payloads it builds on */
+const INVALID_BLOCK_CODES = new Set<string>([
+  BlockErrorCode.STATE_ROOT_MISMATCH,
+  BlockErrorCode.INCORRECT_PROPOSER,
+  BlockErrorCode.PROPOSAL_SIGNATURE_INVALID,
+  BlockErrorCode.INVALID_SIGNATURE,
+  BlockErrorCode.INVALID_STATE_ROOT,
+  BlockErrorCode.NOT_LATER_THAN_PARENT,
+  BlockErrorCode.NON_LINEAR_PARENT_ROOTS,
+  BlockErrorCode.NON_LINEAR_SLOTS,
+  BlockErrorCode.NON_LINEAR_PAYLOAD_ROOTS,
+  BlockErrorCode.ENVELOPE_BLOCK_ROOT_MISMATCH,
+  BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
+  BlockErrorCode.KNOWN_BAD_BLOCK,
+  BlockErrorCode.BLACKLISTED_BLOCK,
+  BlockErrorCode.ATTESTER_SLASHINGS_DISABLED,
+  BlockErrorCode.INCORRECT_TIMESTAMP,
+  BlockErrorCode.TOO_MUCH_GAS_USED,
+  BlockErrorCode.SAME_PARENT_HASH,
+  BlockErrorCode.TRANSACTIONS_TOO_BIG,
+  BlockErrorCode.EXECUTION_ENGINE_INVALID,
+  BlockErrorCode.TOO_MANY_KZG_COMMITMENTS,
+  BlockErrorCode.TOO_MANY_SIGNATURES,
+  BlockErrorCode.BID_PARENT_ROOT_MISMATCH,
+  BlockErrorCode.PARENT_EXECUTION_INVALID,
+]);
+
+/** What a failed import of a block or an envelope came to */
+function getImportFailure(e: unknown): [outcome: string, reason: string] {
+  if (isAborted(e)) return ["cancelled", "cancelled"];
+  if (e instanceof BlockError) {
+    if (INVALID_BLOCK_CODES.has(e.type.code)) return ["error", "invalid_object"];
+    if (e.type.code === BlockErrorCode.EXECUTION_ENGINE_ERROR) return ["error", "rpc_error"];
+  } else if (e instanceof PayloadError) {
+    switch (e.type.code) {
+      case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
+      case PayloadErrorCode.BLOCK_EXECUTION_INVALID:
+      case PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR:
+      case PayloadErrorCode.INVALID_SIGNATURE:
+        return ["error", "invalid_object"];
+      case PayloadErrorCode.EXECUTION_ENGINE_ERROR:
+        return e.type.execStatus === ExecutionPayloadStatus.INVALID_BLOCK_HASH
+          ? ["error", "invalid_object"]
+          : ["error", "rpc_error"];
+    }
+  }
+  return ["error", "other"];
+}
+
 /** What an ignored message came to: sync takes up one whose block or parent is unknown, so that one is deferred */
 function getIgnoreDisposition(code: string): [outcome: string, reason: string] {
   switch (code) {
@@ -831,9 +917,17 @@ function getCoverage(kind: ClObjectKind): RecordData {
         "available",
         isBlock
           ? "importBlock after forkChoice.onBlock returned, before the attestations of the block, the head and any " +
-              "event: of every import, from gossip, the API and sync. Success only: an import that fails has no record."
+              "event: of every import, from gossip, the API and sync. A job of BlockProcessor, verification and " +
+              "import, that ends without a block of it in fork choice is that block's failure at the return: for " +
+              "the block its error names, invalid_object when that block is invalid, rpc_error for an execution " +
+              "engine error, other otherwise, the other blocks of a range sync segment other. An abort, the queue " +
+              "of BlockProcessor refusing the job on shutdown included, is cancelled, and a full queue other."
           : "importExecutionPayload after forkChoice.onExecutionPayload returned, before the head and any event: of " +
-              "every import, from gossip, the API and sync. Success only: an import that fails has no record."
+              "every import, from gossip, the API and sync. An import that throws is a failure at its return: " +
+              "invalid_object when the envelope is invalid, the engine finds it so or its block's payload chain " +
+              "is invalid, rpc_error for an engine error, other otherwise, cancelled when aborted, the queue of " +
+              "PayloadEnvelopeProcessor refusing it on shutdown included. One of a range sync segment aborted " +
+              "before its import began has no record."
       ),
       payload_available: isBlock
         ? hook("not_applicable", "A block carries no payload data of its own from gloas on")

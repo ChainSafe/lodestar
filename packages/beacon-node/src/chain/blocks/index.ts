@@ -5,14 +5,14 @@ import {SignedBeaconBlock, Slot} from "@lodestar/types";
 import {isErrorAborted} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
 import {nextEventLoop} from "../../util/eventLoop.js";
-import {JobItemQueue, isQueueErrorAborted} from "../../util/queue/index.js";
+import {JobItemQueue, QueueError, isQueueErrorAborted} from "../../util/queue/index.js";
 import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode, isBlockErrorAborted} from "../errors/index.js";
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../forkChoice/index.js";
 import {BlockProcessOpts} from "../options.js";
 import {IBlockInput} from "./blockInput/types.js";
 import {importBlock, importsBlockAttestations} from "./importBlock.js";
-import {PayloadError, importExecutionPayload} from "./importExecutionPayload.js";
+import {PayloadError, PayloadErrorCode, importExecutionPayload} from "./importExecutionPayload.js";
 import {PayloadEnvelopeInput} from "./payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {FullyVerifiedBlock, ImportBlockOpts, ProcessBlocksResult} from "./types.js";
 import {OrphanedPayloadEnvelope, assertLinearChainSegment} from "./utils/chainSegment.js";
@@ -33,7 +33,12 @@ export class BlockProcessor {
     ProcessBlocksResult
   >;
 
-  constructor(chain: BeaconChain, metrics: Metrics | null, opts: BlockProcessOpts, signal: AbortSignal) {
+  constructor(
+    private readonly chain: BeaconChain,
+    metrics: Metrics | null,
+    opts: BlockProcessOpts,
+    signal: AbortSignal
+  ) {
     this.jobQueue = new JobItemQueue<
       [IBlockInput[], Map<Slot, PayloadEnvelopeInput> | null, ImportBlockOpts],
       ProcessBlocksResult
@@ -51,7 +56,15 @@ export class BlockProcessor {
     payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
     opts: ImportBlockOpts = {}
   ): Promise<ProcessBlocksResult> {
-    return this.jobQueue.push(job, payloadEnvelopes, opts);
+    try {
+      return await this.jobQueue.push(job, payloadEnvelopes, opts);
+    } catch (e) {
+      // processBlocks throws no QueueError of its own, this is the queue refusing the job
+      if (e instanceof QueueError) {
+        this.chain.clTelemetry?.blocksNotImported(job, e, (root) => this.chain.forkChoice.hasBlockHex(root));
+      }
+      throw e;
+    }
   }
 }
 
@@ -77,8 +90,10 @@ export async function processBlocks(
   }
 
   const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry);
+  let blocksToImport = blocks;
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
+    blocksToImport = relevantBlocks;
 
     // No relevant blocks, skip verifyBlocksInEpoch()
     if (relevantBlocks.length === 0 || parentBlock === null) {
@@ -194,6 +209,19 @@ export async function processBlocks(
 
     return {orphaned: orphanedPayloads ?? [], skipped};
   } catch (e) {
+    const cl = this.clTelemetry;
+    if (cl) {
+      cl.blocksNotImported(blocksToImport, e, (root) => this.forkChoice.hasBlockHex(root));
+      // The data of a payload not available is no import of it
+      if (
+        e instanceof PayloadError &&
+        e.type.code !== PayloadErrorCode.DATA_UNAVAILABLE &&
+        e.payloadInput.hasPayloadEnvelope()
+      ) {
+        cl.envelopeNotImported(e.payloadInput.getPayloadEnvelope(), e);
+      }
+    }
+
     if (isErrorAborted(e) || isQueueErrorAborted(e) || isBlockErrorAborted(e)) {
       return emptyResult; // Ignore
     }

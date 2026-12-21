@@ -1,11 +1,12 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
-import {createChainForkConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ExecutionStatus} from "@lodestar/fork-choice";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {ForkName} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
+import {ErrorAborted, toRootHex} from "@lodestar/utils";
 import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
 import {importBlock} from "../../../../src/chain/blocks/importBlock.js";
@@ -14,16 +15,19 @@ import {
   PayloadErrorCode,
   importExecutionPayload,
 } from "../../../../src/chain/blocks/importExecutionPayload.js";
-import {processBlocks} from "../../../../src/chain/blocks/index.js";
+import {BlockProcessor, processBlocks} from "../../../../src/chain/blocks/index.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
 import {AttestationImportOpt} from "../../../../src/chain/blocks/types.js";
 import {assertLinearChainSegment} from "../../../../src/chain/blocks/utils/chainSegment.js";
 import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksSanityChecks} from "../../../../src/chain/blocks/verifyBlocksSanityChecks.js";
+import type {BeaconChain} from "../../../../src/chain/chain.js";
 import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
+import {ClEvent, ClTelemetry, TelemetryRecord, TelemetrySession} from "../../../../src/chain/pq/telemetry/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/engine/interface.js";
+import {QueueError} from "../../../../src/util/queue/index.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {MockBlockInput} from "../../../utils/blockInput.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
@@ -434,6 +438,83 @@ describe("chain / blocks / processBlocks", () => {
     vi.mocked(verifyBlocksInEpoch).mockRejectedValue(payloadError);
 
     await expect(processBlocks.call(chain, [blockInput], null, {})).rejects.toBe(payloadError);
+  });
+
+  describe("telemetry of the imports that fail", () => {
+    let records: TelemetryRecord[];
+    let session: TelemetrySession;
+
+    beforeEach(() => {
+      records = [];
+      session = new TelemetrySession(
+        {nodeId: "lodestar-1", serviceName: "lodestar-bn"},
+        () => ({export: (record) => void records.push(record), close: async () => {}}),
+        null,
+        testLogger()
+      );
+      const cl = new ClTelemetry(
+        createBeaconConfig(config, Buffer.alloc(32)),
+        {deploymentRef: "test", clientCommit: "test", genesisTime: 0, slotDurationMs: 12_000, getCurrentSlot: () => 0},
+        session
+      );
+      Object.defineProperty(chain, "clTelemetry", {value: cl});
+      return async () => session.close();
+    });
+
+    function stages(): [string, unknown, unknown][] {
+      return records
+        .filter((record) => record.event_name === ClEvent.objectStage)
+        .map(({data}) => [data.stage as string, data.outcome, data.reason]);
+    }
+
+    it("records the failed import of a block at the return of its processing", async () => {
+      const error = new BlockError(blockInput.getBlock(), {code: BlockErrorCode.KNOWN_BAD_BLOCK});
+      vi.mocked(verifyBlocksInEpoch).mockRejectedValue(error);
+      await expect(processBlocks.call(chain, [blockInput], null, {})).rejects.toBe(error);
+      expect(stages()).toEqual([["import", "error", "invalid_object"]]);
+    });
+
+    it("records a block whose processing is aborted as cancelled, and none already in fork choice", async () => {
+      const known = new MockBlockInput({forkName: ForkName.deneb, slot, blockRootHex: "0xknown"});
+      known.block = blockInput.getBlock();
+      vi.mocked(verifyBlocksSanityChecks).mockReturnValue({
+        relevantBlocks: [blockInput, known],
+        parentSlots: [slot - 1, slot - 1],
+        parentBlock: generateProtoBlock({slot: slot - 1}),
+      });
+      chain.forkChoice.hasBlockHex.mockImplementation((root) => root === "0xknown");
+      vi.mocked(verifyBlocksInEpoch).mockRejectedValue(new ErrorAborted("verification"));
+      await expect(processBlocks.call(chain, [blockInput, known], null, {})).resolves.toEqual({
+        orphaned: [],
+        skipped: false,
+      });
+      expect(stages()).toEqual([["import", "cancelled", "cancelled"]]);
+    });
+
+    it("records the failed import of an envelope of a segment, and not a wait for its data", async () => {
+      const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+      const payloadInput = {
+        slot,
+        blockRootHex: "0x1234",
+        hasPayloadEnvelope: () => true,
+        getPayloadEnvelope: () => envelope,
+      } as unknown as PayloadEnvelopeInput;
+      chain.forkChoice.hasBlockHex.mockReturnValue(true);
+      for (const code of [PayloadErrorCode.INVALID_SIGNATURE, PayloadErrorCode.DATA_UNAVAILABLE] as const) {
+        const error = new PayloadError(payloadInput, {code});
+        vi.mocked(verifyBlocksInEpoch).mockRejectedValueOnce(error);
+        await expect(processBlocks.call(chain, [blockInput], null, {})).rejects.toBe(error);
+      }
+      expect(stages()).toEqual([["import", "error", "invalid_object"]]);
+    });
+
+    it("records the blocks of a job the queue of the processor refuses on shutdown as cancelled", async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const processor = new BlockProcessor(chain as unknown as BeaconChain, null, {}, controller.signal);
+      await expect(processor.processBlocksJob([blockInput], null)).rejects.toThrow(QueueError);
+      expect(stages()).toEqual([["import", "cancelled", "cancelled"]]);
+    });
   });
 
   // Contrast: a plain error (not a Block/Payload error) IS wrapped, which is why the passthrough above

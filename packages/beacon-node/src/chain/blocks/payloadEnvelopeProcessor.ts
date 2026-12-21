@@ -81,10 +81,15 @@ export class PayloadEnvelopeProcessor {
       cl.envelopeDataAvailability(payloadInput.getPayloadEnvelope(), true);
     }
 
-    while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
-      await this.jobQueue.waitForSpace();
-    }
+    try {
+      while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
+        await this.jobQueue.waitForSpace();
+      }
 
-    return this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
+      return await this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
+    } catch (e) {
+      if (cl && payloadInput.hasPayloadEnvelope()) cl.envelopeNotImported(payloadInput.getPayloadEnvelope(), e);
+      throw e;
+    }
   }
 }
