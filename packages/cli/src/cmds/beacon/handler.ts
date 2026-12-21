@@ -29,7 +29,11 @@ import {
   pruneOldFilesInDir,
   writeFile600Perm,
 } from "../../util/index.js";
-import {parseTelemetryDeploymentRef, parseTelemetryEvents} from "../../util/telemetry.js";
+import {
+  parseTelemetryAttestationProducer,
+  parseTelemetryDeploymentRef,
+  parseTelemetryEvents,
+} from "../../util/telemetry.js";
 import {getVersionData} from "../../util/version.js";
 import {initBeaconState} from "./initBeaconState.js";
 import {initPrivateKeyAndEnr} from "./initPeerIdAndEnr.js";
@@ -215,11 +219,17 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
             SLOTS_PER_EPOCH
           ),
           deploymentRef: parseTelemetryDeploymentRef(args.telemetryDeploymentRef),
+          attestationProducer: parseTelemetryAttestationProducer(
+            args.telemetryAttestationProducer,
+            families.includes("cl-attestation")
+          ),
         },
       },
     });
   } else if (args.telemetryAttestationSlots !== undefined) {
     throw new YargsError("--telemetry-attestation-slots needs its event family in --telemetry-events");
+  } else if (args.telemetryAttestationProducer !== undefined) {
+    throw new YargsError("--telemetry-attestation-producer needs its event family in --telemetry-events");
   } else if (args.telemetryDeploymentRef !== undefined) {
     throw new YargsError("--telemetry-deployment-ref needs --telemetry-events");
   }

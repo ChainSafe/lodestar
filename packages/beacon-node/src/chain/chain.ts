@@ -410,7 +410,7 @@ export class BeaconChain implements IBeaconChain {
             slotsPerEpoch: SLOTS_PER_EPOCH,
             slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
           },
-          telemetryOpts,
+          {...telemetryOpts, attestationProducer: opts.telemetry.attestationProducer},
           this.telemetry
         );
       }

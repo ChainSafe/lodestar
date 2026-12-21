@@ -141,6 +141,7 @@ describe("cmds / beacon / args handler", () => {
       families: ["orbit", "cl-attestation", "cl"],
       attestationSlotPositions: [0, 4],
       deploymentRef: undefined,
+      attestationProducer: undefined,
     });
     expect(options.network.subscribeAllSubnets).toBeFalsy();
   });
@@ -162,6 +163,16 @@ describe("cmds / beacon / args handler", () => {
     expect(options.chain.telemetry?.deploymentRef).toBe("orb-devnet-1/nodes.json");
   });
 
+  it("names the configured producer of the attestations the API is handed", async () => {
+    const {options} = await runBeaconHandlerInit({
+      telemetryEvents: "cl-attestation",
+      telemetryAttestationProducer: "orb-devnet-1/vc-3",
+      metrics: true,
+      discv5: false,
+    });
+    expect(options.chain.telemetry?.attestationProducer).toBe("orb-devnet-1/vc-3");
+  });
+
   it.each<[string, Partial<BeaconArgs>, string]>([
     ["an empty deployment ref", {telemetryEvents: "cl", telemetryDeploymentRef: ""}, "1 to 256 characters"],
     ["a deployment ref too long", {telemetryEvents: "cl", telemetryDeploymentRef: "a".repeat(257)}, "1 to 256"],
@@ -171,6 +182,32 @@ describe("cmds / beacon / args handler", () => {
       "takes one value",
     ],
     ["a deployment ref without events", {telemetryDeploymentRef: "a"}, "needs --telemetry-events"],
+    [
+      "an empty attestation producer",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: ""},
+      "1 to 256 characters",
+    ],
+    [
+      "an attestation producer too long",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: "a".repeat(257)},
+      "1 to 256 characters",
+    ],
+    [
+      "an attestation producer with surrounding spaces",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: " vc-3"},
+      "without surrounding spaces",
+    ],
+    [
+      "a repeated attestation producer",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: ["a", "b"] as unknown as string},
+      "takes one value",
+    ],
+    [
+      "an attestation producer without its family",
+      {telemetryEvents: "cl", telemetryAttestationProducer: "vc-3"},
+      "needs its event family",
+    ],
+    ["an attestation producer without events", {telemetryAttestationProducer: "vc-3"}, "needs its event family"],
   ])("rejects %s", async (_, args, message) => {
     await expect(runBeaconHandlerInit({...args, metrics: true})).rejects.toThrow(message);
   });

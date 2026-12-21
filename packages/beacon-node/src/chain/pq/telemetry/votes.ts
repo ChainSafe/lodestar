@@ -50,6 +50,8 @@ export type VoteTelemetryOpts = {
   slotDurationMs: number;
   /** The slot of the receiver's own clock, which bounds the receipt window */
   getCurrentSlot: () => Slot;
+  /** The deployment's reference to the producer of every vote the API is handed, the origin of their publications */
+  attestationProducer?: string;
 };
 
 /**
@@ -137,6 +139,7 @@ export class VoteTelemetry {
   private readonly summaryTimeoutNs: bigint;
   private readonly slotPositions: Set<number>;
   private readonly getCurrentSlot: () => Slot;
+  private readonly attribution: {role: "originator" | "api_submission"; origin: RecordData};
   private readonly receipts = new Map<string, {expires: Slot; suppressed: boolean}>();
   private incompleteUntil = 0;
   private latestReceiptSlot = 0;
@@ -158,6 +161,10 @@ export class VoteTelemetry {
     this.summaryTimeoutNs = BigInt(SUMMARY_TIMEOUT_SLOTS * opts.slotDurationMs) * 1_000_000n;
     this.slotPositions = new Set(sampling.slotPositions);
     this.getCurrentSlot = opts.getCurrentSlot;
+    this.attribution =
+      opts.attestationProducer === undefined
+        ? {role: "api_submission", origin: {basis: "unknown"}}
+        : {role: "originator", origin: {basis: "configured_producer", reference: opts.attestationProducer}};
     const events = [
       ClEvent.context,
       ClEvent.objectPublication,
@@ -195,7 +202,7 @@ export class VoteTelemetry {
           monotonic_resolution_ns: "1",
           monotonic_origin: "process.hrtime.bigint() when the telemetry of the process began",
         },
-        coverage: [getVoteCoverage(kind)],
+        coverage: [getVoteCoverage(kind, opts.attestationProducer)],
         limits: {
           dedup_slots: DEDUP_SLOTS,
           max_tracked_receipts: MAX_TRACKED_ATTESTATION,
@@ -407,8 +414,7 @@ export class VoteTelemetry {
           object_kind: this.kind,
           object,
           message,
-          role: "api_submission",
-          origin: {basis: "unknown"},
+          ...this.attribution,
           handoff,
           invoked,
           result,
@@ -476,7 +482,7 @@ function getVoteObject(forkDigest: string, vote: VoteIdentity): RecordData {
   };
 }
 
-function getVoteCoverage(kind: VoteKind): RecordData {
+function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined): RecordData {
   return {
     object_kind: kind,
     hooks: {
@@ -485,7 +491,11 @@ function getVoteCoverage(kind: VoteKind): RecordData {
         "The submitPoolAttestationsV2 API handler, on the main thread, one vote at a time, after the gossip " +
           "checks of the vote and before Network.publishBeaconAttestation. The signed root of the vote is " +
           "computed there, after the handoff is timed. The validator client submits over HTTP and its signing " +
-          "time is not captured."
+          "time is not captured. " +
+          (attestationProducer === undefined
+            ? "Every vote is an api_submission of unknown origin."
+            : "Every vote the API is handed is attributed to the producer the operator configured for this node " +
+              "with --telemetry-attestation-producer: originator, with that configured_producer origin.")
       ),
       network_result: hook(
         "available",
@@ -531,7 +541,7 @@ function getVoteCoverage(kind: VoteKind): RecordData {
     receipt_after_deduplication: "yes",
     receipt_after_validation_queue: "no",
     receive_sources: ["gossip"],
-    publication_roles: ["api_submission"],
+    publication_roles: [attestationProducer === undefined ? "api_submission" : "originator"],
     receipt_identity: "gossip_id",
   };
 }

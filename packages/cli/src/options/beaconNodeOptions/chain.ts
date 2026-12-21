@@ -40,6 +40,7 @@ export type ChainArgs = {
   telemetryEvents?: string;
   telemetryAttestationSlots?: string;
   telemetryDeploymentRef?: string;
+  telemetryAttestationProducer?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -131,6 +132,13 @@ export const options: CliCommandOptions<ChainArgs> = {
     type: "string",
     description:
       "The operator's reference to the deployment mapping, at most 256 characters, that the context of every telemetry event family names as `deployment_ref`. Without it, `unknown`",
+    group: "chain",
+  },
+
+  telemetryAttestationProducer: {
+    type: "string",
+    description:
+      "The deployment's reference to the validator client that produces every attestation submitted to this node's API, at most 256 characters. The `cl-attestation` telemetry then publishes those votes as `originator` with this `configured_producer` origin. Without it, as `api_submission`",
     group: "chain",
   },
 

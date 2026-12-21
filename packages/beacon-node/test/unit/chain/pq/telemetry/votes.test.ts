@@ -300,6 +300,37 @@ describe("VoteTelemetry", () => {
       expect(BigInt(closedAt.mono_ns)).toBeGreaterThanOrEqual(BigInt(session.pointOf(observation.returned).mono_ns));
     });
 
+    it("publishes as the originator a producer configured for the node names", () => {
+      records = [];
+      const configured = new VoteTelemetry(
+        config,
+        "single_attestation",
+        SAMPLING,
+        {...OPTS, attestationProducer: "orb-devnet-1/vc-3"},
+        session
+      );
+      const observer = configured.votePublication(10, "01020304", () => getAttestationVote(10), 3);
+      observer?.requested(ATTESTATION_TOPIC, new Uint8Array());
+      observer?.returned(1, getObservation(GOSSIP_ID));
+      expectValid("cl-attestation-context-1");
+      const [context] = dataOf(ClEvent.context);
+      const [coverage] = context.coverage as RecordData[];
+      expect(coverage.publication_roles).toEqual(["originator"]);
+      expect((coverage.hooks as {handoff: RecordData}).handoff.description).toContain(
+        "--telemetry-attestation-producer"
+      );
+      const [publication] = dataOf(ClEvent.objectPublication);
+      expect(publication).toMatchObject({
+        role: "originator",
+        origin: {basis: "configured_producer", reference: "orb-devnet-1/vc-3"},
+      });
+    });
+
+    it("publishes as an api submission of unknown origin without a configured producer", () => {
+      const [context] = dataOf(ClEvent.context);
+      expect((context.coverage as RecordData[])[0].publication_roles).toEqual(["api_submission"]);
+    });
+
     it("emits the subscription history with the clocks read where it was observed", () => {
       votes.attnetSubscription({
         forkDigest: "0x01020304",

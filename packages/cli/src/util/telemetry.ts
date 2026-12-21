@@ -23,6 +23,26 @@ export function parseTelemetryEvents<F extends string>(value: string, supported:
   return Array.from(families);
 }
 
+/**
+ * The deployment's reference to the producer of the votes the API is handed, the origin of their
+ * `cl-attestation` publications: one value of 1 to 256 characters, without surrounding spaces
+ */
+export function parseTelemetryAttestationProducer(
+  value: string | undefined,
+  familySelected: boolean
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (!familySelected) {
+    throw new YargsError("--telemetry-attestation-producer needs its event family in --telemetry-events");
+  }
+  if (typeof value !== "string" || value === "" || value !== value.trim() || Array.from(value).length > 256) {
+    throw new YargsError(
+      "--telemetry-attestation-producer takes one value of 1 to 256 characters, without surrounding spaces"
+    );
+  }
+  return value;
+}
+
 /** The `deployment_ref` of the contexts of every family: one value of 1 to 256 characters, without surrounding spaces */
 export function parseTelemetryDeploymentRef(value: string | undefined): string | undefined {
   if (
