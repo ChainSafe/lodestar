@@ -31,7 +31,6 @@
 //! Qualify names at domain boundaries. Protocol and JavaScript terminology keeps its
 //! domain meaning, including consensus slots and epochs and Promise settlement.
 
-pub const index_list = @import("index_list.zig");
 pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
 pub const identify = @import("identify/root.zig");
@@ -84,7 +83,6 @@ test {
     _ = Router;
     _ = @import("counting_allocator.zig");
     _ = @import("deadline_heap.zig");
-    _ = index_list;
     _ = @import("capabilities.zig");
     _ = identify;
     _ = logging;
