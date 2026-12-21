@@ -479,11 +479,13 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
 
     // Refused before any export call, as it would be again
     this.pending--;
-    if (context) {
-      context.pending = false;
-      context.dropped = true;
-    } else {
+    if (context === null) {
       this.addPending(record.event_name, -1);
+    } else {
+      context.pending = false;
+      // The context it announces again stays as it was
+      if (replay) return;
+      context.dropped = true;
     }
     this.drop(record.event_name, "record_invalid");
   }

@@ -459,6 +459,24 @@ describe("a context announced again", () => {
     });
   });
 
+  it("loses nothing to an announcement again the SDK refuses", async () => {
+    const {exporter, session, context, moved} = start([]);
+    await drain();
+    const getLogger = vi.spyOn(LoggerProvider.prototype, "getLogger").mockImplementationOnce(() => {
+      throw Error("SDK failed");
+    });
+    try {
+      session.reannounce(context);
+    } finally {
+      getLogger.mockRestore();
+    }
+    session.reannounce(context);
+    await drain();
+    await session.close();
+    expect(exporter.calls).toHaveLength(2);
+    expect(moved()).toEqual({[`generated ${ClEvent.context}`]: 1});
+  });
+
   it("has one submission at a time", async () => {
     const {exporter, session, context, moved} = start(["hold"]);
     await drain();
