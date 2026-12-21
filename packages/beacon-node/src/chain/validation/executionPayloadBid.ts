@@ -167,12 +167,12 @@ async function validateExecutionPayloadBid(
 
   // [IGNORE] this bid is the highest value bid seen for the tuple
   // `(bid.slot, bid.parent_block_hash, bid.parent_block_root)`.
-  const bestBid = chain.executionPayloadBidPool.getBestBid(bid.slot, bidParentBlockHash, bidParentBlockRoot);
-  if (bestBid !== null && bid.value <= bestBid.signedBid.message.value) {
+  const highestValue = chain.seenExecutionPayloadBids.getHighestValue(bid.slot, bidParentBlockHash, bidParentBlockRoot);
+  if (highestValue !== undefined && bid.value <= highestValue) {
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
       code: ExecutionPayloadBidErrorCode.BID_TOO_LOW,
       bidValue: bid.value,
-      currentHighestBid: bestBid.signedBid.message.value,
+      currentHighestBid: highestValue,
     });
   }
 
@@ -451,8 +451,30 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // Repeat the highest value check, a concurrent bid for the same tuple may have raised it during the awaited
+  // signature verification. Checking and recording it without an await in between keeps the two atomic.
+  const latestHighestValue = chain.seenExecutionPayloadBids.getHighestValue(
+    bid.slot,
+    bidParentBlockHash,
+    bidParentBlockRoot
+  );
+  if (latestHighestValue !== undefined && bid.value <= latestHighestValue) {
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BID_TOO_LOW,
+      bidValue: bid.value,
+      currentHighestBid: latestHighestValue,
+    });
+  }
+
   // Valid
-  chain.seenExecutionPayloadBids.add(bid.slot, bid.builderIndex, bidParentBlockHash, bidParentBlockRoot, bidLimit);
+  chain.seenExecutionPayloadBids.add(
+    bid.slot,
+    bid.builderIndex,
+    bidParentBlockHash,
+    bidParentBlockRoot,
+    bidLimit,
+    bid.value
+  );
 
   return {proposerIndex: proposerPreferences.message.validatorIndex};
 }

@@ -1,6 +1,13 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
-import {AncestorStatus, ForkChoiceError, ForkChoiceErrorCode, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {
+  AncestorStatus,
+  ForkChoiceError,
+  ForkChoiceErrorCode,
+  NotReorgedReason,
+  PayloadStatus,
+  ProtoBlock,
+} from "@lodestar/fork-choice";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {BeaconChain} from "../../../src/chain/chain.js";
 import {ChainEventEmitter} from "../../../src/chain/emitter.js";
@@ -201,6 +208,22 @@ describe("chain / processHeadChange", () => {
       return ctx;
     }
 
+    function setupProposerWithMetrics(cachedHeads: ProtoBlock[], updateAndGetHead: () => unknown) {
+      const ctx = setupProposer(cachedHeads, updateAndGetHead);
+      const notReorgedReasonInc = vi.fn();
+      Object.assign(ctx.chain, {
+        metrics: {
+          forkChoice: {
+            requests: {inc: vi.fn()},
+            findHead: {startTimer: () => vi.fn()},
+            errors: {inc: vi.fn()},
+            notReorgedReason: {inc: notReorgedReasonInc},
+          },
+        },
+      });
+      return {...ctx, notReorgedReasonInc};
+    }
+
     it("processes the canonical head change and returns the proposal parent", () => {
       const {chain, events, updateHeadState} = setupProposer([headA, headB], () => ({
         head: headA,
@@ -209,6 +232,35 @@ describe("chain / processHeadChange", () => {
       expect(chain.getProposerHead(3)).toBe(headA);
       expect(events).toEqual([`head ${bRoot}`, `head_v2 ${bRoot} empty`, `chain_reorg ${bRoot}`]);
       expect(updateHeadState).toHaveBeenCalledExactlyOnceWith(headB, undefined);
+    });
+
+    it("records notReorgedReason when a late head is not reorged", () => {
+      const {chain, notReorgedReasonInc} = setupProposerWithMetrics([headB, headB], () => ({
+        head: headB,
+        isHeadTimely: false,
+        notReorgedReason: NotReorgedReason.HeadBlockNotWeak,
+      }));
+      expect(chain.getProposerHead(3)).toBe(headB);
+      expect(notReorgedReasonInc).toHaveBeenCalledExactlyOnceWith({reason: NotReorgedReason.HeadBlockNotWeak});
+    });
+
+    it("records notReorgedReason when a timely head is not reorged", () => {
+      const {chain, notReorgedReasonInc} = setupProposerWithMetrics([headB, headB], () => ({
+        head: headB,
+        isHeadTimely: true,
+        notReorgedReason: NotReorgedReason.HeadBlockIsTimely,
+      }));
+      expect(chain.getProposerHead(3)).toBe(headB);
+      expect(notReorgedReasonInc).toHaveBeenCalledExactlyOnceWith({reason: NotReorgedReason.HeadBlockIsTimely});
+    });
+
+    it("does not record notReorgedReason when the head is reorged", () => {
+      const {chain, notReorgedReasonInc} = setupProposerWithMetrics([headB, headB], () => ({
+        head: headA,
+        isHeadTimely: false,
+      }));
+      expect(chain.getProposerHead(3)).toBe(headA);
+      expect(notReorgedReasonInc).not.toHaveBeenCalled();
     });
 
     it("does nothing when the canonical head is unchanged even if the proposal parent differs", () => {
