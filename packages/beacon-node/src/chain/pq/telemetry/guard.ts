@@ -13,6 +13,7 @@ export const CL_HOOKS = [
   "cl.attempt.onDropped",
   "cl.attempt.onCancelled",
   "cl.attempt.onGated",
+  "cl.attempt.onIgnoredInline",
   "cl.attempt.onHeld",
   "cl.attempt.onDecodeStart",
   "cl.attempt.onDecodeFailed",

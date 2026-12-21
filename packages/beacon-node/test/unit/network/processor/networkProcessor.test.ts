@@ -554,9 +554,31 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
         ["ignored", "other"],
         ["ignored", "other"],
       ]);
-      for (const data of processed()) {
-        expect(data).toMatchObject({submitted: {missing: "not_reached"}, admission: {outcome: "not_reached"}});
+      const [unreadableData, pastData, futureData, fatalData] = processed();
+      for (const data of [unreadableData, pastData, fatalData]) {
+        expect(data).toMatchObject({
+          submitted: {missing: "not_reached"},
+          admission: {outcome: "not_reached"},
+          validation_started: {missing: "not_reached"},
+        });
       }
+      // The gossip rule of a future block is an acceptance rule, checked before the queue on the slot of its bytes
+      expect(futureData).toMatchObject({
+        submitted: {missing: "not_applicable"},
+        admission: {outcome: "not_applicable"},
+        decode_started: {missing: "not_reached"},
+      });
+      const started = BigInt((futureData.validation_started as {mono_ns: string}).mono_ns);
+      const finished = BigInt((futureData.validation_finished as {mono_ns: string}).mono_ns);
+      expect(started <= finished).toBe(true);
+      expect(finished <= BigInt((futureData.closed as {at: {mono_ns: string}}).at.mono_ns)).toBe(true);
+    });
+
+    it("closes an envelope of a future slot at its gate, with no validation of it", () => {
+      deliver(GossipType.execution_payload, ForkName.gloas, envelope(clockSlot + 1));
+      expect(processed()).toMatchObject([
+        {outcome: "ignored", reason: "other", validation_started: {missing: "not_reached"}},
+      ]);
     });
 
     it("closes an envelope held for its unknown block as deferred, and one the hold refuses as dropped", () => {

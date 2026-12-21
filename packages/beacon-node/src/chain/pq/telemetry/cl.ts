@@ -25,6 +25,7 @@ import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
 import {CL_HOOKS, TelemetryHook} from "./guard.js";
 import {TelemetrySession} from "./session.js";
 import {
+  ADMISSION_NOT_APPLICABLE,
   ADMISSION_NOT_REACHED,
   ADMISSION_UNKNOWN,
   Admission,
@@ -822,6 +823,25 @@ export class ClGossipAttempt {
     this.cl.guard("cl.attempt.onCancelled", () => this.close("cancelled", "cancelled"));
   }
 
+  /** Now, as an acceptance rule is checked before the queue of its topic: the start of the validation it may end */
+  startInlineCheck(): TimePoint | undefined {
+    return this.cl.guard("cl.attempt.onIgnoredInline", () => this.cl.now());
+  }
+
+  /**
+   * The acceptance rule checked before the queue from `started` on ignored it: its validation, on a path that no
+   * queue dispatches
+   */
+  onIgnoredInline(started: TimePoint | undefined): void {
+    this.cl.guard("cl.attempt.onIgnoredInline", () => {
+      this.submitted = NOT_APPLICABLE;
+      this.admission = ADMISSION_NOT_APPLICABLE;
+      this.validationStarted = started ?? NOT_EXPOSED;
+      this.validationFinished = this.cl.now();
+      this.close("ignored", "other");
+    });
+  }
+
   /** A gate before the queue of its topic ended it, with what the gate made of it */
   onGated(outcome: "rejected" | "ignored" | "dropped", reason: "invalid" | "queue_full" | "other"): void {
     this.cl.guard("cl.attempt.onGated", () => this.close(outcome, reason));
@@ -1147,19 +1167,24 @@ function getCoverage(kind: ClObjectKind, hasExecutionClient: boolean): RecordDat
             "the builder signature, including the state lookup and inline XMSS at Izar or BLS before it. ") +
           "Decoding and validation run in the handler, after the queue. An attempt begins at receipt. Before the " +
           "queue, NetworkProcessor.onPendingGossipsubMessage ends it as ignored, other, for a sender found fatal, " +
-          "as rejected, invalid, when no slot can be read from the bytes, and as ignored, other, for a slot out of " +
-          "the gossip range. An envelope whose block is not in fork choice is held: dropped, queue_full, at a cap " +
-          "of the hold, dropped, other, for a slot already pruned, otherwise deferred, other. Its release on the " +
-          "import of the block is a fresh attempt on the same receipt, while a held message pruned 3 slots on or " +
-          "dropped has no further summary. A block left to sync for an unknown parent closes as deferred, and " +
-          "every job BlockInputSync later gives the block processor for it is a fresh attempt on the same " +
-          "receipt: submitted and admitted at BlockProcessor.processBlocksJob, no decode, validation from the " +
-          "start of processBlocks to the end of its verification, closed with what the job made of it, and the " +
-          "owner of its import. submitted and admission are " +
-          "NetworkProcessor.pushPendingGossipsubMessageToQueue before and after the add to the queue of the topic. " +
-          "That queue drops the newest message when full, the one just added, which is rejected, queue_full, and " +
-          "never evicts one it took: one dropped on dequeue from a sender found fatal since, or by dropAllJobs " +
-          "as gossip is unsubscribed, closes as dropped, other, and one the shutdown discards as cancelled. One still open two slots after it began, or after its submission once " +
+          "as rejected, invalid, when no slot can be read from the bytes, and as ignored, other, for a slot " +
+          (isBlock
+            ? "before the gossip range, or after it by the gossip [IGNORE] rule of a future slot, which " +
+              "validateBeaconBlock checks again: validation then starts and finishes around that check of the " +
+              "slot of the bytes, on a path no queue dispatches, submitted and admission not_applicable. A block " +
+              "left to sync for an unknown parent closes as deferred, and every job BlockInputSync later gives the " +
+              "block processor for it is a fresh attempt on the same receipt: submitted and admitted at " +
+              "BlockProcessor.processBlocksJob, no decode, validation from the start of processBlocks to the end of " +
+              "its verification, closed with what the job made of it, and the owner of its import. "
+            : "out of the gossip range. An envelope whose block is not in fork choice is held: dropped, queue_full, " +
+              "at a cap of the hold, dropped, other, for a slot already pruned, otherwise deferred, other. Its " +
+              "release on the import of the block is a fresh attempt on the same receipt, while a held message " +
+              "pruned 3 slots on or dropped has no further summary. ") +
+          "submitted and admission are NetworkProcessor.pushPendingGossipsubMessageToQueue before and after the " +
+          "add to the queue of the topic. That queue drops the newest message when full, the one just added, " +
+          "which is rejected, queue_full, and never evicts one it took: one dropped on dequeue from a sender found " +
+          "fatal since, or by dropAllJobs as gossip is unsubscribed, closes as dropped, other, and one the " +
+          "shutdown discards as cancelled. One still open two slots after it began, or after its submission once " +
           "submitted, closes with its expiry: pending once its queue took it, unknown otherwise."
       ),
       import: hook(

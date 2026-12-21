@@ -708,6 +708,24 @@ describe("ClTelemetry", () => {
     expect(new Set(processed.map((data) => (data.attempt as {id: string}).id)).size).toBe(gates.length);
   });
 
+  it("times the validation of an acceptance rule checked before the queue that ignores the message", () => {
+    const bytes = new Uint8Array(8);
+    cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, bytes);
+    const attempt = cl.attempt(bytes);
+    attempt?.onIgnoredInline(attempt.startInlineCheck());
+
+    expectValid();
+    const [processed] = dataOf(ClEvent.objectProcessed);
+    expect(processed).toMatchObject({
+      outcome: "ignored",
+      reason: "other",
+      submitted: {missing: "not_applicable"},
+      admission: {outcome: "not_applicable"},
+      decode_started: {missing: "not_reached"},
+    });
+    expect(monoOf(processed.validation_started) <= monoOf(processed.validation_finished)).toBe(true);
+  });
+
   it("closes an attempt its queue refuses as it is added, and one dropped or cancelled from it", () => {
     const refused = new Uint8Array(8);
     cl.received("beacon_block", BLOCK_TOPIC, GOSSIP_ID, refused);

@@ -60,9 +60,10 @@ export type Message = {topic: string; gossip_id: string};
 export type Admission =
   | {outcome: "accepted"; at: TimePoint}
   | {outcome: "rejected"; at: TimePoint; reason: "queue_full" | "shutdown"}
-  | {outcome: "unknown" | "not_reached"};
+  | {outcome: "unknown" | "not_reached" | "not_applicable"};
 export const ADMISSION_UNKNOWN: Admission = {outcome: "unknown"};
 export const ADMISSION_NOT_REACHED: Admission = {outcome: "not_reached"};
+export const ADMISSION_NOT_APPLICABLE: Admission = {outcome: "not_applicable"};
 
 /** The summary of an attempt or a publication, closed with what came of it, at its expiry, or on shutdown */
 export type Closed = {at: TimePoint; cause: "resolved" | "expired" | "interrupted"};

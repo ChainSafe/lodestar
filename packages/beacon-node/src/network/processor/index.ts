@@ -557,6 +557,9 @@ export class NetworkProcessor {
       return;
     }
 
+    // For a block this is its gossip [IGNORE] rule of a future slot, an acceptance rule its validation times
+    const blockAttempt = topicType === GossipType.beacon_block ? this.clAttempt(message) : undefined;
+    const futureSlotCheck = blockAttempt?.startInlineCheck();
     // DOS protection: drop far-future messages before allocating any unknown-root tracking entry.
     // Bound each topic to what its gossip validator accepts; only execution_payload_bid accepts the next slot.
     const latestPermissableSlot =
@@ -567,7 +570,11 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.FUTURE_SLOT,
       });
-      this.clAttempt(message)?.onGated("ignored", "other");
+      if (blockAttempt !== undefined) {
+        blockAttempt.onIgnoredInline(futureSlotCheck);
+      } else {
+        this.clAttempt(message)?.onGated("ignored", "other");
+      }
       return;
     }
 
