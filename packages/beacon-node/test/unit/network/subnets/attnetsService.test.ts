@@ -415,6 +415,26 @@ describe("AttnetsService subscription recorder", () => {
     expect(stream[1].subnets).toEqual([5]);
   });
 
+  it("continues the sequence of a fork digest whose stream resumes after it was no longer tracked", () => {
+    const altairBoundary = config.getForkBoundaryAtEpoch(ALTAIR_FORK_EPOCH);
+    const altairDigest = `0x${config.forkBoundary2ForkDigestHex(altairBoundary)}`;
+    service.recordAttnetSubscription(altairBoundary, "subscribe", 5);
+    service.recordAttnetSubscription(altairBoundary, "unsubscribe", 5);
+    // Inactive and empty, the stream is no longer tracked: no epoch snapshot of it
+    clock.emit(ClockEvent.epoch, 1);
+    const ofAltair = (): AttnetSubscriptionUpdate[] => updates.filter((update) => update.forkDigest === altairDigest);
+    expect(ofAltair()).toHaveLength(3);
+    service.recordAttnetSubscription(altairBoundary, "subscribe", 6);
+    const stream = ofAltair();
+    expect(stream.map((update) => [update.operation, update.subscriptionSeq])).toEqual([
+      ["snapshot", 0],
+      ["subscribe", 1],
+      ["unsubscribe", 2],
+      ["snapshot", 3],
+      ["subscribe", 4],
+    ]);
+  });
+
   it("re-reads the transport at the epoch snapshot and leaves a gap when it drifted", () => {
     const boundary = config.getForkBoundaryAtEpoch(GENESIS_EPOCH);
     const genesisDigest = config.forkBoundary2ForkDigestHex(boundary);

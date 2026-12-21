@@ -239,7 +239,8 @@ export class VoteTelemetry {
             "and a snapshot of the fork digest's subscriptions read from the transport's own topic list when " +
             "its stream begins and at the epoch event of AttnetsService. Every fork digest active when " +
             "AttnetsService starts or at an epoch begins its stream there with a snapshot, empty when nothing " +
-            "is subscribed, any other at its first subscribe. Clocks are read on the " +
+            "is subscribed, any other at its first subscribe. A stream no longer tracked once its fork digest " +
+            "is inactive with nothing subscribed resumes with a snapshot that continues its sequence. Clocks are read on the " +
             "network thread, which shares the process clocks. The sequence is assigned there, so a record " +
             "lost on the way to the exporter leaves a gap, which is counted as an observation loss with " +
             "reason other when seen. An epoch snapshot that corrects a drift from the tracked set " +
