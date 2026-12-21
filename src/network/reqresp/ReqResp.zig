@@ -29,7 +29,7 @@ const types = @import("../types.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const ReceiveLayout = @import("ReceiveLayout.zig");
 const ServingPool = @import("ServingPool.zig");
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const DeadlineHeap = @import("../deadline_heap.zig").DeadlineHeap;
 const route_invariant = @import("route_invariant.zig");
 

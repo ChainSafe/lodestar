@@ -1,6 +1,6 @@
 const std = @import("std");
 const binding = @import("binding.zig");
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const limits = @import("limits.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const StreamTable = @import("StreamTable.zig");
