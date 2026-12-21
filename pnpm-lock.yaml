@@ -392,6 +392,9 @@ importers:
       '@ethereumjs/rlp':
         specifier: ^10.1.3
         version: 10.1.3
+      '@grpc/grpc-js':
+        specifier: ^1.14.7
+        version: 1.14.7
       '@libp2p/interface-internal':
         specifier: ^3.2.3
         version: 3.2.3

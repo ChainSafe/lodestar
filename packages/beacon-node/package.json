@@ -162,6 +162,7 @@
   },
   "devDependencies": {
     "@ethereumjs/rlp": "^10.1.3",
+    "@grpc/grpc-js": "^1.14.7",
     "@libp2p/interface-internal": "^3.2.3",
     "@libp2p/logger": "^6.2.16",
     "@lodestar/spec-test-util": "workspace:^",
