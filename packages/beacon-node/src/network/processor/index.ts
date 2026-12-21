@@ -99,6 +99,8 @@ type SearchedRootEntry = {
   blockPeerIds?: Set<PeerIdStr>;
   envelopePeerIds?: Set<PeerIdStr>;
   envelopeSlotEmitted?: boolean;
+  /** Peers of a block search held until the attestation due time of its slot */
+  deferredBlockPeerIds?: Set<PeerIdStr>;
 };
 
 /**
@@ -215,7 +217,11 @@ enum SearchTarget {
 }
 
 type SearchUnknownRootTarget =
-  | {target: SearchTarget.Block}
+  | {
+      target: SearchTarget.Block;
+      /** The block of the current slot is likely still on its way over gossip, see `deferBlockSearch` */
+      awaitGossip?: boolean;
+    }
   | {
       target: SearchTarget.PayloadEnvelope;
       /** The message slot is the payload's slot, so it can be used for UnknownBlockInput search */
@@ -275,6 +281,7 @@ export class NetworkProcessor {
     () => new MapDef<RootHex, SearchedRootEntry>(() => ({}))
   );
   private bufferedRootsBySlot = new MapDef<Slot, Set<RootHex>>(() => new Set());
+  private readonly deferredBlockSearchTimers = new Map<Slot, NodeJS.Timeout>();
   /** peer -> clock slot when it was Fatal'ed */
   private readonly fatalPeers = new Map<PeerIdStr, Slot>();
 
@@ -346,6 +353,8 @@ export class NetworkProcessor {
     this.chain.emitter.off(routes.events.EventType.block, this.onBlockProcessed);
     this.chain.emitter.off(routes.events.EventType.executionPayload, this.onPayloadEnvelopeProcessed);
     this.chain.clock.off(ClockEvent.slot, this.onClockSlot);
+    for (const timer of this.deferredBlockSearchTimers.values()) clearTimeout(timer);
+    this.deferredBlockSearchTimers.clear();
     this.dropAllJobs();
   }
 
@@ -555,7 +564,7 @@ export class NetworkProcessor {
     // no need to check if root is a descendant of the current finalized block, it will be checked once we validate the message if needed
     if (root && !this.chain.forkChoice.hasBlockHexUnsafe(root)) {
       // starting from GLOAS, unknown root from data_column_sidecar also falls into this case
-      this.searchUnknownRoot({slot, root}, peerId, {target: SearchTarget.Block});
+      this.searchUnknownRoot({slot, root}, peerId, {target: SearchTarget.Block, awaitGossip: true});
       // for beacon_attestation and beacon_aggregate_and_proof messages, this is only temporary.
       // if "index = 1" we need to await for the Envelope instead
       preprocessResult = {action: PreprocessAction.AwaitBlock, root};
@@ -653,7 +662,7 @@ export class NetworkProcessor {
           // Extract beacon_block_root directly
           const blockRoot = getBeaconBlockRootFromExecutionPayloadEnvelopeSerialized(message.msg.data);
           if (blockRoot && !this.chain.forkChoice.hasBlockHexUnsafe(blockRoot)) {
-            this.searchUnknownRoot({slot, root: blockRoot}, peerId, {target: SearchTarget.Block});
+            this.searchUnknownRoot({slot, root: blockRoot}, peerId, {target: SearchTarget.Block, awaitGossip: true});
             // We always want to await the block
             // This allows us to properly forward the payload envelope
             preprocessResult = {action: PreprocessAction.AwaitBlock, root: blockRoot};
@@ -812,11 +821,62 @@ export class NetworkProcessor {
     }
     switch (search.target) {
       case SearchTarget.Block:
+        if (search.awaitGossip && this.deferBlockSearch(slotRoot, peerId)) break;
         this.searchUnknownBlock(slotRoot, BlockInputSource.network_processor, peerId);
         break;
       case SearchTarget.PayloadEnvelope:
         this.searchUnknownEnvelope(slotRoot, BlockInputSource.network_processor, peerId, search.slotIsPayloadSlot);
         break;
+    }
+  }
+
+  /**
+   * Messages that point at the block of the current slot usually arrive before it: the block is the largest gossip
+   * object of the slot. Searching its root right away downloads by root a block that gossip delivers anyway, so the
+   * search waits until the attestation due time of the slot and only runs if the block has not been seen by then.
+   */
+  private deferBlockSearch({slot, root}: SlotRootHex, peerId: PeerIdStr | undefined): boolean {
+    const {clock, config} = this.chain;
+    if (slot !== clock.currentSlot) return false;
+    const remainingMs = config.getAttestationDueMs(config.getForkName(slot)) - clock.msFromSlot(slot);
+    if (remainingMs <= 0) return false;
+
+    const entry = this.searchedRootsBySlot.getOrDefault(slot).getOrDefault(root);
+    if (entry.blockPeerIds !== undefined) return false;
+    if (entry.deferredBlockPeerIds === undefined) {
+      entry.deferredBlockPeerIds = new Set();
+      if (!this.deferredBlockSearchTimers.has(slot)) {
+        this.deferredBlockSearchTimers.set(
+          slot,
+          setTimeout(() => this.runDeferredBlockSearches(slot), remainingMs)
+        );
+      }
+    }
+    if (peerId !== undefined && entry.deferredBlockPeerIds.size < MAX_PEERS_PER_ROOT) {
+      entry.deferredBlockPeerIds.add(peerId);
+    }
+    return true;
+  }
+
+  private runDeferredBlockSearches(slot: Slot): void {
+    this.deferredBlockSearchTimers.delete(slot);
+    const roots = this.searchedRootsBySlot.get(slot);
+    if (roots === undefined) return;
+    for (const [root, entry] of roots) {
+      const peerIds = entry.deferredBlockPeerIds;
+      if (peerIds === undefined) continue;
+      entry.deferredBlockPeerIds = undefined;
+      if (this.chain.seenBlock(root)) {
+        this.metrics?.networkProcessor.deferredBlockSearches.inc({result: "seen"});
+        continue;
+      }
+      this.metrics?.networkProcessor.deferredBlockSearches.inc({result: "searched"});
+      if (peerIds.size === 0) {
+        this.searchUnknownBlock({slot, root}, BlockInputSource.network_processor);
+      }
+      for (const peerId of peerIds) {
+        this.searchUnknownBlock({slot, root}, BlockInputSource.network_processor, peerId);
+      }
     }
   }
 

@@ -167,6 +167,11 @@ export function createLodestarMetrics(
         help: "Total times network processor can not accept work on executeWork",
         labelNames: ["reason"],
       }),
+      deferredBlockSearches: register.gauge<{result: "seen" | "searched"}>({
+        name: "lodestar_network_processor_deferred_block_searches_total",
+        help: "Searches of a current slot block held until its attestation due time, by whether the block was seen by then",
+        labelNames: ["result"],
+      }),
     },
 
     networkWorkerHandler: {

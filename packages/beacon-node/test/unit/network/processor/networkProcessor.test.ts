@@ -1,5 +1,5 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
-import {Mock, beforeEach, describe, expect, it, vi} from "vitest";
+import {Mock, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {config} from "@lodestar/config/default";
 import {ForkName, GENESIS_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
@@ -38,6 +38,8 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
 
   let processor: NetworkProcessor;
   let chain: IBeaconChain;
+  let clock: ClockStopped;
+  const attestationDueMs = config.getAttestationDueMs(config.getForkName(clockSlot));
   let emitter: ChainEventEmitter;
   let unknownBlockRootSpy: Mock<(data: unknown) => void>;
   let unknownEnvelopeBlockRootSpy: Mock<(data: unknown) => void>;
@@ -55,8 +57,12 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
     emitter.on(ChainEvent.unknownEnvelopeBlockRoot, (data) => unknownEnvelopeBlockRootSpy(data));
     emitter.on(ChainEvent.unknownEnvelopeBlockRootSlot, (data) => unknownEnvelopeBlockRootSlotSpy(data));
 
+    clock = new ClockStopped(clockSlot);
+    // past the attestation due time a lookup starts right away, the tests of the deferred lookup move the clock back
+    clock.setMsIntoSlot(attestationDueMs);
     chain = {
-      clock: new ClockStopped(clockSlot),
+      config,
+      clock,
       emitter,
       forkChoice: {
         hasBlockHexUnsafe: vi.fn().mockReturnValue(false),
@@ -296,6 +302,67 @@ describe("NetworkProcessor: handling gossip that points at an unknown block", ()
       expect(bufferedBlockCount()).toBe(2);
       expect(distinctBlockRoots()).toBe(1);
       expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("a block of the current slot that gossip is still delivering", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      clock.setMsIntoSlot(0);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("does not look the block up before the attestation due time", () => {
+      processAggregate(1);
+      vi.advanceTimersByTime(attestationDueMs - 1);
+      expect(unknownBlockRootSpy).not.toHaveBeenCalled();
+      expect(bufferedBlockCount()).toBe(1);
+    });
+
+    it("does not look the block up if gossip delivered it by the attestation due time", () => {
+      processAggregate(1);
+      vi.mocked(chain.seenBlock).mockReturnValue(true);
+      vi.advanceTimersByTime(attestationDueMs);
+      expect(unknownBlockRootSpy).not.toHaveBeenCalled();
+    });
+
+    it("looks the block up once at the attestation due time if gossip has not delivered it", () => {
+      processAggregate(1);
+      processDataColumn(0, 1);
+      vi.advanceTimersByTime(attestationDueMs);
+      expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
+      expect(unknownBlockRootSpy.mock.calls[0][0]).toEqual({
+        rootHex: `0x${"01".repeat(32)}`,
+        peer: peerIdStr,
+        source: "network_processor",
+      });
+    });
+
+    it("looks up the block of an earlier slot right away", () => {
+      processAggregate(1, clockSlot - 1);
+      expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("looks up the block of a payload envelope at the attestation due time", () => {
+      processExecutionPayload();
+      expect(unknownBlockRootSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(attestationDueMs);
+      expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("looks up the unknown parent of a bid right away", () => {
+      processBid(0);
+      expect(unknownBlockRootSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("drops the held lookups when it stops", async () => {
+      processAggregate(1);
+      await processor.stop();
+      vi.advanceTimersByTime(attestationDueMs);
+      expect(unknownBlockRootSpy).not.toHaveBeenCalled();
     });
   });
 
