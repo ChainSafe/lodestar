@@ -90,6 +90,8 @@ NodeJS
 NodeSource
 OSI
 OTLP
+OpenTelemetry
+PEM
 PR
 PRs
 Plaintext
@@ -103,6 +105,7 @@ RHEL
 RPC
 Reth
 Ryzen
+SDK
 SFTP
 SHA
 SSD
@@ -118,6 +121,7 @@ UI
 UID
 UPnP
 UTF
+UUID
 VM
 VRF
 Vitalik
@@ -132,6 +136,7 @@ args
 async
 auth
 backfill
+backoff
 beaconcha
 blockRoot
 blockchain
@@ -182,6 +187,7 @@ flamegraph
 flamegraphs
 floodsub
 fsSL
+gRPC
 getNetworkIdentity
 glibc
 gloas

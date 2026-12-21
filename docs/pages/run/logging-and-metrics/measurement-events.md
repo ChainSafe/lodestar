@@ -1,0 +1,86 @@
+---
+title: Measurement Events
+---
+
+# Measurement Events
+
+The beacon node can export the measurement events of the [PQ measurement contract](https://github.com/ethDreamer/pq-measurement-spec/tree/fbd01887e8869c4a4c8415082b25b15324648a5e) as OTLP logs. It is the only Lodestar process that emits them: the validator client emits none.
+
+## Enabling events
+
+```bash
+OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://otel-collector:4317 \
+OTEL_RESOURCE_ATTRIBUTES=eth.node.id=lodestar-1 \
+lodestar beacon --metrics --telemetry-events=cl,orbit --telemetry-deployment-ref=orb-devnet-1/nodes.json
+```
+
+- `--telemetry-events` takes a comma-separated list of `cl`, `cl-attestation` and `orbit`, given once. `orbit` is ignored with a warning on a network that schedules no Izar fork.
+- `--metrics` is required: the loss accounting of the events is only exposed on the Prometheus endpoint.
+- `--telemetry-deployment-ref` is the `deployment_ref` of the context of every family, at most 256 characters. Without it, contexts name `unknown`.
+- `--telemetry-attestation-slots` limits `cl-attestation` to the given slot positions of each epoch.
+
+Enabling events does not enable tracing or the export of ordinary logs.
+
+## Exporter configuration
+
+The exporter is built from these OpenTelemetry JavaScript packages, pinned by the lockfile:
+
+| Package                                  | Version                                      |
+| ---------------------------------------- | -------------------------------------------- |
+| `@opentelemetry/sdk-logs`                | 3.1.1                                        |
+| `@opentelemetry/api-logs`                | 0.223.0                                      |
+| `@opentelemetry/resources`               | 3.1.1                                        |
+| `@opentelemetry/otlp-exporter-base`      | 0.301.2 (exact)                              |
+| `@opentelemetry/otlp-grpc-exporter-base` | 0.301.2 (exact), with `@grpc/grpc-js` 1.14.7 |
+| `@opentelemetry/otlp-transformer`        | 0.301.2 (exact)                              |
+
+The standard variables configure it. A signal-specific `OTEL_EXPORTER_OTLP_LOGS_*` variable wins over its general `OTEL_EXPORTER_OTLP_*` counterpart, and an empty variable is unset. A value the exporter would ignore or could not use stops the node at startup with an error.
+
+| Variable                                                      | Behavior                                                                                                            |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `..._PROTOCOL`                                                | `grpc` (default) or `http/protobuf`. `http/json` is not supported.                                                  |
+| `..._ENDPOINT`                                                | An `http` or `https` URL. A signal-specific HTTP endpoint is used as given, `v1/logs` is appended to a general one. |
+| `..._HEADERS`                                                 | `key=value` items, URL-encoded. Their values are never logged.                                                      |
+| `..._COMPRESSION`                                             | `gzip` or `none` (default).                                                                                         |
+| `..._TIMEOUT`                                                 | Milliseconds of one export call, a positive integer, 10000 by default.                                              |
+| `..._CERTIFICATE`, `..._CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | Readable PEM files, for an `https` endpoint only. The client certificate and key are given together.                |
+| `OTEL_RESOURCE_ATTRIBUTES`                                    | Must hold `eth.node.id`. Other attributes are kept as resource attributes.                                          |
+| `OTEL_SERVICE_NAME`                                           | `service.name`, `lodestar-bn` by default.                                                                           |
+
+`service.instance.id` is a UUID made at every start of the node, the `process_id` of its events. A `service.instance.id` in `OTEL_RESOURCE_ATTRIBUTES` is ignored with a warning. The node logs it at startup, with the node id and the families, in the `Exporting telemetry events` line, which maps each process lifetime to its metrics target.
+
+Records are exported in the instrumentation scope `lodestar-pq-telemetry`, version `6`, with their event name as `EventName` and as display body, severity `INFO` and their source time as timestamp. Warnings and errors of the SDK are logged as warnings, with header values and endpoint credentials redacted.
+
+## Delivery and bounds
+
+- At most 8192 records are handed to the SDK and not yet settled. A record beyond that is dropped as `queue_full`. The batch queue of the SDK holds 16384, so it never drops one itself.
+- Records are sent one batch of up to 512 at a time, a batch a second after its first record or as soon as 512 wait. At shutdown they are drained within 5 seconds, and what is still unsettled then is dropped as `shutdown`.
+- A record holds at most 128 attributes and no attribute value is truncated. A record the SDK would not export whole is dropped as `record_invalid`.
+- Contexts are announced again every 10 minutes, each in a request of its own and with one submission at a time. A failed or rejected submission of a context is no loss. A context never acknowledged is dropped once at shutdown, as `shutdown`.
+
+## Failed calls and acknowledgements
+
+One export call is one call of `LogRecordExporter.export` of the SDK exporter and its callback. Over HTTP the SDK retries status 429, 502, 503 and 504, timeouts and transient network errors up to 5 times within the call, with backoff and within the timeout: those attempts are not seen or counted. Over gRPC it never retries.
+
+The response of a successful call is decoded for its `partial_success`. Its `rejected_log_records` `R` must satisfy `0 <= R <= N` for the `N` records of the request. `R` records are dropped as `export_rejected`, under their event when the request holds one event and under `unknown` otherwise. A response that cannot be decoded, a successful call whose response body was not received, or an invalid `R` is a failed call. A failed call drops all its records as `export_failed`. A request with a valid `partial_success` is never retried.
+
+## Health metrics
+
+All series of the enabled families start at zero.
+
+| Metric                                             | Unit and labels                                                                                                                                                         |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pq_measurement_generated_total`                   | Records made, before their admission. `event`.                                                                                                                          |
+| `pq_measurement_dropped_total`                     | Records made and not delivered. `event` (or `unknown`), `reason`: `queue_full`, `record_invalid`, `export_rejected`, `export_failed`, `shutdown`.                       |
+| `pq_measurement_export_errors_total`               | Failed export calls.                                                                                                                                                    |
+| `pq_measurement_export_rejected_submissions_total` | Submissions a receiver rejected, announcements of a context again included. `event` (or `unknown`). It overlaps `dropped{reason="export_rejected"}`, never add the two. |
+| `pq_measurement_observation_losses_total`          | Observations lost before a record was made of them. `event`, `reason`: `capacity`, `other`.                                                                             |
+| `pq_measurement_hook_failures_total`               | Exceptions of a measurement hook, each losing what it was observing. `hook`, of a fixed set.                                                                            |
+
+## What is not observed
+
+- The attempts the SDK makes within one HTTP call.
+- Delivery beyond the receiver: an acknowledgement covers one hop, and a timeout can follow its admission.
+- The event of a rejected record of a request that holds several events.
+- Records lost when the process ends without a shutdown.
+- Exceptions of the hooks on the network thread, which record attestation subnet subscriptions. They are logged, not counted.

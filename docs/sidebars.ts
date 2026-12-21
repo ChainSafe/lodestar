@@ -56,6 +56,7 @@ const sidebars: SidebarsConfig = {
           items: [
             "run/logging-and-metrics/prometheus-grafana",
             "run/logging-and-metrics/client-monitoring",
+            "run/logging-and-metrics/measurement-events",
           ],
         },
         {
