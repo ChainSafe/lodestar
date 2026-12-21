@@ -83,6 +83,7 @@ export class AttnetsService implements IAttnetsService {
   ) {
     if (events && opts.clAttnetSubscriptions) {
       this.subscriptionTelemetry = {guard: new TelemetryGuard(logger), streams: new Map()};
+      this.snapshotAttnetSubscriptions(this.clock.currentEpoch);
     }
     // if subscribeAllSubnets, we act like we have >= ATTESTATION_SUBNET_COUNT validators connecting to this node
     // so that we have enough subnet topic peers, see https://github.com/ChainSafe/lodestar/issues/4921
@@ -379,11 +380,12 @@ export class AttnetsService implements IAttnetsService {
 
   private getAttnetSubscriptionStream(
     streams: Map<string, AttnetSubscriptionStream>,
-    forkDigest: string
+    forkDigest: string,
+    epoch = this.clock.currentEpoch
   ): AttnetSubscriptionStream {
     let stream = streams.get(forkDigest);
     if (stream === undefined) {
-      stream = {seq: 0, subnets: this.transportAttnetSubnets(forkDigest), snapshotEpoch: this.clock.currentEpoch};
+      stream = {seq: 0, subnets: this.transportAttnetSubnets(forkDigest), snapshotEpoch: epoch};
       streams.set(forkDigest, stream);
       this.emitAttnetSubscription(
         forkDigest,
@@ -416,14 +418,15 @@ export class AttnetsService implements IAttnetsService {
           (boundary) => `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`
         )
       );
+      for (const forkDigest of activeDigests) this.getAttnetSubscriptionStream(streams, forkDigest, epoch);
       for (const [forkDigest, stream] of streams) {
-        if (!activeDigests.has(forkDigest) && stream.subnets.size === 0) {
+        if (stream.snapshotEpoch === epoch) continue;
+        const transportSubnets = this.transportAttnetSubnets(forkDigest);
+        if (!activeDigests.has(forkDigest) && stream.subnets.size === 0 && transportSubnets.size === 0) {
           streams.delete(forkDigest);
           continue;
         }
-        if (stream.snapshotEpoch === epoch) continue;
         stream.snapshotEpoch = epoch;
-        const transportSubnets = this.transportAttnetSubnets(forkDigest);
         const drifted =
           transportSubnets.size !== stream.subnets.size ||
           Array.from(transportSubnets).some((subnet) => !stream.subnets.has(subnet));

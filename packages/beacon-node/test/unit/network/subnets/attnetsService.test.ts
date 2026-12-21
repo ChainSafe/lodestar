@@ -333,6 +333,53 @@ describe("AttnetsService subscription recorder", () => {
     }
   });
 
+  it("opens a stream for every active fork digest at its start, with the membership the transport already has", () => {
+    const nextConfig = createBeaconConfig({ALTAIR_FORK_EPOCH: 1}, ZERO_HASH);
+    const [genesisDigest, altairDigest] = [GENESIS_EPOCH, 1].map(
+      (epoch) => `0x${nextConfig.forkBoundary2ForkDigestHex(nextConfig.getForkBoundaryAtEpoch(epoch))}`
+    );
+    transportTopics = [`/eth2/${genesisDigest.slice(2)}/beacon_attestation_9/ssz_snappy`];
+    const events = new NetworkEventBus();
+    const started: AttnetSubscriptionUpdate[] = [];
+    events.on(NetworkEvent.clAttnetSubscription, (update) => started.push(update));
+    const networkConfig: NetworkConfig = {
+      nodeId,
+      config: nextConfig,
+      custodyConfig: new CustodyConfig({nodeId, config: nextConfig}),
+    };
+    const nextService = new AttnetsService(
+      nextConfig,
+      clock,
+      gossipStub,
+      new MetadataController({}, {networkConfig, logger, onSetValue: () => null}),
+      logger,
+      null,
+      // Without a node id it subscribes to no long lived subnet, so no subscribe opens a stream
+      null,
+      {slotsToSubscribeBeforeAggregatorDuty: 2, slotsToSubscribeBeforeProposalDuty: 0, clAttnetSubscriptions: true},
+      events
+    );
+    try {
+      expect(started.map((update) => update.operation)).toEqual(["snapshot", "snapshot"]);
+      for (const digest of [genesisDigest, altairDigest]) {
+        const [first] = started.filter((update) => update.forkDigest === digest);
+        expect(first, `no stream for ${digest}`).toMatchObject({operation: "snapshot", subscriptionSeq: 0});
+      }
+      expect(started.find((update) => update.forkDigest === genesisDigest)?.subnets).toEqual([9]);
+      expect(started.find((update) => update.forkDigest === altairDigest)?.subnets).toEqual([]);
+    } finally {
+      nextService.close();
+    }
+  });
+
+  it("opens a stream with an empty snapshot for a fork digest that becomes active, before any subscribe", () => {
+    const altairDigest = `0x${config.forkBoundary2ForkDigestHex(config.getForkBoundaryAtEpoch(ALTAIR_FORK_EPOCH))}`;
+    expect(updates.some((update) => update.forkDigest === altairDigest)).toBe(false);
+    clock.emit(ClockEvent.epoch, ALTAIR_FORK_EPOCH - 2);
+    const altair = updates.filter((update) => update.forkDigest === altairDigest);
+    expect(altair).toMatchObject([{operation: "snapshot", subscriptionSeq: 0, subnets: []}]);
+  });
+
   it("records only effective changes", () => {
     const boundary = config.getForkBoundaryAtEpoch(GENESIS_EPOCH);
     const [, firstSubscribe] = updates;

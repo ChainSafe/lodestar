@@ -230,7 +230,9 @@ export class VoteTelemetry {
             "The beacon_attestation subscribe and unsubscribe calls into gossipsub, of AttnetsService and " +
             "of the core topics of a fork, on the network thread: each call that changed the effective set, " +
             "and a snapshot of the fork digest's subscriptions read from the transport's own topic list when " +
-            "its stream begins and at the first subscription work of each epoch. Clocks are read on the " +
+            "its stream begins and at the epoch event of AttnetsService. Every fork digest active when " +
+            "AttnetsService starts or at an epoch begins its stream there with a snapshot, empty when nothing " +
+            "is subscribed, any other at its first subscribe. Clocks are read on the " +
             "network thread, which shares the process clocks. The sequence is assigned there, so a record " +
             "lost on the way to the exporter leaves a gap, which is counted as an observation loss with " +
             "reason other when seen. An epoch snapshot that corrects a drift from the tracked set " +
