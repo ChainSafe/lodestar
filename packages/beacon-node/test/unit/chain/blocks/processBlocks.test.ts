@@ -722,7 +722,7 @@ describe("chain / blocks / processBlocks", () => {
       return records.filter((record) => record.event_name === OrbitEvent.blockVerification).map(({data}) => data);
     }
 
-    it("records none of a block skipped as known, and one an early gate ends or its unknown parent defers", async () => {
+    it("records none of a block skipped as known, and one an early gate ends or its unknown parent defers in a retaining caller", async () => {
       vi.mocked(verifyBlocksSanityChecks).mockReturnValueOnce({relevantBlocks: [], parentSlots: [], parentBlock: null});
       await processBlocks.call(chain, [izarInput], null, {ignoreIfKnown: true});
       expect(verifications()).toEqual([]);
@@ -742,15 +742,21 @@ describe("chain / blocks / processBlocks", () => {
           parentBlockHash: parentRoot,
         }),
       ]) {
-        vi.mocked(verifyBlocksSanityChecks).mockImplementationOnce(() => {
-          throw gate;
-        });
-        await expect(processBlocks.call(chain, [izarInput], null, {})).rejects.toBe(gate);
+        for (const retainsUnknownParent of [true, false]) {
+          vi.mocked(verifyBlocksSanityChecks).mockImplementationOnce(() => {
+            throw gate;
+          });
+          await expect(processBlocks.call(chain, [izarInput], null, {retainsUnknownParent})).rejects.toBe(gate);
+        }
       }
+      // Range sync and gossip keep no block of an unknown parent: range sync downloads the batch again
       expect(verifications().map(({outcome, reason}) => [outcome, reason])).toEqual([
         ["not_reached", "early_gate"],
+        ["not_reached", "early_gate"],
         ["not_reached", "deferred"],
+        ["not_reached", "early_gate"],
         ["not_reached", "deferred"],
+        ["not_reached", "early_gate"],
       ]);
     });
 

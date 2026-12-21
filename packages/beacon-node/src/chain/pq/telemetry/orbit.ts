@@ -230,7 +230,7 @@ export class OrbitTelemetry {
       verification: {
         status: "available",
         description:
-          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME, floored to the declared millisecond, and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A block whose parent or parent payload is unknown, left to sync, is not_reached, deferred. One whose job the shutdown aborts before the phase is not_reached, cancelled. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
+          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME, floored to the declared millisecond, and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A block whose parent or parent payload is unknown is not_reached, deferred when unknown block sync or the publishBlock API keeps it for a retry, otherwise early_gate, as in range sync, which downloads the batch again. One whose job the shutdown aborts before the phase is not_reached, cancelled. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
       },
     });
     session.onClose(() => {
@@ -356,11 +356,13 @@ export class OrbitTelemetry {
   /**
    * The verification attempts of the decoded blocks of a job. `clAttempts` gives, by block, the CL
    * processing attempt that handed it over: another processing of the block shares its root, not its cause.
+   * `retainsUnknownParent` when the caller keeps a block whose parent is unknown for a later retry, which defers it.
    */
   verifications(
     inputs: IBlockInput[],
     cl: ClTelemetry | null,
-    clAttempts?: ClJobAttempts
+    clAttempts?: ClJobAttempts,
+    retainsUnknownParent = false
   ): Map<IBlockInput, OrbitVerification> {
     const attempts = new Map<IBlockInput, OrbitVerification>();
     const session = this.session;
@@ -400,7 +402,7 @@ export class OrbitTelemetry {
                     reason:
                       outcome === "interrupted" || isAborted(error)
                         ? "cancelled"
-                        : isDeferredBy(error, input)
+                        : retainsUnknownParent && isDeferredBy(error, input)
                           ? "deferred"
                           : "early_gate",
                     started: NOT_REACHED,

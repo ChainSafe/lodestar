@@ -228,7 +228,12 @@ export function getBeaconBlockApi(
       case routes.beacon.BroadcastValidation.consensus: {
         // check if this beacon node produced the block else run validations
         if (!blockLocallyProduced) {
-          const verifications = chain.orbitTelemetry?.verifications([blockForImport], chain.clTelemetry);
+          const verifications = chain.orbitTelemetry?.verifications(
+            [blockForImport],
+            chain.clTelemetry,
+            undefined,
+            true
+          );
           const parentBlock = chain.forkChoice.getBlockDefaultStatus(signedBlock.message.parentRoot);
           if (parentBlock === null) {
             const parentUnknown = new BlockError(signedBlock, {
@@ -380,7 +385,7 @@ export function getBeaconBlockApi(
       ...dataColumnSidecars.map((dataColumnSidecar) => () => network.publishDataColumnSidecar(dataColumnSidecar)),
       () =>
         // there is no rush to persist block since we published it to gossip anyway
-        chain.processBlock(blockForImport, opts).catch((e) => {
+        chain.processBlock(blockForImport, {...opts, retainsUnknownParent: true}).catch((e) => {
           if (e instanceof BlockError) {
             switch (e.type.code) {
               case BlockErrorCode.ALREADY_KNOWN:

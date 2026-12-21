@@ -60,6 +60,8 @@ export type ImportBlockOpts = {
   validSignatures?: boolean;
   /** Seen timestamp seconds */
   seenTimestampSec?: number;
+  /** The caller keeps a block whose parent or parent payload is unknown to process it again once it is known */
+  retainsUnknownParent?: boolean;
 };
 
 /**

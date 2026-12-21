@@ -100,7 +100,12 @@ export async function processBlocks(
     return emptyResult; // TODO: or throw?
   }
 
-  const verifications = this.orbitTelemetry?.verifications(blocks, this.clTelemetry, clAttempts);
+  const verifications = this.orbitTelemetry?.verifications(
+    blocks,
+    this.clTelemetry,
+    clAttempts,
+    opts.retainsUnknownParent
+  );
   this.clTelemetry?.blocksValidating(blocks, clRetries);
   let blocksToImport = blocks;
   try {
