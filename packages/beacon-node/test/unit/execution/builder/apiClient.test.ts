@@ -95,6 +95,55 @@ describe("execution/builder/apiClient", () => {
     expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 350}), {timeoutMs: 600});
   });
 
+  it("advertises the time left once the client is created", async () => {
+    const slot = 1;
+    const entry = getBuilderEntry("https://builder.example.com", slot);
+    getExecutionPayloadBid.mockResolvedValue({value: () => ssz.gloas.SignedExecutionPayloadBid.defaultValue()});
+    // The auth signature check of a new client takes until 1950 ms into the slot
+    const slowClock = {
+      msFromSlot: vi
+        .fn(() => 250)
+        .mockReturnValueOnce(250)
+        .mockReturnValueOnce(1950),
+    };
+
+    const client = new BuilderApiClient({}, config, slowClock as unknown as IClock, bls);
+    await client.getExecutionPayloadBids(
+      [entry],
+      slot,
+      new Uint8Array(32),
+      new Uint8Array(32),
+      new Uint8Array(48),
+      2000
+    );
+
+    expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 50}), {timeoutMs: 300});
+  });
+
+  it("does not request a bid if the cutoff passed while creating the client", async () => {
+    const slot = 1;
+    const entry = getBuilderEntry("https://builder.example.com", slot);
+    const slowClock = {
+      msFromSlot: vi
+        .fn(() => 250)
+        .mockReturnValueOnce(250)
+        .mockReturnValueOnce(2100),
+    };
+
+    const client = new BuilderApiClient({}, config, slowClock as unknown as IClock, bls);
+    const bids = await client.getExecutionPayloadBids(
+      [entry],
+      slot,
+      new Uint8Array(32),
+      new Uint8Array(32),
+      new Uint8Array(48),
+      2000
+    );
+
+    expect(bids).toEqual([]);
+    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
+  });
+
   it("does not request bids past the cutoff", async () => {
     const slot = 1;
     const entry = getBuilderEntry("https://builder.example.com", slot);

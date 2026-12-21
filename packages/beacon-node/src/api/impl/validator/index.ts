@@ -129,6 +129,11 @@ const BLOCK_PRODUCTION_RACE_CUTOFF_BPS = 1667;
  * TODO GLOAS: revisit, the block propagates faster as it only commits to a bid and the attestation deadline changed
  */
 export const BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS = 1667;
+/**
+ * Time before the block production cutoff reserved to validate builder bids and build the bid block,
+ * bids are no longer requested or waited for past it
+ */
+const BUILDER_BID_PROCESSING_MARGIN_MS = 100;
 
 type BidCandidate = {
   signedBid: gloas.SignedExecutionPayloadBid;
@@ -1004,6 +1009,8 @@ export function getValidatorApi(
       // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
       const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
       const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
+      const bidCutoffMs = cutoffMs - BUILDER_BID_PROCESSING_MARGIN_MS;
+      const msToBidCutoff = (): number => Math.max(0, bidCutoffMs - chain.clock.msFromSlot(slot));
 
       // Fire builder API bid requests while the local payload is built, one request per entry.
       // Any entry failure yields no bid and never fails block production.
@@ -1018,7 +1025,7 @@ export function getValidatorApi(
             fromHex(bidParentBlockHash),
             parentBlockRoot,
             proposerPubkey,
-            cutoffMs
+            bidCutoffMs
           );
         } catch (e) {
           logger.warn("Unable to request builder API bids", {slot}, e as Error);
@@ -1034,10 +1041,10 @@ export function getValidatorApi(
 
       // Give p2p bids the same time to bid up as granted to builder API bid requests via the advertised
       // deadline, the pool is read once the deadline passed and the bid requests settled. A late request
-      // does not wait past the race cutoff, a pooled bid is still the fastest fallback if the local block fails
+      // does not wait past the bid cutoff, a pooled bid is still the fastest fallback if the local block fails
       const bidDeadlinePromise = circuitBreakerActive
         ? Promise.resolve()
-        : sleep(Math.min(chain.builderApiClient.bidDeadline, msToCutoff()));
+        : sleep(Math.min(chain.builderApiClient.bidDeadline, msToBidCutoff()));
 
       let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas>> | null = null;
       const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas>> => {
@@ -1050,10 +1057,10 @@ export function getValidatorApi(
       // earliest received builder API bid, so the signed block can be routed back to its
       // builder directly.
       const bestBidPromise: Promise<BidCandidate | null> = (async () => {
-        // Past the race cutoff a pooled p2p bid is used right away rather than waiting for pending
+        // Past the bid cutoff a pooled p2p bid is used right away rather than waiting for pending
         // builder API requests, the local block is selected at the cutoff anyway if it is ready
         let [builderApiBids] = await Promise.all([
-          Promise.race([builderApiBidsPromise, sleep(msToCutoff()).then(() => null)]),
+          Promise.race([builderApiBidsPromise, sleep(msToBidCutoff()).then(() => null)]),
           bidDeadlinePromise,
         ]);
 

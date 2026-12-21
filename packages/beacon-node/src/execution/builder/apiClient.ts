@@ -97,9 +97,9 @@ export class BuilderApiClient {
     proposerPubkey: BLSPubkey,
     cutoffMs: number
   ): Promise<BuilderApiBid[]> {
-    const timeoutMs = Math.min(this.bidDeadline, Math.floor(cutoffMs - this.clock.msFromSlot(slot)));
-    if (timeoutMs <= 0) {
-      this.logger?.debug("Skipping builder bid requests past the block production cutoff", {slot, cutoffMs});
+    const msLeft = (): number => Math.min(this.bidDeadline, Math.floor(cutoffMs - this.clock.msFromSlot(slot)));
+    if (msLeft() <= 0) {
+      this.logger?.debug("Skipping builder bid requests past the bid cutoff", {slot, cutoffMs});
       return [];
     }
 
@@ -142,6 +142,15 @@ export class BuilderApiClient {
         this.metrics?.builderApi.bidRequests.inc();
         try {
           const client = await this.getOrCreateClient(url, proposerPubkey, entry.auth);
+          // Creating a client may wait for the auth signature check, the builder gets the time left after it
+          const timeoutMs = msLeft();
+          if (timeoutMs <= 0) {
+            this.logger?.debug("Skipping builder bid request past the bid cutoff", {
+              slot,
+              builder: toPrintableUrl(url),
+            });
+            return;
+          }
           const res = await client.getExecutionPayloadBid(
             {
               slot,
