@@ -42,12 +42,14 @@ export class TelemetrySession {
     this.exporter = createExporter(this.processId);
     metrics?.exportErrors.inc(0);
     metrics?.dropped.inc({event: UNKNOWN_EVENT, reason: "export_rejected"}, 0);
+    metrics?.rejectedSubmissions.inc({event: UNKNOWN_EVENT}, 0);
   }
 
   /** Makes the counters of `events` read zero before the first of them is made */
   registerEvents(events: TelemetryEvent[]): void {
     for (const event of events) {
       this.metrics?.generated.inc({event}, 0);
+      this.metrics?.rejectedSubmissions.inc({event}, 0);
       for (const reason of DROP_REASONS) this.metrics?.dropped.inc({event, reason}, 0);
     }
   }
@@ -103,9 +105,9 @@ export class TelemetrySession {
     return record;
   }
 
-  /** Sends a record made before once more, as it is */
+  /** Sends a context made before once more, as it is */
   reannounce(record: TelemetryRecord): void {
-    this.guard("reannounce", () => this.exporter.export(record));
+    this.guard("reannounce", () => this.exporter.export(record, true));
   }
 
   /**

@@ -44,6 +44,8 @@ export type PqTelemetryMetrics = {
   generated: {inc(labels: {event: TelemetryEvent}, value?: number): void};
   dropped: {inc(labels: {event: TelemetryEvent | typeof UNKNOWN_EVENT; reason: DropReason}, value?: number): void};
   exportErrors: {inc(value?: number): void};
+  /** Submissions a receiver rejected in a valid partial acknowledgement, which the drops of the records overlap */
+  rejectedSubmissions: {inc(labels: {event: TelemetryEvent | typeof UNKNOWN_EVENT}, value?: number): void};
   /** Measurements lost before a record could be generated */
   observationLosses: {
     inc(labels: {event: TelemetryEvent; reason: "capacity" | "other"}, value?: number): void;
@@ -214,13 +216,36 @@ export function getRejectedCount(
   return Number.isSafeInteger(rejected) && rejected >= 0 && rejected <= count ? rejected : null;
 }
 
+/** What became of the submissions of a context the families announce again, by its `(process_id, event_seq)` */
+type RetainedContext = {event: TelemetryEvent; pending: boolean; acknowledged: boolean; dropped: boolean};
+
+function isContextEvent(event: TelemetryEvent): boolean {
+  return event === ClEvent.context || event === OrbitEvent.context;
+}
+
+function getEventOf(logs: ReadableLogRecord[]): TelemetryEvent | typeof UNKNOWN_EVENT {
+  const event = logs[0]?.eventName;
+  return logs.every((log) => log.eventName === event) ? (event as TelemetryEvent) : UNKNOWN_EVENT;
+}
+
 /**
  * Exports records as OTLP logs, in batches and off the path of a duty: a record that the queue has
  * no room for, that a failed export call held or that the receiver rejected is dropped and counted.
  * One failed call is one call to the exporter of the SDK, whose network retries are not seen.
+ *
+ * A context is kept for the families to announce again, so its failed submission is not a loss: it
+ * is lost once, if it was never acknowledged when the exporter closes. Each context goes in a
+ * request of its own, which tells what the receiver made of it, and has one submission at a time.
  */
 export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private readonly provider: LoggerProvider;
+  private readonly records: BatchLogRecordProcessor;
+  private readonly contexts: BatchLogRecordProcessor;
+  private readonly retained = new Map<string, RetainedContext>();
+  /** The submissions of retained contexts the SDK holds, by the log record it made of each */
+  private readonly retainedLogs = new WeakMap<ReadableLogRecord, RetainedContext>();
+  /** The context `export` is handing the SDK, if it is one */
+  private emitting: RetainedContext | null = null;
   private pending = 0;
   private closed = false;
 
@@ -231,6 +256,13 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     private readonly logger: Logger,
     exporter: AcknowledgingLogExporter = createOtlpLogExporter(env.protocol)
   ) {
+    const counting = this.counting(exporter);
+    this.records = new BatchLogRecordProcessor({exporter: counting, maxQueueSize: SDK_QUEUE_SIZE});
+    this.contexts = new BatchLogRecordProcessor({
+      exporter: counting,
+      maxQueueSize: SDK_QUEUE_SIZE,
+      maxExportBatchSize: 1,
+    });
     this.provider = new LoggerProvider({
       resource: resourceFromAttributes({
         ...env.resourceAttributes,
@@ -238,19 +270,48 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
         // Of this start of the process, whatever the environment names
         "service.instance.id": processId,
       }),
-      processors: [new BatchLogRecordProcessor({exporter: this.counting(exporter), maxQueueSize: SDK_QUEUE_SIZE})],
+      processors: [
+        {
+          onEmit: (logRecord) => {
+            if (this.emitting === null) {
+              this.records.onEmit(logRecord);
+            } else {
+              this.retainedLogs.set(logRecord, this.emitting);
+              this.contexts.onEmit(logRecord);
+            }
+          },
+          forceFlush: async () => {
+            await Promise.all([this.records.forceFlush(), this.contexts.forceFlush()]);
+          },
+          // Both queues share the exporter, which only the last of them to drain may shut down
+          shutdown: async () => {
+            await Promise.all([this.records.shutdown(), this.contexts.shutdown()]);
+            await exporter.shutdown();
+          },
+        },
+      ],
     });
   }
 
-  export(record: TelemetryRecord): void {
-    if (this.closed || this.pending >= MAX_PENDING_RECORDS) {
-      this.drop(record.event_name, this.closed ? "shutdown" : "queue_full");
+  export(record: TelemetryRecord, replay = false): void {
+    const context = this.getRetained(record, replay);
+    if (replay && (context === null || context.pending || context.dropped || this.closed)) return;
+    if (this.closed) {
+      this.drop(record.event_name, "shutdown");
+      if (context) context.dropped = true;
+      return;
+    }
+    if (this.pending >= MAX_PENDING_RECORDS) {
+      // A context waits for its next announcement
+      if (context === null) this.drop(record.event_name, "queue_full");
       return;
     }
     this.pending++;
+    if (context) context.pending = true;
 
     try {
       const unixNs = BigInt(record.timestamp_unix_ns);
+      this.emitting = context;
       this.provider.getLogger(INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION).emit({
         eventName: record.event_name,
         // The SDK sends a missing body as an empty value, which the contract refuses as a structured body
@@ -262,8 +323,14 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     } catch (e) {
       this.pending--;
       this.metrics?.exportErrors.inc();
-      this.drop(record.event_name, "export_failed");
+      if (context) {
+        context.pending = false;
+      } else {
+        this.drop(record.event_name, "export_failed");
+      }
       this.logger.debug("Failed to emit pq telemetry", {event: record.event_name}, e as Error);
+    } finally {
+      this.emitting = null;
     }
   }
 
@@ -282,11 +349,55 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       this.logger.warn("Failed to flush pq telemetry", {}, e as Error);
     } finally {
       clearTimeout(timer);
+      for (const context of this.retained.values()) {
+        if (context.acknowledged || context.dropped) continue;
+        context.dropped = true;
+        this.drop(context.event, "shutdown");
+      }
     }
+  }
+
+  /** The state of a context the families announce again, which its first export begins */
+  private getRetained(record: TelemetryRecord, replay: boolean): RetainedContext | null {
+    if (!isContextEvent(record.event_name)) return null;
+    const key = `${record.process_id}:${record.event_seq}`;
+    let context = this.retained.get(key) ?? null;
+    if (context === null && !replay) {
+      context = {event: record.event_name, pending: false, acknowledged: false, dropped: false};
+      this.retained.set(key, context);
+    }
+    return context;
   }
 
   private drop(event: TelemetryEvent | typeof UNKNOWN_EVENT, reason: DropReason, count = 1): void {
     this.metrics?.dropped.inc({event, reason}, count);
+  }
+
+  private settle(logs: ReadableLogRecord[], rejected: number | null, error: Error | undefined): void {
+    this.pending -= logs.length;
+    const contexts: RetainedContext[] = [];
+    const records: ReadableLogRecord[] = [];
+    for (const log of logs) {
+      const context = this.retainedLogs.get(log);
+      if (context) {
+        context.pending = false;
+        contexts.push(context);
+      } else {
+        records.push(log);
+      }
+    }
+
+    if (rejected === null) {
+      this.metrics?.exportErrors.inc();
+      for (const log of records) this.drop(log.eventName as TelemetryEvent, "export_failed");
+      this.logger.debug("Failed to export pq telemetry", {records: logs.length}, error);
+    } else if (rejected === 0) {
+      for (const context of contexts) context.acknowledged = true;
+    } else {
+      this.metrics?.rejectedSubmissions.inc({event: getEventOf(logs)}, rejected);
+      // Contexts are not lost to a rejection, so only what exceeds them is known to be
+      if (rejected > contexts.length) this.drop(getEventOf(records), "export_rejected", rejected - contexts.length);
+    }
   }
 
   private counting(exporter: AcknowledgingLogExporter): LogRecordExporter {
@@ -297,24 +408,14 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
           if (settled) return;
           settled = true;
           const response = exporter.takeResponse();
-          this.pending -= logs.length;
           resultCallback(result);
           // 0 is success
           const rejected = result.code === 0 ? getRejectedCount(response, logs.length) : null;
-          if (rejected === null) {
-            this.metrics?.exportErrors.inc();
-            for (const log of logs) this.drop(log.eventName as TelemetryEvent, "export_failed");
-            this.logger.debug(
-              "Failed to export pq telemetry",
-              {records: logs.length},
-              result.error ?? (response instanceof Error ? response : Error("Invalid acknowledgement"))
-            );
-          } else if (rejected > 0) {
-            const event = logs.every((log) => log.eventName === logs[0].eventName)
-              ? (logs[0].eventName as TelemetryEvent)
-              : UNKNOWN_EVENT;
-            this.drop(event, "export_rejected", rejected);
-          }
+          this.settle(
+            logs,
+            rejected,
+            result.error ?? (response instanceof Error ? response : Error("Invalid acknowledgement"))
+          );
         };
         try {
           exporter.export(logs, finish);
@@ -322,7 +423,8 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
           finish({code: 1, error: e as Error});
         }
       },
-      shutdown: () => exporter.shutdown(),
+      // The processor of both queues shuts the exporter down
+      shutdown: async () => {},
       forceFlush: () => exporter.forceFlush(),
     };
   }

@@ -502,6 +502,11 @@ export function createLodestarMetrics(
         name: "pq_measurement_export_errors_total",
         help: "Total count of failed calls to export pq measurement records",
       }),
+      rejectedSubmissions: register.counter<{event: TelemetryEvent | "unknown"}>({
+        name: "pq_measurement_export_rejected_submissions_total",
+        help: "Total count of pq measurement record submissions a receiver rejected in a partial acknowledgement, announcements of a context again included. Overlaps pq_measurement_dropped_total",
+        labelNames: ["event"],
+      }),
       observationLosses: register.counter<{event: TelemetryEvent; reason: "capacity" | "other"}>({
         name: "pq_measurement_observation_losses_total",
         help: "Total count of observations lost before a measurement record was made of them: gossip messages, receipts, publications and subscription records",

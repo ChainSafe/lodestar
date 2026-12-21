@@ -59,6 +59,9 @@ class Counters implements PqTelemetryMetrics {
       this.add(`dropped ${labels.event} ${labels.reason}`, value),
   };
   readonly exportErrors = {inc: (value = 1) => this.add("exportErrors", value)};
+  readonly rejectedSubmissions = {
+    inc: (labels: {event: TelemetryEvent | "unknown"}, value = 1) => this.add(`rejected ${labels.event}`, value),
+  };
   readonly observationLosses = {
     inc: (labels: {event: TelemetryEvent; reason: string}, value = 1) =>
       this.add(`lost ${labels.event} ${labels.reason}`, value),

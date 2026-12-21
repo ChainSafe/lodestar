@@ -96,7 +96,13 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
     const session = new TelemetrySession(
       {nodeId: "bn", serviceName: "lodestar-bn"},
       () => ({export: vi.fn(), close: async () => {}}),
-      {generated: {inc: vi.fn()}, dropped: {inc: vi.fn()}, exportErrors: {inc: vi.fn()}, observationLosses},
+      {
+        generated: {inc: vi.fn()},
+        dropped: {inc: vi.fn()},
+        exportErrors: {inc: vi.fn()},
+        rejectedSubmissions: {inc: vi.fn()},
+        observationLosses,
+      },
       modules.logger
     );
     try {

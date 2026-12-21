@@ -26,6 +26,7 @@ function createCounters(): {metrics: PqTelemetryMetrics; moved: () => Record<str
       generated: {inc: ({event}, value) => add(`generated ${event}`, value)},
       dropped: {inc: ({event, reason}, value) => add(`dropped ${event} ${reason}`, value)},
       exportErrors: {inc: (value) => add("exportErrors", value)},
+      rejectedSubmissions: {inc: ({event}, value) => add(`rejected ${event}`, value)},
       observationLosses: {inc: ({event, reason}, value) => add(`lost ${event} ${reason}`, value)},
     },
     moved: () => Object.fromEntries(Array.from(counts).filter(([, value]) => value !== 0)),
@@ -45,6 +46,47 @@ function getRecord(event: TelemetryEvent, eventSeq: number): TelemetryRecord {
     mode: "production",
     data: {},
   };
+}
+
+type Answer = {code: number; response?: IExportLogsServiceResponse | Error} | "hold";
+
+/** An exporter that settles each call as `answer` says, or holds it until `release` */
+function getScriptedExporter(
+  answer: (logs: ReadableLogRecord[]) => Answer
+): AcknowledgingLogExporter & {calls: ReadableLogRecord[][]; release: (answer: Answer) => void} {
+  const calls: ReadableLogRecord[][] = [];
+  const held: ((answer: Answer) => void)[] = [];
+  let taken: IExportLogsServiceResponse | Error | undefined;
+  const settle = (done: (result: {code: number; error?: Error}) => void, settled: Answer): void => {
+    if (settled === "hold") return;
+    taken = settled.response;
+    done({code: settled.code, error: settled.code === 0 ? undefined : Error("call failed")});
+  };
+  return {
+    calls,
+    export(logs, done) {
+      calls.push(logs);
+      const scripted = answer(logs);
+      if (scripted === "hold") {
+        held.push((released) => settle(done, released));
+      } else {
+        settle(done, scripted);
+      }
+    },
+    shutdown: async () => {},
+    forceFlush: async () => {},
+    takeResponse: () => {
+      const value = taken;
+      taken = undefined;
+      return value;
+    },
+    release: (released) => held.shift()?.(released),
+  };
+}
+
+/** Lets the batch processors of the SDK hand what they hold to the exporter */
+async function drain(): Promise<void> {
+  for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
 /** An exporter whose every call settles with `code` and leaves `response` for its callback */
@@ -117,6 +159,7 @@ it("reclaims OTLP capacity after synchronous SDK and batch exporter failures", a
     observationLosses: {inc: vi.fn()},
     dropped: {inc: vi.fn()},
     exportErrors: {inc: vi.fn()},
+    rejectedSubmissions: {inc: vi.fn()},
   };
   let exported = 0;
   let failBatch = true;
@@ -143,7 +186,7 @@ it("reclaims OTLP capacity after synchronous SDK and batch exporter failures", a
   const getLogger = vi.spyOn(LoggerProvider.prototype, "getLogger").mockImplementationOnce(() => {
     throw Error("SDK failed");
   });
-  const emit = () => session.emit(ClEvent.context, "context", {}, session.now());
+  const emit = () => session.emit(ClEvent.objectReceived, "context", {}, session.now());
   try {
     vi.useFakeTimers();
     emit();
@@ -159,7 +202,7 @@ it("reclaims OTLP capacity after synchronous SDK and batch exporter failures", a
   expect(exported).toBe(8192);
   expect(metrics.exportErrors.inc).toHaveBeenCalledTimes(2);
   expect(metrics.dropped.inc).toHaveBeenCalledTimes(2);
-  expect(metrics.dropped.inc).toHaveBeenCalledWith({event: ClEvent.context, reason: "export_failed"}, 1);
+  expect(metrics.dropped.inc).toHaveBeenCalledWith({event: ClEvent.objectReceived, reason: "export_failed"}, 1);
 });
 
 describe("the acknowledgement of an export call", () => {
@@ -181,21 +224,21 @@ describe("the acknowledgement of an export call", () => {
       {partialSuccess: {rejectedLogRecords: 1}},
       0,
       [RECEIVED],
-      {[`dropped ${RECEIVED} export_rejected`]: 1},
+      {[`dropped ${RECEIVED} export_rejected`]: 1, [`rejected ${RECEIVED}`]: 1},
     ],
     [
       "drops every record when all are rejected",
       {partialSuccess: {rejectedLogRecords: 10}},
       0,
       [RECEIVED],
-      {[`dropped ${RECEIVED} export_rejected`]: 10},
+      {[`dropped ${RECEIVED} export_rejected`]: 10, [`rejected ${RECEIVED}`]: 10},
     ],
     [
       "counts rejections of several events as unknown",
       {partialSuccess: {rejectedLogRecords: 3}},
       0,
       [RECEIVED, PROCESSED],
-      {"dropped unknown export_rejected": 3},
+      {"dropped unknown export_rejected": 3, "rejected unknown": 3},
     ],
     [
       "refuses a negative rejection count, which decodes beyond int64",
@@ -234,5 +277,79 @@ describe("the acknowledgement of an export call", () => {
     await otlp.close();
     expect(exporter.calls.map((logs) => logs.length)).toEqual([10]);
     expect(moved()).toEqual(expected);
+  });
+});
+
+describe("a context announced again", () => {
+  const ACK: Answer = {code: 0, response: {}};
+  const REJECT: Answer = {code: 0, response: {partialSuccess: {rejectedLogRecords: 1}}};
+  const FAIL: Answer = {code: 1};
+
+  function start(answers: Answer[]) {
+    const {metrics, moved} = createCounters();
+    const exporter = getScriptedExporter(() => answers.shift() ?? ACK);
+    const logger = testLogger();
+    const session = new TelemetrySession(
+      {nodeId: "bn", serviceName: "lodestar-bn"},
+      (id) => new OtlpPqTelemetryExporter(ENV, id, metrics, logger, exporter),
+      metrics,
+      logger
+    );
+    const context = session.emit(ClEvent.context, "context", {}, session.now());
+    return {exporter, session, context, moved};
+  }
+
+  it("is sent alone and counted once, however often it is rejected or acknowledged", async () => {
+    const {exporter, session, context, moved} = start([REJECT, ACK, REJECT]);
+    session.emit(ClEvent.objectReceived, "context", {}, session.now());
+    await drain();
+    const contextCalls = () => exporter.calls.filter((logs) => logs[0].eventName === ClEvent.context);
+    // The valid partial response completes its request
+    expect(contextCalls()).toHaveLength(1);
+    session.reannounce(context);
+    await drain();
+    session.reannounce(context);
+    await drain();
+    await session.close();
+    expect(contextCalls().map((logs) => logs.map((log) => log.attributes["eth.telemetry.event_seq"]))).toEqual([
+      [0],
+      [0],
+      [0],
+    ]);
+    expect(exporter.calls).toHaveLength(4);
+    expect(moved()).toEqual({
+      [`generated ${ClEvent.context}`]: 1,
+      [`generated ${ClEvent.objectReceived}`]: 1,
+      [`rejected ${ClEvent.context}`]: 2,
+    });
+  });
+
+  it("is lost once at shutdown if no submission of it was acknowledged", async () => {
+    const {session, context, moved} = start([FAIL, REJECT, FAIL]);
+    await drain();
+    session.reannounce(context);
+    await drain();
+    session.reannounce(context);
+    await drain();
+    await session.close();
+    session.reannounce(context);
+    expect(moved()).toEqual({
+      [`generated ${ClEvent.context}`]: 1,
+      exportErrors: 2,
+      [`rejected ${ClEvent.context}`]: 1,
+      [`dropped ${ClEvent.context} shutdown`]: 1,
+    });
+  });
+
+  it("has one submission at a time", async () => {
+    const {exporter, session, context, moved} = start(["hold"]);
+    await drain();
+    session.reannounce(context);
+    await drain();
+    expect(exporter.calls).toHaveLength(1);
+    exporter.release(ACK);
+    await session.close();
+    expect(exporter.calls).toHaveLength(1);
+    expect(moved()).toEqual({[`generated ${ClEvent.context}`]: 1});
   });
 });

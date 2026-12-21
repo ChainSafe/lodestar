@@ -76,7 +76,8 @@ export type TelemetryRecord = {
 
 /** Takes the records of a process to their collector. It never blocks or throws. */
 export interface PqTelemetryExporter {
-  export(record: TelemetryRecord): void;
+  /** `replay` is a context exported before, announced again as it is */
+  export(record: TelemetryRecord, replay?: boolean): void;
   close(): Promise<void>;
 }
 
