@@ -1,6 +1,7 @@
 import type {Stream} from "@libp2p/interface";
-import {byteStream} from "@libp2p/utils";
+import {type ByteStream, byteStream} from "@libp2p/utils";
 import {readEncodedPayload} from "../encodingStrategies/index.js";
+import {SszSnappyError, SszSnappyErrorCode} from "../encodingStrategies/sszSnappy/errors.js";
 import {MixedProtocol} from "../types.js";
 import {drainByteStream} from "../utils/stream.js";
 
@@ -18,16 +19,13 @@ export async function requestDecode(
   signal?: AbortSignal
 ): Promise<Uint8Array> {
   const type = protocol.requestSizes;
-  if (type === null) {
-    // method has no body
-    return EMPTY_DATA;
-  }
 
-  // Request has a single payload, so return immediately
+  // Request has a single payload, so reject any trailing bytes after reading it
   const bytes = byteStream(stream);
   let requestReadDone = false;
   try {
-    const requestBody = await readEncodedPayload(bytes, protocol.encoding, type, signal);
+    const requestBody = type === null ? EMPTY_DATA : await readEncodedPayload(bytes, protocol.encoding, type, signal);
+    await assertNoTrailingBytes(bytes, signal, requestBody.length);
     requestReadDone = true;
     return requestBody;
   } finally {
@@ -41,5 +39,26 @@ export async function requestDecode(
     } catch {
       // Ignore unwrap errors - stream may already be closed
     }
+  }
+}
+
+async function assertNoTrailingBytes(
+  bytes: ByteStream<Stream>,
+  signal: AbortSignal | undefined,
+  sszDataLength: number
+): Promise<void> {
+  let trailingLength = 0;
+  try {
+    const trailing = await bytes.read({bytes: 1, signal});
+    trailingLength = trailing.length;
+  } catch (e) {
+    if ((e as Error).name === "UnexpectedEOFError") {
+      return;
+    }
+    throw e;
+  }
+
+  if (trailingLength > 0) {
+    throw new SszSnappyError({code: SszSnappyErrorCode.TOO_MANY_BYTES, sszDataLength});
   }
 }
