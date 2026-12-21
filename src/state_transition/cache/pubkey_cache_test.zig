@@ -270,3 +270,52 @@ test "batch lookups preserve order and validate inputs" {
         ),
     );
 }
+
+test "a derived XMSS key does not replace the registered key of another branch" {
+    const izar = @import("../utils/izar.zig");
+    const IzarValidator = types.izar.Validator.Type;
+    const count = 3;
+    var pubkeys: [count]types.primitive.BLSPubkey.Type = undefined;
+    try interop.interopPubkeysCached(count, &pubkeys);
+    var validators: [count]Validator = undefined;
+    var validator_ptrs: [count]*const Validator = undefined;
+    validatorsForPubkeys(&pubkeys, &validators, &validator_ptrs);
+
+    var cache = PubkeyCache.init(testing.allocator, testing.io);
+    defer cache.deinit();
+    try cache.syncPubkeys(testing.allocator, testing.io, &validator_ptrs);
+
+    // Validator 1 is registered on one branch and exited with its derived key on the other
+    const registered: [40]u8 = @splat(0x11);
+    const derived = izar.computeLegacyXmssPubkey(&pubkeys[1]);
+    var registered_branch: [count]IzarValidator = undefined;
+    var derived_branch: [count]IzarValidator = undefined;
+    var registered_ptrs: [count]*const IzarValidator = undefined;
+    var derived_ptrs: [count]*const IzarValidator = undefined;
+    for (0..count) |i| {
+        registered_branch[i] = types.izar.Validator.default_value;
+        registered_branch[i].pubkey = izar.computeLegacyXmssPubkey(&pubkeys[i]);
+        derived_branch[i] = registered_branch[i];
+        registered_ptrs[i] = &registered_branch[i];
+        derived_ptrs[i] = &derived_branch[i];
+    }
+    registered_branch[1].pubkey = registered;
+    try testing.expectEqual(derived, derived_branch[1].pubkey);
+
+    try cache.addXmssPubkeys(testing.io, &registered_ptrs);
+    try cache.addXmssPubkeys(testing.io, &derived_ptrs);
+    try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1).?);
+    try cache.addXmssPubkey(testing.io, derived, 1);
+    try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1).?);
+
+    try cache.clear(testing.io);
+    try cache.syncPubkeys(testing.allocator, testing.io, &validator_ptrs);
+    try cache.addXmssPubkeys(testing.io, &derived_ptrs);
+    try testing.expectEqual(derived, cache.getXmssPubkey(testing.io, 1).?);
+    try cache.addXmssPubkeys(testing.io, &registered_ptrs);
+    try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1).?);
+
+    // Both lookups by key still find the validator, which callers confirm against the state
+    try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, registered));
+    try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, derived));
+}
