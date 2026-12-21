@@ -11,8 +11,10 @@ pub const Error = t.ValidationError || error{
 };
 
 /// Ping sequence numbers and Goodbye codes use the same fixed SSZ uint64 layout.
-pub fn encodeScalar(value: u64, out: *[8]u8) void {
-    std.mem.writeInt(u64, out, value, .little);
+pub fn encodeScalar(value: u64, out: []u8) Error!usize {
+    if (out.len < 8) return error.BufferTooSmall;
+    std.mem.writeInt(u64, out[0..8], value, .little);
+    return 8;
 }
 
 pub fn decodeScalar(bytes: []const u8) Error!u64 {
