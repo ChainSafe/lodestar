@@ -387,7 +387,7 @@ export function getRejectedCount(
 }
 
 /** What became of the submissions of a context the families announce again, by its `(process_id, event_seq)` */
-type RetainedContext = {event: TelemetryEvent; pending: boolean; acknowledged: boolean; dropped: boolean};
+type RetainedContext = {record: TelemetryRecord; pending: boolean; acknowledged: boolean; dropped: boolean};
 
 function isContextEvent(event: TelemetryEvent): boolean {
   return event === ClEvent.context || event === OrbitEvent.context;
@@ -406,6 +406,8 @@ function getEventOf(logs: ReadableLogRecord[]): TelemetryEvent | typeof UNKNOWN_
  * A context is kept for the families to announce again, so its failed submission is not a loss: it
  * is lost once, if it was never acknowledged when the exporter closes. Each context goes in a
  * request of its own, which tells what the receiver made of it, and has one submission at a time.
+ * The first call the receiver answers after a failed one announces every kept context again, for a
+ * receiver that may have lost them with the connection.
  */
 export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private readonly provider: LoggerProvider;
@@ -426,6 +428,8 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
   private closed = false;
   /** Whatever was not settled when the exporter closed is counted lost, and what settles later is not counted */
   private abandoned = false;
+  /** Whether the last call that settled failed */
+  private disconnected = false;
 
   constructor(
     env: OtlpEnv,
@@ -561,7 +565,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       for (const context of this.retained.values()) {
         if (context.acknowledged || context.dropped) continue;
         context.dropped = true;
-        this.drop(context.event, "shutdown");
+        this.drop(context.record.event_name, "shutdown");
       }
     }
   }
@@ -572,7 +576,7 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
     const key = `${record.process_id}:${record.event_seq}`;
     let context = this.retained.get(key) ?? null;
     if (context === null && !replay) {
-      context = {event: record.event_name, pending: false, acknowledged: false, dropped: false};
+      context = {record, pending: false, acknowledged: false, dropped: false};
       this.retained.set(key, context);
     }
     return context;
@@ -612,6 +616,15 @@ export class OtlpPqTelemetryExporter implements PqTelemetryExporter {
       this.metrics?.rejectedSubmissions.inc({event: getEventOf(logs)}, rejected);
       // Contexts are not lost to a rejection, so only what exceeds them is known to be
       if (rejected > contexts.length) this.drop(getEventOf(records), "export_rejected", rejected - contexts.length);
+    }
+
+    const reconnected = this.disconnected && rejected !== null;
+    this.disconnected = rejected === null;
+    if (reconnected) {
+      // The contexts of this call have their answer, which is never retried
+      for (const context of this.retained.values()) {
+        if (!contexts.includes(context)) this.export(context.record, true);
+      }
     }
   }
 

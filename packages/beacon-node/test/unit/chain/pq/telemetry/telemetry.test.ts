@@ -510,6 +510,36 @@ describe("a context announced again", () => {
     expect(moved()).toEqual({[`generated ${ClEvent.context}`]: 1});
   });
 
+  it("is announced again by the first call the receiver answers after a failed one, and lost once at most", async () => {
+    for (const [answers, expected] of [
+      [[FAIL, ACK, ACK], {exportErrors: 1}],
+      [[FAIL, ACK, FAIL], {exportErrors: 2, [`dropped ${ClEvent.context} shutdown`]: 1}],
+    ] as [Answer[], Record<string, number>][]) {
+      const {exporter, session, moved} = start(answers);
+      await drain();
+      // Another family's context, which the receiver answers
+      session.emit(ClEvent.context, "context-2", {}, session.now());
+      await drain();
+      await drain();
+      await session.close();
+      expect(exporter.calls.map((logs) => logs.map((log) => log.attributes["eth.telemetry.event_seq"]))).toEqual([
+        [0],
+        [1],
+        [0],
+      ]);
+      expect(moved()).toEqual({[`generated ${ClEvent.context}`]: 2, ...expected});
+    }
+  });
+
+  it("is not announced again by a call answered while none failed", async () => {
+    const {exporter, session} = start([ACK, ACK]);
+    await drain();
+    session.emit(ClEvent.context, "context-2", {}, session.now());
+    await drain();
+    await session.close();
+    expect(exporter.calls).toHaveLength(2);
+  });
+
   it("has one submission at a time", async () => {
     const {exporter, session, context, moved} = start(["hold"]);
     await drain();
