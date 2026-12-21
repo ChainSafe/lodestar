@@ -689,20 +689,36 @@ describe("chain / blocks / processBlocks", () => {
       return records.filter((record) => record.event_name === OrbitEvent.blockVerification).map(({data}) => data);
     }
 
-    it("records none of a block skipped as known, and one an early gate ends", async () => {
+    it("records none of a block skipped as known, and one an early gate ends or its unknown parent defers", async () => {
       vi.mocked(verifyBlocksSanityChecks).mockReturnValueOnce({relevantBlocks: [], parentSlots: [], parentBlock: null});
       await processBlocks.call(chain, [izarInput], null, {ignoreIfKnown: true});
       expect(verifications()).toEqual([]);
 
-      const gate = new BlockError(izarInput.getBlock(), {
-        code: BlockErrorCode.PARENT_BLOCK_UNKNOWN,
-        parentRoot: "0x00",
-      });
-      vi.mocked(verifyBlocksSanityChecks).mockImplementationOnce(() => {
-        throw gate;
-      });
-      await expect(processBlocks.call(chain, [izarInput], null, {})).rejects.toBe(gate);
-      expect(verifications()).toMatchObject([{outcome: "not_reached", reason: "early_gate"}]);
+      const parentRoot = toRootHex(izarInput.getBlock().message.parentRoot);
+      for (const gate of [
+        new BlockError(izarInput.getBlock(), {
+          code: BlockErrorCode.NOT_LATER_THAN_PARENT,
+          slot,
+          root: izarInput.blockRootHex,
+          parentSlot: slot,
+        }),
+        new BlockError(izarInput.getBlock(), {code: BlockErrorCode.PARENT_BLOCK_UNKNOWN, parentRoot}),
+        new BlockError(izarInput.getBlock(), {
+          code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN,
+          parentRoot,
+          parentBlockHash: parentRoot,
+        }),
+      ]) {
+        vi.mocked(verifyBlocksSanityChecks).mockImplementationOnce(() => {
+          throw gate;
+        });
+        await expect(processBlocks.call(chain, [izarInput], null, {})).rejects.toBe(gate);
+      }
+      expect(verifications().map(({outcome, reason}) => [outcome, reason])).toEqual([
+        ["not_reached", "early_gate"],
+        ["not_reached", "deferred"],
+        ["not_reached", "deferred"],
+      ]);
     });
 
     it("links each verification to the CL attempt its job was pushed for", async () => {

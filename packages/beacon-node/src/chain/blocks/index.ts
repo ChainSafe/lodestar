@@ -225,6 +225,7 @@ export async function processBlocks(
 
     return {orphaned: orphanedPayloads ?? [], skipped};
   } catch (e) {
+    for (const attempt of verifications?.values() ?? []) attempt.close("not_reached", null, e);
     const cl = this.clTelemetry;
     if (cl) {
       cl.blocksNotImported(blocksToImport, e, (root) => this.forkChoice.hasBlockHex(root), clRetries);

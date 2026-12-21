@@ -14,8 +14,9 @@ import {
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {RootHex, Slot, ValidatorIndex} from "@lodestar/types";
-import {toHex} from "@lodestar/utils";
+import {toHex, toRootHex} from "@lodestar/utils";
 import type {IBlockInput} from "../../blocks/blockInput/index.js";
+import {BlockError, BlockErrorCode} from "../../errors/index.js";
 import type {IzarPackingBudget} from "../../opPools/izarAttestationPool.js";
 import type {ClJobAttempts, ClTelemetry, ClTelemetryOpts} from "./cl.js";
 import {INSTRUMENTATION_SCOPE, INSTRUMENTATION_VERSION} from "./exporter.js";
@@ -104,6 +105,16 @@ function failedTransitionPhase(
   return beforeAttestations ? "not_reached" : "unknown";
 }
 
+/** `error` leaves the block of `input` to sync, until its own parent or the payload of that parent is known */
+function isDeferredBy(error: unknown, input: IBlockInput): boolean {
+  if (!(error instanceof BlockError)) return false;
+  const {type} = error;
+  return (
+    (type.code === BlockErrorCode.PARENT_BLOCK_UNKNOWN || type.code === BlockErrorCode.PARENT_PAYLOAD_UNKNOWN) &&
+    type.parentRoot === toRootHex(input.getBlock().message.parentRoot)
+  );
+}
+
 /** The production of a block for a proposal, whose builds share its one packing */
 export type OrbitProposal = {
   setProposer(state: IBeaconStateView): void;
@@ -117,7 +128,8 @@ export type OrbitBuild = {close(root?: RootHex): void};
 
 export type OrbitVerification = {
   inputSignatures?: number;
-  close(outcome: "not_reached"): void;
+  /** Closes it before its signatures, at an early gate or a defer: `error` is what ended the attempt there */
+  close(outcome: "not_reached", stats?: null, error?: unknown): void;
   /** Closes it at the end of its transition, whose `stats` are null when it verified no signatures */
   close(outcome: "valid" | "error", stats: AttestationSignatureStats | null, error?: unknown): void;
   /** Ends it without a record: its block was skipped as known or finalized and never entered validation */
@@ -214,7 +226,7 @@ export class OrbitTelemetry {
       verification: {
         status: "available",
         description:
-          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME, floored to the declared millisecond, and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
+          "Block import and API consensus checks. Native stateTransition verifies ordinary XMSS inline, one xmssVerify per position, without a result cache, and none of a trusted block. started is read at the first signature-specific preparation of the first ordinary attestation, finished after the last xmssVerify returns or fails, on CLOCK_REALTIME, floored to the declared millisecond, and CLOCK_MONOTONIC, the clock of process.hrtime.bigint(). The interval includes the per-attestation work between verifications: validation, attesting indices and participation updates. fresh_verifications counts the xmssVerify calls begun, a failing one included. Close at transition return before state-root checks, early gate or interruption. A block whose parent or parent payload is unknown, left to sync, is not_reached, deferred. A transition failure after the last verification leaves the phase valid, another one once signature work began is failed/other with finished not exposed. The failure of a block without attestation signatures is not_reached for a check known to precede the attestations, otherwise unknown. A block skipped as known or finalized has no record. cl_processing is the gossip attempt that handed the block to the block processor or the sync retry of a deferred one, otherwise not_exposed.",
       },
     });
     session.onClose(() => {
@@ -378,7 +390,8 @@ export class OrbitTelemetry {
               stats === null || result === "not_reached"
                 ? {
                     outcome: "not_reached",
-                    reason: outcome === "interrupted" ? "cancelled" : "early_gate",
+                    reason:
+                      outcome === "interrupted" ? "cancelled" : isDeferredBy(error, input) ? "deferred" : "early_gate",
                     started: NOT_REACHED,
                     finished: NOT_REACHED,
                     counts_coverage: "not_reached",
