@@ -35,9 +35,9 @@ pub const AttestingSet = struct {
         for (self.core, 0..) |index, i| indices[i] = @intCast(index);
         for (self.orbit, self.core.len..) |index, i| indices[i] = @intCast(index);
         std.mem.sortUnstable(u32, indices, {}, std.sort.asc(u32));
-        for (indices[1..], 0..) |index, i| {
+        if (indices.len > 0) for (indices[1..], 0..) |index, i| {
             if (index == indices[i]) return error.DuplicateAttestingSetIndex;
-        }
+        };
         return indices;
     }
 

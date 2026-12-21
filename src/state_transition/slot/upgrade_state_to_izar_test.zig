@@ -428,6 +428,34 @@ test "Izar upgrade applies pending consolidations into registered validators" {
     try std.testing.expectEqual(exiting_index, pending[1].source_index);
 }
 
+test "Izar upgrade leaves the epoch before it without committees, as a state loaded in the upgrade epoch does" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    const epoch_cache = fixture.cached.epoch_cache;
+    try std.testing.expectEqual(0, epoch_cache.getPreviousShuffling().active_indices.len);
+    try std.testing.expectEqual(0, (try epoch_cache.getBeaconCommittee(upgrade_slot - 1, 0, null)).len);
+
+    const allocator = std.testing.allocator;
+    const any_state = try allocator.create(AnyBeaconState);
+    errdefer allocator.destroy(any_state);
+    any_state.* = try fixture.cached.state.clone(.{ .transfer_cache = false });
+    errdefer any_state.deinit();
+    const loaded = try CachedBeaconState.createCachedBeaconState(
+        allocator,
+        io,
+        any_state,
+        .{ .config = &fixture.config, .pubkey_cache = &fixture.pubkeys },
+        .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = false },
+    );
+    defer {
+        loaded.deinit();
+        allocator.destroy(loaded);
+    }
+    try std.testing.expectEqual(0, loaded.epoch_cache.getPreviousShuffling().active_indices.len);
+}
+
 test "resetActiveValidators leaves a usable epoch cache when an allocation fails" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);

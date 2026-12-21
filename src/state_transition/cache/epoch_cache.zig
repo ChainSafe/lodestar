@@ -757,11 +757,26 @@ pub const EpochCache = struct {
         const participation = try previous_epoch_participation.getAll(allocator);
         defer allocator.free(participation);
 
+        // The upgrade gives the epoch before it an empty attesting set, so that epoch has no committees anymore
+        const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.gte(.izar)) blk: {
+            const previous_epoch = computePreviousEpoch(self.epoch);
+            var previous_active_indices: std.ArrayList(u32) = .empty;
+            defer previous_active_indices.deinit(allocator);
+            const indices = try attesting_set.attestingSetIndices(allocator, state, previous_epoch);
+            defer allocator.free(indices);
+            try previous_active_indices.appendSlice(allocator, indices);
+            break :blk try initEpochShufflingRcForFork(fork, allocator, io, state, &previous_active_indices, previous_epoch);
+        } else null;
+        errdefer if (previous_shuffling) |shuffling| shuffling.unref();
         const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
         const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
 
         // Nothing may fail from here on, `self` takes over the shufflings
+        if (previous_shuffling) |shuffling| {
+            self.previous_shuffling.unref();
+            self.previous_shuffling = shuffling;
+        }
         self.current_shuffling.unref();
         self.current_shuffling = current_shuffling;
         self.next_shuffling.unref();
