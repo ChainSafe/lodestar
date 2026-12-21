@@ -76,7 +76,7 @@ Records are exported in the instrumentation scope `lodestar-pq-telemetry`, versi
 - At most 8192 records are handed to the SDK and not yet settled. A record beyond that is dropped as `queue_full`. The batch queue of the SDK holds 16384, so it never drops one itself.
 - Records are sent one batch of up to 512 at a time, a batch a second after its first record or as soon as 512 wait. At shutdown they are drained within 5 seconds, and what is still unsettled then is dropped as `shutdown`.
 - A record holds at most 128 attributes and no attribute value is truncated. A record the SDK would not export whole is dropped as `record_invalid`.
-- Contexts are announced again every 10 minutes, and all of them once the receiver answers an export call after a failed one, as on a reconnection. Each goes in a request of its own, with one submission at a time. A failed or rejected submission of a context is no loss. A context never acknowledged is dropped once at shutdown, as `shutdown`.
+- Contexts are announced again every 10 minutes, and all of them once the receiver answers an export call after a failed one, as when the collector comes back. Each goes in a request of its own, with one submission at a time. A failed or rejected submission of a context is no loss. A context never acknowledged is dropped once at shutdown, as `shutdown`.
 
 ## Failed calls and acknowledgements
 

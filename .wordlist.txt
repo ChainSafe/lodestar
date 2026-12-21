@@ -175,6 +175,7 @@ devtools
 distutils
 dropdown
 eg
+endian
 enodes
 enum
 env
