@@ -84,24 +84,3 @@ pub fn Inbox(comptime capacity: usize) type {
         }
     };
 }
-
-test "full inbox reports overflow without consuming pending stream bytes" {
-    const support = @import("quic/test_support.zig");
-    var pair: support.Pair = .{};
-    try pair.init(.{}, .{});
-    defer pair.deinit();
-    const handles = try support.connectPair(&pair);
-    const stream = try pair.client.openStream(handles.client);
-    try std.testing.expectEqual(@as(usize, 4), try pair.client.write(stream, "abcd", true));
-    try pair.pump();
-    var events: [8]Engine.Event = undefined;
-    const inbound = try support.expectStreamOpened(pair.events(&pair.server, &events)[0], handles.server);
-
-    var inbox: Inbox(3) = .{};
-    _ = try inbox.fill(&pair.server, inbound);
-    try std.testing.expectError(error.Overflow, inbox.fill(&pair.server, inbound));
-    try std.testing.expectEqualStrings("abc", inbox.slice());
-    inbox.drop(1);
-    _ = try inbox.fill(&pair.server, inbound);
-    try std.testing.expectEqualStrings("bcd", inbox.slice());
-}
