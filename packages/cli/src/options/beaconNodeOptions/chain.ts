@@ -138,7 +138,7 @@ export const options: CliCommandOptions<ChainArgs> = {
   telemetryAttestationProducer: {
     type: "string",
     description:
-      "The deployment's reference to the validator client that produces every attestation submitted to this node's API, at most 256 characters. The `cl-attestation` telemetry then publishes those votes as `originator` with this `configured_producer` origin. Without it, as `api_submission`",
+      "The deployment's reference to the validator client that produces every attestation submitted to this node's API, at most 256 characters. The `cl-attestation` telemetry then publishes those votes as `originator` with this `configured_producer` origin. Without it, as `api_submission`. Needs `--telemetry-deployment-ref`, the deployment that pins the producer",
     group: "chain",
   },
 

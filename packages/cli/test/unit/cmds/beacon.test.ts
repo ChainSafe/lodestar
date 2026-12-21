@@ -172,6 +172,7 @@ describe("cmds / beacon / args handler", () => {
     const {options} = await runBeaconHandlerInit({
       telemetryEvents: "cl-attestation",
       telemetryAttestationProducer: "orb-devnet-1/vc-3",
+      telemetryDeploymentRef: "orb-devnet-1/nodes.json",
       metrics: true,
       discv5: false,
     });
@@ -213,6 +214,11 @@ describe("cmds / beacon / args handler", () => {
       "needs its event family",
     ],
     ["an attestation producer without events", {telemetryAttestationProducer: "vc-3"}, "needs its event family"],
+    [
+      "an attestation producer without the deployment that pins it",
+      {telemetryEvents: "cl-attestation", telemetryAttestationProducer: "vc-3"},
+      "--telemetry-attestation-producer needs --telemetry-deployment-ref",
+    ],
   ])("rejects %s", async (_, args, message) => {
     await expect(runBeaconHandlerInit({...args, metrics: true})).rejects.toThrow(message);
   });

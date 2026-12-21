@@ -210,6 +210,7 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
     }
     // Fails at startup rather than when the chain reads it, after checkpoint sync initialized the beacon state
     readOtlpEnv();
+    const deploymentRef = parseTelemetryDeploymentRef(args.telemetryDeploymentRef);
     beaconNodeOptions.set({
       chain: {
         telemetry: {
@@ -221,10 +222,11 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
             families.includes("cl-attestation"),
             SLOTS_PER_EPOCH
           ),
-          deploymentRef: parseTelemetryDeploymentRef(args.telemetryDeploymentRef),
+          deploymentRef,
           attestationProducer: parseTelemetryAttestationProducer(
             args.telemetryAttestationProducer,
-            families.includes("cl-attestation")
+            families.includes("cl-attestation"),
+            deploymentRef
           ),
         },
       },

@@ -25,11 +25,13 @@ export function parseTelemetryEvents<F extends string>(value: string, supported:
 
 /**
  * The deployment's reference to the producer of the votes the API is handed, the origin of their
- * `cl-attestation` publications: one value of 1 to 256 characters, without surrounding spaces
+ * `cl-attestation` publications: one value of 1 to 256 characters, without surrounding spaces. The deployment
+ * named by `deploymentRef` pins that producer, so it needs one.
  */
 export function parseTelemetryAttestationProducer(
   value: string | undefined,
-  familySelected: boolean
+  familySelected: boolean,
+  deploymentRef: string | undefined
 ): string | undefined {
   if (value === undefined) return undefined;
   if (!familySelected) {
@@ -38,6 +40,11 @@ export function parseTelemetryAttestationProducer(
   if (typeof value !== "string" || value === "" || value !== value.trim() || Array.from(value).length > 256) {
     throw new YargsError(
       "--telemetry-attestation-producer takes one value of 1 to 256 characters, without surrounding spaces"
+    );
+  }
+  if (deploymentRef === undefined) {
+    throw new YargsError(
+      "--telemetry-attestation-producer needs --telemetry-deployment-ref, the deployment that pins the producer"
     );
   }
   return value;
