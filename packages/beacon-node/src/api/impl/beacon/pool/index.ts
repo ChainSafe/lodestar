@@ -188,6 +188,7 @@ export function getBeaconPoolApi({
             const logCtx = {slot: attestation.data.slot, index: attestation.data.index};
 
             if (e instanceof AttestationError && e.type.code === AttestationErrorCode.ATTESTATION_ALREADY_KNOWN) {
+              chain.attestationTelemetry?.attestationKnown(attestation);
               logger.debug("Ignoring known attestation", logCtx);
               // Attestations might already be published by another node as part of a fallback setup or DVT cluster
               // and can reach our node by gossip before the api. The error can be ignored and should not result in a 500 response.

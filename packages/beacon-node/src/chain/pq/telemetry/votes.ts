@@ -122,6 +122,21 @@ export function getVoteFromSingleAttestationSerialized(fork: ForkName, data: Uin
   };
 }
 
+/** The identity of a vote the API was handed, with the root of the whole signed container */
+function getVoteFromSingleAttestation(
+  fork: ForkPostElectra,
+  attestation: SingleAttestation<ForkPostElectra>
+): VoteIdentity {
+  return {
+    kind: "single_attestation",
+    slot: attestation.data.slot,
+    committeeIndex: String(attestation.committeeIndex),
+    attesterIndex: String(attestation.attesterIndex),
+    beaconBlockRoot: toRootHex(attestation.data.beaconBlockRoot),
+    signedVoteRoot: toRootHex(sszTypesFor(fork).SingleAttestation.hashTreeRoot(attestation)),
+  };
+}
+
 /** The fork digest a gossip topic names, `0x` hex, or null if the topic is not of that form */
 export function getForkDigestFromTopic(topic: string): string | null {
   const parts = topic.split("/");
@@ -295,19 +310,47 @@ export class VoteTelemetry {
       const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
       const {fork} = boundary;
       if (!isForkPostElectra(fork)) return undefined;
-      const single = attestation as SingleAttestation<ForkPostElectra>;
       return this.votePublication(
         slot,
         this.config.forkBoundary2ForkDigestHex(boundary),
-        () => ({
-          kind: "single_attestation",
-          slot,
-          committeeIndex: String(single.committeeIndex),
-          attesterIndex: String(single.attesterIndex),
-          beaconBlockRoot: toRootHex(single.data.beaconBlockRoot),
-          signedVoteRoot: toRootHex(sszTypesFor(fork).SingleAttestation.hashTreeRoot(single)),
-        }),
+        () => getVoteFromSingleAttestation(fork, attestation as SingleAttestation<ForkPostElectra>),
         subnet
+      );
+    });
+  }
+
+  /**
+   * The gossip checks of the API found the vote it was handed already known, a vote of its validator
+   * for the same target epoch seen before: its publication is suppressed on this node, before the call
+   */
+  attestationKnown(attestation: SingleAttestation): void {
+    this.session.guard("votes.known", () => {
+      const slot = attestation.data.slot;
+      if (!this.isSampled(slot)) return;
+      const handoff = this.session.now();
+      const boundary = this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot));
+      const {fork} = boundary;
+      if (!isForkPostElectra(fork)) return;
+      const object = getVoteObject(
+        `0x${this.config.forkBoundary2ForkDigestHex(boundary)}`,
+        getVoteFromSingleAttestation(fork, attestation as SingleAttestation<ForkPostElectra>)
+      );
+      const at = this.session.now();
+      this.emit(
+        ClEvent.objectPublication,
+        {
+          publication: this.session.newRef("cl-vote-publication"),
+          object_kind: this.kind,
+          object,
+          message: {missing: "not_exposed"},
+          ...this.attribution,
+          handoff,
+          invoked: NOT_REACHED,
+          result: {outcome: "duplicate_suppressed", stage: "local", at, reason: "duplicate"},
+          closed: {at, cause: "resolved"},
+          attestation_subnet: {missing: "not_exposed"},
+        },
+        at
       );
     });
   }
@@ -491,7 +534,9 @@ function getVoteCoverage(kind: VoteKind, attestationProducer: string | undefined
         "The submitPoolAttestationsV2 API handler, on the main thread, one vote at a time, after the gossip " +
           "checks of the vote and before Network.publishBeaconAttestation. The signed root of the vote is " +
           "computed there, after the handoff is timed. The validator client submits over HTTP and its signing " +
-          "time is not captured. " +
+          "time is not captured. A vote the gossip checks find already known, one of its validator for the " +
+          "same target epoch seen before, is handed off there and closed at once as a local " +
+          "duplicate_suppressed, duplicate, with the call not reached and its route not exposed. " +
           (attestationProducer === undefined
             ? "Every vote is an api_submission of unknown origin."
             : "Every vote the API is handed is attributed to the producer the operator configured for this node " +

@@ -66,7 +66,7 @@ export type Closed = {at: TimePoint; cause: "resolved" | "expired" | "interrupte
 export type PublicationResult =
   | {outcome: "pending" | "unknown"}
   | {outcome: "accepted"; stage: "network"; at: TimePoint; reason: "none" | "accepted_zero_recipients"}
-  | {outcome: "duplicate_suppressed"; stage: "network"; at: TimePoint; reason: "duplicate"}
+  | {outcome: "duplicate_suppressed"; stage: "local" | "network"; at: TimePoint; reason: "duplicate"}
   | {outcome: "failed"; stage: "local" | "network"; at: TimePoint; reason: "encode_error" | "no_peers" | "other"};
 
 export type RecordData = Record<string, unknown>;

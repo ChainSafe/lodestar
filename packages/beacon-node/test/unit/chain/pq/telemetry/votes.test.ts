@@ -22,6 +22,7 @@ import {
   VoteIdentity,
   VoteTelemetry,
   allVoteSlotPositions,
+  getErrorType,
   getForkDigestFromTopic,
   getVoteFromSingleAttestationSerialized,
   parseVoteSlotPositions,
@@ -210,6 +211,41 @@ describe("VoteTelemetry", () => {
       expect(release).toHaveBeenCalledOnce();
       votes.countReceiptLoss();
       expect(loss).toHaveBeenCalledTimes(2);
+    });
+
+    it("closes a vote the api found already known as a local duplicate suppression", () => {
+      const electraConfig = createBeaconConfig(
+        {
+          ...defaultChainConfig,
+          ALTAIR_FORK_EPOCH: 0,
+          BELLATRIX_FORK_EPOCH: 0,
+          CAPELLA_FORK_EPOCH: 0,
+          DENEB_FORK_EPOCH: 0,
+          ELECTRA_FORK_EPOCH: 0,
+        },
+        Buffer.alloc(32, 0x01)
+      );
+      records = [];
+      const known = new VoteTelemetry(electraConfig, "single_attestation", SAMPLING, OPTS, session);
+      const attestation = ssz.electra.SingleAttestation.defaultValue();
+      attestation.data.slot = 10;
+      attestation.attesterIndex = 42;
+      known.attestationKnown(attestation);
+      known.attestationKnown({...attestation, data: {...attestation.data, slot: 11}});
+      expectValid("cl-attestation-context-1");
+      const publications = records.filter((record) => record.event_name === ClEvent.objectPublication);
+      expect(publications).toHaveLength(1);
+      const digest = electraConfig.forkBoundary2ForkDigestHex(electraConfig.getForkBoundaryAtEpoch(1));
+      expect(publications[0].data).toMatchObject({
+        object: {slot: 10, attester_index: "42", fork_digest: `0x${digest}`},
+        message: {missing: "not_exposed"},
+        role: "api_submission",
+        invoked: {missing: "not_reached"},
+        result: {outcome: "duplicate_suppressed", stage: "local", reason: "duplicate"},
+        closed: {cause: "resolved"},
+        attestation_subnet: {missing: "not_exposed"},
+      });
+      expect(getErrorType(publications[0])).toBeNull();
     });
 
     it("tells no peers from another network failure", () => {

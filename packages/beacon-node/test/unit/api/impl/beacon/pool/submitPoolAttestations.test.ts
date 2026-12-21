@@ -7,9 +7,15 @@ import {ForkName, MAX_COMMITTEES_PER_SLOT} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {getBeaconPoolApi} from "../../../../../../src/api/impl/beacon/pool/index.js";
+import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../../src/chain/errors/index.js";
 import {AttestationPool} from "../../../../../../src/chain/opPools/attestationPool.js";
 import {InsertOutcome, OpPoolError, OpPoolErrorCode} from "../../../../../../src/chain/opPools/types.js";
-import {ClEvent, TelemetrySession, VoteTelemetry} from "../../../../../../src/chain/pq/telemetry/index.js";
+import {
+  ClEvent,
+  TelemetryRecord,
+  TelemetrySession,
+  VoteTelemetry,
+} from "../../../../../../src/chain/pq/telemetry/index.js";
 import {AttestationValidationResult} from "../../../../../../src/chain/validation/attestation.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
 
@@ -130,6 +136,44 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
 
       expect(observationLosses.inc).toHaveBeenCalledWith({event: ClEvent.objectPublication, reason: "capacity"}, 1);
       expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet, undefined);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("records a vote already known as a publication suppressed before the call", async () => {
+    vi.mocked(validateGossipFnRetryUnknownRoot<AttestationValidationResult>).mockRejectedValue(
+      new AttestationError(GossipAction.IGNORE, {
+        code: AttestationErrorCode.ATTESTATION_ALREADY_KNOWN,
+        targetEpoch: 0,
+        validatorIndex: 0,
+      })
+    );
+    const records: TelemetryRecord[] = [];
+    const session = new TelemetrySession(
+      {nodeId: "bn", serviceName: "lodestar-bn"},
+      () => ({export: (record) => void records.push(record), close: async () => {}}),
+      null,
+      modules.logger
+    );
+    try {
+      const votes = new VoteTelemetry(
+        config,
+        "single_attestation",
+        {slotsPerEpoch: 8, slotPositions: [0]},
+        {deploymentRef: "run-1", clientCommit: "test", genesisTime: 0, slotDurationMs: 12000, getCurrentSlot: () => 0},
+        session
+      );
+      Object.defineProperty(modules.chain, "attestationTelemetry", {value: votes});
+
+      await api.submitPoolAttestationsV2({signedAttestations: [ssz.electra.SingleAttestation.defaultValue()]});
+
+      expect(modules.network.publishBeaconAttestation).not.toHaveBeenCalled();
+      const publication = records.find((record) => record.event_name === ClEvent.objectPublication);
+      expect(publication?.data).toMatchObject({
+        invoked: {missing: "not_reached"},
+        result: {outcome: "duplicate_suppressed", stage: "local", reason: "duplicate"},
+      });
     } finally {
       await session.close();
     }

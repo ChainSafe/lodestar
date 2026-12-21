@@ -40,6 +40,7 @@ export const VOTE_HOOKS = [
   "votes.received",
   "votes.publication",
   "votes.publicationExpiry",
+  "votes.known",
   "votes.attnetSubscription",
   "votes.countLoss",
 ] as const;
