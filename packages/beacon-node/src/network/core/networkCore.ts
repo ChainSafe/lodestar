@@ -568,8 +568,8 @@ export class NetworkCore implements INetworkCore {
    */
   private onEpoch = async (epoch: Epoch): Promise<void> => {
     try {
-      // Compute prev and next fork boundary shifted, so next boundary is still next at forkEpoch + FORK_EPOCH_LOOKAHEAD
-      const activeBoundaries = getActiveForkBoundaries(this.config, epoch);
+      // Include the boundary that expires this epoch so we can unsubscribe its topics.
+      const activeBoundaries = getActiveForkBoundaries(this.config, epoch - 1, epoch);
       for (let i = 0; i < activeBoundaries.length; i++) {
         // Only when a new fork boundary is scheduled post this one
         if (activeBoundaries[i + 1] !== undefined) {
