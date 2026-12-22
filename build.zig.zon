@@ -459,6 +459,12 @@
                 .imports = .{ .state_transition, .fork_types, .consensus_types, .config, .zbench, .persistent_merkle_tree, .download_era_options, .era, .time },
             },
         },
+        .bench_stratified_committees = .{
+            .root_module = .{
+                .root_source_file = "bench/state_transition/stratified_committees.zig",
+                .imports = .{ .state_transition, .fork_types, .consensus_types, .config, .persistent_merkle_tree, .preset, .constants, .time },
+            },
+        },
         .bench_fork_choice_update_head = .{
             .root_module = .{
                 .root_source_file = "bench/fork_choice/update_head.zig",
