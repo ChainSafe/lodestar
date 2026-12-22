@@ -269,6 +269,10 @@ export class BuilderCircuitBreaker {
       return;
     }
     const {clock, executionPayloadBidPool, seenExecutionPayloadBids, logger, metrics} = this.modules;
+    // An invalid payload is charged within its slot, a delivery in the previous slot must reset the count first
+    if (reason === BuilderBanReason.invalidPayload && slot === clock.currentSlot) {
+      this.updateBans(slot);
+    }
 
     const ban = this.bans.get(builderIndex);
     const offenses = ban !== undefined && slot - ban.bannedUntilSlot < this.maxBanSlots ? ban.offenses + 1 : 1;

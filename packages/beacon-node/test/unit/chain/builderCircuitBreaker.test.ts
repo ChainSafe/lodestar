@@ -334,15 +334,23 @@ describe("BuilderCircuitBreaker builder bans", () => {
     expect(breaker.isBuilderBanned(builderIndex, slot + SLOTS_PER_EPOCH)).toBe(false);
   });
 
-  it("keeps the offense count when a delivery for an earlier slot is checked after a newer offense", () => {
-    const {breaker} = setup();
-    breaker.banBuilder(builderIndex, clockSlot, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.invalidPayload);
+  it("counts a delivery in the previous slot before an invalid payload of the current slot", () => {
+    const {breaker, clock} = setup();
+    const earlierOffense = clockSlot - SLOTS_PER_EPOCH - 2;
+    (clock as {currentSlot: number}).currentSlot = earlierOffense + 1;
+    breaker.banBuilder(builderIndex, earlierOffense, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.missedReveal);
+    (clock as {currentSlot: number}).currentSlot = clockSlot;
     scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
     scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
-    breaker.updateBans(clockSlot);
 
+    breaker.banBuilder(builderIndex, clockSlot, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.invalidPayload);
+    expect(breaker.isBuilderBanned(builderIndex, clockSlot + SLOTS_PER_EPOCH - 1)).toBe(true);
+    expect(breaker.isBuilderBanned(builderIndex, clockSlot + SLOTS_PER_EPOCH)).toBe(false);
+
+    // Checking the delivered block again later must not reset the newer offense
+    breaker.updateBans(clockSlot);
     const nextOffense = clockSlot + SLOTS_PER_EPOCH + 1;
-    breaker.banBuilder(builderIndex, nextOffense, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.invalidPayload);
+    breaker.banBuilder(builderIndex, nextOffense, toRootHex(Buffer.alloc(32, 4)), BuilderBanReason.invalidPayload);
     expect(breaker.isBuilderBanned(builderIndex, nextOffense + 2 * SLOTS_PER_EPOCH - 1)).toBe(true);
     expect(breaker.isBuilderBanned(builderIndex, nextOffense + 2 * SLOTS_PER_EPOCH)).toBe(false);
   });
