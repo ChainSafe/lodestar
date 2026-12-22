@@ -213,6 +213,16 @@ describe("Izar native state view", () => {
     expect(rewardOf(63)).toMatchObject({head: 0, inactivity: -478744, source: -295302, target: -511858});
   });
 
+  it("reports no ideal rewards for an epoch without an attesting set", () => {
+    // As upgrade_to_izar leaves the epoch before the fork, only the slashed validators are eligible
+    const value = createRewardsState(3);
+    value.attestingSets[2 % ATTESTING_SET_EPOCHS] = {core: [], epoch: 2, orbit: [], orbitCandidateCount: 0};
+    const {idealRewards, reportedIndices} = expectRewardsOfEpochTransition(value);
+
+    expect(reportedIndices).toEqual([2, 62, 65]);
+    expect(idealRewards.filter(({head, source, target}) => head + source + target > 0)).toEqual([]);
+  });
+
   it("reports the XMSS verification of attestation signatures in stateTransition", async () => {
     const value = createIzarState();
     const blockSlot = value.slot + 1;
