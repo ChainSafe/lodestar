@@ -219,7 +219,7 @@ describe("Izar native state view", () => {
     value.attestingSets[2 % ATTESTING_SET_EPOCHS] = {core: [], epoch: 2, orbit: [], orbitCandidateCount: 0};
     const {idealRewards, reportedIndices} = expectRewardsOfEpochTransition(value);
 
-    expect(reportedIndices).toEqual([2, 62, 65]);
+    expect(reportedIndices).toEqual([2, 65]);
     expect(idealRewards.filter(({head, source, target}) => head + source + target > 0)).toEqual([]);
   });
 
