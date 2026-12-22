@@ -132,15 +132,6 @@ pub const Record = struct {
         return record;
     }
 
-    /// Parses `data` and derives its claimed `NodeId` without verifying the signature.
-    /// Use only to filter out unwanted records before `Record.init`.
-    pub fn unverifiedNodeId(data: []const u8) Error!types.NodeId {
-        var record: Record = undefined;
-        _ = try record.parse(data);
-        const key = crypto.PublicKey.fromSec1(&record.public_key) catch return error.InvalidPublicKey;
-        return nodeIdOf(&key);
-    }
-
     /// Parses a locally signed record and checks that its `secp256k1` key matches `key_pair`
     /// without re-verifying the signature.
     fn fromSigned(data: []const u8, key_pair: *const crypto.KeyPair) Error!Record {

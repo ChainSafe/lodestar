@@ -565,12 +565,10 @@ fn dispatchResponse(
         .nodes => |nodes| blk: {
             var count: usize = 0;
             for (nodes.enrs) |raw| {
-                const node_id = enr.Record.unverifiedNodeId(raw) catch continue;
-                // Only verified records enter `scratch.node_ids[0..count]`: an invalid record must
-                // not suppress a later valid record claiming the same identity.
-                if (!self.calls.wantsNode(handle, &node_id, scratch.node_ids[0..count])) continue;
-                scratch.node_records[count] = enr.Record.init(raw) catch continue;
-                scratch.node_ids[count] = node_id;
+                const parsed = enr.Record.init(raw) catch continue;
+                if (!self.calls.wantsNode(handle, &parsed.node_id, scratch.node_ids[0..count])) continue;
+                scratch.node_records[count] = parsed;
+                scratch.node_ids[count] = parsed.node_id;
                 scratch.message_decode.enrs[count] = raw;
                 count += 1;
             }
