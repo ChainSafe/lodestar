@@ -11,6 +11,7 @@ import {
   isForkPostGloas,
 } from "@lodestar/params";
 import {
+  BLSPubkey,
   BeaconBlock,
   BeaconState,
   BlindedBeaconBlock,
@@ -472,6 +473,10 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
       this.cachedValidator.set(index, cached);
     }
     return cached;
+  }
+
+  findValidatorIndex(pubkey: BLSPubkey): ValidatorIndex | null {
+    return this.binding.findValidatorIndex(pubkey);
   }
 
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {

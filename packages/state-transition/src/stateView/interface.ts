@@ -24,6 +24,7 @@ import {
   isForkPostIzar,
 } from "@lodestar/params";
 import {
+  BLSPubkey,
   BeaconBlock,
   BeaconState,
   BlindedBeaconBlock,
@@ -128,6 +129,11 @@ export interface IBeaconStateView {
   getBalance(index: number): number;
   // readonly
   getValidator(index: ValidatorIndex): phase0.Validator;
+  /**
+   * The validator of this state that a 48-byte public key names: before Izar its BLS key, from Izar its XMSS key behind
+   * eight zero bytes, confirmed against the validator record of this state
+   */
+  findValidatorIndex(pubkey: BLSPubkey): ValidatorIndex | null;
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[];
   validatorCount: number;
   // this get number of active validators in the current shuffling

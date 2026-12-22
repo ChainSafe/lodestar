@@ -1,8 +1,15 @@
 import {CompactMultiProof, ProofType, Tree, createProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostGloas, ForkSeq, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
+  ForkName,
+  ForkPostGloas,
+  ForkSeq,
+  SLOTS_PER_HISTORICAL_ROOT,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+} from "@lodestar/params";
+import {
+  BLSPubkey,
   BeaconBlock,
   BeaconState,
   BlindedBeaconBlock,
@@ -667,6 +674,13 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
 
   getValidator(index: ValidatorIndex): phase0.Validator {
     return this.cachedState.validators.getReadonly(index).toValue();
+  }
+
+  findValidatorIndex(pubkey: BLSPubkey): ValidatorIndex | null {
+    // The JS state transition has no Izar states, the cache would take a key behind eight zero bytes as XMSS key
+    if (pubkey.subarray(0, XMSS_DEPOSIT_PREFIX_LENGTH).every((byte) => byte === 0)) return null;
+    const index = this.cachedState.epochCtx.getValidatorIndex(pubkey);
+    return index !== null && index < this.cachedState.validators.length ? index : null;
   }
 
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {

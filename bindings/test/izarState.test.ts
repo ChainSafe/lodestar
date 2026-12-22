@@ -117,6 +117,38 @@ describe("Izar native state view", () => {
     }
   });
 
+  it("finds a validator by the public key that names it in this state", () => {
+    const padded = (xmssPubkey: Uint8Array): Uint8Array => new Uint8Array([...new Uint8Array(8), ...xmssPubkey]);
+
+    const gloas = createGloasState();
+    pubkeyCache.ensureCapacity(gloas.validators.length);
+    const gloasState = bindings.BeaconStateView.createFromBytes(
+      ssz.gloas.BeaconState.serialize(gloas),
+      new bindings.BeaconConfig(gloasConfig, gloas.genesisValidatorsRoot)
+    );
+    // Another branch upgraded with another XMSS key for validator 1
+    const otherBranch = createIzarState();
+    otherBranch.validators[1].pubkey = new Uint8Array(otherBranch.validators[1].pubkey.length).fill(0x42);
+    const value = createIzarState();
+    const config = new bindings.BeaconConfig(izarConfig, value.genesisValidatorsRoot);
+    const state = bindings.BeaconStateView.createFromBytes(ssz.izar.BeaconState.serialize(value), config);
+    bindings.BeaconStateView.createFromBytes(ssz.izar.BeaconState.serialize(otherBranch), config).release();
+    try {
+      expect(state.findValidatorIndex(padded(value.validators[1].pubkey))).toBe(1);
+      expect(state.findValidatorIndex(padded(new Uint8Array(40).fill(0x77)))).toBeNull();
+      expect(state.findValidatorIndex(padded(otherBranch.validators[1].pubkey))).toBeNull();
+      // From Izar a BLS public key names no validator
+      expect(state.findValidatorIndex(gloas.validators[1].pubkey)).toBeNull();
+      expect(() => state.findValidatorIndex(value.validators[1].pubkey)).toThrow("InvalidPubkeyLength");
+
+      expect(gloasState.findValidatorIndex(gloas.validators[1].pubkey)).toBe(1);
+      expect(gloasState.findValidatorIndex(padded(value.validators[1].pubkey))).toBeNull();
+    } finally {
+      state.release();
+      gloasState.release();
+    }
+  });
+
   it("reports the XMSS verification of attestation signatures in stateTransition", async () => {
     const value = createIzarState();
     const blockSlot = value.slot + 1;

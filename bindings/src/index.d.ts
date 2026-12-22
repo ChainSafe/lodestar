@@ -388,6 +388,11 @@ export declare class BeaconStateView {
   getEffectiveBalanceIncrementsZeroInactive(): Uint16Array;
   getBalance(index: number): number;
   getValidator(index: number): Validator | IzarValidator;
+  /**
+   * The validator of this state that a 48-byte public key names: before Izar its BLS key, from Izar its XMSS key behind
+   * eight zero bytes, confirmed against the validator record of this state
+   */
+  findValidatorIndex(pubkey: Uint8Array): number | null;
   getAllValidators(): (Validator | IzarValidator)[];
   getBuildersLength(): number;
   getAllBalances(): number[];

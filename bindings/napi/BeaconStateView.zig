@@ -798,6 +798,20 @@ pub fn getValidator(self: *BeaconStateView, index_arg: js.Number) !js_types.Vali
     }
 }
 
+/// The validator of this state that `pubkey` names, see `findValidatorIndex` of the state transition.
+/// JS: findValidatorIndex(pubkey) → number | null
+pub fn findValidatorIndex(self: *BeaconStateView, pubkey_arg: js.Uint8Array) !js.Value {
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+    const pubkey_slice = try pubkey_arg.toSlice();
+    if (pubkey_slice.len != 48) return error.InvalidPubkeyLength;
+    const key: [48]u8 = pubkey_slice[0..48].*;
+    const index = switch (cached_state.state.forkSeq()) {
+        inline else => |f| try st.findValidatorIndex(f, js.io(), cached_state.epoch_cache, cached_state.state.castToFork(f), &key),
+    } orelse return jsNull();
+    return js_types.wrap(js.Value, js.Number.from(index).toValue());
+}
+
 /// An Izar validator has an XMSS public key and a VRF root, which the accessors shared by the
 /// other forks do not read.
 fn readIzarValidator(cached_state: *CachedBeaconState, index: u64) !ct.izar.Validator.Type {
