@@ -697,49 +697,6 @@ describe("api/validator - produceBlockV4", () => {
     expect(block).toEqual(bidBlock);
   });
 
-  it("does not select a builder banned while builder API bids were validated", async () => {
-    const builderUrl = "https://builder.example.com";
-    const entry = {
-      url: new TextEncoder().encode(builderUrl),
-      auth: ssz.gloas.SignedBuilderRequestAuth.defaultValue(),
-      builderPubkeys: [],
-      maxExecutionPayment: 0n,
-      minBid: 0n,
-      builderBoostFactor: 100n,
-    };
-    const apiBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
-    apiBid.message.value = 2;
-    apiBid.message.builderIndex = 7;
-
-    let banned = false;
-    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
-    modules.chain.builderCircuitBreaker.isBuilderBanned.mockImplementation(
-      (builderIndex) => banned && builderIndex === 7
-    );
-    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
-    modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
-    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
-    modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
-      {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
-    ]);
-    vi.mocked(validateBuilderApiExecutionPayloadBid).mockImplementationOnce(async () => {
-      banned = true;
-    });
-
-    const {data: block} = await api.produceBlockV4({
-      slot,
-      randaoReveal,
-      graffiti,
-      feeRecipient,
-      includePayload: false,
-      builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
-    });
-
-    expect(validateBuilderApiExecutionPayloadBid).toHaveBeenCalledOnce();
-    expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
-    expect(block).toEqual(bidBlock);
-  });
-
   it("ignores a p2p bid below the configured min bid", async () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     // Bid total payment is 1 gwei, below the configured floor of 2 gwei

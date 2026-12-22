@@ -1126,15 +1126,11 @@ export function getValidatorApi(
           });
         }
 
-        // A builder may have been banned while the builder API bids were validated
-        const eligibleCandidates = candidates.filter((candidate) =>
-          isBuilderEligible(candidate.signedBid.message.builderIndex)
-        );
-        if (eligibleCandidates.length === 0) {
+        if (candidates.length === 0) {
           return null;
         }
 
-        const rankedCandidates = eligibleCandidates.toSorted(compareBidCandidates);
+        const rankedCandidates = candidates.toSorted(compareBidCandidates);
         for (const [index, candidate] of rankedCandidates.entries()) {
           logger.debug("Builder bid candidate", {
             slot,
