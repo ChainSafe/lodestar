@@ -70,8 +70,10 @@ const skip_template =
 ;
 
 /// Vectors generated with `@never_bls` sign their deposits with the stub signature, which
-/// a spec-correct `process_pending_deposits` rejects, so the new validator never exists.
-fn skipReason(test_case_name: []const u8) ?[]const u8 {
+/// a spec-correct `process_pending_deposits` rejects until Izar drops the deposit signature,
+/// so the new validator never exists.
+fn skipReason(fork: ForkSeq, test_case_name: []const u8) ?[]const u8 {
+    if (fork.gte(.izar)) return null;
     const stub_deposit_cases = [_][]const u8{
         "is_one_confirmed_fails_recently_activated_validator_voting_in_empty_slot",
         "will_current_target_be_justified_fails_with_new_validator_activated_in_head_state",
@@ -96,7 +98,7 @@ pub fn writeTest(
     handler: Handler,
     test_case_name: []const u8,
 ) !void {
-    if (skipReason(test_case_name)) |reason| {
+    if (skipReason(fork, test_case_name)) |reason| {
         try writer.print(skip_template, .{ reason, @tagName(fork), @tagName(handler), test_case_name });
         return;
     }

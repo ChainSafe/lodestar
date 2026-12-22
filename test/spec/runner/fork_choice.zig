@@ -25,8 +25,6 @@ const CachedBeaconState = state_transition.CachedBeaconState;
 const TestCachedBeaconState = state_transition.test_utils.TestCachedBeaconState;
 const fork_types = @import("fork_types");
 const AnyBeaconBlock = fork_types.AnyBeaconBlock;
-const AnyIndexedAttestation = fork_types.AnyIndexedAttestation;
-const AnyAttesterSlashing = fork_types.AnyAttesterSlashing;
 const fork_choice = @import("fork_choice");
 const Store = fork_choice.Store;
 const Checkpoint = fork_choice.Checkpoint;
@@ -49,6 +47,7 @@ pub const Handler = enum {
     on_block,
     on_execution_payload_envelope,
     on_payload_attestation_message,
+    payload_boost,
     payload_data_availability,
     payload_timeliness,
     reorg,
@@ -105,10 +104,6 @@ fn anyBlockVariant(comptime fork: ForkSeq) []const u8 {
         .altair => "altair",
         else => "full_" ++ @tagName(fork),
     };
-}
-
-fn anyIndexedAttestationVariant(comptime fork: ForkSeq) []const u8 {
-    return if (fork.lt(.electra)) "phase0" else if (fork.lt(.gloas)) "electra" else "gloas";
 }
 
 pub fn TestCase(comptime fork: ForkSeq) type {
@@ -233,13 +228,33 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             errdefer active.deinit(allocator);
             var slashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             errdefer slashed.deinit(allocator);
-            for (state.epoch_cache.getCurrentShuffling().active_indices) |index| active.set(index);
-            const validators = try state.state.validatorsPtrSlice(allocator);
-            defer allocator.free(validators);
-            for (validators, 0..) |validator, index| {
-                if (validator.slashed) slashed.set(index);
-            }
+            try forkChoiceIndices(allocator, state, &active);
+            try slashedValidators(state, &slashed);
             return .{ .effective_balance_increments = increments, .active = active, .slashed = slashed };
+        }
+
+        /// Spec `get_fork_choice_indices`: the active validators, from Izar the core of the state's epoch.
+        fn forkChoiceIndices(allocator: Allocator, state: *CachedBeaconState, out: *std.bit_set.Dynamic) !void {
+            if (state.state.* == .izar) {
+                var set = try state_transition.attesting_set.readAttestingSet(allocator, state.state.castToFork(.izar), state.epoch_cache.epoch);
+                defer set.deinit(allocator);
+                for (set.core) |index| out.set(@intCast(index));
+            } else {
+                for (state.epoch_cache.getCurrentShuffling().active_indices) |index| out.set(index);
+            }
+        }
+
+        fn slashedValidators(state: *CachedBeaconState, out: *std.bit_set.Dynamic) !void {
+            switch (state.state.*) {
+                inline else => |fork_state| {
+                    var validators = try fork_state.getReadonly("validators");
+                    try validators.commit();
+                    var it = validators.iteratorReadonly(0);
+                    for (0..out.bit_length) |index| {
+                        if ((try it.nextValuePtr()).?.slashed) out.set(index);
+                    }
+                },
+            }
         }
 
         fn justifiedBalances(ctx: *anyopaque, allocator: Allocator, checkpoint: Checkpoint) anyerror!fork_choice.JustifiedBalances {
@@ -250,11 +265,12 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             errdefer allocator.free(increments);
             var active_unslashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             errdefer active_unslashed.deinit(allocator);
-            const validators = try state.state.validatorsPtrSlice(allocator);
-            defer allocator.free(validators);
-            for (state.epoch_cache.getCurrentShuffling().active_indices) |index| {
-                if (!validators[index].slashed) active_unslashed.set(index);
-            }
+            try forkChoiceIndices(allocator, state, &active_unslashed);
+            var slashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
+            defer slashed.deinit(allocator);
+            try slashedValidators(state, &slashed);
+            var slashed_it = slashed.iterator(.{});
+            while (slashed_it.next()) |index| active_unslashed.unset(index);
             return .{ .effective_balance_increments = increments, .active_unslashed = active_unslashed };
         }
 
@@ -513,8 +529,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                 "attestation",
                 null,
             );
-            const any = @unionInit(AnyIndexedAttestation, anyIndexedAttestationVariant(fork), &indexed);
-            try self.store.onAttestation(any, is_from_block);
+            try self.store.onAttestationData(&data, indexed.attesting_indices.items, is_from_block);
         }
 
         fn runAttesterSlashing(self: *Self, name: []const u8) !void {
@@ -544,8 +559,12 @@ pub fn TestCase(comptime fork: ForkSeq) type {
                     null,
                 );
             }
-            const any = @unionInit(AnyAttesterSlashing, anyIndexedAttestationVariant(fork), slashing);
-            try self.store.onAttesterSlashing(any);
+            try self.store.onAttesterSlashingData(
+                &slashing.attestation_1.data,
+                slashing.attestation_1.attesting_indices.items,
+                &slashing.attestation_2.data,
+                slashing.attestation_2.attesting_indices.items,
+            );
         }
 
         fn runPayloadAttestationMessage(self: *Self, name: []const u8) !void {
@@ -562,13 +581,24 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             var positions: fork_choice.store.PtcPositions = .{};
             try self.store.validatePayloadAttestationMessage(data, message.validator_index, &ptc, false, &positions);
             if (self.bls_setting.verify()) {
-                var indices = [_]u64{message.validator_index};
-                var indexed = ForkTypes.IndexedPayloadAttestation.default_value;
-                indexed.attesting_indices = .initBuffer(&indices);
-                indexed.attesting_indices.items.len = 1;
-                indexed.data = data.*;
-                indexed.signature = message.signature;
-                try state_transition.validateIndexedPayloadAttestation(fork, self.io, state.config, state.epoch_cache, &indexed, true, null);
+                if (comptime fork.gte(.izar)) {
+                    // Izar deprecates `IndexedPayloadAttestation`, the XMSS signature is checked directly
+                    const domain = try state.config.getDomain(state_transition.computeEpochAtSlot(data.slot), constants.DOMAIN_PTC_ATTESTER, null);
+                    var signing_root: Root = undefined;
+                    try state_transition.computeSigningRoot(ForkTypes.PayloadAttestationData, data, domain, &signing_root);
+                    var validators = try state.state.castToFork(fork).validators();
+                    var validator: ForkTypes.Validator.Type = undefined;
+                    try validators.getValue(@intCast(message.validator_index), &validator);
+                    if (!state_transition.pq.xmssVerify(&validator.pubkey, &signing_root, &message.signature)) return error.InvalidPayloadAttestationSignature;
+                } else {
+                    var indices = [_]u64{message.validator_index};
+                    var indexed = ForkTypes.IndexedPayloadAttestation.default_value;
+                    indexed.attesting_indices = .initBuffer(&indices);
+                    indexed.attesting_indices.items.len = 1;
+                    indexed.data = data.*;
+                    indexed.signature = message.signature;
+                    try state_transition.validateIndexedPayloadAttestation(fork, self.io, state.config, state.epoch_cache, &indexed, true, null);
+                }
             }
             try self.store.onPayloadAttestationMessage(data, message.validator_index, &ptc, false);
         }
@@ -595,23 +625,40 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const state_slot = try state.state.slot();
 
             if (self.bls_setting.verify()) {
-                const pubkey = if (envelope.builder_index == constants.BUILDER_INDEX_SELF_BUILD) blk: {
-                    var latest_block_header = try state.state.latestBlockHeader();
-                    const proposer_index = try latest_block_header.get("proposer_index");
-                    break :blk state.epoch_cache.pubkey_cache.getPubkey(self.io, proposer_index) orelse return error.UnknownProposer;
-                } else blk: {
-                    var builders = try typed.inner.getReadonly("builders");
-                    var builder: ForkTypes.Builder.Type = undefined;
-                    try builders.getValue(envelope.builder_index, &builder);
-                    break :blk bls.PublicKey.uncompress(&builder.pubkey) catch return error.InvalidBuilderPubkey;
-                };
                 const domain = try state.config.getDomain(state_transition.computeEpochAtSlot(state_slot), constants.DOMAIN_BEACON_BUILDER, null);
                 var object_root: Root = undefined;
                 try ForkTypes.ExecutionPayloadEnvelope.value.hashTreeRoot(envelope, &object_root);
                 var signing_root: Root = undefined;
                 try state_transition.computeSigningRoot(types.primitive.Root, &object_root, domain, &signing_root);
-                const signature = bls.Signature.uncompress(&signed.signature) catch return error.InvalidEnvelopeSignature;
-                state_transition.bls.verify(&signing_root, &pubkey, &signature, .{ .sig_groupcheck = true, .pk_validate = true }) catch return error.InvalidEnvelopeSignature;
+                if (comptime fork.gte(.izar)) {
+                    var pubkey: state_transition.pq.XmssPubkey = undefined;
+                    if (envelope.builder_index == constants.BUILDER_INDEX_SELF_BUILD) {
+                        var latest_block_header = try state.state.latestBlockHeader();
+                        var validators = try typed.validators();
+                        var validator: ForkTypes.Validator.Type = undefined;
+                        try validators.getValue(@intCast(try latest_block_header.get("proposer_index")), &validator);
+                        pubkey = validator.pubkey;
+                    } else {
+                        var builders = try typed.inner.getReadonly("builders");
+                        var builder: ForkTypes.Builder.Type = undefined;
+                        try builders.getValue(envelope.builder_index, &builder);
+                        pubkey = builder.pubkey;
+                    }
+                    if (!state_transition.pq.xmssVerify(&pubkey, &signing_root, &signed.signature)) return error.InvalidEnvelopeSignature;
+                } else {
+                    const pubkey = if (envelope.builder_index == constants.BUILDER_INDEX_SELF_BUILD) blk: {
+                        var latest_block_header = try state.state.latestBlockHeader();
+                        const proposer_index = try latest_block_header.get("proposer_index");
+                        break :blk state.epoch_cache.pubkey_cache.getPubkey(self.io, proposer_index) orelse return error.UnknownProposer;
+                    } else blk: {
+                        var builders = try typed.inner.getReadonly("builders");
+                        var builder: ForkTypes.Builder.Type = undefined;
+                        try builders.getValue(envelope.builder_index, &builder);
+                        break :blk bls.PublicKey.uncompress(&builder.pubkey) catch return error.InvalidBuilderPubkey;
+                    };
+                    const signature = bls.Signature.uncompress(&signed.signature) catch return error.InvalidEnvelopeSignature;
+                    state_transition.bls.verify(&signing_root, &pubkey, &signature, .{ .sig_groupcheck = true, .pk_validate = true }) catch return error.InvalidEnvelopeSignature;
+                }
             }
 
             var header: types.phase0.BeaconBlockHeader.Type = undefined;
@@ -750,8 +797,10 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const votes = try (expected.get("votes") orelse return error.InvalidCheck).asList();
             const block = self.store.blockIndex(root) orelse return error.UnknownBlock;
             const actual = &self.store.ptc_votes.items[block];
-            if (votes.len != actual.len) return error.PtcVotesMismatch;
-            for (votes, actual, 0..) |vote, actual_vote, i| {
+            // The store holds `PTC_SIZE` votes for every block, the smaller Izar PTC fills the first ones
+            if (votes.len > actual.len) return error.PtcVotesMismatch;
+            for (actual[votes.len..]) |unused| if (unused.voted) return error.PtcVotesMismatch;
+            for (votes, actual[0..votes.len], 0..) |vote, actual_vote, i| {
                 const expected_vote = try parseOptionalBool(vote);
                 const actual_value: ?bool = if (!actual_vote.voted) null else switch (field) {
                     .payload_present => actual_vote.payload_present,

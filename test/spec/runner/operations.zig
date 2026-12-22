@@ -28,6 +28,7 @@ pub const Operation = enum {
     builder_deposit_request,
     builder_exit_request,
     builder_pq_registration_request,
+    builder_preregistration_request,
     consolidation_request,
     deposit,
     deposit_request,
@@ -36,11 +37,14 @@ pub const Operation = enum {
     parent_execution_payload,
     payload_attestation,
     proposer_slashing,
+    randao,
     sync_aggregate,
     sync_aggregate_random,
     validator_pq_registration_request,
+    validator_preregistration_request,
     voluntary_exit,
     voluntary_exit_churn,
+    voluntary_exit_request,
     withdrawal_request,
     withdrawals,
 
@@ -48,7 +52,7 @@ pub const Operation = enum {
         return switch (self) {
             .block_header, .parent_execution_payload => "block",
             .bls_to_execution_change => "address_change",
-            .execution_payload => "body",
+            .execution_payload, .randao => "body",
             .withdrawals => "execution_payload",
             .sync_aggregate_random => "sync_aggregate",
             .voluntary_exit_churn => "voluntary_exit",
@@ -65,17 +69,20 @@ pub const Operation = enum {
             .builder_deposit_request => "BuilderDepositRequest",
             .builder_exit_request => "BuilderExitRequest",
             .builder_pq_registration_request => "BuilderPQRegistrationRequest",
+            .builder_preregistration_request => "BuilderPreregistrationRequest",
             .consolidation_request => "ConsolidationRequest",
             .deposit => "Deposit",
             .deposit_request => "DepositRequest",
-            .execution_payload => "BeaconBlockBody",
+            .execution_payload, .randao => "BeaconBlockBody",
             .execution_payload_bid => "SignedExecutionPayloadBid",
             .parent_execution_payload => "BeaconBlock",
             .payload_attestation => "PayloadAttestation",
             .proposer_slashing => "ProposerSlashing",
             .sync_aggregate, .sync_aggregate_random => "SyncAggregate",
             .validator_pq_registration_request => "ValidatorPQRegistrationRequest",
+            .validator_preregistration_request => "ValidatorPreregistrationRequest",
             .voluntary_exit, .voluntary_exit_churn => "SignedVoluntaryExit",
+            .voluntary_exit_request => "VoluntaryExitRequest",
             .withdrawal_request => "WithdrawalRequest",
             .withdrawals => "ExecutionPayload",
         };
@@ -227,6 +234,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     defer indexed_builder.deinit();
                     try state_transition.processBuilderPqRegistrationRequest(fork, state, &self.op, &indexed_builder);
                 },
+                .builder_preregistration_request => try state_transition.processBuilderPreregistrationRequest(cached_state.epoch_cache, state, &self.op),
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -290,6 +298,12 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
+                .randao => {
+                    const epoch_cache = cached_state.epoch_cache;
+                    const fork_body = BeaconBlockBody(.full, fork){ .inner = self.op };
+                    const proposer_index = try epoch_cache.getBeaconProposer(try state.slot(), diag);
+                    try state_transition.processRandao(fork, io, cached_state.config, epoch_cache, state, .full, &fork_body, proposer_index, verify, diag);
+                },
                 .sync_aggregate, .sync_aggregate_random => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -306,6 +320,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     );
                 },
                 .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op),
+                .validator_preregistration_request => try state_transition.processValidatorPreregistrationRequest(io, cached_state.epoch_cache, state, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -321,6 +336,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
+                .voluntary_exit_request => try state_transition.processVoluntaryExitRequest(io, cached_state.config, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op, diag),
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

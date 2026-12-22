@@ -118,6 +118,7 @@ pub const WithdrawalsResult = @import("./block/process_withdrawals.zig").Withdra
 
 pub const test_utils = @import("test_utils/root.zig");
 pub const attesting_set = @import("./utils/attesting_set.zig");
+pub const pq = @import("./utils/pq.zig");
 
 pub const bls = @import("utils/bls.zig");
 const seed = @import("./utils/seed.zig");
@@ -160,10 +161,15 @@ pub const processBuilderDepositRequest = @import("block/process_builder_deposit_
 pub const processBuilderExitRequest = @import("block/process_builder_exit_request.zig").processBuilderExitRequest;
 pub const processValidatorPqRegistrationRequest = @import("block/process_validator_pq_registration_request.zig").processValidatorPqRegistrationRequest;
 pub const processBuilderPqRegistrationRequest = @import("block/process_builder_pq_registration_request.zig").processBuilderPqRegistrationRequest;
+pub const processValidatorPreregistrationRequest = @import("block/process_preregistration_request.zig").processValidatorPreregistrationRequest;
+pub const processBuilderPreregistrationRequest = @import("block/process_preregistration_request.zig").processBuilderPreregistrationRequest;
+pub const processVoluntaryExitRequest = @import("block/process_voluntary_exit_request.zig").processVoluntaryExitRequest;
 pub const IndexedBuilderState = @import("block/indexed_builder_state.zig").IndexedBuilderState;
 pub const processPayloadAttestation = @import("block/process_payload_attestation.zig").processPayloadAttestation;
 pub const processBuilderPendingPayments = @import("epoch/process_builder_pending_payments.zig").processBuilderPendingPayments;
 pub const processPtcWindow = @import("epoch/process_ptc_window.zig").processPtcWindow;
+pub const processAttestingSetUpdate = @import("epoch/process_attesting_set_update.zig").processAttestingSetUpdate;
+pub const processPreregistrationExpiry = @import("epoch/process_preregistration_expiry.zig").processPreregistrationExpiry;
 pub const canBuilderCoverBid = @import("utils/gloas.zig").canBuilderCoverBid;
 pub const getBuilderBidLimit = @import("utils/gloas.zig").getBuilderBidLimit;
 pub const getPayloadTimelinessCommittee = @import("utils/gloas.zig").getPayloadTimelinessCommittee;

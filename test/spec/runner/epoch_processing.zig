@@ -31,6 +31,8 @@ pub const EpochProcessingFn = enum {
     proposer_lookahead,
     builder_pending_payments,
     ptc_window,
+    attesting_set_update,
+    preregistration_expiry,
 
     pub fn suiteName(self: EpochProcessingFn) []const u8 {
         return @tagName(self) ++ "/pyspec_tests";
@@ -137,6 +139,8 @@ pub fn TestCase(comptime fork: ForkSeq, comptime epoch_process_fn: EpochProcessi
                 },
                 .builder_pending_payments => try state_transition.processBuilderPendingPayments(fork, fork_state, epoch_cache),
                 .ptc_window => try state_transition.processPtcWindow(fork, allocator, std.testing.io, epoch_cache, fork_state, &epoch_transition_cache),
+                .attesting_set_update => try state_transition.processAttestingSetUpdate(allocator, std.testing.io, config, epoch_cache, fork_state, &epoch_transition_cache),
+                .preregistration_expiry => try state_transition.processPreregistrationExpiry(allocator, fork_state),
             }
         }
     };

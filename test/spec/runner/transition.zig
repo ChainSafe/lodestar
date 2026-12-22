@@ -18,6 +18,7 @@ pub fn Transition(comptime fork: ForkSeq) type {
         pre: TestCachedBeaconState,
         post: ?*AnyBeaconState,
         blocks: []AnySignedBeaconBlock,
+        bls_setting: test_case.BlsSetting,
 
         const Self = @This();
 
@@ -39,6 +40,7 @@ pub fn Transition(comptime fork: ForkSeq) type {
                 .pre = undefined,
                 .post = undefined,
                 .blocks = undefined,
+                .bls_setting = try test_case.loadBlsSetting(allocator, dir),
             };
 
             // Load meta.yaml for blocks_count
@@ -113,6 +115,8 @@ pub fn Transition(comptime fork: ForkSeq) type {
         }
 
         pub fn process(self: *Self, diag: ?*state_transition.Diagnostics) !*state_transition.CachedBeaconState {
+            // `@never_bls` vectors carry stub signatures
+            const verify = self.bls_setting != .ignored;
             var result: ?*state_transition.CachedBeaconState = null;
             for (self.blocks) |beacon_block| {
                 const input_cached_state = if (result) |res| res else self.pre.cached_state;
@@ -130,8 +134,8 @@ pub fn Transition(comptime fork: ForkSeq) type {
                     beacon_block,
                     .{
                         .verify_state_root = true,
-                        .verify_proposer = true,
-                        .verify_signatures = true,
+                        .verify_proposer = verify,
+                        .verify_signatures = verify,
                         .diagnostics = diag,
                     },
                     null,
