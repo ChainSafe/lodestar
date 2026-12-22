@@ -2003,7 +2003,7 @@ pub fn computeAttestationsRewards(self: *BeaconStateView, validator_ids: ?js.Val
     if (cached_state.state.forkSeq() == .phase0) {
         return throwStfValidationError(&diagnostics, error.AttestationsRewardsUnsupportedFork, "fork=phase0", .{});
     }
-    const filters = try parseAttestationRewardFilters(allocator, validator_ids);
+    const filters = try parseAttestationRewardFilters(allocator, cached_state, validator_ids);
     defer if (filters) |indices| allocator.free(indices);
     const rewards = st.computeAttestationsRewards(allocator, js.io(), cached_state, filters, &diagnostics) catch |err| return throwStfError(&diagnostics, err);
     defer rewards.deinit(allocator);
@@ -2040,7 +2040,7 @@ pub fn computeAttestationsRewards(self: *BeaconStateView, validator_ids: ?js.Val
     return result;
 }
 
-fn parseAttestationRewardFilters(allocator: std.mem.Allocator, value: ?js.Value) !?[]u64 {
+fn parseAttestationRewardFilters(allocator: std.mem.Allocator, cached_state: *CachedBeaconState, value: ?js.Value) !?[]u64 {
     const raw = (value orelse return null).val;
     const count = try raw.getArrayLength();
     if (count == 0) return null;
@@ -2074,7 +2074,12 @@ fn parseAttestationRewardFilters(allocator: std.mem.Allocator, value: ?js.Value)
             if (hex.len != 96) return error.InvalidPubkeyLength;
             var key: [48]u8 = undefined;
             _ = try std.fmt.hexToBytes(&key, hex);
-            if (pubkey.state.cache.get(js.io(), key)) |index| try indices.append(allocator, index);
+            // From Izar a validator is named by its XMSS public key behind eight zero bytes, the index of a key is
+            // confirmed against the record of this state
+            const index = switch (cached_state.state.forkSeq()) {
+                inline else => |f| try st.findValidatorIndex(f, js.io(), cached_state.epoch_cache, cached_state.state.castToFork(f), &key),
+            };
+            if (index) |validator_index| try indices.append(allocator, validator_index);
         }
     }
     std.mem.sort(u64, indices.items, {}, std.sort.asc(u64));
