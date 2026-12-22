@@ -7,7 +7,6 @@ import {
   NODES_PER_BLOCK,
   NO_BLOCK,
   NO_NODE,
-  type AttestationData as NativeAttestationData,
   ExecutionStatus as NativeExecutionStatus,
   PayloadStatus as NativePayloadStatus,
   ForkChoice as NativeStore,
@@ -67,7 +66,13 @@ import {
   NotReorgedReason,
   ShouldOverrideForkChoiceUpdateResult,
 } from "./interface.js";
-import {CheckpointWithHex, IForkChoiceStore, equalCheckpointWithHex, toCheckpointWithHex} from "./store.js";
+import {
+  CheckpointWithHex,
+  FinalizedBlockDependentRoots,
+  IForkChoiceStore,
+  equalCheckpointWithHex,
+  toCheckpointWithHex,
+} from "./store.js";
 
 /** The anchor of a fork choice store: a block and the facts of its post-state */
 export type NativeForkChoiceAnchor = {
@@ -175,6 +180,11 @@ export class NativeForkChoice implements IForkChoice {
   private importingState: IBeaconStateView | null = null;
   /** Balances the provider last handed to the store, for the checkpoint they belong to */
   private providedBalances: {checkpoint: CheckpointWithHex; balances: EffectiveBalanceIncrements} | null = null;
+  /**
+   * Balances of the unrealized justified checkpoints fast confirmation can still ask for, keyed by
+   * checkpoint. Used when the checkpoint state is not in memory.
+   */
+  private readonly observedJustifiedBalances = new Map<string, EffectiveBalanceIncrements>();
   private scores: NativeScores | null = null;
 
   private readonly fastConfirmation: boolean;
@@ -247,6 +257,7 @@ export class NativeForkChoice implements IForkChoice {
     this.head = this.updateHead();
 
     if (this.fastConfirmation) {
+      this.recordUnrealizedJustifiedBalances();
       this.fcStore.confirmedRoot = toRootHex(this.store.confirmedRoot);
       metrics?.fastConfirmation.paused.set(0);
     }
@@ -400,8 +411,9 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   /**
-   * Spec `get_proposer_head`. `msFromSlot` is how far into `slot` the proposer is; the store takes
-   * it as an argument rather than a tick, so its clock and head cache stay where they are.
+   * Spec `get_proposer_head`. Fork choice is first brought to `slot` if it is behind. `msFromSlot`
+   * is how far into `slot` the proposer is; the store takes it as an argument rather than a tick,
+   * so from there its clock and head cache stay where they are.
    */
   getProposerHead(
     headBlock: ProtoBlock,
@@ -542,13 +554,19 @@ export class NativeForkChoice implements IForkChoice {
     if (!this.fastConfirmation || paused === this.fastConfirmationPaused) return;
     this.fastConfirmationPaused = paused;
     if (paused) {
-      this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+      this.resetConfirmedRoot();
       this.notifyConfirmedRoot();
     }
     this.metrics?.fastConfirmation.paused.set(paused ? 1 : 0);
     this.logger?.info(paused ? "Paused fast confirmation" : "Resumed fast confirmation", {
       slot: this.fcStore.currentSlot,
     });
+  }
+
+  /** As the TypeScript rule does, the next run starts from the finalized root, not the last confirmed one */
+  private resetConfirmedRoot(): void {
+    this.store.resetConfirmedRoot();
+    this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
   }
 
   private notifyConfirmedRoot(): void {
@@ -558,11 +576,15 @@ export class NativeForkChoice implements IForkChoice {
       this.logger?.debug("Fast confirmation produced root not in fork choice", {confirmedRoot});
       return;
     }
-    this.fcStore.notifyFastConfirmation?.({
-      block: confirmedRoot,
-      slot: confirmedBlock.slot,
-      currentSlot: this.fcStore.currentSlot,
-    });
+    try {
+      this.fcStore.notifyFastConfirmation?.({
+        block: confirmedRoot,
+        slot: confirmedBlock.slot,
+        currentSlot: this.fcStore.currentSlot,
+      });
+    } catch (e) {
+      this.logger?.debug("Fast confirmation notify failed", {slot: this.fcStore.currentSlot}, e as Error);
+    }
   }
 
   /** Returns whether it recomputed the head */
@@ -570,7 +592,7 @@ export class NativeForkChoice implements IForkChoice {
     if (!this.fastConfirmation) return false;
 
     if (this.fastConfirmationPaused) {
-      this.fcStore.confirmedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+      this.resetConfirmedRoot();
       this.notifyConfirmedRoot();
       return false;
     }
@@ -591,7 +613,7 @@ export class NativeForkChoice implements IForkChoice {
       } catch (err) {
         const previousConfirmedRoot = this.fcStore.confirmedRoot;
         const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
-        this.fcStore.confirmedRoot = finalizedRoot;
+        this.resetConfirmedRoot();
         if (previousConfirmedRoot !== finalizedRoot) {
           this.metrics?.fastConfirmation.resets.inc();
           this.metrics?.fastConfirmation.fallbacks.inc();
@@ -715,6 +737,7 @@ export class NativeForkChoice implements IForkChoice {
         checkpoint: unrealizedJustified,
         balances: this.balancesOf(unrealizedJustified),
       };
+      this.recordUnrealizedJustifiedBalances();
     }
     const unrealizedFinalized = toCheckpointWithHex(checkpoints.unrealizedFinalized);
     if (!equalCheckpointWithHex(unrealizedFinalized, this.fcStore.unrealizedFinalizedCheckpoint)) {
@@ -728,10 +751,30 @@ export class NativeForkChoice implements IForkChoice {
     }
     const finalized = toCheckpointWithHex(checkpoints.finalized);
     if (!equalCheckpointWithHex(finalized, this.fcStore.finalizedCheckpoint)) {
+      this.fcStore.finalizedBlockDependentRoots = this.computeFinalizedBlockDependentRoots(finalized.rootHex);
       this.fcStore.finalizedCheckpoint = finalized;
       updated = true;
     }
     return updated;
+  }
+
+  /** Keeps the unrealized justified balances, and drops those fast confirmation can no longer ask for */
+  private recordUnrealizedJustifiedBalances(): void {
+    if (!this.fastConfirmation) return;
+    const {checkpoint, balances} = this.fcStore.unrealizedJustified;
+    this.observedJustifiedBalances.set(checkpointKey(checkpoint), balances);
+    const fcr = this.store.fastConfirmationStore();
+    const referenced = new Set(
+      [
+        fcr.previousEpochObservedJustifiedCheckpoint,
+        fcr.currentEpochObservedJustifiedCheckpoint,
+        fcr.previousEpochGreatestUnrealizedCheckpoint,
+      ].map((observed) => checkpointKey(toCheckpointWithHex(observed)))
+    );
+    referenced.add(checkpointKey(checkpoint));
+    for (const key of this.observedJustifiedBalances.keys()) {
+      if (!referenced.has(key)) this.observedJustifiedBalances.delete(key);
+    }
   }
 
   private balancesOf(checkpoint: CheckpointWithHex): EffectiveBalanceIncrements {
@@ -792,7 +835,10 @@ export class NativeForkChoice implements IForkChoice {
     const state = this.fcStore.stateGetter({checkpoint});
     if (state) return balanceSourceOf(state);
     // As the TypeScript rule does, fall back to the balances captured with the checkpoint
-    const balances = this.balancesOf(checkpoint);
+    const balances = this.observedJustifiedBalances.get(checkpointKey(checkpoint));
+    if (balances === undefined) {
+      throw Error(`No balances for observed justified checkpoint ${checkpoint.epoch} ${checkpoint.rootHex}`);
+    }
     const activeIndices: number[] = [];
     for (let i = 0; i < balances.length; i++) {
       if (balances[i] > 0) activeIndices.push(i);
@@ -825,7 +871,7 @@ export class NativeForkChoice implements IForkChoice {
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
-    currentSlot: Slot,
+    _currentSlot: Slot,
     executionStatus: BlockExecutionStatus,
     dataAvailabilityStatus: DataAvailabilityStatus
   ): ProtoBlock {
@@ -936,7 +982,7 @@ export class NativeForkChoice implements IForkChoice {
       stateRoot: toRootHex(block.stateRoot),
       timeliness,
       ptcTimeliness,
-      importedTimely: currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
+      importedTimely: this.fcStore.currentSlot === slot && importDelayMs < this.config.getAttestationDueMs(fork),
       proposerIndex: block.proposerIndex,
 
       justifiedEpoch: justifiedCheckpoint.epoch,
@@ -1015,9 +1061,9 @@ export class NativeForkChoice implements IForkChoice {
     const {attestation1, attestation2} = slashing;
     this.mutated();
     this.store.onAttesterSlashing(
-      toNativeAttestationData(attestation1.data),
+      attestation1.data,
       Uint32Array.from(attestation1.attestingIndices),
-      toNativeAttestationData(attestation2.data),
+      attestation2.data,
       Uint32Array.from(attestation2.attestingIndices)
     );
     for (const validatorIndex of getAttesterSlashableIndices(slashing)) {
@@ -1481,9 +1527,10 @@ export class NativeForkChoice implements IForkChoice {
 
   /**
    * `nonAncestors` are the EMPTY, FULL and pre-Gloas variants of every block that is neither on the
-   * start block's chain nor descends from it, the root block aside. Unlike proto-array, this includes
-   * blocks imported after the start block, since `prune` drops them. A PENDING start block's own
-   * EMPTY and FULL are left out: its payload is undecided, and the archiver deletes FULL non-ancestors.
+   * start block's chain nor descends from it. Unlike proto-array, this includes blocks imported after
+   * the start block, since `prune` drops them. A PENDING start block's own EMPTY and FULL are left
+   * out: its payload is undecided, and the archiver deletes FULL non-ancestors. The next run decides
+   * it, including once a prune has made that block the root.
    */
   getAllAncestorAndNonAncestorBlocks(
     blockRoot: RootHex,
@@ -1516,7 +1563,7 @@ export class NativeForkChoice implements IForkChoice {
         }
       }
     };
-    for (let blockIndex = firstBlock; blockIndex > 0; blockIndex--) {
+    for (let blockIndex = firstBlock; blockIndex >= 0; blockIndex--) {
       pushVariants(blockIndex);
     }
     const descendants = new Set<number>([startBlock]);
@@ -1662,13 +1709,27 @@ export class NativeForkChoice implements IForkChoice {
       return genesisBlock.blockRoot;
     }
 
-    const finalizedSlot = this.getFinalizedBlock().slot;
+    // Do not use getFinalizedBlock(): from syncCheckpoints the store has already finalized past
+    // fcStore.finalizedCheckpoint, so getFinalizedBlock no longer returns that block
+    const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+    const finalizedSlot = this.getDefaultNode(finalizedRoot)?.slot;
+    if (finalizedSlot === undefined) {
+      throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: finalizedRoot});
+    }
+    const finalizedDependentRoots = this.fcStore.finalizedBlockDependentRoots;
     while (block.slot >= finalizedSlot) {
       if (block.slot < beforeSlot) {
         return block.blockRoot;
       }
       if (block.slot === beforeSlot) {
         return block.parentRoot;
+      }
+
+      // The dependent block is below the finalized block, which the proto-array does not hold
+      if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
+        const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
+        if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;
+        if (beforeSlot === epochStartSlot - SLOTS_PER_EPOCH) return finalizedDependentRoots.previous;
       }
 
       // A block at the first slot of its epoch is its own target
@@ -1681,6 +1742,22 @@ export class NativeForkChoice implements IForkChoice {
     }
 
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
+  }
+
+  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
+  // https://github.com/ChainSafe/lodestar/issues/11110
+  private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
+    const block = this.getDefaultNode(rootHex);
+    if (block === undefined) return null;
+    try {
+      return {
+        blockRoot: rootHex,
+        previous: this.getDependentRoot(block, EpochDifference.previous),
+        current: this.getDependentRoot(block, EpochDifference.current),
+      };
+    } catch {
+      return null;
+    }
   }
 
   // Node bookkeeping
@@ -1934,6 +2011,10 @@ export class NativeForkChoice implements IForkChoice {
   }
 }
 
+function checkpointKey(checkpoint: CheckpointWithHex): string {
+  return `${checkpoint.epoch}:${checkpoint.rootHex}`;
+}
+
 function balanceSourceOf(state: IBeaconStateView): BalanceSource {
   return {
     effectiveBalanceIncrements: state.effectiveBalanceIncrements,
@@ -1963,15 +2044,4 @@ function toPayloadDeliveryError(e: unknown, root: RootHex, hash: RootHex): unkno
     default:
       return e;
   }
-}
-
-/** Slashings may carry their attestation data with bigint slots and epochs */
-function toNativeAttestationData(data: AttesterSlashing["attestation1"]["data"]): NativeAttestationData {
-  return {
-    slot: Number(data.slot),
-    index: Number(data.index),
-    beaconBlockRoot: data.beaconBlockRoot,
-    source: {epoch: Number(data.source.epoch), root: data.source.root},
-    target: {epoch: Number(data.target.epoch), root: data.target.root},
-  };
 }

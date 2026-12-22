@@ -28,7 +28,7 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
         const original = view.getRoot();
         try view.growTo(22);
         var value: Checkpoint.Type = undefined;
-        try view.getValue(allocator, 2, &value);
+        try view.getValue(2, &value);
         try std.testing.expect(Checkpoint.value.equals(&Checkpoint.default_value, &value));
         try std.testing.expectEqual(0, try (try view.getReadonly(20)).get("epoch"));
         try std.testing.expectEqualSlices(u8, &Checkpoint.default_root, try view.getFieldRoot(21));
@@ -54,6 +54,31 @@ test "ProgressiveListCompositeTreeView should read grown defaults without publis
     try std.testing.expectEqual(baseline, pool.getNodesInUse());
 }
 
+test "ProgressiveListCompositeTreeView getValueAlloc copies variable-size elements including grown defaults" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 1024 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(32);
+    const ListType = VariableProgressiveListType(Bytes, .{});
+    var source: ListType.Type = .empty;
+    defer ListType.value.deinit(allocator, &source);
+    try source.append(allocator, Bytes.default_value);
+    try source.items[0].appendSlice(allocator, &.{ 1, 2, 3 });
+
+    var view = try ListType.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+    try view.growTo(3);
+
+    var value = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &value);
+    try view.getValueAlloc(allocator, 0, &value);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, value.items);
+    try view.getValueAlloc(allocator, 2, &value);
+    try std.testing.expectEqual(0, value.items.len);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValueAlloc(allocator, 3, &value));
+}
+
 test "ProgressiveListCompositeTreeView iteratorReadonly should walk struct elements across subtrees" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 512 });
@@ -75,22 +100,26 @@ test "ProgressiveListCompositeTreeView iteratorReadonly should walk struct eleme
 
     var it = view.iteratorReadonly(0);
     for (0..5) |i| {
-        const ptr = try it.nextValuePtr();
+        const ptr = (try it.nextValuePtr()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), ptr.epoch);
         try std.testing.expectEqual(@as(u8, @intCast(i)), ptr.root[0]);
     }
+    try std.testing.expectEqual(null, try it.nextValuePtr());
 
     var it_offset = view.iteratorReadonly(3);
-    try std.testing.expectEqual(@as(u64, 4), (try it_offset.nextValuePtr()).epoch);
-    try std.testing.expectEqual(@as(u64, 5), (try it_offset.nextValuePtr()).epoch);
+    try std.testing.expectEqual(@as(u64, 4), (try it_offset.nextValuePtr()).?.epoch);
+    try std.testing.expectEqual(@as(u64, 5), (try it_offset.nextValuePtr()).?.epoch);
+    try std.testing.expectEqual(null, try it_offset.nextValuePtr());
 
     var value_with_root_it = view.iteratorReadonly(0);
     var root_it = view.iteratorReadonly(0);
     for (0..5) |i| {
-        const item = try value_with_root_it.nextValueWithRoot();
+        const item = (try value_with_root_it.nextValueWithRoot()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), item.value.epoch);
-        try std.testing.expectEqualSlices(u8, try root_it.nextRoot(), &item.root);
+        try std.testing.expectEqualSlices(u8, (try root_it.nextRoot()).?, &item.root);
     }
+    try std.testing.expectEqual(null, try value_with_root_it.nextValueWithRoot());
+    try std.testing.expectEqual(null, try root_it.nextRoot());
 }
 
 test "ProgressiveListCompositeTreeView getValueWithRoot includes pending element changes" {
@@ -136,7 +165,7 @@ test "ProgressiveListCompositeTreeView getValueWithRoot includes pending element
         try view.commit();
         var iterator = view.iteratorReadonly(0);
         for (0..8) |index| {
-            const expected = try iterator.nextValueWithRoot();
+            const expected = (try iterator.nextValueWithRoot()).?;
             const actual = try view.getValueWithRoot(index);
             try std.testing.expectEqualDeep(expected, actual);
         }
@@ -464,7 +493,7 @@ test "memory_safety: ProgressiveListCompositeTreeView iterator nextValue should 
             input: *ListType.TreeView,
         ) !void {
             var iterator = input.iteratorReadonly(0);
-            var value = try iterator.nextValue(output_allocator);
+            var value = (try iterator.nextValue(output_allocator)).?;
             defer Element.value.deinit(output_allocator, &value);
             try std.testing.expectEqualSlices(u8, &.{1}, value.first.items);
             try std.testing.expectEqualSlices(u8, &.{2}, value.second.items);

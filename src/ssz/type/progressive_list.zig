@@ -5,8 +5,6 @@ const isFixedType = @import("type_kind.zig").isFixedType;
 const canMemcpySsz = @import("type_kind.zig").canMemcpySsz;
 const VariableElementIterator = @import("variable_element_iterator.zig").VariableElementIterator;
 const mixInLength = @import("hashing").mixInLength;
-const maxChunksToDepth = @import("hashing").maxChunksToDepth;
-const Depth = @import("hashing").Depth;
 const Node = @import("persistent_merkle_tree").Node;
 const ChunkedLeaf = @import("persistent_merkle_tree").ChunkedLeaf;
 const progressive = @import("progressive.zig");
@@ -26,9 +24,6 @@ pub fn FixedProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) typ
         }
         if (_opts.chunked_leaf and !isBasicType(ST)) {
             @compileError("chunked_leaf requires basic elements");
-        }
-        if (_opts.limit == 0) {
-            @compileError("limit must be greater than 0");
         }
     }
 
@@ -467,9 +462,6 @@ pub fn VariableProgressiveListType(comptime ST: type, comptime _opts: TypeOpts) 
         }
         if (_opts.chunked_leaf) {
             @compileError("chunked_leaf requires basic elements");
-        }
-        if (_opts.limit == 0) {
-            @compileError("limit must be greater than 0");
         }
     }
     return struct {

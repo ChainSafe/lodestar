@@ -3,6 +3,7 @@
   "version": "2.0.0",
   "description": "DB modules of Lodestar",
   "author": "ChainSafe Systems",
+  "license": "Apache-2.0",
   "homepage": "https://github.com/ChainSafe/lodestar#readme",
   "repository": {
     "type": "git",
@@ -43,7 +44,7 @@
     "check-readme": "pnpm exec tsx ../../scripts/check_readme.ts"
   },
   "dependencies": {
-    "@chainsafe/ssz": "^1.9.3",
+    "@chainsafe/ssz": "^1.9.4",
     "@lodestar/config": "workspace:^",
     "@lodestar/utils": "workspace:^",
     "classic-level": "^1.4.1"

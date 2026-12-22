@@ -37,7 +37,7 @@ pub fn getEffectiveBalanceIncrementsZeroInactiveInto(cached_state: *CachedBeacon
 
     var j: usize = 0;
     for (0..validator_count) |i| {
-        const validator = try validators_it.nextValuePtr();
+        const validator = (try validators_it.nextValuePtr()).?;
         const slashed = validator.slashed;
         if (j < active_indices.len and i == active_indices[j]) {
             j += 1;

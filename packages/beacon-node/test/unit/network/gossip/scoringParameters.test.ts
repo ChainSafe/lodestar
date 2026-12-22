@@ -127,8 +127,8 @@ describe("computeGossipPeerScoreParams", () => {
     });
     expect(scoresFromGenesis?.[oldTopic].meshMessageDeliveriesWeight).toBe(0);
     expect(scoresAtEpoch(forkEpoch)?.[oldTopic].meshMessageDeliveriesWeight).toBeLessThan(0);
-    expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD)?.[oldTopic]).toBeDefined();
-    expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD + 1)?.[oldTopic]).toBeUndefined();
+    expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD - 1)?.[oldTopic]).toBeDefined();
+    expect(scoresAtEpoch(bpoEpoch + FORK_EPOCH_LOOKAHEAD)?.[oldTopic]).toBeUndefined();
   });
 
   describe("scores invalid messages on every topic of active fork boundaries", () => {

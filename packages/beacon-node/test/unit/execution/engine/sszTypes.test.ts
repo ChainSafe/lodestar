@@ -101,6 +101,7 @@ describe("execution / engine / sszTypes", () => {
       fulu: "osaka",
       gloas: "amsterdam",
       heze: null,
+      izar: null,
     });
   });
 });

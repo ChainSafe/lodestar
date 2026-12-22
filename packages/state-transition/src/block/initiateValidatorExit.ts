@@ -1,8 +1,9 @@
 import {CompositeViewDU} from "@chainsafe/ssz";
 import {FAR_FUTURE_EPOCH, ForkSeq} from "@lodestar/params";
-import {ssz} from "@lodestar/types";
-import {CachedBeaconStateAllForks, CachedBeaconStateElectra} from "../types.js";
+import {ValidatorIndex, ssz} from "@lodestar/types";
+import {CachedBeaconStateAllForks, CachedBeaconStateElectra, CachedBeaconStateHeze} from "../types.js";
 import {computeExitEpochAndUpdateChurn} from "../util/epoch.js";
+import {removeValidatorPqRegistration} from "../util/heze.js";
 
 /**
  * Initiate the exit of the validator with index ``index``.
@@ -27,7 +28,8 @@ import {computeExitEpochAndUpdateChurn} from "../util/epoch.js";
 export function initiateValidatorExit(
   fork: ForkSeq,
   state: CachedBeaconStateAllForks,
-  validator: CompositeViewDU<typeof ssz.phase0.Validator>
+  validator: CompositeViewDU<typeof ssz.phase0.Validator>,
+  validatorIndex: ValidatorIndex
 ): void {
   const {config, epochCtx} = state;
 
@@ -59,4 +61,8 @@ export function initiateValidatorExit(
     );
   }
   validator.withdrawableEpoch = validator.exitEpoch + config.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;
+
+  if (fork >= ForkSeq.heze) {
+    removeValidatorPqRegistration(state as CachedBeaconStateHeze, validatorIndex);
+  }
 }

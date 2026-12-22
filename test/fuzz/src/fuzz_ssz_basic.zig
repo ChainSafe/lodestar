@@ -14,6 +14,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ssz = @import("ssz");
+pub const panic = @import("panic.zig").panic;
 
 const selector_count: u32 = 7;
 

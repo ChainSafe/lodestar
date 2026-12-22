@@ -1,8 +1,8 @@
+import {createHash, hash} from "node:crypto";
 import type {Message} from "@libp2p/gossipsub";
 import type {RPC} from "@libp2p/gossipsub/message";
 import type {DataTransform} from "@libp2p/gossipsub/types";
 import xxhashFactory from "xxhash-wasm";
-import {digest} from "@chainsafe/as-sha256";
 import snappyWasm from "@chainsafe/snappy-wasm";
 import {ForkName} from "@lodestar/params";
 import {intToBytes} from "@lodestar/utils";
@@ -22,6 +22,9 @@ const decoder = new snappyWasm.Decoder();
 
 // Shared buffer to convert msgId to string
 const sharedMsgIdBuf = Buffer.alloc(20);
+
+// One-shot hashing is faster for small messages, streaming avoids copying large ones
+const MSG_ID_ONE_SHOT_MAX_SIZE = 8192;
 
 // Cache topic -> seed to avoid per-message allocations on the hot path.
 // Topics are a fixed set per fork (changes only at fork boundaries).
@@ -91,7 +94,15 @@ export function msgIdFn(gossipTopicCache: GossipTopicCache, msg: Message): Uint8
     vec = [MESSAGE_DOMAIN_VALID_SNAPPY, intToBytes(msg.topic.length, 8), Buffer.from(msg.topic), msg.data];
   }
 
-  return digest(Buffer.concat(vec)).subarray(0, 20);
+  if (msg.data.length < MSG_ID_ONE_SHOT_MAX_SIZE) {
+    return hash("sha256", Buffer.concat(vec), "buffer").subarray(0, 20);
+  }
+
+  const sha256 = createHash("sha256");
+  for (const bytes of vec) {
+    sha256.update(bytes);
+  }
+  return sha256.digest().subarray(0, 20);
 }
 
 export class DataTransformSnappy implements DataTransform {

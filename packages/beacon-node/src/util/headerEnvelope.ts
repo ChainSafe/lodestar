@@ -1,13 +1,12 @@
-import {ssz} from "@lodestar/types";
+import {ForkPostGloas} from "@lodestar/params";
 import {
-  BlockAccessList,
   ExecutionPayloadEnvelope,
   ExecutionPayloadHeaderEnvelope,
   SignedExecutionPayloadEnvelope,
   SignedExecutionPayloadHeaderEnvelope,
-  Transactions,
-  Withdrawals,
-} from "@lodestar/types/gloas";
+  ssz,
+} from "@lodestar/types";
+import {BlockAccessList, Transactions, Withdrawals} from "@lodestar/types/gloas";
 import {toRootHex} from "@lodestar/utils";
 import {
   EnvelopeReconstructionError,
@@ -26,7 +25,9 @@ export type ExecutionPayloadBodyField = keyof ExecutionPayloadBodies;
 const {transactions, withdrawals, blockAccessList} = ssz.gloas.ExecutionPayload.fields;
 
 /** Replace the three body lists by their roots; hashes to the same root as the full envelope */
-export function toHeaderEnvelope(envelope: ExecutionPayloadEnvelope): ExecutionPayloadHeaderEnvelope {
+export function toHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
+  envelope: ExecutionPayloadEnvelope<F>
+): ExecutionPayloadHeaderEnvelope<F> {
   const {payload, ...envelopeFields} = envelope;
   const {transactions: txs, withdrawals: wds, blockAccessList: bal, ...scalars} = payload;
   return {
@@ -40,7 +41,9 @@ export function toHeaderEnvelope(envelope: ExecutionPayloadEnvelope): ExecutionP
   };
 }
 
-export function toSignedHeaderEnvelope(envelope: SignedExecutionPayloadEnvelope): SignedExecutionPayloadHeaderEnvelope {
+export function toSignedHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
+  envelope: SignedExecutionPayloadEnvelope<F>
+): SignedExecutionPayloadHeaderEnvelope<F> {
   return {message: toHeaderEnvelope(envelope.message), signature: envelope.signature};
 }
 
@@ -48,10 +51,10 @@ export function toSignedHeaderEnvelope(envelope: SignedExecutionPayloadEnvelope)
  * Rebuild the full signed envelope from header envelope + EL bodies, each body verified against its stored
  * root. Throws {@link EnvelopeReconstructionError} BODY_ROOT_MISMATCH naming the first body that differs.
  */
-export function signedHeaderEnvelopeToFull(
-  headerEnvelope: SignedExecutionPayloadHeaderEnvelope,
+export function signedHeaderEnvelopeToFull<F extends ForkPostGloas = ForkPostGloas>(
+  headerEnvelope: SignedExecutionPayloadHeaderEnvelope<F>,
   bodies: ExecutionPayloadBodies
-): SignedExecutionPayloadEnvelope {
+): SignedExecutionPayloadEnvelope<F> {
   const {payloadHeader, ...envelopeFields} = headerEnvelope.message;
   const {transactionsRoot, withdrawalsRoot, blockAccessListRoot, ...scalars} = payloadHeader;
   const slot = scalars.slotNumber;

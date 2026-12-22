@@ -61,7 +61,7 @@ test "fallback keeps the innermost operation and never needs an allocator" {
 
     try std.testing.expectError(error.BadIndex, Diagnostics.fail(null, error.BadIndex, "index={d}", .{5}));
     try std.testing.expectError(error.BadIndex, Diagnostics.fail(&diag, error.BadIndex, "index={d}", .{5}));
-    try std.testing.expectEqualStrings("BadIndex index=5", try std.fmt.bufPrint(&buf, "{f}", .{&diag.detail.?}));
+    try std.testing.expectEqualStrings("BadIndex index=5", try std.mem.print(&buf, "{f}", .{&diag.detail.?}));
 }
 
 test "oversized diagnostics preserve the error and a bounded prefix" {
@@ -69,7 +69,7 @@ test "oversized diagnostics preserve the error and a bounded prefix" {
     const long: [2 * Diagnostics.max_message_len]u8 = @splat('x');
     try std.testing.expectError(error.InvalidData, Diagnostics.fail(&diag, error.InvalidData, "input={s}", .{&long}));
     var buf: [Diagnostics.max_message_len]u8 = undefined;
-    const text = try std.fmt.bufPrint(&buf, "{f}", .{&diag.detail.?});
+    const text = try std.mem.print(&buf, "{f}", .{&diag.detail.?});
     try std.testing.expect(std.mem.startsWith(u8, text, "InvalidData input="));
     try std.testing.expect(std.mem.endsWith(u8, text, "..."));
 }

@@ -290,6 +290,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
     const parentPayload = requests.parentPayloadRequest ? batch.getParentPayload() : undefined;
     const {result, warnings} = await downloadByRange({
       config: this.config,
+      rejectAttesterSlashings: this.chain.opts.rejectAttesterSlashings,
       network: this.network,
       logger: this.logger,
       peerIdStr: peer.peerId,

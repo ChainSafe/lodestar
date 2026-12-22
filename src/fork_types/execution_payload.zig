@@ -11,14 +11,8 @@ pub fn ExecutionPayload(comptime f: ForkSeq) type {
 
         inner: ForkTypes(f).ExecutionPayload.Type,
 
-        pub const fork_seq = f;
-
         pub inline fn parentHash(self: *const Self) *const [32]u8 {
             return &self.inner.parent_hash;
-        }
-
-        pub inline fn blockHash(self: *const Self) *const [32]u8 {
-            return &self.inner.block_hash;
         }
 
         pub inline fn prevRandao(self: *const Self) *const [32]u8 {
@@ -64,14 +58,8 @@ pub fn ExecutionPayloadHeader(comptime f: ForkSeq) type {
 
         inner: ForkTypes(f).ExecutionPayloadHeader.Type,
 
-        pub const fork_seq = f;
-
         pub inline fn parentHash(self: *const Self) *const [32]u8 {
             return &self.inner.parent_hash;
-        }
-
-        pub inline fn blockHash(self: *const Self) *const [32]u8 {
-            return &self.inner.block_hash;
         }
 
         pub inline fn prevRandao(self: *const Self) *const [32]u8 {

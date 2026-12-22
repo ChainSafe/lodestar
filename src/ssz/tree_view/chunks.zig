@@ -12,7 +12,6 @@ const isFixedType = @import("../type/type_kind.zig").isFixedType;
 const canMemcpySsz = @import("../type/type_kind.zig").canMemcpySsz;
 const progressive = @import("../type/progressive.zig");
 
-const tree_view_root = @import("root.zig");
 const TreeViewState = @import("utils/tree_view_state.zig").TreeViewState;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -335,10 +334,6 @@ pub fn BasicPackedChunks(
         }
 
         fn populateAllNodes(self: *Self, chunk_count: usize) !void {
-            // ChunkedLeaf path doesn't pre-populate per-chunk Ids; getAllInto walks chunked leaves
-            // directly. No-op to keep external API stable.
-            if (comptime use_chunked_leaf) return;
-
             if (chunk_count == 0) return;
 
             const nodes = try self.state.allocator.alloc(Node.Id, chunk_count);
@@ -353,14 +348,6 @@ pub fn BasicPackedChunks(
                     gop.value_ptr.* = node;
                 }
             }
-        }
-
-        pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
-            return self.state.getChildNode(gindex);
-        }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
         }
 
         pub fn setLength(self: *Self, length: usize) !void {
@@ -527,14 +514,22 @@ pub fn CompositeChunks(
 
         pub const Value = ST.Element.Type;
 
-        /// Get a child value as an SSZ value type.
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
+        /// Copies a fixed-size element into `out`, which owns no memory. Like `getReadonly`, this may
+        /// still allocate and cache the element's child view.
+        pub fn getValue(self: *Self, index: usize, out: *Value) !void {
+            if (comptime !isFixedType(ST.Element)) @compileError("variable-size element: use getValueAlloc");
+            return self.copyElementValue(undefined, index, out);
+        }
+
+        /// `out` owns memory from `allocator`; caller deinits it.
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
+            if (comptime isFixedType(ST.Element)) @compileError("fixed-size element: use getValue");
+            return self.copyElementValue(allocator, index, out);
+        }
+
+        fn copyElementValue(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
             var child_view = try self.getReadonly(index);
-            if (comptime isFixedType(ST.Element)) {
-                try child_view.toValue(undefined, out);
-            } else {
-                try child_view.toValue(allocator, out);
-            }
+            try child_view.toValue(allocator, out);
         }
 
         /// Set a child from an SSZ value type.
@@ -597,14 +592,6 @@ pub fn CompositeChunks(
             }
 
             return values;
-        }
-
-        pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
-            return self.state.getChildNode(gindex);
-        }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
         }
 
         pub fn setLength(self: *Self, length: usize) !void {
