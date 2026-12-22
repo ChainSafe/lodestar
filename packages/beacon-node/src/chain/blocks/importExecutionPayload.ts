@@ -235,8 +235,12 @@ export async function importExecutionPayload(
       // An LVH above the parent means the payload chain this block builds on is invalid too. The rejected payload
       // itself never enters fork choice, so an LVH equal to the parent hash changes nothing
       const parentHashHex = toRootHex(envelope.payload.parentHash);
-      // The signed payload itself is invalid while its parent is valid, the builder is at fault
-      if (execResult.latestValidHash === parentHashHex) {
+      // The signed payload itself is invalid while its parent is valid, the builder is at fault. A payload that is
+      // malformed or does not match its blob commitments is rejected without a latest valid hash
+      if (
+        execResult.latestValidHash === parentHashHex ||
+        (execResult.latestValidHash === null && protoBlock.executionStatus === ExecutionStatus.Valid)
+      ) {
         this.builderCircuitBreaker.banBuilder(
           payloadInput.getBuilderIndex(),
           slot,

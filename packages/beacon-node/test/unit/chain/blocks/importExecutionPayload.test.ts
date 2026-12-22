@@ -45,7 +45,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
 
   const builderIndex = 7;
 
-  function setup(latestValidHash: string | null) {
+  function setup(latestValidHash: string | null, executionStatus = ExecutionStatus.Syncing) {
     const invalidateExecutionPayloads = vi.fn();
     const banBuilder = vi.fn();
     const chain = {
@@ -59,7 +59,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
           slot,
           blockRoot: blockRootHex,
           parentRoot,
-          executionStatus: ExecutionStatus.Syncing,
+          executionStatus,
         }),
       },
       regen: {getBlockSlotState: vi.fn().mockResolvedValue({})},
@@ -108,6 +108,18 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
 
   it("bans the builder of an invalid payload when the latest valid hash equals the parent hash", async () => {
     const {run, banBuilder} = setup(parentHashHex);
+
+    await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+    expect(banBuilder).toHaveBeenCalledExactlyOnceWith(
+      builderIndex,
+      slot,
+      blockRootHex,
+      BuilderBanReason.invalidPayload
+    );
+  });
+
+  it("bans the builder of an invalid payload without a latest valid hash when the parent payload is valid", async () => {
+    const {run, banBuilder} = setup(null, ExecutionStatus.Valid);
 
     await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
     expect(banBuilder).toHaveBeenCalledExactlyOnceWith(

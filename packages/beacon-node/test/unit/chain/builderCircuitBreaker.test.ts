@@ -14,6 +14,8 @@ import {
   PayloadCheckResult,
 } from "../../../src/chain/builderCircuitBreaker.js";
 import {ExecutionPayloadBidPool} from "../../../src/chain/opPools/executionPayloadBidPool.js";
+import {OpPool} from "../../../src/chain/opPools/opPool.js";
+import {SeenBlockProposers} from "../../../src/chain/seenCache/seenBlockProposers.js";
 import {SeenExecutionPayloadBids} from "../../../src/chain/seenCache/seenExecutionPayloadBids.js";
 import {SeenPayloadEnvelopeInput} from "../../../src/chain/seenCache/seenPayloadEnvelopeInput.js";
 import {getFaultInspectionParams} from "../../../src/execution/builder/http.js";
@@ -41,6 +43,8 @@ function createBreaker(
     seenPayloadEnvelopeInputCache: {} as SeenPayloadEnvelopeInput,
     executionPayloadBidPool: new ExecutionPayloadBidPool(),
     seenExecutionPayloadBids: new SeenExecutionPayloadBids(),
+    seenBlockProposers: {isEquivocating: () => false} as unknown as SeenBlockProposers,
+    opPool: {hasSeenProposerSlashing: () => false} as unknown as OpPool,
     logger: testLogger("builderCircuitBreaker"),
     metrics: null,
     ...modules,
@@ -144,6 +148,9 @@ describe("BuilderCircuitBreaker builder bans", () => {
     builderIndex: number;
     envelope: {source: PayloadEnvelopeInputSource; seenSec: number} | null;
     equivocation: boolean;
+    seenEquivocation: boolean;
+    seenProposerSlashing: boolean;
+    payloadImported: boolean;
     ptcQuorum: PtcQuorum | null;
     attestationScore: bigint;
   };
@@ -157,6 +164,9 @@ describe("BuilderCircuitBreaker builder bans", () => {
       builderIndex,
       envelope: null,
       equivocation: false,
+      seenEquivocation: false,
+      seenProposerSlashing: false,
+      payloadImported: true,
       ptcQuorum: {payloadPresent: false, blobDataAvailable: false},
       attestationScore: quorum,
     };
@@ -166,7 +176,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
     const clock = {currentSlot: clockSlot, secFromSlot: (_slot: number, toSec: number) => toSec} as IClock;
     const forkChoice = {
       getTime: () => scenario.forkChoiceTime,
-      getCanonicalBlockAtSlot: () => scenario.block,
+      getCanonicalBlockClosestLteSlot: () => scenario.block,
+      hasPayloadHexUnsafe: () => scenario.payloadImported,
       isProposerEquivocation: () => scenario.equivocation,
       getPtcQuorum: () => scenario.ptcQuorum,
       getAncestor: () => ({attestationScore: scenario.attestationScore}) as ProtoNode,
@@ -184,6 +195,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
     } as unknown as SeenPayloadEnvelopeInput;
     const executionPayloadBidPool = new ExecutionPayloadBidPool();
     const seenExecutionPayloadBids = new SeenExecutionPayloadBids();
+    const seenBlockProposers = {isEquivocating: () => scenario.seenEquivocation} as unknown as SeenBlockProposers;
+    const opPool = {hasSeenProposerSlashing: () => scenario.seenProposerSlashing} as unknown as OpPool;
     const payloadChecks = vi.fn();
     const bans = vi.fn();
     const metrics = {
@@ -199,6 +212,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
       seenPayloadEnvelopeInputCache,
       executionPayloadBidPool,
       seenExecutionPayloadBids,
+      seenBlockProposers,
+      opPool,
       metrics,
     });
     return {breaker, clock, executionPayloadBidPool, seenExecutionPayloadBids, payloadChecks, bans};
@@ -237,6 +252,12 @@ describe("BuilderCircuitBreaker builder bans", () => {
       PayloadCheckResult.ptcNotAbsent,
     ],
     ["no PTC votes", (s) => (s.ptcQuorum = null), PayloadCheckResult.ptcNotAbsent],
+    [
+      "conflicting block of the proposer seen but not in fork choice",
+      (s) => (s.seenEquivocation = true),
+      PayloadCheckResult.lateBlock,
+    ],
+    ["proposer slashing of the proposer seen", (s) => (s.seenProposerSlashing = true), PayloadCheckResult.lateBlock],
     ["block below the payment quorum", (s) => (s.attestationScore = quorum - 1n), PayloadCheckResult.belowQuorum],
     [
       "envelope seen via gossip before payload due",
@@ -297,12 +318,24 @@ describe("BuilderCircuitBreaker builder bans", () => {
     expect(bans).toHaveBeenCalledExactlyOnceWith({reason: BuilderBanReason.blobDataUnavailable});
   });
 
+  it("bans the builder of an envelope downloaded before payload due if a PTC majority voted the payload absent", () => {
+    scenario.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec - 0.1};
+    scenario.ptcQuorum = {payloadPresent: false, blobDataAvailable: true};
+    const {breaker, payloadChecks} = setup();
+    breaker.updateBans(clockSlot);
+    expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(true);
+    expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.charged});
+  });
+
   it("doubles the ban with each offense up to the cap", () => {
     const {breaker, clock} = setup();
+    scenario.forkChoiceTime = -1;
     const banLengths: number[] = [];
     let offendingSlot = slot;
     for (let i = 0; i < 8; i++) {
       (clock as {currentSlot: number}).currentSlot = offendingSlot + 1;
+      // Only prunes, fork choice is not at the checked slot
+      breaker.updateBans(offendingSlot + 1);
       breaker.banBuilder(
         builderIndex,
         offendingSlot,
@@ -315,6 +348,50 @@ describe("BuilderCircuitBreaker builder bans", () => {
       offendingSlot = bannedUntil;
     }
     expect(banLengths).toEqual([1, 2, 4, 8, 16, 32, 32, 32].map((epochs) => epochs * SLOTS_PER_EPOCH));
+  });
+
+  it("counts on for an offense in the last slot before the count resets", () => {
+    const {breaker, clock} = setup();
+    breaker.banBuilder(builderIndex, slot, blockRoot, BuilderBanReason.missedReveal);
+    const nextOffense = slot + SLOTS_PER_EPOCH + maxBanSlots - 1;
+    (clock as {currentSlot: number}).currentSlot = nextOffense + 1;
+    // Only prunes, fork choice is not at this slot
+    breaker.updateBans(nextOffense + 1);
+    breaker.banBuilder(builderIndex, nextOffense, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.missedReveal);
+    expect(breaker.isBuilderBanned(builderIndex, nextOffense + 2 * SLOTS_PER_EPOCH - 1)).toBe(true);
+    expect(breaker.isBuilderBanned(builderIndex, nextOffense + 2 * SLOTS_PER_EPOCH)).toBe(false);
+  });
+
+  it("does not shorten a ban with a new first offense", () => {
+    const {breaker, clock} = setup();
+    const firstOffense = slot - SLOTS_PER_EPOCH - 1;
+    (clock as {currentSlot: number}).currentSlot = firstOffense + 1;
+    breaker.banBuilder(builderIndex, firstOffense, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.missedReveal);
+    const secondOffense = firstOffense + SLOTS_PER_EPOCH;
+    (clock as {currentSlot: number}).currentSlot = secondOffense + 1;
+    breaker.banBuilder(builderIndex, secondOffense, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.missedReveal);
+    const bannedUntil = secondOffense + 2 * SLOTS_PER_EPOCH;
+
+    (clock as {currentSlot: number}).currentSlot = clockSlot;
+    scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
+    scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
+    breaker.updateBans(clockSlot);
+    breaker.banBuilder(builderIndex, clockSlot, toRootHex(Buffer.alloc(32, 4)), BuilderBanReason.missedReveal);
+    expect(clockSlot + SLOTS_PER_EPOCH).toBeLessThan(bannedUntil);
+    expect(breaker.isBuilderBanned(builderIndex, bannedUntil - 1)).toBe(true);
+    expect(breaker.isBuilderBanned(builderIndex, bannedUntil)).toBe(false);
+  });
+
+  it("keeps the offense count on a timely delivery of a payload that was not imported", () => {
+    const {breaker} = setup();
+    breaker.banBuilder(builderIndex, slot - 1, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.missedReveal);
+    scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
+    scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
+    scenario.payloadImported = false;
+    breaker.updateBans(clockSlot);
+
+    breaker.banBuilder(builderIndex, slot, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.invalidPayload);
+    expect(breaker.isBuilderBanned(builderIndex, slot + 2 * SLOTS_PER_EPOCH - 1)).toBe(true);
   });
 
   it("charges a block only once", () => {

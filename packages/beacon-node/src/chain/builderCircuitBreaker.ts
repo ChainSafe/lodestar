@@ -14,6 +14,8 @@ import {Metrics} from "../metrics/index.js";
 import {IClock} from "../util/clock.js";
 import {PayloadEnvelopeInputSource} from "./blocks/payloadEnvelopeInput/index.js";
 import {ExecutionPayloadBidPool} from "./opPools/executionPayloadBidPool.js";
+import {OpPool} from "./opPools/opPool.js";
+import {SeenBlockProposers} from "./seenCache/seenBlockProposers.js";
 import {SeenExecutionPayloadBids} from "./seenCache/seenExecutionPayloadBids.js";
 import {SeenPayloadEnvelopeInput} from "./seenCache/seenPayloadEnvelopeInput.js";
 
@@ -31,6 +33,8 @@ export type BuilderCircuitBreakerModules = {
   seenPayloadEnvelopeInputCache: SeenPayloadEnvelopeInput;
   executionPayloadBidPool: ExecutionPayloadBidPool;
   seenExecutionPayloadBids: SeenExecutionPayloadBids;
+  seenBlockProposers: SeenBlockProposers;
+  opPool: OpPool;
   logger: Logger;
   metrics: Metrics | null;
 };
@@ -179,13 +183,14 @@ export class BuilderCircuitBreaker {
     }
     this.prune(clockSlot);
 
-    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, logger, metrics} = this.modules;
+    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, seenBlockProposers, opPool, logger, metrics} =
+      this.modules;
     if (forkChoice.getTime() !== clockSlot) {
       return;
     }
 
     const slot = clockSlot - 1;
-    const block = forkChoice.getCanonicalBlockAtSlot(slot);
+    const block = forkChoice.getCanonicalBlockClosestLteSlot(slot);
     if (block === null || block.slot !== slot || this.chargedRoots.has(block.blockRoot)) {
       return;
     }
@@ -207,16 +212,19 @@ export class BuilderCircuitBreaker {
       // Same cutoff as the payload attestation of this node
       const payloadDueSec = config.getPayloadDueMs(config.getForkName(slot)) / 1000;
       const seenSec = clock.secFromSlot(slot, seenTimestampSec);
-      if (seenSec < payloadDueSec) {
-        // Other sources record when the envelope was downloaded or validated, only gossip and API record its arrival
-        if (source !== PayloadEnvelopeInputSource.gossip && source !== PayloadEnvelopeInputSource.api) {
+      // Other sources record when the envelope was downloaded or validated, only gossip and API record its arrival.
+      // A peer can trigger a download before payload due, so it is no excuse if the PTC voted the payload absent
+      const arrivalKnown = source === PayloadEnvelopeInputSource.gossip || source === PayloadEnvelopeInputSource.api;
+      if (seenSec < payloadDueSec && (arrivalKnown || ptcQuorum?.payloadPresent !== false)) {
+        if (!arrivalKnown) {
           metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.unknownArrival});
           logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
           return;
         }
-        // An invalid payload is charged within its slot, so a later offense may be recorded already
+        // An invalid payload is charged within its slot, so a later offense may be recorded already. A payload
+        // that was not imported may still turn out invalid
         const ban = this.bans.get(builderIndex);
-        if (ban !== undefined && slot > ban.lastOffenseSlot) {
+        if (ban !== undefined && slot > ban.lastOffenseSlot && forkChoice.hasPayloadHexUnsafe(block.blockRoot)) {
           ban.offenses = 0;
         }
         metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.delivered});
@@ -225,8 +233,15 @@ export class BuilderCircuitBreaker {
       }
     }
 
-    // An honest builder may withhold the payload of a block that was late or not the head
-    if (!block.timeliness || !block.importedTimely || forkChoice.isProposerEquivocation(block)) {
+    // An honest builder may withhold the payload of a block that was late or not the head. A conflicting block
+    // that is not in fork choice is still a reason to withhold, the beacon node refuses to publish the envelope
+    if (
+      !block.timeliness ||
+      !block.importedTimely ||
+      forkChoice.isProposerEquivocation(block) ||
+      seenBlockProposers.isEquivocating(slot, block.proposerIndex) ||
+      opPool.hasSeenProposerSlashing(block.proposerIndex)
+    ) {
       metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.lateBlock});
       logger.debug("Builder not charged for missing payload, block was late", logCtx);
       return;
@@ -320,9 +335,10 @@ export class BuilderCircuitBreaker {
 
   private prune(clockSlot: Slot): void {
     for (const [builderIndex, ban] of this.bans) {
+      // An offense of the previous slot is only charged now and still counts on if it is within maxBanSlots
       if (
         ban.bannedUntilSlot <= clockSlot &&
-        (ban.offenses === 0 || clockSlot - ban.bannedUntilSlot >= this.maxBanSlots)
+        (ban.offenses === 0 || clockSlot - ban.bannedUntilSlot > this.maxBanSlots)
       ) {
         this.bans.delete(builderIndex);
       }

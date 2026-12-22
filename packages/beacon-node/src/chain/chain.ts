@@ -535,6 +535,8 @@ export class BeaconChain implements IBeaconChain {
         seenPayloadEnvelopeInputCache: this.seenPayloadEnvelopeInputCache,
         executionPayloadBidPool: this.executionPayloadBidPool,
         seenExecutionPayloadBids: this.seenExecutionPayloadBids,
+        seenBlockProposers: this.seenBlockProposers,
+        opPool: this.opPool,
         logger,
         metrics,
       }
