@@ -352,7 +352,8 @@ pub const MAX_ANCHOR_ANCESTORS = 7;
 /// Owned by the store once returned from `StateProvider`.
 pub const JustifiedBalances = struct {
     effective_balance_increments: []u16,
-    /// Validators active in the state's current epoch and not slashed.
+    /// The unslashed spec `get_fork_choice_indices`: validators active in the state's current
+    /// epoch, from Izar its core.
     active_unslashed: std.bit_set.Dynamic,
 
     pub const empty: JustifiedBalances = .{ .effective_balance_increments = &.{}, .active_unslashed = .{} };
@@ -399,7 +400,8 @@ const CheckpointUpdate = struct {
 /// What the fast confirmation rule reads from one beacon state (spec `balance_source`).
 pub const BalanceSource = struct {
     effective_balance_increments: []u16,
-    /// Validators active in the state's current epoch.
+    /// Spec `get_fork_choice_indices`: the validators active in the state's current epoch, from
+    /// Izar its core.
     active: std.bit_set.Dynamic,
     slashed: std.bit_set.Dynamic,
 

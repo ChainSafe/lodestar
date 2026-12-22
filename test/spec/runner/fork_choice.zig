@@ -35,7 +35,7 @@ const loadSszValue = test_case.loadSszSnappyValue;
 const Root = [32]u8;
 const BYTES_PER_BLOB = constants.BYTES_PER_FIELD_ELEMENT * preset.FIELD_ELEMENTS_PER_BLOB;
 
-/// Handlers of the `fork_choice` runner found in the v1.7.0-beta.4 vectors.
+/// Handlers of the `fork_choice` runner found in the v1.7.0 vectors, plus Izar's `payload_boost`.
 pub const Handler = enum {
     deposit_with_reorg,
     ex_ante,
