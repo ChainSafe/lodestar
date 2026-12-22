@@ -8,6 +8,12 @@ import {pruneBySlot} from "./utils.js";
  */
 const SLOTS_RETAINED = 2;
 
+/**
+ * Bids kept per slot and parent. Only the best one is selected, the others are fallbacks if its builder gets
+ * banned. Bounds the pool, which else grows with the number of builders.
+ */
+const MAX_BIDS_PER_PARENT = 16;
+
 type BlockRootHex = string;
 type BlockHashHex = string;
 
@@ -71,6 +77,20 @@ export class ExecutionPayloadBidPool {
     }
 
     bidByBuilder.set(builderIndex, {signedBid: bid, receivedMs});
+    if (bidByBuilder.size > MAX_BIDS_PER_PARENT) {
+      let lowestBuilder = builderIndex;
+      let lowestValue = value;
+      for (const [index, {signedBid}] of bidByBuilder) {
+        if (signedBid.message.value < lowestValue) {
+          lowestBuilder = index;
+          lowestValue = signedBid.message.value;
+        }
+      }
+      bidByBuilder.delete(lowestBuilder);
+      if (lowestBuilder === builderIndex) {
+        return InsertOutcome.NotBetterThan;
+      }
+    }
     return InsertOutcome.NewData;
   }
 

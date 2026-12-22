@@ -42,6 +42,21 @@ describe("ExecutionPayloadBidPool", () => {
     ).toBe(15);
   });
 
+  it("keeps the highest bids of a parent once more builders bid than it retains", () => {
+    const retained = 16;
+    for (let builderIndex = 0; builderIndex <= retained; builderIndex++) {
+      expect(pool.add(bid(builderIndex, 10 + builderIndex), 0)).toBe(InsertOutcome.NewData);
+    }
+    expect(pool.size).toBe(retained);
+    expect(bestBuilder()).toBe(retained);
+    expect(bestBuilder((index) => index === 0)).toBeUndefined();
+    expect(bestBuilder((index) => index === 1)).toBe(1);
+
+    expect(pool.add(bid(100, 5), 0)).toBe(InsertOutcome.NotBetterThan);
+    expect(pool.size).toBe(retained);
+    expect(bestBuilder((index) => index === 100)).toBeUndefined();
+  });
+
   it("returns the earliest received of equal bids", () => {
     pool.add(bid(1, 10), 200);
     pool.add(bid(2, 10), 100);
