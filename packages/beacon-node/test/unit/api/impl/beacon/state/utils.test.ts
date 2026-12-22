@@ -42,6 +42,12 @@ describe("beacon state api utils", () => {
           state
         ).valid
       ).toBe(false);
+      // "validator pubkey from a later state"
+      const earlierState = new BeaconStateView(
+        generateCachedAltairState({validators: state.cachedState.validators.getAllReadonlyValues().slice(0, -1)})
+      );
+      const laterPubkey = state.getValidator(earlierState.validatorCount).pubkey;
+      expect(getStateValidatorIndex(laterPubkey, earlierState)).toMatchObject({valid: false, code: 404});
     });
 
     it("should return valid: true on validator indices / pubkeys in the state", () => {
