@@ -59,7 +59,8 @@ function createIzarState() {
   return value;
 }
 
-// 0-59 the core, 60-63 the orbit drawn from 5 candidates, 64 and 65 outside the attesting set
+// 0-59 the core, 60-63 the orbit drawn from 5 candidates, 64 and 65 outside the attesting set.
+// The slashed orbit validator 62 pays the flag penalties of the core.
 function createRewardsState(epoch: number): izar.BeaconState {
   const value = createIzarState();
   value.slot = computeStartSlotAtEpoch(epoch) + 3;
@@ -72,7 +73,7 @@ function createRewardsState(epoch: number): izar.BeaconState {
   }));
   value.validators[4].effectiveBalance = 2048_000_000_000;
   value.validators[4].maxEffectiveBalance = 2048_000_000_000;
-  for (const index of [2, 65]) value.validators[index].slashed = true;
+  for (const index of [2, 62, 65]) value.validators[index].slashed = true;
   value.balances = value.validators.map(({effectiveBalance}) => effectiveBalance);
   value.inactivityScores = value.validators.map(() => 1000);
   value.currentEpochParticipation = value.validators.map(() => 0);
@@ -199,6 +200,7 @@ describe("Izar native state view", () => {
     expect(rewardOf(60)).toMatchObject({head: 281351, inactivity: 0, source: 286001, target: 491706});
     expect(rewardOf(61)).toMatchObject({head: 0, inactivity: -471115, source: 286001, target: -511858});
     expect(rewardOf(63)).toMatchObject({head: 0, inactivity: -471115, source: -295302, target: -511858});
+    expect(rewardOf(62)).toMatchObject({head: 0, inactivity: -471115, source: -236242, target: -409487});
     expect(rewardOf(65)).toMatchObject({head: 0, inactivity: -471115, source: -236242, target: -409487});
   });
 
@@ -211,6 +213,7 @@ describe("Izar native state view", () => {
     expect(rewardOf(0)).toMatchObject({head: 0, inactivity: -478744, source: -236242, target: -409487});
     expect(rewardOf(61)).toMatchObject({head: 0, inactivity: -478744, source: 0, target: -511858});
     expect(rewardOf(63)).toMatchObject({head: 0, inactivity: -478744, source: -295302, target: -511858});
+    expect(rewardOf(62)).toMatchObject({head: 0, inactivity: -478744, source: -236242, target: -409487});
   });
 
   it("reports no ideal rewards for an epoch without an attesting set", () => {
@@ -219,7 +222,7 @@ describe("Izar native state view", () => {
     value.attestingSets[2 % ATTESTING_SET_EPOCHS] = {core: [], epoch: 2, orbit: [], orbitCandidateCount: 0};
     const {idealRewards, reportedIndices} = expectRewardsOfEpochTransition(value);
 
-    expect(reportedIndices).toEqual([2, 65]);
+    expect(reportedIndices).toEqual([2, 62, 65]);
     expect(idealRewards.filter(({head, source, target}) => head + source + target > 0)).toEqual([]);
   });
 

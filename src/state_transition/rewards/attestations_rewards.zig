@@ -45,8 +45,8 @@ const AttestationsPenalty = struct {
 /// Returns caller-owned rewards. Filters must be sorted ascending; null selects all,
 /// while an empty slice selects none. Serialize with other EpochTransitionCache borrowers.
 /// From Izar the ideal rewards are those of a core validator, and zero for an epoch without an
-/// attesting set such as the one before the fork. The flag rewards and penalties of an orbit
-/// validator are scaled, see `izarFlagDeltas`.
+/// attesting set such as the one before the fork. The flag rewards and penalties of an unslashed
+/// orbit validator are scaled, see `izarFlagDeltas`.
 pub fn computeAttestationsRewards(
     allocator: std.mem.Allocator,
     io: std.Io,
