@@ -13,7 +13,7 @@ const Router = @import("../router.zig").Router;
 const RequestOptions = ReqResp.RequestOptions;
 const RequestState = @import("RequestState.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const ResponseBudget = @import("response_budget.zig").Budget;
 
 const Event = ReqResp.Event;

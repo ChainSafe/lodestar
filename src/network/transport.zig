@@ -66,16 +66,8 @@ pub const Transport = struct {
         scratch: SocketPair.ReceiveScratch,
     };
 
-    /// Configured QUIC windows and packet batches, excluding native overhead.
-    pub const MemoryPlan = struct {
-        engine: Engine.MemoryPlan,
-        ready_batch_datagrams: u8 = constants.send_batch_max,
-        ready_batch_storage_bytes: u64 = @sizeOf(SendBatch),
-        receive_batch_storage_bytes: u64 = @sizeOf(ReceiveBatch),
-    };
-
     pub const AdvanceError = SocketPair.DatagramError;
-    pub const DialError = SocketPair.SendError || Engine.DialError || error{ DestinationUnreachable, MissingPeerId, SourceUnavailable };
+    pub const DialError = SocketPair.SendError || Engine.DialError || error{ DestinationUnreachable, SourceUnavailable };
 
     pub const Progress = struct {
         now: Engine.Now,
@@ -87,10 +79,6 @@ pub const Transport = struct {
         send_calls: u32 = 0,
         receive_errors: u32 = 0,
         send_failures: u32 = 0,
-        events: usize = 0,
-        events_pending: bool = false,
-        /// A flush stopped at a burst or turn budget, so connections still have output.
-        backlog: bool = false,
     };
 
     pub const Counters = struct {
@@ -153,20 +141,6 @@ pub const Transport = struct {
         return .{ .address = self.sockets.localAddress(), .peer = self.engine.localPeerId() };
     }
 
-    pub fn memoryPlan(self: *const Transport) MemoryPlan {
-        return .{ .engine = self.engine.memoryPlan() };
-    }
-
-    pub fn dial(
-        self: *Transport,
-        io: std.Io,
-        target: *const multiaddr.Multiaddr,
-        now: Engine.Now,
-    ) DialError!Engine.ConnectionHandle {
-        const expected = target.peer orelse return error.MissingPeerId;
-        return self.dialPeer(io, target.address, expected, now);
-    }
-
     /// Produces the first flight before returning. Local pressure drops it for QUIC loss recovery;
     /// other send failures are dial errors. The connection keeps the source address the kernel
     /// routes `peer` from now.
@@ -190,7 +164,7 @@ pub const Transport = struct {
         var result = Progress{ .now = now };
         var keyed = now;
         var transmits = self.engine.transmitIteratorFor(handle, self.work_limits.burst_per_connection);
-        defer _ = transmits.finish(keyClock(io, keyed));
+        defer transmits.finish(keyClock(io, keyed));
         if (self.sendTransmits(io, &transmits, &keyed, &result)) |err| {
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
         }
@@ -244,7 +218,7 @@ pub const Transport = struct {
         // The latest clock read that keyed a timer.
         var keyed = now;
         var transmits = self.engine.transmitIterator(self.work_limits.burst_per_connection);
-        defer result.backlog = transmits.finish(keyClock(io, keyed));
+        defer transmits.finish(keyClock(io, keyed));
         if (self.sendTransmits(io, &transmits, &keyed, result)) |err| if (err == error.Canceled) return error.Canceled;
     }
 

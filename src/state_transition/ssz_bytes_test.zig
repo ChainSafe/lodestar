@@ -38,5 +38,5 @@ test "truncated state identifies the slot field and required size" {
     const prefix: [48]u8 = @splat(0);
     try testing.expectError(error.InvalidSize, getLastProcessedSlotFromStateBytes(&prefix, &diagnostics));
     var buf: [128]u8 = undefined;
-    try testing.expectEqualStrings("InvalidSize field=latest_block_header.slot minimum_bytes=72 actual_bytes=48", try std.fmt.bufPrint(&buf, "{f}", .{&diagnostics.detail.?}));
+    try testing.expectEqualStrings("InvalidSize field=latest_block_header.slot minimum_bytes=72 actual_bytes=48", try std.mem.print(&buf, "{f}", .{&diagnostics.detail.?}));
 }

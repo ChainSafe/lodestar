@@ -7,7 +7,7 @@ const Server = @import("Server.zig");
 const admission = @import("admission.zig");
 const quotas = @import("quotas.zig");
 const constants = @import("constants.zig");
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const types = @import("../types.zig");
 const Engine = @import("../quic/Engine.zig");
 const Handle = types.ConnectionHandle;
@@ -65,7 +65,7 @@ limiter: admission.Limiter,
 scope: std.meta.Tag(admission.Key),
 slots_per_connection: u8,
 connection_cursors: []ConnectionCursor,
-ready: index_list.List = .{},
+ready: index_list.LinkedList(ConnectionCursor, .ready_link) = .{},
 pending: bool = false,
 
 pub fn init(allocator: std.mem.Allocator, options: quotas.Options, connections: u16, protocols: Protocol.Set, slots_per_connection: u8, scope: std.meta.Tag(admission.Key)) admission.InitError!InboundAdmission {
@@ -197,8 +197,8 @@ pub fn settle(self: *InboundAdmission, slots: []Server, index: u16) void {
     if (waiting and cursor.ready_mask & bit == 0 and slot.admission.wait == .none) self.pending = true;
     if (waiting) cursor.ready_mask |= bit else cursor.ready_mask &= ~bit;
     const linked = cursor.ready_link.linked;
-    if (cursor.ready_mask != 0 and !linked) self.ready.append(self.connection_cursors, "ready_link", conn);
-    if (cursor.ready_mask == 0 and linked) self.ready.remove(self.connection_cursors, "ready_link", conn);
+    if (cursor.ready_mask != 0 and !linked) self.ready.append(self.connection_cursors, conn);
+    if (cursor.ready_mask == 0 and linked) self.ready.remove(self.connection_cursors, conn);
 }
 
 /// One admission attempt per connection. A connection that was
@@ -225,8 +225,8 @@ pub fn promoteReady(self: *InboundAdmission, owner: *ReqResp, now: Now) void {
             // The connection's other `.ready` slots wait for the next round.
             if (cursor.ready_mask != 0) {
                 self.pending = true;
-                list.remove(self.connection_cursors, "ready_link", conn);
-                list.append(self.connection_cursors, "ready_link", conn);
+                list.remove(self.connection_cursors, conn);
+                list.append(self.connection_cursors, conn);
             }
         }
     }

@@ -62,14 +62,18 @@ export function assertUniqueItems(array: unknown[] | undefined, message: string)
     return;
   }
 
-  const duplicateItems = array.reduce((partialDuplicateItems: unknown[], item, index) => {
-    if (array.indexOf(item) !== index && !partialDuplicateItems.includes(item)) {
-      return partialDuplicateItems.concat(item);
+  // Single pass, arrays such as validator ids can contain thousands of items
+  const seenItems = new Set<unknown>();
+  const duplicateItems = new Set<unknown>();
+  for (const item of array) {
+    if (seenItems.has(item)) {
+      duplicateItems.add(item);
+    } else {
+      seenItems.add(item);
     }
-    return partialDuplicateItems;
-  }, []);
+  }
 
-  if (duplicateItems.length) {
-    throw new ApiError(400, `${message}: ${duplicateItems.join(", ")}`);
+  if (duplicateItems.size > 0) {
+    throw new ApiError(400, `${message}: ${Array.from(duplicateItems).join(", ")}`);
   }
 }

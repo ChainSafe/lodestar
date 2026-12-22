@@ -11,7 +11,6 @@ pub const capacity_max: usize = 256;
 
 entries: []?Entry,
 next_generation: u64 = 1,
-next_deadline_ms: ?u64 = null,
 
 pub const InitError = std.mem.Allocator.Error || error{InvalidCapacity};
 
@@ -75,7 +74,7 @@ const Expected = union(enum) {
     talk_response,
 };
 
-const Entry = struct {
+pub const Entry = struct {
     generation: u64,
     peer: types.Endpoint,
     request_id: message.RequestId,
@@ -87,6 +86,11 @@ const Entry = struct {
     handshake_attempted: bool = false,
     source: Source,
     remote_record: enr.Record,
+
+    pub fn requestBytes(self: *const Entry) []const u8 {
+        std.debug.assert(self.request_length <= self.request.len);
+        return self.request[0..self.request_length];
+    }
 };
 
 const ActiveCalls = @This();
@@ -145,32 +149,11 @@ pub fn begin(
     @memcpy(entry.request[0..request_bytes.len], request_bytes);
     self.entries[index] = entry;
     self.next_generation = generation + 1;
-    self.next_deadline_ms = @min(self.next_deadline_ms orelse deadline_ms, deadline_ms);
     return .{ .index = @intCast(index), .generation = generation };
-}
-
-pub fn remoteRecord(self: *const ActiveCalls, handle: Handle) ?*const enr.Record {
-    const entry = self.get(handle) orelse return null;
-    return &entry.remote_record;
-}
-
-pub fn source(self: *const ActiveCalls, handle: Handle) ?Source {
-    const entry = self.get(handle) orelse return null;
-    return entry.source;
 }
 
 pub fn isFull(self: *const ActiveCalls) bool {
     return self.availableIndex() == error.TableFull;
-}
-
-pub fn requestBytes(self: *const ActiveCalls, handle: Handle) ?[]const u8 {
-    const entry = self.get(handle) orelse return null;
-    return entry.request[0..entry.request_length];
-}
-
-pub fn endpoint(self: *const ActiveCalls, handle: Handle) ?types.Endpoint {
-    const entry = self.get(handle) orelse return null;
-    return entry.peer;
 }
 
 pub fn isPeerBusy(self: *const ActiveCalls, node_id: *const types.NodeId) bool {
@@ -182,16 +165,12 @@ pub fn isPeerBusy(self: *const ActiveCalls, node_id: *const types.NodeId) bool {
 }
 
 pub fn nextDeadlineMs(self: *const ActiveCalls) ?u64 {
-    return self.next_deadline_ms;
-}
-
-fn refreshDeadline(self: *ActiveCalls) void {
     var next: ?u64 = null;
     for (self.entries) |slot| {
         const entry = slot orelse continue;
         next = @min(next orelse entry.deadline_ms, entry.deadline_ms);
     }
-    self.next_deadline_ms = next;
+    return next;
 }
 
 /// Records the nonce the packet carried. A WHOAREYOU is matched back to its call by that nonce.
@@ -204,21 +183,6 @@ pub fn markSent(
     entry.sent_nonce = sent_nonce.*;
 }
 
-/// Finds the live call whose packet carried `nonce` without consuming its handshake attempt.
-/// Returns null when no live call matches.
-pub fn matchChallenge(
-    self: *const ActiveCalls,
-    address: types.Address,
-    nonce: *const [constants.nonce_size]u8,
-    now_ms: u64,
-) Error!?Handle {
-    const index = self.findNonce(address, nonce) orelse return null;
-    const entry = &self.entries[index].?;
-    if (now_ms >= entry.deadline_ms) return null;
-    if (entry.handshake_attempted) return error.HandshakeAttempted;
-    return .{ .index = @intCast(index), .generation = entry.generation };
-}
-
 /// Claims the live call whose packet carried `nonce` for one handshake attempt and extends its
 /// deadline to `deadline_ms`. Returns null when no live call matches.
 pub fn acceptChallenge(
@@ -228,12 +192,13 @@ pub fn acceptChallenge(
     now_ms: u64,
     deadline_ms: u64,
 ) Error!?Handle {
-    const handle = (try self.matchChallenge(address, nonce, now_ms)) orelse return null;
-    const entry = &self.entries[handle.index].?;
+    const index = self.findNonce(address, nonce) orelse return null;
+    const entry = &self.entries[index].?;
+    if (now_ms >= entry.deadline_ms) return null;
+    if (entry.handshake_attempted) return error.HandshakeAttempted;
     entry.handshake_attempted = true;
     entry.deadline_ms = deadline_ms;
-    self.refreshDeadline();
-    return handle;
+    return .{ .index = @intCast(index), .generation = entry.generation };
 }
 
 /// Runs every check that can fail without touching state, so callers can validate NODES
@@ -304,14 +269,12 @@ fn hasSeenNonce(state: *const NodesState, nonce: *const [constants.nonce_size]u8
 pub fn cancel(self: *ActiveCalls, handle: Handle) bool {
     if (self.get(handle) == null) return false;
     self.entries[handle.index] = null;
-    self.refreshDeadline();
     return true;
 }
 
 /// Removes calls past their deadline, at most `out.len` per invocation. The rest wait for the
 /// next tick.
 pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
-    if (now_ms < (self.next_deadline_ms orelse return 0)) return 0;
     var expired_count: usize = 0;
     for (self.entries, 0..) |*slot, index| {
         if (expired_count == out.len) break;
@@ -327,16 +290,7 @@ pub fn expire(self: *ActiveCalls, now_ms: u64, out: []Expired) usize {
         expired_count += 1;
         slot.* = null;
     }
-    self.refreshDeadline();
     return expired_count;
-}
-
-pub fn count(self: *const ActiveCalls) usize {
-    var result: usize = 0;
-    for (self.entries) |entry| if (entry != null) {
-        result += 1;
-    };
-    return result;
 }
 
 fn acceptNodes(
@@ -374,14 +328,12 @@ fn acceptNodes(
     };
     if (terminal) {
         self.entries[handle.index] = null;
-        self.refreshDeadline();
     }
     return result;
 }
 
 fn complete(self: *ActiveCalls, handle: Handle, response: Response) Matched {
     self.entries[handle.index] = null;
-    self.refreshDeadline();
     return .{
         .handle = handle,
         .response = response,
@@ -394,7 +346,8 @@ fn availableIndex(self: *const ActiveCalls) Error!usize {
     return error.TableFull;
 }
 
-fn get(self: *const ActiveCalls, handle: Handle) ?*const Entry {
+/// The entry is valid until the call completes, expires or is cancelled.
+pub fn get(self: *const ActiveCalls, handle: Handle) ?*const Entry {
     const index: usize = handle.index;
     if (index >= self.entries.len) return null;
     const entry = if (self.entries[index]) |*value| value else return null;
@@ -468,7 +421,7 @@ fn validateNodesHeader(state: *const NodesState, total_value: u64) Error!u8 {
 
 comptime {
     std.debug.assert(@sizeOf(Entry) <= 2_752);
-    std.debug.assert(@sizeOf(ActiveCalls) <= 48);
+    std.debug.assert(@sizeOf(ActiveCalls) <= 24);
 }
 
 test {

@@ -13,6 +13,7 @@
 //!   Undelivered events keep their payload borrows until delivery.
 const time = @import("../time.zig");
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const codec = @import("codec.zig");
 const constants = @import("constants.zig");
 const request_policy = @import("request_policy.zig");
@@ -29,7 +30,7 @@ const types = @import("../types.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const ReceiveLayout = @import("ReceiveLayout.zig");
 const ServingPool = @import("ServingPool.zig");
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const DeadlineHeap = @import("../deadline_heap.zig").DeadlineHeap;
 const route_invariant = @import("route_invariant.zig");
 
@@ -149,14 +150,14 @@ serving: ?ServingPool,
 /// `outbound.len + i`, which belongs to connection index `i / slots_per_connection`.
 links: []SlotLinks,
 /// Running slots whose next advance can progress without a new stream event.
-ready: index_list.List = .{},
+ready: index_list.LinkedList(SlotLinks, .ready) = .{},
 /// Slots with a pending notification or an undelivered terminal.
-deliver: index_list.List = .{},
+deliver: index_list.LinkedList(SlotLinks, .event) = .{},
 /// Running slots keyed on their deadline, or on their admission eligibility while waiting
 /// for their start or tokens.
 deadlines: DeadlineHeap,
 /// Per connection index, its occupied outbound slots.
-outbound_by_connection: []index_list.List,
+outbound_by_connection: []OutboundList,
 /// Slots taken from a list or the heap by pump. An idle owner visits none.
 visits: u64 = 0,
 policy: request_policy.Policy,
@@ -165,8 +166,7 @@ request_fork: config.ForkSeq,
 last_pump_ms: u64 = 0,
 protocol_counters: [Protocol.count]metrics.ProtocolCounters = @splat(.{}),
 outgoing_error_reasons: [metrics.error_reason_count]u64 = @splat(0),
-forks: [64]ForkEntry = undefined,
-fork_count: u8 = 0,
+forks: BoundedArray(ForkEntry, 64) = .{},
 
 /// Occupied request slots and their undelivered events, inbound slots by phase, and serving
 /// resources held or retiring.
@@ -268,7 +268,7 @@ pub fn init(allocator: std.mem.Allocator, options: Options) InitError!ReqResp {
     @memset(links, .{});
     var deadlines = try DeadlineHeap.init(allocator, @intCast(links.len));
     errdefer deadlines.deinit(allocator);
-    const outbound_by_connection = try allocator.alloc(index_list.List, options.connections);
+    const outbound_by_connection = try allocator.alloc(OutboundList, options.connections);
     errdefer allocator.free(outbound_by_connection);
     @memset(outbound_by_connection, .{});
 
@@ -297,9 +297,8 @@ pub fn init(allocator: std.mem.Allocator, options: Options) InitError!ReqResp {
         .policy = policy,
         .admission = admission,
         .request_fork = options.request_fork,
-        .fork_count = @intCast(options.forks.len),
     };
-    @memcpy(result.forks[0..options.forks.len], options.forks);
+    result.forks.appendSlice(options.forks);
     return result;
 }
 
@@ -390,7 +389,7 @@ pub fn request(
         .protocol_chunks_max = request_ceiling,
         .chunks_max = chunks_max,
     }, now);
-    self.outbound_by_connection[conn.index].append(self.outbound, "conn_link", index);
+    self.outbound_by_connection[conn.index].append(self.outbound, index);
     self.protocol_counters[@backingInt(which)].outgoing +|= 1;
     std.log.scoped(.network_reqresp).debug("request_started direction=outbound request={d}:{d} connection={d}:{d} stream={d} method={s} bytes={d} max_chunks={d}", .{ index, slot.request.generation, conn.index, conn.generation, stream.id, @tagName(which), request_ssz.len, chunks_max });
     self.settle(index);
@@ -630,7 +629,7 @@ pub fn memoryPlan(self: *const ReqResp) MemoryPlan {
 
 fn schedulerBytes(self: *const ReqResp) usize {
     return self.admission.schedulerBytes() + self.links.len * @sizeOf(SlotLinks) +
-        self.deadlines.entries.len * (@sizeOf(DeadlineHeap.Entry) + @sizeOf(u32)) + self.outbound_by_connection.len * @sizeOf(index_list.List);
+        self.deadlines.entries.len * (@sizeOf(DeadlineHeap.Entry) + @sizeOf(u32)) + self.outbound_by_connection.len * @sizeOf(OutboundList);
 }
 
 /// Zero capacity suppresses event-only work. Reads list lengths and the heap top only.
@@ -662,7 +661,7 @@ pub fn markReady(self: *ReqResp, direction: types.Direction, index: u16) void {
 
 fn markId(self: *ReqResp, id: u32) void {
     assert(self.recordOf(id).running());
-    _ = self.ready.insert(self.links, "ready", id);
+    _ = self.ready.insert(self.links, id);
 }
 
 fn recordOf(self: *const ReqResp, id: u32) *RequestState {
@@ -692,9 +691,9 @@ fn settle(self: *ReqResp, id: u32) void {
     const links = &self.links[id];
     const record = self.recordOf(id);
     const wanted = record.deliverable();
-    if (wanted and !links.event.linked) self.deliver.append(self.links, "event", id);
-    if (!wanted and links.event.linked) self.deliver.remove(self.links, "event", id);
-    if (!record.running() and links.ready.linked) self.ready.remove(self.links, "ready", id);
+    if (wanted and !links.event.linked) self.deliver.append(self.links, id);
+    if (!wanted and links.event.linked) self.deliver.remove(self.links, id);
+    if (!record.running() and links.ready.linked) self.ready.remove(self.links, id);
     if (self.deadlineOf(id)) |key| self.deadlines.set(id, key) else self.deadlines.clear(id);
     if (id >= self.outbound.len) self.admission.settle(self.inbound, @intCast(id - self.outbound.len));
 }
@@ -837,7 +836,7 @@ fn advance(self: *ReqResp, engine: *Engine, router: *Router, now: Now) bool {
         const id: u32 = due orelse ready: {
             if (marked == 0) break;
             marked -= 1;
-            break :ready self.ready.pop(self.links, "ready").?;
+            break :ready self.ready.pop(self.links).?;
         };
         self.visits +|= 1;
         if (due != null and id >= self.outbound.len) {
@@ -854,7 +853,7 @@ fn advance(self: *ReqResp, engine: *Engine, router: *Router, now: Now) bool {
             // earlier in this pump and is on `ready` from a mark made before it.
             assert(marked > 0);
             marked -= 1;
-            self.ready.remove(self.links, "ready", id);
+            self.ready.remove(self.links, id);
         }
         if (id < self.outbound.len) {
             self.outbound[id].advance(self, engine, router, @intCast(id), now);
@@ -874,7 +873,7 @@ fn drain(self: *ReqResp, now: Now, events: []Event) usize {
     var count: usize = 0;
     for (0..queued) |_| {
         if (count == events.len) break;
-        const id = list.pop(self.links, "event").?;
+        const id = list.pop(self.links).?;
         self.visits +|= 1;
         if (id < self.outbound.len) {
             events[count] = self.outbound[id].request.deliver().?;
@@ -894,7 +893,7 @@ fn retire(self: *ReqResp, id: u32) void {
     assert(!self.recordOf(id).occupied());
     if (id < self.outbound.len) {
         const slot = &self.outbound[id];
-        self.outbound_by_connection[slot.request.conn.index].remove(self.outbound, "conn_link", id);
+        self.outbound_by_connection[slot.request.conn.index].remove(self.outbound, id);
         self.outbound_release_revision += 1;
     } else {
         const slot = &self.inbound[id - self.outbound.len];
@@ -1052,11 +1051,13 @@ pub fn forkFor(
     self: *const ReqResp,
     digest: [constants.context_bytes_length]u8,
 ) ?config.ForkSeq {
-    for (self.forks[0..self.fork_count]) |entry| {
+    for (self.forks.constSlice()) |entry| {
         if (std.mem.eql(u8, &entry.digest, &digest)) return entry.fork;
     }
     return null;
 }
+
+const OutboundList = index_list.LinkedList(Client, .conn_link);
 
 const SlotLinks = struct {
     ready: index_list.Link = .{},

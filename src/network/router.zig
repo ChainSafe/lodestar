@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Negotiator = @import("negotiate.zig").Negotiator;
 const Engine = @import("quic/Engine.zig");
 const limits = @import("quic/limits.zig");
@@ -9,11 +10,9 @@ const meshsub = @import("gossipsub/protocol.zig");
 
 pub const Router = struct {
     negotiator: Negotiator,
-    supported: [capability.protocol_count]Negotiator.Protocol = undefined,
-    supported_count: u8 = 0,
+    supported: BoundedArray(Negotiator.Protocol, capability.protocol_count) = .{},
     active_capabilities: capability.Directional = .{ .receive = .{}, .request = .{} },
-    meshsub_candidates: [3]Negotiator.Protocol = undefined,
-    meshsub_count: u8 = 0,
+    meshsub_candidates: BoundedArray(Negotiator.Protocol, meshsub.versions.len) = .{},
     /// The negotiator's results that `pump` translates. A field rather than a local so
     /// ReleaseSafe does not fill it every turn.
     raw_outcomes: [outcomes_per_pump]Negotiator.Outcome = undefined,
@@ -76,30 +75,26 @@ pub const Router = struct {
     /// Applies to unselected proposals; accepted streams retain their protocol.
     pub fn setCapabilities(self: *Router, active: capability.Directional) void {
         self.active_capabilities = active;
-        self.supported_count = 0;
-        self.meshsub_count = 0;
+        self.supported.clear();
+        self.meshsub_candidates.clear();
         for (std.enums.values(reqresp.Protocol)) |which| {
             if (active.receive.contains(.{ .reqresp = which })) {
-                self.supported[self.supported_count] = descriptor(.{ .reqresp = which });
-                self.supported_count += 1;
+                self.supported.push(descriptor(.{ .reqresp = which }));
             }
         }
         for (meshsub.versions) |version| {
             const protocol: Protocol = .{ .meshsub = version };
             if (active.receive.contains(protocol)) {
-                self.supported[self.supported_count] = descriptor(protocol);
-                self.supported_count += 1;
+                self.supported.push(descriptor(protocol));
             }
             if (active.request.contains(protocol)) {
-                self.meshsub_candidates[self.meshsub_count] = descriptor(protocol);
-                self.meshsub_count += 1;
+                self.meshsub_candidates.push(descriptor(protocol));
             }
         }
         if (active.receive.contains(.identify)) {
-            self.supported[self.supported_count] = descriptor(.identify);
-            self.supported_count += 1;
+            self.supported.push(descriptor(.identify));
         }
-        std.debug.assert(self.supported_count == active.receive.bits.count());
+        std.debug.assert(self.supported.count == active.receive.bits.count());
     }
 
     pub fn capabilities(self: *const Router) capability.Directional {
@@ -143,8 +138,8 @@ pub const Router = struct {
         conn: Engine.ConnectionHandle,
         now: types.Now,
     ) Error!Engine.StreamHandle {
-        if (self.meshsub_count == 0) return error.ProtocolDisabled;
-        return self.negotiator.beginOutbound(engine, conn, self.meshsub_candidates[0..self.meshsub_count], now, .{});
+        if (self.meshsub_candidates.empty()) return error.ProtocolDisabled;
+        return self.negotiator.beginOutbound(engine, conn, self.meshsub_candidates.constSlice(), now, .{});
     }
 
     pub fn transportEvents(
@@ -180,7 +175,7 @@ pub const Router = struct {
     pub fn pump(self: *Router, engine: *Engine, now: types.Now, out: []Outcome) usize {
         std.debug.assert(out.len <= outcomes_per_pump);
         const raw = self.raw_outcomes[0..out.len];
-        const count = self.negotiator.pump(engine, now, self.supported[0..self.supported_count], raw);
+        const count = self.negotiator.pump(engine, now, self.supported.constSlice(), raw);
         for (raw[0..count], out[0..count]) |result, *outcome| {
             if (result.direction == .inbound and result.result == .failed) {
                 std.log.scoped(.network_quic).debug("inbound_negotiation_failed connection={d}:{d} stream={d} reason={s}", .{ result.stream.conn.index, result.stream.conn.generation, result.stream.id, @tagName(result.result.failed) });

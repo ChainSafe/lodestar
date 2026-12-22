@@ -893,10 +893,10 @@ test "engine blocked write marks the connection dirty after a flush" {
     }
     try std.testing.expect(attempts < 64);
     try pair.flush(&pair.client);
-    try std.testing.expect(pair.client.nextDirty() == null);
+    try std.testing.expect(pair.client.registry.nextDirty() == null);
 
     try std.testing.expectError(error.WouldBlock, pair.client.write(stream, &payload, false));
-    try std.testing.expect(pair.client.nextDirty() != null);
+    try std.testing.expect(pair.client.registry.nextDirty() != null);
 }
 
 test "engine write on a stopped stream marks the connection dirty when the window is exhausted" {
@@ -926,10 +926,10 @@ test "engine write on a stopped stream marks the connection dirty when the windo
     }
     try std.testing.expect(attempts < 64);
     try pair.flush(&pair.client);
-    try std.testing.expect(pair.client.nextDirty() == null);
+    try std.testing.expect(pair.client.registry.nextDirty() == null);
 
     try std.testing.expectError(error.StreamStopped, pair.client.write(stopped, payload[0..1], true));
-    try std.testing.expect(pair.client.nextDirty() != null);
+    try std.testing.expect(pair.client.registry.nextDirty() != null);
 }
 
 test "engine capacity on a stopped complete stream marks the connection dirty" {
@@ -959,8 +959,8 @@ test "engine capacity on a stopped complete stream marks the connection dirty" {
     try pair.flush(&pair.server);
     try pair.flush(&pair.client);
     try pair.flush(&pair.server);
-    try std.testing.expect(pair.server.nextDirty() == null);
+    try std.testing.expect(pair.server.registry.nextDirty() == null);
 
     try std.testing.expectError(error.StreamStopped, pair.server.streamCapacity(inbound));
-    try std.testing.expect(pair.server.nextDirty() != null);
+    try std.testing.expect(pair.server.registry.nextDirty() != null);
 }

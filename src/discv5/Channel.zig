@@ -28,8 +28,6 @@ const IdentityError = enr.Error || error{
     MissingIdentity,
 };
 
-pub const KnownIdentity = SessionStore.KnownIdentity;
-
 const sessionless_message: [28]u8 = @splat(0);
 
 pub const Sealed = struct {
@@ -63,8 +61,8 @@ pub const HandshakeArgs = struct {
 };
 
 pub const Scratch = struct {
-    packet_decode: packet.DecodeScratch = .{},
-    packet_decrypt: packet.DecryptScratch = .{},
+    associated_data: [constants.associated_data_size_max]u8 = undefined,
+    plaintext: [constants.ordinary_plaintext_size_max]u8 = undefined,
 };
 
 const Identity = struct {
@@ -81,7 +79,7 @@ pub fn init(
     local_record: enr.Record,
     config: SessionStore.Config,
 ) InitError!void {
-    const public_key = crypto.compressedPublicKey(&local_key);
+    const public_key = local_key.public_key.toCompressedSec1();
     if (!std.mem.eql(u8, &public_key, &local_record.public_key))
         return error.InvalidLocalRecord;
     try self.sessions.init(allocator, config);
@@ -98,7 +96,7 @@ pub fn deinit(self: *Channel, allocator: std.mem.Allocator) void {
 /// Replaces the local record with a newer one for the same key.
 pub fn updateLocalRecord(self: *Channel, record: *const enr.Record) Error!void {
     std.debug.assert(record.length <= record.bytes.len);
-    const public_key = crypto.compressedPublicKey(&self.local_key);
+    const public_key = self.local_key.public_key.toCompressedSec1();
     if (!std.mem.eql(u8, &public_key, &record.public_key)) return error.InvalidLocalRecord;
     if (!std.mem.eql(u8, &record.node_id, &self.local_record.node_id)) return error.InvalidLocalRecord;
     if (record.sequence <= self.local_record.sequence) return error.StaleLocalRecord;
@@ -116,13 +114,12 @@ pub fn requestCapacity(self: *const Channel, peer: types.Endpoint) usize {
 /// `plaintext`, zeros under a discarded random key, so the recipient must challenge.
 pub fn seal(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     plaintext: []const u8,
     random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
-    if (out.len < constants.ordinary_packet_overhead + plaintext.len) return error.BufferTooSmall;
     if (self.sessions.hasSession(peer))
         return self.sealEstablished(out, peer, plaintext, random, now_ms);
     var nonce: [constants.nonce_size]u8 = undefined;
@@ -139,13 +136,12 @@ pub fn seal(
 /// unauthenticated.
 pub fn sealEstablished(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     plaintext: []const u8,
     random: std.Random,
     now_ms: u64,
 ) Error!Sealed {
-    if (out.len < constants.ordinary_packet_overhead + plaintext.len) return error.BufferTooSmall;
     var nonce_tail: [8]u8 = undefined;
     random.bytes(&nonce_tail);
     var outbound = self.sessions.outbound(peer, &nonce_tail, now_ms) orelse
@@ -163,19 +159,9 @@ pub fn sealEstablished(
     );
 }
 
-/// Unmasks and structurally validates one datagram. Never proves sender identity; the result
-/// borrows `raw` and `scratch.packet_decode` until either is reused.
-pub fn decode(
-    self: *const Channel,
-    raw: []const u8,
-    scratch: *Scratch,
-) packet.Error!packet.Packet {
-    return packet.decode(raw, &self.local_record.node_id, &scratch.packet_decode);
-}
-
 /// Attempts ordinary session authentication on a decoded `.message` packet using the primary
 /// or alternate read key. A miss performs no handshake work and creates no challenge.
-/// Plaintext borrows `scratch.packet_decrypt` until the next decrypt; success refreshes the session.
+/// Plaintext borrows `scratch.plaintext` until the next decrypt; success refreshes the session.
 pub fn openOrdinary(
     self: *Channel,
     decoded: *const packet.Packet,
@@ -183,22 +169,21 @@ pub fn openOrdinary(
     now_ms: u64,
     scratch: *Scratch,
 ) ?Authenticated {
-    const ordinary = decoded.form.message;
-    const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
+    const peer: types.Endpoint = .{ .node_id = decoded.form.message, .address = from };
     const session = self.sessions.get(peer) orelse return null;
     const plaintext = packet.decrypt(
         decoded,
         &session.value.read_key,
-        &scratch.packet_decrypt,
+        &scratch.plaintext,
     ) catch retry: {
         const alternate_key = if (session.alternate_read_key) |*key| key else return null;
-        break :retry packet.decrypt(decoded, alternate_key, &scratch.packet_decrypt) catch return null;
+        break :retry packet.decrypt(decoded, alternate_key, &scratch.plaintext) catch return null;
     };
     const refreshed = self.sessions.refresh(peer, now_ms);
     std.debug.assert(refreshed);
     return .{
         .peer = peer,
-        .nonce = decoded.static_header.nonce,
+        .nonce = decoded.nonce,
         .plaintext = plaintext,
         .record = null,
     };
@@ -208,7 +193,7 @@ pub fn openOrdinary(
 /// Returns null when no live challenge exists for `peer`.
 pub fn resendChallenge(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     now_ms: u64,
 ) Error!?u16 {
@@ -223,15 +208,14 @@ pub fn resendChallenge(
 /// already be answering it and a resend creates no state.
 pub fn challenge(
     self: *Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     request_nonce: *const [constants.nonce_size]u8,
-    known: ?KnownIdentity,
+    known: ?SessionStore.KnownIdentity,
     random: std.Random,
     now_ms: u64,
 ) Error!u16 {
     if (try self.resendChallenge(out, peer, now_ms)) |len| return len;
-    if (out.len < constants.whoareyou_packet_size) return error.BufferTooSmall;
     var masking_iv: [constants.masking_iv_size]u8 = undefined;
     random.bytes(&masking_iv);
     var id_nonce: [constants.id_nonce_size]u8 = undefined;
@@ -250,7 +234,7 @@ pub fn challenge(
 
 /// Completes the local side of the handshake and installs the session. The local ENR is
 /// included when the challenger's `enr_sequence` is zero (unknown) or stale.
-pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sealed {
+pub fn answerChallenge(self: *Channel, out: *[constants.packet_size_max]u8, args: HandshakeArgs) Error!Sealed {
     const local_enr: []const u8 = if (args.enr_sequence == 0 or args.enr_sequence < self.local_record.sequence)
         self.local_record.slice()
     else
@@ -262,7 +246,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
     args.random.bytes(&ephemeral_secret);
     var ephemeral_key = try crypto.keyPairFromSecret(&ephemeral_secret);
     defer std.crypto.secureZero(u8, std.mem.asBytes(&ephemeral_key));
-    const ephemeral_public_key = crypto.compressedPublicKey(&ephemeral_key);
+    const ephemeral_public_key = ephemeral_key.public_key.toCompressedSec1();
     var keys = try handshake.deriveKeys(
         &ephemeral_key,
         args.remote_public_key,
@@ -308,7 +292,7 @@ pub fn answerChallenge(self: *Channel, out: []u8, args: HandshakeArgs) Error!Sea
 
 /// Verifies a decoded `.handshake` packet against `pending`, the live challenge for its sender,
 /// derives and installs the new session, and decrypts the carried request. Plaintext borrows
-/// `scratch.packet_decrypt` until the next decrypt.
+/// `scratch.plaintext` until the next decrypt.
 pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,
@@ -342,7 +326,7 @@ pub fn receiveHandshake(
         &pending.data,
     ) catch return .{ .rejected = .invalid_handshake };
     defer std.crypto.secureZero(u8, std.mem.asBytes(&keys));
-    const plaintext = packet.decrypt(decoded, &keys.initiator, &scratch.packet_decrypt) catch
+    const plaintext = packet.decrypt(decoded, &keys.initiator, &scratch.plaintext) catch
         return .{ .rejected = .invalid_handshake };
     pending.attempts_remaining = 0;
     var active = SessionStore.Session{
@@ -353,7 +337,7 @@ pub fn receiveHandshake(
     self.sessions.install(peer, &active, now_ms);
     return .{ .authenticated = .{
         .peer = peer,
-        .nonce = decoded.static_header.nonce,
+        .nonce = decoded.nonce,
         .plaintext = plaintext,
         .record = identity.update,
     } };
@@ -371,7 +355,7 @@ pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*Sessio
 
 fn encodeOrdinary(
     self: *const Channel,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     masking_iv: *const [constants.masking_iv_size]u8,
     nonce: *const [constants.nonce_size]u8,
@@ -390,7 +374,7 @@ fn encodeOrdinary(
 
 fn selectIdentity(
     encoded: ?[]const u8,
-    known: ?KnownIdentity,
+    known: ?SessionStore.KnownIdentity,
     expected_id: *const types.NodeId,
 ) IdentityError!Identity {
     if (encoded) |raw| {

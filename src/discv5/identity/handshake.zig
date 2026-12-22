@@ -66,7 +66,7 @@ pub fn verifyProof(
     recipient_id: *const types.NodeId,
 ) Error!void {
     const digest = proofDigest(challenge_data, ephemeral_public_key, recipient_id);
-    return crypto.verify(&digest, signature, static_public_key);
+    _ = try crypto.verify(&digest, signature, static_public_key);
 }
 
 fn proofDigest(

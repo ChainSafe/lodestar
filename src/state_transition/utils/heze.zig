@@ -106,7 +106,7 @@ pub fn isPqPubkeyRegisteredByOther(
     const positions = &(try positionsRc(fork, pq_registration_positions, state)).instance;
     const registrants = &epoch_cache.pubkey_cache.pq_registrants;
     const allocator = epoch_cache.allocator;
-    var candidates: std.ArrayListUnmanaged(u64) = .empty;
+    var candidates: std.ArrayList(u64) = .empty;
     defer candidates.deinit(allocator);
     {
         // A clear between adding the registrations and the lookup would hide this state's registrants
