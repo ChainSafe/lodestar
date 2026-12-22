@@ -31,7 +31,11 @@ pub fn step(transport: *Transport, io: std.Io, options: Options) Transport.Error
         .raw = .fromMilliseconds(@intCast(wait_ms)),
         .clock = .awake,
     } })) |packet| packet else |err| err;
-    return transport.advance(io, @max(before, Transport.monotonicMilliseconds(io)), input);
+    return transport.advance(io, @max(before, monotonicMilliseconds(io)), input);
+}
+
+pub fn monotonicMilliseconds(io: std.Io) u64 {
+    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
 test {

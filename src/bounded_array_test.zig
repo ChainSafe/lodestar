@@ -23,6 +23,15 @@ test "push fills up to capacity" {
     try testing.expectEqualSlices(u32, &.{ 10, 20, 30 }, a.slice());
 }
 
+test "appendSlice preserves the prefix and accepts an empty slice at capacity" {
+    var a: BoundedArray(u32, 3) = .{};
+    a.push(10);
+    a.appendSlice(&.{ 20, 30 });
+    a.appendSlice(&.{});
+    try testing.expect(a.full());
+    try testing.expectEqualSlices(u32, &.{ 10, 20, 30 }, a.constSlice());
+}
+
 test "pop returns elements in LIFO order" {
     var a: BoundedArray(u32, 3) = .{};
     a.push(10);

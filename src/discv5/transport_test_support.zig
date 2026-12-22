@@ -34,7 +34,6 @@ pub const Pair = struct {
         self.record_b = try enr.Record.initTrusted(&key_b, 1, self.transport_b.sockets.localAddress());
         const config = Engine.Config{
             .session_capacity = 4,
-            .challenge_capacity = 4,
             .call_capacity = 4,
             .call_timeout_ms = call_timeout_ms,
             .challenge_timeout_ms = 1_000,

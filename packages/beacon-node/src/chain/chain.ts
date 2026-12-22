@@ -1611,13 +1611,13 @@ export class BeaconChain implements IBeaconChain {
 
     const prevHead = this.forkChoice.getHead();
     try {
-      const {head, isHeadTimely, notReorgedReason} = this.forkChoice.updateAndGetHead({
+      const {head, notReorgedReason} = this.forkChoice.updateAndGetHead({
         mode: UpdateHeadOpt.GetProposerHead,
         msFromSlot,
         slot,
       });
 
-      if (isHeadTimely && notReorgedReason !== undefined) {
+      if (notReorgedReason !== undefined) {
         this.metrics?.forkChoice.notReorgedReason.inc({reason: notReorgedReason});
       }
       return head;

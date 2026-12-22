@@ -971,6 +971,10 @@ export function getValidatorApi(
 
       const parentBlock = chain.getProposerHead(slot);
       const {blockRoot: parentBlockRootHex, slot: parentSlot} = parentBlock;
+      if (slot <= parentSlot) {
+        throw new ApiError(400, `Requested slot ${slot} must be after parent slot ${parentSlot}`);
+      }
+
       const parentBlockRoot = fromHex(parentBlockRootHex);
       // An optimistic validator MUST NOT produce a block
       if (isOptimisticBlock(parentBlock)) {
@@ -1950,6 +1954,13 @@ export function getValidatorApi(
               committeeValidatorIndices
             );
             metrics?.opPool.aggregatedAttestationPool.apiInsertOutcome.inc({insertOutcome});
+
+            // Gossip does not deliver our own messages back to us, the votes only reach fork choice here
+            try {
+              chain.forkChoice.onAttestation(indexedAttestation, attDataRootHex);
+            } catch (e) {
+              logger.debug("Error adding api aggregate and proof to forkchoice", {slot}, e as Error);
+            }
 
             const sentPeers = await network.publishBeaconAggregateAndProof(signedAggregateAndProof);
             chain.validatorMonitor?.onPoolSubmitAggregatedAttestation(seenTimestampSec, indexedAttestation, sentPeers);

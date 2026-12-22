@@ -18,7 +18,7 @@ const SessionStore = @import("SessionStore.zig");
 const packet = @import("wire/packet.zig");
 const Admission = @import("Admission.zig");
 
-config: Config,
+call_timeout_ms: u64,
 ip_mode: types.Mode,
 channel: Channel,
 calls: ActiveCalls,
@@ -124,8 +124,6 @@ pub const Scratch = struct {
 
 pub const Config = struct {
     session_capacity: usize = 1_024,
-    /// Ceiling; storage is derived from the challenge admission rate and timeout.
-    challenge_capacity: usize = SessionStore.challenge_capacity_max,
     call_capacity: usize = 64,
     call_timeout_ms: u64 = 1_000,
     challenge_timeout_ms: u64 = 1_000,
@@ -146,10 +144,9 @@ pub fn init(
     seed: *const [std.Random.DefaultCsprng.secret_seed_length]u8,
 ) InitError!void {
     if (config.call_timeout_ms == 0) return error.InvalidTimeout;
-    // The clamp below would hide an oversized ceiling from the session store's own check.
-    if (config.challenge_capacity > SessionStore.challenge_capacity_max) return error.InvalidCapacity;
+    // Admission bounds how many challenges can be pending before the first one times out.
     const challenge_capacity: usize = @intCast(@min(
-        config.challenge_capacity,
+        SessionStore.challenge_capacity_max,
         Admission.global_quota.maximumDuring(config.challenge_timeout_ms),
     ));
     try self.channel.init(allocator, local_key, local_record, .{
@@ -177,7 +174,7 @@ pub fn init(
     self.revalidation = .{};
     self.lookup = null;
     self.ip_mode = config.ip_mode orelse .dual;
-    self.config = config;
+    self.call_timeout_ms = config.call_timeout_ms;
     self.csprng = .init(seed.*);
 }
 
@@ -221,7 +218,7 @@ pub fn startLookup(
     query_limit: ?u16,
 ) Error!usize {
     if (self.lookup != null) return error.LookupActive;
-    var seeds: [Lookup.result_max]RoutingTable.Node = undefined;
+    var seeds: [Lookup.result_max]*const RoutingTable.Node = undefined;
     const closest = self.routing.closest(&target, &seeds);
     if (closest.len == 0) return 0;
     var operation: Lookup = undefined;
@@ -248,15 +245,15 @@ pub fn cancelLookup(self: *Engine) ?LookupResult {
 }
 
 /// Emits the next due revalidation or lookup call into `out`, or the finished lookup summary.
-pub fn pollOutbound(self: *Engine, now_ms: u64, out: []u8) Error!?OutboundItem {
-    if (try self.revalidation.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
+pub fn pollOutbound(self: *Engine, now_ms: u64, out: *[constants.packet_size_max]u8) Error!?OutboundItem {
+    if (try self.revalidation.startNext(self, out, now_ms)) |call| {
         return .{ .call = call };
     }
     if (self.lookup) |*lookup| {
-        if (try lookup.startNext(self, out, self.randomRequestId(), now_ms)) |call| {
+        if (try lookup.startNext(self, out, now_ms)) |call| {
             return .{ .call = call };
         }
-        if (lookup.isFinished()) {
+        if (lookup.finish_reason != null) {
             const finished = lookup.result();
             self.lookup = null;
             return .{ .lookup_finished = finished };
@@ -273,7 +270,7 @@ pub fn startCall(
     remote_record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!StartResult {
     return self.startCallFrom(.direct, peer, remote_record, request, now_ms, out);
 }
@@ -285,11 +282,11 @@ pub fn startCallFrom(
     remote_record: *const enr.Record,
     request: *const message.Message,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!StartResult {
     if (!std.mem.eql(u8, &peer.node_id, &remote_record.node_id))
         return error.InvalidRemoteRecord;
-    const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
+    const deadline_ms = try deadline(now_ms, self.call_timeout_ms);
     const handle = self.calls.begin(
         source,
         peer,
@@ -309,7 +306,7 @@ pub fn startCallFrom(
         const cancelled = self.calls.cancel(handle);
         std.debug.assert(cancelled);
     }
-    const plaintext = self.calls.requestBytes(handle).?;
+    const plaintext = self.calls.get(handle).?.requestBytes();
     const sealed = try self.channel.seal(out, peer, plaintext, self.csprng.random(), now_ms);
     self.calls.markSent(handle, &sealed.nonce);
     return .{ .handle = handle, .packet_length = sealed.packet_length };
@@ -320,14 +317,14 @@ pub fn startCallFrom(
 /// Returns the length of the encrypted packet.
 pub fn encodeResponse(
     self: *Engine,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     peer: types.Endpoint,
     response: *const message.Message,
     now_ms: u64,
 ) Error!u16 {
     switch (response.*) {
         .pong, .nodes, .talk_response => {},
-        else => return error.UnexpectedResponse,
+        .ping, .find_node, .talk_request => unreachable,
     }
     var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
     const plaintext = try response.encode(&plaintext_buffer);
@@ -341,7 +338,7 @@ pub fn prepareResponse(
     self: *const Engine,
     request: *const AuthenticatedRequest,
     response: *OutboundResponse,
-) Error!void {
+) void {
     switch (request.message) {
         .ping => |ping| response.preparePong(
             request.peer,
@@ -349,7 +346,7 @@ pub fn prepareResponse(
             self.channel.local_record.sequence,
         ),
         .find_node => |find_node| {
-            const records = try self.routing.findNodes(
+            const records = self.routing.findNodes(
                 &self.channel.local_record,
                 request.peer.address,
                 find_node.distances,
@@ -364,7 +361,7 @@ pub fn prepareResponse(
 
 pub fn encodeResponsePacket(
     self: *Engine,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
     response: *const OutboundResponse,
     index: u8,
     now_ms: u64,
@@ -389,23 +386,23 @@ pub fn receive(
     from: types.Address,
     now_ms: u64,
     scratch: *Scratch,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!Outcome {
-    const decoded = self.channel.decode(raw, &scratch.channel) catch return .{ .rejected = .malformed_packet };
+    const decoded = packet.decode(raw, &self.channel.local_record.node_id, &scratch.channel.associated_data) catch return .{ .rejected = .malformed_packet };
     return switch (decoded.form) {
-        .message => |ordinary| blk: {
+        .message => |source_id| blk: {
             if (self.channel.openOrdinary(&decoded, from, now_ms, &scratch.channel)) |authenticated|
                 break :blk try toOutcome(self.receiveAuthenticated(authenticated, now_ms, scratch));
             if (!self.admission.allow(&from, now_ms))
                 break :blk .{ .rejected = .admission_limited };
-            const peer: types.Endpoint = .{ .node_id = ordinary.source_id, .address = from };
+            const peer: types.Endpoint = .{ .node_id = source_id, .address = from };
             if (try self.channel.resendChallenge(out, peer, now_ms)) |packet_length|
                 break :blk .{ .accepted = .{ .packet_length = packet_length } };
             const entry = self.routing.get(&peer.node_id);
             const packet_length = try self.channel.challenge(
                 out,
                 peer,
-                &decoded.static_header.nonce,
+                &decoded.nonce,
                 if (entry) |known| .{ .sequence = known.record.sequence, .public_key = known.record.public_key } else null,
                 self.csprng.random(),
                 now_ms,
@@ -426,8 +423,8 @@ pub fn receive(
 
 /// Expires challenges, sessions, and calls, releasing expired calls to their sources internally.
 pub fn expire(self: *Engine, now_ms: u64) usize {
-    _ = self.channel.sessions.expireChallenges(now_ms);
-    _ = self.channel.sessions.expireSessions(now_ms);
+    self.channel.sessions.expireChallenges(now_ms);
+    self.channel.sessions.expireSessions(now_ms);
     var total: usize = 0;
     var expired: [16]ActiveCalls.Expired = undefined;
     for (0..ActiveCalls.capacity_max / expired.len + 1) |_| {
@@ -441,7 +438,7 @@ pub fn expire(self: *Engine, now_ms: u64) usize {
 
 /// Releases an outbound call that failed to transmit.
 pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: bool) void {
-    const call_source = self.calls.source(handle) orelse return;
+    const call_source = (self.calls.get(handle) orelse return).source;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
     if (local_fault and call_source == .revalidation) {
@@ -454,8 +451,9 @@ pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: boo
 
 /// Cancels a live call that cannot proceed and reports the failure to its source.
 pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
-    const peer = self.calls.endpoint(handle) orelse unreachable;
-    const call_source = self.calls.source(handle) orelse unreachable;
+    const entry = self.calls.get(handle).?;
+    const peer = entry.peer;
+    const call_source = entry.source;
     const cancelled = self.calls.cancel(handle);
     std.debug.assert(cancelled);
     self.releaseCall(call_source, handle);
@@ -503,22 +501,20 @@ fn recoverCall(
     decoded: *const packet.Packet,
     enr_sequence: u64,
     now_ms: u64,
-    out: []u8,
+    out: *[constants.packet_size_max]u8,
 ) Error!Outcome {
-    const deadline_ms = try deadline(now_ms, self.config.call_timeout_ms);
+    const deadline_ms = try deadline(now_ms, self.call_timeout_ms);
     const handle = (try self.calls.acceptChallenge(
         from,
-        &decoded.static_header.nonce,
+        &decoded.nonce,
         now_ms,
         deadline_ms,
     )) orelse return error.UnexpectedChallenge;
-    const peer = self.calls.endpoint(handle) orelse unreachable;
-    const remote_record = self.calls.remoteRecord(handle).?;
-    const plaintext = self.calls.requestBytes(handle).?;
+    const entry = self.calls.get(handle).?;
     const sealed = self.channel.answerChallenge(out, .{
-        .peer = peer,
-        .remote_public_key = &remote_record.public_key,
-        .plaintext = plaintext,
+        .peer = entry.peer,
+        .remote_public_key = &entry.remote_record.public_key,
+        .plaintext = entry.requestBytes(),
         .challenge_data = decoded.associated_data[0..constants.whoareyou_packet_size],
         .enr_sequence = enr_sequence,
         .random = self.csprng.random(),
@@ -583,8 +579,9 @@ fn dispatchResponse(
         },
         else => &.{},
     };
-    const call_source = self.calls.source(handle).?;
-    const remote_record = self.calls.remoteRecord(handle).?.*;
+    const call = self.calls.get(handle).?;
+    const call_source = call.source;
+    const remote_record = call.remote_record;
     const matched = self.calls.accept(
         handle,
         &filtered,
@@ -596,7 +593,7 @@ fn dispatchResponse(
         if (updated.sequence > remote_record.sequence) updated else remote_record
     else
         remote_record;
-    _ = self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
+    self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
 
     var external_address: ?types.Address = null;
     if (matched.response == .pong) {
@@ -653,7 +650,7 @@ fn routeContact(
 ) void {
     const record = supplied_record orelse
         (self.routing.get(&peer.node_id) orelse return).record;
-    _ = self.routing.upsertContact(&peer, &record) catch {};
+    self.routing.upsertInbound(&peer, &record) catch {};
 }
 
 fn toOutcome(result: Error!Outcome) Error!Outcome {

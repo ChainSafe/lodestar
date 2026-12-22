@@ -13,9 +13,7 @@ pub const Error = error{
 const list_prefix_reserve: usize = 3;
 pub const prefix_size_max: usize = 9;
 
-pub const ListMark = struct {
-    offset: usize,
-};
+pub const ListMark = enum(usize) { _ };
 
 pub const Writer = struct {
     buffer: []u8,
@@ -33,14 +31,15 @@ pub const Writer = struct {
 
     pub fn beginList(self: *Writer) Error!ListMark {
         try self.ensureUnused(list_prefix_reserve);
-        const mark = ListMark{ .offset = self.length };
+        const mark: ListMark = @fromBackingInt(@intCast(self.length));
         self.length += list_prefix_reserve;
         return mark;
     }
 
     pub fn finishList(self: *Writer, mark: ListMark) void {
-        std.debug.assert(mark.offset + list_prefix_reserve <= self.length);
-        const content_start = mark.offset + list_prefix_reserve;
+        const offset = @backingInt(mark);
+        std.debug.assert(offset + list_prefix_reserve <= self.length);
+        const content_start = offset + list_prefix_reserve;
         const content_length = self.length - content_start;
         var prefix: [prefix_size_max]u8 = undefined;
         const prefix_length = listPrefix(&prefix, content_length);
@@ -49,12 +48,12 @@ pub const Writer = struct {
         const shift = list_prefix_reserve - prefix_length;
         if (shift > 0) {
             @memmove(
-                self.buffer[mark.offset + prefix_length .. self.length - shift],
+                self.buffer[offset + prefix_length .. self.length - shift],
                 self.buffer[content_start..self.length],
             );
             self.length -= shift;
         }
-        @memcpy(self.buffer[mark.offset..][0..prefix_length], prefix[0..prefix_length]);
+        @memcpy(self.buffer[offset..][0..prefix_length], prefix[0..prefix_length]);
     }
 
     pub fn writeBytes(self: *Writer, data: []const u8) Error!void {

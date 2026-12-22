@@ -265,11 +265,11 @@
         },
         .persistent_merkle_tree = .{
             .root_source_file = "src/persistent_merkle_tree/root.zig",
-            .imports = .{ .build_options, .hex, .hashing },
+            .imports = .{ .bounded_array, .build_options, .hex, .hashing },
         },
         .ssz = .{
             .root_source_file = "src/ssz/root.zig",
-            .imports = .{ .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
+            .imports = .{ .bounded_array, .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
         },
         .consensus_types = .{
             .root_source_file = "src/consensus_types/root.zig",
@@ -285,7 +285,7 @@
         },
         .bls = .{
             .root_source_file = "src/bls/root.zig",
-            .imports = .{.blst},
+            .imports = .{ .bounded_array, .blst },
         },
         .swap_or_not_shuffle = .{
             .root_source_file = "src/swap_or_not_shuffle/root.zig",
@@ -293,7 +293,7 @@
         },
         .execution_block_hash = .{
             .root_source_file = "src/execution_block_hash/root.zig",
-            .imports = .{ .config, .consensus_types, .fork_types },
+            .imports = .{ .bounded_array, .config, .consensus_types, .fork_types },
         },
         .state_transition = .{
             .root_source_file = "src/state_transition/root.zig",
@@ -322,7 +322,7 @@
         },
         .fork_choice = .{
             .root_source_file = "src/fork_choice/root.zig",
-            .imports = .{ .consensus_types, .config, .preset, .constants, .state_transition, .fork_types, .persistent_merkle_tree, .clock },
+            .imports = .{ .bounded_array, .consensus_types, .config, .preset, .constants, .state_transition, .fork_types, .persistent_merkle_tree, .clock },
         },
         .beacon_node = .{
             .root_source_file = "src/beacon_node/root.zig",
@@ -445,7 +445,7 @@
         .bench_merkle_node = .{
             .root_module = .{
                 .root_source_file = "src/persistent_merkle_tree/node_bench.zig",
-                .imports = .{ .build_options, .hashing, .zbench },
+                .imports = .{ .bounded_array, .build_options, .hashing, .zbench },
             },
         },
         .bench_hashing = .{

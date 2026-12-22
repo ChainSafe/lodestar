@@ -58,7 +58,7 @@ const Network = struct {
         switch (accepted.event) {
             .request => |request| {
                 var response: OutboundResponse = undefined;
-                try self.nodes[recipient].prepareResponse(&request, &response);
+                self.nodes[recipient].prepareResponse(&request, &response);
                 try std.testing.expectEqual(@as(u8, 1), response.packetCount());
                 out.length = try self.nodes[recipient].encodeResponsePacket(&out.bytes, &response, 0, now_ms);
             },
@@ -114,7 +114,7 @@ test "bounded dropped duplicated and delayed packets deliver one terminal outcom
                 }
             }
             try std.testing.expectEqual(@as(usize, 0), network.nodes[0].expire(400));
-            try std.testing.expectEqual(@as(usize, 0), network.nodes[0].calls.count());
+            try std.testing.expectEqual(@as(usize, 0), support.callCount(&network.nodes[0].calls));
             try std.testing.expectEqual(@as(u8, if (drop_at == 4) 1 else 0), network.completions);
         }
     }
