@@ -247,8 +247,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
       PayloadCheckResult.delivered,
     ],
     [
-      "envelope only received via req/resp",
-      (s) => (s.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec + 1}),
+      "envelope only received via req/resp before payload due",
+      (s) => (s.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec - 0.1}),
       PayloadCheckResult.unknownArrival,
     ],
   ];
@@ -267,12 +267,14 @@ describe("BuilderCircuitBreaker builder bans", () => {
     });
   }
 
-  it("bans the builder of an envelope seen after payload due", () => {
-    scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: payloadDueSec};
-    const {breaker} = setup();
-    breaker.updateBans(clockSlot);
-    expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(true);
-  });
+  for (const source of [PayloadEnvelopeInputSource.gossip, PayloadEnvelopeInputSource.byRoot]) {
+    it(`bans the builder of an envelope received via ${source} after payload due`, () => {
+      scenario.envelope = {source, seenSec: payloadDueSec};
+      const {breaker} = setup();
+      breaker.updateBans(clockSlot);
+      expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(true);
+    });
+  }
 
   it("doubles the ban with each offense up to the cap", () => {
     const {breaker, clock} = setup();

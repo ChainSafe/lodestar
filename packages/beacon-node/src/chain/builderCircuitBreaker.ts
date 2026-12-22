@@ -199,16 +199,16 @@ export class BuilderCircuitBreaker {
     const logCtx = {slot, blockRoot: block.blockRoot, builderIndex};
     if (payloadInput.hasPayloadEnvelope()) {
       const {source, seenTimestampSec} = payloadInput.getPayloadEnvelopeSource();
-      // Only gossip and API record when the envelope arrived
-      if (source !== PayloadEnvelopeInputSource.gossip && source !== PayloadEnvelopeInputSource.api) {
-        metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.unknownArrival});
-        logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
-        return;
-      }
       // Same cutoff as the payload attestation of this node
       const payloadDueSec = config.getPayloadDueMs(config.getForkName(slot)) / 1000;
       const seenSec = clock.secFromSlot(slot, seenTimestampSec);
       if (seenSec < payloadDueSec) {
+        // Other sources record when the envelope was downloaded or validated, only gossip and API record its arrival
+        if (source !== PayloadEnvelopeInputSource.gossip && source !== PayloadEnvelopeInputSource.api) {
+          metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.unknownArrival});
+          logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
+          return;
+        }
         const ban = this.bans.get(builderIndex);
         if (ban !== undefined) {
           ban.offenses = 0;
