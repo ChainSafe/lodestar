@@ -70,7 +70,8 @@ fn sendTurnPolled(engine: *Engine, now: Engine.Now, scenario: Scenario, fail_at:
         if (fail_at == turn.count) _ = engine.failSend(transmit.conn);
         turn.count += 1;
     }
-    backlog.* = transmits.finish(now);
+    transmits.finish(now);
+    backlog.* = engine.backlog();
     return turn;
 }
 
@@ -144,7 +145,7 @@ test "reportSendFailure drops unreachable authenticated output and fails everyth
     try std.testing.expectEqual(.closed, transmits.reportSendFailure(handles.client, .other));
     try std.testing.expectEqual(.already_closed, transmits.reportSendFailure(handles.client, .other));
     try std.testing.expectEqual(.closed, transmits.reportSendFailure(handshake, .destination_unreachable));
-    _ = transmits.finish(pair.now);
+    transmits.finish(pair.now);
 }
 
 const DialScenario = struct {
@@ -182,7 +183,7 @@ fn dialSendPolled(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burs
         try std.testing.expectEqual(conn, transmit.conn);
         count += 1;
     }
-    _ = transmits.finish(now);
+    transmits.finish(now);
     return count;
 }
 

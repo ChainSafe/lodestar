@@ -714,11 +714,10 @@ pub const TransmitIterator = struct {
         unreachable;
     }
 
-    /// Ends the pass and its open burst. Returns whether connections still have output.
-    pub fn finish(self: *TransmitIterator, now: Now) bool {
+    /// Ends the pass and its open burst.
+    pub fn finish(self: *TransmitIterator, now: Now) void {
         if (self.burst.conn != null) self.endBurst(now);
         self.engine.finishFlush(now);
-        return self.engine.backlog();
     }
 
     /// Destination unreachable on an authenticated connection drops the bytes for QUIC loss
