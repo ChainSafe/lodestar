@@ -10,10 +10,14 @@ const BeaconState = @import("fork_types").BeaconState;
 const ComputeShuffledIndex = @import("swap_or_not_shuffle").ComputeShuffledIndex;
 const EpochShuffling = @import("../utils/epoch_shuffling.zig").EpochShuffling;
 const StratifiedSeeds = @import("../utils/epoch_shuffling.zig").StratifiedSeeds;
-const AttestingSet = @import("../utils/attesting_set.zig").AttestingSet;
+const attesting_set = @import("../utils/attesting_set.zig");
+const AttestingSet = attesting_set.AttestingSet;
+const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
+const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const getSeed = @import("../utils/seed.zig").getSeed;
 const computePtcIndicesInto = @import("../utils/committee_indices.zig").computePtcIndicesInto;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
+const computePreviousEpoch = @import("../utils/epoch.zig").computePreviousEpoch;
 const maxEffectiveBalanceAtFork = @import("../utils/validator.zig").maxEffectiveBalanceAtFork;
 
 const slots_per_epoch = preset.SLOTS_PER_EPOCH;
@@ -168,3 +172,86 @@ pub const SpecCommittees = struct {
     }
 };
 
+/// Checks an Izar state after each step of a transition against the spec computed one member at a time: the
+/// shufflings of its epoch cache, those of an epoch cache built from the state alone, and the payload timeliness
+/// committees of its window.
+pub const TransitionChecker = struct {
+    allocator: Allocator,
+    /// The committees of each epoch, from the attesting set that the state held the first time
+    committees: std.AutoHashMapUnmanaged(u64, SpecCommittees) = .empty,
+    /// The payload timeliness committees of each epoch, from the effective balances when the window took them
+    ptcs: std.AutoHashMapUnmanaged(u64, Ptc) = .empty,
+    /// The window entries of earlier epochs come from before the transition
+    first_ptc_epoch: u64,
+
+    pub fn deinit(self: *TransitionChecker) void {
+        var it = self.committees.valueIterator();
+        while (it.next()) |committees| committees.deinit();
+        self.committees.deinit(self.allocator);
+        self.ptcs.deinit(self.allocator);
+    }
+
+    /// The committees of `epoch`, after checking that `state` still holds the same attesting set for it
+    pub fn committeesAt(self: *TransitionChecker, state: *BeaconState(.izar), epoch: u64) !*const SpecCommittees {
+        var set = try attesting_set.readAttestingSet(self.allocator, state, epoch);
+        defer set.deinit(self.allocator);
+        const entry = try self.committees.getOrPut(self.allocator, epoch);
+        if (entry.found_existing) {
+            var members: std.ArrayList(u32) = .empty;
+            defer members.deinit(self.allocator);
+            for (set.core) |index| try members.append(self.allocator, @intCast(index));
+            for (set.orbit) |index| try members.append(self.allocator, @intCast(index));
+            try std.testing.expectEqualSlices(u32, entry.value_ptr.members, members.items);
+        } else {
+            errdefer _ = self.committees.remove(epoch);
+            entry.value_ptr.* = try SpecCommittees.init(self.allocator, &try seedsAt(state, epoch), &set);
+        }
+        return entry.value_ptr;
+    }
+
+    pub fn check(self: *TransitionChecker, cached: *CachedBeaconState) !void {
+        const allocator = self.allocator;
+        const state = cached.state.castToFork(.izar);
+        const epoch_cache = cached.epoch_cache;
+        const epoch = epoch_cache.epoch;
+        errdefer std.debug.print("state of epoch {d}\n", .{epoch});
+        const epochs = [_]u64{ computePreviousEpoch(epoch), epoch, epoch + 1 };
+
+        const loaded = try EpochCache.createFromState(
+            allocator,
+            std.testing.io,
+            cached.state,
+            .{ .config = cached.config, .pubkey_cache = epoch_cache.pubkey_cache },
+            .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = true },
+        );
+        defer loaded.deinit();
+        inline for (.{ "transitioned", "loaded" }, .{ epoch_cache, loaded }) |name, cache| {
+            errdefer std.debug.print("{s} epoch cache\n", .{name});
+            const shufflings = [_]*const EpochShuffling{ cache.getPreviousShuffling(), cache.getCurrentShuffling(), cache.getNextEpochShuffling() };
+            for (epochs, shufflings) |shuffling_epoch, shuffling| try (try self.committeesAt(state, shuffling_epoch)).expectShuffling(shuffling);
+        }
+        try std.testing.expectEqual(epoch_cache.total_active_balance_increments, loaded.total_active_balance_increments);
+
+        const validators = try state.validatorsPtrSlice(allocator);
+        defer allocator.free(validators);
+        const increments = try allocator.alloc(u16, validators.len);
+        defer allocator.free(increments);
+        for (validators, increments) |validator, *increment| increment.* = @intCast(validator.effective_balance / preset.EFFECTIVE_BALANCE_INCREMENT);
+
+        const window = try allocator.create(@import("consensus_types").izar.PtcWindow.Type);
+        defer allocator.destroy(window);
+        try state.inner.getValue(allocator, "ptc_window", window);
+        for (epochs, 0..) |window_epoch, i| {
+            if (window_epoch < self.first_ptc_epoch or (i == 0 and window_epoch == epoch)) continue;
+            errdefer std.debug.print("payload timeliness committees of epoch {d}\n", .{window_epoch});
+            const entry = try self.ptcs.getOrPut(allocator, window_epoch);
+            if (!entry.found_existing) {
+                errdefer _ = self.ptcs.remove(window_epoch);
+                entry.value_ptr.* = try (try self.committeesAt(state, window_epoch)).ptc(state, increments);
+            }
+            for (entry.value_ptr, window[i * slots_per_epoch ..][0..slots_per_epoch]) |expected, actual| {
+                try std.testing.expectEqualSlices(u64, &expected, &actual);
+            }
+        }
+    }
+};

@@ -194,3 +194,7 @@ fn coreEntryChurnLimit(
     }
     return getBalanceChurnLimit(@max(1, total_increments), config.chain.CHURN_LIMIT_QUOTIENT_GLOAS, config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
 }
+
+test {
+    _ = @import("process_attesting_set_update_test.zig");
+}
