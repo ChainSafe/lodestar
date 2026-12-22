@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Allocator = std.mem.Allocator;
 const Node = @import("persistent_merkle_tree").Node;
 const Gindex = @import("persistent_merkle_tree").Gindex;
@@ -131,9 +132,8 @@ pub fn ContainerTreeView(comptime ST: type) type {
             var indices: [ST.fields.len]usize = undefined;
             // Only basic nodes created by this commit need direct cleanup. Composite roots are
             // borrowed from their child views and must not be released here.
-            var fresh_basic_nodes: [ST.fields.len]Node.Id = undefined;
-            var fresh_basic_count: usize = 0;
-            errdefer self.pool.free(fresh_basic_nodes[0..fresh_basic_count]);
+            var fresh_basic_nodes: BoundedArray(Node.Id, ST.fields.len) = .{};
+            errdefer self.pool.free(fresh_basic_nodes.slice());
 
             var changed_idx: usize = 0;
             inline for (ST.fields, 0..) |field, i| {
@@ -145,8 +145,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
                             self.pool,
                             &child_value,
                         );
-                        fresh_basic_nodes[fresh_basic_count] = child_node;
-                        fresh_basic_count += 1;
+                        fresh_basic_nodes.push(child_node);
                         nodes[changed_idx] = child_node;
                         indices[changed_idx] = i;
                         changed_idx += 1;
@@ -198,7 +197,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
             // cleanup. At depth zero there is no parent, so keep cleanup armed until the
             // view takes its own reference.
             if (comptime ST.kind == .progressive_container or ST.chunk_depth > 0) {
-                fresh_basic_count = 0;
+                fresh_basic_nodes.clear();
             }
             // This scope disarms the rollback once the view acquires its reference. The
             // remaining publication steps cannot fail.
@@ -206,7 +205,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
                 errdefer if (comptime ST.kind == .progressive_container or ST.chunk_depth > 0) self.pool.unref(new_root);
                 try self.pool.ref(new_root);
             }
-            fresh_basic_count = 0;
+            fresh_basic_nodes.clear();
 
             self.pool.unref(self.root);
             self.root = new_root;
