@@ -389,8 +389,19 @@ pub const Negotiator = struct {
     }
 
     pub fn connectionClosed(self: *Negotiator, engine: *Engine, conn: Handle) void {
-        for (self.negotiations, 0..) |*negotiation, index| {
+        // All connections share the outbound slots, even those without an inbound partition.
+        self.closeRange(engine, conn, 0, self.outbound_max);
+
+        // acceptInbound only allocates from the partition for conn.index.
+        const first = @as(usize, self.outbound_max) + @as(usize, conn.index) * self.inbound_per_connection_max;
+        if (first >= self.negotiations.len) return;
+        self.closeRange(engine, conn, first, self.inbound_per_connection_max);
+    }
+
+    fn closeRange(self: *Negotiator, engine: *Engine, conn: Handle, first: usize, count: usize) void {
+        for (self.negotiations[first..][0..count], first..) |*negotiation, index| {
             if (negotiation.state != .negotiating and negotiation.state != .pending) continue;
+            // Connection indices can be reused, so check the generation even for inbound streams.
             if (!std.meta.eql(negotiation.stream.conn, conn)) continue;
             if (negotiation.finishing_selected) {
                 engine.closeStream(negotiation.stream, types.app_error_negotiation_failed);
