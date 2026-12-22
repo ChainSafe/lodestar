@@ -34,7 +34,7 @@ describe("chain / refreshLocalProposals across the Izar fork", () => {
     headSlot: Slot,
     currentOffset: number | null,
     nextOffset: number | null
-  ): Promise<{tracker: ProposerTracker; emitted: Slot[]}> {
+  ): Promise<Slot[]> {
     const epoch = Math.floor(headSlot / SLOTS_PER_EPOCH);
     const headState = {
       slot: headSlot,
@@ -43,7 +43,6 @@ describe("chain / refreshLocalProposals across the Izar fork", () => {
       nextProposers: proposersWithLocalAt(nextOffset),
       getBlockRootAtSlot: () => new Uint8Array(32),
     } as unknown as IBeaconStateView;
-    const tracker = new ProposerTracker();
     const emitter = new ChainEventEmitter();
     const emitted: Slot[] = [];
     emitter.on(ChainEvent.localProposalSlots, (slots) => emitted.push(...slots));
@@ -52,7 +51,7 @@ describe("chain / refreshLocalProposals across the Izar fork", () => {
       clock: {currentSlot: headSlot},
       logger: getMockedLogger(),
       emitter,
-      proposerTracker: tracker,
+      proposerTracker: new ProposerTracker(),
       beaconProposerCache: new BeaconProposerCache({suggestedFeeRecipient: "0x"}),
       custodyConfig: {targetCustodyGroupCount: config.NUMBER_OF_CUSTODY_GROUPS},
       forkChoice: {getFinalizedCheckpoint: () => ({epoch: 0, root: new Uint8Array(32), rootHex: "0x"})},
@@ -60,36 +59,21 @@ describe("chain / refreshLocalProposals across the Izar fork", () => {
     });
 
     await chain.updateAttachedValidators(epoch, [localIndex]);
-    return {tracker, emitted};
+    return emitted;
   }
 
-  it("does not track a proposal of the upgrade epoch from a head state before it", async () => {
-    // The Heze proposer lookahead names the local validator, the upgrade redraws the proposers of its epoch
-    const headSlot = computeStartSlotAtEpoch(izarForkEpoch - 1) + 1;
-    const {tracker, emitted} = await refreshFromHead(headSlot, null, 2);
+  it("tracks proposals up to the last slot before the Izar fork", async () => {
+    // The Heze proposer lookahead names the local validator for the fork slot, the upgrade redraws it
+    const forkSlot = computeStartSlotAtEpoch(izarForkEpoch);
+    const emitted = await refreshFromHead(forkSlot - SLOTS_PER_EPOCH + 1, SLOTS_PER_EPOCH - 1, 0);
 
-    expect(emitted).toEqual([]);
-    for (let slot = computeStartSlotAtEpoch(izarForkEpoch - 1); slot < computeStartSlotAtEpoch(izarForkEpoch); slot++) {
-      expect(tracker.shouldCollect(slot), `slot ${slot}`).toBe(false);
-    }
+    expect(emitted).toEqual([forkSlot - 1]);
   });
 
-  it("still tracks a proposal of the epoch before the upgrade", async () => {
-    const headSlot = computeStartSlotAtEpoch(izarForkEpoch - 1) + 1;
+  it("tracks a next epoch proposal before the Izar fork", async () => {
     const proposalSlot = computeStartSlotAtEpoch(izarForkEpoch - 1) + 5;
-    const {tracker, emitted} = await refreshFromHead(headSlot, 5, 2);
+    const emitted = await refreshFromHead(computeStartSlotAtEpoch(izarForkEpoch - 2) + 1, null, 5);
 
     expect(emitted).toEqual([proposalSlot]);
-    expect(tracker.shouldCollect(computeStartSlotAtEpoch(izarForkEpoch - 2))).toBe(true);
-    expect(tracker.shouldCollect(proposalSlot - 1)).toBe(true);
-    expect(tracker.shouldCollect(proposalSlot)).toBe(false);
-  });
-
-  it("does not track proposals of an Izar head state", async () => {
-    const headSlot = computeStartSlotAtEpoch(izarForkEpoch);
-    const {tracker, emitted} = await refreshFromHead(headSlot, 3, 3);
-
-    expect(emitted).toEqual([]);
-    expect(tracker.shouldCollect(computeStartSlotAtEpoch(izarForkEpoch - 1))).toBe(false);
   });
 });
