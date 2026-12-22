@@ -73,6 +73,13 @@ pub fn Inbox(comptime capacity: usize) type {
             return read;
         }
 
+        pub fn append(self: *Self, bytes: []const u8) error{Overflow}!void {
+            assert(self.len <= capacity);
+            if (bytes.len > capacity - self.len) return error.Overflow;
+            @memcpy(self.buffer[self.len..][0..bytes.len], bytes);
+            self.len += bytes.len;
+        }
+
         pub fn drop(self: *Self, count: usize) void {
             assert(count <= self.len);
             const kept = self.len - count;
