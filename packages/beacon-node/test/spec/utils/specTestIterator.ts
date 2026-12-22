@@ -85,6 +85,9 @@ export const defaultSkipOpts: SkipOpts = {
     /^heze\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
     /^(gloas|heze)\/ssz_static\/CellsBitList\/.*$/,
     /^heze\/fork_choice_compliance\/.*/,
+    // Izar has no JS state transition and these runners do not handle its handlers or XMSS keys.
+    // The native spec runner runs the Izar vectors.
+    /^izar\/(?!ssz_static\/).*/,
   ],
   skippedTests: [
     // deneb..electra fork_choice/on_block negative vectors whose only invalid property is the blob data.
