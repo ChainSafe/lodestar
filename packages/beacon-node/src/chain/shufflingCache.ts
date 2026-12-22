@@ -71,7 +71,8 @@ export class ShufflingCache {
     readonly metrics: Metrics | null = null,
     readonly logger: Logger | null = null,
     opts: ShufflingCacheOpts = {},
-    precalculatedShufflings?: {shuffling: EpochShuffling | null; decisionRoot: RootHex}[]
+    precalculatedShufflings?: {shuffling: EpochShuffling | null; decisionRoot: RootHex}[],
+    private readonly izarForkEpoch: Epoch = Infinity
   ) {
     if (metrics) {
       metrics.shufflingCache.size.addCollect(() =>
@@ -308,6 +309,11 @@ export class ShufflingCache {
    * fails, sets aggregate the participants instead.
    */
   private computeCommitteePubkeys(shuffling: EpochShuffling, decisionRoot: RootHex): void {
+    // Izar attestations carry XMSS signatures, and its committees are not slices of one shuffled list
+    if (shuffling.epoch >= this.izarForkEpoch) {
+      return;
+    }
+
     const timer = this.metrics?.shufflingCache.committeePubkeysComputeTime.startTimer();
     const onError = (e: unknown): void => {
       this.metrics?.shufflingCache.committeePubkeysErrors.inc();

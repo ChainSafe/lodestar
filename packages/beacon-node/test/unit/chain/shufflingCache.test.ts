@@ -124,6 +124,18 @@ describe("ShufflingCache", () => {
     expect(releaseCommitteePubkeys(id)).toBe(false);
   });
 
+  it("should not compute committee pubkeys of Izar shufflings", () => {
+    const compute = vi.mocked(computeCommitteePubkeys);
+    compute.mockClear();
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [], currentEpoch);
+
+    shufflingCache["set"](shufflingAtEpoch(currentEpoch - 1), currentDecisionRoot);
+    shufflingCache["set"](shufflingAtEpoch(currentEpoch), currentDecisionRoot);
+    shufflingCache["set"](shufflingAtEpoch(currentEpoch + 1), currentDecisionRoot);
+
+    expect(compute).toHaveBeenCalledOnce();
+  });
+
   it("should prune the smallest epochs, not the first inserted ones", () => {
     shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
     const epoch = 10;
