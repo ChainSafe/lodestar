@@ -1,5 +1,6 @@
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const types = @import("consensus_types");
 const Allocator = std.mem.Allocator;
 const ForkSeq = @import("config").ForkSeq;
@@ -58,8 +59,7 @@ pub fn processPendingDeposits(
     // and only for deposits this epoch applies. Applying a deposit cannot change how a later one
     // is handled: at most it tops up a balance or adds a validator that is neither exited nor
     // withdrawn, which consumes churn just like the unknown pubkey it was.
-    var deposits_to_apply: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]PendingDeposit = undefined;
-    var deposits_to_apply_count: usize = 0;
+    var deposits_to_apply: BoundedArray(PendingDeposit, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     while (next_deposit_index < @min(pending_deposits_len, preset.MAX_PENDING_DEPOSITS_PER_EPOCH)) {
         const deposit = (try pending_deposits_it.nextValue()).?;
         if (eth1_bridge_pending and deposit.slot > GENESIS_SLOT) break;
@@ -80,8 +80,7 @@ pub fn processPendingDeposits(
 
         if (is_validator_withdrawn) {
             // Deposited balance will never become active. Increase balance but do not consume churn
-            deposits_to_apply[deposits_to_apply_count] = deposit;
-            deposits_to_apply_count += 1;
+            deposits_to_apply.push(deposit);
         } else if (is_validator_exited) {
             // Validator is exiting, postpone the deposit until after withdrawable epoch
             try deposits_to_postpone.append(allocator, deposit);
@@ -93,8 +92,7 @@ pub fn processPendingDeposits(
             }
             // Consume churn and apply deposit.
             processed_amount += deposit.amount;
-            deposits_to_apply[deposits_to_apply_count] = deposit;
-            deposits_to_apply_count += 1;
+            deposits_to_apply.push(deposit);
         }
 
         // Regardless of how the deposit was handled, we move on in the queue.
@@ -102,8 +100,8 @@ pub fn processPendingDeposits(
     }
 
     var signature_valid: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]?bool = @splat(null);
-    const to_apply = deposits_to_apply[0..deposits_to_apply_count];
-    const to_apply_signature_valid = signature_valid[0..deposits_to_apply_count];
+    const to_apply = deposits_to_apply.constSlice();
+    const to_apply_signature_valid = signature_valid[0..to_apply.len];
     try checkNewValidatorSignatures(
         fork,
         io,
@@ -230,26 +228,24 @@ fn checkNewValidatorSignatures(
     std.debug.assert(deposits.len <= preset.MAX_PENDING_DEPOSITS_PER_EPOCH);
     const checks: SignatureChecks = .{ .config = config, .deposits = deposits, .valid = valid };
 
-    var to_check: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]usize = undefined;
-    var to_check_count: usize = 0;
+    var to_check: BoundedArray(usize, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     for (deposits, 0..) |deposit, index| {
         const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
         if (try isValidatorKnown(fork, state, validator_index)) continue;
-        to_check[to_check_count] = index;
-        to_check_count += 1;
+        to_check.push(index);
     }
-    if (to_check_count == 0) return;
+    if (to_check.empty()) return;
 
     // Tasks use `checks` and the caller's arrays, so none may outlive this call.
     var group: std.Io.Group = .init;
     defer group.cancel(io);
 
-    for (to_check[1..to_check_count]) |index| {
+    for (to_check.constSlice()[1..]) |index| {
         group.async(io, SignatureChecks.check, .{ &checks, index });
     }
     // The calling thread checks one deposit itself rather than wait idle, so a single check
     // never pays for a task.
-    checks.check(to_check[0]);
+    checks.check(to_check.constSlice()[0]);
     try group.await(io);
 }
 

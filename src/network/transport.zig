@@ -66,16 +66,8 @@ pub const Transport = struct {
         scratch: SocketPair.ReceiveScratch,
     };
 
-    /// Configured QUIC windows and packet batches, excluding native overhead.
-    pub const MemoryPlan = struct {
-        engine: Engine.MemoryPlan,
-        ready_batch_datagrams: u8 = constants.send_batch_max,
-        ready_batch_storage_bytes: u64 = @sizeOf(SendBatch),
-        receive_batch_storage_bytes: u64 = @sizeOf(ReceiveBatch),
-    };
-
     pub const AdvanceError = SocketPair.DatagramError;
-    pub const DialError = SocketPair.SendError || Engine.DialError || error{ DestinationUnreachable, MissingPeerId, SourceUnavailable };
+    pub const DialError = SocketPair.SendError || Engine.DialError || error{ DestinationUnreachable, SourceUnavailable };
 
     pub const Progress = struct {
         now: Engine.Now,
@@ -151,20 +143,6 @@ pub const Transport = struct {
 
     pub fn localMultiaddr(self: *const Transport) multiaddr.Multiaddr {
         return .{ .address = self.sockets.localAddress(), .peer = self.engine.localPeerId() };
-    }
-
-    pub fn memoryPlan(self: *const Transport) MemoryPlan {
-        return .{ .engine = self.engine.memoryPlan() };
-    }
-
-    pub fn dial(
-        self: *Transport,
-        io: std.Io,
-        target: *const multiaddr.Multiaddr,
-        now: Engine.Now,
-    ) DialError!Engine.ConnectionHandle {
-        const expected = target.peer orelse return error.MissingPeerId;
-        return self.dialPeer(io, target.address, expected, now);
     }
 
     /// Produces the first flight before returning. Local pressure drops it for QUIC loss recovery;

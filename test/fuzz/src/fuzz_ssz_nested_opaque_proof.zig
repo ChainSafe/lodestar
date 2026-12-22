@@ -1,4 +1,4 @@
-// Input: [seed_byte][op records of 2 bytes each]
+// Input: [seed_byte][up to max_ops op records of 2 bytes each]
 //   seed_byte: mixed into the vector's content so identical fuzz inputs
 //     materialize distinct chunked_leaf chunks
 //   op record (2 bytes): le u16 reduced to gindex in [1, 4095]; covers
@@ -30,6 +30,9 @@ const Outer = ssz.StructContainerType(struct {
 });
 
 const op_size: usize = 2;
+// Ops into `vec` rematerialize and rehash the whole vector (~100us each
+// natively), so unbounded inputs exceed OSS-Fuzz's per-input timeout.
+const max_ops: usize = 64;
 const gindex_min: u64 = 1;
 const gindex_max: u64 = 4095;
 const gindex_span: u64 = gindex_max - gindex_min + 1;
@@ -39,7 +42,7 @@ pub export fn zig_fuzz_init() callconv(.c) void {
 }
 
 pub export fn zig_fuzz_test(buf: [*]const u8, len: usize) callconv(.c) void {
-    if (len < 1 + op_size) return;
+    if (len < 1 + op_size or len > 1 + op_size * max_ops) return;
 
     var fba = std.heap.FixedBufferAllocator.init(fuzz_buf);
     const allocator = fba.allocator();
