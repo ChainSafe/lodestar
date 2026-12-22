@@ -300,34 +300,35 @@ pub const EpochCache = struct {
         const total_slashings_by_increment = switch (state_fork_seq) {
             inline else => |f| try getTotalSlashingsByIncrement(f, state.castToFork(f)),
         };
+        // From Izar the shufflings follow the attesting sets, so the epochs need no lists of their active validators
         var previous_active_indices_array_list: std.ArrayList(u32) = .empty;
         defer previous_active_indices_array_list.deinit(allocator);
-        try previous_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
+        if (!is_izar) try previous_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
 
         var current_active_indices_array_list: std.ArrayList(u32) = .empty;
         defer current_active_indices_array_list.deinit(allocator);
-        try current_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
+        if (!is_izar) try current_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
 
         var next_active_indices_array_list: std.ArrayList(u32) = .empty;
         defer next_active_indices_array_list.deinit(allocator);
-        try next_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
+        if (!is_izar) try next_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
 
         for (0..validator_count) |i| {
             const validator = validators[i];
 
             effective_balance_increments.items[i] = @intCast(@divFloor(validator.effective_balance, preset.EFFECTIVE_BALANCE_INCREMENT));
 
-            if (isActiveValidator(validator, previous_epoch)) {
+            if (!is_izar and isActiveValidator(validator, previous_epoch)) {
                 try previous_active_indices_array_list.append(allocator, @intCast(i));
             }
 
             if (isActiveValidator(validator, current_epoch)) {
-                try current_active_indices_array_list.append(allocator, @intCast(i));
+                if (!is_izar) try current_active_indices_array_list.append(allocator, @intCast(i));
                 total_active_balance_increments += effective_balance_increments.items[i];
                 total_active_stake_increments += effective_balance_increments.items[i];
             }
 
-            if (isActiveValidator(validator, next_epoch)) {
+            if (!is_izar and isActiveValidator(validator, next_epoch)) {
                 try next_active_indices_array_list.append(allocator, @intCast(i));
             }
 
@@ -742,6 +743,7 @@ pub const EpochCache = struct {
             increments.* = @intCast(@divFloor(validator.effective_balance, preset.EFFECTIVE_BALANCE_INCREMENT));
         }
 
+        // From Izar the shufflings follow the attesting sets, so the epochs need no lists of their active validators
         var current_active_indices: std.ArrayList(u32) = .empty;
         defer current_active_indices.deinit(allocator);
         var next_active_indices: std.ArrayList(u32) = .empty;
@@ -750,10 +752,12 @@ pub const EpochCache = struct {
         var total_active_stake_increments: u64 = 0;
         for (validators, 0..) |validator, i| {
             if (isActiveValidator(validator, self.epoch)) {
-                try current_active_indices.append(allocator, @intCast(i));
+                if (comptime fork.lt(.izar)) try current_active_indices.append(allocator, @intCast(i));
                 total_active_balance_increments += effective_balance_increments[i];
             }
-            if (isActiveValidator(validator, next_epoch)) try next_active_indices.append(allocator, @intCast(i));
+            if (comptime fork.lt(.izar)) {
+                if (isActiveValidator(validator, next_epoch)) try next_active_indices.append(allocator, @intCast(i));
+            }
         }
         var previous_epoch_participation = try state.previousEpochParticipation();
         const participation = try previous_epoch_participation.getAll(allocator);
