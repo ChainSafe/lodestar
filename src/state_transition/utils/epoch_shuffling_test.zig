@@ -1,6 +1,7 @@
 //! Tests for `epoch_shuffling.zig`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 const ct = @import("consensus_types");
 const preset = @import("preset").preset;
@@ -12,14 +13,13 @@ const computeEpochShuffling = @import("epoch_shuffling.zig").computeEpochShuffli
 const computeAttestingSetShufflingAtEpoch = @import("epoch_shuffling.zig").computeAttestingSetShufflingAtEpoch;
 const AttestingSet = @import("attesting_set.zig").AttestingSet;
 const computePayloadTimelinessCommitteesForEpoch = @import("seed.zig").computePayloadTimelinessCommitteesForEpoch;
-const computePtcIndicesInto = @import("committee_indices.zig").computePtcIndicesInto;
 const computeStartSlotAtEpoch = @import("epoch.zig").computeStartSlotAtEpoch;
-const maxEffectiveBalanceAtFork = @import("validator.zig").maxEffectiveBalanceAtFork;
 const Node = @import("persistent_merkle_tree").Node;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
+const stratified_reference = @import("../test_utils/stratified_committees.zig");
+const SpecCommittees = stratified_reference.SpecCommittees;
 const innerShuffleList = @import("swap_or_not_shuffle").innerShuffleList;
 const pairs_per_task = @import("swap_or_not_shuffle").pairs_per_task;
-const ComputeShuffledIndex = @import("swap_or_not_shuffle").ComputeShuffledIndex;
 
 test "memory_safety: computeEpochShuffling retains caller ownership on allocation failure" {
     const allocator = std.testing.allocator;
@@ -140,6 +140,33 @@ test "EpochShuffling slices multiple committees per slot up to MAX_COMMITTEES_PE
     }
 }
 
+test "pre-Izar committees split the epoch, not the members of their slot" {
+    // A slot whose committee boundary differs between the two splits, with the same slot range
+    const case: struct { count: usize, position: usize, bounds: [3]usize } = switch (active_preset) {
+        .mainnet => .{ .count = 8195, .position = 21, .bounds = .{ 5377, 5506, 5634 } },
+        .minimal => .{ .count = 67, .position = 5, .bounds = .{ 41, 46, 50 } },
+        else => return error.SkipZigTest,
+    };
+    const allocator = std.testing.allocator;
+    const active_indices = try allocator.alloc(u32, case.count);
+    for (active_indices, 0..) |*index, i| index.* = @intCast(i);
+    const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(5)), 0, active_indices) catch |err| {
+        allocator.free(active_indices);
+        return err;
+    };
+    defer shuffling.deinit();
+
+    try std.testing.expectEqual(2, shuffling.committees_per_slot);
+    const committees = shuffling.committees[case.position];
+    for (committees, case.bounds[0..2], case.bounds[1..3]) |committee, start, end| {
+        try std.testing.expectEqual(shuffling.shuffling[start..].ptr, committee.ptr);
+        try std.testing.expectEqual(end - start, committee.len);
+    }
+    // The split of the slot's own members would make the first committee the shorter one
+    try std.testing.expect(committees[0].len > committees[1].len);
+    try std.testing.expectEqualSlices(u32, shuffling.shuffling[case.bounds[0]..case.bounds[2]], shuffling.slotMembers(case.position));
+}
+
 test "memory_safety: EpochShuffling.init frees output when committee allocation fails" {
     const allocator = std.testing.allocator;
     const active_indices = try allocator.dupe(u32, &.{ 1, 7, std.math.maxInt(u32) });
@@ -228,42 +255,6 @@ fn stratifiedIncrements() [strat_registry]u16 {
     return increments;
 }
 
-fn hashWith(seed: *const [32]u8, value: u64) [32]u8 {
-    var preimage: [40]u8 = undefined;
-    preimage[0..32].* = seed.*;
-    std.mem.writeInt(u64, preimage[32..40], value, .little);
-    var digest: [32]u8 = undefined;
-    Sha256.hash(&preimage, &digest, .{});
-    return digest;
-}
-
-/// `compute_slot_attesters` with one `compute_shuffled_index` per band, as the spec writes it
-fn specSlotAttesters(allocator: std.mem.Allocator, band_seed: *const [32]u8, members: []const u32, position: usize) ![]u32 {
-    var attesters: std.ArrayList(u32) = .empty;
-    errdefer attesters.deinit(allocator);
-    var start: usize = 0;
-    while (start < members.len) : (start += slots_per_epoch) {
-        const seed = hashWith(band_seed, start / slots_per_epoch);
-        var band = try ComputeShuffledIndex.init(&seed, slots_per_epoch, preset.SHUFFLE_ROUND_COUNT);
-        const offset = band.get(@intCast(position));
-        if (start + offset < members.len) try attesters.append(allocator, members[start + offset]);
-    }
-    return attesters.toOwnedSlice(allocator);
-}
-
-/// `compute_committee(attesters, sha256(attester_seed + uint_to_bytes(slot)), index, count)`, one
-/// `compute_shuffled_index` per member
-fn specCommittee(allocator: std.mem.Allocator, attester_seed: *const [32]u8, slot: u64, attesters: []const u32, index: usize, count: usize) ![]u32 {
-    const start = attesters.len * index / count;
-    const end = attesters.len * (index + 1) / count;
-    const committee = try allocator.alloc(u32, end - start);
-    if (committee.len == 0) return committee;
-    const seed = hashWith(attester_seed, slot);
-    var shuffled = try ComputeShuffledIndex.init(&seed, @intCast(attesters.len), preset.SHUFFLE_ROUND_COUNT);
-    for (committee, start..) |*member, i| member.* = attesters[shuffled.get(@intCast(i))];
-    return committee;
-}
-
 test "stratified committees match get_beacon_committee computed one member at a time" {
     const allocator = std.testing.allocator;
     const two_committees = 2 * slots_per_epoch * preset.TARGET_COMMITTEE_SIZE;
@@ -285,40 +276,18 @@ test "stratified committees match get_beacon_committee computed one member at a 
     };
     const seeds: StratifiedSeeds = .{ .attester = @splat(0x31), .band = @splat(0x62) };
     for (cases) |case| {
+        errdefer std.debug.print("case core={d} orbit={d}\n", .{ case[0], case[1] });
         var set = try stratifiedSet(allocator, case[0], case[1]);
         defer set.deinit(allocator);
         const shuffling = try EpochShuffling.initStratified(allocator, std.testing.io, seeds, &set);
         defer shuffling.deinit();
 
-        const members = try allocator.alloc(u32, case[0] + case[1]);
-        defer allocator.free(members);
-        for (set.core, 0..) |index, i| members[i] = @intCast(index);
-        for (set.orbit, set.core.len..) |index, i| members[i] = @intCast(index);
-
-        const sorted = try allocator.dupe(u32, members);
-        defer allocator.free(sorted);
-        std.mem.sortUnstable(u32, sorted, {}, std.sort.asc(u32));
-        try std.testing.expectEqualSlices(u32, sorted, shuffling.active_indices);
-        try std.testing.expectEqual(members.len, shuffling.shuffling.len);
-
-        const count = @max(1, @min(preset.MAX_COMMITTEES_PER_SLOT, members.len / slots_per_epoch / preset.TARGET_COMMITTEE_SIZE));
-        try std.testing.expectEqual(count, shuffling.committees_per_slot);
-        if (active_preset == .mainnet and case[1] == 1024) try std.testing.expectEqual(@as(usize, if (case[0] == 7168) 2 else 1), count);
-
-        for (shuffling.committees, 0..) |slot_committees, position| {
-            const attesters = try specSlotAttesters(allocator, &seeds.band, members, position);
-            defer allocator.free(attesters);
-            var slot_members: std.ArrayList(u32) = .empty;
-            defer slot_members.deinit(allocator);
-            const slot = computeStartSlotAtEpoch(strat_epoch) + position;
-            for (slot_committees, 0..) |committee, index| {
-                const expected = try specCommittee(allocator, &seeds.attester, slot, attesters, index, count);
-                defer allocator.free(expected);
-                try std.testing.expectEqualSlices(u32, expected, committee);
-                try slot_members.appendSlice(allocator, committee);
-            }
-            try std.testing.expectEqualSlices(u32, slot_members.items, shuffling.slotMembers(position));
-        }
+        var spec = try SpecCommittees.init(allocator, &seeds, &set);
+        defer spec.deinit();
+        try spec.expectShuffling(shuffling);
+        // 8192 members, as many as two committees of every slot take, is where the committee count doubles
+        if (active_preset == .mainnet and case[0] + case[1] == two_committees) try std.testing.expectEqual(2, spec.committees_per_slot);
+        if (active_preset == .mainnet and case[0] + case[1] == two_committees - 1) try std.testing.expectEqual(1, spec.committees_per_slot);
     }
 }
 
@@ -331,6 +300,91 @@ test "memory_safety: EpochShuffling.initStratified frees partial allocations on 
             defer shuffling.deinit();
         }
     }.run, .{});
+}
+
+// Waits for the cancel request and re-arms it, so the first wait on tasks still running returns error.Canceled.
+fn initStratifiedAfterCancelRequest(allocator: std.mem.Allocator, io: std.Io, set: *const AttestingSet) !*EpochShuffling {
+    while (true) io.checkCancel() catch break;
+    io.recancel();
+    return EpochShuffling.initStratified(allocator, io, .{ .attester = @splat(1), .band = @splat(2) }, set);
+}
+
+test "memory_safety: EpochShuffling.initStratified frees its storage when canceled" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var set = try stratifiedSet(allocator, 7167, 1023);
+    defer set.deinit(allocator);
+
+    var future = io.concurrent(initStratifiedAfterCancelRequest, .{ allocator, io, &set }) catch return error.SkipZigTest;
+    const shuffling = future.cancel(io) catch |err| return try std.testing.expectEqual(error.Canceled, err);
+    // Every task was done before its group was awaited, so nothing observed the cancel.
+    shuffling.deinit();
+    return error.SkipZigTest;
+}
+
+/// The io of a `Threaded`, except that the wait on the task group started `target`th returns `error.Canceled` once the
+/// tasks of the group are done, as a cancelation that arrives during the wait does. A group whose tasks are all done
+/// before it is awaited is never waited on.
+const CancelGroupAwait = struct {
+    var inner: std.Io = undefined;
+    var groups: [2]?*std.Io.Group = .{ null, null };
+    var target: usize = 0;
+    var canceled = false;
+
+    fn groupAsync(
+        userdata: ?*anyopaque,
+        group: *std.Io.Group,
+        context: []const u8,
+        context_alignment: std.mem.Alignment,
+        start: *const fn (context: *const anyopaque) void,
+    ) void {
+        for (&groups) |*started| {
+            if (started.* == group) break;
+            if (started.* == null) {
+                started.* = group;
+                break;
+            }
+        }
+        inner.vtable.groupAsync(userdata, group, context, context_alignment, start);
+    }
+
+    fn groupAwait(userdata: ?*anyopaque, group: *std.Io.Group, token: *anyopaque) std.Io.Cancelable!void {
+        try inner.vtable.groupAwait(userdata, group, token);
+        if (groups[target] != group) return;
+        canceled = true;
+        return error.Canceled;
+    }
+};
+
+test "memory_safety: EpochShuffling.initStratified frees its storage when canceled while dealing bands or slots" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    // A thread for every task, so that the tasks of a group are rarely all done when it is awaited
+    var threaded = std.Io.Threaded.init(allocator, .{ .async_limit = .limited(2 * preset.SLOTS_PER_EPOCH) });
+    defer threaded.deinit();
+    CancelGroupAwait.inner = threaded.io();
+    var vtable = threaded.io().vtable.*;
+    vtable.groupAsync = CancelGroupAwait.groupAsync;
+    vtable.groupAwait = CancelGroupAwait.groupAwait;
+    const io: std.Io = .{ .userdata = threaded.io().userdata, .vtable = &vtable };
+
+    var set = try stratifiedSet(allocator, 7167, 1023);
+    defer set.deinit(allocator);
+    // The first group computes the band offsets, the second deals the slots
+    for (0..2) |target| {
+        CancelGroupAwait.target = target;
+        CancelGroupAwait.canceled = false;
+        for (0..20) |_| {
+            CancelGroupAwait.groups = .{ null, null };
+            const shuffling = EpochShuffling.initStratified(allocator, io, .{ .attester = @splat(1), .band = @splat(2) }, &set) catch |err| {
+                try std.testing.expectEqual(error.Canceled, err);
+                break;
+            };
+            // Done before the wait, so nothing observed the cancelation
+            shuffling.deinit();
+        }
+        if (!CancelGroupAwait.canceled) return error.SkipZigTest;
+    }
 }
 
 fn initIzarState(allocator: std.mem.Allocator, pool: *Node.Pool, mix: *const [32]u8) !AnyBeaconState {
@@ -361,31 +415,29 @@ test "the payload timeliness committee of a slot draws from the members of its c
     defer state.deinit();
     const increments = stratifiedIncrements();
 
-    // Slots of one flat shuffle would start elsewhere in some case
-    var moved = false;
-    for ([_][2]usize{ .{ 7167, 1023 }, .{ 7168, 1025 }, .{ 3 * slots_per_epoch + 5, slots_per_epoch - 3 } }) |case| {
+    // Sizes whose slot starts move with the RANDAO mix of the state on both presets, one and two committees per slot
+    // on mainnet
+    for ([_][2]usize{ .{ 7167, 1021 }, .{ 7168, 1027 }, .{ 3 * slots_per_epoch + 5, slots_per_epoch - 3 } }) |case| {
+        errdefer std.debug.print("case core={d} orbit={d}\n", .{ case[0], case[1] });
         var set = try stratifiedSet(allocator, case[0], case[1]);
         defer set.deinit(allocator);
         try setAttestingSet(&state, &set);
-        const shuffling = try computeAttestingSetShufflingAtEpoch(allocator, std.testing.io, state.castToFork(.izar), strat_epoch);
+        const izar = state.castToFork(.izar);
+        const shuffling = try computeAttestingSetShufflingAtEpoch(allocator, std.testing.io, izar, strat_epoch);
         defer shuffling.deinit();
 
+        // The slots of one flat shuffle would start elsewhere
+        var moved = false;
         for (0..slots_per_epoch) |position| moved = moved or shuffling.slot_offsets[position] != shuffling.shuffling.len * position / slots_per_epoch;
+        try std.testing.expect(moved);
 
-        const ptc = try computePayloadTimelinessCommitteesForEpoch(.izar, std.testing.io, state.castToFork(.izar), strat_epoch, shuffling, &increments);
-        var ptc_seed: [32]u8 = undefined;
-        try @import("seed.zig").getSeed(.izar, state.castToFork(.izar), strat_epoch, @import("constants").DOMAIN_PTC_ATTESTER, &ptc_seed);
-        for (shuffling.committees, 0..) |slot_committees, position| {
-            var slot_members: std.ArrayList(u32) = .empty;
-            defer slot_members.deinit(allocator);
-            for (slot_committees) |committee| try slot_members.appendSlice(allocator, committee);
-            var expected: [preset.PTC_SIZE_IZAR]u32 = undefined;
-            const seed = hashWith(&ptc_seed, computeStartSlotAtEpoch(strat_epoch) + position);
-            try computePtcIndicesInto(&seed, slot_members.items, &increments, @intCast(maxEffectiveBalanceAtFork(.izar)), preset.EFFECTIVE_BALANCE_INCREMENT, &expected);
-            for (expected, ptc[position]) |want, actual| try std.testing.expectEqual(@as(u64, want), actual);
-        }
+        var spec = try SpecCommittees.init(allocator, &try stratified_reference.seedsAt(izar, strat_epoch), &set);
+        defer spec.deinit();
+        try spec.expectShuffling(shuffling);
+        const expected = try spec.ptc(izar, &increments);
+        const ptc = try computePayloadTimelinessCommitteesForEpoch(.izar, std.testing.io, izar, strat_epoch, shuffling, &increments);
+        for (expected, ptc) |want, actual| try std.testing.expectEqualSlices(u64, &want, &actual);
     }
-    try std.testing.expect(moved);
 }
 
 const PyspecCase = struct {
