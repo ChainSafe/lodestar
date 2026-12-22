@@ -55,6 +55,7 @@ type BuilderBan = {
   offenses: number;
   /** First slot at which the builder is no longer banned */
   bannedUntilSlot: Slot;
+  lastOffenseSlot: Slot;
 };
 
 /** Four observations is the minimum useful recovery sample for the default ~25% fault budget */
@@ -212,8 +213,9 @@ export class BuilderCircuitBreaker {
           logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
           return;
         }
+        // An invalid payload is charged within its slot, so a later offense may be recorded already
         const ban = this.bans.get(builderIndex);
-        if (ban !== undefined) {
+        if (ban !== undefined && slot > ban.lastOffenseSlot) {
           ban.offenses = 0;
         }
         metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.delivered});
@@ -277,7 +279,11 @@ export class BuilderCircuitBreaker {
     }
 
     this.chargedRoots.set(blockRoot, slot);
-    this.bans.set(builderIndex, {offenses, bannedUntilSlot});
+    this.bans.set(builderIndex, {
+      offenses,
+      bannedUntilSlot,
+      lastOffenseSlot: Math.max(ban?.lastOffenseSlot ?? slot, slot),
+    });
 
     // Drop the bids of the builder and lower the highest bid value, other bids can then be accepted again
     for (const branch of executionPayloadBidPool.removeBuilderBids(builderIndex)) {

@@ -334,6 +334,19 @@ describe("BuilderCircuitBreaker builder bans", () => {
     expect(breaker.isBuilderBanned(builderIndex, slot + SLOTS_PER_EPOCH)).toBe(false);
   });
 
+  it("keeps the offense count when a delivery for an earlier slot is checked after a newer offense", () => {
+    const {breaker} = setup();
+    breaker.banBuilder(builderIndex, clockSlot, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.invalidPayload);
+    scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
+    scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
+    breaker.updateBans(clockSlot);
+
+    const nextOffense = clockSlot + SLOTS_PER_EPOCH + 1;
+    breaker.banBuilder(builderIndex, nextOffense, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.invalidPayload);
+    expect(breaker.isBuilderBanned(builderIndex, nextOffense + 2 * SLOTS_PER_EPOCH - 1)).toBe(true);
+    expect(breaker.isBuilderBanned(builderIndex, nextOffense + 2 * SLOTS_PER_EPOCH)).toBe(false);
+  });
+
   it("resets the offense count once the cap passed without an offense after the ban", () => {
     const {breaker, clock} = setup();
     breaker.banBuilder(builderIndex, slot, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.missedReveal);
