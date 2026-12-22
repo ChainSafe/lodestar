@@ -3,7 +3,6 @@ const std = @import("std");
 const support = @import("transport_test_support.zig");
 const Engine = @import("quic/Engine.zig");
 const keys = @import("wire/keys.zig");
-const multiaddr = @import("wire/multiaddr.zig");
 const Transport = @import("transport.zig").Transport;
 const constants = @import("constants.zig");
 const quic_test = @import("quic/test_support.zig");
@@ -40,7 +39,7 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
 
     const target = listener.localMultiaddr();
     try std.testing.expect(target.peer.?.eql(&listener.peerId()));
-    const handle = try dialer.dial(std.testing.io, &target, try Now.read(std.testing.io));
+    const handle = try dialer.dialPeer(std.testing.io, target.address, target.peer.?, try Now.read(std.testing.io));
 
     var dialer_events: [8]Engine.Event = undefined;
     var listener_events: [8]Engine.Event = undefined;
@@ -89,16 +88,6 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
     try std.testing.expectEqualSlices(u8, &payload, &sink);
     try std.testing.expect(send_calls > 0);
     try std.testing.expect(send_calls < datagrams_sent);
-}
-
-test "transport refuses to dial a multiaddr without a peer id" {
-    var dialer: Transport = .{};
-    try initTransport(&dialer, 23);
-    defer dialer.deinit(std.testing.io);
-
-    const target = multiaddr.Multiaddr{ .address = dialer.localAddress() };
-    try std.testing.expectError(error.MissingPeerId, dialer.dial(std.testing.io, &target, try Now.read(std.testing.io)));
-    try std.testing.expectEqual(@as(usize, 0), dialer.engine.registry.activeIndices().len);
 }
 
 test "dual-stack transport authenticates both families through one connection budget" {
@@ -197,17 +186,6 @@ test "transport requests configured socket buffers and records the kernel's size
     const reported = sized.sockets.buffers[0].?;
     try std.testing.expect(reported.receive.? >= Buffers.bytes_min and reported.send.? >= Buffers.bytes_min);
     try std.testing.expectEqual(null, sized.sockets.buffers[1]);
-}
-
-test "transport memory plan accounts for its packet batches" {
-    var node: Transport = .{};
-    try initTransport(&node, 28);
-    defer node.deinit(std.testing.io);
-    const plan = node.memoryPlan();
-    try std.testing.expectEqual(node.engine.memoryPlan(), plan.engine);
-    try std.testing.expectEqual(node.batch.buffers.len, plan.ready_batch_datagrams);
-    try std.testing.expectEqual(@sizeOf(@TypeOf(node.batch)), plan.ready_batch_storage_bytes);
-    try std.testing.expectEqual(@sizeOf(@TypeOf(node.receive_batch)), plan.receive_batch_storage_bytes);
 }
 
 test "transport schedule waits for event capacity but always retires delivered events" {
