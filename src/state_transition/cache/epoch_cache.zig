@@ -343,18 +343,6 @@ pub const EpochCache = struct {
             }
         }
 
-        // The previous epoch's set is gone from a state whose epoch processing has fixed the set of the epoch after next,
-        // before its slot advances
-        const previous_shuffling_rc = if (is_izar)
-            try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), previous_epoch, previous_epoch != current_epoch)
-        else blk: {
-            const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
-            errdefer allocator.free(active_indices);
-
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
-        };
-        errdefer previous_shuffling_rc.unref();
-
         const current_shuffling_rc = if (is_izar)
             try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), current_epoch, false)
         else blk: {
@@ -364,6 +352,20 @@ pub const EpochCache = struct {
             break :blk try initEpochShufflingRc(allocator, io, state, active_indices, current_epoch);
         };
         errdefer current_shuffling_rc.unref();
+
+        // At genesis the previous epoch is the current one. Else the previous epoch's set is gone from a state whose
+        // epoch processing has fixed the set of the epoch after next, before its slot advances
+        const previous_shuffling_rc = if (is_genesis)
+            current_shuffling_rc.ref()
+        else if (is_izar)
+            try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), previous_epoch, true)
+        else blk: {
+            const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
+            errdefer allocator.free(active_indices);
+
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
+        };
+        errdefer previous_shuffling_rc.unref();
 
         const next_shuffling_rc = if (is_izar)
             try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), next_epoch, false)
@@ -763,17 +765,20 @@ pub const EpochCache = struct {
         const participation = try previous_epoch_participation.getAll(allocator);
         defer allocator.free(participation);
 
-        // The upgrade gives the epoch before it an empty attesting set, so that epoch has no committees anymore
-        const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.gte(.izar))
-            try initAttestingSetShufflingRc(allocator, io, state, computePreviousEpoch(self.epoch), false)
-        else
-            null;
-        errdefer if (previous_shuffling) |shuffling| shuffling.unref();
         const current_shuffling = if (comptime fork.gte(.izar))
             try initAttestingSetShufflingRc(allocator, io, state, self.epoch, false)
         else
             try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
+        // The upgrade gives the epoch before it an empty attesting set, so that epoch has no committees anymore. An
+        // upgrade at genesis has no epoch before it.
+        const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.lt(.izar))
+            null
+        else if (self.epoch == GENESIS_EPOCH)
+            current_shuffling.ref()
+        else
+            try initAttestingSetShufflingRc(allocator, io, state, computePreviousEpoch(self.epoch), false);
+        errdefer if (previous_shuffling) |shuffling| shuffling.unref();
         const next_shuffling = if (comptime fork.gte(.izar))
             try initAttestingSetShufflingRc(allocator, io, state, next_epoch, false)
         else
