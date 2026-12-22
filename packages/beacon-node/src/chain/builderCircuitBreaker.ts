@@ -37,6 +37,7 @@ export type BuilderCircuitBreakerModules = {
 
 export enum BuilderBanReason {
   missedReveal = "missed_reveal",
+  blobDataUnavailable = "blob_data_unavailable",
   invalidPayload = "invalid_payload",
 }
 
@@ -251,7 +252,9 @@ export class BuilderCircuitBreaker {
     }
 
     metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.charged});
-    this.banBuilder(builderIndex, slot, block.blockRoot, BuilderBanReason.missedReveal, {attestationScore, quorum});
+    const reason =
+      ptcQuorum?.payloadPresent === false ? BuilderBanReason.missedReveal : BuilderBanReason.blobDataUnavailable;
+    this.banBuilder(builderIndex, slot, block.blockRoot, reason, {attestationScore, quorum});
   }
 
   /**

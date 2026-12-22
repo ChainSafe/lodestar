@@ -185,10 +185,11 @@ describe("BuilderCircuitBreaker builder bans", () => {
     const executionPayloadBidPool = new ExecutionPayloadBidPool();
     const seenExecutionPayloadBids = new SeenExecutionPayloadBids();
     const payloadChecks = vi.fn();
+    const bans = vi.fn();
     const metrics = {
       builderCircuitBreaker: {
         payloadChecks: {inc: payloadChecks},
-        bans: {inc: vi.fn()},
+        bans: {inc: bans},
         bannedBuilders: {set: vi.fn()},
       },
     } as unknown as Metrics;
@@ -200,13 +201,14 @@ describe("BuilderCircuitBreaker builder bans", () => {
       seenExecutionPayloadBids,
       metrics,
     });
-    return {breaker, clock, executionPayloadBidPool, seenExecutionPayloadBids, payloadChecks};
+    return {breaker, clock, executionPayloadBidPool, seenExecutionPayloadBids, payloadChecks, bans};
   }
 
   it("bans the builder of a well attested block without payload for one epoch from the offending slot", () => {
-    const {breaker, payloadChecks} = setup();
+    const {breaker, payloadChecks, bans} = setup();
     breaker.updateBans(clockSlot);
     expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.charged});
+    expect(bans).toHaveBeenCalledExactlyOnceWith({reason: BuilderBanReason.missedReveal});
     expect(breaker.isBuilderBanned(builderIndex, slot + SLOTS_PER_EPOCH - 1)).toBe(true);
     expect(breaker.isBuilderBanned(builderIndex, slot + SLOTS_PER_EPOCH)).toBe(false);
     expect(breaker.isBuilderBanned(builderIndex + 1, clockSlot)).toBe(false);
@@ -288,10 +290,11 @@ describe("BuilderCircuitBreaker builder bans", () => {
   it("bans the builder of a timely envelope whose blob data a PTC majority voted unavailable", () => {
     scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: payloadDueSec - 0.1};
     scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: false};
-    const {breaker, payloadChecks} = setup();
+    const {breaker, payloadChecks, bans} = setup();
     breaker.updateBans(clockSlot);
     expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(true);
     expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.charged});
+    expect(bans).toHaveBeenCalledExactlyOnceWith({reason: BuilderBanReason.blobDataUnavailable});
   });
 
   it("doubles the ban with each offense up to the cap", () => {
