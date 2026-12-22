@@ -43,6 +43,7 @@ pub const EpochTransitionStepKind = enum {
     process_pending_consolidations,
     process_proposer_lookahead,
     process_builder_pending_payments,
+    process_attesting_set_update,
     process_ptc_window,
 };
 
