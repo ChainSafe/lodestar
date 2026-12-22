@@ -5,7 +5,7 @@ import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
 import {ForkSeq, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {Metadata, Status, altair, fulu, phase0} from "@lodestar/types";
+import {Metadata, Status, altair, fulu, phase0, ssz} from "@lodestar/types";
 import {prettyPrintIndices, toHex, withTimeout} from "@lodestar/utils";
 import {GOODBYE_KNOWN_CODES, GoodByeReasonCode, Libp2pEvent} from "../../constants/index.js";
 import {IClock} from "../../util/clock.js";
@@ -295,6 +295,19 @@ export class PeerManager {
     this.pingAndStatusTimeouts();
   }
 
+  /**
+   * Fork transitions can add reqresp methods on already-connected peers. Lodestar does not run
+   * identifyPush, so peerStore stays stale until we identify again. Clear cached methods first so
+   * by-root sync does not reject every long-lived peer while that refresh is in flight.
+   */
+  refreshConnectedPeerProtocols(): void {
+    for (const peerData of this.connectedPeers.values()) {
+      const peerIdStr = peerData.peerId.toString();
+      this.networkEventBus.emit(NetworkEvent.peerReqRespMethods, {peer: peerIdStr, methods: null});
+      void this.identifyPeer(peerIdStr, prettyPrintPeerId(peerData.peerId), getConnection(this.libp2p, peerIdStr));
+    }
+  }
+
   dumpPeerScoreStats(): PeerScoreStats {
     return this.peerRpcScores.dumpPeerScoreStats();
   }
@@ -404,6 +417,7 @@ export class PeerManager {
   private onStatus(peer: PeerId, status: Status): void {
     // reset the to-status timer of this peer
     const peerData = this.connectedPeers.get(peer.toString());
+    const previousForkDigest = peerData?.status?.forkDigest;
     if (peerData) {
       peerData.lastStatusUnixTsMs = Date.now();
       peerData.status = status;
@@ -491,10 +505,14 @@ export class PeerManager {
       });
 
       // Identify peer after status proves the connection is usable.
-      // This is the only place we trigger identify — avoids wasted streams on
-      // peers that close identify right after connection open or turn out to be
-      // irrelevant.
-      if (peerData?.agentVersion === null) {
+      // Re-identify when the peer's fork digest changes: advertised reqresp methods can grow
+      // at a fork, and identify is otherwise skipped once agentVersion is known.
+      const forkChanged =
+        previousForkDigest !== undefined && !ssz.ForkDigest.equals(previousForkDigest, status.forkDigest);
+      if (forkChanged) {
+        this.networkEventBus.emit(NetworkEvent.peerReqRespMethods, {peer: peer.toString(), methods: null});
+      }
+      if (peerData?.agentVersion === null || forkChanged) {
         void this.identifyPeer(peer.toString(), prettyPrintPeerId(peer), getConnection(this.libp2p, peer.toString()));
       }
     }

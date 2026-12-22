@@ -12,7 +12,7 @@ export enum NetworkEvent {
   peerConnected = "peer-manager.peer-connected",
   /** A peer has been disconnected */
   peerDisconnected = "peer-manager.peer-disconnected",
-  /** Identify completed and the peer's advertised reqresp methods are known */
+  /** Identify completed, or cached methods were invalidated at a fork boundary */
   peerReqRespMethods = "peer-manager.peer-reqresp-methods",
   reqRespRequest = "req-resp.request",
 
@@ -31,7 +31,7 @@ export type NetworkEventData = {
     clientAgent: string;
   };
   [NetworkEvent.peerDisconnected]: {peer: PeerIdStr};
-  [NetworkEvent.peerReqRespMethods]: {peer: PeerIdStr; methods: string[]};
+  [NetworkEvent.peerReqRespMethods]: {peer: PeerIdStr; methods: string[] | null};
   [NetworkEvent.reqRespRequest]: {request: RequestTypedContainer; peer: PeerId; peerClient: string};
   [NetworkEvent.pendingGossipsubMessage]: PendingGossipsubMessage;
   [NetworkEvent.gossipMessageValidationResult]: {

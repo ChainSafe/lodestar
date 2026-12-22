@@ -2568,6 +2568,68 @@ describe("UnknownBlockSync", () => {
       expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(servingPeer, [blockRoot]);
     });
 
+    it("selects a long-lived peer after its advertised methods gain the by-root protocol", async () => {
+      const peer = await getRandPeerIdStr();
+      const {blockRoot, blockRootHex, payloadInput, envelope} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 1,
+      });
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const {emitter, networkEvents} = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [
+          {
+            peerId: peer,
+            supportedReqRespMethods: [ReqRespMethod.Status, ReqRespMethod.BeaconBlocksByRoot],
+          },
+        ],
+      });
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: blockRootHex,
+        peer,
+        source: BlockInputSource.gossip,
+      });
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+
+      networkEvents.emit(NetworkEvent.peerReqRespMethods, {
+        peer,
+        methods: [
+          ReqRespMethod.Status,
+          ReqRespMethod.BeaconBlocksByRoot,
+          ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+        ],
+      });
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(peer, [blockRoot]);
+      expect(processExecutionPayload).toHaveBeenCalledWith(payloadInput);
+    });
+
     it("fetches and processes unknown envelope by root when payload input exists", async () => {
       const peer = await getRandPeerIdStr();
       const {blockRoot, blockRootHex, payloadInput, envelope, columnSidecars} = buildPayloadFixture({

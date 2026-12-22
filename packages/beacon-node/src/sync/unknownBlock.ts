@@ -2541,7 +2541,7 @@ export class UnknownBlockPeerBalancer {
     this.requestTimesByPeer.delete(peerId);
   }
 
-  onPeerReqRespMethods(peerId: PeerIdStr, methods: string[]): void {
+  onPeerReqRespMethods(peerId: PeerIdStr, methods: string[] | null): void {
     const syncMeta = this.peersMeta.get(peerId);
     if (syncMeta) {
       syncMeta.supportedReqRespMethods = methods;

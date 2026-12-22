@@ -593,6 +593,10 @@ export class NetworkCore implements INetworkCore {
             // update it once we import a new head or when emitting update status event.
             this.statusCache.update({...this.statusCache.get(), forkDigest});
             this.reqResp.registerProtocolsAtBoundary(nextBoundary);
+            // Remote peers register the new fork's reqresp methods around this boundary.
+            // Refresh identify so BlockInputSync does not keep a pre-fork method cache.
+            this.peerManager.refreshConnectedPeerProtocols();
+            this.peerManager.reStatusPeers(this.peerManager.getConnectedPeerIds().map((peer) => peer.toString()));
           }
 
           // After fork boundary transition

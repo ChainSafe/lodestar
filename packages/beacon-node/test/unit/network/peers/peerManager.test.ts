@@ -8,7 +8,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import type {LoggerNode} from "@lodestar/logger/node";
 import {ssz} from "@lodestar/types";
-import {defer} from "@lodestar/utils";
+import {defer, sleep} from "@lodestar/utils";
 import {getNodeApi} from "../../../../src/api/impl/node/index.js";
 import type {ApiModules} from "../../../../src/api/impl/types.js";
 import {defaultApiOptions} from "../../../../src/api/options.js";
@@ -16,7 +16,7 @@ import {Libp2pEvent} from "../../../../src/constants/index.js";
 import {NetworkCore} from "../../../../src/network/core/networkCore.js";
 import type {Discv5Worker} from "../../../../src/network/discv5/index.js";
 import type {LodestarDiscv5Opts} from "../../../../src/network/discv5/types.js";
-import {NetworkEventBus} from "../../../../src/network/events.js";
+import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import type {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
 import type {Libp2p} from "../../../../src/network/interface.js";
 import type {NetworkConfig} from "../../../../src/network/networkConfig.js";
@@ -24,8 +24,10 @@ import {PeerDiscovery} from "../../../../src/network/peers/discover.js";
 import {type IReqRespBeaconNodePeerManager, PeerManager} from "../../../../src/network/peers/peerManager.js";
 import {PeersData} from "../../../../src/network/peers/peersData.js";
 import {PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
+import {ReqRespMethod} from "../../../../src/network/reqresp/types.js";
 import {LocalStatusCache} from "../../../../src/network/statusCache.js";
 import {type SubnetsService, computeNodeId} from "../../../../src/network/subnets/index.js";
+import {CustodyConfig} from "../../../../src/util/dataColumns.js";
 import {ClockStopped} from "../../../mocks/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 
@@ -463,5 +465,123 @@ describe("network / peers / PeerManager ENRs", () => {
 
     expect(peersData.connectedPeers.get(enr.peerId.toString())?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
     expect(discv5.getKadValues).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("network / peers / PeerManager protocol refresh", () => {
+  const managers: PeerManager[] = [];
+
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) await manager.close();
+  });
+
+  it("refreshes advertised reqresp methods when a long-lived peer gains a fork protocol", async () => {
+    const localEnr = createEnr(1000);
+    const remotePeerId = createEnr(1).peerId;
+    const connectionEvents = new EventTarget();
+    const connections = new Map<string, {key: PeerId; value: Connection[]}>();
+    const identify = vi
+      .fn()
+      .mockResolvedValueOnce({
+        agentVersion: "Lighthouse/v6.0.1",
+        protocols: [
+          "/eth2/beacon_chain/req/status/1/ssz_snappy",
+          "/eth2/beacon_chain/req/beacon_blocks_by_root/2/ssz_snappy",
+        ],
+      })
+      .mockResolvedValueOnce({
+        agentVersion: "Lighthouse/v6.0.1",
+        protocols: [
+          "/eth2/beacon_chain/req/status/1/ssz_snappy",
+          "/eth2/beacon_chain/req/beacon_blocks_by_root/2/ssz_snappy",
+          "/eth2/beacon_chain/req/data_column_sidecars_by_root/1/ssz_snappy",
+        ],
+      });
+    const libp2p = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      peerStore: {merge: vi.fn().mockResolvedValue(undefined)},
+      hangUp: vi.fn().mockResolvedValue(undefined),
+      services: {
+        identify: {identify},
+        components: {
+          events: connectionEvents,
+          transportManager: {getTransports: () => [{[Symbol.toStringTag]: "@libp2p/tcp"}]},
+          connectionManager: {getConnectionsMap: () => ({map: connections}), getDialQueue: () => []},
+        },
+      },
+    } as unknown as Libp2p;
+    const beaconConfig = createBeaconConfig(config, new Uint8Array(32));
+    const nodeId = computeNodeId(localEnr.peerId);
+    const networkConfig = {
+      config: beaconConfig,
+      nodeId,
+      custodyConfig: new CustodyConfig({nodeId, config: beaconConfig}),
+    } as NetworkConfig;
+    const events = new NetworkEventBus();
+    const status = ssz.phase0.Status.defaultValue();
+    const statusCache = new LocalStatusCache(status);
+    const manager = new PeerManager(
+      {
+        privateKey: privateKeyFromRaw(localEnr.privateKey),
+        libp2p,
+        networkConfig,
+        clock: new ClockStopped(0),
+        peerRpcScores: new PeerRpcScoreStore(),
+        peersData: new PeersData(),
+        metrics: null,
+        logger: getMockedLogger() as unknown as LoggerNode,
+        events,
+        reqResp: {
+          sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>().mockResolvedValue(0n),
+          sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>().mockResolvedValue(status),
+          sendMetadata: vi.fn<IReqRespBeaconNodePeerManager["sendMetadata"]>(),
+          sendGoodbye: vi.fn<IReqRespBeaconNodePeerManager["sendGoodbye"]>().mockResolvedValue(undefined),
+        },
+        gossip: {scoreParams: {}, isDirectPeer: () => false, getScore: () => 0} as unknown as Eth2Gossipsub,
+        attnetsService: {getActiveSubnets: () => []} as unknown as SubnetsService,
+        syncnetsService: {getActiveSubnets: () => []} as unknown as SubnetsService,
+        statusCache,
+      },
+      {maxPeers, targetPeers: maxPeers, targetGroupPeers: 0, discv5: null},
+      null
+    );
+    managers.push(manager);
+
+    const methodsByUpdate: (string[] | null)[] = [];
+    events.on(NetworkEvent.peerReqRespMethods, ({methods}) => {
+      methodsByUpdate.push(methods);
+    });
+
+    const connection = createConnection(remotePeerId);
+    connections.set(remotePeerId.toString(), {key: remotePeerId, value: [connection]});
+    connectionEvents.dispatchEvent(new CustomEvent(Libp2pEvent.connectionOpen, {detail: connection}));
+
+    events.emit(NetworkEvent.reqRespRequest, {
+      request: {method: ReqRespMethod.Status, body: status},
+      peer: remotePeerId,
+      peerClient: "Unknown",
+    });
+    await sleep(0);
+
+    expect(identify).toHaveBeenCalledTimes(1);
+    expect(methodsByUpdate.at(-1)).toEqual([ReqRespMethod.Status, ReqRespMethod.BeaconBlocksByRoot]);
+
+    const postForkStatus = ssz.phase0.Status.clone(status);
+    postForkStatus.forkDigest = Uint8Array.from([1, 2, 3, 4]);
+    statusCache.update(postForkStatus);
+    events.emit(NetworkEvent.reqRespRequest, {
+      request: {method: ReqRespMethod.Status, body: postForkStatus},
+      peer: remotePeerId,
+      peerClient: "Unknown",
+    });
+    await sleep(0);
+
+    expect(identify).toHaveBeenCalledTimes(2);
+    expect(methodsByUpdate.at(-1)).toEqual([
+      ReqRespMethod.Status,
+      ReqRespMethod.BeaconBlocksByRoot,
+      ReqRespMethod.DataColumnSidecarsByRoot,
+    ]);
   });
 });
