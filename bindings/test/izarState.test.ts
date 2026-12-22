@@ -59,6 +59,74 @@ function createIzarState() {
   return value;
 }
 
+// 0-59 the core, 60-63 the orbit drawn from 5 candidates, 64 and 65 outside the attesting set
+function createRewardsState(epoch: number): izar.BeaconState {
+  const value = createIzarState();
+  value.slot = computeStartSlotAtEpoch(epoch) + 3;
+  value.latestBlockHeader.slot = value.slot - 1;
+  value.latestExecutionPayloadBid.slot = value.slot - 1;
+  // Each slot of the epoch after next needs a committee member for its payload timeliness committee
+  value.validators = Array.from({length: 66}, (_, i) => ({
+    ...value.validators[0],
+    pubkey: new Uint8Array(ssz.izar.Validator.fields.pubkey.lengthBytes).fill(i + 1),
+  }));
+  value.validators[4].effectiveBalance = 2048_000_000_000;
+  value.validators[4].maxEffectiveBalance = 2048_000_000_000;
+  for (const index of [2, 65]) value.validators[index].slashed = true;
+  value.balances = value.validators.map(({effectiveBalance}) => effectiveBalance);
+  value.inactivityScores = value.validators.map(() => 1000);
+  value.currentEpochParticipation = value.validators.map(() => 0);
+  value.previousEpochParticipation = value.validators.map(() => 0b111);
+  for (const index of [0, 62, 63, 65]) value.previousEpochParticipation[index] = 0;
+  value.previousEpochParticipation[1] = 0b011;
+  value.previousEpochParticipation[61] = 0b001;
+  const indices = value.validators.map((_, i) => i);
+  for (let setEpoch = epoch; setEpoch < epoch - 1 + ATTESTING_SET_EPOCHS; setEpoch++) {
+    value.attestingSets[setEpoch % ATTESTING_SET_EPOCHS] = {
+      core: indices,
+      epoch: setEpoch,
+      orbit: [],
+      orbitCandidateCount: 0,
+    };
+  }
+  value.attestingSets[(epoch - 1) % ATTESTING_SET_EPOCHS] = {
+    core: indices.slice(0, 60),
+    epoch: epoch - 1,
+    orbit: [60, 61, 62, 63],
+    orbitCandidateCount: 5,
+  };
+  return value;
+}
+
+function expectRewardsOfEpochTransition(value: izar.BeaconState) {
+  pubkeyCache.ensureCapacity(value.validators.length);
+  const config = new bindings.BeaconConfig(izarConfig, value.genesisValidatorsRoot);
+  const state = bindings.BeaconStateView.createFromBytes(ssz.izar.BeaconState.serialize(value), config);
+  try {
+    const rewards = state.computeAttestationsRewards();
+    const next = state.processSlots(computeStartSlotAtEpoch(computeEpochAtSlot(value.slot) + 1), {
+      dontTransferCache: true,
+    });
+    const before = state.getAllBalances();
+    const after = next.getAllBalances();
+    next.release();
+    const reported = new Map(
+      rewards.totalRewards.map(({validatorIndex, head, target, source, inactivity}) => [
+        validatorIndex,
+        head + target + source + inactivity,
+      ])
+    );
+    expect(after.map((_, i) => reported.get(i) ?? 0)).toEqual(after.map((balance, i) => balance - before[i]));
+    return {
+      idealRewards: rewards.idealRewards,
+      reportedIndices: [...reported.keys()],
+      rewardOf: (index: number) => rewards.totalRewards.find(({validatorIndex}) => validatorIndex === index),
+    };
+  } finally {
+    state.release();
+  }
+}
+
 describe("Izar native state view", () => {
   it("preserves SSZ bytes and roots", () => {
     const value = createIzarState();
@@ -115,6 +183,44 @@ describe("Izar native state view", () => {
     } finally {
       state.release();
     }
+  });
+
+  it("reports the attestation rewards the epoch transition applies to the core and the orbit", () => {
+    const {idealRewards, rewardOf, reportedIndices} = expectRewardsOfEpochTransition(createRewardsState(3));
+    expect(reportedIndices).toEqual([...Array.from({length: 64}, (_, i) => i), 65]);
+
+    // Amounts of the pyspec. The ideal rewards are those of the core, the flag rewards and
+    // penalties of the orbit are scaled by its 5 candidates over its 4 members
+    expect(idealRewards[32]).toMatchObject({head: 225081, source: 228801, target: 393365});
+    expect(idealRewards[2048]).toMatchObject({head: 14405211, source: 14643314, target: 25175389});
+    expect(rewardOf(3)).toMatchObject({head: 225081, inactivity: 0, source: 228801, target: 393365});
+    expect(rewardOf(4)).toMatchObject({head: 14405211, inactivity: 0, source: 14643314, target: 25175389});
+    expect(rewardOf(0)).toMatchObject({head: 0, inactivity: -471115, source: -236242, target: -409487});
+    expect(rewardOf(60)).toMatchObject({head: 281351, inactivity: 0, source: 286001, target: 491706});
+    expect(rewardOf(61)).toMatchObject({head: 0, inactivity: -471115, source: 286001, target: -511858});
+    expect(rewardOf(63)).toMatchObject({head: 0, inactivity: -471115, source: -295302, target: -511858});
+    expect(rewardOf(65)).toMatchObject({head: 0, inactivity: -471115, source: -236242, target: -409487});
+  });
+
+  it("reports no flag rewards and unscaled inactivity penalties in an inactivity leak", () => {
+    const {idealRewards, rewardOf} = expectRewardsOfEpochTransition(createRewardsState(8));
+
+    expect(idealRewards.filter(({head, source, target}) => head + source + target > 0)).toEqual([]);
+    expect(rewardOf(3)).toMatchObject({head: 0, inactivity: 0, source: 0, target: 0});
+    expect(rewardOf(60)).toMatchObject({head: 0, inactivity: 0, source: 0, target: 0});
+    expect(rewardOf(0)).toMatchObject({head: 0, inactivity: -478744, source: -236242, target: -409487});
+    expect(rewardOf(61)).toMatchObject({head: 0, inactivity: -478744, source: 0, target: -511858});
+    expect(rewardOf(63)).toMatchObject({head: 0, inactivity: -478744, source: -295302, target: -511858});
+  });
+
+  it("reports no ideal rewards for an epoch without an attesting set", () => {
+    // As upgrade_to_izar leaves the epoch before the fork, only the slashed validators are eligible
+    const value = createRewardsState(3);
+    value.attestingSets[2 % ATTESTING_SET_EPOCHS] = {core: [], epoch: 2, orbit: [], orbitCandidateCount: 0};
+    const {idealRewards, reportedIndices} = expectRewardsOfEpochTransition(value);
+
+    expect(reportedIndices).toEqual([2, 65]);
+    expect(idealRewards.filter(({head, source, target}) => head + source + target > 0)).toEqual([]);
   });
 
   it("reports the XMSS verification of attestation signatures in stateTransition", async () => {

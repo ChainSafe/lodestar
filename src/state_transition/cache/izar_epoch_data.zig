@@ -18,6 +18,8 @@ const hasMarkers = attester_status.hasMarkers;
 pub const IzarEpochData = struct {
     /// Effective balance increments of the previous epoch's attesting set, at least 1
     prev_attesting_balance: u64,
+    /// The previous epoch's attesting set is empty, as it is for the epoch before the fork
+    prev_attesting_set_empty: bool,
     /// Effective balance increments of the current epoch's attesting set, at least 1
     curr_attesting_balance: u64,
     /// Effective balance increments of the current epoch's core, at least 1
@@ -114,6 +116,7 @@ pub const IzarEpochData = struct {
         const prev_orbit = try allocator.dupe(u64, prev.orbit);
         return .{
             .prev_attesting_balance = @max(1, sumIncrements(effective_balance_increments, &prev)),
+            .prev_attesting_set_empty = prev.core.len == 0 and prev.orbit.len == 0,
             .curr_attesting_balance = @max(1, sumIncrements(effective_balance_increments, &curr)),
             .curr_core_balance = @max(1, curr_core_balance),
             .prev_core_target = @max(1, prev_core_target),
