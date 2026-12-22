@@ -796,11 +796,10 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const root = try parseRoot(expected.get("block_root") orelse return error.InvalidCheck);
             const votes = try (expected.get("votes") orelse return error.InvalidCheck).asList();
             const block = self.store.blockIndex(root) orelse return error.UnknownBlock;
-            const actual = &self.store.ptc_votes.items[block];
-            // The store holds `PTC_SIZE` votes for every block, the smaller Izar PTC fills the first ones
-            if (votes.len > actual.len) return error.PtcVotesMismatch;
-            for (actual[votes.len..]) |unused| if (unused.voted) return error.PtcVotesMismatch;
-            for (votes, actual[0..votes.len], 0..) |vote, actual_vote, i| {
+            const actual = self.store.blockPtcVotes(block);
+            if (votes.len != actual.len) return error.PtcVotesMismatch;
+            for (self.store.ptc_votes.items[block][actual.len..]) |unused| if (unused.voted) return error.PtcVotesMismatch;
+            for (votes, actual, 0..) |vote, actual_vote, i| {
                 const expected_vote = try parseOptionalBool(vote);
                 const actual_value: ?bool = if (!actual_vote.voted) null else switch (field) {
                     .payload_present => actual_vote.payload_present,
