@@ -79,10 +79,6 @@ pub const Transport = struct {
         send_calls: u32 = 0,
         receive_errors: u32 = 0,
         send_failures: u32 = 0,
-        events: usize = 0,
-        events_pending: bool = false,
-        /// A flush stopped at a burst or turn budget, so connections still have output.
-        backlog: bool = false,
     };
 
     pub const Counters = struct {
@@ -168,7 +164,7 @@ pub const Transport = struct {
         var result = Progress{ .now = now };
         var keyed = now;
         var transmits = self.engine.transmitIteratorFor(handle, self.work_limits.burst_per_connection);
-        defer _ = transmits.finish(keyClock(io, keyed));
+        defer transmits.finish(keyClock(io, keyed));
         if (self.sendTransmits(io, &transmits, &keyed, &result)) |err| {
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
         }
@@ -222,7 +218,7 @@ pub const Transport = struct {
         // The latest clock read that keyed a timer.
         var keyed = now;
         var transmits = self.engine.transmitIterator(self.work_limits.burst_per_connection);
-        defer result.backlog = transmits.finish(keyClock(io, keyed));
+        defer transmits.finish(keyClock(io, keyed));
         if (self.sendTransmits(io, &transmits, &keyed, result)) |err| if (err == error.Canceled) return error.Canceled;
     }
 

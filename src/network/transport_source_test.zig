@@ -37,11 +37,11 @@ test "a wildcard listener handshakes on the address it was dialed at and both en
     var accepted: ?Engine.ConnectionHandle = null;
     var connected = false;
     for (0..200) |_| {
-        const listened = try support.step(&listener, io, &events, step_options).unwrap();
+        const listened = try support.step(&listener, io, &events, step_options).check();
         for (events[0..listened.events]) |event| if (event == .connected) {
             accepted = event.connected.conn;
         };
-        const stepped = try support.step(&dialer, io, &events, step_options).unwrap();
+        const stepped = try support.step(&dialer, io, &events, step_options).check();
         for (events[0..stepped.events]) |event| connected = connected or event == .connected;
         if (connected and accepted != null) break;
     }
