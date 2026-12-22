@@ -489,7 +489,7 @@ async function validateAttestationNoSignatureCheck(
       shuffling,
       attSlot,
       committeeIndex,
-      isForkPostIzar(fork) ? chain.config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT
+      isForkPostIzar(fork) ? chain.config.ATTESTATION_SUBNET_COUNT_IZAR : ATTESTATION_SUBNET_COUNT
     );
   }
 

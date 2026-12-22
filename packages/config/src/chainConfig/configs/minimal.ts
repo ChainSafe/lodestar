@@ -158,8 +158,8 @@ export const chainConfig: ChainConfig = {
   MESSAGE_DOMAIN_VALID_SNAPPY: b("0x01000000"),
   // 2 subnets per node
   SUBNETS_PER_NODE: 2,
-  ATTESTATION_SUBNET_COUNT_PQ: 1,
-  SUBNETS_PER_NODE_PQ: 1,
+  ATTESTATION_SUBNET_COUNT_IZAR: 1,
+  SUBNETS_PER_NODE_IZAR: 1,
 
   // Deneb
   // 2**7 (= 128)

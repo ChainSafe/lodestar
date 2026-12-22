@@ -161,7 +161,7 @@ pub const Attestation = ssz.VariableProgressiveContainerType(struct {
     signature: XMSSSignatures,
     committee_bits: ssz.BitVectorType(preset.MAX_COMMITTEES_PER_SLOT),
 }, &@as([4]u1, @splat(1)));
-pub const Attestations = ssz.VariableProgressiveListType(Attestation, .{ .limit = preset.MAX_ATTESTATIONS_PQ });
+pub const Attestations = ssz.VariableProgressiveListType(Attestation, .{ .limit = preset.MAX_ATTESTATIONS_IZAR });
 pub const IndexedAttestation = ssz.VariableProgressiveContainerType(struct {
     attesting_indices: AttestingIndices,
     data: AttestationData,
@@ -171,7 +171,7 @@ pub const AttesterSlashing = ssz.VariableContainerType(struct {
     attestation_1: IndexedAttestation,
     attestation_2: IndexedAttestation,
 });
-pub const AttesterSlashings = ssz.VariableProgressiveListType(AttesterSlashing, .{ .limit = preset.MAX_ATTESTER_SLASHINGS_PQ });
+pub const AttesterSlashings = ssz.VariableProgressiveListType(AttesterSlashing, .{ .limit = preset.MAX_ATTESTER_SLASHINGS_IZAR });
 
 pub const Builder = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,

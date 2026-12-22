@@ -2132,7 +2132,7 @@ export function getValidatorApi(
             slot,
             committeesAtSlot,
             committeeIndex,
-            isForkPostIzar(config.getForkName(slot)) ? config.ATTESTATION_SUBNET_COUNT_PQ : ATTESTATION_SUBNET_COUNT
+            isForkPostIzar(config.getForkName(slot)) ? config.ATTESTATION_SUBNET_COUNT_IZAR : ATTESTATION_SUBNET_COUNT
           ),
           slot: slot,
           isAggregator: isAggregator,

@@ -30,22 +30,8 @@ export function chainConfigToJson(config: ChainConfig): SpecJson {
   return json;
 }
 
-/**
- * The consensus specs name the fork after Heze `PQ` (`PQ_FORK_VERSION`, `PQ_FORK_EPOCH`), Lodestar names it Izar
- */
-const IZAR_CONFIG_ALIASES: Partial<Record<keyof ChainConfig, string>> = {
-  IZAR_FORK_VERSION: "PQ_FORK_VERSION",
-  IZAR_FORK_EPOCH: "PQ_FORK_EPOCH",
-};
-
 export function chainConfigFromJson(json: Record<string, unknown>): ChainConfig {
   const config = {} as ChainConfig;
-
-  for (const [key, alias] of Object.entries(IZAR_CONFIG_ALIASES)) {
-    if (json[key] === undefined && alias !== undefined && json[alias] !== undefined) {
-      json = {...json, [key]: json[alias]};
-    }
-  }
 
   for (const key of Object.keys(chainConfigTypes) as (keyof ChainConfig)[]) {
     const value = json[key];
