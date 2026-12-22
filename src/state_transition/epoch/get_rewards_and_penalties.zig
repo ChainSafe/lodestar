@@ -22,6 +22,7 @@ const FLAG_ELIGIBLE_ATTESTER = attester_status.FLAG_ELIGIBLE_ATTESTER;
 const FLAG_PREV_HEAD_ATTESTER_UNSLASHED = attester_status.FLAG_PREV_HEAD_ATTESTER_UNSLASHED;
 const FLAG_PREV_SOURCE_ATTESTER_UNSLASHED = attester_status.FLAG_PREV_SOURCE_ATTESTER_UNSLASHED;
 const FLAG_PREV_TARGET_ATTESTER_UNSLASHED = attester_status.FLAG_PREV_TARGET_ATTESTER_UNSLASHED;
+const FLAG_UNSLASHED = attester_status.FLAG_UNSLASHED;
 const hasMarkers = attester_status.hasMarkers;
 
 const isInInactivityLeak = @import("inactivity_leak.zig").isInInactivityLeak;
@@ -194,8 +195,8 @@ fn rewardsChunk(scan_ptr: *const RewardsScan, chunk: validator_chunks.Chunk) voi
 
 /// [Modified in PQ:EIP8558] `get_flag_index_deltas` and `get_inactivity_penalty_deltas` from
 /// Izar. Participation is weighed against the stake of the previous epoch's attesting set, with
-/// the PQ flag weights. The flag rewards and penalties of an orbit validator are each multiplied
-/// by the orbit's candidate count over its size; inactivity penalties are not.
+/// the PQ flag weights. The flag rewards and penalties of an unslashed orbit validator are each
+/// multiplied by the orbit's candidate count over its size; inactivity penalties are not.
 pub fn getRewardsAndPenaltiesIzar(
     comptime fork: ForkSeq,
     config: *const BeaconConfig,
@@ -238,9 +239,9 @@ pub const FlagDeltas = struct {
     penalties: [c.PARTICIPATION_FLAG_WEIGHTS_IZAR.len]u64 = @splat(0),
 };
 
-/// The `get_flag_index_deltas` of one eligible validator from Izar, by flag index. Those of a
-/// member of the previous epoch's orbit (`is_orbit`) are multiplied by the orbit's candidate
-/// count over its size.
+/// The `get_flag_index_deltas` of one eligible validator from Izar, by flag index. Those of an
+/// unslashed member of the previous epoch's orbit (`is_orbit`) are multiplied by the orbit's
+/// candidate count over its size.
 pub fn izarFlagDeltas(
     cache: *const EpochTransitionCache,
     izar: *const IzarEpochData,
@@ -252,6 +253,8 @@ pub fn izarFlagDeltas(
     const base_reward = effective_balance_increment * cache.base_reward_per_increment;
     const reward_denominator = izar.prev_attesting_balance * WEIGHT_DENOMINATOR;
     const orbit_size: u64 = izar.prev_orbit.len;
+    std.debug.assert(!is_orbit or orbit_size > 0);
+    const scaled = is_orbit and hasMarkers(flag, FLAG_UNSLASHED);
     const unslashed_stakes = [_]u64{
         cache.prev_epoch_unslashed_stake_source_by_increment,
         cache.prev_epoch_unslashed_stake_target_by_increment,
@@ -270,7 +273,7 @@ pub fn izarFlagDeltas(
         } else if (flag_index != TIMELY_HEAD_FLAG_INDEX) {
             penalty.* = @divFloor(base_reward * weight, WEIGHT_DENOMINATOR);
         }
-        if (is_orbit) {
+        if (scaled) {
             reward.* = @divFloor(reward.* * izar.prev_orbit_candidate_count, orbit_size);
             penalty.* = @divFloor(penalty.* * izar.prev_orbit_candidate_count, orbit_size);
         }
