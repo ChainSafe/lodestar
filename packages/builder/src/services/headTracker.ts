@@ -7,9 +7,9 @@ export type HeadEvent = routes.events.EventData[routes.events.EventType.headV2];
 
 type TrackedHead = {
   slot: Slot;
-  /** Dependent root of the proposer duties in the epoch of the head block */
+  /** Last block before the epoch preceding the epoch of the head block */
   currentEpochDependentRoot: RootHex;
-  /** Dependent root of the proposer duties in the epoch after the head block */
+  /** Last block before the epoch of the head block */
   nextEpochDependentRoot: RootHex;
 };
 
