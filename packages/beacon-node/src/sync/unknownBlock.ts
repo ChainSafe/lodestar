@@ -150,6 +150,10 @@ export class BlockInputSync {
    */
   private readonly deferredPayloadRoots = new Map<RootHex, {slot: Slot; source: BlockInputSource; peer?: PeerIdStr}>();
   private payloadPollAbortController: AbortController | undefined;
+  /**
+   * Latest slot whose poll loop reached PAYLOAD_DUE
+   */
+  private payloadDueSlot: Slot = -1;
 
   constructor(
     private readonly config: ChainForkConfig,
@@ -658,6 +662,20 @@ export class BlockInputSync {
   };
 
   /**
+   * Until PAYLOAD_DUE the payload of the current slot is only expected on gossip. A peer can start a search for it
+   * at any time, e.g. with a bid that builds on it, and an envelope downloaded early would count as seen on time
+   * for the payload attestation of this node. The poll loop searches it from PAYLOAD_DUE on.
+   */
+  private isBeforePayloadDue(slot: Slot): boolean {
+    return (
+      slot >= this.chain.clock.currentSlot &&
+      // the timer of the poll loop can fire slightly before PAYLOAD_DUE on the clock
+      slot > this.payloadDueSlot &&
+      this.chain.clock.msFromSlot(slot) < this.config.getPayloadDueMs(this.config.getForkName(slot))
+    );
+  }
+
+  /**
    * Resolve the block slot for a payload root.
    */
   private resolvePayloadSlot(rootHex: RootHex): Slot | undefined {
@@ -1133,6 +1151,7 @@ export class BlockInputSync {
 
     try {
       await sleep(Math.max(0, this.config.getPayloadDueMs(fork) - this.chain.clock.msFromSlot(slot)), signal);
+      this.payloadDueSlot = Math.max(this.payloadDueSlot, slot);
 
       for (polls = 0; polls < tickCount; polls++) {
         // Every gossip trigger of an optimistic search can be dropped before its block is known, e.g. when peers
@@ -1153,6 +1172,8 @@ export class BlockInputSync {
           this.addDeferredPayloadRoot(rootHex, deferredSlot, source, peer);
           searchedRoots.add(rootHex);
         }
+        // also searches the payloads that were not downloaded before PAYLOAD_DUE
+        this.triggerUnknownBlockSearch();
 
         // an empty deferredPayloadRoots means there is no optimistic search comes before PAYLOAD_DUE
         // we have to poll until the payload of current slot is imported or slot end
@@ -1178,7 +1199,6 @@ export class BlockInputSync {
           return;
         }
 
-        this.triggerUnknownBlockSearch();
         if (polls < tickCount - 1) {
           // no sleep after the last tick: the loop would otherwise end right at the slot boundary,
           // where startPayloadPollAtSlot aborts it
@@ -1530,6 +1550,11 @@ export class BlockInputSync {
       return;
     }
 
+    // The envelope was downloaded before the slot of its block was known
+    if (this.isBeforePayloadDue(payloadInput.slot)) {
+      return;
+    }
+
     if (!payloadInput.hasPayloadEnvelope()) {
       const validationResult = await wrapError(
         validateGossipExecutionPayloadEnvelope(this.chain, pendingPayload.envelope)
@@ -1603,8 +1628,11 @@ export class BlockInputSync {
       return;
     }
 
-    if (!isPendingPayloadInput(payload) && payload.slot === undefined) {
-      payload.slot = this.resolvePayloadSlot(rootHex);
+    if (!isPendingPayloadInput(payload)) {
+      payload.slot = this.resolvePayloadSlot(rootHex) ?? payload.slot;
+      if (payload.slot !== undefined && this.isBeforePayloadDue(payload.slot)) {
+        return;
+      }
     }
 
     const payloadSlot = getPayloadSyncCacheItemSlot(payload);
@@ -1848,11 +1876,15 @@ export class BlockInputSync {
         }
 
         payloadInput ??= await this.chain.seenPayloadEnvelopeInputCache.getOrReload(rootHex);
-        if (!this.chain.forkChoice.hasBlockHex(rootHex)) {
+        if (
+          !this.chain.forkChoice.hasBlockHex(rootHex) ||
+          (payloadInput !== undefined && this.isBeforePayloadDue(payloadInput.slot))
+        ) {
           // Block not in fork choice yet. Validating now would throw BLOCK_ROOT_UNKNOWN, so keep the downloaded
           // envelope and wait for the block body; reconcilePayloadEnvelope validates once the block lands.
           // payloadInput may be seeded from the block body during download, so a non-null payloadInput does not
           // imply the block is imported.
+          // The block may also have been imported while the envelope was requested without knowing its slot
           this.metrics?.blockInputSync.payloadFetchTime.observe(
             {result: FetchResult.SuccessWaitingForBlock},
             Date.now() / 1000 - fetchStartSec
