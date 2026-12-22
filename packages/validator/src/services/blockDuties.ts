@@ -209,25 +209,27 @@ export class BlockDutiesService {
    */
   private onNewHead = async ({
     slot,
+    head,
     previousDutyDependentRoot,
     currentDutyDependentRoot,
   }: HeadEventData): Promise<void> => {
     const currentEpoch = computeEpochAtSlot(slot);
+    const nextEpoch = currentEpoch + 1;
     const isPostGloas = isForkPostGloas(this.config.getForkName(slot));
+    // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides: the head itself for a
+    // head before the upgrade, the current duty dependent root for a head in it
+    const nextEpochDepRoot = isIzarUpgradeEpoch(this.config, nextEpoch) ? head : currentDutyDependentRoot;
 
     if (isPostGloas) {
-      // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides
       await this.refetchIfDepRootChanged(
         currentEpoch,
         isIzarUpgradeEpoch(this.config, currentEpoch) ? currentDutyDependentRoot : previousDutyDependentRoot
       );
-      if (!isIzarUpgradeEpoch(this.config, currentEpoch + 1)) {
-        await this.refetchIfDepRootChanged(currentEpoch + 1, currentDutyDependentRoot);
-      }
+      await this.refetchIfDepRootChanged(nextEpoch, nextEpochDepRoot);
     } else {
       await this.refetchIfDepRootChanged(currentEpoch, currentDutyDependentRoot);
-      if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(currentEpoch + 1)))) {
-        await this.refetchIfDepRootChanged(currentEpoch + 1, currentDutyDependentRoot);
+      if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(nextEpoch)))) {
+        await this.refetchIfDepRootChanged(nextEpoch, nextEpochDepRoot);
       }
     }
   };

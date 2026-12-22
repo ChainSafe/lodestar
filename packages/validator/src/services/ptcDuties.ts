@@ -189,26 +189,25 @@ export class PtcDutiesService {
 
   private onNewHead = async ({
     slot,
+    head,
     previousDutyDependentRoot,
     currentDutyDependentRoot,
   }: HeadEventData): Promise<void> => {
     const currentEpoch = computeEpochAtSlot(slot);
     const nextEpoch = currentEpoch + 1;
 
-    // No head before the Izar upgrade names the block that decides its PTC
+    // The Izar upgrade epoch PTC depends on the last block before it, which is the head itself for a head before the
+    // upgrade
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (
-      nextEpochDependentRoot &&
-      !isIzarUpgradeEpoch(this.config, nextEpoch) &&
-      currentDutyDependentRoot !== nextEpochDependentRoot
-    ) {
+    const headNextEpochDependentRoot = isIzarUpgradeEpoch(this.config, nextEpoch) ? head : currentDutyDependentRoot;
+    if (nextEpochDependentRoot && nextEpochDependentRoot !== headNextEpochDependentRoot) {
       this.logger.warn("Potential next epoch PTC duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
         priorDependentRoot: nextEpochDependentRoot,
-        newDependentRoot: currentDutyDependentRoot,
+        newDependentRoot: headNextEpochDependentRoot,
       });
-      await this.handlePtcDutiesReorg(nextEpoch, slot, nextEpochDependentRoot, currentDutyDependentRoot);
+      await this.handlePtcDutiesReorg(nextEpoch, slot, nextEpochDependentRoot, headNextEpochDependentRoot);
     }
 
     const currentEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch)?.dependentRoot;

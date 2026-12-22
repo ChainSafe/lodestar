@@ -352,20 +352,18 @@ export class AttestationDutiesService {
       }
     }
 
-    // dependent root for next epoch changed. No head before the Izar upgrade names the block that decides it
+    // dependent root for next epoch changed. The Izar upgrade epoch depends on the last block before it, which is the
+    // head itself for a head before the upgrade
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (
-      nextEpochDependentRoot &&
-      !isIzarUpgradeEpoch(this.config, nextEpoch) &&
-      currentDutyDependentRoot !== nextEpochDependentRoot
-    ) {
+    const headNextEpochDependentRoot = isIzarUpgradeEpoch(this.config, nextEpoch) ? head : currentDutyDependentRoot;
+    if (nextEpochDependentRoot && nextEpochDependentRoot !== headNextEpochDependentRoot) {
       this.logger.warn("Potential next epoch attester duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
         priorDependentRoot: nextEpochDependentRoot,
-        newDependentRoot: currentDutyDependentRoot,
+        newDependentRoot: headNextEpochDependentRoot,
       });
-      await this.handleAttesterDutiesReorg(nextEpoch, slot, nextEpochDependentRoot, currentDutyDependentRoot);
+      await this.handleAttesterDutiesReorg(nextEpoch, slot, nextEpochDependentRoot, headNextEpochDependentRoot);
     }
 
     // dependent root for current epoch changed. The Izar upgrade epoch depends on the last block before it

@@ -331,6 +331,84 @@ describe("PtcService", () => {
     expect(ptcDutiesService.getDutiesAtSlot(slot + 1)).toEqual([reorgedDuty]);
   });
 
+  it("Should redownload PTC duties of the Izar upgrade epoch when a head before it changes the last block", async () => {
+    const lastSlotBeforeUpgrade = SLOTS_PER_EPOCH - 1;
+    const lateBlockRoot = "0x1111111111111111111111111111111111111111111111111111111111111111";
+    const clock = new ClockMock();
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 1,
+    });
+    // The beacon node serves the duties its head decides, the head is the last block before the upgrade
+    let bnHead = ZERO_HASH_HEX;
+    const dutySlotByHead = new Map([
+      [ZERO_HASH_HEX, SLOTS_PER_EPOCH],
+      [lateBlockRoot, SLOTS_PER_EPOCH + 1],
+    ]);
+    api.validator.getPtcDuties.mockImplementation(async ({epoch}) =>
+      mockApiResponse({
+        data: [
+          {
+            slot: (dutySlotByHead.get(bnHead) ?? 0) + (epoch - 1) * SLOTS_PER_EPOCH,
+            validatorIndex: 0,
+            pubkey: pubkeys[0],
+          },
+        ],
+        meta: {dependentRoot: bnHead, executionOptimistic: false},
+      })
+    );
+    const ptcDutiesService = new PtcDutiesService(
+      config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null
+    );
+    const getUpgradeEpochPolls = (): number =>
+      api.validator.getPtcDuties.mock.calls.filter(([{epoch}]) => epoch === 1).length;
+
+    await clock.tickEpochFns(1, controller.signal);
+    expect(ptcDutiesService.getDutiesAtSlot(SLOTS_PER_EPOCH)).toHaveLength(1);
+    expect(getUpgradeEpochPolls()).toBe(1);
+
+    // A late block in the last slot before the upgrade becomes head, its epoch is the one before the upgrade
+    bnHead = lateBlockRoot;
+    await ptcDutiesService["onNewHead"]({
+      slot: lastSlotBeforeUpgrade,
+      head: lateBlockRoot,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    expect(ptcDutiesService.getDutiesAtSlot(SLOTS_PER_EPOCH)).toEqual([]);
+    expect(ptcDutiesService.getDutiesAtSlot(SLOTS_PER_EPOCH + 1)).toHaveLength(1);
+    expect(getUpgradeEpochPolls()).toBe(2);
+
+    // The late block is reorged out again, the slots after the new head are empty
+    bnHead = ZERO_HASH_HEX;
+    await ptcDutiesService["onNewHead"]({
+      slot: lastSlotBeforeUpgrade - 2,
+      head: ZERO_HASH_HEX,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    expect(ptcDutiesService.getDutiesAtSlot(SLOTS_PER_EPOCH)).toHaveLength(1);
+    expect(getUpgradeEpochPolls()).toBe(3);
+
+    // A head that names the block the duties were drawn from does not redownload them
+    await ptcDutiesService["onNewHead"]({
+      slot: lastSlotBeforeUpgrade - 2,
+      head: ZERO_HASH_HEX,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: lateBlockRoot,
+    });
+    expect(getUpgradeEpochPolls()).toBe(3);
+  });
+
   it("Should not poll PTC duties before the first Gloas epoch", async () => {
     const clock = new ClockMock();
     const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 1});
