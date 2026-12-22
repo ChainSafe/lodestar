@@ -43,7 +43,7 @@ export function createBiddingModules({
   clock,
   builderSigner,
   proposerPreferencesTracker,
-  headTracker = new HeadTracker(),
+  headTracker = new HeadTracker(config),
   payloadStore,
   payloadSource,
   signal,

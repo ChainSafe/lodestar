@@ -53,7 +53,7 @@ describe("builder api", () => {
     clock.currentSlot = slot;
     ledger = new BidLedger();
     const logger = getMockedLogger();
-    proposerDutiesTracker = new ProposerDutiesTracker(api, clock, logger);
+    proposerDutiesTracker = new ProposerDutiesTracker(config, api, clock, logger);
     await proposerDutiesTracker.prefetch(clock.getCurrentEpoch());
     bidRequests = vi.fn();
     blockSubmissions = vi.fn();
