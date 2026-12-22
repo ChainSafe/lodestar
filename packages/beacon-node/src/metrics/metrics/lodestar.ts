@@ -1537,7 +1537,7 @@ export function createLodestarMetrics(
     proposerTracker: {
       proposalSlots: register.gauge({
         name: "lodestar_proposer_tracker_proposal_slots",
-        help: "Current number of upcoming block proposals of connected validators tracked by the ProposerTracker",
+        help: "Current number of upcoming pre-Izar block proposals of connected validators tracked by the ProposerTracker",
       }),
       collectableSlot: register.gauge({
         name: "lodestar_proposer_tracker_collectable_slot",
