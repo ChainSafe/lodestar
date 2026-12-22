@@ -971,6 +971,10 @@ export function getValidatorApi(
 
       const parentBlock = chain.getProposerHead(slot);
       const {blockRoot: parentBlockRootHex, slot: parentSlot} = parentBlock;
+      if (slot <= parentSlot) {
+        throw new ApiError(400, `Requested slot ${slot} must be after parent slot ${parentSlot}`);
+      }
+
       const parentBlockRoot = fromHex(parentBlockRootHex);
       // An optimistic validator MUST NOT produce a block
       if (isOptimisticBlock(parentBlock)) {
