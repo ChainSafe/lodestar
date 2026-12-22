@@ -226,7 +226,7 @@ describe("BuilderCircuitBreaker builder bans", () => {
     ["proposer equivocation", (s) => (s.equivocation = true), PayloadCheckResult.lateBlock],
     [
       "PTC voted the payload present",
-      (s) => (s.ptcQuorum = {payloadPresent: true, blobDataAvailable: false}),
+      (s) => (s.ptcQuorum = {payloadPresent: true, blobDataAvailable: true}),
       PayloadCheckResult.ptcNotAbsent,
     ],
     [
@@ -238,17 +238,26 @@ describe("BuilderCircuitBreaker builder bans", () => {
     ["block below the payment quorum", (s) => (s.attestationScore = quorum - 1n), PayloadCheckResult.belowQuorum],
     [
       "envelope seen via gossip before payload due",
-      (s) => (s.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: payloadDueSec - 0.1}),
+      (s) => {
+        s.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: payloadDueSec - 0.1};
+        s.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
+      },
       PayloadCheckResult.delivered,
     ],
     [
       "envelope seen via api before payload due",
-      (s) => (s.envelope = {source: PayloadEnvelopeInputSource.api, seenSec: payloadDueSec - 0.1}),
+      (s) => {
+        s.envelope = {source: PayloadEnvelopeInputSource.api, seenSec: payloadDueSec - 0.1};
+        s.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
+      },
       PayloadCheckResult.delivered,
     ],
     [
       "envelope only received via req/resp before payload due",
-      (s) => (s.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec - 0.1}),
+      (s) => {
+        s.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec - 0.1};
+        s.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
+      },
       PayloadCheckResult.unknownArrival,
     ],
   ];
@@ -275,6 +284,15 @@ describe("BuilderCircuitBreaker builder bans", () => {
       expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(true);
     });
   }
+
+  it("bans the builder of a timely envelope whose blob data a PTC majority voted unavailable", () => {
+    scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: payloadDueSec - 0.1};
+    scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: false};
+    const {breaker, payloadChecks} = setup();
+    breaker.updateBans(clockSlot);
+    expect(breaker.isBuilderBanned(builderIndex, clockSlot)).toBe(true);
+    expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.charged});
+  });
 
   it("doubles the ban with each offense up to the cap", () => {
     const {breaker, clock} = setup();
@@ -308,6 +326,7 @@ describe("BuilderCircuitBreaker builder bans", () => {
     const {breaker} = setup();
     breaker.banBuilder(builderIndex, slot - 1, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.missedReveal);
     scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
+    scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
     breaker.updateBans(clockSlot);
     expect(breaker.isBuilderBanned(builderIndex, slot - 1 + SLOTS_PER_EPOCH - 1)).toBe(true);
 

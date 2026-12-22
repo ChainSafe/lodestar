@@ -67,8 +67,8 @@ const MIN_BLOCKS_TO_DEACTIVATE = 4;
  * the fault budget, and resume selecting builder bids only when the observed blocks are within
  * budget and meet the minimum recovery sample size.
  *
- * In addition, a builder that won a well attested block and did not deliver its payload on time, or
- * delivered an invalid payload, is banned. Its bids are ignored on gossip and not selected for block
+ * In addition, a builder that won a well attested block and did not deliver its payload and blob data on time,
+ * or delivered an invalid payload, is banned. Its bids are ignored on gossip and not selected for block
  * production until the ban expires. Each offense doubles the ban length, a timely delivery resets the
  * offense count without lifting the current ban.
  */
@@ -197,7 +197,10 @@ export class BuilderCircuitBreaker {
     }
 
     const logCtx = {slot, blockRoot: block.blockRoot, builderIndex};
-    if (payloadInput.hasPayloadEnvelope()) {
+    const ptcQuorum = forkChoice.getPtcQuorum(block.blockRoot);
+    // Without its blob data the payload cannot be imported, the slot ends EMPTY as if it was withheld
+    const dataWithheld = ptcQuorum?.blobDataAvailable === false;
+    if (payloadInput.hasPayloadEnvelope() && !dataWithheld) {
       const {source, seenTimestampSec} = payloadInput.getPayloadEnvelopeSource();
       // Same cutoff as the payload attestation of this node
       const payloadDueSec = config.getPayloadDueMs(config.getForkName(slot)) / 1000;
@@ -225,9 +228,12 @@ export class BuilderCircuitBreaker {
       logger.debug("Builder not charged for missing payload, block was late", logCtx);
       return;
     }
-    if (forkChoice.getPtcQuorum(block.blockRoot)?.payloadPresent !== false) {
+    if (ptcQuorum?.payloadPresent !== false && !dataWithheld) {
       metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.ptcNotAbsent});
-      logger.debug("Builder not charged for missing payload, no PTC majority voted it absent", logCtx);
+      logger.debug(
+        "Builder not charged for missing payload, no PTC majority voted it absent or its blob data unavailable",
+        logCtx
+      );
       return;
     }
     const {attestationScore} = forkChoice.getAncestor(block.blockRoot, slot);
