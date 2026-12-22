@@ -322,6 +322,17 @@ test "stratified committees match get_beacon_committee computed one member at a 
     }
 }
 
+test "memory_safety: EpochShuffling.initStratified frees partial allocations on OOM" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            var set = try stratifiedSet(allocator, 3 * slots_per_epoch + 5, slots_per_epoch - 3);
+            defer set.deinit(allocator);
+            const shuffling = try EpochShuffling.initStratified(allocator, std.testing.io, .{ .attester = @splat(1), .band = @splat(2) }, &set);
+            defer shuffling.deinit();
+        }
+    }.run, .{});
+}
+
 fn initIzarState(allocator: std.mem.Allocator, pool: *Node.Pool, mix: *const [32]u8) !AnyBeaconState {
     var state = try AnyBeaconState.fromValue(allocator, pool, .izar, &ct.izar.BeaconState.default_value);
     errdefer state.deinit();
