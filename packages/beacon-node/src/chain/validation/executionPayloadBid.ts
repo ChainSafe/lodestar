@@ -164,8 +164,7 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // [IGNORE] Non-spec: the builder is not banned by the builder circuit breaker. Checked before the highest
-  // value so that bids of a banned builder do not hold back the bids of other builders.
+  // [IGNORE] Non-spec: the builder is not banned by the builder circuit breaker.
   if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
     chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {

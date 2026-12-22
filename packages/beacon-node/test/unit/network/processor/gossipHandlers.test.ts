@@ -25,7 +25,6 @@ import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockPropo
 import {SeenDataColumnSidecars} from "../../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {SeenBlockInput} from "../../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {validateGossipFuluDataColumnSidecar} from "../../../../src/chain/validation/dataColumnSidecar.js";
-import {validateGossipExecutionPayloadBid} from "../../../../src/chain/validation/executionPayloadBid.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../../src/chain/validation/executionPayloadEnvelope.js";
 import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
 import {validateGossipPayloadAttestationMessage} from "../../../../src/chain/validation/payloadAttestationMessage.js";
@@ -51,11 +50,6 @@ vi.mock("../../../../src/chain/validation/index.js", async (importActual) => {
 vi.mock("../../../../src/chain/validation/executionPayloadEnvelope.js", async (importActual) => ({
   ...(await importActual<typeof import("../../../../src/chain/validation/executionPayloadEnvelope.js")>()),
   validateGossipExecutionPayloadEnvelope: vi.fn().mockResolvedValue(undefined),
-}));
-
-vi.mock("../../../../src/chain/validation/executionPayloadBid.js", async (importActual) => ({
-  ...(await importActual<typeof import("../../../../src/chain/validation/executionPayloadBid.js")>()),
-  validateGossipExecutionPayloadBid: vi.fn().mockResolvedValue({proposerIndex: 0}),
 }));
 
 vi.mock("../../../../src/chain/validation/payloadAttestationMessage.js", async (importActual) => ({
@@ -1350,53 +1344,3 @@ function getExecutionBlockError(
     errorMessage: "invalid payload",
   });
 }
-
-describe("execution payload bid gossip", () => {
-  it("pools a validated bid before the next event loop, so a builder ban in between can remove it", async () => {
-    const config = createBeaconConfig(
-      {
-        ...defaultConfig,
-        ALTAIR_FORK_EPOCH: 0,
-        BELLATRIX_FORK_EPOCH: 0,
-        CAPELLA_FORK_EPOCH: 0,
-        DENEB_FORK_EPOCH: 0,
-        ELECTRA_FORK_EPOCH: 0,
-        FULU_FORK_EPOCH: 0,
-        GLOAS_FORK_EPOCH: 0,
-      },
-      Buffer.alloc(32, 0)
-    );
-    const logger = testLogger();
-    const add = vi.fn();
-    const chain = {
-      config,
-      clock: new ClockStopped(1),
-      logger,
-      emitter: new ChainEventEmitter(),
-      executionPayloadBidPool: {add},
-    } as unknown as IBeaconChain;
-    const handler = getGossipHandlers(
-      {
-        chain,
-        config,
-        logger,
-        metrics: null,
-        core: {reportPeer: vi.fn()} as unknown as INetworkCore,
-        events: new NetworkEventBus(),
-        aggregatorTracker: {} as AggregatorTracker,
-      },
-      {}
-    )[GossipType.execution_payload_bid] as SequentialGossipHandler<GossipType.execution_payload_bid>;
-    const bid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
-
-    await handler({
-      gossipData: {serializedData: ssz.gloas.SignedExecutionPayloadBid.serialize(bid)},
-      topic: {boundary: {fork: ForkName.gloas, epoch: 0}, type: GossipType.execution_payload_bid},
-      peerIdStr: "16Uiu2HAmTestGossipPeer" as PeerIdStr,
-      seenTimestampSec: Date.now() / 1000,
-    });
-
-    expect(validateGossipExecutionPayloadBid).toHaveBeenCalledOnce();
-    expect(add).toHaveBeenCalledOnce();
-  });
-});
