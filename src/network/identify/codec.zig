@@ -199,6 +199,7 @@ pub const Decoder = struct {
     pub fn feed(self: *Decoder, bytes: []const u8, fin: bool) Error!void {
         if (self.finished or self.failed) return error.Finished;
         errdefer self.failed = true;
+        if (bytes.len > aggregate_max + 10 * frames_max) return error.FrameLimit;
         var pos: usize = 0;
         while (pos < bytes.len) {
             if (self.body_len == null) {
