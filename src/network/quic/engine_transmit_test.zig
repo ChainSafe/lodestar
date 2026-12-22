@@ -54,7 +54,7 @@ fn sendTurnOracle(engine: *Engine, now: Engine.Now, scenario: Scenario, fail_at:
             if (fail_at == turn.count) _ = engine.failSend(conn);
             turn.count += 1;
         } else false;
-        engine.sent(conn, now, drained);
+        engine.finishBurst(conn, now, drained);
     }
     engine.finishFlush(now);
     return turn;
@@ -169,7 +169,7 @@ fn dialSendOracle(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burs
     const drained = while (count < burst_max and count < budget) : (count += 1) {
         _ = engine.sendOne(conn, now, &buffer) orelse break true;
     } else false;
-    engine.sent(conn, now, drained);
+    engine.finishBurst(conn, now, drained);
     engine.finishFlush(now);
     return count;
 }
