@@ -8,7 +8,7 @@ import {
   getSyncCommitteeContributionSignatureSet,
   getSyncCommitteeSelectionProofSignatureSet,
 } from "./signatureSets/index.js";
-import {validateGossipSyncCommitteeExceptSig} from "./syncCommittee.js";
+import {getSyncCommitteeHeadState, validateGossipSyncCommitteeExceptSig} from "./syncCommittee.js";
 
 /**
  * Spec v1.1.0-beta.2
@@ -31,7 +31,7 @@ export async function validateSyncCommitteeGossipContributionAndProof(
     });
   }
 
-  const headState = chain.getHeadState();
+  const headState = getSyncCommitteeHeadState(chain, slot);
   validateGossipSyncCommitteeExceptSig(chain, headState, subcommitteeIndex, {
     slot,
     validatorIndex: contributionAndProof.aggregatorIndex,
