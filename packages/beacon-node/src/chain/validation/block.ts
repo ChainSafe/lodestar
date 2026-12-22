@@ -32,7 +32,7 @@ export async function validateGossipBlock(
   const blockSlot = block.slot;
   const blockEpoch = computeEpochAtSlot(blockSlot);
 
-  // [REJECT] The block contains no attester slashings (EIP-8560). Checked first since it only needs the block
+  // [REJECT] The block contains no attester slashings
   if (
     chain.opts.rejectAttesterSlashings !== false &&
     block.body.attesterSlashings.length > 0 &&
