@@ -27,6 +27,9 @@ describe("beacon state api utils", () => {
       // "negative validator index"
       expect(getStateValidatorIndex("-1", state).valid).toBe(false);
       expect(getStateValidatorIndex(-1, state).valid).toBe(false);
+      // "pubkey not 48 bytes"
+      expect(getStateValidatorIndex(`0x${"01".repeat(40)}`, state)).toMatchObject({valid: false, code: 400});
+      expect(getStateValidatorIndex("0x00", state)).toMatchObject({valid: false, code: 400});
     });
 
     it("should return valid: false on validator indices / pubkeys not in the state", () => {

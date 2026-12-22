@@ -11,6 +11,7 @@ import {
   ValidatorIndex,
   getValidatorStatus,
   phase0,
+  ssz,
 } from "@lodestar/types";
 import {fromHex, toHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
@@ -220,6 +221,9 @@ export function getStateValidatorIndex(
   }
 
   // typeof id === Uint8Array
+  if (id.length !== ssz.BLSPubkey.lengthBytes) {
+    return {valid: false, code: 400, reason: "Invalid pubkey length"};
+  }
   const validatorIndex = state.findValidatorIndex(id);
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
