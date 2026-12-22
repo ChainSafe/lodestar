@@ -144,7 +144,7 @@ test "readAllGroupIndices - groups with empty slots are ordered oldest first" {
 }
 
 fn writeSingleGroupEra(allocator: std.mem.Allocator, io: std.Io, dir_path: []const u8, era_number: u64) ![]const u8 {
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ dir_path, "out.era" });
     defer allocator.free(out_path);
     var writer = try Writer.open(c.mainnet.config, io, out_path, era_number);
     try writer.writeVersion(allocator);
@@ -223,7 +223,7 @@ test "Reader.readState - state shorter than the slot field is rejected" {
     defer tmp_dir.cleanup();
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const out_path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
+    const out_path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "out.era" });
     defer allocator.free(out_path);
     const era_number: u64 = 0;
     var writer = try Writer.open(c.mainnet.config, io, out_path, era_number);
@@ -244,7 +244,7 @@ test "readAllGroupIndices - block index ending before a full count field is reje
     defer tmp_dir.cleanup();
     const tmp_dir_path = try tmp_dir.dir.realPathFileAlloc(io, ".", allocator);
     defer allocator.free(tmp_dir_path);
-    const path = try std.fs.path.join(allocator, &[_][]const u8{ tmp_dir_path, "index-only.era" });
+    const path = try std.Io.Dir.path.join(allocator, &[_][]const u8{ tmp_dir_path, "index-only.era" });
     defer allocator.free(path);
 
     var offsets = [_]i64{0};
@@ -287,6 +287,6 @@ test "getShortEraRoot - the era that ends at the Capella fork uses its historica
     var summary_root: [32]u8 = undefined;
     try ct.capella.HistoricalSummary.value.hashTreeRoot(&summary, &summary_root);
     var expected: [8]u8 = undefined;
-    _ = try std.fmt.bufPrint(&expected, "{x}", .{summary_root[0..4]});
+    _ = try std.mem.print(&expected, "{x}", .{summary_root[0..4]});
     try std.testing.expectEqualStrings(&expected, &try era.getShortEraRoot(allocator, state));
 }
