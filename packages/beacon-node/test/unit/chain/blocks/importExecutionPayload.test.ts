@@ -106,7 +106,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
     );
   });
 
-  it("bans the builder when the latest valid hash equals the parent hash", async () => {
+  it("bans the builder of an invalid payload when the latest valid hash equals the parent hash", async () => {
     const {run, banBuilder} = setup(parentHashHex);
 
     await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
@@ -122,7 +122,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
     ["is above the parent", ancestorHashHex],
     ["is null", null],
   ] as const) {
-    it(`does not ban the builder when the latest valid hash ${name}`, async () => {
+    it(`does not ban the builder of an invalid payload when the latest valid hash ${name}`, async () => {
       const {run, banBuilder} = setup(latestValidHash);
 
       await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});

@@ -91,7 +91,7 @@ export const options: CliCommandOptions<ExecutionBuilderArgs> = {
     hidden: true,
     type: "number",
     description:
-      "Length in slots of the first ban of a builder that did not deliver a valid payload, doubled with each further offense. Set to 0 to disable builder bans, else at least 2. Post-gloas only",
+      "Number of slots a builder is banned for the first time it does not deliver a valid payload, doubled with each further offense. Set to 0 to disable builder bans, else at least 2. Post-gloas only",
     group: "builder",
   },
 };

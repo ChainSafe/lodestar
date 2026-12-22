@@ -164,7 +164,7 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // [IGNORE] Local policy: the builder is not banned by the builder circuit breaker. Checked before the highest
+  // [IGNORE] Non-spec: the builder is not banned by the builder circuit breaker. Checked before the highest
   // value so that bids of a banned builder do not hold back the bids of other builders.
   if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
     chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});

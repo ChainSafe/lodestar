@@ -69,10 +69,10 @@ const MIN_BLOCKS_TO_DEACTIVATE = 4;
  * the fault budget, and resume selecting builder bids only when the observed blocks are within
  * budget and meet the minimum recovery sample size.
  *
- * In addition, a builder that won a well attested block and did not deliver its payload and blob data on time,
- * or delivered an invalid payload, is banned. Its bids are ignored on gossip and not selected for block
- * production until the ban expires. Each offense doubles the ban length, a timely delivery resets the
- * offense count without lifting the current ban.
+ * In addition, a builder is banned if it did not deliver its payload and blob data on time for a timely block
+ * whose attestations of its own slot reached the builder payment quorum, or if it delivered an invalid payload.
+ * Its bids are ignored on gossip and not selected for block production until the ban expires. Each offense
+ * doubles the ban length, a timely delivery resets the offense count without lifting the current ban.
  */
 export class BuilderCircuitBreaker {
   readonly faultInspectionWindow: number;
