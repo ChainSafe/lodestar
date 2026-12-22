@@ -1955,6 +1955,13 @@ export function getValidatorApi(
             );
             metrics?.opPool.aggregatedAttestationPool.apiInsertOutcome.inc({insertOutcome});
 
+            // Gossip does not deliver our own messages back to us, the votes only reach fork choice here
+            try {
+              chain.forkChoice.onAttestation(indexedAttestation, attDataRootHex);
+            } catch (e) {
+              logger.debug("Error adding api aggregate and proof to forkchoice", {slot}, e as Error);
+            }
+
             const sentPeers = await network.publishBeaconAggregateAndProof(signedAggregateAndProof);
             chain.validatorMonitor?.onPoolSubmitAggregatedAttestation(seenTimestampSec, indexedAttestation, sentPeers);
           } catch (e) {

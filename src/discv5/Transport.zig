@@ -51,8 +51,8 @@ pub const Failed = struct {
 pub const Accepted = union(enum) {
     /// This node challenged the sender or answered its challenge.
     handshake,
-    /// A request, answered with this many packets.
-    answered: u8,
+    /// An authenticated request.
+    request,
     response: Response,
     /// The sender's challenge was valid but could not be answered, which ends the call it was for.
     call_failed: Failed,
@@ -241,8 +241,8 @@ fn processDatagram(
             _ = try self.reply(io, datagram.from, datagram.to, packet);
         },
         .request => |*request| {
-            result.datagram = .{ .accepted = .{ .answered = 0 } };
-            try self.sendResponse(io, request, datagram.to, result.now_ms, &result.datagram.accepted.answered);
+            result.datagram = .{ .accepted = .request };
+            try self.sendResponse(io, request, datagram.to, result.now_ms);
         },
         .response => |response| result.datagram = .{ .accepted = .{ .response = toResponse(response) } },
         .failed => |failed| result.datagram = .{ .accepted = .{ .call_failed = toFailed(failed) } },
@@ -275,9 +275,8 @@ fn sendResponse(
     request: *const Engine.AuthenticatedRequest,
     to: types.Address,
     now_ms: u64,
-    sent: *u8,
 ) Error!void {
-    try self.engine.prepareResponse(request, &self.response);
+    self.engine.prepareResponse(request, &self.response);
     for (0..self.response.packetCount()) |index| {
         const packet_length = try self.engine.encodeResponsePacket(
             &self.send_buffer,
@@ -287,7 +286,6 @@ fn sendResponse(
         );
         // The destination refuses the remaining fragments too.
         if (!try self.reply(io, request.peer.address, to, self.send_buffer[0..packet_length])) return;
-        sent.* += 1;
     }
 }
 
@@ -299,10 +297,6 @@ fn reply(self: *Transport, io: std.Io, destination: types.Address, from: types.A
         else => return err,
     };
     return true;
-}
-
-pub fn monotonicMilliseconds(io: std.Io) u64 {
-    return @intCast(@divTrunc(std.Io.Clock.awake.now(io).nanoseconds, std.time.ns_per_ms));
 }
 
 comptime {

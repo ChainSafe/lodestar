@@ -48,10 +48,8 @@ pub const InitError = std.mem.Allocator.Error;
 pub const Error = error{
     AddressLimit,
     IncomingLimit,
-    InvalidDistance,
     InvalidRemoteRecord,
     SelfNode,
-    TooManyDistances,
 };
 
 pub const Direction = enum { incoming, outgoing };
@@ -66,14 +64,6 @@ pub const Node = struct {
     last_verified_ms: ?u64,
     liveness_checks: u32 = 0,
     list: List = .fast,
-};
-
-pub const PutResult = union(enum) {
-    inserted,
-    refreshed,
-    updated,
-    /// The bucket is full, so the contact waits on its replacement list.
-    replacement,
 };
 
 pub const Iterator = struct {
@@ -124,15 +114,11 @@ pub fn count(self: *const RoutingTable) usize {
     return total;
 }
 
-pub fn contains(self: *const RoutingTable, node_id: *const types.NodeId) bool {
-    const index = bucketIndex(types.logDistance(&self.local_id, node_id));
-    return self.findInBucket(index, node_id) != null;
-}
-
-pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?Node {
+/// The returned pointer is invalidated if the table is modified.
+pub fn get(self: *const RoutingTable, node_id: *const types.NodeId) ?*const Node {
     const index = bucketIndex(types.logDistance(&self.local_id, node_id));
     const position = self.findInBucket(index, node_id) orelse return null;
-    return self.bucketnodes(index)[position];
+    return &self.bucketnodes(index)[position];
 }
 
 /// Visits each slot at most once, starting at and advancing `cursor`.
@@ -176,23 +162,25 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
     return true;
 }
 
-/// Retains authenticated inbound contact/record updates without claiming a response.
-pub fn upsertContact(
+/// Admits or updates a peer from an authenticated inbound request. New entries are marked
+/// `.incoming` and left unverified (not relayed in FINDNODE) until they answer an outbound call.
+pub fn upsertInbound(
     self: *RoutingTable,
     peer: *const types.Endpoint,
     record: *const enr.Record,
-) Error!PutResult {
+) Error!void {
     return self.upsert(peer, record, null);
 }
 
-/// Admits or refreshes a matched responder. Selection origin is immutable: probing an
-/// incoming contact does not make it an independently selected outgoing contact.
+/// Admits or refreshes a peer that answered an outbound request at `now_ms`, marking its endpoint
+/// verified for FINDNODE relay. New entries are marked `.outgoing`; an existing `.incoming` peer
+/// keeps its original direction.
 pub fn upsertVerified(
     self: *RoutingTable,
     peer: *const types.Endpoint,
     record: *const enr.Record,
     now_ms: u64,
-) Error!PutResult {
+) Error!void {
     return self.upsert(peer, record, now_ms);
 }
 
@@ -204,26 +192,26 @@ fn upsert(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     verified_ms: ?u64,
-) Error!PutResult {
+) Error!void {
     try validateNode(&self.local_id, peer, record);
     const direction: Direction = if (verified_ms == null) .incoming else .outgoing;
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));
     if (self.findInBucket(index, &peer.node_id)) |position| {
         const node = &self.nodes[bucketOffset(index) + position];
         const responsive = node.last_verified_ms != null;
-        const updated = try self.refreshNode(index, node, peer, record, verified_ms != null);
+        try self.refreshNode(index, node, peer, record, verified_ms != null);
         if (verified_ms) |now_ms| {
             if (node.peer.eql(peer)) self.touch(index, position, now_ms);
         } else if (responsive and node.last_verified_ms == null) {
             self.moveToFront(index, position);
         }
-        return if (updated) .updated else .refreshed;
+        return;
     }
     const waiting = self.findReplacement(index, &peer.node_id);
     if (self.num_nodes[index] == bucket_size) {
         if (waiting) |position| {
             const node = &self.bucketReplacements(index)[position];
-            _ = try self.refreshNode(index, node, peer, record, verified_ms != null);
+            try self.refreshNode(index, node, peer, record, verified_ms != null);
             if (verified_ms) |now_ms| {
                 if (node.peer.eql(peer)) node.last_verified_ms = now_ms;
             }
@@ -231,12 +219,11 @@ fn upsert(
             try self.requireAddressCapacity(index, peer.address, &peer.node_id);
             self.pushReplacement(index, &makeNode(peer, record, verified_ms, direction));
         }
-        return .replacement;
+        return;
     }
     try self.requireCapacity(index, peer, direction);
     if (waiting) |position| self.removeReplacement(index, position);
     self.insert(index, &makeNode(peer, record, verified_ms, direction));
-    return .inserted;
 }
 
 /// Removes a member and seats a random replacement that fits, if any.
@@ -305,49 +292,37 @@ fn insert(self: *RoutingTable, index: usize, node: *const Node) void {
     self.num_nodes[index] += 1;
 }
 
-/// Returns responsive records at the requested distances, most recently verified first, with the local
-/// record standing in for distance 0. The folded bucket is filtered by exact distance, and every
-/// record is filtered by relay scope against `requester`.
+/// Returns responsive records in the order of `distances` (unique, at most `types.distance_max`),
+/// newest verified first within a distance, with the local record for distance 0. The folded bucket
+/// is filtered by exact distance, and every record by relay scope against `requester`.
 pub fn findNodes(
     self: *const RoutingTable,
     local_record: *const enr.Record,
-    requester: ?types.Address,
+    requester: types.Address,
     distances: []const u16,
     out: []enr.Record,
-) Error![]enr.Record {
+) []enr.Record {
     std.debug.assert(std.mem.eql(u8, &local_record.node_id, &self.local_id));
-    if (distances.len > types.distance_count) return error.TooManyDistances;
-    var requested = @as([types.distance_count]bool, @splat(false));
-    for (distances) |distance| {
-        if (distance > types.distance_max) return error.InvalidDistance;
-        requested[distance] = true;
-    }
-
     const limit = @min(out.len, types.findnode_result_max);
     var result_length: usize = 0;
     const local_has_address = local_record.ip4 != null or local_record.ip6 != null;
-    if (requested[0] and result_length < limit and
-        (!local_has_address or recordRelayAllowed(local_record, requester)))
-    {
-        out[result_length] = local_record.*;
-        result_length += 1;
-    }
     for (distances) |distance| {
         if (result_length == limit) break;
-        if (distance == 0 or !requested[distance]) continue;
-        requested[distance] = false;
-        const index = bucketIndex(distance);
-        const nodes = self.bucketnodes(index);
+        if (distance == 0) {
+            if (!local_has_address or recordRelayAllowed(local_record, requester)) {
+                out[result_length] = local_record.*;
+                result_length += 1;
+            }
+            continue;
+        }
+        const nodes = self.bucketnodes(bucketIndex(distance));
         var position = nodes.len;
         while (position > 0 and result_length < limit) {
             position -= 1;
             const node = &nodes[position];
             if (node.last_verified_ms == null) continue;
-            if (types.logDistance(&self.local_id, &node.peer.node_id) != distance)
-                continue;
-            if (requester) |source| {
-                if (!source.relayAllowed(node.peer.address)) continue;
-            }
+            if (types.logDistance(&self.local_id, &node.peer.node_id) != distance) continue;
+            if (!requester.relayAllowed(node.peer.address)) continue;
             out[result_length] = node.record;
             result_length += 1;
         }
@@ -355,16 +330,17 @@ pub fn findNodes(
     return out[0..result_length];
 }
 
+/// The returned pointers are invalidated if the table is modified.
 pub fn closest(
     self: *const RoutingTable,
     target: *const types.NodeId,
-    out: []Node,
-) []Node {
+    out: []*const Node,
+) []*const Node {
     const bounded = out[0..@min(out.len, bucket_size)];
     var length: usize = 0;
     for (0..bucket_count) |index| {
-        for (self.bucketnodes(index)) |node| {
-            length = types.insertClosest(Node, nodeNodeId, bounded, length, node, target);
+        for (self.bucketnodes(index)) |*node| {
+            length = types.insertClosest(Node, bounded, length, node, target);
         }
     }
     return bounded[0..length];
@@ -377,7 +353,7 @@ fn refreshNode(
     peer: *const types.Endpoint,
     record: *const enr.Record,
     responded: bool,
-) Error!bool {
+) Error!void {
     const updated = record.sequence > node.record.sequence;
     const retained = if (updated) record else &node.record;
     // Signed revisions govern membership; authenticated traffic selects the live endpoint.
@@ -392,7 +368,6 @@ fn refreshNode(
         node.list = .fast;
     }
     if (updated) node.record = record.*;
-    return updated;
 }
 
 fn touch(
@@ -514,10 +489,6 @@ fn validateNode(
     if (!peer.address.isUsable()) return error.InvalidRemoteRecord;
 }
 
-fn nodeNodeId(node: *const Node) *const types.NodeId {
-    return &node.peer.node_id;
-}
-
 fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {
     return switch (address) {
         .ip4 => |value| if (record.ip4) |ip|
@@ -532,10 +503,9 @@ fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {
     };
 }
 
-fn recordRelayAllowed(record: *const enr.Record, requester: ?types.Address) bool {
-    const source = requester orelse return true;
+fn recordRelayAllowed(record: *const enr.Record, requester: types.Address) bool {
     for (record.endpoints()) |candidate| if (candidate) |address| {
-        if (source.relayAllowed(address)) return true;
+        if (requester.relayAllowed(address)) return true;
     };
     return false;
 }

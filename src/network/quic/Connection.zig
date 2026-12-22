@@ -58,7 +58,7 @@ const OpenedStream = struct {
     index: u8,
 };
 
-const Sent = types.Sent;
+const OutgoingDatagram = types.OutgoingDatagram;
 
 pub const OpenParams = struct {
     direction: types.Direction,
@@ -180,7 +180,7 @@ pub fn recv(self: *Connection, datagram: []u8, from: *const binding.SockAddr, to
     _ = try binding.check(c.quiche_conn_recv(self.conn.?, datagram.ptr, datagram.len, &info));
 }
 
-pub fn send(self: *Connection, now_ms: u64, out: []u8) Error!?Sent {
+pub fn send(self: *Connection, now_ms: u64, out: []u8) Error!?OutgoingDatagram {
     assert(self.conn != null);
     var info: binding.SendInfo = undefined;
     const rc = binding.connSend(self.conn.?, out, &info);

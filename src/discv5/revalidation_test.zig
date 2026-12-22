@@ -19,7 +19,7 @@ test "a member moves to the slow list when it passes and back to the fast list w
     try std.testing.expectEqual(RoutingTable.List.fast, core.routing.get(&remote.node_id).?.list);
     for (0..3) |passes| {
         try pass(&core, &remote, &now_ms);
-        const entry = core.routing.get(&remote.node_id).?;
+        const entry = core.routing.get(&remote.node_id).?.*;
         try std.testing.expectEqual(RoutingTable.List.slow, entry.list);
         try std.testing.expectEqual(@as(u32, @intCast(passes + 2)), entry.liveness_checks);
         try expectIdle(&core);
@@ -44,7 +44,7 @@ test "a long-lived member survives misses until its liveness count runs out" {
         try std.testing.expectEqual(remaining, core.routing.get(&remote.node_id).?.liveness_checks);
     }
     try miss(&core, &remote, &now_ms);
-    try std.testing.expect(!core.routing.contains(&remote.node_id));
+    try std.testing.expect(core.routing.get(&remote.node_id) == null);
     try std.testing.expectEqual(@as(usize, 0), core.routing.count());
 }
 
@@ -57,7 +57,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
             test_support.address4(198, 51, 100, @intCast(salt + 1), 9_000)
         else
             test_support.address4(198, 51, @intCast(salt), 1, 9_000);
-        try std.testing.expectEqual(RoutingTable.PutResult.inserted, try verify(&core, variant(base, salt), address));
+        try verify(&core, variant(base, salt), address);
     }
     const dead = variant(base, RoutingTable.bucket_size - 1);
     var cursor: usize = 0;
@@ -73,7 +73,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
 
     const fitting = variant(base, RoutingTable.bucket_size);
     const crowded = variant(base, RoutingTable.bucket_size + 1);
-    try std.testing.expectEqual(RoutingTable.PutResult.replacement, try verify(&core, fitting, test_support.address4(198, 51, 200, 1, 9_000)));
+    try verify(&core, fitting, test_support.address4(198, 51, 200, 1, 9_000));
     try std.testing.expectError(error.AddressLimit, verify(&core, crowded, test_support.address4(198, 51, 100, 3, 9_000)));
     try std.testing.expectEqual(@as(usize, 1), test_support.replacementCount(&core.routing));
 
@@ -82,12 +82,12 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
     const call = try nextCall(&core, &out, &now_ms);
     try std.testing.expectEqualSlices(u8, &dead, &call.peer.node_id);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
-    try std.testing.expect(!core.routing.contains(&dead));
-    try std.testing.expect(core.routing.contains(&fitting));
-    try std.testing.expect(!core.routing.contains(&crowded));
+    try std.testing.expect(core.routing.get(&dead) == null);
+    try std.testing.expect(core.routing.get(&fitting) != null);
+    try std.testing.expect(core.routing.get(&crowded) == null);
     try std.testing.expectEqual(RoutingTable.bucket_size, core.routing.count());
     try std.testing.expectEqual(@as(usize, 0), test_support.replacementCount(&core.routing));
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 test "a bootnode that misses its first PING can be added again" {
@@ -111,7 +111,7 @@ test "a PING the destination refuses counts as a miss but a local send fault doe
         var pair: Pair = undefined;
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
-        _ = try pair.transport_a.engine.routing.upsertVerified(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
+        try pair.transport_a.engine.routing.upsertVerified(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
         pair.transport_a.engine.revalidation = .{};
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
         const result = try pair.transport_a.advance(faults.io(), 0, null);
@@ -119,7 +119,7 @@ test "a PING the destination refuses counts as a miss but a local send fault doe
         const failure: ?Transport.Failure = if (send_failure == error.SystemResources) .{ .stage = .outbound, .cause = error.SystemResources } else null;
         try std.testing.expectEqual(failure, result.failure);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
         const member = pair.transport_a.engine.routing.get(&pair.record_b.node_id);
         if (send_failure == error.SystemResources) {
             try std.testing.expectEqual(@as(u32, 1), member.?.liveness_checks);
@@ -144,13 +144,13 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
 
     const fetch = (try core.pollOutbound(now_ms + 1, &out)).?.call;
     var decode: message.DecodeScratch = .{};
-    const request = try message.Message.decode(core.calls.requestBytes(fetch.handle).?, &decode);
+    const request = try message.Message.decode(core.calls.get(fetch.handle).?.requestBytes(), &decode);
     try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
     const raw = [_][]const u8{newer.slice()};
     const nodes = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &raw } };
     try respond(&core, &newer, &nodes, now_ms + 2, 21);
     try std.testing.expectEqual(@as(u64, 2), core.routing.get(&old.node_id).?.record.sequence);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
     try expectIdle(&core);
 }
 
@@ -164,7 +164,7 @@ test "a PING missed at a member's old address does not count against its new one
     const call = try nextCall(&core, &out, &now_ms);
 
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 2, 9_002));
-    _ = try core.routing.upsertContact(&test_support.endpoint(&moved), &moved);
+    try core.routing.upsertInbound(&test_support.endpoint(&moved), &moved);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
 
     const member = core.routing.get(&old.node_id) orelse return error.TestUnexpectedResult;
@@ -291,7 +291,7 @@ const Swarm = struct {
             switch (accepted.event) {
                 .none, .response, .failed => {},
                 .request => |*request| {
-                    try node.core.prepareResponse(request, &node.response);
+                    node.core.prepareResponse(request, &node.response);
                     for (0..node.response.packetCount()) |index| {
                         const length = try node.core.encodeResponsePacket(&out, &node.response, @intCast(index), self.now_ms);
                         self.reply(datagram, out[0..length]);
@@ -340,11 +340,11 @@ fn initEngine() !Engine {
 
 fn addMember(core: *Engine, remote: *const enr.Record) !void {
     const peer = test_support.endpoint(remote);
-    try std.testing.expectEqual(RoutingTable.PutResult.inserted, try core.routing.upsertVerified(&peer, remote, 0));
+    try core.routing.upsertVerified(&peer, remote, 0);
     test_support.installSession(core, peer, 0x55);
 }
 
-fn verify(core: *Engine, id: types.NodeId, address: types.Address) !RoutingTable.PutResult {
+fn verify(core: *Engine, id: types.NodeId, address: types.Address) !void {
     return core.routing.upsertVerified(&.{ .node_id = id, .address = address }, &test_support.fakeRecord(id, address, 1), 0);
 }
 
@@ -355,7 +355,7 @@ fn variant(base: types.NodeId, salt: usize) types.NodeId {
 }
 
 /// Advances `now_ms` in 100 ms steps until a call starts.
-fn nextCall(core: *Engine, out: []u8, now_ms: *u64) !Engine.OutboundCall {
+fn nextCall(core: *Engine, out: *[1_280]u8, now_ms: *u64) !Engine.OutboundCall {
     for (0..1_000) |_| {
         if (try core.pollOutbound(now_ms.*, out)) |item| return item.call;
         now_ms.* += 100;
@@ -365,7 +365,7 @@ fn nextCall(core: *Engine, out: []u8, now_ms: *u64) !Engine.OutboundCall {
 
 fn callRequestId(core: *const Engine, handle: @import("ActiveCalls.zig").Handle) !message.RequestId {
     var decode: message.DecodeScratch = .{};
-    const req = try message.Message.decode(core.calls.requestBytes(handle).?, &decode);
+    const req = try message.Message.decode(core.calls.get(handle).?.requestBytes(), &decode);
     return req.requestId();
 }
 
@@ -382,7 +382,7 @@ fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
     _ = core.failCall(call.handle, error.HandshakeUnsent);
-    try std.testing.expectEqual(@as(usize, 0), core.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 
 fn expectIdle(core: *const Engine) !void {

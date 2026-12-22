@@ -52,7 +52,7 @@ pub const CloseReason = union(enum) {
     send_failed,
 };
 
-pub const Sent = struct {
+pub const OutgoingDatagram = struct {
     bytes: []u8,
     to: Address,
     /// The connection's local address.

@@ -53,7 +53,7 @@ test "transport authenticates ordinary traffic before admission" {
     var host = fault_io{ .base = setup_io.io() };
     const received = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(received.failure == null);
-    try std.testing.expectEqual(@as(u8, 1), received.datagram.accepted.answered);
+    try std.testing.expect(received.datagram.accepted == .request);
     try std.testing.expectEqualDeep(credit, pair.transport_a.engine.admission.global);
     try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 
@@ -65,7 +65,7 @@ test "transport authenticates ordinary traffic before admission" {
     try std.testing.expectEqual(@as(usize, 1), host.send_calls);
 }
 
-test "transport reports no packets for a request it fails to answer" {
+test "transport reports a process failure when answering a request fails" {
     var setup_io: test_support.ManualIo = .{};
     var pair: Pair = undefined;
     try pair.init(setup_io.io(), 1_000, true);
@@ -79,7 +79,9 @@ test "transport reports no packets for a request it fails to answer" {
     const result = try driver.step(&pair.transport_a, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.process, result.failure.?.stage);
-    try std.testing.expectEqual(@as(u8, 0), result.datagram.accepted.answered);
+    try std.testing.expect(result.datagram.accepted == .request);
+    try std.testing.expectEqual(@as(usize, 1), host.send_calls);
+    try std.testing.expectEqual(@as(usize, 0), setup_io.sent_packets);
 }
 
 test "transport reports truncation alongside already produced expiries" {
@@ -144,9 +146,9 @@ test "transport cancels a discovery call dropped by local pressure without recor
     defer pair.deinit();
     var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = error.SystemResources };
     const request: message.Message = .{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = pair.record_a.sequence } };
-    try std.testing.expectError(error.SystemResources, pair.transport_a.startCall(faults.io(), endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(faults.io())));
+    try std.testing.expectError(error.SystemResources, pair.transport_a.startCall(faults.io(), endpoint(&pair.record_b), &pair.record_b, &request, driver.monotonicMilliseconds(faults.io())));
     try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
-    try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
     const pressure = @backingInt(SocketPair.SendDrops.Reason.system_resources);
     try std.testing.expectEqual(@as(u64, 1), pair.transport_a.send_drops.datagrams[pressure]);
     try std.testing.expect(pair.transport_a.send_drops.bytes[pressure] > 0);
@@ -159,12 +161,12 @@ test "transport send failure releases lookup call ownership" {
         var pair: Pair = undefined;
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
-        _ = try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
+        try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
         try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
         const result = try pair.transport_a.advance(faults.io(), 1, null);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
         try std.testing.expect(!pair.transport_a.engine.calls.isPeerBusy(&pair.record_b.node_id));
         if (send_failure == error.SystemResources) {
             try std.testing.expectEqual(Transport.FailureStage.outbound, result.failure.?.stage);
@@ -280,7 +282,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     setup_io.datagram = .{ .from = pair.transport_a.sockets.localAddress(), .bytes = a_to_b[0..handshake.accepted.packet_length] };
     const authenticated = try driver.step(&pair.transport_b, host.io(), .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(authenticated.failure == null);
-    try std.testing.expectEqual(@as(u8, 1), authenticated.datagram.accepted.answered);
+    try std.testing.expect(authenticated.datagram.accepted == .request);
 }
 
 test "transport seeds once and leaves sockets with the caller if seeding fails" {
@@ -305,7 +307,7 @@ test "transport seeds once and leaves sockets with the caller if seeding fails" 
     const remote = try enr.Record.initTrusted(&remote_key, 1, address4(203, 2, 1, 1, 9000));
     try transport.startCall(success.io(), endpoint(&remote), &remote, &.{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = record.sequence } }, 0);
     try std.testing.expectEqual(@as(usize, 1), success.entropy_calls);
-    try std.testing.expectEqual(@as(usize, 1), transport.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&transport.engine.calls));
     try std.testing.expectEqual(@as(usize, 1), transport.engine.expire(1_000));
 }
 
@@ -329,7 +331,7 @@ test "transport handshake send failure releases its call" {
         try std.testing.expectEqual(endpoint(&pair.record_b), failed.peer);
         try std.testing.expectEqual(Engine.CallSource.direct, failed.source);
         try std.testing.expectEqual(error.HandshakeUnsent, failed.reason);
-        try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         if (send_failure == error.SystemResources) {
             try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);

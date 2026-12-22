@@ -4,6 +4,7 @@ const enr = @import("identity/enr.zig");
 const support = @import("test_support.zig");
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
+const packet = @import("wire/packet.zig");
 
 const Datagram = struct {
     bytes: [constants.packet_size_max]u8 = undefined,
@@ -42,12 +43,12 @@ const Pair = struct {
             const recipient = 1 - sender;
             var cold: Datagram = .{};
             const sealed = try self.nodes[sender].seal(&cold.bytes, self.peer(recipient), "request", self.randoms[sender].random(), 1);
-            const decoded_cold = try self.nodes[recipient].decode(cold.bytes[0..sealed.packet_length], &self.scratch);
+            const decoded_cold = try packet.decode(cold.bytes[0..sealed.packet_length], &self.nodes[recipient].local_record.node_id, &self.scratch.associated_data);
             try std.testing.expect(decoded_cold.form == .message);
             try std.testing.expect(self.nodes[recipient].openOrdinary(&decoded_cold, self.peer(sender).address, 1, &self.scratch) == null);
             var challenge: Datagram = .{};
-            challenge.length = try self.nodes[recipient].challenge(&challenge.bytes, self.peer(sender), &decoded_cold.static_header.nonce, null, self.randoms[recipient].random(), 1);
-            const decoded_who = try self.nodes[sender].decode(challenge.slice(), &self.scratch);
+            challenge.length = try self.nodes[recipient].challenge(&challenge.bytes, self.peer(sender), &decoded_cold.nonce, null, self.randoms[recipient].random(), 1);
+            const decoded_who = try packet.decode(challenge.slice(), &self.nodes[sender].local_record.node_id, &self.scratch.associated_data);
             try std.testing.expect(decoded_who.form == .whoareyou);
             self.challenges[sender] = decoded_who.associated_data[0..constants.whoareyou_packet_size].*;
         }
@@ -77,7 +78,7 @@ const Pair = struct {
                 self.handshakes[sender].length = sealed.packet_length;
             },
             1 => {
-                const decoded = try self.nodes[recipient].decode(self.handshakes[sender].slice(), &self.scratch);
+                const decoded = try packet.decode(self.handshakes[sender].slice(), &self.nodes[recipient].local_record.node_id, &self.scratch.associated_data);
                 const received = self.nodes[recipient].receiveHandshake(&decoded, self.nodes[recipient].liveChallenge(self.peer(sender), now_ms).?, now_ms, &self.scratch);
                 try std.testing.expect(received == .authenticated);
                 try std.testing.expectEqualSlices(u8, if (sender == 0) "request A" else "request B", received.authenticated.plaintext);
@@ -85,7 +86,7 @@ const Pair = struct {
                 self.replies[sender].length = sealed.packet_length;
             },
             2 => {
-                const decoded = try self.nodes[sender].decode(self.replies[sender].slice(), &self.scratch);
+                const decoded = try packet.decode(self.replies[sender].slice(), &self.nodes[sender].local_record.node_id, &self.scratch.associated_data);
                 const received = self.nodes[sender].openOrdinary(&decoded, self.peer(recipient).address, now_ms, &self.scratch).?;
                 try std.testing.expectEqualSlices(u8, if (sender == 0) "response A" else "response B", received.plaintext);
             },
@@ -113,7 +114,7 @@ test "crossed cold handshakes and delayed replies authenticate in every bounded 
                     try std.testing.expectEqual(@as(usize, 0), pair.nodes[sender].sessions.challenges.items.len);
                     var ordinary: Datagram = .{};
                     const sealed = try pair.nodes[sender].sealEstablished(&ordinary.bytes, pair.peer(recipient), "still connected", pair.randoms[sender].random(), 10);
-                    const decoded = try pair.nodes[recipient].decode(ordinary.bytes[0..sealed.packet_length], &pair.scratch);
+                    const decoded = try packet.decode(ordinary.bytes[0..sealed.packet_length], &pair.nodes[recipient].local_record.node_id, &pair.scratch.associated_data);
                     const received = pair.nodes[recipient].openOrdinary(&decoded, pair.peer(sender).address, 10, &pair.scratch).?;
                     try std.testing.expectEqualSlices(u8, "still connected", received.plaintext);
                 }
@@ -137,7 +138,7 @@ test "invalid crossed handshake preserves both read generations for a genuine re
     const current_key = pair.nodes[1].sessions.get(pair.peer(0)).?.value.read_key;
     const alternate_key = pair.nodes[1].sessions.get(pair.peer(0)).?.alternate_read_key.?;
     pair.handshakes[0].bytes[pair.handshakes[0].length - 1] ^= 1;
-    const decoded_invalid = try pair.nodes[1].decode(pair.handshakes[0].slice(), &pair.scratch);
+    const decoded_invalid = try packet.decode(pair.handshakes[0].slice(), &pair.nodes[1].local_record.node_id, &pair.scratch.associated_data);
     const invalid = pair.nodes[1].receiveHandshake(&decoded_invalid, pair.nodes[1].liveChallenge(pair.peer(0), 4).?, 4, &pair.scratch);
     try std.testing.expectEqual(types.RejectReason.invalid_handshake, invalid.rejected);
     try std.testing.expectEqual(@as(usize, 1), pair.nodes[1].sessions.challenges.items.len);
@@ -165,7 +166,7 @@ test "forged delayed packets cannot refresh either session generation" {
         const alternate_key = pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?;
         const deadline_before = pair.nodes[0].sessions.nextDeadlineMs();
         pair.replies[0].bytes[pair.replies[0].length - 1] ^= 1;
-        const decoded_forged = try pair.nodes[0].decode(pair.replies[0].slice(), &pair.scratch);
+        const decoded_forged = try packet.decode(pair.replies[0].slice(), &pair.nodes[0].local_record.node_id, &pair.scratch.associated_data);
         try std.testing.expect(pair.nodes[0].openOrdinary(&decoded_forged, pair.peer(1).address, 100, &pair.scratch) == null);
         try std.testing.expectEqual(deadline_before, pair.nodes[0].sessions.nextDeadlineMs());
         if (deliver_valid) {
@@ -173,9 +174,10 @@ test "forged delayed packets cannot refresh either session generation" {
             try pair.advance(0, 2, 100);
         }
         const expires_ms: u64 = if (deliver_valid) 1_100 else 1_005;
-        try std.testing.expectEqual(@as(usize, 0), pair.nodes[0].sessions.expireSessions(expires_ms - 1));
+        pair.nodes[0].sessions.expireSessions(expires_ms - 1);
         try std.testing.expectEqual(current_key, pair.nodes[0].sessions.get(pair.peer(1)).?.value.read_key);
         try std.testing.expectEqual(alternate_key, pair.nodes[0].sessions.get(pair.peer(1)).?.alternate_read_key.?);
-        try std.testing.expectEqual(@as(usize, 1), pair.nodes[0].sessions.expireSessions(expires_ms));
+        pair.nodes[0].sessions.expireSessions(expires_ms);
+        try std.testing.expect(!pair.nodes[0].sessions.hasSession(pair.peer(1)));
     }
 }
