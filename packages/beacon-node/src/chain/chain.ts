@@ -761,7 +761,7 @@ export class BeaconChain implements IBeaconChain {
   getHeadState(): IBeaconStateView {
     // head state should always exist
     const head = this.forkChoice.getHead();
-    // [New in Izar] In the last slot before the Izar fork, prepareNextSlot dials the head into the upgrade epoch. That
+    // In the last slot before the Izar fork, prepareNextSlot dials the head into the upgrade epoch. That
     // checkpoint state has no sync committees, against which the sync committee messages and contributions of the
     // last Heze slot are checked, so until the clock reaches the fork the head state is the latest one before it.
     const maxEpoch = this.clock.currentEpoch < this.config.IZAR_FORK_EPOCH ? this.config.IZAR_FORK_EPOCH - 1 : Infinity;
