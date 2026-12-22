@@ -79,6 +79,7 @@ pub fn main(init: std.process.Init) !void {
     const test_case_dir = "test/spec/test_case/";
     try std.Io.Dir.createDirPath(.cwd(), io, test_case_dir);
 
+    var unknown_handlers: usize = 0;
     inline for (supported_test_runners) |kind| {
         const test_case_file = test_case_dir ++ @tagName(kind) ++ "_tests.zig";
         const out = try std.Io.Dir.createFile(.cwd(), io, test_case_file, .{});
@@ -86,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
 
         var write_buf: [8 * 1024]u8 = undefined;
         var writer = out.writer(io, &write_buf);
-        try writeTests(io, allocator, &supported_forks, kind, &writer.interface);
+        try writeTests(io, allocator, &supported_forks, kind, &writer.interface, &unknown_handlers);
         try writer.flush();
     }
 
@@ -100,6 +101,7 @@ pub fn main(init: std.process.Init) !void {
         try writeTestRoot(&supported_test_runners, &writer.interface);
         try writer.flush();
     }
+    if (unknown_handlers > 0) return error.UnknownSpecTestHandlers;
 }
 
 pub fn writeTestRoot(comptime kinds: []const RunnerKind, writer: *std.Io.Writer) !void {
@@ -131,6 +133,7 @@ pub fn writeTests(
     comptime forks: []const ForkSeq,
     comptime kind: RunnerKind,
     writer: *std.Io.Writer,
+    unknown_handlers: *usize,
 ) !void {
     @setEvalBranchQuota(8000);
     const preset_dirs: []const []const u8 = comptime if (@hasDecl(TestWriter(kind), "preset_dirs"))
@@ -144,6 +147,7 @@ pub fn writeTests(
 
     inline for (forks) |fork| {
         const fork_path = @tagName(fork) ++ "/" ++ @tagName(kind);
+        for (preset_dirs) |preset| unknown_handlers.* += try countUnknownHandlers(io, root_dir, preset, fork_path, kind);
 
         inline for (TestWriter(kind).handlers) |handler| {
             var arena = std.heap.ArenaAllocator.init(allocator);
@@ -175,6 +179,43 @@ pub fn writeTests(
             }
         }
     }
+}
+
+/// Handler directories no runner supports on purpose, as `<fork>/<runner>/<handler>`.
+const unsupported_handlers = [_][]const u8{
+    // Needs `get_pow_block`
+    "bellatrix/fork_choice/on_merge_block",
+};
+
+/// The writer only looks up the handlers it knows, so a handler directory that matches none of
+/// them would silently not run.
+fn countUnknownHandlers(io: std.Io, root: std.Io.Dir, preset: []const u8, comptime fork_path: []const u8, comptime kind: RunnerKind) !usize {
+    var preset_dir = root.openDir(io, preset, .{}) catch |err| switch (err) {
+        error.FileNotFound => return 0,
+        else => |e| return e,
+    };
+    defer preset_dir.close(io);
+    var runner_dir = preset_dir.openDir(io, fork_path, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return 0,
+        else => |e| return e,
+    };
+    defer runner_dir.close(io);
+    var unknown: usize = 0;
+    var iter = runner_dir.iterate();
+    next: while (try iter.next(io)) |entry| {
+        if (entry.kind != .directory and entry.kind != .sym_link) continue;
+        inline for (TestWriter(kind).handlers) |handler| {
+            const suite = comptime handler.suiteName();
+            const name = comptime suite[0 .. std.mem.indexOfScalar(u8, suite, '/') orelse suite.len];
+            if (std.mem.eql(u8, entry.name, name)) continue :next;
+        }
+        for (unsupported_handlers) |path| {
+            if (std.mem.startsWith(u8, path, fork_path ++ "/") and std.mem.eql(u8, path[fork_path.len + 1 ..], entry.name)) continue :next;
+        }
+        std.log.err("{s}/{s}/{s}: no handler, add one or list it in unsupported_handlers", .{ preset, fork_path, entry.name });
+        unknown += 1;
+    }
+    return unknown;
 }
 
 fn collectCases(
