@@ -57,6 +57,9 @@ export class BlockDutiesService {
    * therefore a late detection — the signal tracked by `newProposalDutiesDetected`.
    */
   private notifiedSlotInitialPass = false;
+  /** Latest head before the Izar upgrade, the block that decides the proposers of the upgrade epoch */
+  private preIzarUpgradeHead: RootHex | null = null;
+  private izarUpgradeEpochRefetching = false;
 
   constructor(
     private readonly config: ChainForkConfig,
@@ -154,6 +157,7 @@ export class BlockDutiesService {
       if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(nextEpoch)))) {
         await this.pollBeaconProposers(nextEpoch);
       }
+      await this.refetchIzarUpgradeEpochIfReorged();
     } catch (e) {
       this.logger.error("Error on runEveryEpochTask", {epoch}, e as Error);
     } finally {
@@ -209,11 +213,18 @@ export class BlockDutiesService {
    */
   private onNewHead = async ({
     slot,
+    head,
     previousDutyDependentRoot,
     currentDutyDependentRoot,
   }: HeadEventData): Promise<void> => {
     const currentEpoch = computeEpochAtSlot(slot);
     const isPostGloas = isForkPostGloas(this.config.getForkName(slot));
+    const izarForkEpoch = this.config.IZAR_FORK_EPOCH;
+
+    // The Izar upgrade epoch proposers depend on the last block before it, which is the head itself for a head before it
+    this.preIzarUpgradeHead =
+      isIzarUpgradeEpoch(this.config, izarForkEpoch) && currentEpoch < izarForkEpoch ? head : null;
+    await this.refetchIzarUpgradeEpochIfReorged();
 
     if (isPostGloas) {
       // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides
@@ -231,6 +242,23 @@ export class BlockDutiesService {
       }
     }
   };
+
+  /** At most one refetch runs at a time, a head that changes while it runs is checked once it lands */
+  private async refetchIzarUpgradeEpochIfReorged(): Promise<void> {
+    if (this.izarUpgradeEpochRefetching) {
+      return;
+    }
+    this.izarUpgradeEpochRefetching = true;
+    try {
+      let refetchedFor: RootHex | null = null;
+      while (this.preIzarUpgradeHead !== null && this.preIzarUpgradeHead !== refetchedFor) {
+        refetchedFor = this.preIzarUpgradeHead;
+        await this.refetchIfDepRootChanged(this.config.IZAR_FORK_EPOCH, refetchedFor);
+      }
+    } finally {
+      this.izarUpgradeEpochRefetching = false;
+    }
+  }
 
   private async refetchIfDepRootChanged(epoch: Epoch, expectedDepRoot: RootHex): Promise<void> {
     const cached = this.proposers.get(epoch);

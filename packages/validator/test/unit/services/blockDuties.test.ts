@@ -330,6 +330,192 @@ describe("BlockDutiesService", () => {
     expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
   });
 
+  it("Refetches the Izar upgrade epoch and notifies its new proposer when a head before it changes the last block", async () => {
+    const izarAtEpoch1Config = getConfig(ForkName.izar, 1);
+    const upgradeSlot = SLOTS_PER_EPOCH;
+    const blockRoot = toHex(Buffer.alloc(32, 10));
+    const lateBlockRoot = toHex(Buffer.alloc(32, 20));
+    // The beacon node serves the proposers its head decides, the head is the last block before the upgrade
+    let bnHead = blockRoot;
+    const proposerByHead = new Map([
+      [blockRoot, 0],
+      [lateBlockRoot, 1],
+    ]);
+    api.validator.getProposerDutiesV2.mockImplementation(async ({epoch}) => {
+      const proposer = proposerByHead.get(bnHead) ?? 2;
+      return mockApiResponse({
+        data: [{slot: epoch * SLOTS_PER_EPOCH, validatorIndex: proposer, pubkey: pubkeys[proposer]}],
+        meta: {dependentRoot: bnHead, executionOptimistic: false},
+      });
+    });
+    const getUpgradeEpochPolls = (): number =>
+      api.validator.getProposerDutiesV2.mock.calls.filter(([{epoch}]) => epoch === 1).length;
+
+    const notifyBlockProductionFn = vi.fn();
+    const clock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      izarAtEpoch1Config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      null
+    );
+    dutiesService.setNotifyBlockProductionFn(notifyBlockProductionFn);
+
+    await clock.tickEpochFns(1, controller.signal);
+    await clock.tickSlotFns(upgradeSlot, controller.signal);
+    expect(notifyBlockProductionFn).toHaveBeenCalledExactlyOnceWith(upgradeSlot, [pubkeys[0]]);
+    expect(getUpgradeEpochPolls()).toBe(1);
+
+    // A late block in the last slot before the upgrade becomes head, its epoch is the one before the upgrade
+    bnHead = lateBlockRoot;
+    await onNewHeadCallback({
+      slot: upgradeSlot - 1,
+      head: lateBlockRoot,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    expect(getUpgradeEpochPolls()).toBe(2);
+    expect(dutiesService.getblockProposersAtSlot(upgradeSlot)).toEqual([pubkeys[1]]);
+    expect(notifyBlockProductionFn).toHaveBeenLastCalledWith(upgradeSlot, [pubkeys[1]]);
+
+    // The late block is reorged out again, the slots after the new head are empty
+    bnHead = blockRoot;
+    await onNewHeadCallback({
+      slot: upgradeSlot - 3,
+      head: blockRoot,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    expect(getUpgradeEpochPolls()).toBe(3);
+    expect(dutiesService.getblockProposersAtSlot(upgradeSlot)).toEqual([pubkeys[0]]);
+
+    // A head that names the block the duties were drawn from does not refetch them
+    await onNewHeadCallback({
+      slot: upgradeSlot - 3,
+      head: blockRoot,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: lateBlockRoot,
+    });
+    expect(getUpgradeEpochPolls()).toBe(3);
+    expect(notifyBlockProductionFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("Refetches the Izar upgrade epoch when a head two epochs before it changes the last block", async () => {
+    const blockRoot = toHex(Buffer.alloc(32, 10));
+    const reorgedRoot = toHex(Buffer.alloc(32, 20));
+    let bnHead = blockRoot;
+    api.validator.getProposerDutiesV2.mockImplementation(async () =>
+      mockApiResponse({data: [], meta: {dependentRoot: bnHead, executionOptimistic: false}})
+    );
+    const clock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      getConfig(ForkName.izar, 2),
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      null
+    );
+
+    await clock.tickEpochFns(2, controller.signal);
+    expect(dutiesService.getProposersAtEpoch(2)?.dependentRoot).toBe(blockRoot);
+
+    // The epoch before the upgrade is empty, a reorg replaces the last block of the epoch before it
+    bnHead = reorgedRoot;
+    await onNewHeadCallback({
+      slot: SLOTS_PER_EPOCH - 1,
+      head: reorgedRoot,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    expect(dutiesService.getProposersAtEpoch(2)?.dependentRoot).toBe(reorgedRoot);
+  });
+
+  it("Refetches the Izar upgrade epoch for the latest head when it changes during a fetch", async () => {
+    const blockRoot = toHex(Buffer.alloc(32, 10));
+    const lateBlockRoot = toHex(Buffer.alloc(32, 20));
+    const otherRoot = toHex(Buffer.alloc(32, 30));
+    // The beacon node serves the proposers of the head it has when the request comes in
+    let bnHead = blockRoot;
+    let fetchGate = Promise.resolve();
+    let releaseFetch = (): void => {};
+    const holdFetches = (): void => {
+      fetchGate = new Promise((resolve) => {
+        releaseFetch = resolve;
+      });
+    };
+    api.validator.getProposerDutiesV2.mockImplementation(async ({epoch}) => {
+      const dependentRoot = bnHead;
+      if (epoch === 1) await fetchGate;
+      return mockApiResponse({data: [], meta: {dependentRoot, executionOptimistic: false}});
+    });
+    const getUpgradeEpochPolls = (): number =>
+      api.validator.getProposerDutiesV2.mock.calls.filter(([{epoch}]) => epoch === 1).length;
+    const headBeforeUpgrade = (head: string): HeadEventData => ({
+      slot: SLOTS_PER_EPOCH - 1,
+      head,
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    const clock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      getConfig(ForkName.izar, 1),
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      null
+    );
+
+    // A late block before the upgrade becomes head while the fetch at the start of the upgrade epoch is in flight
+    holdFetches();
+    const epochTick = clock.tickEpochFns(1, controller.signal);
+    await vi.waitFor(() => expect(getUpgradeEpochPolls()).toBe(1));
+    bnHead = lateBlockRoot;
+    await onNewHeadCallback(headBeforeUpgrade(lateBlockRoot));
+    releaseFetch();
+    await epochTick;
+    expect(dutiesService.getProposersAtEpoch(1)?.dependentRoot).toBe(lateBlockRoot);
+    expect(getUpgradeEpochPolls()).toBe(2);
+
+    // The head changes twice and goes back to the late block while the refetch for the first change is in flight
+    holdFetches();
+    const headEvents: Promise<void>[] = [];
+    for (const head of [otherRoot, blockRoot, lateBlockRoot]) {
+      bnHead = head;
+      headEvents.push(onNewHeadCallback(headBeforeUpgrade(head)));
+    }
+    releaseFetch();
+    await Promise.all(headEvents);
+    expect(dutiesService.getProposersAtEpoch(1)?.dependentRoot).toBe(lateBlockRoot);
+    expect(getUpgradeEpochPolls()).toBe(4);
+  });
+
+  it("Post-Gloas head event does not refetch the next epoch when only the head changes", async () => {
+    api.validator.getProposerDutiesV2.mockResolvedValue(
+      mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+
+    const clock = new ClockMock();
+    new BlockDutiesService(postGloasConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+
+    await clock.tickEpochFns(0, controller.signal);
+    expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
+
+    await onNewHeadCallback({
+      slot: SLOTS_PER_EPOCH - 1,
+      head: toHex(Buffer.alloc(32, 10)),
+      previousDutyDependentRoot: ZERO_HASH_HEX,
+      currentDutyDependentRoot: ZERO_HASH_HEX,
+    });
+    expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
+  });
+
   it("Pre-Fulu last slot of epoch schedules a boundary fetch for nextEpoch", async () => {
     const epoch0Duties: routes.validator.ProposerDutyList = [];
     const epoch1Duties: routes.validator.ProposerDutyList = [{slot: 32, validatorIndex: 0, pubkey: pubkeys[0]}];
