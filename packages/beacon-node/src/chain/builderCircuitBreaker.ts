@@ -48,6 +48,7 @@ export enum BuilderBanReason {
 /** Outcome of checking whether the builder of the previous slot's block delivered its payload */
 export enum PayloadCheckResult {
   delivered = "delivered",
+  noPayloadInput = "no_payload_input",
   unknownArrival = "unknown_arrival",
   lateBlock = "late_block",
   ptcNotAbsent = "ptc_not_absent",
@@ -196,6 +197,8 @@ export class BuilderCircuitBreaker {
     }
     const payloadInput = seenPayloadEnvelopeInputCache.get(block.blockRoot);
     if (payloadInput === undefined) {
+      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.noPayloadInput});
+      logger.debug("Builder not checked, payload input of block is not cached", {slot, blockRoot: block.blockRoot});
       return;
     }
     const builderIndex = payloadInput.getBuilderIndex();

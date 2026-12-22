@@ -151,6 +151,7 @@ describe("BuilderCircuitBreaker builder bans", () => {
     seenEquivocation: boolean;
     seenProposerSlashing: boolean;
     payloadImported: boolean;
+    payloadInputCached: boolean;
     ptcQuorum: PtcQuorum | null;
     attestationScore: bigint;
   };
@@ -167,7 +168,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
       seenEquivocation: false,
       seenProposerSlashing: false,
       payloadImported: true,
-      ptcQuorum: {payloadPresent: false, blobDataAvailable: false},
+      payloadInputCached: true,
+      ptcQuorum: {payloadPresent: false, blobDataAvailable: true},
       attestationScore: quorum,
     };
   });
@@ -184,14 +186,17 @@ describe("BuilderCircuitBreaker builder bans", () => {
       getJustifiedTotalBalanceIncrements: () => SLOTS_PER_EPOCH * 100,
     } as unknown as IForkChoice;
     const seenPayloadEnvelopeInputCache = {
-      get: () => ({
-        getBuilderIndex: () => scenario.builderIndex,
-        hasPayloadEnvelope: () => scenario.envelope !== null,
-        getPayloadEnvelopeSource: () => ({
-          source: scenario.envelope?.source,
-          seenTimestampSec: scenario.envelope?.seenSec,
-        }),
-      }),
+      get: () =>
+        scenario.payloadInputCached
+          ? {
+              getBuilderIndex: () => scenario.builderIndex,
+              hasPayloadEnvelope: () => scenario.envelope !== null,
+              getPayloadEnvelopeSource: () => ({
+                source: scenario.envelope?.source,
+                seenTimestampSec: scenario.envelope?.seenSec,
+              }),
+            }
+          : undefined,
     } as unknown as SeenPayloadEnvelopeInput;
     const executionPayloadBidPool = new ExecutionPayloadBidPool();
     const seenExecutionPayloadBids = new SeenExecutionPayloadBids();
@@ -234,6 +239,7 @@ describe("BuilderCircuitBreaker builder bans", () => {
     ["fork choice not at the clock slot", (s) => (s.forkChoiceTime = clockSlot - 1), null],
     ["no block at the previous slot", (s) => (s.block = null), null],
     ["block from an earlier slot", (s) => (s.block = {...(s.block as ProtoBlock), slot: slot - 1}), null],
+    ["payload input not cached", (s) => (s.payloadInputCached = false), PayloadCheckResult.noPayloadInput],
     ["late block", (s) => (s.block = {...(s.block as ProtoBlock), timeliness: false}), PayloadCheckResult.lateBlock],
     [
       "block imported late",
