@@ -12,6 +12,8 @@ export enum NetworkEvent {
   peerConnected = "peer-manager.peer-connected",
   /** A peer has been disconnected */
   peerDisconnected = "peer-manager.peer-disconnected",
+  /** Identify completed and the peer's advertised reqresp methods are known */
+  peerReqRespMethods = "peer-manager.peer-reqresp-methods",
   reqRespRequest = "req-resp.request",
 
   // Network processor events
@@ -29,6 +31,7 @@ export type NetworkEventData = {
     clientAgent: string;
   };
   [NetworkEvent.peerDisconnected]: {peer: PeerIdStr};
+  [NetworkEvent.peerReqRespMethods]: {peer: PeerIdStr; methods: string[]};
   [NetworkEvent.reqRespRequest]: {request: RequestTypedContainer; peer: PeerId; peerClient: string};
   [NetworkEvent.pendingGossipsubMessage]: PendingGossipsubMessage;
   [NetworkEvent.gossipMessageValidationResult]: {
@@ -48,6 +51,7 @@ export enum EventDirection {
 export const networkEventDirection: Record<NetworkEvent, EventDirection> = {
   [NetworkEvent.peerConnected]: EventDirection.workerToMain,
   [NetworkEvent.peerDisconnected]: EventDirection.workerToMain,
+  [NetworkEvent.peerReqRespMethods]: EventDirection.workerToMain,
   [NetworkEvent.reqRespRequest]: EventDirection.none, // Only used internally in NetworkCore
   [NetworkEvent.pendingGossipsubMessage]: EventDirection.workerToMain,
   [NetworkEvent.gossipMessageValidationResult]: EventDirection.mainToWorker,

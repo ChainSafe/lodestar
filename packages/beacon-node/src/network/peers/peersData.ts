@@ -11,6 +11,12 @@ export type PeerSyncMeta = {
   client: string;
   custodyColumns: CustodyIndex[];
   earliestAvailableSlot?: Slot;
+  /**
+   * Reqresp methods advertised by identify. `null` means identify has not completed yet, so the
+   * set is unknown and the peer must stay eligible. An empty array means identify completed and
+   * the peer advertised no reqresp methods.
+   */
+  supportedReqRespMethods?: string[] | null;
 };
 
 export enum RelevantPeerStatus {

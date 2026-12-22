@@ -80,6 +80,7 @@ describe("data serialization through worker boundary", () => {
   const networkEventData = filterByUsedEvents<NetworkEventData>(networkEventDirection, {
     [NetworkEvent.peerConnected]: {peer, status: statusZero, custodyColumns: [1, 2, 3, 4], clientAgent: "CLIENT_AGENT"},
     [NetworkEvent.peerDisconnected]: {peer},
+    [NetworkEvent.peerReqRespMethods]: {peer, methods: ["status", "execution_payload_envelopes_by_root"]},
     [NetworkEvent.reqRespRequest]: {
       request: {method: ReqRespMethod.Status, body: statusZero},
       peer: getValidPeerId(),

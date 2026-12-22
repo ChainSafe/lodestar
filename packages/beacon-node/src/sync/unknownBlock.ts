@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {RootHex, Slot, gloas} from "@lodestar/types";
@@ -25,6 +25,7 @@ import {Metrics} from "../metrics/index.js";
 import {INetwork, NetworkEvent, NetworkEventData, PeerAction, prettyPrintPeerIdStr} from "../network/index.js";
 import {PeerSyncMeta} from "../network/peers/peersData.js";
 import {MAX_PEERS_PER_ROOT} from "../network/processor/constants.js";
+import {ReqRespMethod} from "../network/reqresp/types.js";
 import {ClockEvent} from "../util/clock.js";
 import {PeerIdStr} from "../util/peerId.js";
 import {shuffle} from "../util/shuffle.js";
@@ -195,6 +196,7 @@ export class BlockInputSync {
       this.chain.emitter.on(routes.events.EventType.executionPayload, this.onPayloadImported);
       this.network.events.on(NetworkEvent.peerConnected, this.onPeerConnected);
       this.network.events.on(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+      this.network.events.on(NetworkEvent.peerReqRespMethods, this.onPeerReqRespMethods);
       this.chain.clock.on(ClockEvent.slot, this.startPayloadPollAtSlot);
       this.chain.clock.on(ClockEvent.slot, this.pruneUnresolvedBlocks);
 
@@ -234,6 +236,7 @@ export class BlockInputSync {
     this.chain.emitter.off(routes.events.EventType.executionPayload, this.onPayloadImported);
     this.network.events.off(NetworkEvent.peerConnected, this.onPeerConnected);
     this.network.events.off(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+    this.network.events.off(NetworkEvent.peerReqRespMethods, this.onPeerReqRespMethods);
     this.peerBalancer.clear();
     this.subscribedToNetworkEvents = false;
   }
@@ -735,6 +738,11 @@ export class BlockInputSync {
     const peerId = data.peer;
     this.peerBalancer.onPeerDisconnected(peerId);
     this.scheduleRateLimitBackoffRetry();
+  };
+
+  private onPeerReqRespMethods = (data: NetworkEventData[NetworkEvent.peerReqRespMethods]): void => {
+    this.peerBalancer.onPeerReqRespMethods(data.peer, data.methods);
+    this.triggerUnknownBlockSearch();
   };
 
   /**
@@ -1804,15 +1812,21 @@ export class BlockInputSync {
         : new Set(payloadInput?.getMissingSampledColumnMeta().missing ?? []);
       // Same `now` for both calls, a backoff expiring in between would be reported as no peer available
       const now = Date.now();
+      const requiredMethods = this.getRequiredPayloadByRootMethods(
+        envelope !== undefined,
+        payloadInput,
+        pendingColumns
+      );
       // prefer peers that gossiped this payload root to us (#9923)
       const peerMeta = this.peerBalancer.bestPeerForPendingColumns(
         pendingColumns,
         excludedPeers,
         cacheItem.peerIdStrings,
-        now
+        now,
+        requiredMethods
       );
       if (peerMeta === null) {
-        const retryAt = this.peerBalancer.getNextRateLimitRetryAt(pendingColumns, excludedPeers, now);
+        const retryAt = this.peerBalancer.getNextRateLimitRetryAt(pendingColumns, excludedPeers, now, requiredMethods);
         if (retryAt !== null) {
           throw new UnknownBlockRateLimitedError(
             `Error fetching payload by root slot=${slot} root=${rootHex} after ${i}: peers with needed columns are rate-limited`,
@@ -2113,19 +2127,21 @@ export class BlockInputSync {
           : defaultPendingColumns;
       // Same `now` for both calls, a backoff expiring in between would be reported as no peer available
       const now = Date.now();
+      const requiredMethods = this.getRequiredBlockByRootMethods(cacheItem);
       // prefer peers that gossiped this block root to us (#9923)
       const peerMeta = this.peerBalancer.bestPeerForPendingColumns(
         pendingColumns,
         excludedPeers,
         cacheItem.peerIdStrings,
-        now
+        now,
+        requiredMethods
       );
       if (peerMeta === null) {
         if (reconstructable) {
           break;
         }
 
-        const retryAt = this.peerBalancer.getNextRateLimitRetryAt(pendingColumns, excludedPeers, now);
+        const retryAt = this.peerBalancer.getNextRateLimitRetryAt(pendingColumns, excludedPeers, now, requiredMethods);
         if (retryAt !== null) {
           throw new UnknownBlockRateLimitedError(
             `Error fetching UnknownBlockRoot slot=${slot} root=${rootHex} after ${i}: peers with needed columns are rate-limited`,
@@ -2440,6 +2456,45 @@ export class BlockInputSync {
     return badPendingBlocks;
   }
 
+  private getRequiredPayloadByRootMethods(
+    hasEnvelope: boolean,
+    payloadInput: PayloadEnvelopeInput | undefined,
+    pendingColumns: Set<number>
+  ): ReqRespMethod[] {
+    const methods: ReqRespMethod[] = [];
+    if (!hasEnvelope) {
+      methods.push(ReqRespMethod.ExecutionPayloadEnvelopesByRoot);
+    }
+
+    // Before the payload input is known, sampled columns may still be needed from the same peer
+    const needsColumns = payloadInput ? pendingColumns.size > 0 : this.network.custodyConfig.sampledColumns.length > 0;
+    if (needsColumns) {
+      methods.push(ReqRespMethod.DataColumnSidecarsByRoot);
+    }
+    return methods;
+  }
+
+  private getRequiredBlockByRootMethods(cacheItem: BlockInputSyncCacheItem): ReqRespMethod[] {
+    const methods: ReqRespMethod[] = [];
+    const hasBlock = isPendingBlockInput(cacheItem) && cacheItem.blockInput.hasBlock();
+    if (!hasBlock) {
+      methods.push(ReqRespMethod.BeaconBlocksByRoot);
+    }
+
+    if (isPendingBlockInput(cacheItem)) {
+      if (isBlockInputColumns(cacheItem.blockInput) && !cacheItem.blockInput.hasComputedAllData()) {
+        methods.push(ReqRespMethod.DataColumnSidecarsByRoot);
+      }
+    } else {
+      const fork = this.config.getForkName(this.chain.clock.currentSlot);
+      // Gloas block sync only needs the body; payload columns are fetched on the payload path
+      if (isForkPostFulu(fork) && !isForkPostGloas(fork)) {
+        methods.push(ReqRespMethod.DataColumnSidecarsByRoot);
+      }
+    }
+    return methods;
+  }
+
   private getMaxDownloadAttempts(): number {
     if (this.config.getForkSeq(this.chain.clock.currentSlot) < ForkSeq.fulu) {
       return MAX_ATTEMPTS_PER_BLOCK;
@@ -2486,6 +2541,13 @@ export class UnknownBlockPeerBalancer {
     this.requestTimesByPeer.delete(peerId);
   }
 
+  onPeerReqRespMethods(peerId: PeerIdStr, methods: string[]): void {
+    const syncMeta = this.peersMeta.get(peerId);
+    if (syncMeta) {
+      syncMeta.supportedReqRespMethods = methods;
+    }
+  }
+
   /** Reset all tracked peer state, e.g. when BlockInputSync unsubscribes from the network. */
   clear(): void {
     this.peersMeta.clear();
@@ -2501,7 +2563,8 @@ export class UnknownBlockPeerBalancer {
   getNextRateLimitRetryAt(
     pendingColumns?: Set<number>,
     excludedPeers?: Set<PeerIdStr>,
-    now = Date.now()
+    now = Date.now(),
+    requiredMethods?: readonly ReqRespMethod[]
   ): number | null {
     let retryAt: number | null = null;
 
@@ -2525,6 +2588,10 @@ export class UnknownBlockPeerBalancer {
         continue;
       }
 
+      if (!this.peerSupportsRequiredMethods(syncMeta, requiredMethods)) {
+        continue;
+      }
+
       retryAt = Math.min(retryAt ?? rateLimitedUntil, rateLimitedUntil);
     }
 
@@ -2542,9 +2609,10 @@ export class UnknownBlockPeerBalancer {
     pendingColumns: Set<number>,
     excludedPeers: Set<PeerIdStr>,
     preferredPeers?: Set<PeerIdStr>,
-    now = Date.now()
+    now = Date.now(),
+    requiredMethods?: readonly ReqRespMethod[]
   ): PeerSyncMeta | null {
-    const eligiblePeers = this.filterPeers(pendingColumns, excludedPeers, now);
+    const eligiblePeers = this.filterPeers(pendingColumns, excludedPeers, now, requiredMethods);
     if (eligiblePeers.length === 0) {
       return null;
     }
@@ -2595,7 +2663,12 @@ export class UnknownBlockPeerBalancer {
     return totalActiveRequests;
   }
 
-  private filterPeers(pendingDataColumns: Set<number>, excludedPeers: Set<PeerIdStr>, now: number): PeerIdStr[] {
+  private filterPeers(
+    pendingDataColumns: Set<number>,
+    excludedPeers: Set<PeerIdStr>,
+    now: number,
+    requiredMethods?: readonly ReqRespMethod[]
+  ): PeerIdStr[] {
     let maxColumnCount = 0;
     const considerPeers: {peerId: PeerIdStr; columnCount: number}[] = [];
     for (const [peerId, syncMeta] of this.peersMeta.entries()) {
@@ -2619,6 +2692,10 @@ export class UnknownBlockPeerBalancer {
       }
 
       if (!this.peerHasPendingColumns(syncMeta, pendingDataColumns)) {
+        continue;
+      }
+
+      if (!this.peerSupportsRequiredMethods(syncMeta, requiredMethods)) {
         continue;
       }
 
@@ -2662,5 +2739,19 @@ export class UnknownBlockPeerBalancer {
     }
 
     return syncMeta.custodyColumns.some((column) => pendingDataColumns.has(column));
+  }
+
+  private peerSupportsRequiredMethods(syncMeta: PeerSyncMeta, requiredMethods?: readonly ReqRespMethod[]): boolean {
+    if (requiredMethods === undefined || requiredMethods.length === 0) {
+      return true;
+    }
+
+    const supported = syncMeta.supportedReqRespMethods;
+    // Identify runs after peerConnected, so unknown methods must stay eligible
+    if (supported == null) {
+      return true;
+    }
+
+    return requiredMethods.every((method) => supported.includes(method));
   }
 }

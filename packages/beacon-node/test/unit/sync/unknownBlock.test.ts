@@ -46,6 +46,7 @@ import {validateGossipExecutionPayloadEnvelope} from "../../../src/chain/validat
 import {ExecutionPayloadStatus} from "../../../src/execution/index.js";
 import {INetwork, NetworkEvent, NetworkEventBus, PeerAction} from "../../../src/network/index.js";
 import {PeerSyncMeta} from "../../../src/network/peers/peersData.js";
+import {ReqRespMethod} from "../../../src/network/reqresp/types.js";
 import {defaultSyncOptions} from "../../../src/sync/options.js";
 import {
   BlockInputSyncCacheItem,
@@ -2272,6 +2273,7 @@ describe("UnknownBlockSync", () => {
       client?: string;
       custodyColumns?: number[];
       earliestAvailableSlot?: number;
+      supportedReqRespMethods?: string[] | null;
     };
 
     function setupPayloadSyncTest({
@@ -2343,6 +2345,7 @@ describe("UnknownBlockSync", () => {
             client: peer.client ?? "payload-test-client",
             custodyColumns: peer.custodyColumns ?? [],
             earliestAvailableSlot: peer.earliestAvailableSlot ?? 0,
+            supportedReqRespMethods: peer.supportedReqRespMethods,
           };
         },
         custodyConfig,
@@ -2368,6 +2371,201 @@ describe("UnknownBlockSync", () => {
       vi.useFakeTimers({shouldAdvanceTime: true});
       vi.mocked(validateGossipExecutionPayloadEnvelope).mockReset().mockResolvedValue(undefined);
       vi.mocked(validateGloasBlockDataColumnSidecars).mockReset().mockResolvedValue(undefined);
+    });
+
+    it("skips peers that do not advertise execution_payload_envelopes_by_root", async () => {
+      const crawlerPeer = await getRandPeerIdStr();
+      const servingPeer = await getRandPeerIdStr();
+      const {blockRoot, blockRootHex, payloadInput, envelope} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 1,
+      });
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const {emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [
+          {
+            peerId: crawlerPeer,
+            supportedReqRespMethods: [ReqRespMethod.Status, ReqRespMethod.BeaconBlocksByRoot],
+          },
+          {
+            peerId: servingPeer,
+            supportedReqRespMethods: [
+              ReqRespMethod.Status,
+              ReqRespMethod.BeaconBlocksByRoot,
+              ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+            ],
+          },
+        ],
+      });
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: blockRootHex,
+        peer: crawlerPeer,
+        source: BlockInputSource.gossip,
+      });
+
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(servingPeer, [blockRoot]);
+      expect(processExecutionPayload).toHaveBeenCalledWith(payloadInput);
+    });
+
+    it("still selects a peer whose identify methods are not known yet", async () => {
+      const unidentifiedPeer = await getRandPeerIdStr();
+      const {blockRoot, blockRootHex, payloadInput, envelope} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 1,
+      });
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const {emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: unidentifiedPeer, supportedReqRespMethods: null}],
+      });
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: blockRootHex,
+        peer: unidentifiedPeer,
+        source: BlockInputSource.gossip,
+      });
+
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(unidentifiedPeer, [blockRoot]);
+    });
+
+    it("does not request a payload when no connected peer advertises the by-root protocol", async () => {
+      const crawlerPeer = await getRandPeerIdStr();
+      const {blockRootHex} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 1,
+      });
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn();
+      const {emitter} = setupPayloadSyncTest({
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [
+          {
+            peerId: crawlerPeer,
+            supportedReqRespMethods: [ReqRespMethod.Status, ReqRespMethod.BeaconBlocksByRoot],
+          },
+        ],
+      });
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: blockRootHex,
+        peer: crawlerPeer,
+        source: BlockInputSource.gossip,
+      });
+
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+    });
+
+    it("skips a crawler after identify reports that it lacks the by-root protocol", async () => {
+      const crawlerPeer = await getRandPeerIdStr();
+      const servingPeer = await getRandPeerIdStr();
+      const {blockRoot, blockRootHex, payloadInput, envelope} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 1,
+      });
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const {emitter, networkEvents} = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? ({slot: 0} as ProtoBlock) : null)),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [
+          {peerId: crawlerPeer, supportedReqRespMethods: null},
+          {
+            peerId: servingPeer,
+            supportedReqRespMethods: [ReqRespMethod.ExecutionPayloadEnvelopesByRoot],
+          },
+        ],
+      });
+
+      networkEvents.emit(NetworkEvent.peerReqRespMethods, {
+        peer: crawlerPeer,
+        methods: [ReqRespMethod.Status],
+      });
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: blockRootHex,
+        peer: crawlerPeer,
+        source: BlockInputSource.gossip,
+      });
+
+      await sleep(50);
+
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(servingPeer, [blockRoot]);
     });
 
     it("fetches and processes unknown envelope by root when payload input exists", async () => {
@@ -5059,6 +5257,9 @@ describe("UnknownBlockPeerBalancer", async () => {
   let peerBalancer: UnknownBlockPeerBalancer;
   beforeEach(() => {
     peerBalancer = new UnknownBlockPeerBalancer();
+    for (const peer of peers) {
+      peer.supportedReqRespMethods = undefined;
+    }
     for (const [peerId, peerMeta] of peersMeta.entries()) {
       peerBalancer.onPeerConnected(peerId, peerMeta);
     }
@@ -5144,5 +5345,100 @@ describe("UnknownBlockPeerBalancer", async () => {
 
     peerBalancer.onRateLimited(peer2.peerId, now + 250);
     expect(peerBalancer.getNextRateLimitRetryAt()).toBe(now + 250);
+  });
+
+  it("skips peers that do not advertise the required by-root protocol", () => {
+    peers[0].custodyColumns = [0];
+    peers[1].custodyColumns = [0];
+    peers[0].supportedReqRespMethods = [ReqRespMethod.Status, ReqRespMethod.BeaconBlocksByRoot];
+    peers[1].supportedReqRespMethods = [ReqRespMethod.Status, ReqRespMethod.ExecutionPayloadEnvelopesByRoot];
+
+    const peer = peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, Date.now(), [
+      ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+    ]);
+    expect(peer?.peerId).toBe(peer1.peerId);
+  });
+
+  it("selects a peer that advertises the required by-root protocol", () => {
+    peers[0].custodyColumns = [0];
+    peers[1].custodyColumns = [0];
+    peers[2].custodyColumns = [1];
+    peers[3].custodyColumns = [1];
+    peers[0].supportedReqRespMethods = [ReqRespMethod.ExecutionPayloadEnvelopesByRoot];
+    peers[1].supportedReqRespMethods = [ReqRespMethod.Status];
+
+    const peer = peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, Date.now(), [
+      ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+    ]);
+    expect(peer?.peerId).toBe(peer0.peerId);
+  });
+
+  it("keeps unidentified peers eligible until identify reports their methods", () => {
+    peers[0].custodyColumns = [0];
+    peers[1].custodyColumns = [1];
+    peers[2].custodyColumns = [1];
+    peers[3].custodyColumns = [1];
+    peers[0].supportedReqRespMethods = null;
+
+    const peer = peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, Date.now(), [
+      ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+    ]);
+    expect(peer?.peerId).toBe(peer0.peerId);
+
+    peerBalancer.onRequestCompleted(peer0.peerId);
+    peerBalancer.onPeerReqRespMethods(peer0.peerId, [ReqRespMethod.Status]);
+    expect(
+      peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, Date.now(), [
+        ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+      ])
+    ).toBeNull();
+  });
+
+  it("returns no peer when every connected peer lacks the required protocol", () => {
+    peers[0].custodyColumns = [0];
+    peers[1].custodyColumns = [0];
+    peers[2].custodyColumns = [0];
+    peers[3].custodyColumns = [0];
+    for (const peer of peers) {
+      peer.supportedReqRespMethods = [ReqRespMethod.Status];
+    }
+
+    expect(
+      peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, Date.now(), [
+        ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+      ])
+    ).toBeNull();
+    expect(
+      peerBalancer.getNextRateLimitRetryAt(new Set([0]), new Set(), Date.now(), [
+        ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+      ])
+    ).toBeNull();
+  });
+
+  it("ignores rate-limited peers that lack the required protocol when computing retry time", () => {
+    vi.useFakeTimers();
+    const now = 10_000;
+    vi.setSystemTime(now);
+
+    peers[0].custodyColumns = [0];
+    peers[1].custodyColumns = [0];
+    peers[2].custodyColumns = [1];
+    peers[3].custodyColumns = [1];
+    peers[0].supportedReqRespMethods = [ReqRespMethod.Status];
+    peers[1].supportedReqRespMethods = [ReqRespMethod.ExecutionPayloadEnvelopesByRoot];
+
+    peerBalancer.onRateLimited(peer0.peerId, now + 500);
+    peerBalancer.onRateLimited(peer1.peerId, now + 1_000);
+
+    expect(
+      peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, now, [
+        ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+      ])
+    ).toBeNull();
+    expect(
+      peerBalancer.getNextRateLimitRetryAt(new Set([0]), new Set(), now, [
+        ReqRespMethod.ExecutionPayloadEnvelopesByRoot,
+      ])
+    ).toBe(now + 1_000);
   });
 });

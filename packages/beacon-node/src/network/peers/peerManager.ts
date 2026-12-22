@@ -20,6 +20,7 @@ import {Libp2p} from "../interface.js";
 import {SubnetType} from "../metadata.js";
 import {NetworkConfig} from "../networkConfig.js";
 import {ReqRespMethod} from "../reqresp/ReqRespBeaconNode.js";
+import {reqRespMethodsFromProtocolIds} from "../reqresp/utils/peerProtocols.js";
 import {StatusCache} from "../statusCache.js";
 import {NodeId, SubnetsService, computeNodeId} from "../subnets/index.js";
 import {getConnection, getConnectionsMap, prettyPrintPeerId, prettyPrintPeerIdStr} from "../util.js";
@@ -968,13 +969,23 @@ export class PeerManager {
 
     try {
       const result = await this.libp2p.services.identify.identify(connection);
+      const connectedPeerData = this.connectedPeers.get(peerIdStr);
+      if (!connectedPeerData) {
+        return;
+      }
+
       const agentVersion = result.agentVersion;
       if (agentVersion) {
-        const connectedPeerData = this.connectedPeers.get(peerIdStr);
-        if (connectedPeerData) {
-          connectedPeerData.agentVersion = agentVersion;
-          connectedPeerData.agentClient = getKnownClientFromAgentVersion(agentVersion);
-        }
+        connectedPeerData.agentVersion = agentVersion;
+        connectedPeerData.agentClient = getKnownClientFromAgentVersion(agentVersion);
+      }
+
+      // Identify mocks in tests may omit protocols. Leave methods unknown in that case.
+      if (Array.isArray(result.protocols)) {
+        this.networkEventBus.emit(NetworkEvent.peerReqRespMethods, {
+          peer: peerIdStr,
+          methods: reqRespMethodsFromProtocolIds(result.protocols),
+        });
       }
     } catch (e) {
       this.logger.debug("Error setting agentVersion for the peer", {peerId: peerIdPretty}, e as Error);

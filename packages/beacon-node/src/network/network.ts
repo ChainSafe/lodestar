@@ -140,6 +140,7 @@ export class Network implements INetwork {
 
     this.events.on(NetworkEvent.peerConnected, this.onPeerConnected);
     this.events.on(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+    this.events.on(NetworkEvent.peerReqRespMethods, this.onPeerReqRespMethods);
     this.chain.emitter.on(routes.events.EventType.head, this.onHead);
     this.chain.emitter.on(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
     this.chain.emitter.on(routes.events.EventType.lightClientOptimisticUpdate, this.onLightClientOptimisticUpdate);
@@ -228,6 +229,7 @@ export class Network implements INetwork {
 
     this.events.off(NetworkEvent.peerConnected, this.onPeerConnected);
     this.events.off(NetworkEvent.peerDisconnected, this.onPeerDisconnected);
+    this.events.off(NetworkEvent.peerReqRespMethods, this.onPeerReqRespMethods);
     this.chain.emitter.off(routes.events.EventType.head, this.onHead);
     this.chain.emitter.off(routes.events.EventType.lightClientFinalityUpdate, this.onLightClientFinalityUpdate);
     this.chain.emitter.off(routes.events.EventType.lightClientOptimisticUpdate, this.onLightClientOptimisticUpdate);
@@ -307,7 +309,7 @@ export class Network implements INetwork {
     if (!syncMeta) {
       throw new Error(`peerId=${prettyPrintPeerIdStr(peerId)} not in connectedPeerSyncMeta`);
     }
-    return {peerId, ...syncMeta};
+    return {peerId, ...syncMeta, supportedReqRespMethods: syncMeta.supportedReqRespMethods ?? null};
   }
 
   getConnectedPeerCount(): number {
@@ -833,11 +835,21 @@ export class Network implements INetwork {
       custodyColumns: prettyPrintIndices(custodyColumns),
       earliestAvailableSlot: earliestAvailableSlot ?? "pre-fulu",
     });
+    const previous = this.connectedPeersSyncMeta.get(peer);
     this.connectedPeersSyncMeta.set(peer, {
       client: clientAgent,
       custodyColumns,
       earliestAvailableSlot, // can be undefined pre-fulu
+      // Re-status re-emits peerConnected after identify; keep the methods already learned
+      supportedReqRespMethods: previous?.supportedReqRespMethods ?? null,
     });
+  };
+
+  private onPeerReqRespMethods = (data: NetworkEventData[NetworkEvent.peerReqRespMethods]): void => {
+    const syncMeta = this.connectedPeersSyncMeta.get(data.peer);
+    if (syncMeta) {
+      syncMeta.supportedReqRespMethods = data.methods;
+    }
   };
 
   private onPeerDisconnected = (data: NetworkEventData[NetworkEvent.peerDisconnected]): void => {
