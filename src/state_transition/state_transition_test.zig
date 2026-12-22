@@ -547,7 +547,7 @@ test "state transition should preserve withdrawal diagnostics after failure" {
     var expected: [128]u8 = undefined;
     var actual: [128]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&expected, "outdatedSlot state_slot={d} target_slot={d}", .{ slot, slot - 1 }),
-        try std.fmt.bufPrint(&actual, "{f}", .{&diagnostics.detail.?}),
+        try std.mem.print(&expected, "outdatedSlot state_slot={d} target_slot={d}", .{ slot, slot - 1 }),
+        try std.mem.print(&actual, "{f}", .{&diagnostics.detail.?}),
     );
 }
