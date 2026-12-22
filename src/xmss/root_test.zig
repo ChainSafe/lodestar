@@ -152,7 +152,7 @@ test "a signature verifies for its key, message and leaf only" {
 
     // The signature relabelled with another leaf.
     var relabelled = signature;
-    std.mem.writeInt(xmss.LeafIndex, relabelled[0..4], leaf + 1, .little);
+    std.mem.writeInt(xmss.LeafIndex, relabelled[0..4], leaf + 1, .big);
     try std.testing.expect(!xmss.verify(&public_key, &message, &relabelled));
     var flipped = signature;
     flipped[flipped.len - 1] ^= 1;
