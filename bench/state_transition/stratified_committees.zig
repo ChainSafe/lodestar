@@ -1,10 +1,8 @@
 //! Cost of the committees of an Izar epoch: stratified core committees against one shuffle of the sorted attesting
 //! set, and what the committees cost the epoch transition and an epoch cache built from a state.
 //!
-//! The file also compiles against a tree without the stratified builder, where it benches the single shuffle only, so
-//! that one harness gives both sides of an A/B run. The state benches use a synthetic Izar state of `SC_REGISTRY`
-//! validators, the first `SC_ACTIVE` of them active and all others exited, with attesting sets of `CORE_SIZE` and
-//! `ORBIT_SIZE`. Settings come from the environment:
+//! The state benches use a synthetic Izar state of `SC_REGISTRY` validators, the first `SC_ACTIVE` of them active and
+//! all others exited, with attesting sets of `CORE_SIZE` and `ORBIT_SIZE`. Settings come from the environment:
 //!
 //! - `SC_REGISTRY` validators in the registry, default 2400000
 //! - `SC_ACTIVE` active validators, default 700000
@@ -14,10 +12,6 @@
 //! - `SC_MODES` any of `build,ptc,shuffling,epoch,cache`, default all
 //!
 //! zig build run:bench_stratified_committees -Doptimize=ReleaseFast
-//!
-//! For the other side, copy this file and the `bench_stratified_committees` entry of `build.zig.zon` into a tree
-//! without the builder, and export `epoch_shuffling` and `computePayloadTimelinessCommitteesForEpoch` from
-//! `src/state_transition/root.zig` as this tree does.
 const std = @import("std");
 const builtin = @import("builtin");
 const st = @import("state_transition");
@@ -37,9 +31,6 @@ const CachedBeaconState = st.CachedBeaconState;
 const PubkeyCache = st.PubkeyCache;
 const EpochShuffling = st.epoch_shuffling.EpochShuffling;
 const AttestingSet = st.attesting_set.AttestingSet;
-
-const stratified = @hasDecl(EpochShuffling, "initStratified");
-const tree = if (stratified) "stratified" else "flat";
 
 const eth = 1_000_000_000;
 const fork_epoch = 5;
@@ -92,8 +83,8 @@ fn report(bench: []const u8, case: []const u8, threads: usize, samples: []f64) !
     const n = samples.len;
     var load_buf: [64]u8 = undefined;
     try out.print(
-        "RESULT tree={s} bench={s} case={s} threads={d} reps={d} median_ms={d:.3} p10_ms={d:.3} p90_ms={d:.3} min_ms={d:.3} load={s}\n",
-        .{ tree, bench, case, threads, n, samples[n / 2], samples[n / 10], samples[n * 9 / 10], samples[0], loadAverage(&load_buf) },
+        "RESULT bench={s} case={s} threads={d} reps={d} median_ms={d:.3} p10_ms={d:.3} p90_ms={d:.3} min_ms={d:.3} load={s}\n",
+        .{ bench, case, threads, n, samples[n / 2], samples[n / 10], samples[n * 9 / 10], samples[0], loadAverage(&load_buf) },
     );
     try out.flush();
 }
@@ -165,15 +156,13 @@ fn benchBuild(allocator: std.mem.Allocator, io: std.Io, threads: usize) !void {
             const flat = try flatShuffling(allocator, io, &set);
             flat_samples[rep] = ms(io, timer);
             flat.deinit();
-            if (comptime stratified) {
-                timer = time.start(io);
-                const strat = try stratifiedShuffling(allocator, io, &set);
-                stratified_samples[rep] = ms(io, timer);
-                strat.deinit();
-            }
+            timer = time.start(io);
+            const strat = try stratifiedShuffling(allocator, io, &set);
+            stratified_samples[rep] = ms(io, timer);
+            strat.deinit();
         }
         try report("build_flat", sizes.name, threads, flat_samples);
-        if (comptime stratified) try report("build_stratified", sizes.name, threads, stratified_samples);
+        try report("build_stratified", sizes.name, threads, stratified_samples);
     }
 }
 
@@ -187,8 +176,8 @@ fn benchPtc(allocator: std.mem.Allocator, io: std.Io, threads: usize, state: *Be
         defer set.deinit(allocator);
         const flat = try flatShuffling(allocator, io, &set);
         defer flat.deinit();
-        const strat = if (comptime stratified) try stratifiedShuffling(allocator, io, &set) else flat;
-        defer if (comptime stratified) strat.deinit();
+        const strat = try stratifiedShuffling(allocator, io, &set);
+        defer strat.deinit();
         for (0..settings.build_reps) |rep| {
             var timer = time.start(io);
             _ = try st.computePayloadTimelinessCommitteesForEpoch(.izar, io, state, epoch, flat, increments);
@@ -198,7 +187,7 @@ fn benchPtc(allocator: std.mem.Allocator, io: std.Io, threads: usize, state: *Be
             stratified_samples[rep] = ms(io, timer);
         }
         try report("ptc_flat", sizes.name, threads, flat_samples);
-        if (comptime stratified) try report("ptc_stratified", sizes.name, threads, stratified_samples);
+        try report("ptc_stratified", sizes.name, threads, stratified_samples);
     }
 }
 
@@ -321,13 +310,7 @@ fn benchStateShuffling(allocator: std.mem.Allocator, io: std.Io, threads: usize,
     defer allocator.free(samples);
     for (0..settings.build_reps) |rep| {
         const timer = time.start(io);
-        const shuffling = if (comptime stratified)
-            try st.epoch_shuffling.computeAttestingSetShufflingAtEpoch(allocator, io, state, epoch)
-        else blk: {
-            const indices = try st.attesting_set.attestingSetIndices(allocator, state, epoch);
-            errdefer allocator.free(indices);
-            break :blk try st.epoch_shuffling.computeEpochShufflingForFork(.izar, allocator, io, state, indices, epoch);
-        };
+        const shuffling = try st.epoch_shuffling.computeAttestingSetShufflingAtEpoch(allocator, io, state, epoch);
         samples[rep] = ms(io, timer);
         shuffling.deinit();
     }
@@ -374,8 +357,8 @@ pub fn main(init: std.process.Init) !void {
 
     var stdout_file_writer = std.Io.File.stdout().writer(io, &out_buf);
     out = &stdout_file_writer.interface;
-    try out.print("tree={s} registry={d} active={d} threads={d} reps={d} build_reps={d} preset={s} optimize={s}\n", .{
-        tree, settings.registry, settings.active, settings.threads, settings.reps, settings.build_reps, @tagName(@import("preset").active_preset), @tagName(builtin.optimize),
+    try out.print("registry={d} active={d} threads={d} reps={d} build_reps={d} preset={s} optimize={s}\n", .{
+        settings.registry, settings.active, settings.threads, settings.reps, settings.build_reps, @tagName(@import("preset").active_preset), @tagName(builtin.optimize),
     });
     try out.flush();
 
