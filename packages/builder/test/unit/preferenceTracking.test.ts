@@ -33,7 +33,7 @@ describe("Builder preference tracking", () => {
     const builderStatusTracker = new BuilderStatusTracker(api, logger, 1, null);
     const blockObserver = new BlockObserver(config, logger, api);
     const proposerPreferencesTracker = new ProposerPreferencesTracker();
-    const headTracker = new HeadTracker();
+    const headTracker = new HeadTracker(config);
     const payloadStore = new PayloadStore();
     const payloadSource = getPayloadSourceStub();
     const opts: BuilderOptions = {
@@ -56,7 +56,7 @@ describe("Builder preference tracking", () => {
       builderStatusTracker,
       proposerPreferencesTracker,
       headTracker,
-      proposerDutiesTracker: new ProposerDutiesTracker(api, clock, logger),
+      proposerDutiesTracker: new ProposerDutiesTracker(config, api, clock, logger),
       clock,
       index: 1,
       payloadStore,

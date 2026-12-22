@@ -1,6 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {ApiClient} from "@lodestar/api";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {getConfig} from "@lodestar/config/test-utils";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import type {Epoch, RootHex, Slot} from "@lodestar/types";
 import {defer, toRootHex} from "@lodestar/utils";
 import {HeadEvent} from "../../../src/services/headTracker.js";
@@ -15,10 +16,10 @@ function root(value: number): RootHex {
   return toRootHex(Buffer.alloc(32, value));
 }
 
-function head(slot: Slot, currentEpochDependentRoot: RootHex, nextEpochDependentRoot: RootHex) {
+function head(slot: Slot, currentEpochDependentRoot: RootHex, nextEpochDependentRoot: RootHex, block = root(100)) {
   return {
     slot,
-    block: root(100),
+    block,
     state: root(101),
     payloadStatus: "full",
     epochTransition: slot % SLOTS_PER_EPOCH === 0,
@@ -45,7 +46,7 @@ describe("ProposerDutiesTracker", () => {
     api.validator.getProposerDutiesV2.mockImplementation(async ({epoch}) => dutiesResponse(epoch));
     clock = new ClockMock();
     logger = getMockedLogger();
-    tracker = new ProposerDutiesTracker(api, clock, logger);
+    tracker = new ProposerDutiesTracker(getConfig(ForkName.gloas), api, clock, logger);
   });
 
   /** Response of the beacon node with the duties currently set for the epoch */
@@ -195,5 +196,50 @@ describe("ProposerDutiesTracker", () => {
 
     await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledOnce());
     expect(tracker.getProposer(3)?.validatorIndex).toBe(3);
+  });
+
+  describe("Izar upgrade epoch", () => {
+    const izarForkEpoch = 2;
+    const upgradeSlot = izarForkEpoch * SLOTS_PER_EPOCH;
+
+    beforeEach(() => {
+      tracker = new ProposerDutiesTracker(getConfig(ForkName.izar, izarForkEpoch), api, clock, logger);
+      clock.currentSlot = upgradeSlot;
+    });
+
+    it("keeps the cached duties while heads in it report the last block before it", async () => {
+      duties.set(izarForkEpoch, {dependentRoot: root(1), indexOffset: 0});
+      duties.set(izarForkEpoch + 1, {dependentRoot: root(1), indexOffset: 0});
+      await tracker.prefetch(izarForkEpoch);
+
+      tracker.onHead(head(upgradeSlot, root(10), root(1), root(2)));
+      tracker.onHead(head(upgradeSlot + 1, root(10), root(1), root(3)));
+
+      expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
+    });
+
+    it("fetches the duties again if a head in it reports another last block before it", async () => {
+      duties.set(izarForkEpoch, {dependentRoot: root(10), indexOffset: 0});
+      duties.set(izarForkEpoch + 1, {dependentRoot: root(10), indexOffset: 0});
+      await tracker.prefetch(izarForkEpoch);
+
+      duties.set(izarForkEpoch, {dependentRoot: root(1), indexOffset: 1000});
+      tracker.onHead(head(upgradeSlot, root(10), root(1), root(2)));
+
+      await vi.waitFor(() => expect(tracker.getProposer(upgradeSlot)?.validatorIndex).toBe(upgradeSlot + 1000));
+    });
+
+    it("fetches the duties again if a head before it is another block", async () => {
+      duties.set(izarForkEpoch, {dependentRoot: root(10), indexOffset: 0});
+      duties.set(izarForkEpoch + 1, {dependentRoot: root(10), indexOffset: 0});
+      await tracker.prefetch(izarForkEpoch);
+
+      duties.set(izarForkEpoch, {dependentRoot: root(1), indexOffset: 1000});
+      tracker.onHead(head(upgradeSlot - 1, root(9), root(10), root(1)));
+
+      await vi.waitFor(() => expect(tracker.getProposer(upgradeSlot)?.validatorIndex).toBe(upgradeSlot + 1000));
+      tracker.onHead(head(upgradeSlot - 1, root(9), root(10), root(1)));
+      expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(3);
+    });
   });
 });

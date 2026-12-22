@@ -1,5 +1,6 @@
 import {routes} from "@lodestar/api";
-import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {ChainForkConfig} from "@lodestar/config";
+import {computeEpochAtSlot, computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import type {RootHex, Slot} from "@lodestar/types";
 
 export type HeadEvent = routes.events.EventData[routes.events.EventType.headV2];
@@ -21,6 +22,8 @@ export class HeadTracker {
   private readonly heads = new Map<RootHex, TrackedHead>();
   private head: {slot: Slot; state: RootHex} | null = null;
   private headOptimistic = false;
+
+  constructor(private readonly config: ChainForkConfig) {}
 
   onHead(data: HeadEvent["data"]): void {
     const {slot, block, state, currentEpochDependentRoot, nextEpochDependentRoot, executionOptimistic} = data;
@@ -52,11 +55,14 @@ export class HeadTracker {
       return null;
     }
 
-    const epochDifference = computeEpochAtSlot(proposalSlot) - computeEpochAtSlot(head.slot);
+    const proposalEpoch = computeEpochAtSlot(proposalSlot);
+    const epochDifference = proposalEpoch - computeEpochAtSlot(head.slot);
+    // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides
+    const isUpgradeEpoch = isIzarUpgradeEpoch(this.config, proposalEpoch);
     if (epochDifference === 0) {
-      return head.currentEpochDependentRoot;
+      return isUpgradeEpoch ? head.nextEpochDependentRoot : head.currentEpochDependentRoot;
     }
-    if (epochDifference === 1) {
+    if (epochDifference === 1 && !isUpgradeEpoch) {
       return head.nextEpochDependentRoot;
     }
     return blockRoot;
