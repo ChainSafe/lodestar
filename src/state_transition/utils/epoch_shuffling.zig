@@ -182,8 +182,7 @@ fn dealSlotAttesters(allocator: Allocator, io: std.Io, seeds: StratifiedSeeds, s
     std.debug.assert(out.len == set.core.len + set.orbit.len);
     const members = try allocator.alloc(u32, out.len);
     defer allocator.free(members);
-    for (set.core, 0..) |index, i| members[i] = @intCast(index);
-    for (set.orbit, set.core.len..) |index, i| members[i] = @intCast(index);
+    try set.membersInto(members);
 
     const band_count = (members.len + slots - 1) / slots;
     const band_offsets = try allocator.alloc(u32, band_count * slots);
