@@ -254,6 +254,8 @@ const SlotDeal = struct {
             count += 1;
         }
         std.debug.assert(count == slot_members.len);
+        // Shuffling fewer than two members leaves them in place
+        if (slot_members.len < 2) return;
         const seed = hashSeed(&self.attester_seed, self.start_slot + position);
         // A 32-byte seed, at most `maxInt(u32)` members and the preset's rounds leave the shuffle nothing to reject
         unshuffleList(u32, slot_members, &seed, preset.SHUFFLE_ROUND_COUNT) catch unreachable;
