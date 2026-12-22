@@ -39,7 +39,7 @@ pub const PqPubkeyRegistrants = struct {
     /// Index into `registrants` of the latest registrant of each PQ public key
     heads: std.HashMapUnmanaged(PqPubkey, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage) = .empty,
     /// Linked lists of the registrants of each PQ public key
-    registrants: std.ArrayListUnmanaged(Registrant) = .empty,
+    registrants: std.ArrayList(Registrant) = .empty,
     context: PqPubkeyContext,
     /// Bumped by `clear`; a state whose registrations were added in an older generation adds them again
     generation: u64 = 0,
@@ -99,7 +99,7 @@ pub const PqPubkeyRegistrants = struct {
         self: *PqPubkeyRegistrants,
         allocator: Allocator,
         pq_pubkey: PqPubkey,
-        out: *std.ArrayListUnmanaged(u64),
+        out: *std.ArrayList(u64),
     ) !void {
         var cursor = self.heads.getContext(pq_pubkey, self.context) orelse return;
         while (cursor != none) {
