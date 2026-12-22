@@ -62,6 +62,7 @@ pub fn readAttestingSet(allocator: Allocator, state: *BeaconState(.izar), epoch:
     errdefer allocator.free(core);
     var orbit_view = try set.getReadonly("orbit");
     const orbit = try orbit_view.getAll(allocator);
+    errdefer allocator.free(orbit);
     return .{
         .epoch = epoch,
         .core = core,
