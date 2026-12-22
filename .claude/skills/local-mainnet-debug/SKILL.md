@@ -41,7 +41,7 @@ timeout 120 ./lodestar beacon \
 
 | Parameter                | Purpose                                 | Notes                                                  |
 | ------------------------ | --------------------------------------- | ------------------------------------------------------ |
-| `--network mainnet`      | Connect to real mainnet peers           | Use `holesky` for testnet                              |
+| `--network mainnet`      | Connect to real mainnet peers           | Use `hoodi` for testnet                                |
 | `--execution.engineMock` | Skip EL requirement                     | Node won't validate execution payloads                 |
 | `--rest false`           | Disable REST API                        | Reduces noise, avoids port conflicts                   |
 | `--metrics`              | Enable Prometheus metrics               | Scrape at `http://localhost:8008/metrics`              |
@@ -57,10 +57,6 @@ timeout 120 ./lodestar beacon \
 --checkpointSyncUrl https://beaconstate-mainnet.chainsafe.io
 --checkpointSyncUrl https://mainnet-checkpoint-sync.stakely.io
 --checkpointSyncUrl https://sync-mainnet.beaconcha.in
-
-# Holesky
---checkpointSyncUrl https://beaconstate-holesky.chainsafe.io
---checkpointSyncUrl https://holesky.beaconstate.ethstaker.cc
 ```
 
 ## Metrics Scraping
@@ -211,7 +207,7 @@ rm -r /tmp/lodestar-debug
 - **Always use `--forceCheckpointSync`** to ensure a clean start. Stale DB state can mask issues.
 - **Metrics lag behind logs.** After stopping the node, the last metrics scrape reflects final state. Periodic sampling during the run gives time-series data.
 - **Debug builds not needed.** Standard `pnpm build` output is sufficient; libp2p debug info comes from log level and instrumentation.
-- **Use `--network holesky`** when you need a smaller, faster-syncing network for testing.
+- **Use `--network hoodi`** when you need a smaller, faster-syncing network for testing.
 
 ---
 

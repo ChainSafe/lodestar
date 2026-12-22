@@ -11,7 +11,7 @@
 - **Follow existing patterns** before introducing new abstractions
 - **Structured logging** with specific error codes (not generic `Error`)
 - **Incremental commits** after review starts — do not force push unless maintainer requests it
-- **Communication style:** DO NOT use `—`. Keep communication succinct and human-friendly. NO AI SLOP VERBOSITY.
+- **Communication style:** don't use em dashes (`—`). Keep communication succinct and human-friendly, without AI-slop verbosity.
 
 ## Zig and native bindings
 
@@ -258,7 +258,7 @@ if (isForkPostElectra(fork)) {
 ```
 
 The fork progression is: `phase0` → `altair` → `bellatrix` → `capella` →
-`deneb` → `electra` → `fulu` → `gloas`.
+`deneb` → `electra` → `fulu` → `gloas` → `heze`.
 
 ### Configuration
 
@@ -459,7 +459,7 @@ Before pushing any commit, run only the checks relevant to the changed files and
 
 - **Prefer inline logic** over single-use helper functions for simple checks
 - **Match existing patterns** in the file you're modifying (comments, structure)
-- **Use specific error codes** (`BlockErrorCode.PARENT_UNKNOWN`) over generic `Error`
+- **Use specific error codes** (`BlockErrorCode.PARENT_BLOCK_UNKNOWN`) over generic `Error`
 - **Handle undefined** explicitly: `config.directPeers ?? []`, `value?.trim() ?? ""`
 
 ## Implementing consensus specs

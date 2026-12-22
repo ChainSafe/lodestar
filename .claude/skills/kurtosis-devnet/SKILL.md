@@ -149,7 +149,7 @@ participants:
 
 ### Supernode Mode
 
-Set `supernode: true` to run beacon+validator in a single process (faster startup, simpler topology):
+Set `supernode: true` to make the node subscribe to all subnet topics (PeerDAS only; passes `--supernode` to Lodestar). Whether the beacon node and validator share one process is set separately with `use_separate_vc`:
 
 ```yaml
 - cl_type: lodestar
