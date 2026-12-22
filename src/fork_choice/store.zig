@@ -84,8 +84,6 @@ pub const NO_PAYLOAD: PayloadIndex = std.math.maxInt(PayloadIndex);
 pub const PRE_MERGE_PAYLOAD: PayloadIndex = NO_PAYLOAD - 1;
 pub const PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR: u64 = 2;
 pub const DATA_AVAILABILITY_THRESHOLD_DENOMINATOR: u64 = 2;
-pub const PAYLOAD_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR;
-pub const DATA_AVAILABILITY_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR;
 pub const ATTESTATION_TIMELINESS_INDEX = 0;
 pub const PTC_TIMELINESS_INDEX = 1;
 
@@ -1504,8 +1502,9 @@ pub const Store = struct {
     ) Error!void {
         const block = self.blockIndex(beacon_block_root) orelse return error.UnknownBlock;
         if (slot != self.blockSlot(block)) return;
+        const ptc_size = self.blockPtcVotes(block).len;
         for (positions) |position| {
-            if (position >= preset.PTC_SIZE) return error.InvalidPtcPosition;
+            if (position >= ptc_size) return error.InvalidPtcPosition;
         }
         self.setPtcVotes(block, positions, payload_present, blob_data_available);
     }
@@ -1802,24 +1801,44 @@ pub const Store = struct {
         return self.blocks.items(.fork)[block].gte(.gloas) and self.blocks.items(.own_payload)[block] != NO_PAYLOAD;
     }
 
+    /// The block's spec `payload_timeliness_vote[root]` and `payload_data_availability_vote[root]`:
+    /// an Izar block has `PTC_SIZE_IZAR` of them.
+    pub fn blockPtcVotes(self: *const Store, block: BlockIndex) []const PtcVote {
+        const size: usize = if (self.blocks.items(.fork)[block].gte(.izar)) preset.PTC_SIZE_IZAR else preset.PTC_SIZE;
+        return self.ptc_votes.items[block][0..size];
+    }
+
     /// Spec `payload_timeliness`.
     pub fn payloadTimeliness(self: *const Store, block: BlockIndex, timely: bool) bool {
         if (!self.isPayloadVerified(block)) return !timely;
+        const votes = self.blockPtcVotes(block);
         var matching: u64 = 0;
-        for (self.ptc_votes.items[block]) |vote| {
+        for (votes) |vote| {
             if (vote.voted and vote.payload_present == timely) matching += 1;
         }
-        return matching > PAYLOAD_TIMELY_THRESHOLD;
+        return matching > votes.len / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR;
     }
 
     /// Spec `payload_data_availability`.
     pub fn payloadDataAvailability(self: *const Store, block: BlockIndex, available: bool) bool {
         if (!self.isPayloadVerified(block)) return !available;
+        const votes = self.blockPtcVotes(block);
         var matching: u64 = 0;
-        for (self.ptc_votes.items[block]) |vote| {
+        for (votes) |vote| {
             if (vote.voted and vote.blob_data_available == available) matching += 1;
         }
-        return matching > DATA_AVAILABILITY_TIMELY_THRESHOLD;
+        return matching > votes.len / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR;
+    }
+
+    /// Spec `has_payload_vote_margin` for the block's timeliness or data availability votes.
+    fn hasPayloadVoteMargin(self: *const Store, block: BlockIndex, comptime field: enum { payload_present, blob_data_available }) bool {
+        const votes = self.blockPtcVotes(block);
+        var score: i64 = 0;
+        for (votes) |vote| {
+            if (!vote.voted) continue;
+            score += if (@field(vote, @tagName(field))) 1 else -1;
+        }
+        return score > @as(i64, @intCast(@as(u64, votes.len) * self.config.chain.PROPOSER_SCORE_BOOST / 100));
     }
 
     /// Spec `is_previous_slot_payload_decision`.
@@ -1832,8 +1851,13 @@ pub const Store = struct {
     pub fn shouldExtendPayload(self: *const Store, block: BlockIndex) Error!bool {
         if (self.blockSlot(block) + 1 != self.currentSlot()) return error.PayloadNotFromPreviousSlot;
         if (!self.isPayloadVerified(block)) return false;
-        const payload_is_timely = self.payloadTimeliness(block, true);
-        const payload_data_is_available = self.payloadDataAvailability(block, true);
+        // [New in Izar:EIP8558] Blocks no longer carry PTC votes, so the PTC overrules the proposer only by a
+        // margin. This holds from the first Izar slot, also for the last block before the upgrade.
+        const needs_margin = self.config.forkSeq(self.currentSlot()).gte(.izar);
+        const payload_is_timely = self.payloadTimeliness(block, true) and
+            (!needs_margin or self.hasPayloadVoteMargin(block, .payload_present));
+        const payload_data_is_available = self.payloadDataAvailability(block, true) and
+            (!needs_margin or self.hasPayloadVoteMargin(block, .blob_data_available));
         if (payload_is_timely and payload_data_is_available) return true;
         const proposer_block = self.blockIndex(self.proposer_boost_root) orelse return true;
         if (self.blocks.items(.parent)[proposer_block] != block) return true;
