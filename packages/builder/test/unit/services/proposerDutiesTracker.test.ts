@@ -224,9 +224,15 @@ describe("ProposerDutiesTracker", () => {
       await tracker.prefetch(izarForkEpoch);
 
       duties.set(izarForkEpoch, {dependentRoot: root(1), indexOffset: 1000});
+      duties.set(izarForkEpoch + 1, {dependentRoot: root(1), indexOffset: 1000});
       tracker.onHead(head(upgradeSlot, root(10), root(1), root(2)));
 
-      await vi.waitFor(() => expect(tracker.getProposer(upgradeSlot)?.validatorIndex).toBe(upgradeSlot + 1000));
+      await vi.waitFor(() => {
+        expect(tracker.getProposer(upgradeSlot)?.validatorIndex).toBe(upgradeSlot + 1000);
+        expect(tracker.getProposer(upgradeSlot + SLOTS_PER_EPOCH)?.validatorIndex).toBe(
+          upgradeSlot + SLOTS_PER_EPOCH + 1000
+        );
+      });
     });
 
     it("fetches the duties again if a head before it is another block", async () => {
@@ -240,6 +246,41 @@ describe("ProposerDutiesTracker", () => {
       await vi.waitFor(() => expect(tracker.getProposer(upgradeSlot)?.validatorIndex).toBe(upgradeSlot + 1000));
       tracker.onHead(head(upgradeSlot - 1, root(9), root(10), root(1)));
       expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(3);
+    });
+
+    it("fetches the duties from a head before it once the beacon node serves them", async () => {
+      clock.currentSlot = upgradeSlot - SLOTS_PER_EPOCH;
+      duties.set(izarForkEpoch - 1, {dependentRoot: root(9), indexOffset: 0});
+      duties.set(izarForkEpoch, {dependentRoot: root(1), indexOffset: 1000});
+      let upgradeStateExists = false;
+      api.validator.getProposerDutiesV2.mockImplementation(async ({epoch}) => {
+        if (epoch === izarForkEpoch && !upgradeStateExists) {
+          throw new Error("Duties of the Izar fork epoch are served once its state exists");
+        }
+        return dutiesResponse(epoch);
+      });
+      await tracker.prefetch(izarForkEpoch - 1);
+
+      tracker.onHead(head(upgradeSlot - 1, root(9), root(10), root(1)));
+      await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(2));
+
+      upgradeStateExists = true;
+      tracker.onHead(head(upgradeSlot - 1, root(9), root(10), root(1)));
+      await vi.waitFor(() => expect(tracker.getProposer(upgradeSlot)?.validatorIndex).toBe(upgradeSlot + 1000));
+
+      tracker.onHead(head(upgradeSlot - 1, root(9), root(10), root(1)));
+      expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(4);
+    });
+
+    it("keeps the cached duties of the epochs after it while heads report their dependent roots", async () => {
+      clock.currentSlot = upgradeSlot + SLOTS_PER_EPOCH;
+      duties.set(izarForkEpoch + 1, {dependentRoot: root(1), indexOffset: 0});
+      duties.set(izarForkEpoch + 2, {dependentRoot: root(2), indexOffset: 0});
+      await tracker.prefetch(izarForkEpoch + 1);
+
+      tracker.onHead(head(upgradeSlot + SLOTS_PER_EPOCH, root(1), root(2), root(3)));
+
+      expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
     });
   });
 });

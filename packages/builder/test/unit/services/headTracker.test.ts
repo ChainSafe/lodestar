@@ -77,6 +77,7 @@ describe("HeadTracker", () => {
     tracker.onHead(head(upgradeSlot - SLOTS_PER_EPOCH + 1, 3, 9, 10));
     tracker.onHead(head(upgradeSlot - 1, 1, 9, 10));
     tracker.onHead(head(upgradeSlot, 2, 10, 1));
+    tracker.onHead(head(upgradeSlot + SLOTS_PER_EPOCH, 4, 1, 2));
 
     expect(tracker.getDependentRoot(root(3), upgradeSlot - 2)).toBe(root(9));
     expect(tracker.getDependentRoot(root(3), upgradeSlot)).toBe(root(3));
@@ -84,5 +85,7 @@ describe("HeadTracker", () => {
     expect(tracker.getDependentRoot(root(2), upgradeSlot + 1)).toBe(root(1));
     expect(tracker.getDependentRoot(root(2), upgradeSlot + SLOTS_PER_EPOCH)).toBe(root(1));
     expect(tracker.getDependentRoot(root(1), upgradeSlot + SLOTS_PER_EPOCH)).toBe(root(1));
+    expect(tracker.getDependentRoot(root(4), upgradeSlot + SLOTS_PER_EPOCH + 1)).toBe(root(1));
+    expect(tracker.getDependentRoot(root(4), upgradeSlot + 2 * SLOTS_PER_EPOCH)).toBe(root(2));
   });
 });
