@@ -1,6 +1,9 @@
-//! Owns discovery protocol state and bounded datagram I/O. The owner supplies time and received
-//! input to advance; the standalone driver owns waiting and clock reads.
-
+//! Binds `Engine` to a `udp.SocketPair` and reusable packet buffers (`Engine.Scratch`,
+//! `OutboundResponse`, send/receive buffers).
+//!
+//! Performs non-blocking UDP sends and receives, never sleeping or reading the clock. On each
+//! event-loop turn, the caller reads a datagram with `receive` and passes it with the current
+//! monotonic timestamp to `advance` (or uses `driver.step` for a standalone loop).
 const std = @import("std");
 const Engine = @import("Engine.zig");
 const OutboundResponse = @import("OutboundResponse.zig");

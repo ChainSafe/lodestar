@@ -1,5 +1,4 @@
-//! A single-threaded Engine that applies protocol policy over the channel, active calls,
-//! routing table, revalidation, lookup, and external address voting.
+//! Sans-I/O, single-threaded DiscV5 protocol state machine.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
@@ -157,14 +156,19 @@ pub fn init(
         .session_idle_timeout_ms = config.session_idle_timeout_ms,
     });
     errdefer self.channel.deinit(allocator);
+
     try self.calls.init(allocator, config.call_capacity);
     errdefer self.calls.deinit(allocator);
+
     try self.routing.init(allocator, local_record.node_id);
     errdefer self.routing.deinit(allocator);
+
     self.admission = try Admission.init(allocator);
     errdefer self.admission.deinit(allocator);
+
     self.lookup_candidates = try allocator.create(Lookup.Candidates);
     errdefer allocator.destroy(self.lookup_candidates);
+
     var votes: ?*AddressVotes = null;
     if (config.address_votes[0].enabled or config.address_votes[1].enabled) {
         const allocated = try allocator.create(AddressVotes);

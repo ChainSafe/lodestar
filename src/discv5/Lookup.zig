@@ -1,5 +1,7 @@
-//! A Lookup is one iterative FINDNODE walk toward a target. It holds only candidates and call
-//! handles, while deadlines and response accumulation stay in `ActiveCalls`.
+//! A Lookup is one iterative FINDNODE walk toward a target. Holds only candidates and call
+//! handles.
+//!
+//! For deadlines and response accumulation, see `ActiveCalls`.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");

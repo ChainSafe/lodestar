@@ -1,5 +1,8 @@
-//! The authentication boundary: seals and opens packets with session keys, and runs each step of
-//! the WHOAREYOU handshake that establishes sessions.
+//! discv5 session and packet-encryption layer.
+//!
+//! Owns the local keypair, local ENR, and `SessionStore`,
+//! handling ordinary packet sealing/opening and both sides of the WHOAREYOU
+//! handshake.
 
 const std = @import("std");
 const crypto = @import("identity/crypto.zig");
