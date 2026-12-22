@@ -64,7 +64,7 @@ test "engine writable event re-arms only when send capacity grows" {
     try std.testing.expect(pair.client.backlog());
     var scratch: [constants.datagram_size_max]u8 = undefined;
     try std.testing.expect(pair.client.sendOne(handles.client, pair.now, &scratch) == null);
-    pair.client.sent(handles.client, pair.now, true);
+    pair.client.finishBurst(handles.client, pair.now, true);
     try std.testing.expect(!pair.client.backlog());
 
     // A PING and a duplicate of it carry no credit.
@@ -75,7 +75,7 @@ test "engine writable event re-arms only when send capacity grows" {
     const ping = pair.server.sendOne(handles.server, pair.now, &datagram).?;
     @memcpy(copy[0..ping.bytes.len], ping.bytes);
     try std.testing.expect(pair.server.sendOne(handles.server, pair.now, &datagram) == null);
-    pair.server.sent(handles.server, pair.now, true);
+    pair.server.finishBurst(handles.server, pair.now, true);
     var response: [constants.datagram_size_max]u8 = undefined;
     for (0..2) |_| {
         var replay: [constants.datagram_size_max]u8 = undefined;

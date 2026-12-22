@@ -178,7 +178,7 @@ pub const Pair = struct {
                     break;
                 }
             }
-            from.sent(conn, self.now, drained);
+            from.finishBurst(conn, self.now, drained);
             // Replies re-dirty the sender after its burst ended, as a later turn would.
             for (replies[0..reply_count]) |*reply| {
                 var out: [constants.datagram_size_max]u8 = undefined;
@@ -308,7 +308,7 @@ pub fn expectStreamClosed(event: Event, stream: Engine.StreamHandle) !?u64 {
 
 pub const Batch = struct {
     buffers: [constants.send_batch_max][constants.datagram_size_max]u8 = undefined,
-    outgoing: [constants.send_batch_max]Engine.Sent = undefined,
+    outgoing: [constants.send_batch_max]Engine.OutgoingDatagram = undefined,
 
     pub fn fill(self: *Batch, engine: *Engine, conn: Engine.ConnectionHandle, now: Now) u8 {
         var count: u8 = 0;

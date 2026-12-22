@@ -155,7 +155,7 @@ test "engine delivers a close requested before the establishing flight leaves" {
             try std.testing.expect(pair.server.receive(datagram, &client_address, &server_address, pair.now, &response) == .accepted);
             datagrams += 1;
         }
-        pair.client.sent(handle, pair.now, true);
+        pair.client.finishBurst(handle, pair.now, true);
         try std.testing.expectEqual(@as(usize, 1), datagrams);
         pair.settle(&pair.server);
         var storage: [8]Event = undefined;
@@ -528,7 +528,7 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expect(!pair.client.failSend(first));
     var packet: [constants.datagram_size_max]u8 = undefined;
     try std.testing.expect(pair.client.sendOne(first, pair.now, &packet) == null);
-    pair.client.sent(first, pair.now, false);
+    pair.client.finishBurst(first, pair.now, false);
     try std.testing.expect(pair.client.nextDirty() == null);
     var events: [2]Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), pair.client.pollEvents(&events));

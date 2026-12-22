@@ -34,7 +34,7 @@ test "a datagram sent to another local address is dropped before quiche and answ
     const initial = pair.client.sendOne(handle, pair.now, &packet).?;
     const answer = pair.server.receive(initial.bytes, &client_address, &server_address, pair.now, &retry);
     try std.testing.expect(answer == .retry);
-    pair.client.sent(handle, pair.now, true);
+    pair.client.finishBurst(handle, pair.now, true);
 
     const slot = &pair.client.registry.slots[handle.index];
     var out: [constants.datagram_size_max]u8 = undefined;
@@ -77,7 +77,7 @@ test "an established connection ignores packets sent to another local address an
     var packet: [constants.datagram_size_max]u8 = undefined;
     const sent = pair.client.sendOne(handles.client, pair.now, &packet).?;
     try std.testing.expect(sent.bytes[0] & 0x80 == 0);
-    pair.client.sent(handles.client, pair.now, false);
+    pair.client.finishBurst(handles.client, pair.now, false);
 
     const slot = &pair.server.registry.slots[handles.server.index];
     const received = slot.receivedPackets();
