@@ -38,7 +38,7 @@ const Node = struct {
     verified_logged: usize,
 
     fn step(self: *Node, io: std.Io) !void {
-        const now_ms = Transport.monotonicMilliseconds(io);
+        const now_ms = discv5.driver.monotonicMilliseconds(io);
         self.logRouting(now_ms);
         try self.maybeStartLookup(io, now_ms);
 
@@ -49,7 +49,7 @@ const Node = struct {
             .accepted => |*accepted| {
                 log.debug("accepted now_ms={d} outcome={s}", .{ result.now_ms, @tagName(accepted.*) });
                 switch (accepted.*) {
-                    .handshake, .answered => {},
+                    .handshake, .request => {},
                     .response => |*response| logResponse(response, result.now_ms),
                     .call_failed => |*failed| logCallFailed(failed, result.now_ms),
                 }
@@ -173,7 +173,7 @@ pub fn main(init: std.process.Init) !void {
             .{ .key = "id", .value = .{ .bytes = "v4" } },
             .{ .key = "ip", .value = .{ .bytes = &local[0].?.ip4.octets } },
             .{ .key = "ip6", .value = .{ .bytes = &local[1].?.ip6.octets } },
-            .{ .key = "secp256k1", .value = .{ .bytes = &discv5.identity.crypto.compressedPublicKey(&key) } },
+            .{ .key = "secp256k1", .value = .{ .bytes = &key.public_key.toCompressedSec1() } },
             .{ .key = "udp", .value = .{ .uint = local[0].?.ip4.port } },
             .{ .key = "udp6", .value = .{ .uint = local[1].?.ip6.port } },
         })
@@ -186,7 +186,7 @@ pub fn main(init: std.process.Init) !void {
     });
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
-    const now_ms = Transport.monotonicMilliseconds(io);
+    const now_ms = discv5.driver.monotonicMilliseconds(io);
     node.lookup_active = false;
     node.bootnode = null;
     node.lookup_due_ms = null;

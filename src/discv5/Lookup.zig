@@ -7,11 +7,11 @@ const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
+const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 
 pub const result_max: usize = RoutingTable.bucket_size;
 pub const parallelism: usize = 3;
-const request_distance_count: usize = 3;
 pub const candidate_capacity: usize = RoutingTable.table_capacity;
 pub const discovered_port_min: u16 = 1_025;
 
@@ -34,18 +34,13 @@ pub const FinishReason = enum {
     cancelled,
 };
 
-pub const Statistics = struct {
-    queries_started: u16,
-    /// Saturating count of admissible records dropped at capacity, including repeated drops.
-    capacity_drops: u32,
-};
-
 pub const Result = struct {
     target: types.NodeId,
     reason: FinishReason,
     queries_started: u16,
     candidate_count: u16,
     succeeded_count: u16,
+    /// Saturating count of admissible records dropped at capacity, including repeated drops.
     capacity_drops: u32,
 };
 
@@ -83,7 +78,7 @@ pub fn init(
     candidates: *Candidates,
     local_id: types.NodeId,
     target: types.NodeId,
-    seeds: []const RoutingTable.Node,
+    seeds: []const *const RoutingTable.Node,
     ip_mode: types.Mode,
 ) void {
     std.debug.assert(seeds.len <= result_max);
@@ -98,28 +93,7 @@ pub fn init(
         .capacity_drops = 0,
         .finish_reason = null,
     };
-    for (seeds) |*seed| self.addSeed(seed);
-}
-
-pub fn candidateCount(self: *const Lookup) usize {
-    return self.candidate_count;
-}
-
-pub fn waitingCount(self: *const Lookup) usize {
-    std.debug.assert(self.waiting_count <= parallelism);
-    return self.waiting_count;
-}
-
-pub fn isFinished(self: *const Lookup) bool {
-    return self.finish_reason != null;
-}
-
-pub fn finishReason(self: *const Lookup) ?FinishReason {
-    return self.finish_reason;
-}
-
-pub fn statistics(self: *const Lookup) Statistics {
-    return .{ .queries_started = self.queries_started, .capacity_drops = self.capacity_drops };
+    for (seeds) |seed| self.addSeed(seed);
 }
 
 pub fn result(self: *const Lookup) Result {
@@ -138,23 +112,21 @@ pub fn result(self: *const Lookup) Result {
 }
 
 pub fn needsPoll(self: *const Lookup, calls: *const ActiveCalls) bool {
-    if (self.isFinished() or self.waiting_count == parallelism) return false;
+    if (self.finish_reason != null or self.waiting_count == parallelism) return false;
     if (self.queries_started >= self.query_limit) return self.waiting_count == 0;
     if (self.nextCandidateIndex(calls) != null) return !calls.isFull();
     return self.waiting_count == 0 and self.nextCandidateIndex(null) == null;
 }
 
-/// Starts at most one call to the closest eligible unqueried candidate, preferring one the
-/// filter matches. Busy peers remain candidates for a later call, so a temporarily blocked
-/// lookup does not finish.
+/// Starts at most one call to the closest eligible unqueried candidate. Busy peers remain
+/// candidates for a later call, so a temporarily blocked lookup does not finish.
 pub fn startNext(
     self: *Lookup,
     core: *Engine,
-    out: []u8,
-    request_id: message.RequestId,
+    out: *[constants.packet_size_max]u8,
     now_ms: u64,
 ) Engine.Error!?Engine.OutboundCall {
-    if (self.isFinished() or self.waiting_count == parallelism) return null;
+    if (self.finish_reason != null or self.waiting_count == parallelism) return null;
     std.debug.assert(self.query_limit > 0 and self.query_limit <= candidate_capacity);
     if (self.queries_started >= self.query_limit) {
         if (self.waiting_count == 0) self.finish_reason = .budget_exhausted;
@@ -175,7 +147,7 @@ pub fn startNext(
     std.debug.assert(self.ip_mode.supports(candidate.peer.address));
     const distances = requestDistances(&self.target, &candidate.peer.node_id);
     const request = message.Message{ .find_node = .{
-        .request_id = request_id,
+        .request_id = core.randomRequestId(),
         .distances = &distances,
     } };
     const started = core.startCallFrom(
@@ -227,7 +199,7 @@ pub fn onFailure(
 }
 
 pub fn cancel(self: *Lookup, calls: *ActiveCalls) void {
-    if (self.isFinished()) return;
+    if (self.finish_reason != null) return;
     for (self.candidates[0..self.candidate_count]) |*candidate| switch (candidate.state) {
         .waiting => |handle| {
             const cancelled = calls.cancel(handle);
@@ -291,7 +263,6 @@ fn appendCandidate(
 fn nextCandidateIndex(self: *const Lookup, calls: ?*const ActiveCalls) ?usize {
     const boundary = self.successBoundary();
     var selected: ?usize = null;
-    var selected_preferred = false;
     for (self.activeCandidates(), 0..) |*candidate, index| {
         if (candidate.state != .unqueried) continue;
         if (boundary) |node_id| {
@@ -301,17 +272,14 @@ fn nextCandidateIndex(self: *const Lookup, calls: ?*const ActiveCalls) ?usize {
         if (calls) |active| {
             if (active.isPeerBusy(&candidate.peer.node_id)) continue;
         }
-        const preferred = self.matches(&candidate.record);
         if (selected) |previous| {
-            if (!preferred and selected_preferred) continue;
-            if (preferred == selected_preferred and !types.xorCloser(
+            if (!types.xorCloser(
                 &candidate.peer.node_id,
                 &self.candidates[previous].peer.node_id,
                 &self.target,
             )) continue;
         }
         selected = index;
-        selected_preferred = preferred;
     }
     return selected;
 }
@@ -322,14 +290,7 @@ fn successBoundary(self: *const Lookup) ?types.NodeId {
     var length: usize = 0;
     for (self.activeCandidates()) |*candidate| {
         if (candidate.state != .succeeded or !self.matches(&candidate.record)) continue;
-        length = types.insertClosest(
-            *const Candidate,
-            candidateNodeId,
-            &closest,
-            length,
-            candidate,
-            &self.target,
-        );
+        length = types.insertClosest(Candidate, &closest, length, candidate, &self.target);
     }
     if (length < result_max) return null;
     return closest[result_max - 1].peer.node_id;
@@ -364,32 +325,11 @@ fn activeCandidates(self: *const Lookup) []const Candidate {
 
 /// Returns the target's distance from `destination` together with the nearest distance on
 /// either side, so one query covers the bucket and its neighbours.
-pub fn requestDistances(
-    target: *const types.NodeId,
-    destination: *const types.NodeId,
-) [request_distance_count]u16 {
-    const center: usize = types.logDistance(target, destination);
-    var distances: [request_distance_count]u16 = undefined;
-    distances[0] = @intCast(center);
-    var count: usize = 1;
-    for (1..257) |offset| {
-        if (count == distances.len) break;
-        if (center + offset <= 256) {
-            distances[count] = @intCast(center + offset);
-            count += 1;
-        }
-        if (count == distances.len) break;
-        if (center > offset) {
-            distances[count] = @intCast(center - offset);
-            count += 1;
-        }
-    }
-    std.debug.assert(count == distances.len);
-    return distances;
-}
-
-fn candidateNodeId(candidate: *const *const Candidate) *const types.NodeId {
-    return &candidate.*.peer.node_id;
+pub fn requestDistances(target: *const types.NodeId, destination: *const types.NodeId) [3]u16 {
+    const center = types.logDistance(target, destination);
+    if (center == types.distance_max) return .{ center, center - 1, center - 2 };
+    if (center <= 1) return .{ center, center + 1, center + 2 };
+    return .{ center, center + 1, center - 1 };
 }
 
 comptime {
@@ -397,8 +337,6 @@ comptime {
     std.debug.assert(candidate_capacity == 272);
     std.debug.assert(parallelism > 0);
     std.debug.assert(parallelism <= std.math.maxInt(u8));
-    std.debug.assert(request_distance_count > 0);
-    std.debug.assert(request_distance_count < types.distance_count);
     std.debug.assert(@sizeOf(Candidate) <= 512);
     std.debug.assert(@sizeOf(Lookup) <= 128);
 }

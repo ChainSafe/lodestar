@@ -1,4 +1,5 @@
 const std = @import("std");
+const ActiveCalls = @import("ActiveCalls.zig");
 const crypto = @import("identity/crypto.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
@@ -13,6 +14,7 @@ pub const ManualIo = struct {
     receive_failure: ?std.Io.Batch.AwaitConcurrentError = null,
     datagram: ?struct { from: types.Address, bytes: []const u8, truncated: bool = false } = null,
     poll_ms: ?i64 = null,
+    sent_packets: usize = 0,
 
     pub fn io(self: *ManualIo) std.Io {
         const vtable = comptime blk: {
@@ -65,6 +67,8 @@ pub const ManualIo = struct {
 
     fn send(context: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
         if (operation != .net_send) return std.Io.failingOperate(context, operation);
+        const self: *ManualIo = @ptrCast(@alignCast(context.?));
+        self.sent_packets += operation.net_send.messages.len;
         return .{ .net_send = .{ null, operation.net_send.messages.len } };
     }
 
@@ -148,6 +152,12 @@ pub fn pauseRevalidation(core: *Engine) void {
     for (&core.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
 }
 
+pub fn callCount(calls: *const ActiveCalls) usize {
+    var count_value: usize = 0;
+    for (calls.entries) |entry| count_value += @intFromBool(entry != null);
+    return count_value;
+}
+
 pub fn replacementCount(table: *const RoutingTable) usize {
     var count_value: usize = 0;
     for (table.num_replacements) |length| count_value += length;
@@ -161,7 +171,6 @@ pub fn seed(value: u8) [std.Random.DefaultCsprng.secret_seed_length]u8 {
 pub fn engineConfig() Engine.Config {
     return .{
         .session_capacity = 4,
-        .challenge_capacity = 4,
         .call_capacity = 4,
         .call_timeout_ms = 100,
         .challenge_timeout_ms = 100,
@@ -176,4 +185,14 @@ pub fn channelConfig() SessionStore.Config {
         .challenge_timeout_ms = 100,
         .session_idle_timeout_ms = 1_000,
     };
+}
+
+pub fn hexBytes(comptime encoded: []const u8) *const [encoded.len / 2]u8 {
+    const bytes = comptime blk: {
+        @setEvalBranchQuota(10_000);
+        var result: [encoded.len / 2]u8 = undefined;
+        _ = std.fmt.hexToBytes(&result, encoded) catch unreachable;
+        break :blk result;
+    };
+    return &bytes;
 }

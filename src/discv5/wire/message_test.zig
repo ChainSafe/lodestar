@@ -4,6 +4,7 @@ const constants = @import("constants.zig");
 const message = @import("message.zig");
 const rlp = @import("rlp.zig");
 const types = @import("../types.zig");
+const hexBytes = @import("../test_support.zig").hexBytes;
 
 test "request IDs preserve length and reject more than eight bytes" {
     const short = try message.RequestId.init(&.{ 0x01, 0x00 });
@@ -364,14 +365,4 @@ fn expectMessageEqual(expected: *const message.Message, actual: *const message.M
 
 fn expectRequestIdEqual(expected: message.RequestId, actual: message.RequestId) !void {
     try std.testing.expectEqualSlices(u8, expected.slice(), actual.slice());
-}
-
-fn hexBytes(comptime encoded: []const u8) *const [encoded.len / 2]u8 {
-    const bytes = comptime blk: {
-        @setEvalBranchQuota(10_000);
-        var result: [encoded.len / 2]u8 = undefined;
-        _ = std.fmt.hexToBytes(&result, encoded) catch unreachable;
-        break :blk result;
-    };
-    return &bytes;
 }

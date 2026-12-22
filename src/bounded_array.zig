@@ -34,6 +34,13 @@ pub fn BoundedArray(comptime T: type, comptime capacity_: u32) type {
             self.count += 1;
         }
 
+        /// Items must fit in the remaining capacity and not overlap the destination.
+        pub fn appendSlice(self: *Self, items: []const T) void {
+            std.debug.assert(items.len <= capacity - self.count);
+            @memcpy(self.buffer[self.count..][0..items.len], items);
+            self.count += @intCast(items.len);
+        }
+
         pub fn pop(self: *Self) ?T {
             if (self.empty()) return null;
             self.count -= 1;

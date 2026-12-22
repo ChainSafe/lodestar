@@ -28,7 +28,7 @@ pub fn forkTransitions(
         @compileError("too many slot duration transitions");
     }
     var arr: DurationTransitions = .{};
-    inline for (list) |t| arr.push(t);
+    arr.appendSlice(list);
     return arr;
 }
 

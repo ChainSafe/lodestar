@@ -328,7 +328,7 @@ test "reqresp active light client traffic preserves control reserve and cancella
         for (events) |event| try std.testing.expect(event.failed.reason == .cancelled);
         _ = owner.pump(&pair.client, &router, pair.now, &.{});
         try std.testing.expectEqual(@as(u16, 0), owner.pendingCounts().outbound);
-        try std.testing.expectEqual(@as(usize, 0), router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 0), router.negotiator.negotiatingCount());
     }
 }
 

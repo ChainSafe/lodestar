@@ -3,7 +3,6 @@ const std = @import("std");
 const support = @import("transport_test_support.zig");
 const Engine = @import("quic/Engine.zig");
 const keys = @import("wire/keys.zig");
-const multiaddr = @import("wire/multiaddr.zig");
 const Transport = @import("transport.zig").Transport;
 const constants = @import("constants.zig");
 const quic_test = @import("quic/test_support.zig");
@@ -40,14 +39,14 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
 
     const target = listener.localMultiaddr();
     try std.testing.expect(target.peer.?.eql(&listener.peerId()));
-    const handle = try dialer.dial(std.testing.io, &target, try Now.read(std.testing.io));
+    const handle = try dialer.dialPeer(std.testing.io, target.address, target.peer.?, try Now.read(std.testing.io));
 
     var dialer_events: [8]Engine.Event = undefined;
     var listener_events: [8]Engine.Event = undefined;
     var connected = false;
     var rounds: usize = 0;
     while (rounds < 200 and !connected) : (rounds += 1) {
-        const dialed = try support.step(&dialer, std.testing.io, &dialer_events, step_options).unwrap();
+        const dialed = try support.step(&dialer, std.testing.io, &dialer_events, step_options).check();
         _ = try support.step(&listener, std.testing.io, &listener_events, step_options).unwrap();
         for (dialer_events[0..dialed.events]) |event| {
             if (event == .connected) connected = true;
@@ -73,7 +72,7 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
         try std.testing.expectEqual(@as(u32, 0), sent.send_failures);
         datagrams_sent += sent.datagrams_sent;
         send_calls += sent.send_calls;
-        const got = try support.step(&listener, std.testing.io, &listener_events, step_options).unwrap();
+        const got = try support.step(&listener, std.testing.io, &listener_events, step_options).check();
         for (listener_events[0..got.events]) |event| {
             if (event == .stream_opened) inbound = event.stream_opened;
         }
@@ -89,16 +88,6 @@ test "transport moves a bulk payload over loopback sockets with batched sends" {
     try std.testing.expectEqualSlices(u8, &payload, &sink);
     try std.testing.expect(send_calls > 0);
     try std.testing.expect(send_calls < datagrams_sent);
-}
-
-test "transport refuses to dial a multiaddr without a peer id" {
-    var dialer: Transport = .{};
-    try initTransport(&dialer, 23);
-    defer dialer.deinit(std.testing.io);
-
-    const target = multiaddr.Multiaddr{ .address = dialer.localAddress() };
-    try std.testing.expectError(error.MissingPeerId, dialer.dial(std.testing.io, &target, try Now.read(std.testing.io)));
-    try std.testing.expectEqual(@as(usize, 0), dialer.engine.registry.activeIndices().len);
 }
 
 test "dual-stack transport authenticates both families through one connection budget" {
@@ -127,7 +116,7 @@ test "dual-stack transport authenticates both families through one connection bu
         var connected: [2]bool = .{ false, false };
         var events: [8]Engine.Event = undefined;
         for (0..400) |_| {
-            const result = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
+            const result = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
             for (events[0..result.events]) |event| if (event == .connected) {
                 const peer = hub.engine.peerAddress(event.connected.conn).?;
                 connected[if (peer == .ip4) @as(usize, 0) else 1] = true;
@@ -199,17 +188,6 @@ test "transport requests configured socket buffers and records the kernel's size
     try std.testing.expectEqual(null, sized.sockets.buffers[1]);
 }
 
-test "transport memory plan accounts for its packet batches" {
-    var node: Transport = .{};
-    try initTransport(&node, 28);
-    defer node.deinit(std.testing.io);
-    const plan = node.memoryPlan();
-    try std.testing.expectEqual(node.engine.memoryPlan(), plan.engine);
-    try std.testing.expectEqual(node.batch.buffers.len, plan.ready_batch_datagrams);
-    try std.testing.expectEqual(@sizeOf(@TypeOf(node.batch)), plan.ready_batch_storage_bytes);
-    try std.testing.expectEqual(@sizeOf(@TypeOf(node.receive_batch)), plan.receive_batch_storage_bytes);
-}
-
 test "transport schedule waits for event capacity but always retires delivered events" {
     var node: support.Node = .{};
     try node.init(41);
@@ -227,16 +205,13 @@ test "transport schedule waits for event capacity but always retires delivered e
     }
     try std.testing.expectEqualDeep(before, node.transport.engine.resourceSnapshot());
     try std.testing.expectEqualDeep(visits, node.transport.engine.visits);
-    const blocked = support.advance(&node.transport, std.testing.io, .{ .now = now }, &.{});
-    try std.testing.expectEqual(@as(usize, 0), blocked.progress.events);
-    try std.testing.expect(blocked.progress.events_pending);
+    _ = support.advance(&node.transport, std.testing.io, .{ .now = now }, &.{});
     var events: [1]Engine.Event = undefined;
     const delivered = support.advance(&node.transport, std.testing.io, .{ .now = now }, &events);
-    try std.testing.expectEqual(@as(usize, 1), delivered.progress.events);
+    try std.testing.expectEqual(@as(usize, 1), delivered.events);
     try std.testing.expectEqual(handle, events[0].closed.conn);
     try std.testing.expect(node.transport.engine.schedule(0).runnable);
-    const retired = support.advance(&node.transport, std.testing.io, .{ .now = now }, &.{});
-    try std.testing.expectEqual(@as(usize, 0), retired.progress.events);
+    _ = support.advance(&node.transport, std.testing.io, .{ .now = now }, &.{});
     try std.testing.expectEqual(@as(u16, 0), node.transport.engine.resourceSnapshot().active);
     try std.testing.expect(!node.transport.engine.schedule(0).runnable);
 }

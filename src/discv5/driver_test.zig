@@ -18,7 +18,7 @@ test "driver step returns call expiries when rejecting a malformed datagram" {
         .enr_sequence = pair.record_a.sequence,
     } };
     var host: test_support.ManualIo = .{};
-    try pair.transport_a.startCall(host.io(), endpoint(&pair.record_b), &pair.record_b, &request, Transport.monotonicMilliseconds(host.io()));
+    try pair.transport_a.startCall(host.io(), endpoint(&pair.record_b), &pair.record_b, &request, driver.monotonicMilliseconds(host.io()));
     host.receive_advance_ms = 1;
     host.datagram = .{ .from = pair.transport_b.sockets.localAddress(), .bytes = &.{0xff} };
 

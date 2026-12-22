@@ -143,7 +143,7 @@ test "engine delivers a close requested before the establishing flight leaves" {
         try std.testing.expect(pair.client.close(handle, 7));
         for (0..unserviced) |_| {
             pair.settle(&pair.client);
-            pair.client.finishFlush(pair.now);
+            pair.client.checkInvariants(pair.now);
         }
 
         // One datagram carries the whole final flight, within quiche's two-datagram minimum window.
@@ -155,7 +155,6 @@ test "engine delivers a close requested before the establishing flight leaves" {
             try std.testing.expect(pair.server.receive(datagram, &client_address, &server_address, pair.now, &response) == .accepted);
             datagrams += 1;
         }
-        pair.client.sent(handle, pair.now, true);
         try std.testing.expectEqual(@as(usize, 1), datagrams);
         pair.settle(&pair.server);
         var storage: [8]Event = undefined;
@@ -527,9 +526,8 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expect(pair.client.failSend(first));
     try std.testing.expect(!pair.client.failSend(first));
     var packet: [constants.datagram_size_max]u8 = undefined;
-    try std.testing.expect(pair.client.sendOne(first, pair.now, &packet) == null);
-    pair.client.sent(first, pair.now, false);
-    try std.testing.expect(pair.client.nextDirty() == null);
+    try std.testing.expect(support.sendDatagram(&pair.client, first, pair.now, &packet) == null);
+    try std.testing.expect(pair.client.registry.nextDirty() == null);
     var events: [2]Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), pair.client.pollEvents(&events));
     try std.testing.expectEqual(Engine.CloseReason.send_failed, try expectClosed(events[0], first, .outbound, null));
@@ -541,8 +539,8 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expect(first.generation != replacement.generation);
     try std.testing.expect(!pair.client.failSend(first));
     try std.testing.expect(pair.client.registry.getSendable(replacement) != null);
-    try std.testing.expectEqual(replacement, pair.client.nextDirty().?);
-    try std.testing.expect(pair.client.sendOne(first, pair.now, &packet) == null);
+    try std.testing.expectEqual(replacement, pair.client.registry.nextDirty().?);
+    try std.testing.expect(pair.client.registry.getSendable(first) == null);
     try std.testing.expectEqual(@as(usize, 0), pair.client.pollEvents(&events));
     const direction = @backingInt(Engine.Direction.outbound);
     const reason = @backingInt(Engine.CloseReason.send_failed);

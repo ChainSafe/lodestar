@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const time = @import("../time.zig");
 const codec = @import("codec.zig");
 const Router = @import("../router.zig").Router;
@@ -47,14 +48,12 @@ pub const Handler = struct {
         pub fn makeLocal(self: Options, peer: *const PeerId, bound: *const [2]?types.Address) Error!codec.Local {
             try self.limits().validate();
             if (self.addresses.len > 0) return codec.Local.init(peer, self.agent, self.protocol_version, self.addresses);
-            var addresses: [2]types.Address = undefined;
-            var count: usize = 0;
+            var addresses: BoundedArray(types.Address, bound.len) = .{};
             for (bound) |address| if (address) |value| {
                 if (!value.isUsable()) continue;
-                addresses[count] = value;
-                count += 1;
+                addresses.push(value);
             };
-            return codec.Local.init(peer, self.agent, self.protocol_version, addresses[0..count]);
+            return codec.Local.init(peer, self.agent, self.protocol_version, addresses.constSlice());
         }
     };
     pub const Failure = enum { negotiation, malformed, timeout, reset, transport, shutdown };

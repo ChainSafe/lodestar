@@ -56,12 +56,17 @@ pub const Input = struct {
 
 pub const Result = struct {
     progress: Transport.Progress,
+    events: usize = 0,
     cancelled: bool = false,
     failure: ?Error = null,
 
     pub fn unwrap(self: Result) Error!Transport.Progress {
+        return (try self.check()).progress;
+    }
+
+    pub fn check(self: Result) Error!Result {
         if (self.failure) |err| return err;
-        return self.progress;
+        return self;
     }
 };
 
@@ -78,13 +83,12 @@ pub fn advance(transport: *Transport, io: std.Io, input: Input, events: []Event)
         failure = failure orelse err;
     };
     transport.engine.advance(now);
-    result.events = transport.engine.pollEvents(events);
-    result.events_pending = transport.engine.eventsPending();
+    const polled = transport.engine.pollEvents(events);
     if (!cancelled) transport.flush(io, now, &result) catch |err| {
         cancelled = true;
         failure = failure orelse err;
     };
-    return .{ .progress = result, .cancelled = cancelled, .failure = failure };
+    return .{ .progress = result, .events = polled, .cancelled = cancelled, .failure = failure };
 }
 
 /// Requires OS sockets and the OS clock. The caller consumes event borrows before another turn
@@ -108,5 +112,7 @@ pub fn step(transport: *Transport, io: std.Io, events: []Event, options: Options
         .cancelled = ready.cancelled,
     }, events);
     if (advanced.failure) |err| failure = failure orelse err;
-    return .{ .progress = advanced.progress, .cancelled = advanced.cancelled, .failure = failure };
+    var stepped = advanced;
+    stepped.failure = failure;
+    return stepped;
 }
