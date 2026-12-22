@@ -26,8 +26,8 @@ import {OpSource} from "../../chain/validatorMonitor.js";
 import type {FlatFileStoreOperation} from "../../db/flatFileStore/metrics.js";
 import type {
   BidStreamFallbackReason,
-  BidStreamFrameOutcome,
   BidStreamHandshakeOutcome,
+  BidStreamMessageOutcome,
 } from "../../execution/builder/bidStreams.js";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {GossipType} from "../../network/index.js";
@@ -2298,7 +2298,7 @@ export function createLodestarMetrics(
         name: "lodestar_builder_api_bid_streams_active",
         help: "Number of builder bid stream connections currently open",
       }),
-      bidStreamFrames: register.counter<{outcome: BidStreamFrameOutcome}>({
+      bidStreamFrames: register.counter<{outcome: BidStreamMessageOutcome}>({
         name: "lodestar_builder_api_bid_stream_frames_total",
         help: "Total count of messages received on builder bid streams by outcome",
         labelNames: ["outcome"],

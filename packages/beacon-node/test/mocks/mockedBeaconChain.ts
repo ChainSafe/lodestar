@@ -183,11 +183,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       },
       builderApiClient: {
         bidDeadline: DEFAULT_BUILDER_BID_DEADLINE_MS,
-        bidStreamingEnabled: false,
-        openBidStreams: vi.fn().mockReturnValue(0),
-        cancelBidStreams: vi.fn(),
-        closeBidStreams: vi.fn(),
-        close: vi.fn(),
+        openBidStreams: vi.fn(),
         getExecutionPayloadBids: vi.fn().mockResolvedValue([]),
         submitBuilderPreferences: vi.fn(),
         submitSignedBeaconBlock: vi.fn(),

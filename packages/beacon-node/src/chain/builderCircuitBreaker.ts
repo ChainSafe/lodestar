@@ -42,7 +42,7 @@ export class BuilderCircuitBreaker {
     this.modules.logger.info("Builder circuit breaker initialized", {faultInspectionWindow, allowedFaults});
   }
 
-  /** Current breaker state without advancing `lastUpdatedSlot`. */
+  /** State as of the last update, unlike `isActive` this does not update it */
   isCurrentlyActive(): boolean {
     return this.active;
   }

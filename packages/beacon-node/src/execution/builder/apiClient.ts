@@ -1,4 +1,4 @@
-import {ApiError, routes} from "@lodestar/api";
+import {routes} from "@lodestar/api";
 import {ApiClient as BuilderApi, getClient} from "@lodestar/api/builder";
 import {ChainForkConfig} from "@lodestar/config";
 import {Logger} from "@lodestar/logger";
@@ -10,11 +10,11 @@ import {
   createSingleSignatureSetFromComponents,
 } from "@lodestar/state-transition";
 import {BLSPubkey, Root, SignedBeaconBlock, Slot, WithOptionalBytes, gloas, ssz} from "@lodestar/types";
-import {isValidAsciiHttpUrl, toPrintableUrl} from "@lodestar/utils";
+import {isValidAsciiHttpUrl, toHex, toPrintableUrl} from "@lodestar/utils";
 import type {IBlsVerifier} from "../../chain/bls/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {IClock} from "../../util/clock.js";
-import {BidStreamContext, BuilderBidStreams, BuilderBidStreamsOpts, getBidRequestKey} from "./bidStreams.js";
+import {BidStreamContext, BuilderBidStreams} from "./bidStreams.js";
 
 /**
  * Additional duration to account for potential event loop lag which causes
@@ -34,10 +34,8 @@ export type BuilderApiClientOpts = {
   timeout?: number;
   /** Time builders are given to provide a bid once block production starts, in milliseconds */
   bidDeadline?: number;
-  /** Stream execution payload bids over WebSockets ahead of proposals */
+  /** Receive bids over WebSockets ahead of block production, from builders that support it */
   bidStreaming?: boolean;
-  /** Optional overrides for bid stream timing and limits (primarily for tests) */
-  bidStreamOpts?: Omit<BuilderBidStreamsOpts, "bidDeadline" | "userAgent">;
   // Add User-Agent header to all requests
   userAgent?: string;
 };
@@ -64,8 +62,6 @@ export type BuilderApiBid = {
   signedBid: gloas.SignedExecutionPayloadBid;
   /** Time in milliseconds from the slot start when the bid was received */
   receivedMs: number;
-  /** Transport that delivered this bid */
-  source?: "stream" | "http";
 };
 
 /**
@@ -90,35 +86,17 @@ export class BuilderApiClient {
     this.bidDeadline = opts.bidDeadline ?? DEFAULT_BUILDER_BID_DEADLINE_MS;
     this.bidStreams = opts.bidStreaming
       ? new BuilderBidStreams(
-          {bidDeadline: this.bidDeadline, userAgent: opts.userAgent, ...opts.bidStreamOpts},
-          config,
-          clock,
-          metrics,
-          logger
+          {bidDeadline: this.bidDeadline, userAgent: opts.userAgent},
+          {config, clock, metrics, logger}
         )
       : null;
   }
 
-  get bidStreamingEnabled(): boolean {
-    return this.bidStreams !== null;
+  /** Open bid streams for an upcoming proposal, does nothing unless bid streaming is enabled */
+  openBidStreams(context: BidStreamContext): void {
+    this.bidStreams?.open(context);
   }
 
-  /** Open proactive WebSocket bid streams for upcoming proposals when bid streaming is enabled. */
-  openBidStreams(ctx: BidStreamContext): number {
-    return this.bidStreams?.openStreams(ctx) ?? 0;
-  }
-
-  /** Cancel active bid streams for `slot` while keeping stored preferences for a later re-prepare. */
-  cancelBidStreams(slot: Slot): void {
-    this.bidStreams?.cancelStreams(slot);
-  }
-
-  /** Close any open bid streams and drop preferences for `slot` (e.g. when block production skips external builders). */
-  closeBidStreams(slot: Slot, proposerPubkey?: BLSPubkey): void {
-    this.bidStreams?.closeStreams(slot, proposerPubkey);
-  }
-
-  /** Close all active bid streams on node shutdown. */
   close(): void {
     this.bidStreams?.close();
   }
@@ -136,7 +114,7 @@ export class BuilderApiClient {
     proposerPubkey: BLSPubkey
   ): Promise<BuilderApiBid[]> {
     const seenRequests = new Set<string>();
-    const requests: {url: BuilderUrl; entry: routes.validator.BuilderEntry; requestKey: string}[] = [];
+    const requests: {url: BuilderUrl; entry: routes.validator.BuilderEntry}[] = [];
 
     for (const entry of entries) {
       const urlForLog = Buffer.from(entry.url).toString("utf8");
@@ -148,7 +126,7 @@ export class BuilderApiClient {
         continue;
       }
 
-      const requestKey = getBidRequestKey(url, entry.auth.message.data);
+      const requestKey = `${url}-${toHex(entry.auth.message.data)}`;
       if (seenRequests.has(requestKey)) {
         continue;
       }
@@ -164,98 +142,36 @@ export class BuilderApiClient {
         continue;
       }
 
-      requests.push({url, entry, requestKey});
-    }
-
-    const proposalStreams = this.bidStreams?.takeProposalStreams(slot, proposerPubkey) ?? null;
-    if (proposalStreams !== null) {
-      const activeRequestKeys = new Set(requests.map((r) => r.requestKey));
-      // Cancel streams for entries that are no longer part of this proposal's builder config
-      for (const [key, session] of proposalStreams) {
-        if (!activeRequestKeys.has(key)) {
-          session.cancel();
-        }
-      }
+      requests.push({url, entry});
     }
 
     // Collected in arrival order so an earlier received bid wins ties during candidate ranking
     const bids: BuilderApiBid[] = [];
     await Promise.all(
-      requests.map(async ({url, entry, requestKey}) => {
-        let httpTimeoutMs = this.bidDeadline;
+      requests.map(async ({url, entry}) => {
+        let timeoutMs = this.bidDeadline;
 
-        if (proposalStreams !== null) {
-          const session = proposalStreams.get(requestKey);
-          if (session !== undefined) {
-            const waitedOnStream = !session.done;
-            const waitStartedMs = Date.now();
-            const streamRes = await session.waitAndTake(entry.auth, parentHash, parentRoot);
-            if (streamRes.ok) {
-              try {
-                // Ensure the URL is registered in `clients` so `submitSignedBeaconBlock` can route the winning block
-                await this.getOrCreateClient(url, proposerPubkey, entry.auth);
-              } catch (e) {
-                this.metrics?.builderApi.bidRequestErrors.inc();
-                this.logger?.warn(
-                  "Failed to register client for streamed bid",
-                  {slot, builder: toPrintableUrl(url)},
-                  e as Error
-                );
-                return;
-              }
-              this.metrics?.builderApi.bidsReceived.inc();
-              this.metrics?.builderApi.bidSource.inc({source: "stream"});
-              this.metrics?.builderApi.bidStreamBidAge.observe(
-                Math.max(0, Date.now() - streamRes.bid.receivedAtMs) / 1000
-              );
-              bids.push({
-                url,
-                entry,
-                signedBid: streamRes.bid.signedBid,
-                receivedMs: streamRes.bid.receivedMs,
-                source: "stream",
-              });
-              return;
-            }
-
-            if (!streamRes.retryHttp) {
-              this.metrics?.builderApi.bidStreamNoBid.inc();
-              this.logger?.debug("Builder stream connected with no bid", {
-                slot,
-                builder: toPrintableUrl(url),
-              });
-              return;
-            }
-
-            // Only subtract elapsed wait when we actually waited on a connected stream that later errored;
-            // disconnected/retrying streams cancel immediately and receive the full bidDeadline.
-            if (waitedOnStream && streamRes.reason === "stream_error") {
-              httpTimeoutMs = Math.max(0, this.bidDeadline - (Date.now() - waitStartedMs));
-              if (httpTimeoutMs === 0) {
-                this.logger?.debug("No remaining budget for HTTP fallback after stream error", {
-                  slot,
-                  builder: toPrintableUrl(url),
-                  reason: streamRes.reason,
-                });
-                return;
-              }
-            }
-
-            this.metrics?.builderApi.bidStreamFallbacks.inc({reason: streamRes.reason});
-            this.logger?.debug("Falling back to HTTP bid request", {
-              slot,
-              builder: toPrintableUrl(url),
-              reason: streamRes.reason,
-              timeoutMs: httpTimeoutMs,
-            });
-          } else {
-            this.metrics?.builderApi.bidStreamFallbacks.inc({reason: "no_stream"});
-            this.logger?.debug("Falling back to HTTP bid request", {
-              slot,
-              builder: toPrintableUrl(url),
-              reason: "no_stream",
-            });
+        if (this.bidStreams !== null) {
+          const startedMs = Date.now();
+          const context = {slot, parentHash, parentRoot, proposerPubkey};
+          const result = await this.bidStreams.takeBid(context, url, entry.auth.message.data);
+          if (typeof result !== "string") {
+            this.metrics?.builderApi.bidsReceived.inc();
+            this.metrics?.builderApi.bidSource.inc({source: "stream"});
+            this.metrics?.builderApi.bidStreamBidAge.observe((this.clock.msFromSlot(slot) - result.receivedMs) / 1000);
+            bids.push({url, entry, ...result});
+            return;
           }
+
+          // Only the rest of the bid deadline is left if the stream failed while waiting for it
+          timeoutMs -= Date.now() - startedMs;
+          if (result === "no_bid" || timeoutMs <= 0) {
+            this.metrics?.builderApi.bidStreamNoBid.inc();
+            this.logger?.debug("No bid received on builder bid stream", {slot, builder: toPrintableUrl(url)});
+            return;
+          }
+          this.metrics?.builderApi.bidStreamFallbacks.inc({reason: result});
+          this.logger?.debug("Requesting builder bid over HTTP", {slot, builder: toPrintableUrl(url), reason: result});
         }
 
         this.metrics?.builderApi.bidRequests.inc();
@@ -269,10 +185,10 @@ export class BuilderApiClient {
               proposerPubkey,
               requestAuth: entry.auth,
               dateMilliseconds: Date.now(),
-              timeoutMs: httpTimeoutMs,
+              timeoutMs,
             },
             // Event loop lag must not discard bids that arrived in time
-            {timeoutMs: httpTimeoutMs + BUILDER_BID_LAG_BUFFER_MS}
+            {timeoutMs: timeoutMs + BUILDER_BID_LAG_BUFFER_MS}
           );
           const signedBid = res.value();
           if (signedBid === undefined) {
@@ -281,7 +197,7 @@ export class BuilderApiClient {
           }
           this.metrics?.builderApi.bidsReceived.inc();
           this.metrics?.builderApi.bidSource.inc({source: "http"});
-          bids.push({url, entry, signedBid, receivedMs: this.clock.msFromSlot(slot), source: "http"});
+          bids.push({url, entry, signedBid, receivedMs: this.clock.msFromSlot(slot)});
         } catch (e) {
           this.metrics?.builderApi.bidRequestErrors.inc();
           this.logger?.warn("Failed to get bid from builder", {slot, builder: toPrintableUrl(url)}, e as Error);
@@ -298,20 +214,12 @@ export class BuilderApiClient {
     proposerPubkey: BLSPubkey,
     request: gloas.BuilderPreferencesRequest
   ): Promise<void> {
-    let client: BuilderApi | undefined;
     try {
-      client = await this.getOrCreateClient(url, proposerPubkey, request.auth);
+      const client = await this.getOrCreateClient(url, proposerPubkey, request.auth);
+      this.bidStreams?.addBuilder(url, proposerPubkey, request.auth);
       (await client.submitBuilderPreferences({proposerPubkey, request})).assertOk();
-      // Caller (validator API) verified proposerPubkey is the scheduled proposer; `getOrCreateClient`
-      // verified the auth signature when this URL was first registered.
-      this.bidStreams?.storePreference(url, proposerPubkey, request.auth);
       this.metrics?.builderApi.preferencesForwarded.inc({status: "success"});
     } catch (e) {
-      // Retain preferences on transient transport/5xx errors so bid streaming still attempts to connect,
-      // but do not store when the builder permanently rejected the request (4xx).
-      if (client !== undefined && !(e instanceof ApiError && e.status >= 400 && e.status < 500)) {
-        this.bidStreams?.storePreference(url, proposerPubkey, request.auth);
-      }
       this.metrics?.builderApi.preferencesForwarded.inc({status: "error"});
       throw e;
     }

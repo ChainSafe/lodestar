@@ -696,38 +696,27 @@ describe("PrepareNextSlot scheduler", () => {
       expect(chainStub.recomputeForkChoiceHead).toHaveBeenCalledOnce();
     });
 
-    it("opens bid streams on prepare and updates them on re-prepare without advancing circuit breaker", async () => {
-      const proposerPubkey = new Uint8Array(48).fill(0x42);
-      vi.spyOn(chainStub.pubkeyCache, "getPubkeyBytes").mockReturnValue(proposerPubkey);
-      chainStub.builderCircuitBreaker.isCurrentlyActive.mockReturnValue(false);
+    it("opens bid streams for the prepared parent unless the circuit breaker is active", async () => {
+      const proposerPubkey = Buffer.alloc(48, 0x42);
+      vi.spyOn(chainStub.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(proposerPubkey);
+      const {openBidStreams} = chainStub.builderApiClient;
+      const context = {slot: prepareSlot, parentRoot: fromHex(head.blockRoot), proposerPubkey};
+
       forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
-
-      // With bidStreaming disabled, prepare does not touch streams or breaker
       await runScheduled();
-      expect(chainStub.builderApiClient.openBidStreams).not.toHaveBeenCalled();
-      expect(chainStub.builderCircuitBreaker.isActive).not.toHaveBeenCalled();
+      expect(openBidStreams).toHaveBeenLastCalledWith({...context, parentHash: fromHex(fullParentHash)});
 
-      (chainStub.builderApiClient as {bidStreamingEnabled: boolean}).bidStreamingEnabled = true;
-
-      // Re-prepare with empty parent opens streams using side-effect-free breaker read
       forkChoiceStub.shouldBuildOnFull.mockReturnValue(false);
       emitPtcQuorum(clockSlot, false);
       await flush();
-      expect(chainStub.builderCircuitBreaker.isActive).not.toHaveBeenCalled();
-      expect(chainStub.builderApiClient.openBidStreams).toHaveBeenLastCalledWith({
-        slot: prepareSlot,
-        parentHash: fromHex(emptyParentHash),
-        parentRoot: fromHex(head.blockRoot),
-        proposerPubkey,
-      });
+      expect(openBidStreams).toHaveBeenLastCalledWith({...context, parentHash: fromHex(emptyParentHash)});
 
-      // Circuit breaker active cancels sessions without deleting stored preferences
       chainStub.builderCircuitBreaker.isCurrentlyActive.mockReturnValue(true);
       forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
       emitPtcQuorum(clockSlot, true);
       await flush();
-      expect(chainStub.builderApiClient.cancelBidStreams).toHaveBeenCalledWith(prepareSlot);
-      expect(chainStub.builderApiClient.closeBidStreams).not.toHaveBeenCalled();
+      expect(fcuParentHashes()).toHaveLength(3);
+      expect(openBidStreams).toHaveBeenCalledTimes(2);
     });
   });
 });

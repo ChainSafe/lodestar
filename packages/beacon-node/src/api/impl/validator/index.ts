@@ -1015,11 +1015,8 @@ export function getValidatorApi(
             proposerPubkey
           );
         } catch (e) {
-          chain.builderApiClient.closeBidStreams(slot);
           logger.warn("Unable to request builder API bids", {slot}, e as Error);
         }
-      } else {
-        chain.builderApiClient.closeBidStreams(slot);
       }
 
       // A builder bid is expected if builders are configured or a p2p bid was already received.

@@ -51,13 +51,7 @@ describe("execution/builder/apiClient", () => {
     );
 
     expect(bids).toEqual([
-      {
-        url: "https://builder.example.com",
-        entry: validEntry,
-        signedBid,
-        receivedMs: expect.any(Number),
-        source: "http",
-      },
+      {url: "https://builder.example.com", entry: validEntry, signedBid, receivedMs: expect.any(Number)},
     ]);
     expect(getExecutionPayloadBid).toHaveBeenCalledOnce();
     expect(logger.warn).toHaveBeenCalledWith("Ignoring builder entry with invalid url", {slot, url: invalidUrl});
@@ -93,13 +87,7 @@ describe("execution/builder/apiClient", () => {
     );
 
     expect(bids).toEqual([
-      {
-        url: "https://builder.example.com",
-        entry: validEntry,
-        signedBid,
-        receivedMs: expect.any(Number),
-        source: "http",
-      },
+      {url: "https://builder.example.com", entry: validEntry, signedBid, receivedMs: expect.any(Number)},
     ]);
     expect(getExecutionPayloadBid).toHaveBeenCalledOnce();
   });
@@ -174,15 +162,7 @@ describe("execution/builder/apiClient", () => {
     ).toEqual([]);
     expect(
       await client.getExecutionPayloadBids([entry], slot, new Uint8Array(32), new Uint8Array(32), proposerPubkey)
-    ).toEqual([
-      {
-        url: "https://builder.example.com",
-        entry,
-        signedBid,
-        receivedMs: expect.any(Number),
-        source: "http",
-      },
-    ]);
+    ).toEqual([{url: "https://builder.example.com", entry, signedBid, receivedMs: expect.any(Number)}]);
 
     expect(verifySignatureSets).toHaveBeenCalledTimes(2);
     expect(getExecutionPayloadBid).toHaveBeenCalledOnce();
