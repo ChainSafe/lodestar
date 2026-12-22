@@ -1,7 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {computeCommitteePubkeys, releaseCommitteePubkeys} from "@lodestar/native/committee-pubkeys";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName} from "@lodestar/params";
 import {BeaconStateView, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
 import {RootHex} from "@lodestar/types";
@@ -78,15 +77,8 @@ describe("ShufflingCache", () => {
       roots: [RootHex, RootHex, RootHex],
       shufflings: [EpochShuffling, EpochShuffling, EpochShuffling]
     ): IBeaconStateView {
-      const isPostIzar = epoch >= izarForkEpoch;
       return {
         epoch,
-        forkName: isPostIzar ? ForkName.izar : ForkName.heze,
-        fork: {
-          previousVersion: new Uint8Array(4),
-          currentVersion: new Uint8Array(4),
-          epoch: isPostIzar ? izarForkEpoch : 0,
-        },
         previousDecisionRoot: roots[0],
         currentDecisionRoot: roots[1],
         nextDecisionRoot: roots[2],
