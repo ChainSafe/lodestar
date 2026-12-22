@@ -15,9 +15,10 @@ import {
 } from "@lodestar/params";
 import {computeCommitteeCount, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries} from "../forks.js";
+import {NetworkConfig} from "../networkConfig.js";
 import {Eth2Context} from "./gossipsub.js";
 import {GossipType} from "./interface.js";
-import {stringifyGossipTopic} from "./topic.js";
+import {getCoreTopicsAtFork, stringifyGossipTopic} from "./topic.js";
 
 export const GOSSIP_D = 8;
 export const GOSSIP_D_LOW = 6;
@@ -35,6 +36,7 @@ const EXECUTION_PAYLOAD_WEIGHT = 0.5;
 const PAYLOAD_ATTESTATION_WEIGHT = 0.05;
 const EXECUTION_PAYLOAD_BID_WEIGHT = 0.05;
 const PROPOSER_PREFERENCES_WEIGHT = 0.05;
+const INVALID_MESSAGE_ONLY_WEIGHT = 0.05;
 
 const beaconAttestationSubnetWeight = 1 / ATTESTATION_SUBNET_COUNT;
 const maxPositiveScore =
@@ -93,12 +95,13 @@ type TopicScoreInput = {
  * Explanation of each param https://github.com/libp2p/specs/blob/master/pubsub/gossipsub/gossipsub-v1.1.md#peer-scoring
  */
 export function computeGossipPeerScoreParams({
-  config,
+  networkConfig,
   eth2Context,
 }: {
-  config: BeaconConfig;
+  networkConfig: NetworkConfig;
   eth2Context: Eth2Context;
 }): Partial<PeerScoreParams> {
+  const {config} = networkConfig;
   const decayIntervalMs = config.SLOT_DURATION_MS;
   const decayToZero = 0.01;
   const epochDurationMs = config.SLOT_DURATION_MS * SLOTS_PER_EPOCH;
@@ -112,7 +115,7 @@ export function computeGossipPeerScoreParams({
   const topicScoreCap = maxPositiveScore * 0.5;
 
   const params = {
-    topics: getAllTopicsScoreParams(config, eth2Context, {
+    topics: getAllTopicsScoreParams(networkConfig, eth2Context, {
       epochDurationMs,
       slotDurationMs,
       scoreParameterDecayFn,
@@ -134,15 +137,16 @@ export function computeGossipPeerScoreParams({
 }
 
 function getAllTopicsScoreParams(
-  config: BeaconConfig,
+  networkConfig: NetworkConfig,
   eth2Context: Eth2Context,
   precomputedParams: PreComputedParams
 ): Record<string, TopicScoreParams> {
+  const {config} = networkConfig;
   const {epochDurationMs, slotDurationMs} = precomputedParams;
   const topicsParams: Record<string, TopicScoreParams> = {};
   // Gossipsub copies the score parameters at construction, including those for future subscriptions.
   const boundaries = getActiveForkBoundaries(config, eth2Context.currentEpoch, Infinity);
-  const beaconAttestationSubnetWeight = 1 / ATTESTATION_SUBNET_COUNT;
+  const invalidMessageOnlyParams = getInvalidMessageOnlyTopicScoreParams(precomputedParams);
   for (const boundary of boundaries) {
     const currentSlot = Math.max(
       eth2Context.currentSlot,
@@ -153,141 +157,7 @@ function getAllTopicsScoreParams(
     // is penalized for an empty topic.
     const subscribeEpoch = Math.max(eth2Context.currentEpoch, boundary.epoch - FORK_EPOCH_LOOKAHEAD);
     const activationDelayMs = Math.max(0, boundary.epoch - subscribeEpoch) * epochDurationMs;
-    const isPostIzar = isForkPostIzar(boundary.fork);
-    //first all fixed topics
-    if (!isPostIzar) {
-      topicsParams[
-        stringifyGossipTopic(config, {
-          type: GossipType.voluntary_exit,
-          boundary,
-        })
-      ] = getTopicScoreParams(config, precomputedParams, {
-        topicWeight: VOLUNTARY_EXIT_WEIGHT,
-        expectedMessageRate: 4 / SLOTS_PER_EPOCH,
-        firstMessageDecayTime: epochDurationMs * 100,
-      });
-
-      topicsParams[
-        stringifyGossipTopic(config, {
-          type: GossipType.bls_to_execution_change,
-          boundary,
-        })
-      ] = getTopicScoreParams(config, precomputedParams, {
-        topicWeight: BLS_TO_EXECUTION_CHANGE_WEIGHT,
-        expectedMessageRate: 4 / SLOTS_PER_EPOCH,
-        firstMessageDecayTime: epochDurationMs * 100,
-      });
-    }
-
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.attester_slashing,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: ATTESTER_SLASHING_WEIGHT,
-      expectedMessageRate: 1 / 5 / SLOTS_PER_EPOCH,
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.proposer_slashing,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: PROPOSER_SLASHING_WEIGHT,
-      expectedMessageRate: 1 / 5 / SLOTS_PER_EPOCH,
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.payload_attestation_message,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: PAYLOAD_ATTESTATION_WEIGHT,
-      expectedMessageRate: isPostIzar ? PTC_SIZE_IZAR : PTC_SIZE,
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.execution_payload_bid,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: EXECUTION_PAYLOAD_BID_WEIGHT,
-      expectedMessageRate: 1024, // TODO GLOAS: Need an estimate for this
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.proposer_preferences,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: PROPOSER_PREFERENCES_WEIGHT,
-      // Upper bound ~64 messages per epoch: one per proposer across the current + next epoch.
-      expectedMessageRate: 64 / SLOTS_PER_EPOCH,
-      firstMessageDecayTime: epochDurationMs * 100,
-    });
-
-    // other topics
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.beacon_block,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: BEACON_BLOCK_WEIGHT,
-      expectedMessageRate: 1,
-      firstMessageDecayTime: epochDurationMs * 20,
-      meshMessageInfo: {
-        decaySlots: SLOTS_PER_EPOCH * 5,
-        capFactor: 3,
-        activationWindow: activationDelayMs + epochDurationMs,
-        currentSlot,
-      },
-    });
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.execution_payload,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: EXECUTION_PAYLOAD_WEIGHT,
-      expectedMessageRate: 1,
-      firstMessageDecayTime: epochDurationMs * 20,
-      meshMessageInfo: {
-        decaySlots: SLOTS_PER_EPOCH * 5,
-        capFactor: 3,
-        activationWindow: activationDelayMs + epochDurationMs,
-        currentSlot,
-      },
-    });
-
     const activeValidatorCount = eth2Context.activeValidatorCount;
-    if (isPostIzar) {
-      // [Modified in PQ:EIP8558] the attesting set votes on one subnet without aggregation, every slot
-      const attesterCount = Math.min(activeValidatorCount, config.CORE_SIZE + config.ORBIT_SIZE);
-      if (attesterCount === 0) throw Error("attesterCount === 0");
-      const beaconAttestationParams = getTopicScoreParams(config, precomputedParams, {
-        topicWeight: 1 / config.ATTESTATION_SUBNET_COUNT_IZAR,
-        expectedMessageRate: attesterCount / config.ATTESTATION_SUBNET_COUNT_IZAR / SLOTS_PER_EPOCH,
-        firstMessageDecayTime: epochDurationMs,
-        meshMessageInfo: {
-          decaySlots: SLOTS_PER_EPOCH * 4,
-          capFactor: 16,
-          activationWindow: activationDelayMs + slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1),
-          currentSlot,
-        },
-      });
-      for (let subnet = 0; subnet < config.ATTESTATION_SUBNET_COUNT_IZAR; subnet++) {
-        topicsParams[stringifyGossipTopic(config, {type: GossipType.beacon_attestation, subnet, boundary})] =
-          beaconAttestationParams;
-      }
-      continue;
-    }
-
     const {aggregatorsPerslot, committeesPerSlot} = expectedAggregatorCountPerSlot(activeValidatorCount);
 
     // Checks to prevent unwanted errors in gossipsub
@@ -297,43 +167,118 @@ function getAllTopicsScoreParams(
     if (aggregatorsPerslot === 0) throw Error("aggregatorsPerslot === 0");
 
     const multipleBurstsPerSubnetPerEpoch = committeesPerSlot >= (2 * ATTESTATION_SUBNET_COUNT) / SLOTS_PER_EPOCH;
-    topicsParams[
-      stringifyGossipTopic(config, {
-        type: GossipType.beacon_aggregate_and_proof,
-        boundary,
-      })
-    ] = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: BEACON_AGGREGATE_PROOF_WEIGHT,
-      expectedMessageRate: aggregatorsPerslot,
-      firstMessageDecayTime: epochDurationMs,
-      meshMessageInfo: {
-        decaySlots: SLOTS_PER_EPOCH * 2,
-        capFactor: 4,
-        activationWindow: activationDelayMs + epochDurationMs,
-        currentSlot,
-      },
-    });
+    const isPostIzar = isForkPostIzar(boundary.fork);
+    // [Modified in PQ:EIP8558] the attesting set votes on its own subnets without aggregation, every slot
+    const izarAttesterCount = Math.min(activeValidatorCount, config.CORE_SIZE + config.ORBIT_SIZE);
 
-    const beaconAttestationParams = getTopicScoreParams(config, precomputedParams, {
-      topicWeight: beaconAttestationSubnetWeight,
-      expectedMessageRate: activeValidatorCount / ATTESTATION_SUBNET_COUNT / SLOTS_PER_EPOCH,
-      firstMessageDecayTime: multipleBurstsPerSubnetPerEpoch ? epochDurationMs : epochDurationMs * 4,
-      meshMessageInfo: {
-        decaySlots: multipleBurstsPerSubnetPerEpoch ? SLOTS_PER_EPOCH * 4 : SLOTS_PER_EPOCH * 16,
-        capFactor: 16,
-        activationWindow:
-          activationDelayMs +
-          (multipleBurstsPerSubnetPerEpoch ? slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1) : epochDurationMs),
-        currentSlot,
-      },
+    const paramsByType: Record<GossipType, TopicScoreParams> = {
+      [GossipType.voluntary_exit]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: VOLUNTARY_EXIT_WEIGHT,
+        expectedMessageRate: 4 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.bls_to_execution_change]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: BLS_TO_EXECUTION_CHANGE_WEIGHT,
+        expectedMessageRate: 4 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.attester_slashing]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: ATTESTER_SLASHING_WEIGHT,
+        expectedMessageRate: 1 / 5 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.proposer_slashing]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: PROPOSER_SLASHING_WEIGHT,
+        expectedMessageRate: 1 / 5 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.payload_attestation_message]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: PAYLOAD_ATTESTATION_WEIGHT,
+        expectedMessageRate: isPostIzar ? PTC_SIZE_IZAR : PTC_SIZE,
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.execution_payload_bid]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: EXECUTION_PAYLOAD_BID_WEIGHT,
+        expectedMessageRate: 1024, // TODO GLOAS: Need an estimate for this
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.proposer_preferences]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: PROPOSER_PREFERENCES_WEIGHT,
+        // Upper bound ~64 messages per epoch: one per proposer across the current + next epoch.
+        expectedMessageRate: 64 / SLOTS_PER_EPOCH,
+        firstMessageDecayTime: epochDurationMs * 100,
+      }),
+      [GossipType.beacon_block]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: BEACON_BLOCK_WEIGHT,
+        expectedMessageRate: 1,
+        firstMessageDecayTime: epochDurationMs * 20,
+        meshMessageInfo: {
+          decaySlots: SLOTS_PER_EPOCH * 5,
+          capFactor: 3,
+          activationWindow: activationDelayMs + epochDurationMs,
+          currentSlot,
+        },
+      }),
+      [GossipType.execution_payload]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: EXECUTION_PAYLOAD_WEIGHT,
+        expectedMessageRate: 1,
+        firstMessageDecayTime: epochDurationMs * 20,
+        meshMessageInfo: {
+          decaySlots: SLOTS_PER_EPOCH * 5,
+          capFactor: 3,
+          activationWindow: activationDelayMs + epochDurationMs,
+          currentSlot,
+        },
+      }),
+      [GossipType.beacon_aggregate_and_proof]: getTopicScoreParams(config, precomputedParams, {
+        topicWeight: BEACON_AGGREGATE_PROOF_WEIGHT,
+        expectedMessageRate: aggregatorsPerslot,
+        firstMessageDecayTime: epochDurationMs,
+        meshMessageInfo: {
+          decaySlots: SLOTS_PER_EPOCH * 2,
+          capFactor: 4,
+          activationWindow: activationDelayMs + epochDurationMs,
+          currentSlot,
+        },
+      }),
+      [GossipType.beacon_attestation]: isPostIzar
+        ? getTopicScoreParams(config, precomputedParams, {
+            topicWeight: 1 / config.ATTESTATION_SUBNET_COUNT_IZAR,
+            expectedMessageRate: izarAttesterCount / config.ATTESTATION_SUBNET_COUNT_IZAR / SLOTS_PER_EPOCH,
+            firstMessageDecayTime: epochDurationMs,
+            meshMessageInfo: {
+              decaySlots: SLOTS_PER_EPOCH * 4,
+              capFactor: 16,
+              activationWindow: activationDelayMs + slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1),
+              currentSlot,
+            },
+          })
+        : getTopicScoreParams(config, precomputedParams, {
+            topicWeight: beaconAttestationSubnetWeight,
+            expectedMessageRate: activeValidatorCount / ATTESTATION_SUBNET_COUNT / SLOTS_PER_EPOCH,
+            firstMessageDecayTime: multipleBurstsPerSubnetPerEpoch ? epochDurationMs : epochDurationMs * 4,
+            meshMessageInfo: {
+              decaySlots: multipleBurstsPerSubnetPerEpoch ? SLOTS_PER_EPOCH * 4 : SLOTS_PER_EPOCH * 16,
+              capFactor: 16,
+              activationWindow:
+                activationDelayMs +
+                (multipleBurstsPerSubnetPerEpoch ? slotDurationMs * (SLOTS_PER_EPOCH / 2 + 1) : epochDurationMs),
+              currentSlot,
+            },
+          }),
+      [GossipType.data_column_sidecar]: invalidMessageOnlyParams,
+      [GossipType.sync_committee]: invalidMessageOnlyParams,
+      [GossipType.sync_committee_contribution_and_proof]: invalidMessageOnlyParams,
+      [GossipType.light_client_finality_update]: invalidMessageOnlyParams,
+      [GossipType.light_client_optimistic_update]: invalidMessageOnlyParams,
+    };
+
+    const topics = getCoreTopicsAtFork(networkConfig, boundary.fork, {
+      subscribeAllSubnets: true,
+      subscribeAllColumnSubnets: true,
     });
-    for (let subnet = 0; subnet < ATTESTATION_SUBNET_COUNT; subnet++) {
-      const topicStr = stringifyGossipTopic(config, {
-        type: GossipType.beacon_attestation,
-        subnet,
-        boundary,
-      });
-      topicsParams[topicStr] = beaconAttestationParams;
+    for (const topic of topics) {
+      topicsParams[stringifyGossipTopic(config, {...topic, boundary})] = paramsByType[topic.type];
     }
   }
   return topicsParams;
@@ -389,6 +334,30 @@ function getTopicScoreParams(
   params.invalidMessageDeliveriesWeight = (-1 * maxPositiveScore) / params.topicWeight;
   params.invalidMessageDeliveriesDecay = scoreParameterDecayFn(epochDurationMs * 50);
   return params;
+}
+
+function getInvalidMessageOnlyTopicScoreParams({
+  epochDurationMs,
+  scoreParameterDecayFn,
+}: PreComputedParams): TopicScoreParams {
+  return {
+    ...defaultTopicScoreParams,
+    topicWeight: INVALID_MESSAGE_ONLY_WEIGHT,
+    timeInMeshWeight: 0,
+    firstMessageDeliveriesWeight: 0,
+    firstMessageDeliveriesDecay: 0,
+    firstMessageDeliveriesCap: 0,
+    meshMessageDeliveriesWeight: 0,
+    meshMessageDeliveriesThreshold: 0,
+    meshMessageDeliveriesDecay: 0,
+    meshMessageDeliveriesCap: 0,
+    meshMessageDeliveriesWindow: 0,
+    meshMessageDeliveriesActivation: 0,
+    meshFailurePenaltyDecay: 0,
+    meshFailurePenaltyWeight: 0,
+    invalidMessageDeliveriesWeight: (-1 * maxPositiveScore) / INVALID_MESSAGE_ONLY_WEIGHT,
+    invalidMessageDeliveriesDecay: scoreParameterDecayFn(epochDurationMs * 50),
+  };
 }
 
 function scoreParameterDecayWithBase(decayTimeMs: number, decayIntervalMs: number, decayToZero: number): number {
