@@ -492,7 +492,8 @@ export async function importBlock(
     if (
       !this.shufflingCache.has(previousEpoch, postState.previousDecisionRoot) ||
       !this.shufflingCache.has(blockEpoch, postState.currentDecisionRoot) ||
-      !this.shufflingCache.has(blockEpoch + 1, postState.nextDecisionRoot)
+      (!isIzarUpgradeEpoch(this.config, blockEpoch + 1) &&
+        !this.shufflingCache.has(blockEpoch + 1, postState.nextDecisionRoot))
     ) {
       this.shufflingCache.processState(postState);
       this.logger.verbose("Processed shuffling for next epoch", {parentEpoch, blockEpoch, slot: blockSlot});

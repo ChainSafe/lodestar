@@ -214,7 +214,7 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
           numMissedVotes,
           numBadVotes
         );
-        const shufflingCache = new ShufflingCache();
+        const shufflingCache = new ShufflingCache(state.cachedState.config);
         shufflingCache.processState(state);
         return {state, pool, shufflingCache};
       },

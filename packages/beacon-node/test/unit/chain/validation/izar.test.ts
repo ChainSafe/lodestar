@@ -1,4 +1,4 @@
-import {beforeAll, describe, expect, it} from "vitest";
+import {Mock, beforeAll, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
@@ -31,10 +31,11 @@ import {
   getExecutionPayloadEnvelopeSigningRoot,
   getPayloadAttestationDataSigningRoot,
 } from "@lodestar/state-transition";
-import {Root, Slot, ValidatorIndex, izar, phase0, ssz} from "@lodestar/types";
-import {LodestarError, toRootHex} from "@lodestar/utils";
+import {Epoch, Root, RootHex, Slot, ValidatorIndex, izar, phase0, ssz} from "@lodestar/types";
+import {LodestarError, fromHex, toRootHex} from "@lodestar/utils";
 import {verifyExecutionPayloadEnvelopeSignature} from "../../../../src/chain/blocks/verifyExecutionPayloadEnvelope.js";
 import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
+import {BeaconChain} from "../../../../src/chain/chain.js";
 import {AttestationErrorCode} from "../../../../src/chain/errors/attestationError.js";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
 import {PayloadAttestationErrorCode} from "../../../../src/chain/errors/payloadAttestation.js";
@@ -182,13 +183,14 @@ describe("izar gossip validation", () => {
         committees: Array.from({length: SLOTS_PER_EPOCH}, () => [committee]),
         committeesPerSlot: 1,
       };
+      const config = getIzarConfig(opts.izarForkEpoch);
       return {
-        config: getIzarConfig(opts.izarForkEpoch),
+        config,
         clock: new ClockStatic(opts.currentSlot ?? attSlot),
         forkChoice,
         seenAttesters: new SeenAttesters(),
         seenAttestationDatas: new SeenAttestationDatas(null, 0, 0),
-        shufflingCache: new ShufflingCache(null, null, {}, [{shuffling, decisionRoot}]),
+        shufflingCache: new ShufflingCache(config, null, null, {}, [{shuffling, decisionRoot}]),
         pubkeyCache,
         opts: defaultChainOptions,
       } as Partial<IBeaconChain> as IBeaconChain;
@@ -277,6 +279,129 @@ describe("izar gossip validation", () => {
       expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10))])).toEqual([
         AttestationErrorCode.PRE_IZAR_TARGET_EPOCH,
       ]);
+    });
+  });
+
+  describe("beacon_attestation of the upgrade epoch", () => {
+    const izarForkEpoch = 3;
+    const attSlot = computeStartSlotAtEpoch(izarForkEpoch) + 2;
+    const lastBlockBeforePreviousEpoch = generateProtoBlock({
+      slot: computeStartSlotAtEpoch(izarForkEpoch - 1) - 1,
+      blockRoot: toRootHex(Buffer.alloc(32, 0xb0)),
+    });
+    const lastBlockBeforeUpgrade = generateProtoBlock({
+      slot: computeStartSlotAtEpoch(izarForkEpoch) - 1,
+      blockRoot: toRootHex(Buffer.alloc(32, 0xb1)),
+    });
+
+    function getShuffling(epoch: Epoch, committee: ValidatorIndex[]): EpochShuffling {
+      const indices = Uint32Array.from(committee);
+      return {
+        epoch,
+        activeIndices: indices,
+        shuffling: indices,
+        committees: Array.from({length: SLOTS_PER_EPOCH}, () => [indices]),
+        committeesPerSlot: 1,
+      };
+    }
+
+    function getStateView(epoch: Epoch, roots: RootHex[], shufflings: EpochShuffling[]): IBeaconStateView {
+      return {
+        epoch,
+        previousDecisionRoot: roots[0],
+        currentDecisionRoot: roots[1],
+        nextDecisionRoot: roots[2],
+        getPreviousShuffling: () => shufflings[0],
+        getCurrentShuffling: () => shufflings[1],
+        getNextShuffling: () => shufflings[2],
+        getShufflingDecisionRoot: (shufflingEpoch: Epoch) => roots[shufflingEpoch - epoch + 1],
+        getShufflingAtEpoch: (shufflingEpoch: Epoch) => shufflings[shufflingEpoch - epoch + 1],
+      } as Partial<IBeaconStateView> as IBeaconStateView;
+    }
+
+    // The upgrade exits validators 12 and 13 and draws validators 10 and 11 from the attesting sets
+    function getUpgradedState(decisionRoot: RootHex): IBeaconStateView {
+      return getStateView(
+        izarForkEpoch,
+        ["0x02", decisionRoot, decisionRoot],
+        [
+          getShuffling(izarForkEpoch - 1, []),
+          getShuffling(izarForkEpoch, [11, 10]),
+          getShuffling(izarForkEpoch + 1, [11, 10]),
+        ]
+      );
+    }
+
+    function getChain(): {chain: IBeaconChain; getBlockSlotState: Mock} {
+      const config = getIzarConfig(izarForkEpoch);
+      const shufflingCache = new ShufflingCache(config);
+      shufflingCache.processState(
+        getStateView(
+          izarForkEpoch - 1,
+          ["0x01", "0x02", lastBlockBeforePreviousEpoch.blockRoot],
+          [
+            getShuffling(izarForkEpoch - 2, [12, 13]),
+            getShuffling(izarForkEpoch - 1, [12, 13]),
+            getShuffling(izarForkEpoch, [12, 13]),
+          ]
+        )
+      );
+      shufflingCache.processState(getUpgradedState(lastBlockBeforeUpgrade.blockRoot));
+      const getBlockSlotState = vi.fn(async () => getUpgradedState(lastBlockBeforePreviousEpoch.blockRoot));
+      const chain: IBeaconChain = {
+        config,
+        clock: new ClockStatic(attSlot),
+        forkChoice: {
+          getBlockDefaultStatus: (root: Root) =>
+            toRootHex(root) === lastBlockBeforePreviousEpoch.blockRoot ? lastBlockBeforePreviousEpoch : null,
+          getHead: () => lastBlockBeforeUpgrade,
+        } as Partial<IForkChoice> as IForkChoice,
+        seenAttesters: new SeenAttesters(),
+        seenAttestationDatas: new SeenAttestationDatas(null, 0, 0),
+        shufflingCache,
+        pubkeyCache,
+        // With 32 slots per epoch the vote is more than the default maxSkipSlots after its head
+        opts: {...defaultChainOptions, maxSkipSlots: 2 * SLOTS_PER_EPOCH},
+        regen: {getBlockSlotState} as Partial<IStateRegenerator> as IStateRegenerator,
+        regenStateForAttestationVerification: (...args) =>
+          BeaconChain.prototype.regenStateForAttestationVerification.apply(chain as BeaconChain, args),
+      } as Partial<IBeaconChain> as IBeaconChain;
+      return {chain, getBlockSlotState};
+    }
+
+    async function getAttestation(chain: IBeaconChain, attesterIndex: ValidatorIndex): Promise<izar.SingleAttestation> {
+      const headRoot = fromHex(lastBlockBeforePreviousEpoch.blockRoot);
+      const data: phase0.AttestationData = {
+        slot: attSlot,
+        index: 0,
+        beaconBlockRoot: headRoot,
+        source: {epoch: 0, root: ZERO_HASH},
+        target: {epoch: izarForkEpoch, root: headRoot},
+      };
+      const signature = await sign(attesterIndex, getAttestationDataSigningRoot(chain.config, data));
+      return {committeeIndex: 0, attesterIndex, data, signature};
+    }
+
+    it("verifies a vote for the last block before the epoch before the upgrade against its upgraded committee", async () => {
+      const {chain, getBlockSlotState} = getChain();
+
+      const result = await validateApiAttestation(ForkName.izar, chain, {
+        attestation: await getAttestation(chain, 10),
+        serializedData: null,
+      });
+      expect(result.validatorCommitteeIndex).toBe(1);
+      expect(getBlockSlotState).toHaveBeenCalledOnce();
+      expect(getBlockSlotState.mock.calls[0].slice(0, 2)).toEqual([
+        lastBlockBeforePreviousEpoch,
+        computeStartSlotAtEpoch(izarForkEpoch),
+      ]);
+
+      const next = await validateApiAttestation(ForkName.izar, chain, {
+        attestation: await getAttestation(chain, 11),
+        serializedData: null,
+      });
+      expect(next.validatorCommitteeIndex).toBe(0);
+      expect(getBlockSlotState).toHaveBeenCalledOnce();
     });
   });
 

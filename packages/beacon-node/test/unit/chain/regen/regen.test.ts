@@ -120,7 +120,7 @@ describe("regen", () => {
     });
 
     it("should cache the shufflings before emitting the checkpoint", async () => {
-      const shufflingCache = new ShufflingCache();
+      const shufflingCache = new ShufflingCache(config);
       const emitter = new ChainEventEmitter();
       let cachedAtEmit: boolean | null = null;
       emitter.on(ChainEvent.checkpoint, (_cp, state) => {
