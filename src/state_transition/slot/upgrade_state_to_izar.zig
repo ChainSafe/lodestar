@@ -19,6 +19,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const ct = @import("consensus_types");
 const c = @import("constants");
 const preset = @import("preset").preset;
+const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const Epoch = ct.primitive.Epoch.Type;
 const Slot = ct.primitive.Slot.Type;
 const Validator = ct.phase0.Validator.Type;
@@ -109,8 +110,11 @@ pub fn upgradeStateToIzar(
     try attesting_set.initializeAttestingSets(allocator, config, &state, epoch);
     try state.commit();
     try epoch_cache.resetActiveValidators(.izar, io, &state);
-    // The shuffling of the upgrade epoch is decided by the last block before it, see `calculateDecisionRoot`
-    epoch_cache.current_decision_root = (try getBlockRootAtSlot(.izar, &state, computeStartSlotAtEpoch(epoch) - 1, null)).*;
+    // The shuffling of the upgrade epoch is decided by the last block before it, see `calculateDecisionRoot`.
+    // An upgrade at genesis keeps the anchor root.
+    if (epoch > GENESIS_EPOCH) {
+        epoch_cache.current_decision_root = (try getBlockRootAtSlot(.izar, &state, computeStartSlotAtEpoch(epoch) - 1, null)).*;
+    }
     observeStep(io, .epoch_cache, &step_started);
     try resetProposerLookahead(allocator, io, epoch_cache, &state, diag);
     observeStep(io, .proposer_lookahead, &step_started);
