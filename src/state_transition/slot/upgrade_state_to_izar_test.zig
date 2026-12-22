@@ -19,6 +19,8 @@ const izar = @import("../utils/izar.zig");
 const preregistration = @import("../utils/preregistration.zig");
 const processDepositRequestIzar = @import("../block/process_deposit_request.zig").processDepositRequestIzar;
 const processSetSweepThresholdRequest = @import("../block/process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
+const TransitionChecker = @import("../test_utils/stratified_committees.zig").TransitionChecker;
+const readAttestingSet = @import("../utils/attesting_set.zig").readAttestingSet;
 
 const io = std.testing.io;
 const upgrade_epoch = 5;
@@ -126,13 +128,17 @@ const Fixture = struct {
     /// A state in the last slot of Heze. Initialized in place because the cached state points into `config` and
     /// `pubkeys`
     fn init(self: *Fixture, allocator: std.mem.Allocator) !void {
+        return self.initWithConfig(allocator, .{});
+    }
+
+    fn initWithConfig(self: *Fixture, allocator: std.mem.Allocator, overrides: config_module.ChainConfig.OptionalChainConfig) !void {
         const slot = upgrade_slot - 1;
         self.allocator = allocator;
         self.pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 2_000_000 });
         errdefer self.pool.deinit();
 
         const active_config = if (active_preset == .mainnet) config_module.mainnet.chain_config else config_module.minimal.chain_config;
-        self.config = BeaconConfig.init(getConfig(active_config, .izar, upgrade_epoch), c.ZERO_HASH);
+        self.config = BeaconConfig.init(getConfig(active_config.merge(overrides), .izar, upgrade_epoch), c.ZERO_HASH);
 
         self.pubkeys = PubkeyCache.init(allocator, io);
         errdefer self.pubkeys.deinit();
@@ -458,6 +464,33 @@ test "Izar upgrade leaves the epoch before it without committees, as a state loa
         allocator.destroy(loaded);
     }
     try std.testing.expectEqual(0, loaded.epoch_cache.getPreviousShuffling().active_indices.len);
+}
+
+test "Izar committees and payload timeliness committees follow the attesting sets from the upgrade on" {
+    // A core and an orbit that fill no band, of the validators the upgrade leaves
+    const sizes: [2]u64 = switch (active_preset) {
+        .mainnet => .{ 2 * preset.SLOTS_PER_EPOCH - 3, preset.SLOTS_PER_EPOCH - 9 },
+        .minimal => .{ 2 * preset.SLOTS_PER_EPOCH - 3, preset.SLOTS_PER_EPOCH - 3 },
+        else => return error.SkipZigTest,
+    };
+    const allocator = std.testing.allocator;
+    var fixture: Fixture = undefined;
+    try fixture.initWithConfig(allocator, .{ .CORE_SIZE = sizes[0], .ORBIT_SIZE = sizes[1] });
+    defer fixture.deinit();
+    try fixture.upgrade();
+
+    var checker: TransitionChecker = .{ .allocator = allocator, .first_ptc_epoch = upgrade_epoch };
+    defer checker.deinit();
+    // The upgrade, then epochs that update the attesting sets until the ring of sets has turned over
+    for (0..preset.ATTESTING_SET_EPOCHS + 1) |epochs| {
+        if (epochs > 0) try processSlots(allocator, io, fixture.cached, upgrade_slot + epochs * preset.SLOTS_PER_EPOCH, null, null);
+        try checker.check(fixture.cached);
+
+        var set = try readAttestingSet(allocator, fixture.cached.state.castToFork(.izar), upgrade_epoch + epochs);
+        defer set.deinit(allocator);
+        try std.testing.expectEqual(sizes[0], set.core.len);
+        try std.testing.expectEqual(sizes[1], set.orbit.len);
+    }
 }
 
 test "resetActiveValidators leaves a usable epoch cache when an allocation fails" {

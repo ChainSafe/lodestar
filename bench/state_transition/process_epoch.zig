@@ -487,7 +487,8 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             const cache = &cache_val;
             recordSegment(.before_process_epoch, @as(u64, @intCast(time.since(io, before_start).nanoseconds)));
 
-            if (comptime fork.gte(.fulu)) {
+            // From Izar the shuffling of the lookahead epoch follows its attesting set
+            if (comptime fork.gte(.fulu) and fork.lt(.izar)) {
                 const start_shuffling_timer = time.start(io);
                 state_transition.startProposerLookaheadShuffling(
                     fork,

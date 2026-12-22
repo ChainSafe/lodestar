@@ -43,3 +43,16 @@ test "core rank orders by effective balance, then the per-epoch hash, then the i
     try std.testing.expect(attesting_set.CoreRank.lessThan({}, richer, poorer));
     try std.testing.expect(!attesting_set.CoreRank.lessThan({}, poorer, richer));
 }
+
+test "sorted indices reject a member beyond the validator index range of u32" {
+    const allocator = std.testing.allocator;
+    var core = [_]u64{ 5, std.math.maxInt(u32) };
+    var orbit = [_]u64{ 1, @as(u64, std.math.maxInt(u32)) + 1 };
+    const set: attesting_set.AttestingSet = .{ .epoch = 0, .core = &core, .orbit = &orbit, .orbit_candidate_count = 2 };
+    try std.testing.expectError(error.InvalidAttestingSetIndex, set.sortedIndices(allocator));
+
+    orbit[1] = 2;
+    const indices = try set.sortedIndices(allocator);
+    defer allocator.free(indices);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 5, std.math.maxInt(u32) }, indices);
+}

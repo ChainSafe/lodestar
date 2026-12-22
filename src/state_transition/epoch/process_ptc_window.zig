@@ -9,7 +9,7 @@ const preset = @import("preset").preset;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computePayloadTimelinessCommitteesForEpoch = @import("../utils/seed.zig").computePayloadTimelinessCommitteesForEpoch;
 const computeEpochShufflingForFork = @import("../utils/epoch_shuffling.zig").computeEpochShufflingForFork;
-const attesting_set = @import("../utils/attesting_set.zig");
+const computeAttestingSetShufflingAtEpoch = @import("../utils/epoch_shuffling.zig").computeAttestingSetShufflingAtEpoch;
 
 pub fn processPtcWindow(
     comptime fork: ForkSeq,
@@ -24,10 +24,11 @@ pub fn processPtcWindow(
     defer if (owned_shuffling) |shuffling| shuffling.deinit();
     const shuffling = if (cache.next_shuffling) |shared| shared.get() else blk: {
         // From Izar the committees of the lookahead epoch are those of its attesting set
-        const indices = if (comptime fork.gte(.izar))
-            try attesting_set.attestingSetIndices(allocator, state, next_epoch)
-        else
-            try allocator.dupe(u32, cache.next_shuffling_active_indices);
+        if (comptime fork.gte(.izar)) {
+            owned_shuffling = try computeAttestingSetShufflingAtEpoch(allocator, io, state, next_epoch);
+            break :blk owned_shuffling.?;
+        }
+        const indices = try allocator.dupe(u32, cache.next_shuffling_active_indices);
         errdefer allocator.free(indices);
         owned_shuffling = try computeEpochShufflingForFork(fork, allocator, io, state, indices, next_epoch);
         break :blk owned_shuffling.?;

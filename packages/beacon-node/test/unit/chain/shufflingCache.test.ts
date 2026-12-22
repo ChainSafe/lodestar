@@ -124,6 +124,68 @@ describe("ShufflingCache", () => {
     expect(releaseCommitteePubkeys(id)).toBe(false);
   });
 
+  it("should compute committee pubkeys only of shufflings before the Izar fork epoch", () => {
+    const compute = vi.mocked(computeCommitteePubkeys);
+    compute.mockClear();
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [], currentEpoch);
+
+    shufflingCache["set"](shufflingAtEpoch(currentEpoch - 1), currentDecisionRoot);
+    expect(compute).toHaveBeenCalledOnce();
+    compute.mockClear();
+
+    shufflingCache["set"](shufflingAtEpoch(currentEpoch), currentDecisionRoot);
+    shufflingCache["set"](shufflingAtEpoch(currentEpoch + 1), currentDecisionRoot);
+    expect(compute).not.toHaveBeenCalled();
+  });
+
+  it("should compute committee pubkeys only of precalculated shufflings before the Izar fork epoch", () => {
+    const compute = vi.mocked(computeCommitteePubkeys);
+    compute.mockClear();
+    const preIzar = {
+      ...shufflingAtEpoch(currentEpoch - 1),
+      shuffling: state.epochCtx.currentShuffling.shuffling.slice(),
+    };
+
+    shufflingCache = new ShufflingCache(
+      null,
+      null,
+      {maxShufflingCacheEpochs: 4},
+      [currentEpoch - 1, currentEpoch, currentEpoch + 1].map((epoch) => ({
+        shuffling: epoch === preIzar.epoch ? preIzar : shufflingAtEpoch(epoch),
+        decisionRoot: currentDecisionRoot,
+      })),
+      currentEpoch
+    );
+
+    expect(compute).toHaveBeenCalledOnce();
+    expect(compute.mock.calls[0][0]).toBe(preIzar.shuffling);
+  });
+
+  it("should not compute committee pubkeys from an Izar genesis", () => {
+    const compute = vi.mocked(computeCommitteePubkeys);
+    compute.mockClear();
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [], 0);
+
+    for (const epoch of [0, 1, currentEpoch]) {
+      shufflingCache["set"](shufflingAtEpoch(epoch), currentDecisionRoot);
+    }
+
+    expect(compute).not.toHaveBeenCalled();
+  });
+
+  it("should compute committee pubkeys of every epoch without an Izar fork epoch", () => {
+    const compute = vi.mocked(computeCommitteePubkeys);
+    compute.mockClear();
+    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
+
+    const epochs = [0, currentEpoch, 2 ** 32];
+    for (const epoch of epochs) {
+      shufflingCache["set"](shufflingAtEpoch(epoch), currentDecisionRoot);
+    }
+
+    expect(compute).toHaveBeenCalledTimes(epochs.length);
+  });
+
   it("should prune the smallest epochs, not the first inserted ones", () => {
     shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
     const epoch = 10;

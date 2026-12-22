@@ -127,7 +127,9 @@ pub const ExecutionPayloadStatus = state_transition.ExecutionPayloadStatus;
 pub const DataAvailabilityStatus = state_transition.DataAvailabilityStatus;
 pub const preset = @import("preset").preset;
 const EpochShuffling = @import("./utils/epoch_shuffling.zig");
+pub const epoch_shuffling = EpochShuffling;
 pub const calculateShufflingDecisionRoot = EpochShuffling.calculateShufflingDecisionRoot;
+pub const computePayloadTimelinessCommitteesForEpoch = seed.computePayloadTimelinessCommitteesForEpoch;
 pub const processProposerLookahead = @import("./epoch/process_proposer_lookahead.zig").processProposerLookahead;
 pub const startProposerLookaheadShuffling = @import("./epoch/process_proposer_lookahead.zig").startProposerLookaheadShuffling;
 

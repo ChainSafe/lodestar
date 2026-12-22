@@ -19,6 +19,7 @@ const verify = @import("./bls.zig").verify;
 const EpochShuffling = @import("./epoch_shuffling.zig").EpochShuffling;
 const isActiveValidator = @import("./validator.zig").isActiveValidator;
 const computeEpochShufflingForFork = @import("./epoch_shuffling.zig").computeEpochShufflingForFork;
+const computeAttestingSetShufflingAtEpoch = @import("./epoch_shuffling.zig").computeAttestingSetShufflingAtEpoch;
 const computePayloadTimelinessCommitteesForEpoch = @import("./seed.zig").computePayloadTimelinessCommitteesForEpoch;
 const removeBuilderPqRegistration = @import("./heze.zig").removeBuilderPqRegistration;
 const requestPubkey = @import("./izar.zig").requestPubkey;
@@ -263,6 +264,11 @@ pub fn initializePtcWindow(
         var owned_shuffling: ?*EpochShuffling = null;
         defer if (owned_shuffling) |shuffling| shuffling.deinit();
         const shuffling = epoch_cache.getShufflingAtEpochOrNull(epoch) orelse blk: {
+            // From Izar the committees of an epoch are those of its attesting set
+            if (comptime fork.gte(.izar)) {
+                owned_shuffling = try computeAttestingSetShufflingAtEpoch(allocator, io, state, epoch);
+                break :blk owned_shuffling.?;
+            }
             var validators = try state.validators();
             const count = try validators.length();
             if (count > std.math.maxInt(u32)) try Diagnostics.fail(

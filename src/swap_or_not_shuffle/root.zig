@@ -22,6 +22,11 @@ pub const ShufflingError = error{
 /// A helper struct to manage the buffer used during shuffling.
 const ShufflingManager = struct {
     buf: [TOTAL_SIZE]u8,
+    /// `source` decides the positions `source_block * 256 ..` in the current round, unless `source_block` is `no_block`
+    source_block: usize = no_block,
+    source: [sha256.digest_length]u8 = undefined,
+
+    const no_block = std.math.maxInt(usize);
 
     fn init(seed: []const u8) ShufflingError!ShufflingManager {
         if (seed.len != SEED_SIZE) {
@@ -35,6 +40,7 @@ const ShufflingManager = struct {
     /// Set the shuffling round.
     fn setRound(self: *ShufflingManager, round: u8) void {
         self.buf[SEED_SIZE] = round;
+        self.source_block = no_block;
     }
 
     /// Returns the new pivot. It is "raw" because it has not modulo the list
@@ -55,6 +61,18 @@ const ShufflingManager = struct {
         var digest: [sha256.digest_length]u8 = undefined;
         sha256.hash(self.buf[0..TOTAL_SIZE], &digest);
         return digest;
+    }
+
+    /// The source hash of the current round for the positions `block * 256 ..`. Both pair ranges of a round can start
+    /// in the same block, and a range that starts at the end of a block enters it again at its first pair, so the
+    /// last one is kept.
+    fn sourceFor(self: *ShufflingManager, block: usize) [sha256.digest_length]u8 {
+        if (self.source_block != block) {
+            self.mixInPosition(block);
+            self.source = self.hash();
+            self.source_block = block;
+        }
+        return self.source;
     }
 };
 
@@ -114,9 +132,9 @@ fn swapOrNotPairs(
 ) void {
     std.debug.assert(high_first < out.len);
     std.debug.assert(low_first + 2 * pair_count <= high_first + 1);
+    if (pair_count == 0) return;
 
-    manager.mixInPosition(high_first >> 8);
-    var source = manager.hash();
+    var source = manager.sourceFor(high_first >> 8);
     var byte_v = source[(high_first & 0xff) >> 3];
 
     var pair: usize = 0;
@@ -125,8 +143,7 @@ fn swapOrNotPairs(
         const j = high_first - pair;
 
         if (j & 0xff == 0xff) {
-            manager.mixInPosition(j >> 8);
-            source = manager.hash();
+            source = manager.sourceFor(j >> 8);
         }
 
         if (j & 0x07 == 0x07) {

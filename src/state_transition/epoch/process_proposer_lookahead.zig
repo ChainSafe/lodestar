@@ -19,6 +19,7 @@ const FLAG_UNSLASHED = @import("../utils/attester_status.zig").FLAG_UNSLASHED;
 /// Updates `proposer_lookahead` during epoch processing.
 /// Shifts out the oldest epoch and appends the new epoch at the end.
 /// Uses active indices from the epoch transition cache for the new epoch.
+/// Before Izar only: the committees of Izar follow the attesting set, which `processAttestingSetUpdate` shuffles.
 pub fn startProposerLookaheadShuffling(
     comptime fork: ForkSeq,
     io: std.Io,
@@ -26,6 +27,7 @@ pub fn startProposerLookaheadShuffling(
     state: *BeaconState(fork),
     epoch_transition_cache: *EpochTransitionCache,
 ) !void {
+    if (comptime fork.gte(.izar)) @compileError("the committees of Izar follow the attesting set, see processAttestingSetUpdate");
     const current_epoch = computeEpochAtSlot(try state.slot());
     const new_epoch = current_epoch + preset.MIN_SEED_LOOKAHEAD + 1;
     var seed: [32]u8 = undefined;

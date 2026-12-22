@@ -32,13 +32,24 @@ pub const AttestingSet = struct {
     pub fn sortedIndices(self: *const AttestingSet, allocator: Allocator) ![]u32 {
         const indices = try allocator.alloc(u32, self.core.len + self.orbit.len);
         errdefer allocator.free(indices);
-        for (self.core, 0..) |index, i| indices[i] = @intCast(index);
-        for (self.orbit, self.core.len..) |index, i| indices[i] = @intCast(index);
+        try self.membersInto(indices);
         std.mem.sortUnstable(u32, indices, {}, std.sort.asc(u32));
         if (indices.len > 0) for (indices[1..], 0..) |index, i| {
             if (index == indices[i]) return error.DuplicateAttestingSetIndex;
         };
         return indices;
+    }
+
+    /// `core ++ orbit` as stored, into `out` of their total length. A state read from outside can hold any index, and
+    /// those beyond `u32` have no validator.
+    pub fn membersInto(self: *const AttestingSet, out: []u32) !void {
+        std.debug.assert(out.len == self.core.len + self.orbit.len);
+        for (self.core, out[0..self.core.len]) |index, *member| {
+            member.* = std.math.cast(u32, index) orelse return error.InvalidAttestingSetIndex;
+        }
+        for (self.orbit, out[self.core.len..]) |index, *member| {
+            member.* = std.math.cast(u32, index) orelse return error.InvalidAttestingSetIndex;
+        }
     }
 
     pub fn isInOrbit(self: *const AttestingSet, index: u64) bool {
@@ -62,20 +73,13 @@ pub fn readAttestingSet(allocator: Allocator, state: *BeaconState(.izar), epoch:
     errdefer allocator.free(core);
     var orbit_view = try set.getReadonly("orbit");
     const orbit = try orbit_view.getAll(allocator);
+    errdefer allocator.free(orbit);
     return .{
         .epoch = epoch,
         .core = core,
         .orbit = orbit,
         .orbit_candidate_count = try set.get("orbit_candidate_count"),
     };
-}
-
-/// The sorted validator indices of the attesting set of `epoch`: the active validator indices
-/// from Izar. Caller owns the slice.
-pub fn attestingSetIndices(allocator: Allocator, state: *BeaconState(.izar), epoch: u64) ![]u32 {
-    var set = try readAttestingSet(allocator, state, epoch);
-    defer set.deinit(allocator);
-    return set.sortedIndices(allocator);
 }
 
 /// `get_core_rank`, lowest first: higher effective balance first, ties broken by a per-epoch hash

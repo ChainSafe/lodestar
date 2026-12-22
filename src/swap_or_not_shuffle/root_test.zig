@@ -46,8 +46,12 @@ test "innerShuffleList generic over u64" {
 }
 
 test "list shuffle matches ComputeShuffledIndex across pair and source hash boundaries" {
+    // Several seeds, so that pivots also fall on the ends of the list and of a source block
+    for ([_]u8{ 0x5a, 0x00, 0x13, 0xff }) |seed_byte| try expectListShuffleMatchesComputeShuffledIndex(@splat(seed_byte));
+}
+
+fn expectListShuffleMatchesComputeShuffledIndex(seed: [SEED_SIZE]u8) !void {
     const allocator = std.testing.allocator;
-    const seed = @as([SEED_SIZE]u8, @splat(0x5a));
     const rounds = shuffle.SHUFFLE_ROUNDS_MAINNET;
     const list_sizes =
         // Sizes below 16 only swap one pair at a time; longer lists also take eight-pair steps.

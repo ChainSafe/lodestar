@@ -146,7 +146,7 @@ fn PtcSlots(comptime ptc_size: usize) type {
 
         epoch_seed: [32]u8,
         start_slot: u64,
-        shuffling: []const u32,
+        shuffling: *const EpochShuffling,
         effective_balance_increments: []const u16,
         max_effective_balance: i64,
         out: *[preset.SLOTS_PER_EPOCH][ptc_size]ValidatorIndex,
@@ -158,13 +158,10 @@ fn PtcSlots(comptime ptc_size: usize) type {
             std.mem.writeInt(u64, seed_input[32..][0..8], self.start_slot + i, .little);
             var seed: [32]u8 = undefined;
             Sha256.hash(&seed_input, &seed, .{});
-            // EpochShuffling partitions one contiguous array, so the slot slice needs no copy.
-            const start = self.shuffling.len * i / preset.SLOTS_PER_EPOCH;
-            const end = self.shuffling.len * (i + 1) / preset.SLOTS_PER_EPOCH;
             var committee: [ptc_size]u32 = undefined;
             computePtcIndicesInto(
                 &seed,
-                self.shuffling[start..end],
+                self.shuffling.slotMembers(i),
                 self.effective_balance_increments,
                 self.max_effective_balance,
                 preset.EFFECTIVE_BALANCE_INCREMENT,
@@ -195,7 +192,7 @@ pub fn computePayloadTimelinessCommitteesForEpoch(
     const slots: Slots = .{
         .epoch_seed = epoch_seed,
         .start_slot = computeStartSlotAtEpoch(epoch),
-        .shuffling = shuffling.shuffling,
+        .shuffling = shuffling,
         .effective_balance_increments = effective_balance_increments,
         .max_effective_balance = comptime maxEffectiveBalanceAtFork(fork),
         .out = &result,

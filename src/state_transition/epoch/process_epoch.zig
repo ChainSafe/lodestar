@@ -150,8 +150,10 @@ pub fn processEpoch(
         try observeEpochTransitionStep(.{ .step = .process_proposer_lookahead }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
     if (comptime fork.gte(.izar)) {
+        timer = time.start(io);
         step = "process_attesting_set_update";
         try processAttestingSetUpdate(allocator, io, config, epoch_cache, state, cache);
+        try observeEpochTransitionStep(.{ .step = .process_attesting_set_update }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
     if (comptime fork.gte(.gloas)) {
         timer = time.start(io);
