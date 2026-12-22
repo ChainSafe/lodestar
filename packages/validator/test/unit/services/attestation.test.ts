@@ -3,7 +3,7 @@ import {toHexString} from "@chainsafe/ssz";
 import {ChainConfig, createChainForkConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
-import {ForkSeq} from "@lodestar/params";
+import {ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {AttestationService, AttestationServiceOpts} from "../../../src/services/attestation.js";
@@ -123,6 +123,67 @@ describe("AttestationService", () => {
     expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledWith({signedAttestations: [singleAttestation]});
     expect(api.validator.getAggregatedAttestationV2).not.toHaveBeenCalled();
     expect(validatorStore.signAggregateAndProof).not.toHaveBeenCalled();
+  });
+
+  it("Should read duties of the Izar upgrade epoch after waiting for the block of the slot", async () => {
+    const clock = new ClockMock();
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 1,
+    });
+    const attestationService = new AttestationService(
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      emitter,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null,
+      config
+    );
+    const singleAttestation = ssz.izar.SingleAttestation.defaultValue();
+    const dutyAtSlot = (slot: number): AttDutyAndProof => ({
+      duty: {
+        slot,
+        committeeIndex: 0,
+        committeeLength: 1,
+        committeesAtSlot: 1,
+        validatorCommitteeIndex: 0,
+        validatorIndex: 0,
+        pubkey: pubkeys[0],
+      },
+      selectionProof: null,
+    });
+    api.validator.produceAttestationData.mockResolvedValue(mockApiResponse({data: singleAttestation.data}));
+    api.beacon.submitPoolAttestationsV2.mockResolvedValue(mockApiResponse({}));
+    validatorStore.signAttestation.mockResolvedValue(singleAttestation);
+    const getDutiesAtSlot = vi.spyOn(attestationService["dutiesService"], "getDutiesAtSlot");
+
+    // A slot without duties before the upgrade epoch does not wait for its block
+    getDutiesAtSlot.mockReturnValue([]);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH - 1, controller.signal);
+    expect(emitter.waitForBlockSlot).not.toHaveBeenCalled();
+
+    // Duties of the upgrade epoch are only polled at its start, they land while its first slot waits for the block
+    getDutiesAtSlot.mockReturnValueOnce([]).mockReturnValue([dutyAtSlot(SLOTS_PER_EPOCH)]);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH, controller.signal);
+    expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledExactlyOnceWith({
+      signedAttestations: [singleAttestation],
+    });
+
+    // A late block before the upgrade moves the duty to another slot while the slot waits for its block
+    getDutiesAtSlot.mockReturnValueOnce([dutyAtSlot(SLOTS_PER_EPOCH + 1)]).mockReturnValue([]);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
+    expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledOnce();
   });
 
   for (const [title, opts, chainConfig] of testContexts) {

@@ -613,4 +613,62 @@ describe("PtcService", () => {
       payloadAttestationMessages: [payloadAttestationMessage],
     });
   });
+
+  it("Should perform duties of the Izar upgrade epoch polled after its first slot started", async () => {
+    const clock = new ClockMock();
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 1,
+    });
+    const slot = SLOTS_PER_EPOCH;
+    const ptcService = new PtcService(
+      config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      emitter,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null
+    );
+
+    const duty: routes.validator.PtcDuty = {slot, validatorIndex: 0, pubkey: pubkeys[0]};
+    const payloadAttestationData = ssz.gloas.PayloadAttestationData.defaultValue();
+    const payloadAttestationMessage: gloas.PayloadAttestationMessage = {
+      validatorIndex: duty.validatorIndex,
+      data: payloadAttestationData,
+      signature: ZERO_HASH,
+    };
+
+    api.validator.getPtcDuties.mockImplementation(async ({epoch}) =>
+      mockApiResponse({
+        data: [{...duty, slot: epoch * SLOTS_PER_EPOCH}],
+        meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false},
+      })
+    );
+    let onPayloadAvailable!: () => void;
+    ptcService["waitForCanonicalPayload"] = vi.fn().mockReturnValue(
+      new Promise<void>((resolve) => {
+        onPayloadAvailable = resolve;
+      })
+    );
+    api.validator.producePayloadAttestationData.mockResolvedValue(
+      mockApiResponse({data: payloadAttestationData, meta: {version: config.getForkName(slot)}})
+    );
+    validatorStore.signPayloadAttestation.mockResolvedValue(payloadAttestationMessage);
+    api.beacon.submitPayloadAttestationMessages.mockResolvedValue(mockApiResponse({}));
+
+    // Duties of the upgrade epoch are only polled at its start, the slot task starts before they are in
+    const slotTask = clock.tickSlotFns(slot, controller.signal);
+    await clock.tickEpochFns(1, controller.signal);
+    onPayloadAvailable();
+    await slotTask;
+
+    expect(api.beacon.submitPayloadAttestationMessages).toHaveBeenCalledWith({
+      payloadAttestationMessages: [payloadAttestationMessage],
+    });
+  });
 });

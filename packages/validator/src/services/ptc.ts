@@ -1,7 +1,7 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
-import {IClock, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {Slot, gloas} from "@lodestar/types";
 import {prettyBytes, sleep, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -57,7 +57,9 @@ export class PtcService {
     let duties = this.dutiesService.getDutiesAtSlot(slot);
     // Duties of the first Gloas epoch can't be polled ahead of the fork, at its first slot they are still being polled
     const isFirstGloasSlot = slot === computeStartSlotAtEpoch(this.config.GLOAS_FORK_EPOCH);
-    if (duties.length === 0 && !isFirstGloasSlot) {
+    // Duties of the Izar upgrade epoch are polled once it starts and change with the last block before it
+    const isIzarUpgradeEpochSlot = isIzarUpgradeEpoch(this.config, computeEpochAtSlot(slot));
+    if (duties.length === 0 && !isFirstGloasSlot && !isIzarUpgradeEpochSlot) {
       return;
     }
 
@@ -73,7 +75,7 @@ export class PtcService {
       payloadAvailable.abort();
     }
 
-    if (isFirstGloasSlot) {
+    if (isFirstGloasSlot || isIzarUpgradeEpochSlot) {
       duties = this.dutiesService.getDutiesAtSlot(slot);
       if (duties.length === 0) {
         return;
