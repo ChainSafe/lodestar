@@ -329,6 +329,8 @@ pub fn pendingCounts(self: *const ReqResp) struct { outbound: u16, inbound: u16 
     for (self.inbound) |*slot| {
         if (slot.request.occupied()) in += 1;
     }
+    assert(out <= self.outbound.len);
+    assert(in <= self.inbound.len);
     return .{ .outbound = out, .inbound = in };
 }
 
