@@ -338,7 +338,8 @@ export class BuilderCircuitBreaker {
 
   private prune(clockSlot: Slot): void {
     for (const [builderIndex, ban] of this.bans) {
-      // An offense of the previous slot is only charged now and still counts on if it is within maxBanSlots
+      // Keep an expired ban while a new offense would still continue its offense count. One slot longer than
+      // maxBanSlots, as the offense of the previous slot is only charged after this prune
       if (
         ban.bannedUntilSlot <= clockSlot &&
         (ban.offenses === 0 || clockSlot - ban.bannedUntilSlot > this.maxBanSlots)
