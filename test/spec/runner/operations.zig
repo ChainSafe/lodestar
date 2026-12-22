@@ -219,12 +219,12 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     const config = cached_state.config;
                     try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, verify, diag);
                 },
-                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
-                .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
+                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, cached_state.config, state, &self.op),
+                .builder_exit_request => try state_transition.processBuilderExitRequest(fork, cached_state.config, state, &self.op),
                 .builder_pq_registration_request => {
                     var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
                     defer indexed_builder.deinit();
-                    try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op, &indexed_builder);
+                    try state_transition.processBuilderPqRegistrationRequest(fork, state, &self.op, &indexed_builder);
                 },
                 .consolidation_request => {
                     const config = cached_state.config;
@@ -259,7 +259,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, allocator, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
+                .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
                 .parent_execution_payload => {
                     const block = BeaconBlock(.full, fork){ .inner = self.op };
                     try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &block, diag);

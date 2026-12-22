@@ -46,7 +46,7 @@ Zig modules live in `src/`, with their build files at the repository root.
 Node.js package.
 
 - :package: This mono-repository contains a suite of Ethereum Consensus packages.
-- :balance_scale: The mono-repository is released under [Apache-2.0 license](./LICENSE). Note, that the packages contain their own licenses.
+- :balance_scale: Lodestar is released under the [Apache-2.0 license](./LICENSE).
 
 | Package                                                     | Version                                                                                                                     | License                                                                                                              | Docs                                                                                      | Description                                                      |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |

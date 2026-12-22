@@ -68,7 +68,7 @@ pub fn processAttesterSlashing(
     // Spec requires to sort indices beforehand but we validated sorted asc AttesterSlashing in the above functions
     for (intersecting_indices.items) |validator_index| {
         var validator: types.phase0.Validator.Type = undefined;
-        try validators.getValue(undefined, validator_index, &validator);
+        try validators.getValue(validator_index, &validator);
 
         if (isSlashableValidator(&validator, current_epoch)) {
             try slashValidator(fork, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, validator_index, null, diag);
@@ -157,6 +157,6 @@ test "attester slashing identifies an invalid index in the second attestation" {
     var msg: [256]u8 = undefined;
     try std.testing.expectEqualStrings(
         "InvalidAttesterSlashingAttestationInvalid attestation_2.attesting_indices must increase position=1 previous=1 actual=1",
-        try std.fmt.bufPrint(&msg, "{f}", .{&diag.detail.?}),
+        try std.mem.print(&msg, "{f}", .{&diag.detail.?}),
     );
 }

@@ -65,12 +65,18 @@ export interface AnchorSummary extends BlockSummary {
   stateSlot?: number;
 }
 
-export interface AttestationData {
-  slot: number;
-  index: number;
+export interface SlashingCheckpoint {
+  epoch: bigint;
+  root: Uint8Array;
+}
+
+/** Attestation data of a slashing. Its slot, index and epochs are unbounded `uint64` values */
+export interface SlashingAttestationData {
+  slot: bigint;
+  index: bigint;
   beaconBlockRoot: Uint8Array;
-  source: Checkpoint;
-  target: Checkpoint;
+  source: SlashingCheckpoint;
+  target: SlashingCheckpoint;
 }
 
 /** A state's validators as the fast confirmation rule reads them */
@@ -194,9 +200,9 @@ export declare class ForkChoice {
   ): void;
   /** Spec `on_attester_slashing` for attestations the caller verified; both index lists sorted ascending */
   onAttesterSlashing(
-    data1: AttestationData,
+    data1: SlashingAttestationData,
     indices1: Uint32Array,
-    data2: AttestationData,
+    data2: SlashingAttestationData,
     indices2: Uint32Array
   ): void;
   /** Spec `notify_ptc_messages` for one resolved payload attestation. `positions` are the PTC positions that voted */
@@ -244,6 +250,8 @@ export declare class ForkChoice {
 
   /** Spec `on_fast_confirmation`. Call once per slot, after the tick that applies the past slots' votes */
   onFastConfirmation(): void;
+  /** Sets the confirmed root to the finalized root, keeping the observed checkpoints */
+  resetConfirmedRoot(): void;
   fastConfirmationStore(): FastConfirmationStore;
 
   checkpoints(): {

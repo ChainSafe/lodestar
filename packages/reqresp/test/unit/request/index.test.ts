@@ -1,4 +1,4 @@
-import {PeerId} from "@libp2p/interface";
+import {type PeerId, type Stream, StreamAbortEvent, StreamCloseEvent} from "@libp2p/interface";
 import type {Libp2p} from "libp2p";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {getEmptyLogger} from "@lodestar/logger/empty";
@@ -217,6 +217,104 @@ describe("request / sendRequest", () => {
       new RequestError({code: RequestErrorCode.RESP_TIMEOUT})
     );
     expect(getStreamStatus()).toBe("aborted");
+  });
+
+  it("aborts a stream that libp2p opens after the dial timeout", async () => {
+    let resolveDial: (stream: Stream) => void = () => {};
+    libp2p = {
+      dialProtocol: vi.fn().mockImplementation(
+        () =>
+          new Promise<Stream>((resolve) => {
+            resolveDial = resolve;
+          })
+      ),
+    } as unknown as Libp2p;
+
+    await expectRejectedWithLodestarError(
+      Array.fromAsync(
+        sendRequest(
+          {logger, libp2p, metrics: null},
+          peerId,
+          [emptyProtocol],
+          [emptyProtocol.method],
+          EMPTY_REQUEST,
+          controller.signal,
+          {dialTimeoutMs: 1}
+        )
+      ),
+      new RequestError({code: RequestErrorCode.DIAL_TIMEOUT})
+    );
+
+    const {stream} = await createMockStream({protocol: emptyProtocol.method});
+    resolveDial(stream);
+    await sleep(0);
+    expect(stream.status).toBe("aborted");
+  });
+
+  it("wraps a dial rejected with a stream close event in an Error", async () => {
+    // libp2p rejects with the StreamCloseEvent of a stream the remote closed during protocol negotiation
+    libp2p = {dialProtocol: vi.fn().mockRejectedValue(new StreamCloseEvent())} as unknown as Libp2p;
+
+    const err = await Array.fromAsync(
+      sendRequest(
+        {logger, libp2p, metrics: null},
+        peerId,
+        [emptyProtocol],
+        [emptyProtocol.method],
+        EMPTY_REQUEST,
+        controller.signal
+      )
+    ).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(RequestError);
+    const {type} = err as RequestError;
+    expect(type.code).toBe(RequestErrorCode.DIAL_ERROR);
+    const inner = (type as {error: Error}).error;
+    expect(inner).toBeInstanceOf(Error);
+    expect(inner.message).toBe("dial rejected with a close event");
+  });
+
+  it("keeps the error of a dial rejected with a stream abort event", async () => {
+    const abortError = new Error("stream reset");
+    libp2p = {dialProtocol: vi.fn().mockRejectedValue(new StreamAbortEvent(abortError))} as unknown as Libp2p;
+
+    const err = await Array.fromAsync(
+      sendRequest(
+        {logger, libp2p, metrics: null},
+        peerId,
+        [emptyProtocol],
+        [emptyProtocol.method],
+        EMPTY_REQUEST,
+        controller.signal
+      )
+    ).catch((e: unknown) => e);
+
+    expect(((err as RequestError).type as {error: Error}).error).toBe(abortError);
+  });
+
+  it("wraps a request rejected with a stream close event in an Error", async () => {
+    // closing the write side rejects with the StreamCloseEvent if the remote closes while waiting to drain
+    const {stream} = await createMockStream({protocol: emptyProtocol.method});
+    stream.close = vi.fn().mockRejectedValue(new StreamCloseEvent());
+    libp2p = {dialProtocol: vi.fn().mockResolvedValue(stream)} as unknown as Libp2p;
+
+    const err = await Array.fromAsync(
+      sendRequest(
+        {logger, libp2p, metrics: null},
+        peerId,
+        [emptyProtocol],
+        [emptyProtocol.method],
+        EMPTY_REQUEST,
+        controller.signal
+      )
+    ).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(RequestError);
+    const {type} = err as RequestError;
+    expect(type.code).toBe(RequestErrorCode.REQUEST_ERROR);
+    const inner = (type as {error: Error}).error;
+    expect(inner).toBeInstanceOf(Error);
+    expect(inner.message).toBe("request rejected with a close event");
   });
 
   describe("timeout cases", () => {

@@ -1,10 +1,18 @@
-import {describe, expect, it} from "vitest";
+import {beforeEach, describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, computeEpochAtSlot} from "@lodestar/state-transition";
 import {IndexedAttestation, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
-import {ExecutionStatus, ForkChoice, PayloadStatus, ProtoArray} from "../../../src/index.js";
+import {
+  ExecutionStatus,
+  ForkChoice,
+  ForkChoiceErrorCode,
+  InvalidAttestationCode,
+  PayloadStatus,
+  ProtoArray,
+} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {
   VALIDATOR_COUNT,
@@ -140,6 +148,47 @@ describe("Forkchoice / queued attestations", () => {
 
     forkChoice.updateTime(4);
     expect(forkChoice.updateHead().blockRoot).toBe(root1);
+  });
+
+  it("does not apply the payload index limit to a pre-Electra committee index", () => {
+    const {forkChoice, root1} = setup();
+    expect(() => forkChoice.onAttestation(toAttestation(3, root1, [0], 2), "0xindex2")).not.toThrow();
+  });
+
+  describe("Gloas attestations to the last Fulu block", () => {
+    const forkConfig = createChainForkConfig({...gloasConfig, GLOAS_FORK_EPOCH: 1});
+    const slot = SLOTS_PER_EPOCH;
+    const fuluBlock = toProtoBlock(slot - 1, genesisRoot, false, {targetRoot: genesisRoot});
+    let protoArray: ProtoArray;
+    let forkChoice: ForkChoice;
+
+    beforeEach(() => {
+      protoArray = ProtoArray.initialize(toProtoBlock(genesisSlot, "0x00", false), genesisSlot);
+      protoArray.onBlock(fuluBlock, fuluBlock.slot, null);
+      const store = makeStore();
+      store.currentSlot = slot;
+      forkChoice = new ForkChoice(forkConfig, store, protoArray, VALIDATOR_COUNT, null);
+    });
+
+    it.each([0, 1])("counts index %i for the FULL node", (index) => {
+      forkChoice.onAttestation(toAttestation(slot, fuluBlock.blockRoot, [0], index), `0xindex${index}`);
+      forkChoice.updateTime(slot + 1);
+      forkChoice.updateHead();
+
+      expect(protoArray.getNode(fuluBlock.blockRoot, PayloadStatus.FULL)?.weight).toBeGreaterThan(0n);
+    });
+
+    it("rejects index 2", () => {
+      const attestation = toAttestation(slot, fuluBlock.blockRoot, [0], 2);
+      expect(() => forkChoice.onAttestation(attestation, "0xindex2")).toThrow(
+        expect.objectContaining({
+          type: {
+            code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+            err: {code: InvalidAttestationCode.INVALID_DATA_INDEX, index: 2},
+          },
+        })
+      );
+    });
   });
 
   it.each([

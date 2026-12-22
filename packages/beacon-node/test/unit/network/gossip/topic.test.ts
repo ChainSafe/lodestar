@@ -20,6 +20,7 @@ import {
   getGossipSSZMaxSize,
   getGossipSSZType,
   gossipTopicAllowPublishToZeroPeers,
+  gossipTopicIgnoreDuplicatePublishError,
   parseGossipTopic,
   stringifyGossipTopic,
 } from "../../../../src/network/gossip/topic.js";
@@ -30,7 +31,7 @@ import {computeMaxGloasDataColumnSidecarSize} from "../../../../src/util/sszByte
 import {getValidPeerId} from "../../../utils/peer.js";
 
 describe("network / gossip / topic", () => {
-  const config = createBeaconConfig({...chainConfig, GLOAS_FORK_EPOCH: 700000, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
+  const config = createBeaconConfig({...chainConfig, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
   const encoding = GossipEncoding.ssz_snappy;
   const maxDataColumnSidecarSize = computeMaxGloasDataColumnSidecarSize(config);
   const getMaxSize = (topic: Parameters<typeof getGossipSSZType>[0], cfg = config): number =>
@@ -340,6 +341,7 @@ describe("network / gossip / topic", () => {
       {
         ...chainConfig,
         GLOAS_FORK_EPOCH: 700000,
+        GAS_LIMIT_SCHEDULE: [],
         BLOB_SCHEDULE: [
           {EPOCH: 700001, MAX_BLOBS_PER_BLOCK: 32},
           {EPOCH: 700002, MAX_BLOBS_PER_BLOCK: 12},
@@ -509,6 +511,14 @@ describe("network / gossip / topic", () => {
           GossipType.light_client_optimistic_update,
         ].sort()
       );
+    });
+  });
+
+  describe("gossipTopicIgnoreDuplicatePublishError", () => {
+    it("throws a duplicate data column publish so it is reported as already published", () => {
+      // publishDataColumnSidecar() turns the duplicate error into `alreadyPublished`. If gossipsub ignores the
+      // duplicate instead, it returns no recipients and the column is reported as a publish to 0 peers
+      expect(gossipTopicIgnoreDuplicatePublishError[GossipType.data_column_sidecar]).toBe(false);
     });
   });
 });
