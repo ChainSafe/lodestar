@@ -83,6 +83,40 @@ describe("Izar native state view", () => {
     }
   });
 
+  it("filters attestation rewards by the XMSS public key of a validator in this state", () => {
+    const toHex = (bytes: Uint8Array): string => `0x${Buffer.from(bytes).toString("hex")}`;
+    const padded = (xmssPubkey: Uint8Array): string => toHex(new Uint8Array([...new Uint8Array(8), ...xmssPubkey]));
+    const indices = (rewards: {totalRewards: {validatorIndex: number}[]}): number[] =>
+      rewards.totalRewards.map(({validatorIndex}) => validatorIndex);
+
+    // A pre-Izar state leaves the BLS keys of its validators in the shared cache
+    const gloas = createGloasState();
+    const gloasState = bindings.BeaconStateView.createFromBytes(
+      ssz.gloas.BeaconState.serialize(gloas),
+      new bindings.BeaconConfig(gloasConfig, gloas.genesisValidatorsRoot)
+    );
+    gloasState.release();
+
+    // Another branch upgraded with another XMSS key for validator 1
+    const otherBranch = createIzarState();
+    otherBranch.validators[1].pubkey = new Uint8Array(otherBranch.validators[1].pubkey.length).fill(0x42);
+    const value = createIzarState();
+    pubkeyCache.ensureCapacity(value.validators.length);
+    const config = new bindings.BeaconConfig(izarConfig, value.genesisValidatorsRoot);
+    const state = bindings.BeaconStateView.createFromBytes(ssz.izar.BeaconState.serialize(value), config);
+    bindings.BeaconStateView.createFromBytes(ssz.izar.BeaconState.serialize(otherBranch), config).release();
+    try {
+      expect(indices(state.computeAttestationsRewards([padded(value.validators[1].pubkey)]))).toEqual([1]);
+      expect(indices(state.computeAttestationsRewards([1, padded(value.validators[1].pubkey)]))).toEqual([1]);
+      expect(indices(state.computeAttestationsRewards([padded(new Uint8Array(40).fill(0x77))]))).toEqual([]);
+      expect(indices(state.computeAttestationsRewards([padded(otherBranch.validators[1].pubkey)]))).toEqual([]);
+      // From Izar a BLS public key names no validator
+      expect(indices(state.computeAttestationsRewards([toHex(gloas.validators[1].pubkey)]))).toEqual([]);
+    } finally {
+      state.release();
+    }
+  });
+
   it("reports the XMSS verification of attestation signatures in stateTransition", async () => {
     const value = createIzarState();
     const blockSlot = value.slot + 1;
