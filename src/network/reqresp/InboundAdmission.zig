@@ -160,10 +160,12 @@ pub fn accept(self: *InboundAdmission, owner: *ReqResp, engine: *Engine, stream:
     if (ready.leftover.len > slot.receive.read.len) return error.InvalidHandoff;
     const request_sink = slot.receive.sink;
     assert(request_sink.len >= bounds.request_max);
-    // A responder rate-limits by withholding its response, never by closing the stream, so a
-    // request past the starts limiter waits in `.ready` for its start. One arriving behind a
-    // request still owed its start waits too, uncharged, so it cannot take the refill that one
-    // awaits. A connection retains its original accounting key even when its QUIC path changes.
+    // A responder rate-limits by withholding its response instead of answering with an error,
+    // so a request past the starts limiter waits in `.ready` for its start. The wait is bounded:
+    // after `Options.quota_timeout_ms` the request fails with `quota_timeout` and its stream is
+    // closed. One arriving behind a request still owed its start waits too, uncharged, so it
+    // cannot take the refill that one awaits. A connection retains its original accounting key
+    // even when its QUIC path changes.
     const source = self.sourceRow(stream.conn);
     const start_due: ?u64 = if (self.startsPending(owner.inbound, stream.conn))
         limiter.startAt(source, now.millis())

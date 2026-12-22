@@ -46,6 +46,8 @@ pub const Options = struct {
     request_fork: config.ForkSeq = .phase0,
     admission: Admission,
     host_timeout_ms: u64 = 60_000,
+    /// Longest a decoded request waits in `.ready` for its start, tokens or a serving entry.
+    /// It then fails with `quota_timeout` and its stream is closed.
     quota_timeout_ms: u64 = 60_000,
     work_per_pump_max: u16 = 32,
 
