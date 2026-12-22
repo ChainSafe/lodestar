@@ -672,7 +672,10 @@ pub const EpochCache = struct {
 
         const next_shuffling_rc = if (epoch_transition_cache.next_shuffling) |next_shuffling| blk: {
             break :blk next_shuffling.ref();
-        } else blk: {
+        } else if (state.forkSeq() == .izar)
+            // The epoch processing has fixed the attesting set of the epoch after the upcoming one
+            try initAttestingSetShufflingRc(self.allocator, io, state.castToFork(.izar), epoch_after_upcoming, false)
+        else blk: {
             const next_shuffling_active_indices = try self.allocator.alloc(u32, epoch_transition_cache.next_shuffling_active_indices.len);
             errdefer self.allocator.free(next_shuffling_active_indices);
 
