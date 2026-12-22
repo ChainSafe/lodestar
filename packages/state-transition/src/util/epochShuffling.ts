@@ -37,6 +37,10 @@ export type EpochShuffling = {
 
   /**
    * The active validator indices, shuffled into their committee
+   *
+   * From Izar the committees of the attesting set, slot-major: each committee is still a contiguous slice, but the
+   * slots differ in size, so their boundaries cannot be computed by proportional division of this list. Use
+   * `committees`.
    */
   shuffling: Uint32Array;
 

@@ -309,7 +309,8 @@ export class ShufflingCache {
    * fails, sets aggregate the participants instead.
    */
   private computeCommitteePubkeys(shuffling: EpochShuffling, decisionRoot: RootHex): void {
-    // Izar attestations carry XMSS signatures, and its committees are not slices of one shuffled list
+    // Izar attestations carry XMSS signatures, and the committee boundaries of Izar do not follow from proportional
+    // division of the shuffling, which `computeCommitteePubkeys` assumes
     if (shuffling.epoch >= this.izarForkEpoch) {
       return;
     }
