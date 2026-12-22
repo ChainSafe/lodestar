@@ -387,4 +387,19 @@ describe("ProposalPreferencesService", () => {
     expect(api.validator.submitProposerPreferences).toHaveBeenCalledOnce();
     expect(api.validator.submitBuilderPreferences).toHaveBeenCalledOnce();
   });
+
+  it("does not submit proposer preferences for the izar upgrade epoch", async () => {
+    const config = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1});
+    const store = await initValidatorStore(secretKeys, api, config, {defaultConfig: {}, proposerConfig: {}});
+    const signSpy = vi.spyOn(store, "signProposerPreferences");
+    const upgradeEpochSlot = SLOTS_PER_EPOCH + 2;
+    mockDuties(1, dependentRoot, [{slot: upgradeEpochSlot, validatorIndex: 0, pubkey: duties[0].pubkey}]);
+    startService(config, store);
+
+    await clock.tickSlotFns(SLOTS_PER_EPOCH, controller.signal);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
+
+    expect(signSpy).not.toHaveBeenCalled();
+    expect(api.validator.submitProposerPreferences).not.toHaveBeenCalled();
+  });
 });

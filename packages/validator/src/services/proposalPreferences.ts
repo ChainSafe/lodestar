@@ -1,7 +1,7 @@
 import {ApiClient, ApiError, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, gloas} from "@lodestar/types";
 import {fromHex, toHex, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -172,6 +172,8 @@ export class ProposalPreferencesService {
 
     for (const {duty, submission} of proposals) {
       if (submission.proposerSlots.has(duty.slot)) continue;
+      // No preferences are broadcast for the Izar upgrade epoch, its proposers are known only at its start
+      if (isIzarUpgradeEpoch(this.config, computeEpochAtSlot(duty.slot))) continue;
 
       try {
         const pubkeyHex = toPubkeyHex(duty.pubkey);
