@@ -2111,8 +2111,11 @@ export class BeaconChain implements IBeaconChain {
       const newProposalSlots: Slot[] = [];
       for (const [i, proposerIndex] of [...headState.currentProposers, ...headState.nextProposers].entries()) {
         const proposalSlot = startSlot + i;
+        // An Izar block packs neither SingleAttestationPool nor attestations of the pre-Izar subnets, and a head state
+        // before the Izar upgrade does not know the proposers that the upgrade redraws
         if (
           proposalSlot >= clockSlot &&
+          !isForkPostIzar(this.config.getForkName(proposalSlot)) &&
           this.beaconProposerCache.has(proposerIndex) &&
           this.proposerTracker.addProposal(proposalSlot)
         ) {
