@@ -5,6 +5,7 @@ import {BeaconStateView, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {BeaconChain} from "../../../src/chain/chain.js";
+import {RegenError, RegenErrorCode} from "../../../src/chain/regen/errors.js";
 import {RegenCaller} from "../../../src/chain/regen/interface.js";
 import {generateCachedState} from "../../utils/state.js";
 import {generateProtoBlock} from "../../utils/typeGenerator.js";
@@ -165,6 +166,31 @@ describe("BeaconChain getStateByStateRoot", () => {
     });
     expect(chain.db.stateArchive.getBinary).toHaveBeenCalledWith(GENESIS_SLOT);
     expect(chain.regen.getState).toHaveBeenCalledWith(genesisStateRoot, RegenCaller.restApi);
+  });
+
+  it.each([
+    ["the archived state", new Uint8Array([1, 2, 3])],
+    ["null if the state is not archived", null],
+  ])("returns %s for a root that is not in fork choice", async (_, archived) => {
+    const root = `0x${"cc".repeat(32)}`;
+    const {chain, getStateByStateRoot} = setup(checkpointState);
+    chain.regen.getState.mockRejectedValue(
+      new RegenError({code: RegenErrorCode.STATE_NOT_IN_FORKCHOICE, stateRoot: root})
+    );
+    chain.db.stateArchive.getBinaryByRoot.mockResolvedValue(archived);
+
+    expect(await getStateByStateRoot(root)).toEqual(
+      archived && {state: archived, executionOptimistic: false, finalized: true}
+    );
+    expect(chain.db.stateArchive.getBinaryByRoot).toHaveBeenCalledWith(fromHex(root));
+  });
+
+  it("rethrows other regen errors", async () => {
+    const {chain, getStateByStateRoot} = setup(checkpointState);
+    chain.regen.getState.mockRejectedValue(new RegenError({code: RegenErrorCode.NO_SEED_STATE}));
+
+    await expect(getStateByStateRoot(`0x${"cc".repeat(32)}`)).rejects.toThrow(RegenErrorCode.NO_SEED_STATE);
+    expect(chain.db.stateArchive.getBinaryByRoot).not.toHaveBeenCalled();
   });
 
   it("looks up the genesis block only once", async () => {
