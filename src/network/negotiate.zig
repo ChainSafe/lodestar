@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const time = @import("time.zig");
 const Engine = @import("quic/Engine.zig");
 const index_list = @import("index_list");
@@ -103,8 +104,7 @@ pub const Negotiator = struct {
         timeout_ms: u64 = negotiate_timeout_ms,
         role: Role = undefined,
         selected: ?u8 = null,
-        candidates: [candidates_max]Protocol = undefined,
-        candidates_len: u8 = 0,
+        candidates: BoundedArray(Protocol, candidates_max) = .{},
         candidate: u8 = 0,
         pending_result: Outcome.Result = undefined,
         /// The peer finished or reset its side, so it will send nothing more.
@@ -198,8 +198,8 @@ pub const Negotiator = struct {
         const negotiation = &self.negotiations[index];
         assert(negotiation.state == .free);
         const dialer = try multistream.Dialer.init(protocols[0].id);
-        @memcpy(negotiation.candidates[0..protocols.len], protocols);
-        negotiation.candidates_len = @intCast(protocols.len);
+        negotiation.candidates.clear();
+        negotiation.candidates.appendSlice(protocols);
         negotiation.candidate = 0;
         const hello = try dialer.initialWrite(&negotiation.out_buffer);
         const stream = try engine.openStream(conn);
@@ -372,7 +372,7 @@ pub const Negotiator = struct {
                 .stream = negotiation.stream,
                 .direction = direction(negotiation),
                 .protocol_index = switch (negotiation.role) {
-                    .dialer => negotiation.candidates[negotiation.candidate].index,
+                    .dialer => negotiation.candidates.constSlice()[negotiation.candidate].index,
                     .listener => negotiation.selected,
                 },
                 .result = negotiation.pending_result,
@@ -463,7 +463,7 @@ pub const Negotiator = struct {
                 switch (outcome.status) {
                     .accepted => return readyOutcome(negotiation),
                     .rejected => {
-                        if (!negotiation.fin_seen and negotiation.candidate + 1 < negotiation.candidates_len) {
+                        if (!negotiation.fin_seen and negotiation.candidate + 1 < negotiation.candidates.count) {
                             if (proposeNext(engine, negotiation, dialer)) |failed| return failed;
                             self.markReady(index);
                             return null;
@@ -558,10 +558,10 @@ pub const Negotiator = struct {
 
     /// Returns a failure when the next proposal cannot be encoded.
     fn proposeNext(engine: *Engine, negotiation: *Negotiation, dialer: *multistream.Dialer) ?Outcome {
-        assert(negotiation.candidate + 1 < negotiation.candidates_len);
+        assert(negotiation.candidate + 1 < negotiation.candidates.count);
         negotiation.candidate += 1;
         dialer.* = .{
-            .protocol = negotiation.candidates[negotiation.candidate].id,
+            .protocol = negotiation.candidates.constSlice()[negotiation.candidate].id,
             .header_seen = true,
         };
         const proposal = multistream.encodeMessage(dialer.protocol, &negotiation.out_buffer) catch

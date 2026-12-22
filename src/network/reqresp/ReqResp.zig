@@ -13,6 +13,7 @@
 //!   Undelivered events keep their payload borrows until delivery.
 const time = @import("../time.zig");
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const codec = @import("codec.zig");
 const constants = @import("constants.zig");
 const request_policy = @import("request_policy.zig");
@@ -165,8 +166,7 @@ request_fork: config.ForkSeq,
 last_pump_ms: u64 = 0,
 protocol_counters: [Protocol.count]metrics.ProtocolCounters = @splat(.{}),
 outgoing_error_reasons: [metrics.error_reason_count]u64 = @splat(0),
-forks: [64]ForkEntry = undefined,
-fork_count: u8 = 0,
+forks: BoundedArray(ForkEntry, 64) = .{},
 
 /// Occupied request slots and their undelivered events, inbound slots by phase, and serving
 /// resources held or retiring.
@@ -297,9 +297,8 @@ pub fn init(allocator: std.mem.Allocator, options: Options) InitError!ReqResp {
         .policy = policy,
         .admission = admission,
         .request_fork = options.request_fork,
-        .fork_count = @intCast(options.forks.len),
     };
-    @memcpy(result.forks[0..options.forks.len], options.forks);
+    result.forks.appendSlice(options.forks);
     return result;
 }
 
@@ -1055,7 +1054,7 @@ pub fn forkFor(
     self: *const ReqResp,
     digest: [constants.context_bytes_length]u8,
 ) ?config.ForkSeq {
-    for (self.forks[0..self.fork_count]) |entry| {
+    for (self.forks.constSlice()) |entry| {
         if (std.mem.eql(u8, &entry.digest, &digest)) return entry.fork;
     }
     return null;
