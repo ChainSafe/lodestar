@@ -91,12 +91,7 @@ pub fn processExecutionPayloadBid(
         }
 
         if (verify_signature) {
-            const is_valid = if (comptime fork.gte(.izar))
-                // TODO Izar: verify XMSS signatures
-                return error.XmssSignatureNotSupported
-            else
-                try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid);
-            if (!is_valid) {
+            if (!try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid)) {
                 try Diagnostics.fail(
                     diag,
                     error.InvalidBidSignature,
