@@ -133,12 +133,12 @@
             },
             .spec_test_minimal_sha256 = .{
                 .type = .string,
-                .default = "54a3df7b4cb2849a2d978d1ce2dda02ba9677d6ea6b1ec0ec0df45b0f3394d21",
+                .default = "2ddc91456765715d6f96b8ab4bb00c88f70396e1332293095f5847531fa7a26b",
                 .description = "SHA-256 of the pinned minimal.tar.gz.",
             },
             .spec_test_mainnet_sha256 = .{
                 .type = .string,
-                .default = "cfeef216c5e7a6cf65ceb4bfb8149f8344e02e70bbcd5031a21b74a4c922e3e7",
+                .default = "a64d0996c4e005316f88d58d7ae0de88475ee2030135f678504e4ed6c6a04094",
                 .description = "SHA-256 of the pinned mainnet.tar.gz.",
             },
             .spec_test_comptests_sha256 = .{
