@@ -34,7 +34,6 @@ pub const Pair = struct {
     client_accepted: u64 = 0,
     /// Datagrams delivered in either direction, including dropped ones.
     delivered: u64 = 0,
-    batch: Batch = undefined,
     client_stash: Stash = .{},
     server_stash: Stash = .{},
 
@@ -80,7 +79,7 @@ pub const Pair = struct {
     }
 
     pub fn sendOne(self: *Pair, engine: *Engine, conn: Engine.ConnectionHandle, out: []u8) ?[]u8 {
-        return (engine.sendOne(conn, self.now, out) orelse return null).bytes;
+        return (sendDatagram(engine, conn, self.now, out) orelse return null).bytes;
     }
 
     pub fn dial(self: *Pair) !Engine.ConnectionHandle {
@@ -134,58 +133,51 @@ pub const Pair = struct {
         // A rebinding changes the source the server sees, never the client's own address.
         const to_address = if (to == &self.client) client_address else self.server_local;
         const from_local = if (from == &self.client) client_address else self.server_local;
-        var remaining = from.dirtyCount();
+        var remaining = from.registry.dirtyCount();
         while (remaining > 0) : (remaining -= 1) {
-            const conn = from.nextDirty() orelse break;
+            const conn = from.registry.nextDirty() orelse break;
             var replies: [send_burst_max]struct { bytes: [constants.datagram_size_max]u8, len: usize, from: types.Address } = undefined;
             var reply_count: usize = 0;
-            var budget: u32 = 0;
-            var drained = false;
-            while (budget < send_burst_max) {
-                const count = self.batch.fill(from, conn, self.now);
-                budget += count;
-                moved = moved or count > 0;
-                for (self.batch.outgoing[0..count]) |sent| {
-                    std.debug.assert(sent.from.eql(from_local));
-                    const datagram = @constCast(sent.bytes);
-                    if (from == &self.client and self.first_initial_len == 0) {
-                        @memcpy(self.first_initial[0..datagram.len], datagram);
-                    }
-                    self.delivered += 1;
-                    if (drop) continue;
-                    if (self.drop_to_address) |blocked| if (sent.to.eql(blocked)) continue;
-                    var response: [constants.datagram_size_max]u8 = undefined;
-                    const outcome = to.receive(
-                        datagram,
-                        &from_address,
-                        &to_address,
-                        self.now,
-                        &response,
-                    );
-                    if (from == &self.client and self.first_initial_len == 0 and outcome == .accepted) {
-                        self.first_initial_len = datagram.len;
-                    }
-                    if (to == &self.client and outcome == .accepted) self.client_accepted += 1;
-                    if (outcome == .retry) {
-                        const reply = &replies[reply_count];
-                        reply.* = .{ .bytes = undefined, .len = outcome.retry.len, .from = sent.to };
-                        @memcpy(reply.bytes[0..outcome.retry.len], outcome.retry);
-                        reply_count += 1;
-                    }
+            var buffer: [constants.datagram_size_max]u8 = undefined;
+            var transmits = from.transmitIteratorFor(conn, send_burst_max);
+            while (transmits.next(self.now, &buffer)) |transmit| {
+                moved = true;
+                const sent = transmit.datagram;
+                std.debug.assert(sent.from.eql(from_local));
+                const datagram = @constCast(sent.bytes);
+                if (from == &self.client and self.first_initial_len == 0) {
+                    @memcpy(self.first_initial[0..datagram.len], datagram);
                 }
-                if (count < constants.send_batch_max) {
-                    drained = true;
-                    break;
+                self.delivered += 1;
+                if (drop) continue;
+                if (self.drop_to_address) |blocked| if (sent.to.eql(blocked)) continue;
+                var response: [constants.datagram_size_max]u8 = undefined;
+                const outcome = to.receive(
+                    datagram,
+                    &from_address,
+                    &to_address,
+                    self.now,
+                    &response,
+                );
+                if (from == &self.client and self.first_initial_len == 0 and outcome == .accepted) {
+                    self.first_initial_len = datagram.len;
+                }
+                if (to == &self.client and outcome == .accepted) self.client_accepted += 1;
+                if (outcome == .retry) {
+                    const reply = &replies[reply_count];
+                    reply.* = .{ .bytes = undefined, .len = outcome.retry.len, .from = sent.to };
+                    @memcpy(reply.bytes[0..outcome.retry.len], outcome.retry);
+                    reply_count += 1;
                 }
             }
-            from.finishBurst(conn, self.now, drained);
+            transmits.finish(self.now);
             // Replies re-dirty the sender after its burst ended, as a later turn would.
             for (replies[0..reply_count]) |*reply| {
                 var out: [constants.datagram_size_max]u8 = undefined;
                 _ = from.receive(reply.bytes[0..reply.len], &reply.from, &from_address, self.now, &out);
             }
         }
-        from.finishFlush(self.now);
+        from.checkInvariants(self.now);
         return moved;
     }
 
@@ -296,6 +288,13 @@ pub fn expectClosed(
     }
 }
 
+/// A send pass of at most one datagram on `conn`. The pass ends before this returns.
+pub fn sendDatagram(engine: *Engine, conn: Engine.ConnectionHandle, now: Now, out: []u8) ?Engine.OutgoingDatagram {
+    var transmits = engine.transmitIteratorFor(conn, 1);
+    defer transmits.finish(now);
+    return (transmits.next(now, out) orelse return null).datagram;
+}
+
 pub fn expectStreamClosed(event: Event, stream: Engine.StreamHandle) !?u64 {
     switch (event) {
         .stream_closed => |closed| {
@@ -305,16 +304,3 @@ pub fn expectStreamClosed(event: Event, stream: Engine.StreamHandle) !?u64 {
         else => return error.TestUnexpectedResult,
     }
 }
-
-pub const Batch = struct {
-    buffers: [constants.send_batch_max][constants.datagram_size_max]u8 = undefined,
-    outgoing: [constants.send_batch_max]Engine.OutgoingDatagram = undefined,
-
-    pub fn fill(self: *Batch, engine: *Engine, conn: Engine.ConnectionHandle, now: Now) u8 {
-        var count: u8 = 0;
-        while (count < self.outgoing.len) : (count += 1) {
-            self.outgoing[count] = engine.sendOne(conn, now, &self.buffers[count]) orelse break;
-        }
-        return count;
-    }
-};

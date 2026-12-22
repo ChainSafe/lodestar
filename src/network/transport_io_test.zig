@@ -323,7 +323,7 @@ test "transport rotates dirty connections under one aggregate send allowance" {
     var events: [8]Engine.Event = undefined;
     var served: [3]u16 = undefined;
     for (&served) |*index| {
-        index.* = node.transport.engine.nextDirty().?.index;
+        index.* = node.transport.engine.registry.nextDirty().?.index;
         const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
         try std.testing.expectEqual(@as(u32, 1), result.datagrams_sent);
         _ = try sink.receiveDatagram(std.testing.io, &receive_buffer, .{ .duration = .{ .raw = .fromMilliseconds(10), .clock = .awake } });
@@ -733,7 +733,7 @@ test "transport bursts one busy connection among many idle ones in one flush vis
     const stream = try spoke.engine.openStream(busy);
     var payload: [64 * 1024]u8 = @splat(0x42);
     try std.testing.expect(try spoke.engine.write(stream, &payload, false) > 0);
-    try std.testing.expectEqual(@as(usize, 1), spoke.engine.dirtyCount());
+    try std.testing.expectEqual(@as(usize, 1), spoke.engine.registry.dirtyCount());
     const visits = spoke.engine.visits;
     var result = Transport.Progress{ .now = try Now.read(std.testing.io) };
     try spoke.flush(std.testing.io, result.now, &result);
