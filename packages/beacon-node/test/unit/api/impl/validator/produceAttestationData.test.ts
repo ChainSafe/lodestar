@@ -34,14 +34,14 @@ describe("api - validator - produceAttestationData", () => {
     await expect(api.produceAttestationData({committeeIndex: 0, slot: 0})).rejects.toThrow("Node is syncing");
   });
 
-  it("Should throw error when node is stopped", async () => {
+  it("Should throw error when node is initializing", async () => {
     const currentSlot = 100000;
     vi.spyOn(modules.chain.clock, "currentSlot", "get").mockReturnValue(currentSlot);
-    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Stalled);
+    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Initializing);
 
     // Should not allow any call to validator API
     await expect(api.produceAttestationData({committeeIndex: 0, slot: 0})).rejects.toThrow(
-      "Node is syncing - waiting for peers"
+      "Node is syncing - waiting for peers after a restart"
     );
   });
 

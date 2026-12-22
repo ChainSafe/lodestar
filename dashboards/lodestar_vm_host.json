@@ -2872,12 +2872,15 @@
                 },
                 "3": {
                   "text": "Synced"
+                },
+                "4": {
+                  "text": "Initializing"
                 }
               },
               "type": "value"
             }
           ],
-          "max": 3,
+          "max": 4,
           "min": 0,
           "unit": "none"
         },

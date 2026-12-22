@@ -1,7 +1,7 @@
 import {Mock, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {ExecutionStatus} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
@@ -138,6 +138,26 @@ describe("beacon state api utils", () => {
     it("throws NodeIsSyncing for a regen-triggering slot while the node is behind and syncing", async () => {
       // notWhileSyncing runs before any regen, so a minimal clock/forkChoice/sync mock is enough
       await expect(getStateResponseWithRegen(syncingChain, sync, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(NodeIsSyncing);
+    });
+
+    it("throws NodeIsSyncing for a regen-triggering slot while the node is initializing", async () => {
+      const initializing = {state: SyncState.Initializing} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, initializing, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+        NodeIsSyncing
+      );
+    });
+
+    it("serves a regen-triggering slot while stalled within the block-root window only", async () => {
+      const stalled = {state: SyncState.Stalled} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, stalled, 5 * SLOTS_PER_EPOCH)).resolves.toBe(servedResponse);
+
+      const pastWindowChain = {
+        ...syncingChain,
+        clock: {currentSlot: SLOTS_PER_HISTORICAL_ROOT - SLOTS_PER_EPOCH},
+      } as IBeaconChain;
+      await expect(getStateResponseWithRegen(pastWindowChain, stalled, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+        NodeIsSyncing
+      );
     });
 
     it("serves head/finalized/justified/genesis while syncing (no regen wedge risk)", async () => {

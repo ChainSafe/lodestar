@@ -35,6 +35,7 @@ export class BeaconSync implements IBeaconSync {
   private readonly slotImportTolerance: Slot;
   /** The requested subscription state, set while a change is being applied */
   private pendingGossipSubscribed: boolean | undefined;
+  private hasBeenSynced: boolean;
 
   constructor(opts: SyncOptions, modules: SyncModules) {
     const {config, chain, db, metrics, network, logger} = modules;
@@ -47,6 +48,7 @@ export class BeaconSync implements IBeaconSync {
     this.rangeSync = new RangeSync(modules, opts);
     this.unknownBlockSync = new BlockInputSync(config, network, chain, logger, metrics, opts);
     this.slotImportTolerance = opts.slotImportTolerance ?? SLOTS_PER_EPOCH;
+    this.hasBeenSynced = opts.isSingleNode === true;
 
     // Subscribe to RangeSync completing a SyncChain and recompute sync state
     if (!opts.disableRangeSync) {
@@ -122,6 +124,7 @@ export class BeaconSync implements IBeaconSync {
       case SyncState.SyncingFinalized:
       case SyncState.SyncingHead:
       case SyncState.Stalled:
+      case SyncState.Initializing:
         return {
           headSlot: head.slot,
           syncDistance: currentSlot - head.slot,
@@ -177,7 +180,7 @@ export class BeaconSync implements IBeaconSync {
       case RangeSyncStatus.Head:
         return SyncState.SyncingHead;
       case RangeSyncStatus.Idle:
-        return SyncState.Stalled;
+        return this.hasBeenSynced ? SyncState.Stalled : SyncState.Initializing;
       default:
         throw new Error("Unreachable code");
     }
@@ -297,6 +300,7 @@ export class BeaconSync implements IBeaconSync {
 
     // We have become synced, subscribe to all the gossip core topics
     if (state === SyncState.Synced && this.chain.clock.currentEpoch >= MIN_EPOCH_TO_START_GOSSIP) {
+      this.hasBeenSynced = true;
       this.chain.forkChoice.resumeFastConfirmation();
 
       this.setGossipSubscription(true);

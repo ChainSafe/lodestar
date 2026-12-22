@@ -1,4 +1,4 @@
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import type {IBeaconChain} from "../../chain/index.js";
 import {SyncState} from "../../sync/index.js";
 import {ApiError, NodeIsSyncing} from "./errors.js";
@@ -19,10 +19,10 @@ import {ApiError, NodeIsSyncing} from "./errors.js";
 export const SYNC_TOLERANCE_EPOCHS = 1;
 
 /**
- * Reject any request while the node is syncing. Used by endpoints that must not serve while the
- * node is behind — validator duties, and beacon state lookups whose regen could otherwise walk
- * back past the block-root window (`SLOTS_PER_HISTORICAL_ROOT`) and wedge the node. Throws
- * {@link NodeIsSyncing} (503).
+ * Reject any request while the node is syncing or initializing. Used by validator duties and by beacon state
+ * lookups whose regen could otherwise walk past the block-root window (`SLOTS_PER_HISTORICAL_ROOT`) and wedge the
+ * node. A stalled node (network halt) keeps serving within that window so attached validators can restart the chain.
+ * Throws {@link NodeIsSyncing} (503).
  */
 export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void {
   // Consider node synced before or close to genesis
@@ -45,8 +45,19 @@ export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void
     case SyncState.Synced:
       return;
 
-    case SyncState.Stalled:
-      throw new NodeIsSyncing("waiting for peers");
+    case SyncState.Stalled: {
+      const currentSlot = chain.clock.currentSlot;
+      const headSlot = chain.forkChoice.getHead().slot;
+      // Regen also reads block roots of epoch starts before the head block (checkpoint state persistence)
+      if (currentSlot - headSlot >= SLOTS_PER_HISTORICAL_ROOT - SLOTS_PER_EPOCH) {
+        throw new NodeIsSyncing(`headSlot ${headSlot} currentSlot ${currentSlot}`);
+      }
+
+      return;
+    }
+
+    case SyncState.Initializing:
+      throw new NodeIsSyncing("waiting for peers after a restart");
   }
 }
 

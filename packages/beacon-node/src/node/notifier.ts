@@ -115,6 +115,11 @@ export async function runNodeNotifier(modules: NodeNotifierModules): Promise<voi
         }
 
         case SyncState.Stalled: {
+          nodeState = ["Stalled", peersRow, clockSlotRow, headRow, ...executionInfo, finalizedCheckpointRow];
+          break;
+        }
+
+        case SyncState.Initializing: {
           // Searching peers - peers - head - finalized - clock
           nodeState = ["Searching peers", peersRow, clockSlotRow, headRow, ...executionInfo, finalizedCheckpointRow];
         }

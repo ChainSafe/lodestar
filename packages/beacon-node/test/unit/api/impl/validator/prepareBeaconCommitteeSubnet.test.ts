@@ -37,14 +37,14 @@ describe("api/validator - prepareBeaconCommitteeSubnet", () => {
   });
 
   it("tracks the subscribing validators while syncing", async () => {
-    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Stalled);
+    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Initializing);
     vi.spyOn(modules.chain.clock, "currentSlot", "get").mockReturnValue(5 * SLOTS_PER_EPOCH);
 
     await expect(
       api.prepareBeaconCommitteeSubnet({
         subscriptions: [{committeesAtSlot: 2, committeeIndex: 1, slot: 160, isAggregator: false, validatorIndex: 7}],
       })
-    ).rejects.toThrow("waiting for peers");
+    ).rejects.toThrow("waiting for peers after a restart");
 
     expect(modules.chain.updateAttachedValidators).toHaveBeenCalledExactlyOnceWith(5, [7]);
     expect(modules.network.prepareBeaconCommitteeSubnets).not.toHaveBeenCalled();

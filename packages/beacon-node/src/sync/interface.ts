@@ -30,6 +30,8 @@ export enum SyncState {
   SyncingHead = "SyncingHead",
   /** The node is up to date with all known peers */
   Synced = "Synced",
+  /** Range sync is idle and the node has not been synced since startup, so it does not know where the network is */
+  Initializing = "Initializing",
 }
 
 /** Map a SyncState to an integer for rendering in Grafana */
@@ -38,6 +40,7 @@ export const syncStateMetric: {[K in SyncState]: number} = {
   [SyncState.SyncingFinalized]: 1,
   [SyncState.SyncingHead]: 2,
   [SyncState.Synced]: 3,
+  [SyncState.Initializing]: 4,
 };
 
 export type SlotRange = {
