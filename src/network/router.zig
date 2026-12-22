@@ -17,7 +17,6 @@ pub const Router = struct {
     /// ReleaseSafe does not fill it every turn.
     raw_outcomes: [outcomes_per_pump]Negotiator.Outcome = undefined,
 
-    pub const Kind = @import("protocol.zig").Kind;
     pub const Protocol = @import("protocol.zig").Protocol;
     pub const outcomes_per_pump: usize = 16;
 

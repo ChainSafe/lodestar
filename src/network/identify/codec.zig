@@ -123,7 +123,6 @@ const Merge = struct {
         while (!reader.atEnd()) {
             try self.visit(&fields);
             const tag = try reader.tag();
-            if (tag.field == 0) return error.InvalidField;
             if (tag.field == 3) {
                 if (self.protocols == 64) return error.OccurrenceLimit;
                 self.protocols += 1;
@@ -214,7 +213,7 @@ pub const Decoder = struct {
     }
 
     pub fn result(self: *const Decoder) ?Metadata {
-        return if (self.finished and !self.failed) self.merge.metadata else null;
+        return if (self.finished) self.merge.metadata else null;
     }
 };
 

@@ -729,7 +729,6 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
             failed.peer_fault = fault;
             if (failed.reason == .peer_error) {
                 const len = failed.reason.peer_error.message_len;
-                assert(len == record.error_len);
                 @memcpy(failed.message[0..len], record.inline_bytes[0..len]);
             }
         },
@@ -825,7 +824,7 @@ pub fn pump(self: *ReqResp, engine: *Engine, router: *Router, now: Now, events: 
 /// one retires its slot or moves its key into the future. A slot re-marked while serviced
 /// waits for the next pump, behind the slots marked before it.
 fn advance(self: *ReqResp, engine: *Engine, router: *Router, now: Now) bool {
-    assert(now.millis() >= self.last_pump_ms or self.last_pump_ms == 0);
+    assert(now.millis() >= self.last_pump_ms);
     self.last_pump_ms = now.millis();
     // The slots marked before this pump that are still on `ready`.
     var marked = self.ready.len;

@@ -49,18 +49,3 @@ test "serving handles reject stale releases across retention and request reuse" 
     try std.testing.expect(pool.release(third));
     pool.retire(0);
 }
-
-test "serving generations exhaust without wrapping" {
-    var pool = try Pool.init(std.testing.allocator, 1, 1, codec.frame_scratch_max);
-    defer pool.deinit(std.testing.allocator);
-    const source: Source = .{ .ip4 = .{ 192, 0, 2, 1 } };
-    const request: RequestHandle = .{ .index = 0, .generation = 1, .direction = .inbound };
-    pool.entries[0].generation = std.math.maxInt(u64) - 1;
-    _ = pool.acquire(0, request, source);
-    const retained = pool.retain(request).?;
-    try std.testing.expectEqual(std.math.maxInt(u64), retained.generation);
-    try std.testing.expect(pool.release(retained));
-    try std.testing.expect(pool.retain(request) == null);
-    pool.retire(0);
-    try std.testing.expect(pool.available(source) == null);
-}

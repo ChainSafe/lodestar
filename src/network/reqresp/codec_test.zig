@@ -1,6 +1,6 @@
 const std = @import("std");
 const protocol = @import("protocol.zig");
-const RequestIO = @import("RequestIO.zig");
+const Negotiator = @import("../negotiate.zig").Negotiator;
 const codec = @import("codec.zig");
 
 const Decoder = codec.Decoder;
@@ -268,7 +268,7 @@ test "codec compact control buffers decode successful and maximum error payloads
     for ([_]usize{ 8, 16, 17, 25, 84, 92, codec.error_message_max }) |length| {
         const is_error = length == codec.error_message_max;
         const bytes = try codec.encodeChunk(if (is_error) 1 else 0, null, payload[0..length], &encoded);
-        for ([_]usize{ 1, 7, RequestIO.control_read_buffer_length }) |piece| {
+        for ([_]usize{ 1, 7, Negotiator.inbox_capacity }) |piece| {
             var decoder = Decoder.initResponse(.{ .min = 8, .max = sink.len }, false, &sink, &scratch);
             try std.testing.expectEqualSlices(u8, payload[0..length], try decodeAll(&decoder, bytes, piece));
             try std.testing.expectEqual(is_error, decoder.isError());
