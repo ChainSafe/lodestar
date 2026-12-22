@@ -5,8 +5,9 @@
 # Scenarios: responder refresh swarm restart dual. Default: all, each with fresh nodes.
 # DISCV5_SIGP_FLAGS=--lighthouse runs the sigp nodes with Lighthouse's discovery settings.
 #
-# Linux only: every node gets its own loopback /24, because the Zig node's WHOAREYOU, handshake
-# and record quotas are per source IP and sigp's ip_limit is per /24. `dual` also needs ::1.
+# Linux only: every node gets its own loopback /24, because the Zig node rate-limits WHOAREYOU
+# challenges per source IP and limits routing-table entries per /24, and sigp's ip_limit is per
+# /24. `dual` also needs ::1.
 # Nothing here sleeps for an outcome. Every wait is for a log line or a command answer, with a
 # limit far above the time the step needs, so a slow machine changes the duration, not a verdict.
 set -euo pipefail
@@ -349,8 +350,8 @@ scenario_swarm() {
 scenario_restart() {
   local spec="b,$key_b,127.0.3.1:39003"
 
-  # Without a bootnode the node contacts a verified peer again only after 5 minutes, so each
-  # recovery below starts from sigp.
+  # Without a bootnode the node does not run lookups and only slow-revalidates a verified peer (up to
+  # 9 s), so each immediate restart-and-ping recovery below starts from sigp.
   start_zig 127.0.0.1
   start_sigp restarted "$spec"
   check "sigp PING answered" answered restarted b ping "$zig_enr"

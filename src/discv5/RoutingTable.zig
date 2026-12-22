@@ -185,7 +185,7 @@ pub fn upsertVerified(
 }
 
 // `record` must have a verified signature and `peer` must have authenticated from an address in
-// it. An update whose new address has no quota left changes nothing, as in geth:
+// it. An update whose new address has no quota left is a noop, as in geth:
 // https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table.go#L692-L698
 fn upsert(
     self: *RoutingTable,
@@ -356,14 +356,15 @@ fn refreshNode(
 ) Error!void {
     const updated = record.sequence > node.record.sequence;
     const retained = if (updated) record else &node.record;
-    // Signed revisions govern membership; authenticated traffic selects the live endpoint.
-    // A request from another listed address says nothing about the verified one, so only a
-    // response or a revision that drops it moves a verified node.
+    // Only move to an address listed in the latest ENR. For a dual-stack peer that is already
+    // verified, an inbound request from its other ENR address shouldn't displace the verified
+    // endpoint and drop its liveness; only a response from the new address or a newer ENR that
+    // removes the old one moves it.
     const anchored = !responded and node.last_verified_ms != null and recordHasAddress(retained, node.peer.address);
     if (!anchored and recordHasAddress(retained, peer.address) and !node.peer.address.eql(peer.address)) {
         try self.requireAddressCapacity(bucket_index, peer.address, &peer.node_id);
         node.peer = peer.*;
-        // Liveness belongs to the endpoint that answered; a move must earn it again.
+        // If moved, the node must be re-verified for liveness
         node.last_verified_ms = null;
         node.list = .fast;
     }
