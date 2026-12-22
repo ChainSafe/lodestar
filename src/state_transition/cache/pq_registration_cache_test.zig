@@ -5,7 +5,7 @@ const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
 const PqPubkey = @import("consensus_types").primitive.PQPubkey.Type;
 
 fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: PqPubkey) ![]u64 {
-    var out: std.ArrayListUnmanaged(u64) = .empty;
+    var out: std.ArrayList(u64) = .empty;
     errdefer out.deinit(std.testing.allocator);
     try registrants.getRegistrantsUnlocked(std.testing.allocator, pq_pubkey, &out);
     return out.toOwnedSlice(std.testing.allocator);

@@ -45,7 +45,7 @@ test "Gloas builder bid signature is checked only when verify_signature is set" 
     var buffer: [128]u8 = undefined;
     try std.testing.expectEqualStrings(
         std.fmt.comptimePrint("InvalidBidSignature builder_index=0 slot={d}", .{3 * preset.SLOTS_PER_EPOCH}),
-        try std.fmt.bufPrint(&buffer, "{f}", .{&diag.detail.?}),
+        try std.mem.print(&buffer, "{f}", .{&diag.detail.?}),
     );
 
     try processExecutionPayloadBid(.gloas, &config, cache, state, &signed_bid, false, null);

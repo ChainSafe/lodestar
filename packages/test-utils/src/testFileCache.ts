@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {ChainForkConfig, createChainForkConfig} from "@lodestar/config";
 import {NetworkName, networksChainConfig} from "@lodestar/config/networks";
-import {fetch} from "@lodestar/utils";
+import {fetch, isFetchError, retry} from "@lodestar/utils";
 
 /**
  * Full link example:
@@ -74,17 +74,33 @@ export async function getNetworkCachedBlockBytes(
 
 async function downloadTestFile(fileId: string): Promise<Uint8Array> {
   const fileUrl = `${TEST_FILES_BASE_URL}/${fileId}`;
-  console.log(`Downloading file ${fileUrl}`);
+  console.log("Downloading file", {fileUrl});
 
+  const signal = AbortSignal.timeout(4 * 60 * 1000);
   try {
-    const res = await fetch(fileUrl, {signal: AbortSignal.timeout(4 * 60 * 1000)});
-    if (!res.ok) {
-      throw new Error(`Error downloading ${fileUrl}: ${res.status} ${res.statusText}`);
+    return await retry(
+      async () => {
+        const res = await fetch(fileUrl, {signal});
+        if (!res.ok) {
+          throw new Error(`${res.status} ${res.statusText}`);
+        }
+        return new Uint8Array(await res.arrayBuffer());
+      },
+      {
+        retries: 2,
+        retryDelay: 1000,
+        signal,
+        shouldRetry: () => !signal.aborted,
+        onRetry: (e, attempt) => {
+          console.log("Retrying download", {fileUrl, attempt, reason: e.message});
+        },
+      }
+    );
+  } catch (cause) {
+    if (isFetchError(cause)) {
+      throw cause;
     }
-    return new Uint8Array(await res.arrayBuffer());
-  } catch (e) {
-    const error = e as Error;
-    error.message = `Error downloading ${fileUrl}: ${error.message}`;
-    throw error;
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`Error downloading ${fileUrl}: ${reason}`, {cause});
   }
 }
