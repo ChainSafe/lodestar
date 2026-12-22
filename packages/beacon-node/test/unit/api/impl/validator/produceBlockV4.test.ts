@@ -134,6 +134,9 @@ describe("api/validator - produceBlockV4", () => {
     });
 
     expect(modules.chain.builderCircuitBreaker.updateBans).toHaveBeenCalledWith(slot);
+    expect(modules.chain.builderCircuitBreaker.updateBans.mock.invocationCallOrder[0]).toBeLessThan(
+      modules.chain.executionPayloadBidPool.getBestBid.mock.invocationCallOrder[0]
+    );
     const isEligible = modules.chain.executionPayloadBidPool.getBestBid.mock.calls[0][3];
     expect(isEligible?.(42)).toBe(false);
     expect(isEligible?.(7)).toBe(true);

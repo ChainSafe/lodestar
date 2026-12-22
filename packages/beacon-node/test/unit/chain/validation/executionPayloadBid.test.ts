@@ -212,7 +212,7 @@ describe("validateGossipExecutionPayloadBid", () => {
   it("ignores a bid from a banned builder before checking it against the best bid", async () => {
     chain.builderCircuitBreaker.isBuilderBanned.mockReturnValue(true);
     chain.seenExecutionPayloadBids.add(2, 1, toRootHex(parentBlockHash), toRootHex(parentBlockRoot), 1, 100);
-    signedBid.message.value = 200;
+    signedBid.message.value = 100;
     await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
       type: {code: ExecutionPayloadBidErrorCode.BUILDER_BANNED},
     });
