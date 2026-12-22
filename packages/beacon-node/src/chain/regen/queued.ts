@@ -133,10 +133,10 @@ export class QueuedStateRegenerator implements IStateRegenerator {
   }
 
   /**
-   * Get state closest to head
+   * Get state closest to head: its checkpoint state of the latest epoch up to `maxEpoch`, else its post state
    */
-  getClosestHeadState(head: ProtoBlock): IBeaconStateView | null {
-    return this.checkpointStateCache.getLatest(head.blockRoot, Infinity) || this.blockStateCache.get(head.stateRoot);
+  getClosestHeadState(head: ProtoBlock, maxEpoch = Infinity): IBeaconStateView | null {
+    return this.checkpointStateCache.getLatest(head.blockRoot, maxEpoch) || this.blockStateCache.get(head.stateRoot);
   }
 
   onCheckpoint(finalizedEpoch: Epoch, justifiedEpoch: Epoch, headStateRoot: RootHex): void {

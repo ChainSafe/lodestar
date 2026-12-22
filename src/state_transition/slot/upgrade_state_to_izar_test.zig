@@ -16,6 +16,8 @@ const calculateShufflingDecisionRoot = @import("../utils/epoch_shuffling.zig").c
 const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
 const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegisteredByOther;
 const izar = @import("../utils/izar.zig");
+const preregistration = @import("../utils/preregistration.zig");
+const processDepositRequestIzar = @import("../block/process_deposit_request.zig").processDepositRequestIzar;
 const processSetSweepThresholdRequest = @import("../block/process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 
 const io = std.testing.io;
@@ -292,6 +294,8 @@ test "the shuffling of the Izar upgrade epoch is decided by the last block befor
     var root: [32]u8 = undefined;
     try block_roots.getValue(last_before_upgrade, &root);
     try std.testing.expectEqualSlices(u8, &root, &epoch_cache.current_decision_root);
+    // The epoch after the upgrade has the same decision block, as usual one epoch ahead
+    try std.testing.expectEqualSlices(u8, &root, &epoch_cache.next_decision_root);
 
     const upgrade_decision: [32]u8 = @splat(0x11);
     const earlier_decision: [32]u8 = @splat(0x22);
@@ -658,6 +662,47 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     try std.testing.expectEqual(1, try postponed.length());
 
     try processSlots(fixture.allocator, io, fixture.cached, next_slot + preset.SLOTS_PER_EPOCH, null, null);
+}
+
+test "Izar deposit requests honor the preregistration of their key" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    const allocator = std.testing.allocator;
+    const state = fixture.cached.state.castToFork(.izar);
+
+    const new_pq_data = pqData(999);
+    const pubkey = izar.padXmssPubkey(new_pq_data[0..40]);
+    const credentials = [_]u8{ c.COMPOUNDING_WITHDRAWAL_PREFIX, 64, 0 } ++ @as([29]u8, @splat(0x55));
+    const xmss_pubkey = izar.computeDepositPubkey(&pubkey, &credentials);
+    try preregistration.append(.validator, state, &.{
+        .pubkey = xmss_pubkey,
+        .withdrawal_credentials = credentials,
+        .vrf_root = new_pq_data[40..80].*,
+        .expiry_epoch = upgrade_epoch + 10,
+    });
+    var signature: [96]u8 = @splat(0);
+    signature[0..40].* = new_pq_data[40..80].*;
+    var pending_deposits = try state.pendingDeposits();
+    const pending_count = try pending_deposits.length();
+
+    // Other credentials or another VRF root than preregistered: ignored, the preregistration stays
+    var other_credentials = credentials;
+    other_credentials[31] = 0x66;
+    var other_signature = signature;
+    other_signature[0] ^= 1;
+    try processDepositRequestIzar(allocator, state, &.{ .pubkey = pubkey, .withdrawal_credentials = other_credentials, .amount = 32 * eth, .signature = signature, .index = 0 });
+    try processDepositRequestIzar(allocator, state, &.{ .pubkey = pubkey, .withdrawal_credentials = credentials, .amount = 32 * eth, .signature = other_signature, .index = 1 });
+    pending_deposits = try state.pendingDeposits();
+    try std.testing.expectEqual(pending_count, try pending_deposits.length());
+    try std.testing.expect(try preregistration.find(.validator, state, &xmss_pubkey) != null);
+
+    // The preregistered credentials and VRF root: pending, and the preregistration is consumed
+    try processDepositRequestIzar(allocator, state, &.{ .pubkey = pubkey, .withdrawal_credentials = credentials, .amount = 32 * eth, .signature = signature, .index = 2 });
+    pending_deposits = try state.pendingDeposits();
+    try std.testing.expectEqual(pending_count + 1, try pending_deposits.length());
+    try std.testing.expect(try preregistration.find(.validator, state, &xmss_pubkey) == null);
 }
 
 test "Izar upgrade computes the duties of the upgrade epoch and the next for the validators that are left" {
