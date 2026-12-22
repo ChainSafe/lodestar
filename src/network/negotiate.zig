@@ -449,9 +449,10 @@ pub const Negotiator = struct {
             return null;
         }
         if (negotiation.selected != null) return readyOutcome(negotiation);
-        if (negotiation.inbox.free() == 0) return fail(engine, negotiation, .overflow);
-        const read = negotiation.inbox.fill(engine, negotiation.stream) catch |err|
-            return failStream(engine, negotiation, err);
+        const read = negotiation.inbox.fill(engine, negotiation.stream) catch |err| switch (err) {
+            error.Overflow => return fail(engine, negotiation, .overflow),
+            else => |e| return failStream(engine, negotiation, e),
+        };
         if (negotiation.inbox.len == 0 and !read.fin) return null;
         if (read.fin) negotiation.fin_seen = true;
         var again = read.len > 0;
