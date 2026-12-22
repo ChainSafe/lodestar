@@ -483,15 +483,6 @@ pub fn eventsPending(self: *const Engine) bool {
     return self.registry.eventsPending();
 }
 
-/// First connection that may have output. O(1).
-pub fn nextDirty(self: *const Engine) ?ConnectionHandle {
-    return self.registry.nextDirty();
-}
-
-pub fn dirtyCount(self: *const Engine) usize {
-    return self.registry.dirtyCount();
-}
-
 /// A flush left connections with output. O(1).
 pub fn backlog(self: *const Engine) bool {
     return self.registry.dirtyCount() > 0;
@@ -639,7 +630,7 @@ pub fn advance(self: *Engine, now: Now) void {
 }
 
 /// Sends one datagram from the connection, or returns null when quiche has nothing to send.
-pub fn sendOne(self: *Engine, conn: ConnectionHandle, now: Now, out: []u8) ?OutgoingDatagram {
+fn sendOne(self: *Engine, conn: ConnectionHandle, now: Now, out: []u8) ?OutgoingDatagram {
     const slot = self.registry.getSendable(conn) orelse return null;
     const datagram = slot.send(now.millis(), out) catch {
         self.refresh(slot);
@@ -658,7 +649,7 @@ pub fn sendOne(self: *Engine, conn: ConnectionHandle, now: Now, out: []u8) ?Outg
 /// Ends one burst of sendOne calls: refreshes the timer key, then removes a drained
 /// connection from dirty or moves an undrained one to its tail. The key adds quiche's
 /// remaining time to `now`, so a live clock is read after the burst.
-pub fn finishBurst(self: *Engine, conn: ConnectionHandle, now: Now, drained: bool) void {
+fn finishBurst(self: *Engine, conn: ConnectionHandle, now: Now, drained: bool) void {
     self.visits.flush +|= 1;
     const slot = self.registry.requeueDirty(conn, drained);
     self.rekey(slot, now);
@@ -744,7 +735,7 @@ pub const TransmitIterator = struct {
 };
 
 /// Ends a turn's flush pass. Test builds check the engine invariants here.
-pub fn finishFlush(self: *Engine, now: Now) void {
+fn finishFlush(self: *Engine, now: Now) void {
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkInvariants(now);
 }
 

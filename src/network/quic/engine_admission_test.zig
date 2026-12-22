@@ -36,12 +36,12 @@ fn admitSource(server: *Engine, client: *Engine, source: *const types.Address) !
     const handle = try client.dial(&destination, source, server.tls.local_peer_id, admission_now);
     var packet: [constants.datagram_size_max]u8 = undefined;
     var response: [constants.datagram_size_max]u8 = undefined;
-    const initial = client.sendOne(handle, admission_now, &packet) orelse return error.TestUnexpectedResult;
+    const initial = support.sendDatagram(client, handle, admission_now, &packet) orelse return error.TestUnexpectedResult;
     const retry = server.receive(initial.bytes, source, &destination, admission_now, &response);
     try std.testing.expect(retry == .retry);
     const received = client.receive(retry.retry, &destination, source, admission_now, &packet);
     try std.testing.expect(received == .accepted);
-    const validated = client.sendOne(handle, admission_now, &packet) orelse return error.TestUnexpectedResult;
+    const validated = support.sendDatagram(client, handle, admission_now, &packet) orelse return error.TestUnexpectedResult;
     const admitted = server.receive(validated.bytes, source, &destination, admission_now, &response);
     try std.testing.expect(admitted == .accepted);
     return admitted.accepted;
@@ -65,7 +65,7 @@ fn expectSourceAdmission(first: *const types.Address, candidate: *const types.Ad
     const handle = try candidate_client.dial(&destination, candidate, server.tls.local_peer_id, admission_now);
     var packet: [constants.datagram_size_max]u8 = undefined;
     var response: [constants.datagram_size_max]u8 = undefined;
-    const initial = candidate_client.sendOne(handle, admission_now, &packet) orelse return error.TestUnexpectedResult;
+    const initial = support.sendDatagram(&candidate_client, handle, admission_now, &packet) orelse return error.TestUnexpectedResult;
     const random_before = server.csprng;
     const outcome = server.receive(initial.bytes, candidate, &destination, admission_now, &response);
     try std.testing.expectEqualDeep(before, server.resourceSnapshot());
@@ -541,7 +541,7 @@ test "engine outgoing descriptor preserves native monotonic pacing timestamp" {
     const before = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
     const handle = try pair.dial();
     var bytes: [constants.datagram_size_max]u8 = undefined;
-    const sent = pair.client.sendOne(handle, pair.now, &bytes).?;
+    const sent = support.sendDatagram(&pair.client, handle, pair.now, &bytes).?;
     const after = std.Io.Clock.awake.now(std.testing.io).nanoseconds;
     try std.testing.expect(sent.bytes.len > 0);
     try std.testing.expect(sent.transmit_at_ns >= before);
@@ -630,7 +630,7 @@ test "engine prefix admission leaves handshake room for an unrelated network" {
     const handle = try second_client.dial(&server_address, &neighbor, server.tls.local_peer_id, admission_now);
     var packet: [constants.datagram_size_max]u8 = undefined;
     var response: [constants.datagram_size_max]u8 = undefined;
-    const initial = second_client.sendOne(handle, admission_now, &packet).?;
+    const initial = support.sendDatagram(&second_client, handle, admission_now, &packet).?;
     try std.testing.expect(server.receive(initial.bytes, &neighbor, &server_address, admission_now, &response) == .dropped);
     neighbor.ip4.octets[2] +%= 1;
     try std.testing.expect(server.receive(initial.bytes, &neighbor, &server_address, admission_now, &response) == .retry);

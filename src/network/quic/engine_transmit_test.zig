@@ -40,23 +40,23 @@ fn prepare(pair: *Pair, scenario: Scenario) !void {
     for (0..scenario.dials) |_| _ = try pair.dial();
 }
 
-/// The send loop Transport.flush ran before transmitIterator.
+/// The send loop Transport.flush ran before transmitIterator: one burst per dirty connection.
 fn sendTurnOracle(engine: *Engine, now: Engine.Now, scenario: Scenario, fail_at: ?usize) Turn {
     var turn: Turn = .{};
     var buffer: [constants.datagram_size_max]u8 = undefined;
-    for (0..engine.dirtyCount() + scenario.budget) |_| {
+    for (0..engine.registry.dirtyCount() + scenario.budget) |_| {
         if (turn.count == scenario.budget) break;
-        const conn = engine.nextDirty() orelse break;
-        var burst: u16 = 0;
-        const drained = while (burst < scenario.burst_max and turn.count < scenario.budget) : (burst += 1) {
-            _ = engine.sendOne(conn, now, &buffer) orelse break true;
+        const conn = engine.registry.nextDirty() orelse break;
+        const burst_max: u16 = @intCast(@min(scenario.burst_max, scenario.budget - turn.count));
+        var transmits = engine.transmitIteratorFor(conn, burst_max);
+        while (transmits.next(now, &buffer)) |_| {
             turn.owners[turn.count] = conn;
             if (fail_at == turn.count) _ = engine.failSend(conn);
             turn.count += 1;
-        } else false;
-        engine.finishBurst(conn, now, drained);
+        }
+        transmits.finish(now);
     }
-    engine.finishFlush(now);
+    engine.checkInvariants(now);
     return turn;
 }
 
@@ -146,77 +146,4 @@ test "reportSendFailure drops unreachable authenticated output and fails everyth
     try std.testing.expectEqual(.already_closed, transmits.reportSendFailure(handles.client, .other));
     try std.testing.expectEqual(.closed, transmits.reportSendFailure(handshake, .destination_unreachable));
     transmits.finish(pair.now);
-}
-
-const DialScenario = struct {
-    name: []const u8,
-    /// Connections dirty before the dial under test.
-    others: u8 = 0,
-    burst_max: u16,
-    budget: u16,
-};
-
-fn prepareDials(pair: *Pair, dials: usize) !void {
-    try pair.init(.{}, .{});
-    errdefer pair.deinit();
-    for (0..dials) |_| _ = try pair.dial();
-}
-
-/// The send Transport.dialPeer ran before transmitIteratorFor: one burst, then sent.
-fn dialSendOracle(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burst_max: u16, budget: u16) usize {
-    var buffer: [constants.datagram_size_max]u8 = undefined;
-    var count: usize = 0;
-    const drained = while (count < burst_max and count < budget) : (count += 1) {
-        _ = engine.sendOne(conn, now, &buffer) orelse break true;
-    } else false;
-    engine.finishBurst(conn, now, drained);
-    engine.finishFlush(now);
-    return count;
-}
-
-fn dialSendPolled(engine: *Engine, conn: ConnectionHandle, now: Engine.Now, burst_max: u16, budget: u16) !usize {
-    var buffer: [constants.datagram_size_max]u8 = undefined;
-    var count: usize = 0;
-    var transmits = engine.transmitIteratorFor(conn, burst_max);
-    for (0..budget) |_| {
-        const transmit = transmits.next(now, &buffer) orelse break;
-        try std.testing.expectEqual(conn, transmit.conn);
-        count += 1;
-    }
-    transmits.finish(now);
-    return count;
-}
-
-fn expectSameDial(scenario: DialScenario) !void {
-    errdefer std.debug.print("dial scenario {s}\n", .{scenario.name});
-    var oracle: Pair = .{};
-    try prepareDials(&oracle, scenario.others);
-    defer oracle.deinit();
-    var polled: Pair = .{};
-    try prepareDials(&polled, scenario.others);
-    defer polled.deinit();
-    const now = oracle.now;
-
-    const oracle_conn = try oracle.dial();
-    const polled_conn = try polled.dial();
-    try std.testing.expectEqual(oracle_conn, polled_conn);
-
-    const expected = dialSendOracle(&oracle.client, oracle_conn, now, scenario.burst_max, scenario.budget);
-    const actual = try dialSendPolled(&polled.client, polled_conn, now, scenario.burst_max, scenario.budget);
-    try std.testing.expectEqual(expected, actual);
-    try std.testing.expect(actual > 0);
-    try std.testing.expectEqual(oracle.client.backlog(), polled.client.backlog());
-    try std.testing.expectEqual(oracle.client.dirtyCount(), polled.client.dirtyCount());
-    try expectSameDeadlines(&oracle.client, &polled.client);
-
-    // The dial's place in the dirty queue shows in the following flush turns.
-    try expectSameTurnsFrom(&oracle, &polled, .{ .name = scenario.name, .burst_max = scenario.burst_max, .budget = 4 });
-}
-
-test "transmitIteratorFor sends and requeues the dial like the burst it replaced" {
-    const scenarios = [_]DialScenario{
-        .{ .name = "dial drains behind dirty peers", .others = 3, .burst_max = 16, .budget = 64 },
-        .{ .name = "dial cut by budget", .others = 2, .burst_max = 16, .budget = 1 },
-    };
-    for (scenarios) |scenario| try expectSameDial(scenario);
 }

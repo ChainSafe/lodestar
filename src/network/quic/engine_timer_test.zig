@@ -96,7 +96,7 @@ test "engine timer invariants tolerate time passing after scheduling" {
     const scheduled = pair.client.nextDeadlineNs().?;
 
     try std.Io.sleep(std.testing.io, .fromMilliseconds(400), .awake);
-    pair.client.finishFlush(pair.now);
+    pair.client.checkInvariants(pair.now);
     try std.testing.expectEqual(scheduled, pair.client.nextDeadlineNs());
 }
 
