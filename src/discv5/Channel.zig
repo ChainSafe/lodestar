@@ -39,7 +39,7 @@ pub const Sealed = struct {
 pub const Authenticated = struct {
     peer: types.Endpoint,
     nonce: [constants.nonce_size]u8,
-    /// Borrows scratch until the next decrypt.
+    /// Slices into `Scratch.plaintext`; valid until the next decrypt.
     plaintext: []const u8,
     record: ?enr.Record,
 };
@@ -161,7 +161,8 @@ pub fn sealEstablished(
 
 /// Attempts ordinary session authentication on a decoded `.message` packet using the primary
 /// or alternate read key. A miss performs no handshake work and creates no challenge.
-/// Plaintext borrows `scratch.plaintext` until the next decrypt; success refreshes the session.
+/// The returned `plaintext` slices into `scratch.plaintext` until the next decrypt; success
+/// refreshes the session.
 pub fn openOrdinary(
     self: *Channel,
     decoded: *const packet.Packet,
@@ -291,8 +292,8 @@ pub fn answerChallenge(self: *Channel, out: *[constants.packet_size_max]u8, args
 }
 
 /// Verifies a decoded `.handshake` packet against `pending`, the live challenge for its sender,
-/// derives and installs the new session, and decrypts the carried request. Plaintext borrows
-/// `scratch.plaintext` until the next decrypt.
+/// derives and installs the new session, and decrypts the carried request. The returned
+/// `plaintext` slices into `scratch.plaintext` until the next decrypt.
 pub fn receiveHandshake(
     self: *Channel,
     decoded: *const packet.Packet,

@@ -40,7 +40,8 @@ pub fn packetCount(self: *const OutboundResponse) u8 {
     };
 }
 
-/// The returned NODES message borrows `raw` for its record slices.
+/// Builds the message for packet `index`. For `.nodes`, the returned `enrs` slice points into
+/// `raw`, and its elements point into `self`.
 pub fn packetAt(self: *const OutboundResponse, index: u8, raw: *RawRecords) message.Message {
     std.debug.assert(index < self.packetCount());
     return switch (self.body) {

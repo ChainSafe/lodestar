@@ -37,7 +37,8 @@ pub const Response = struct {
     terminal: bool,
     /// The responder's record, updated by any newer ENR carried in the handshake.
     record: enr.Record,
-    /// The validated records at requested distances, in NODES order. They borrow scratch.
+    /// The validated records at requested distances, in NODES order. Valid until the next
+    /// `advance` call.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
 };
@@ -169,8 +170,9 @@ pub fn transmit(
     };
 }
 
-/// Reads at most one datagram without waiting. Input bytes borrow receive_buffer until the next
-/// receive. Pass this result to advance even on failure, so expiry delivery still progresses.
+/// Reads at most one datagram without waiting. The returned payload slices into `receive_buffer`
+/// and is valid until the next `receive` call. Pass this result to `advance` even on failure, so
+/// expiry delivery still progresses.
 pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
     return self.sockets.receiveReadyDatagram(io, &self.receive_buffer, ready);
 }

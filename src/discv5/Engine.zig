@@ -82,7 +82,8 @@ pub const AuthenticatedResponse = struct {
     matched: ActiveCalls.Matched,
     /// The responder's record, updated by any newer ENR carried in the handshake.
     record: enr.Record,
-    /// The validated records at requested distances, in NODES order. They borrow scratch.
+    /// The validated records at requested distances, in NODES order. Slices into
+    /// `Scratch.node_records`; valid until the next `process` call using the same scratch.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
 };

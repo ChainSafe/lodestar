@@ -87,7 +87,7 @@ pub const Message = union(enum) {
         return out[0 .. 1 + writer.bytes().len];
     }
 
-    /// The result borrows `data` and `scratch`.
+    /// Decodes a wire message. Returned slices point into `data` and `scratch`.
     pub fn decode(data: []const u8, scratch: *DecodeScratch) Error!Message {
         if (data.len == 0 or data.len > constants.ordinary_plaintext_size_max) {
             return error.InvalidMessage;
