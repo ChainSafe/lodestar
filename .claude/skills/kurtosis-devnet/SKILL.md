@@ -149,7 +149,7 @@ participants:
 
 ### Supernode Mode
 
-Set `supernode: true` to make the node subscribe to and custody all data column subnets (PeerDAS only; passes `--supernode` to Lodestar). It does not merge the beacon node and validator; ethereum-package always runs Lodestar with a separate validator client:
+Set `supernode: true` to subscribe to all PeerDAS data column subnets and store and serve all data columns. This passes `--supernode` to Lodestar. The validator client runs separately.
 
 ```yaml
 - cl_type: lodestar

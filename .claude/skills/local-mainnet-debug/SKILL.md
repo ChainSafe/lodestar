@@ -60,7 +60,7 @@ timeout 120 ./lodestar beacon \
 
 # Hoodi
 --checkpointSyncUrl https://beaconstate-hoodi.chainsafe.io
---checkpointSyncUrl https://hoodi-checkpoint-sync.stakely.io
+--checkpointSyncUrl https://checkpoint-sync.hoodi.ethpandaops.io
 ```
 
 ## Metrics Scraping

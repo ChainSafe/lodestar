@@ -269,7 +269,7 @@ The fork progression is: `phase0` → `altair` → `bellatrix` → `capella` →
 // Access config values
 config.SLOT_DURATION_MS; // runtime chain config value
 config.getForkName(slot); // computed fork for a slot
-config.getForkTypes(fork); // SSZ types for a fork
+config.getForkTypes(slot); // SSZ types for the fork at this slot
 ```
 
 `@lodestar/params` holds constants (`SLOTS_PER_EPOCH`, etc.).
