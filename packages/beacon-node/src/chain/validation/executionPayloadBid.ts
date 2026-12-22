@@ -445,8 +445,7 @@ async function validateExecutionPayloadBid(
     });
   }
 
-  // Repeat the ban check, a builder banned during the awaited signature verification must not raise the highest
-  // value again.
+  // Repeat the ban check, the builder may have been banned during the awaited signature verification.
   if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
     chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
