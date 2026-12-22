@@ -1,5 +1,4 @@
 import {spawnSync} from "node:child_process";
-import {copyFileSync, readFileSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
@@ -33,12 +32,7 @@ run([
   "--artifacts-dir",
   path.join(native, "artifacts"),
 ]);
-run(["exec", "zapi", "prepublish", "--platforms-only"], native);
-// Zapi publishes these packages outside Lerna, which supplies the root license to workspace packages.
-const nativePackage = JSON.parse(readFileSync(path.join(native, "package.json"), "utf8"));
-for (const target of nativePackage.zapi.targets) {
-  copyFileSync(path.join(root, "LICENSE"), path.join(native, "npm", target, "LICENSE"));
-}
+run(["exec", "zapi", "prepublish", "--platforms-only", "--license-file", "../LICENSE"], native);
 run(
   [
     "exec",
