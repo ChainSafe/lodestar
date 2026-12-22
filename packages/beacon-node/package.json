@@ -151,7 +151,7 @@
     "strict-event-emitter-types": "^2.0.0",
     "systeminformation": "^5.22.9",
     "uint8arraylist": "^2.4.7",
-    "ws": "^8.18.3",
+    "ws": "^8.23.4",
     "xxhash-wasm": "1.0.2"
   },
   "devDependencies": {
@@ -163,7 +163,7 @@
     "@types/js-yaml": "^4.0.5",
     "@types/qs": "^6.9.7",
     "@types/tmp": "^0.2.3",
-    "@types/ws": "^8.5.5",
+    "@types/ws": "^8.18.2",
     "js-yaml": "^4.1.0",
     "tmp": "^0.2.1"
   },
