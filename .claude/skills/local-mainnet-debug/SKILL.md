@@ -41,7 +41,7 @@ timeout 120 ./lodestar beacon \
 
 | Parameter                | Purpose                                 | Notes                                                  |
 | ------------------------ | --------------------------------------- | ------------------------------------------------------ |
-| `--network mainnet`      | Connect to real mainnet peers           | Use `holesky` for testnet                              |
+| `--network mainnet`      | Connect to real mainnet peers           | Use `hoodi` for testnet                                |
 | `--execution.engineMock` | Skip EL requirement                     | Node won't validate execution payloads                 |
 | `--rest false`           | Disable REST API                        | Reduces noise, avoids port conflicts                   |
 | `--metrics`              | Enable Prometheus metrics               | Scrape at `http://localhost:8008/metrics`              |
@@ -58,9 +58,9 @@ timeout 120 ./lodestar beacon \
 --checkpointSyncUrl https://mainnet-checkpoint-sync.stakely.io
 --checkpointSyncUrl https://sync-mainnet.beaconcha.in
 
-# Holesky
---checkpointSyncUrl https://beaconstate-holesky.chainsafe.io
---checkpointSyncUrl https://holesky.beaconstate.ethstaker.cc
+# Hoodi
+--checkpointSyncUrl https://beaconstate-hoodi.chainsafe.io
+--checkpointSyncUrl https://hoodi-checkpoint-sync.stakely.io
 ```
 
 ## Metrics Scraping
@@ -111,7 +111,6 @@ find node_modules -path '*libp2p*identify*' -name '*.js' | head -20
 
 # Key files:
 # - node_modules/@libp2p/identify/dist/src/identify.js
-# - node_modules/@chainsafe/libp2p-yamux/dist/src/stream.js (yamux streams)
 # - node_modules/@libp2p/mplex/dist/src/mplex.js (mplex streams)
 ```
 
@@ -145,7 +144,7 @@ Trace stream lifecycle:
 Key locations for instrumentation:
 
 - `@libp2p/identify`: identify.js → `_identify()` method
-- Stream open/close: yamux or mplex stream.js
+- Stream open/close: mplex stream.js
 - Protocol negotiation: `@libp2p/multistream-select`
 
 ## Common Issues & Diagnostic Approaches
@@ -211,7 +210,7 @@ rm -r /tmp/lodestar-debug
 - **Always use `--forceCheckpointSync`** to ensure a clean start. Stale DB state can mask issues.
 - **Metrics lag behind logs.** After stopping the node, the last metrics scrape reflects final state. Periodic sampling during the run gives time-series data.
 - **Debug builds not needed.** Standard `pnpm build` output is sufficient; libp2p debug info comes from log level and instrumentation.
-- **Use `--network holesky`** when you need a smaller, faster-syncing network for testing.
+- **Use `--network hoodi`** when you want a public testnet instead of mainnet.
 
 ---
 
