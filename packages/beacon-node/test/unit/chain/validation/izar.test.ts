@@ -182,13 +182,14 @@ describe("izar gossip validation", () => {
         committees: Array.from({length: SLOTS_PER_EPOCH}, () => [committee]),
         committeesPerSlot: 1,
       };
+      const config = getIzarConfig(opts.izarForkEpoch);
       return {
-        config: getIzarConfig(opts.izarForkEpoch),
+        config,
         clock: new ClockStatic(opts.currentSlot ?? attSlot),
         forkChoice,
         seenAttesters: new SeenAttesters(),
         seenAttestationDatas: new SeenAttestationDatas(null, 0, 0),
-        shufflingCache: new ShufflingCache(null, null, {}, [{shuffling, decisionRoot}]),
+        shufflingCache: new ShufflingCache(config, null, null, {}, [{shuffling, decisionRoot}]),
         pubkeyCache,
         opts: defaultChainOptions,
       } as Partial<IBeaconChain> as IBeaconChain;

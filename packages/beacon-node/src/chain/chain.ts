@@ -480,20 +480,8 @@ export class BeaconChain implements IBeaconChain {
     this._earliestAvailableSlot = earliestAvailableSlot;
     this.custodyUpdateSlot = custodyUpdateSlot ?? 0;
 
-    this.shufflingCache = new ShufflingCache(metrics, logger, this.opts, [
-      {
-        shuffling: anchorState.getPreviousShuffling(),
-        decisionRoot: anchorState.previousDecisionRoot,
-      },
-      {
-        shuffling: anchorState.getCurrentShuffling(),
-        decisionRoot: anchorState.currentDecisionRoot,
-      },
-      {
-        shuffling: anchorState.getNextShuffling(),
-        decisionRoot: anchorState.nextDecisionRoot,
-      },
-    ]);
+    this.shufflingCache = new ShufflingCache(config, metrics, logger, this.opts);
+    this.shufflingCache.processState(anchorState);
 
     // Global cache of validators pubkey/index mapping
     this.pubkeyCache = pubkeyCache;

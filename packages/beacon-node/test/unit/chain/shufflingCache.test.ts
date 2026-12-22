@@ -1,9 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {computeCommitteePubkeys, releaseCommitteePubkeys} from "@lodestar/native/committee-pubkeys";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName} from "@lodestar/params";
 import {BeaconStateView, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
+import {RootHex} from "@lodestar/types";
 import {ShufflingCache, ShufflingPromiseCancelReason} from "../../../src/chain/shufflingCache.js";
 
 vi.mock("@lodestar/native/committee-pubkeys", {spy: true});
@@ -14,6 +15,7 @@ describe("ShufflingCache", () => {
   const state = generateTestCachedBeaconStateOnlyValidators({vc, slot: stateSlot});
   const currentEpoch = state.epochCtx.epoch;
   const currentDecisionRoot = state.epochCtx.currentDecisionRoot;
+  const config = {IZAR_FORK_EPOCH: Infinity};
   let shufflingCache: ShufflingCache;
 
   function shufflingAtEpoch(epoch: number): EpochShuffling {
@@ -21,7 +23,7 @@ describe("ShufflingCache", () => {
   }
 
   beforeEach(() => {
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 1}, [
+    shufflingCache = new ShufflingCache(config, null, null, {maxShufflingCacheEpochs: 1}, [
       {
         shuffling: state.epochCtx.currentShuffling,
         decisionRoot: currentDecisionRoot,
@@ -35,7 +37,7 @@ describe("ShufflingCache", () => {
 
   it("processState should not materialize already cached shufflings", () => {
     const stateView = new BeaconStateView(state);
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [
+    shufflingCache = new ShufflingCache(config, null, null, {maxShufflingCacheEpochs: 4}, [
       {
         shuffling: state.epochCtx.previousShuffling,
         decisionRoot: state.epochCtx.previousDecisionRoot,
@@ -61,28 +63,113 @@ describe("ShufflingCache", () => {
     expect(nextSpy).not.toHaveBeenCalled();
   });
 
-  it("processState should replace the pre-fork shuffling of the Izar fork epoch once", () => {
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4}, [
-      {shuffling: state.epochCtx.currentShuffling, decisionRoot: currentDecisionRoot},
-    ]);
-    const izarShuffling = {...state.epochCtx.currentShuffling, activeIndices: new Uint32Array([1, 2, 3])};
-    const izarState = {
-      epoch: currentEpoch,
-      forkName: ForkName.izar,
-      fork: {previousVersion: new Uint8Array(4), currentVersion: new Uint8Array(4), epoch: currentEpoch},
-      previousDecisionRoot: state.epochCtx.previousDecisionRoot,
-      currentDecisionRoot,
-      nextDecisionRoot: state.epochCtx.nextDecisionRoot,
-      getPreviousShuffling: () => state.epochCtx.previousShuffling,
-      getCurrentShuffling: () => izarShuffling,
-      getNextShuffling: () => state.epochCtx.nextShuffling,
-    } as Partial<IBeaconStateView> as IBeaconStateView;
-    const currentSpy = vi.spyOn(izarState, "getCurrentShuffling");
+  describe("Izar upgrade epoch", () => {
+    const izarForkEpoch = currentEpoch + 1;
+    const izarConfig = {IZAR_FORK_EPOCH: izarForkEpoch};
+    const lastBlockBeforePreviousEpoch = "0xb0";
+    const lastBlockBeforeUpgrade = "0xb1";
 
-    shufflingCache.processState(izarState);
-    expect(shufflingCache.getSync(currentEpoch, currentDecisionRoot)).toBe(izarShuffling);
-    shufflingCache.processState(izarState);
-    expect(currentSpy).toHaveBeenCalledTimes(1);
+    function getShuffling(epoch: number, activeIndices: number[]): EpochShuffling {
+      return {...shufflingAtEpoch(epoch), activeIndices: new Uint32Array(activeIndices)};
+    }
+
+    function getStateView(
+      epoch: number,
+      roots: [RootHex, RootHex, RootHex],
+      shufflings: [EpochShuffling, EpochShuffling, EpochShuffling]
+    ): IBeaconStateView {
+      const isPostIzar = epoch >= izarForkEpoch;
+      return {
+        epoch,
+        forkName: isPostIzar ? ForkName.izar : ForkName.heze,
+        fork: {
+          previousVersion: new Uint8Array(4),
+          currentVersion: new Uint8Array(4),
+          epoch: isPostIzar ? izarForkEpoch : 0,
+        },
+        previousDecisionRoot: roots[0],
+        currentDecisionRoot: roots[1],
+        nextDecisionRoot: roots[2],
+        getPreviousShuffling: () => shufflings[0],
+        getCurrentShuffling: () => shufflings[1],
+        getNextShuffling: () => shufflings[2],
+      } as Partial<IBeaconStateView> as IBeaconStateView;
+    }
+
+    // Shufflings of the state before the upgrade epoch, its next one is drawn from its own active validators
+    const preForkShufflings: [EpochShuffling, EpochShuffling, EpochShuffling] = [
+      getShuffling(izarForkEpoch - 2, [0]),
+      getShuffling(izarForkEpoch - 1, [0]),
+      getShuffling(izarForkEpoch, [0, 1, 2, 3]),
+    ];
+    const preForkState = getStateView(
+      izarForkEpoch - 1,
+      ["0x00", "0x01", lastBlockBeforePreviousEpoch],
+      preForkShufflings
+    );
+    const upgradedShuffling = getShuffling(izarForkEpoch, [1, 2]);
+
+    beforeEach(() => {
+      shufflingCache = new ShufflingCache(izarConfig, null, null, {maxShufflingCacheEpochs: 4});
+      // The native cache holds a few entries only, these tests drop their caches without releasing them
+      vi.mocked(computeCommitteePubkeys).mockRejectedValue(new Error("not computed"));
+    });
+
+    afterEach(() => {
+      vi.mocked(computeCommitteePubkeys).mockReset();
+    });
+
+    it("should not cache the next shuffling of the state before the upgrade epoch", () => {
+      const nextSpy = vi.spyOn(preForkState, "getNextShuffling");
+
+      shufflingCache.processState(preForkState);
+
+      expect(shufflingCache.getSync(izarForkEpoch - 2, "0x00")).toBe(preForkShufflings[0]);
+      expect(shufflingCache.getSync(izarForkEpoch - 1, "0x01")).toBe(preForkShufflings[1]);
+      expect(shufflingCache.has(izarForkEpoch, lastBlockBeforePreviousEpoch)).toBe(false);
+      expect(nextSpy).not.toHaveBeenCalled();
+    });
+
+    it("should not serve the pre-fork shuffling to a head without blocks in the epoch before the upgrade", () => {
+      shufflingCache.processState(preForkState);
+      shufflingCache.processState(
+        getStateView(
+          izarForkEpoch,
+          ["0x01", lastBlockBeforeUpgrade, lastBlockBeforeUpgrade],
+          [preForkShufflings[1], upgradedShuffling, getShuffling(izarForkEpoch + 1, [1, 2])]
+        )
+      );
+
+      expect(shufflingCache.getSync(izarForkEpoch, lastBlockBeforeUpgrade)).toBe(upgradedShuffling);
+      // A head at that block has no block in the epoch before the upgrade, so it decides its upgraded shuffling
+      expect(shufflingCache.getSync(izarForkEpoch, lastBlockBeforePreviousEpoch)).toBeNull();
+    });
+
+    it("should cache the upgraded shuffling of a chain without blocks in the epoch before the upgrade", () => {
+      shufflingCache.processState(preForkState);
+      shufflingCache.processState(
+        getStateView(
+          izarForkEpoch,
+          ["0x01", lastBlockBeforePreviousEpoch, lastBlockBeforePreviousEpoch],
+          [preForkShufflings[1], upgradedShuffling, getShuffling(izarForkEpoch + 1, [1, 2])]
+        )
+      );
+
+      expect(shufflingCache.getSync(izarForkEpoch, lastBlockBeforePreviousEpoch)).toBe(upgradedShuffling);
+    });
+
+    it("should cache the upgraded shuffling of a chain without blocks in the epoch before the upgrade from a later state", () => {
+      shufflingCache.processState(preForkState);
+      shufflingCache.processState(
+        getStateView(
+          izarForkEpoch + 1,
+          [lastBlockBeforePreviousEpoch, lastBlockBeforePreviousEpoch, "0xb2"],
+          [upgradedShuffling, getShuffling(izarForkEpoch + 1, [1, 2]), getShuffling(izarForkEpoch + 2, [1, 2])]
+        )
+      );
+
+      expect(shufflingCache.getSync(izarForkEpoch, lastBlockBeforePreviousEpoch)).toBe(upgradedShuffling);
+    });
   });
 
   it("should bound by maxSize(=1)", async () => {
@@ -113,7 +200,7 @@ describe("ShufflingCache", () => {
 
   it("should compute committee pubkeys of a cached shuffling and release them when it is pruned", async () => {
     pubkeyCache.syncPubkeys(state.validators.getAllReadonlyValues());
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 1});
+    shufflingCache = new ShufflingCache(config, null, null, {maxShufflingCacheEpochs: 1});
     const shuffling = shufflingAtEpoch(currentEpoch);
     shufflingCache["set"](shuffling, currentDecisionRoot);
     await vi.waitFor(() => expect(shuffling.committeePubkeysId).toBeDefined());
@@ -125,7 +212,7 @@ describe("ShufflingCache", () => {
   });
 
   it("should prune the smallest epochs, not the first inserted ones", () => {
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
+    shufflingCache = new ShufflingCache(config, null, null, {maxShufflingCacheEpochs: 4});
     const epoch = 10;
     for (const e of [epoch - 2, epoch - 1, epoch, epoch + 1]) {
       shufflingCache["set"](shufflingAtEpoch(e), "0xcanonical");
@@ -143,7 +230,7 @@ describe("ShufflingCache", () => {
   });
 
   it("should not create epochs when reading", () => {
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 2});
+    shufflingCache = new ShufflingCache(config, null, null, {maxShufflingCacheEpochs: 2});
     shufflingCache["set"](shufflingAtEpoch(10), "0x00");
     shufflingCache["set"](shufflingAtEpoch(11), "0x00");
 
@@ -156,7 +243,7 @@ describe("ShufflingCache", () => {
   });
 
   it("processState should resolve a pending promise", async () => {
-    shufflingCache = new ShufflingCache(null, null, {maxShufflingCacheEpochs: 4});
+    shufflingCache = new ShufflingCache(config, null, null, {maxShufflingCacheEpochs: 4});
     shufflingCache.insertPromise(currentEpoch, currentDecisionRoot);
     const shufflingRequest = shufflingCache.get(currentEpoch, currentDecisionRoot);
 

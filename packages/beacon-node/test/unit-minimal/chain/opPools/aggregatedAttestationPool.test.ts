@@ -257,7 +257,7 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
       forkchoiceStub.getBlockHexDefaultStatus.mockReturnValue(generateProtoBlock());
       forkchoiceStub.getDependentRoot.mockReturnValue(ZERO_HASH_HEX);
 
-      const shufflingCache = new ShufflingCache();
+      const shufflingCache = new ShufflingCache(config);
       const stateView = new BeaconStateView(electraState);
       shufflingCache.processState(stateView);
       const blockAttestations = pool.getAttestationsForBlock(
@@ -279,7 +279,13 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
 
       // missing shuffling skips the committees instead of failing block production
       expect(
-        pool.getAttestationsForBlock(fork, forkchoiceStub, new ShufflingCache(), stateView, new SingleAttestationPool())
+        pool.getAttestationsForBlock(
+          fork,
+          forkchoiceStub,
+          new ShufflingCache(config),
+          stateView,
+          new SingleAttestationPool()
+        )
       ).toEqual([]);
     });
   }
@@ -326,7 +332,7 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
     forkchoiceStub.getDependentRoot.mockReturnValue(ZERO_HASH_HEX);
 
     const stateView = new BeaconStateView(electraState);
-    const shufflingCache = new ShufflingCache(null, null, {}, [
+    const shufflingCache = new ShufflingCache(config, null, null, {}, [
       {shuffling: stateView.getPreviousShuffling(), decisionRoot: stateView.previousDecisionRoot},
     ]);
     const blockAttestations = pool.getAttestationsForBlock(
@@ -360,7 +366,7 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
 
     function getPackedAttestations(): Attestation<ForkPostElectra>[] {
       const stateView = new BeaconStateView(electraState);
-      const shufflingCache = new ShufflingCache();
+      const shufflingCache = new ShufflingCache(config);
       shufflingCache.processState(stateView);
       return pool.getAttestationsForBlock(
         fork,
@@ -493,7 +499,7 @@ describe("AggregatedAttestationPool - get packed attestations - Electra", () => 
       forkchoiceStub.getBlockHexDefaultStatus.mockReturnValue(generateProtoBlock());
       forkchoiceStub.getDependentRoot.mockReturnValue(ZERO_HASH_HEX);
       const stateView = new BeaconStateView(electraState);
-      const shufflingCache = new ShufflingCache();
+      const shufflingCache = new ShufflingCache(config);
       shufflingCache.processState(stateView);
       return pool.getAttestationsForBlock(
         fork,

@@ -210,7 +210,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       seenPayloadEnvelope: vi.fn(),
       seenExecutionPayloadBids: new SeenExecutionPayloadBids(),
       getParentExecutionRequests: vi.fn(),
-      shufflingCache: new ShufflingCache(),
+      shufflingCache: new ShufflingCache(config),
       pubkeyCache,
       produceCommonBlockBody: vi.fn(),
       getProposerHead: vi.fn(),

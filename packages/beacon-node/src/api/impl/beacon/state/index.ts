@@ -11,6 +11,7 @@ import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getCurrentEpoch,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostElectra,
   isStatePostFulu,
@@ -320,6 +321,13 @@ export function getBeaconStateApi({
 
       if (filters.slot !== undefined && (filters.slot < startSlot || filters.slot > endSlot)) {
         throw new ApiError(400, `Slot ${filters.slot} is not in epoch ${epoch}`);
+      }
+
+      if (isIzarUpgradeEpoch(config, epoch) && stateEpoch < epoch) {
+        throw new ApiError(
+          400,
+          `Committees of the Izar fork epoch ${epoch} are drawn by the upgrade, request them from a state of that epoch`
+        );
       }
 
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
