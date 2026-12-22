@@ -8,7 +8,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
 const EpochShufflingRc = @import("../utils/epoch_shuffling.zig").EpochShufflingRc;
-const computeEpochShufflingForFork = @import("../utils/epoch_shuffling.zig").computeEpochShufflingForFork;
+const computeAttestingSetShuffling = @import("../utils/epoch_shuffling.zig").computeAttestingSetShuffling;
 const getSeed = @import("../utils/seed.zig").getSeed;
 const getBalanceChurnLimit = @import("../utils/validator.zig").getBalanceChurnLimit;
 const isActiveValidator = @import("../utils/validator.zig").isActiveValidator;
@@ -71,11 +71,7 @@ pub fn processAttestingSetUpdate(
         .orbit = orbit,
         .orbit_candidate_count = value.orbit_candidate_count,
     };
-    const indices = try set.sortedIndices(epoch_cache.allocator);
-    const shuffling = blk: {
-        errdefer epoch_cache.allocator.free(indices);
-        break :blk try computeEpochShufflingForFork(.izar, epoch_cache.allocator, io, state, indices, epoch);
-    };
+    const shuffling = try computeAttestingSetShuffling(epoch_cache.allocator, io, state, &set);
     const shuffling_rc = blk: {
         errdefer shuffling.deinit();
         break :blk try EpochShufflingRc.create(epoch_cache.allocator, shuffling);

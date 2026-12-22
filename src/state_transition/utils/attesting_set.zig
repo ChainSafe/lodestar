@@ -70,14 +70,6 @@ pub fn readAttestingSet(allocator: Allocator, state: *BeaconState(.izar), epoch:
     };
 }
 
-/// The sorted validator indices of the attesting set of `epoch`: the active validator indices
-/// from Izar. Caller owns the slice.
-pub fn attestingSetIndices(allocator: Allocator, state: *BeaconState(.izar), epoch: u64) ![]u32 {
-    var set = try readAttestingSet(allocator, state, epoch);
-    defer set.deinit(allocator);
-    return set.sortedIndices(allocator);
-}
-
 /// `get_core_rank`, lowest first: higher effective balance first, ties broken by a per-epoch hash
 /// so tied validators rotate through the core.
 pub const CoreRank = struct {

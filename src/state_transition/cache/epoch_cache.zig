@@ -29,6 +29,7 @@ const effectiveBalanceIncrementsInit = @import("./effective_balance_increments.z
 const getTotalSlashingsByIncrement = @import("../epoch/process_slashings.zig").getTotalSlashingsByIncrement;
 const computeEpochShuffling = @import("../utils/epoch_shuffling.zig").computeEpochShuffling;
 const computeEpochShufflingForFork = @import("../utils/epoch_shuffling.zig").computeEpochShufflingForFork;
+const computeAttestingSetShuffling = @import("../utils/epoch_shuffling.zig").computeAttestingSetShuffling;
 const getSeed = @import("../utils/seed.zig").getSeed;
 const computeProposers = @import("../utils/seed.zig").computeProposers;
 const SyncCommitteeCacheRc = @import("./sync_committee_cache.zig").SyncCommitteeCacheRc;
@@ -176,6 +177,22 @@ pub const EpochCache = struct {
         return rc;
     }
 
+    /// From Izar the committees of an epoch are those of its attesting set. If `allow_missing`, an epoch whose set is
+    /// gone from `state` has no committees.
+    fn initAttestingSetShufflingRc(allocator: Allocator, io: std.Io, state: *BeaconState(.izar), epoch: Epoch, allow_missing: bool) !*EpochShufflingRc {
+        const rc = try allocator.create(EpochShufflingRc);
+        errdefer allocator.destroy(rc);
+
+        var set = attesting_set.readAttestingSet(allocator, state, epoch) catch |err| switch (err) {
+            error.AttestingSetNotFound => if (allow_missing) attesting_set.AttestingSet{ .epoch = epoch, .core = &.{}, .orbit = &.{}, .orbit_candidate_count = 0 } else return err,
+            else => return err,
+        };
+        defer set.deinit(allocator);
+        const epoch_shuffling = try computeAttestingSetShuffling(allocator, io, state, &set);
+        rc.init(allocator, epoch_shuffling);
+        return rc;
+    }
+
     fn initCurrentSyncCommitteeCacheRc(
         allocator: Allocator,
         state: *AnyBeaconState,
@@ -284,15 +301,15 @@ pub const EpochCache = struct {
             inline else => |f| try getTotalSlashingsByIncrement(f, state.castToFork(f)),
         };
         var previous_active_indices_array_list: std.ArrayList(u32) = .empty;
-        errdefer previous_active_indices_array_list.deinit(allocator);
+        defer previous_active_indices_array_list.deinit(allocator);
         try previous_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
 
         var current_active_indices_array_list: std.ArrayList(u32) = .empty;
-        errdefer current_active_indices_array_list.deinit(allocator);
+        defer current_active_indices_array_list.deinit(allocator);
         try current_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
 
         var next_active_indices_array_list: std.ArrayList(u32) = .empty;
-        errdefer next_active_indices_array_list.deinit(allocator);
+        defer next_active_indices_array_list.deinit(allocator);
         try next_active_indices_array_list.ensureTotalCapacity(allocator, validator_count);
 
         for (0..validator_count) |i| {
@@ -325,21 +342,41 @@ pub const EpochCache = struct {
             }
         }
 
+        // The previous epoch's set is gone from a state whose epoch processing has fixed the set of the epoch after next,
+        // before its slot advances
+        const previous_shuffling_rc = if (is_izar)
+            try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), previous_epoch, previous_epoch != current_epoch)
+        else blk: {
+            const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
+            errdefer allocator.free(active_indices);
+
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
+        };
+        errdefer previous_shuffling_rc.unref();
+
+        const current_shuffling_rc = if (is_izar)
+            try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), current_epoch, false)
+        else blk: {
+            const active_indices = try current_active_indices_array_list.toOwnedSlice(allocator);
+            errdefer allocator.free(active_indices);
+
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, current_epoch);
+        };
+        errdefer current_shuffling_rc.unref();
+
+        const next_shuffling_rc = if (is_izar)
+            try initAttestingSetShufflingRc(allocator, io, state.castToFork(.izar), next_epoch, false)
+        else blk: {
+            const active_indices = try next_active_indices_array_list.toOwnedSlice(allocator);
+            errdefer allocator.free(active_indices);
+
+            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, next_epoch);
+        };
+        errdefer next_shuffling_rc.unref();
+
         if (is_izar) {
-            const izar_state = state.castToFork(.izar);
             total_active_balance_increments = 0;
-            inline for (.{ &previous_active_indices_array_list, &current_active_indices_array_list, &next_active_indices_array_list }, .{ previous_epoch, current_epoch, next_epoch }) |list, epoch| {
-                list.clearRetainingCapacity();
-                // The previous epoch's set is gone from a state whose epoch processing has fixed
-                // the set of the epoch after next, before its slot advances
-                const indices = attesting_set.attestingSetIndices(allocator, izar_state, epoch) catch |err| switch (err) {
-                    error.AttestingSetNotFound => if (epoch == previous_epoch and epoch != current_epoch) &[_]u32{} else return err,
-                    else => return err,
-                };
-                defer if (indices.len > 0) allocator.free(indices);
-                try list.appendSlice(allocator, indices);
-            }
-            for (current_active_indices_array_list.items) |index| total_active_balance_increments += effective_balance_increments.items[index];
+            for (current_shuffling_rc.get().active_indices) |index| total_active_balance_increments += effective_balance_increments.items[index];
         }
 
         // Spec: `EFFECTIVE_BALANCE_INCREMENT` Gwei minimum to avoid divisions by zero
@@ -350,30 +387,6 @@ pub const EpochCache = struct {
         if (total_active_stake_increments < 1) {
             total_active_stake_increments = 1;
         }
-
-        const previous_shuffling_rc = blk: {
-            const active_indices = try previous_active_indices_array_list.toOwnedSlice(allocator);
-            errdefer allocator.free(active_indices);
-
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, previous_epoch);
-        };
-        errdefer previous_shuffling_rc.unref();
-
-        const current_shuffling_rc = blk: {
-            const active_indices = try current_active_indices_array_list.toOwnedSlice(allocator);
-            errdefer allocator.free(active_indices);
-
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, current_epoch);
-        };
-        errdefer current_shuffling_rc.unref();
-
-        const next_shuffling_rc = blk: {
-            const active_indices = try next_active_indices_array_list.toOwnedSlice(allocator);
-            errdefer allocator.free(active_indices);
-
-            break :blk try initEpochShufflingRc(allocator, io, state, active_indices, next_epoch);
-        };
-        errdefer next_shuffling_rc.unref();
 
         const fork_seq = config.forkSeqAtEpoch(current_epoch);
         var proposers = @as([preset.SLOTS_PER_EPOCH]ValidatorIndex, @splat(0));
@@ -739,38 +752,34 @@ pub const EpochCache = struct {
             }
             if (isActiveValidator(validator, next_epoch)) try next_active_indices.append(allocator, @intCast(i));
         }
-        if (comptime fork.gte(.izar)) {
-            // The attesting set of an epoch takes the place of its active validators, the base reward follows the
-            // stake of all active validators
-            total_active_stake_increments = total_active_balance_increments;
-            total_active_balance_increments = 0;
-            inline for (.{ &current_active_indices, &next_active_indices }, .{ self.epoch, next_epoch }) |list, epoch| {
-                const indices = try attesting_set.attestingSetIndices(allocator, state, epoch);
-                defer allocator.free(indices);
-                list.clearRetainingCapacity();
-                try list.appendSlice(allocator, indices);
-            }
-            for (current_active_indices.items) |index| total_active_balance_increments += effective_balance_increments[index];
-        }
-        const active_count = current_active_indices.items.len;
         var previous_epoch_participation = try state.previousEpochParticipation();
         const participation = try previous_epoch_participation.getAll(allocator);
         defer allocator.free(participation);
 
         // The upgrade gives the epoch before it an empty attesting set, so that epoch has no committees anymore
-        const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.gte(.izar)) blk: {
-            const previous_epoch = computePreviousEpoch(self.epoch);
-            var previous_active_indices: std.ArrayList(u32) = .empty;
-            defer previous_active_indices.deinit(allocator);
-            const indices = try attesting_set.attestingSetIndices(allocator, state, previous_epoch);
-            defer allocator.free(indices);
-            try previous_active_indices.appendSlice(allocator, indices);
-            break :blk try initEpochShufflingRcForFork(fork, allocator, io, state, &previous_active_indices, previous_epoch);
-        } else null;
+        const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.gte(.izar))
+            try initAttestingSetShufflingRc(allocator, io, state, computePreviousEpoch(self.epoch), false)
+        else
+            null;
         errdefer if (previous_shuffling) |shuffling| shuffling.unref();
-        const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
+        const current_shuffling = if (comptime fork.gte(.izar))
+            try initAttestingSetShufflingRc(allocator, io, state, self.epoch, false)
+        else
+            try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
-        const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
+        const next_shuffling = if (comptime fork.gte(.izar))
+            try initAttestingSetShufflingRc(allocator, io, state, next_epoch, false)
+        else
+            try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
+
+        if (comptime fork.gte(.izar)) {
+            // The attesting set of an epoch takes the place of its active validators, the base reward follows the
+            // stake of all active validators
+            total_active_stake_increments = total_active_balance_increments;
+            total_active_balance_increments = 0;
+            for (current_shuffling.get().active_indices) |index| total_active_balance_increments += effective_balance_increments[index];
+        }
+        const active_count = current_shuffling.get().active_indices.len;
 
         // Nothing may fail from here on, `self` takes over the shufflings
         if (previous_shuffling) |shuffling| {
