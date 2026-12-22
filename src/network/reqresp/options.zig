@@ -14,8 +14,10 @@ pub const Error = error{ InvalidOptions, InvalidQuota, InvalidPolicy };
 /// Two maintenance and two gossip streams remain outside the application allowance.
 pub const outbound_stream_headroom: u8 = 4;
 
+pub const fork_table_max = 64;
+
 pub fn validateForkTable(table: []const ForkEntry) error{InvalidOptions}!void {
-    if (table.len > 64) return error.InvalidOptions;
+    if (table.len > fork_table_max) return error.InvalidOptions;
     for (table, 0..) |entry, i| {
         for (table[0..i]) |old| {
             if (std.mem.eql(u8, &old.digest, &entry.digest)) return error.InvalidOptions;

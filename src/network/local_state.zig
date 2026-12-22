@@ -2,6 +2,7 @@
 //! remote metadata (zero custody is allowed) from a complete local serving advertisement.
 const std = @import("std");
 const preset = @import("preset");
+const constants = @import("constants");
 const advertisement = @import("advertisement.zig");
 const capabilities_mod = @import("capabilities.zig");
 pub const ForkSeq = @import("config").ForkSeq;
@@ -66,7 +67,8 @@ pub const ValidationError = error{
 
 pub fn validateMetadata(metadata: *const Metadata, fork: ForkContext) ValidationError!void {
     try fork.validate();
-    if (metadata.syncnets & 0xf0 != 0) return error.InvalidSyncnets;
+    // Only the low SYNC_COMMITTEE_SUBNET_COUNT bits name a subnet, so any higher bit is invalid.
+    if (metadata.syncnets >> constants.SYNC_COMMITTEE_SUBNET_COUNT != 0) return error.InvalidSyncnets;
     if (metadata.custody_group_count) |count| {
         if (count > fork.custody_groups) return error.InvalidCustodyCount;
     }
