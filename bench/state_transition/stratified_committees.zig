@@ -2,7 +2,9 @@
 //! set, and what the committees cost the epoch transition and an epoch cache built from a state.
 //!
 //! The state benches use a synthetic Izar state of `SC_REGISTRY` validators, the first `SC_ACTIVE` of them active and
-//! all others exited, with attesting sets of `CORE_SIZE` and `ORBIT_SIZE`. Settings come from the environment:
+//! all others exited, with attesting sets of `CORE_SIZE` and `ORBIT_SIZE`. The epoch bench also reports the
+//! `process_attesting_set_update` and `process_ptc_window` steps from the epoch transition metrics. Settings come
+//! from the environment:
 //!
 //! - `SC_REGISTRY` validators in the registry, default 2400000
 //! - `SC_ACTIVE` active validators, default 700000
@@ -282,26 +284,52 @@ fn izarSchedule(chain: config_module.ChainConfig) config_module.ChainConfig {
     });
 }
 
+/// The steps of the epoch transition that the epoch bench reports from the metrics
+const timed_steps = [_][]const u8{ "process_attesting_set_update", "process_ptc_window" };
+
+/// The total of `stfn_epoch_transition_step_seconds` for `step` so far, in ms
+fn stepTotalMs(allocator: std.mem.Allocator, step: []const u8) !f64 {
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try st.metrics.write(&aw.writer);
+    var prefix_buf: [128]u8 = undefined;
+    const prefix = try std.fmt.bufPrint(&prefix_buf, "lodestar_stfn_epoch_transition_step_seconds_sum{{step=\"{s}\"}} ", .{step});
+    var lines = std.mem.tokenizeScalar(u8, aw.written(), '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, prefix)) return try std.fmt.parseFloat(f64, line[prefix.len..]) * std.time.ms_per_s;
+    }
+    return 0;
+}
+
 fn benchEpoch(allocator: std.mem.Allocator, io: std.Io, cached: *CachedBeaconState) !void {
+    try st.metrics.init(allocator, io, .{});
+    defer st.metrics.deinit();
     const transition = try allocator.alloc(f64, settings.reps);
     defer allocator.free(transition);
     const root = try allocator.alloc(f64, settings.reps);
     defer allocator.free(root);
+    var step_samples: [timed_steps.len][]f64 = undefined;
+    for (&step_samples) |*samples| samples.* = try allocator.alloc(f64, settings.reps);
+    defer for (step_samples) |samples| allocator.free(samples);
     for (0..settings.reps) |rep| {
         const clone = try cached.clone(allocator, .{});
         defer {
             clone.deinit();
             allocator.destroy(clone);
         }
+        var steps_before: [timed_steps.len]f64 = undefined;
+        for (timed_steps, &steps_before) |step, *before| before.* = try stepTotalMs(allocator, step);
         var timer = time.start(io);
         try st.processSlots(allocator, io, clone, epoch * slots, null, null);
         transition[rep] = ms(io, timer);
+        for (timed_steps, steps_before, &step_samples) |step, before, samples| samples[rep] = try stepTotalMs(allocator, step) - before;
         timer = time.start(io);
         _ = try clone.state.hashTreeRootParallel(io);
         root[rep] = ms(io, timer);
     }
     try report("epoch_transition", "registry", settings.threads, transition);
     try report("epoch_post_root", "registry", settings.threads, root);
+    for (timed_steps, step_samples) |step, samples| try report(step, "registry", settings.threads, samples);
 }
 
 /// One shuffling as the epoch transition and the epoch cache compute it, attesting set read from the state included
