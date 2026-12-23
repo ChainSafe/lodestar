@@ -150,10 +150,6 @@ export class BlockInputSync {
    */
   private readonly deferredPayloadRoots = new Map<RootHex, {slot: Slot; source: BlockInputSource; peer?: PeerIdStr}>();
   private payloadPollAbortController: AbortController | undefined;
-  /**
-   * Latest slot whose poll loop reached PAYLOAD_DUE
-   */
-  private payloadDueSlot: Slot = -1;
 
   constructor(
     private readonly config: ChainForkConfig,
@@ -662,15 +658,14 @@ export class BlockInputSync {
   };
 
   /**
-   * Until PAYLOAD_DUE the payload of the current slot is only expected on gossip. A peer can start a search for it
-   * at any time, e.g. with a bid that builds on it, and an envelope downloaded early would count as seen on time
-   * for the payload attestation of this node. The poll loop searches it from PAYLOAD_DUE on.
+   * Until PAYLOAD_DUE the payload of the current slot is only expected on gossip. A search for it can start at any
+   * time: a gossip message that references it starts the search before it is validated, e.g. a bid for the next
+   * slot that builds on it and is then ignored as too early. An envelope downloaded early would count as seen on
+   * time for the payload attestation of this node. The poll loop searches it from PAYLOAD_DUE on.
    */
   private isBeforePayloadDue(slot: Slot): boolean {
     return (
       slot >= this.chain.clock.currentSlot &&
-      // the timer of the poll loop can fire slightly before PAYLOAD_DUE on the clock
-      slot > this.payloadDueSlot &&
       this.chain.clock.msFromSlot(slot) < this.config.getPayloadDueMs(this.config.getForkName(slot))
     );
   }
@@ -1150,8 +1145,13 @@ export class BlockInputSync {
     let polls = 0;
 
     try {
-      await sleep(Math.max(0, this.config.getPayloadDueMs(fork) - this.chain.clock.msFromSlot(slot)), signal);
-      this.payloadDueSlot = Math.max(this.payloadDueSlot, slot);
+      // A timer can fire slightly early, PAYLOAD_DUE is decided by the clock
+      const payloadDueMs = this.config.getPayloadDueMs(fork);
+      let msToPayloadDue = payloadDueMs - this.chain.clock.msFromSlot(slot);
+      while (msToPayloadDue > 0) {
+        await sleep(msToPayloadDue, signal);
+        msToPayloadDue = payloadDueMs - this.chain.clock.msFromSlot(slot);
+      }
 
       for (polls = 0; polls < tickCount; polls++) {
         // Every gossip trigger of an optimistic search can be dropped before its block is known, e.g. when peers

@@ -3282,6 +3282,32 @@ describe("UnknownBlockSync", () => {
       expect(s.processExecutionPayload).toHaveBeenCalledWith(s.payloadInput);
     });
 
+    it("does not request the payload of the current slot if the poll timer fires before PAYLOAD_DUE on the clock", async () => {
+      const peer = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 0, peers: [peer]});
+      const clock = s.chain.clock as ClockStopped;
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      clock.setMsIntoSlot(0);
+      clock.emit(ClockEvent.slot, 0);
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: s.blockRootHex,
+        peer,
+        source: BlockInputSource.network_processor,
+      });
+
+      // the timer is done while the clock is still short of PAYLOAD_DUE
+      clock.setMsIntoSlot(payloadDueMs - 5);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+      expect(s.payloadInput.hasPayloadEnvelope()).toBe(false);
+
+      clock.setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(5);
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
     it("requests the payload of the current slot at once if a peer references it after PAYLOAD_DUE", async () => {
       const peer = await getRandPeerIdStr();
       const s = setupKnownBlockPayloadSearch({blockSlot: 0, peers: [peer]});
