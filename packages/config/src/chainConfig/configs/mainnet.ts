@@ -69,7 +69,7 @@ export const chainConfig: ChainConfig = {
   IZAR_FORK_EPOCH: Infinity,
 
   // EIP-8560
-  ATTESTER_SLASHINGS_DISABLED_EPOCH: 501248, // January 7, 2027, 06:27:35am UTC
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
 
   // Time parameters
   // ---------------------------------------------------------------

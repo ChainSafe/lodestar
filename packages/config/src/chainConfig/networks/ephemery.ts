@@ -44,8 +44,6 @@ const baseChainConfig: ChainConfig = {
   GLOAS_FORK_EPOCH: 0,
   // Heze
   HEZE_FORK_VERSION: b("0x9000101b"),
-  // EIP-8560
-  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
 
   // Deposit contract
   // ---------------------------------------------------------------
