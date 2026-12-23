@@ -224,7 +224,8 @@ export const SetSweepThresholdRequest = new ContainerType(
   {
     sourceAddress: ExecutionAddress,
     validatorPubkey: XMSSPubkey,
-    threshold: UintNum64,
+    // An EL request can carry any uint64, and processing ignores one above MAX_EFFECTIVE_BALANCE_IZAR
+    threshold: UintBn64,
   },
   {typeName: "SetSweepThresholdRequest", jsonCase: "eth2"}
 );
