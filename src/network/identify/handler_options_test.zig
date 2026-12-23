@@ -35,7 +35,7 @@ test "identify local construction copies explicit text and address intent" {
     const decoded = try multiaddr.Multiaddr.decode(retained.bytes[0..retained.len]);
     try std.testing.expectEqual(@as(u16, 19001), decoded.address.port());
     var encoded: [identify.codec.encoded_frame_max]u8 = undefined;
-    const frame = try local.encode(.initEmpty(), null, &encoded);
+    const frame = try local.encode(.{}, null, &encoded);
     var decoder = identify.codec.Decoder.init(&peer);
     try decoder.feed(frame, true);
     try std.testing.expectEqualStrings("old", decoder.result().?.agent.?.slice());

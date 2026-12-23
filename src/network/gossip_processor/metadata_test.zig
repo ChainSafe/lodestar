@@ -107,7 +107,7 @@ test "Gloas metadata follows serialized consensus types and separates payload de
             else => unreachable,
         }
         var storage: [8192]u8 = undefined;
-        const bytes = storage[0..T.serializeIntoBytes(&value, &storage)];
+        const bytes = storage[0..T.value.toBytes(&value, &storage)];
         const result = extract(kind, .gloas, bytes);
         try std.testing.expectEqual(@as(?u64, 19), result.slot);
         try std.testing.expectEqual(@as([32]u8, @splat(5)), result.root.?);

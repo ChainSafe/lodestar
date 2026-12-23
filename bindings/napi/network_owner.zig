@@ -563,14 +563,14 @@ test "queued request and disconnect share the protocol turn clock while latency 
     _ = try owner.core.transport.dialPeer(std.testing.io, remote.localAddress(), remote_id, try n.Now.read(std.testing.io));
     for (0..64) |_| {
         var events: [32]n.Engine.Event = undefined;
-        const progress = n.transport_driver.step(&owner.core.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+        const progress = n.transport_test_support.step(&owner.core.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
         if (progress.failure) |err| return err;
-        for (events[0..progress.progress.events]) |event| if (event == .connected) {
+        for (events[0..progress.events]) |event| if (event == .connected) {
             owner.core.peer_manager.transportProgress(&owner.core.transport.engine);
             try std.testing.expect(owner.core.peer_manager.admit(&event.connected, remote.localAddress(), &.{ .reqresp = &owner.core.protocols.reqresp, .router = &owner.core.protocols.router, .engine = &owner.core.transport.engine }, progress.progress.now) != null);
         };
         if (owner.core.isConnected(&remote_id)) break;
-        const reply = n.transport_driver.step(&remote, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+        const reply = n.transport_test_support.step(&remote, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
         if (reply.failure) |err| return err;
     }
     try std.testing.expect(owner.core.isConnected(&remote_id));

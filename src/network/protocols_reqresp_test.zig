@@ -358,7 +358,7 @@ test "protocol stack reqresp deadline fires on time while more slots than the pu
 
     // Busy slots on other connections, accepted later so their deadlines fall after it.
     setup.shared.pair.advance(500);
-    var connections: [9]Engine.Handle = undefined;
+    var connections: [9]Engine.ConnectionHandle = undefined;
     var dialed: usize = 0;
     // The server admits a bounded number of handshakes per source address.
     while (dialed < connections.len) {
@@ -415,7 +415,7 @@ test "protocol stack reqresp slots stay indexed by connection across a reconnect
     const fresh_client = try setup.shared.pair.dial();
     for (0..8) |_| try setup.pumpOnce();
     try std.testing.expectEqual(@as(usize, 1), setup.shared.pair.server.registry.active_len);
-    const fresh_server = setup.shared.pair.server.sendOwner(setup.shared.pair.server.registry.activeIndices()[0]).?;
+    const fresh_server = setup.shared.pair.server.registry.toHandle(&setup.shared.pair.server.registry.slots[setup.shared.pair.server.registry.activeIndices()[0]]);
     try std.testing.expectEqual(old.server.index, fresh_server.index);
     try std.testing.expect(old.server.generation != fresh_server.generation);
 
@@ -484,7 +484,7 @@ test "protocol stack reqresp request on one connection among 64 visits only its 
     defer setup.deinit();
     const server = &setup.shared.server.control_reqresp;
     const client = &setup.shared.client.control_reqresp;
-    var connections: [64]Engine.Handle = undefined;
+    var connections: [64]Engine.ConnectionHandle = undefined;
     connections[0] = setup.shared.handles.client;
     var dialed: usize = 1;
     // The server admits a bounded number of handshakes per source address.
@@ -648,7 +648,7 @@ test "protocol stack routes failed control negotiations without disturbing the a
         defer setup.deinit();
         const shared = &setup.shared;
         var active = shared.server.router.capabilities();
-        active.receive = .initEmpty();
+        active.receive = .{};
         active.receive.insert(.{ .reqresp = .blocks_by_root_v2 });
         shared.server.router.setCapabilities(active);
         const root = @as([32]u8, @splat(1));
@@ -781,7 +781,7 @@ test "protocol stack shutdown retains both instances terminals across graceful a
             try std.testing.expect(shared.client.control_reqresp.outbound[control.index].request.running());
         }
         shared.client.shutdown(&shared.pair.client, shared.pair.now);
-        try std.testing.expectEqual(@as(usize, 0), shared.client.router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 0), shared.client.router.negotiator.negotiatingCount());
         var applications: [1]Event = undefined;
         try std.testing.expectEqual(@as(usize, 1), shared.client.reqresp.pump(&shared.pair.client, &shared.client.router, shared.pair.now, &applications));
         try std.testing.expectEqual(@as(usize, 1), shared.client.control_reqresp.pump(&shared.pair.client, &shared.client.router, shared.pair.now, &controls));

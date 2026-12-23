@@ -21,7 +21,7 @@ const Attempt = struct {
     generation: u64 = 0,
     selected_ms: u64 = 0,
     peer: ?t.PeerRef = null,
-    connection: ?t.Handle = null,
+    connection: ?t.ConnectionHandle = null,
     answered: bool = false,
     lease_until_ms: u64 = 0,
     /// The dialed endpoint, which a discovery refresh may drop from the row's addresses mid-flight.
@@ -348,7 +348,7 @@ pub const Dialing = struct {
         const attempt = &self.active[index];
         return std.meta.eql(attempt.peer, peer) and now_ms < attempt.lease_until_ms;
     }
-    pub fn deferConnection(self: *Dialing, catalog: *Catalog, conn: t.Handle, now_ms: u64) bool {
+    pub fn deferConnection(self: *Dialing, catalog: *Catalog, conn: t.ConnectionHandle, now_ms: u64) bool {
         for (self.active, 0..) |attempt, index| {
             const peer = attempt.peer orelse continue;
             if (!std.meta.eql(attempt.connection, conn)) continue;
@@ -360,7 +360,7 @@ pub const Dialing = struct {
         }
         return false;
     }
-    pub fn accepted(self: *Dialing, catalog: *Catalog, peer: t.PeerRef, conn: t.Handle, now_ms: u64) void {
+    pub fn accepted(self: *Dialing, catalog: *Catalog, peer: t.PeerRef, conn: t.ConnectionHandle, now_ms: u64) void {
         const row = catalog.edit(peer).?;
         std.debug.assert(std.meta.eql(row.connection, conn));
         row.dial.manual_until_ms = 0;
@@ -381,10 +381,10 @@ pub const Dialing = struct {
         row.dial.deferUntil(now_ms +| 1_000);
         releaseUnused(catalog, peer);
     }
-    pub fn cancelConnect(self: *Dialing, catalog: *Catalog, peer: *const t.PeerId, now_ms: u64) ?t.Handle {
+    pub fn cancelConnect(self: *Dialing, catalog: *Catalog, peer: *const t.PeerId, now_ms: u64) ?t.ConnectionHandle {
         const ref = catalog.find(peer) orelse return null;
         const row = catalog.edit(ref).?;
-        var close: ?t.Handle = null;
+        var close: ?t.ConnectionHandle = null;
         row.dial.manual_until_ms = 0;
         catalog.intents_dirty = true;
         catalog.dial_schedule_dirty = true;
@@ -396,7 +396,7 @@ pub const Dialing = struct {
         releaseUnused(catalog, ref);
         return close;
     }
-    pub fn dialClosed(self: *Dialing, catalog: *Catalog, conn: t.Handle, reason: t.CloseReason, now_ms: u64) bool {
+    pub fn dialClosed(self: *Dialing, catalog: *Catalog, conn: t.ConnectionHandle, reason: t.CloseReason, now_ms: u64) bool {
         for (self.active, 0..) |attempt, index| {
             if (attempt.peer == null or !std.meta.eql(attempt.connection, conn)) continue;
             self.failed(catalog, @intCast(index), now_ms, closeFailure(reason), endpointEvidence(reason));
@@ -409,7 +409,7 @@ pub const Dialing = struct {
         const attempt = &self.active[token.index];
         return if (attempt.peer != null and attempt.generation == token.generation) attempt else null;
     }
-    pub fn dialStarted(self: *Dialing, token: Token, conn: t.Handle) bool {
+    pub fn dialStarted(self: *Dialing, token: Token, conn: t.ConnectionHandle) bool {
         const attempt = self.attemptFor(token) orelse return false;
         if (attempt.connection != null) return false;
         attempt.connection = conn;
@@ -508,7 +508,7 @@ pub const Dialing = struct {
         releaseUnused(catalog, peer);
     }
     /// Close the returned connections before delivering transport events or selecting more dials.
-    pub fn expire(self: *Dialing, catalog: *Catalog, now_ms: u64, close: *[attempts_max]t.Handle) usize {
+    pub fn expire(self: *Dialing, catalog: *Catalog, now_ms: u64, close: *[attempts_max]t.ConnectionHandle) usize {
         var count: usize = 0;
         self.refresh(catalog, now_ms);
         if (self.manual_expiry_ms != null and now_ms >= self.manual_expiry_ms.?) {
@@ -644,7 +644,7 @@ pub const Dialing = struct {
             result = result.merge(.{ .deadline = time.optionalMilliseconds(self.next_eligible_ms) });
         return result;
     }
-    pub fn shutdown(self: *Dialing, catalog: *Catalog, now_ms: u64, close: *[attempts_max]t.Handle) usize {
+    pub fn shutdown(self: *Dialing, catalog: *Catalog, now_ms: u64, close: *[attempts_max]t.ConnectionHandle) usize {
         var count: usize = 0;
         for (self.active, 0..) |attempt, index| {
             if (attempt.peer == null) continue;

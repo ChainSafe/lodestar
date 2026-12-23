@@ -72,7 +72,7 @@ test "connected discovery peers preserve records without occupying candidate cap
         var catalog = try initCatalog(a, q.options);
         defer catalog.deinit(a);
         var connected = try discovered(1, 1);
-        const conn: t.Handle = .{ .index = 0, .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
         var out: [1]mod.Dialing.SelectedDial = undefined;
         if (discovered_first) {
             try q.enqueueDiscovered(&catalog, &connected, &.{}, &.{ .syncnets = 1 }, 0);
@@ -116,7 +116,7 @@ test "automatic transport retry reacquires only available candidate capacity" {
         const candidate = try discovered(1, 1);
         const waiting = try discovered(2, 1);
         try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{ .syncnets = 1 }, 0);
-        const conn: t.Handle = .{ .index = 0, .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
         var out: [1]mod.Dialing.SelectedDial = undefined;
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
         try std.testing.expect(q.dialStarted(out[0].token, conn));

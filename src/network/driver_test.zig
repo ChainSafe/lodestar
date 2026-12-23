@@ -175,7 +175,7 @@ test "a host publication submitted after wait planning leaves in the turn that o
     try std.testing.expectEqual(@as(u32, 1), host.applies);
     try std.testing.expectEqual(@as(usize, 1), host.published);
     try std.testing.expect(turn.transport.datagrams_sent > 0);
-    try std.testing.expect(!turn.transport.backlog);
+    try std.testing.expect(!pair.b.transport.engine.backlog());
 
     var delivered = false;
     for (0..3000) |_| {

@@ -65,7 +65,7 @@ pub fn options() configuration.Options {
             .min_outbound = 1,
         },
         .dial = .{ .capacity = 4, .concurrent_max = 1, .outbound_reserved = 1, .seed = 7 },
-        .router = .{ .negotiations_max = 24, .outbound_reserved = 11 },
+        .router = .{ .outbound_max = 24 },
         .identify = .{ .inbound_max = 2, .outbound_max = 2 },
         .reqresp = .{
             .outbound_max = 13,
@@ -142,7 +142,6 @@ pub const Link = struct {
     vtable: std.Io.VTable = undefined,
     entropy: std.Random.DefaultCsprng = undefined,
     sent: std.ArrayList(Datagram) = .empty,
-    batch: support.Batch = undefined,
 
     threadlocal var active: ?*Link = null;
 
@@ -180,7 +179,7 @@ pub const Link = struct {
     }
 
     /// Dials the server from the client engine, outside the client's dialing policy.
-    pub fn dial(self: *Link) !Engine.Handle {
+    pub fn dial(self: *Link) !Engine.ConnectionHandle {
         return self.client.dial(&support.server_address, &self.client_local, self.server.tls.local_peer_id, self.now);
     }
 
@@ -231,42 +230,35 @@ pub const Link = struct {
     pub fn transfer(self: *Link, from: *Engine, to: *Engine, from_address: types.Address, drop: bool) bool {
         var moved = false;
         const local, const remote = if (from == self.client) .{ self.client_local, self.server_local } else .{ self.server_local, self.client_local };
-        var remaining = from.dirtyCount();
+        var remaining = from.registry.dirtyCount();
         while (remaining > 0) : (remaining -= 1) {
-            const index = from.nextDirty() orelse break;
+            const conn = from.registry.nextDirty() orelse break;
             var replies: [Transport.send_burst_max]struct { bytes: [constants.datagram_size_max]u8, len: usize, from: types.Address } = undefined;
             var reply_count: usize = 0;
-            var budget: u32 = 0;
-            var drained = false;
-            while (budget < Transport.send_burst_max) {
-                const count = self.batch.fill(from, index, self.now);
-                budget += count;
-                moved = moved or count > 0;
-                for (self.batch.outgoing[0..count]) |sent| {
-                    if (drop) continue;
-                    if (self.drop_to_address) |blocked| if (sent.to.eql(blocked)) continue;
-                    var response: [constants.datagram_size_max]u8 = undefined;
-                    const outcome = to.receive(@constCast(sent.bytes), &from_address, &remote, self.now, &response);
-                    if (outcome == .retry) {
-                        const reply = &replies[reply_count];
-                        reply.* = .{ .bytes = undefined, .len = outcome.retry.len, .from = sent.to };
-                        @memcpy(reply.bytes[0..outcome.retry.len], outcome.retry);
-                        reply_count += 1;
-                    }
-                }
-                if (count < constants.send_batch_max) {
-                    drained = true;
-                    break;
+            var buffer: [constants.datagram_size_max]u8 = undefined;
+            var transmits = from.transmitIteratorFor(conn, Transport.send_burst_max);
+            while (transmits.next(self.now, &buffer)) |transmit| {
+                moved = true;
+                const sent = transmit.datagram;
+                if (drop) continue;
+                if (self.drop_to_address) |blocked| if (sent.to.eql(blocked)) continue;
+                var response: [constants.datagram_size_max]u8 = undefined;
+                const outcome = to.receive(@constCast(sent.bytes), &from_address, &remote, self.now, &response);
+                if (outcome == .retry) {
+                    const reply = &replies[reply_count];
+                    reply.* = .{ .bytes = undefined, .len = outcome.retry.len, .from = sent.to };
+                    @memcpy(reply.bytes[0..outcome.retry.len], outcome.retry);
+                    reply_count += 1;
                 }
             }
-            from.sent(index, self.now, drained);
+            transmits.finish(self.now);
             // Replies re-dirty the sender after its burst ended, as a later turn would.
             for (replies[0..reply_count]) |*reply| {
                 var out: [constants.datagram_size_max]u8 = undefined;
                 _ = from.receive(reply.bytes[0..reply.len], &reply.from, &local, self.now, &out);
             }
         }
-        from.finishFlush(self.now);
+        from.checkInvariants(self.now);
         return moved;
     }
 

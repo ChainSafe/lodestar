@@ -112,7 +112,7 @@ pub fn build(key: *const d.identity.crypto.KeyPair, sequence: u64, local: *const
     @memcpy(eth2[0..4], &local.fork.digest);
     @memcpy(eth2[4..8], &local.fork.next_version);
     std.mem.writeInt(u64, eth2[8..16], local.fork.next_epoch, .little);
-    const public_key = d.identity.crypto.compressedPublicKey(key);
+    const public_key = key.public_key.toCompressedSec1();
     var fields: [13]d.identity.enr.Field = undefined;
     var count: usize = 0;
     if (local.attnets) |*value| append(&fields, &count, "attnets", .{ .bytes = value });

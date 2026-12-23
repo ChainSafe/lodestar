@@ -356,8 +356,8 @@ test "core coverage physical closing capacity blocks new leased intents" {
     var snapshots: [4]t.Snapshot = undefined;
     _ = setup.client.peer_manager.snapshots(&snapshots);
     try std.testing.expect(setup.client.peer_manager.disconnect(snapshots[0].peer, .host, setup.pair.now));
-    setup.pair.client.limits.dialing_max = 3;
-    setup.pair.client.outbound_max = 4;
+    setup.pair.client.registry.admission.dialing_max = 3;
+    setup.pair.client.registry.admission.outbound_max = 4;
     for (0..3) |_| _ = try setup.pair.client.dial(&support.server_address, &setup.pair.client_local, setup.server.peerId(), setup.pair.now);
     try std.testing.expectEqual(@as(u16, 4), setup.pair.client.registry.active_len);
     var secret: [32]u8 = @splat(0);
@@ -643,11 +643,11 @@ test "core reconciliation batch counts refusal and fresh native room independent
     const result = setup.client.peer_manager.discoveredBatch(setup.client.protocols.gossipsub, &.{ candidate, self_candidate, invalid, candidate }, setup.pair.now);
     try std.testing.expectEqual(@as(u16, 2), result.accepted);
     try std.testing.expectEqual(@as(u16, 2), result.refused);
-    setup.pair.client.limits.dialing_max = 2;
+    setup.pair.client.registry.admission.dialing_max = 2;
     const conn = try setup.pair.dial();
     _ = try setup.pair.dial();
-    setup.pair.client.limits.dialing_max = 4;
-    setup.pair.client.outbound_max = 4;
+    setup.pair.client.registry.admission.dialing_max = 4;
+    setup.pair.client.registry.admission.outbound_max = 4;
     _ = try setup.pair.dial();
     _ = try setup.pair.dial();
     var out: [1]SelectedDial = undefined;

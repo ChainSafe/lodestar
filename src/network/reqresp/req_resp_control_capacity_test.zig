@@ -3,6 +3,7 @@ const RequestIO = @import("RequestIO.zig");
 const rr = @import("ReqResp.zig");
 const protocol = @import("protocol.zig");
 const Router = @import("../router.zig").Router;
+const Negotiator = @import("../negotiate.zig").Negotiator;
 const support = @import("../quic/test_support.zig");
 const policy_fixture = @import("policy_fixture.zig");
 const Endpoint = @import("test_pair.zig").Endpoint;
@@ -54,10 +55,10 @@ test "reqresp instances size outbound storage from their own protocols" {
     defer control.deinit();
     for (control.outbound) |*slot| {
         try std.testing.expectEqual(protocol.control_scratch_length, slot.request.io.scratch.len);
-        try std.testing.expectEqual(RequestIO.control_read_buffer_length, slot.request.io.read_buffer.len);
+        try std.testing.expectEqual(Negotiator.inbox_capacity, slot.request.io.read_buffer.len);
     }
     for (application.outbound) |*slot| {
-        try std.testing.expectEqual(RequestIO.scratch_length, slot.request.io.scratch.len);
+        try std.testing.expectEqual(codec.frame_scratch_max, slot.request.io.scratch.len);
         try std.testing.expectEqual(RequestIO.read_buffer_length, slot.request.io.read_buffer.len);
     }
 }
@@ -73,7 +74,7 @@ test "reqresp compact control admission rejects oversized handoffs before claimi
     defer requests.deinit();
     defer requests.cancelAll(&pair.server, &router, pair.now);
     const stream = try inboundStream(&pair, handles.client);
-    var bytes: [RequestIO.control_read_buffer_length + 1]u8 = @splat(0);
+    var bytes: [Negotiator.inbox_capacity + 1]u8 = @splat(0);
     try std.testing.expectError(error.InvalidHandoff, requests.accept(&pair.server, stream, .{
         .protocol = .{ .reqresp = .ping_v1 },
         .leftover = &bytes,
@@ -272,7 +273,7 @@ test "reqresp bounds application requests per connection across protocols" {
 
 const Engine = @import("../quic/Engine.zig");
 
-fn inboundStream(pair: *support.Pair, conn: Engine.Handle) !Engine.StreamHandle {
+fn inboundStream(pair: *support.Pair, conn: Engine.ConnectionHandle) !Engine.StreamHandle {
     const stream = try pair.client.openStream(conn);
     try std.testing.expectEqual(1, try pair.client.write(stream, &.{0}, false));
     try pair.pump();
@@ -385,7 +386,7 @@ test "reqresp validates headroom and cleans every allocation prefix" {
         error.InvalidLimits,
         Router.init(
             std.testing.allocator,
-            .{ .negotiations_max = 4, .outbound_control_reserved = 5 },
+            .{ .outbound_max = 4, .outbound_control_reserved = 5 },
         ),
     );
 }
@@ -400,7 +401,7 @@ test "reqresp available slots preserve admission rollback" {
         .{ .outbound_max = 4, .serving_max = 4, .forks = &.{}, .admission = try rr.Options.Admission.defaults(&policy_fixture.config(), 1) },
     );
     defer requests.deinit();
-    var router = try Router.init(std.testing.allocator, .{ .negotiations_max = 4 });
+    var router = try Router.init(std.testing.allocator, .{ .outbound_max = 4 });
     defer router.deinit();
     const size = protocol.Protocol.blocks_by_root_v2.info().response_max;
     const sinks = try std.testing.allocator.alloc(u8, 4 * size);
@@ -408,7 +409,7 @@ test "reqresp available slots preserve admission rollback" {
         requests.cancelAll(&pair.client, &router, pair.now);
         std.testing.allocator.free(sinks);
     }
-    const dead = Engine.Handle{
+    const dead = Engine.ConnectionHandle{
         .index = handles.client.index,
         .generation = handles.client.generation + 1,
     };
@@ -470,7 +471,7 @@ test "reqresp available slots preserve admission rollback" {
         router.beginOutbound(&pair.client, handles.client, .{ .reqresp = .ping_v1 }, pair.now),
     );
     requests.cancelAll(&pair.client, &router, pair.now);
-    try std.testing.expectEqual(0, router.negotiator.active());
+    try std.testing.expectEqual(0, router.negotiator.negotiatingCount());
     var events: [4]rr.Event = undefined;
     try std.testing.expectEqual(4, requests.pump(&pair.client, &router, pair.now, &events));
     for (events) |event| try std.testing.expectEqual(rr.Failure.cancelled, event.failed.reason);
@@ -515,7 +516,7 @@ test "reqresp reserved physical sinks admit full native control wave and recycle
 
 const ControlRequest = struct { stream: Engine.StreamHandle, incoming: @FieldType(rr.Event, "request") };
 
-fn receiveControlRequest(pair: *support.Pair, requests: *rr, router: *Router, conn: Engine.Handle, bytes: *const [status_size]u8) !ControlRequest {
+fn receiveControlRequest(pair: *support.Pair, requests: *rr, router: *Router, conn: Engine.ConnectionHandle, bytes: *const [status_size]u8) !ControlRequest {
     const stream = try pair.client.openStream(conn);
     var wire: [codec.encodedLengthMax(status_size)]u8 = undefined;
     const encoded = try codec.encodeRequest(bytes, &wire);

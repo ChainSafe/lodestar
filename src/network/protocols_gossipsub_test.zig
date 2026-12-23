@@ -17,11 +17,20 @@ const session_io = @import("gossipsub/session_io.zig");
 const peer_book = @import("gossipsub/peer_book.zig");
 const configuration = @import("configuration.zig");
 const router = @import("router.zig");
+const capabilities = @import("capabilities.zig");
+const meshsub = @import("gossipsub/protocol.zig");
+const Protocol = @import("protocol.zig").Protocol;
 
 const digest = topic_mod.ForkDigest{ 0x6a, 0x95, 0xa1, 0xa9 };
 const heartbeat = @import("gossipsub/constants.zig").heartbeat_interval_ms;
 
 const Pair = @import("gossipsub/test_pair.zig").Pair;
+
+fn onlyMeshsub(version: meshsub.Version) capabilities.Directional {
+    var set: capabilities.Set = .{ .bits = .full };
+    for (meshsub.versions) |other| if (other != version) set.bits.unset((Protocol{ .meshsub = other }).index());
+    return .{ .receive = set, .request = set };
+}
 
 test "gossipsub protocol stack composes the mesh and delivers a message" {
     var setup: Pair = .{};
@@ -109,7 +118,7 @@ test "gossipsub active send deadline is absolute and direct peers do not retry s
     try std.testing.expectEqual(started, g.counters.negotiation_started);
 }
 
-fn propose(pair: *support.Pair, conn: Engine.Handle, version: []const u8, payload: []const u8) !Engine.StreamHandle {
+fn propose(pair: *support.Pair, conn: Engine.ConnectionHandle, version: []const u8, payload: []const u8) !Engine.StreamHandle {
     const stream = try pair.client.openStream(conn);
     const dialer = try multistream.Dialer.init(version);
     var bytes: [512]u8 = undefined;
@@ -149,7 +158,7 @@ test "gossipsub protocol stack negotiates with a v1.1-only peer" {
     try setup.init();
     defer setup.deinit();
     setup.shared.server.deinit();
-    setup.shared.server = try protocols_test_support.initProtocols(std.testing.allocator, .{ .control_reqresp = try control_fixture.controlOptions(), .reqresp = .{ .protocols = .application, .forks = &.{}, .connections = 4, .outbound_max = 1, .serving_max = 1, .inbound_per_connection_max = 1, .admission = try ReqResp.Options.Admission.defaults(&policy_fixture.config(), 1) }, .gossipsub = .{ .random_seed = 1 }, .router = .{ .meshsub_versions = &.{.v1_1} } }, &setup.shared.pair.server);
+    setup.shared.server = try protocols_test_support.initProtocols(std.testing.allocator, .{ .control_reqresp = try control_fixture.controlOptions(), .reqresp = .{ .protocols = .application, .forks = &.{}, .connections = 4, .outbound_max = 1, .serving_max = 1, .inbound_per_connection_max = 1, .admission = try ReqResp.Options.Admission.defaults(&policy_fixture.config(), 1) }, .gossipsub = .{ .random_seed = 1 }, .router = .{ .capabilities = onlyMeshsub(.v1_1) } }, &setup.shared.pair.server);
     setup.shared.server_inbox.attach(setup.shared.server.gossipsub);
     _ = setup.shared.server.gossipsub.peerConnected(&setup.shared.pair.server, setup.shared.handles.server, false, setup.shared.pair.now);
     for (0..24) |_| try setup.pumpOnce();
@@ -284,10 +293,10 @@ test "gossipsub protocol stack preserves a remotely half-closed outbound stream 
 
 fn compositionAllocationPrefix(allocator: std.mem.Allocator) !void {
     const resolved = try configuration.resolve(.{ .gossip = .{ .topic_policy = comptime &.{topic_fixture.bytes(.{ 1, 2, 3, 4 })}, .receive_arena_bytes = 16 * 1024 * 1024, .seen_capacity = 4096, .mcache_capacity = 256, .validation_capacity = 64, .mcache_arena_bytes = 16 * 1024 * 1024 }, .peers = .{ .capacity = 64, .outbound_reserve = 4, .target_peers = 8, .max_peers = 12, .min_outbound = 2 }, .seed = 1, .forks = &.{}, .admission_policy = policy_fixture.config() });
-    var protocols = try Protocols.init(allocator, .{ .reqresp = resolved.core.protocols.reqresp, .control_reqresp = resolved.core.protocols.control_reqresp, .gossipsub = resolved.core.protocols.gossipsub, .router = .{ .negotiations_max = 2 } }, &try protocols_test_support.fixtureLocal(.{}));
+    var protocols = try Protocols.init(allocator, .{ .reqresp = resolved.core.protocols.reqresp, .control_reqresp = resolved.core.protocols.control_reqresp, .gossipsub = resolved.core.protocols.gossipsub, .router = .{ .outbound_max = 2 } }, &try protocols_test_support.fixtureLocal(.{}));
     defer protocols.deinit();
     try std.testing.expectEqual(@as(usize, 12), protocols.gossipsub.sessions.rows.len);
-    try std.testing.expectEqual(@as(usize, 2), protocols.router.negotiator.entries.len);
+    try std.testing.expectEqual(@as(u16, 2), protocols.router.negotiator.outbound_max);
 }
 
 test "network composition with gossip cleans every initialization prefix" {
@@ -299,9 +308,9 @@ test "gossipsub rejected negotiation stays terminal without new inbound evidence
     try setup.init();
     defer setup.deinit();
     setup.shared.client.router.deinit();
-    setup.shared.client.router = try router.Router.init(std.testing.allocator, .{ .meshsub_versions = &.{.v1_2} });
+    setup.shared.client.router = try router.Router.init(std.testing.allocator, .{ .capabilities = onlyMeshsub(.v1_2) });
     setup.shared.server.router.deinit();
-    setup.shared.server.router = try router.Router.init(std.testing.allocator, .{ .meshsub_versions = &.{.v1_1} });
+    setup.shared.server.router = try router.Router.init(std.testing.allocator, .{ .capabilities = onlyMeshsub(.v1_1) });
     for (0..32) |_| try setup.pumpOnce();
     try std.testing.expectEqual(@as(u64, 1), setup.shared.client.gossipsub.counters.negotiation_started);
     const index = setup.shared.client.gossipsub.sessions.find(setup.shared.handles.client).?;

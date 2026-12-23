@@ -39,6 +39,8 @@ pub const chain_config = ChainConfig{
     .GLOAS_FORK_EPOCH = std.math.maxInt(u64),
     .HEZE_FORK_VERSION = b(4, "0x08000001"),
     .HEZE_FORK_EPOCH = std.math.maxInt(u64),
+    .IZAR_FORK_VERSION = b(4, "0x09000001"),
+    .IZAR_FORK_EPOCH = std.math.maxInt(u64),
 
     // Time parameters
     .SECONDS_PER_SLOT = 6,
@@ -104,7 +106,6 @@ pub const chain_config = ChainConfig{
     .MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS = 4096,
     .SAMPLES_PER_SLOT = 8,
     .CUSTODY_REQUIREMENT = 4,
-    .NODE_CUSTODY_REQUIREMENT = 1,
     .VALIDATOR_CUSTODY_REQUIREMENT = 8,
     .BALANCE_PER_ADDITIONAL_CUSTODY_GROUP = 32000000000,
 

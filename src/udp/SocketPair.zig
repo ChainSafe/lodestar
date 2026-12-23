@@ -80,11 +80,10 @@ pub const Bindings = union(enum) {
 };
 
 pub const BindError = net.IpAddress.BindError;
-pub const ReceiveError = net.Socket.ReceiveTimeoutError || error{IncompatibleProvider};
+pub const ReceiveError = net.Socket.ReceiveTimeoutError;
 pub const DatagramError = ReceiveError || error{ DatagramTooLarge, InvalidSourceAddress, InvalidDestinationAddress };
 pub const SourceError = std.Io.Cancelable || error{ AddressFamilyUnsupported, SourceUnavailable };
 pub const SendError = net.Socket.SendError || error{
-    IncompatibleProvider,
     DatagramTooLarge,
     WouldBlock,
     /// Local policy, such as an egress firewall rule, refused the datagram to this destination
@@ -110,6 +109,8 @@ pub fn destinationUnreachable(err: SendError) bool {
 
 /// `sent` datagrams went out; `failure` is the error of the next one, null when all did.
 pub const SendOutcome = struct { sent: usize, failure: ?SendError };
+
+/// Counters for tracking dropped datagrams and bytes by reason.
 pub const SendDrops = struct {
     datagrams: [@typeInfo(Reason).@"enum".field_names.len]u64 = @splat(0),
     bytes: [@typeInfo(Reason).@"enum".field_names.len]u64 = @splat(0),
@@ -322,9 +323,7 @@ pub fn handles(self: *const SocketPair) [2]?net.Socket.Handle {
 /// use no tasks, and a passed deadline reads without waiting. The returned data borrows
 /// buffer until the caller reuses it.
 pub fn receiveTimeout(self: *SocketPair, io: std.Io, buffer: []u8, timeout: std.Io.Timeout) ReceiveError!net.IncomingMessage {
-    for (self.values, self.native) |socket, native| {
-        if (socket != null and !native and compat.threadedReceive(io)) return error.IncompatibleProvider;
-    }
+    for (self.values, self.native) |socket, native| assert(socket == null or native or !compat.threadedReceive(io));
     const deadline = timeout.toDeadline(io);
     const dual = self.values[0] != null and self.values[1] != null;
     if (dual or passed(io, deadline)) {
@@ -395,8 +394,7 @@ pub fn receiveManyReady(
             ready[family] = false;
             continue;
         };
-        if (!self.native[family] and compat.threadedReceive(io))
-            return .{ .failure = error.IncompatibleProvider };
+        assert(self.native[family] or !compat.threadedReceive(io));
         if (os == .linux and self.native[family] and compat.threadedReceive(io)) {
             const count = native_io.receiveMany(io, socket.handle, slots, scratch) catch |err|
                 return .{ .failure = err };
@@ -426,7 +424,7 @@ pub fn sendTo(self: *const SocketPair, io: std.Io, destination: Address, from: ?
     const address = destination.toNetwork();
     const family: usize = if (destination == .ip4) family_ip4 else family_ip6;
     const socket = self.values[family] orelse return error.AddressFamilyUnsupported;
-    if (!self.native[family] and compat.threadedSend(io)) return error.IncompatibleProvider;
+    assert(self.native[family] or !compat.threadedSend(io));
     if (native_sockets) {
         if (self.native[family] and compat.threadedSend(io)) return native_io.send(io, socket.handle, &address, from, bytes);
     }
@@ -446,7 +444,7 @@ pub fn sendMany(self: *const SocketPair, io: std.Io, messages: []const Outgoing,
         if (!sameFamily(messages[begin].to, messages[begin].from)) return .{ .sent = begin, .failure = error.AddressFamilyUnsupported };
         const family: usize = if (messages[begin].to == .ip4) family_ip4 else family_ip6;
         const socket = self.values[family] orelse return .{ .sent = begin, .failure = error.AddressFamilyUnsupported };
-        if (!self.native[family] and compat.threadedSend(io)) return .{ .sent = begin, .failure = error.IncompatibleProvider };
+        assert(self.native[family] or !compat.threadedSend(io));
         var end = begin + 1;
         const limit = begin + @min(BatchScratch.capacity, messages.len - begin);
         while (end < limit and std.meta.activeTag(messages[end].to) == std.meta.activeTag(messages[begin].to) and messages[end].bytes.len <= payload_max and messages[end].to.port() != 0 and sameFamily(messages[end].to, messages[end].from)) : (end += 1) {}
@@ -509,7 +507,7 @@ fn checkedDatagram(incoming: net.IncomingMessage, buffer: []u8, bound: net.IpAdd
 }
 
 fn receiveNow(io: std.Io, socket: net.Socket, buffer: []u8, control: *align(8) Control, native: bool) ReceiveError!?net.IncomingMessage {
-    if (!native and compat.threadedReceive(io)) return error.IncompatibleProvider;
+    assert(native or !compat.threadedReceive(io));
     if (native_sockets) {
         if (native and compat.threadedReceive(io)) return native_io.receive(io, socket.handle, buffer, control);
     }

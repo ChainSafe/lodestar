@@ -1,5 +1,5 @@
 import {Discv5} from "@chainsafe/discv5";
-import {ENRData, SignableENRData} from "@chainsafe/enr";
+import {ENRData, NodeId, SignableENRData} from "@chainsafe/enr";
 import {Observable} from "@chainsafe/threads/observable";
 import {ChainConfig} from "@lodestar/config";
 import {LoggerNodeOpts} from "@lodestar/logger/node";
@@ -55,6 +55,8 @@ export type Discv5WorkerApi = {
 
   /** Return the ENRs currently in the kad table */
   kadValues(): Promise<ENRData[]>;
+  /** Return the ENRs in the kad table for the given node ids */
+  getKadValues(nodeIds: NodeId[]): Promise<ENRData[]>;
   /** emit the ENRs currently in the kad table */
   discoverKadValues(): Promise<void>;
   /** Begin a random search through the DHT, return discovered ENRs */

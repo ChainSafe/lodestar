@@ -124,8 +124,8 @@ test "router accepted selection survives capability changes behind outcome press
         _ = pumpRouter(&server, &pair, &pair.server, pair.now, &.{});
         try pair.pump();
     }
-    client.setCapabilities(.{ .receive = .initEmpty(), .request = .initEmpty() });
-    server.setCapabilities(.{ .receive = .initEmpty(), .request = .initEmpty() });
+    client.setCapabilities(.{ .receive = .{}, .request = .{} });
+    server.setCapabilities(.{ .receive = .{}, .request = .{} });
     try std.testing.expectEqual(@as(?u64, null), schedule_test_support.wakeupMilliseconds(client.schedule(0), pair.now.millis()));
     try std.testing.expectEqual(@as(?u64, pair.now.millis()), schedule_test_support.wakeupMilliseconds(client.schedule(1), pair.now.millis()));
     try std.testing.expectEqual(@as(?u64, null), schedule_test_support.wakeupMilliseconds(server.schedule(0), pair.now.millis()));
@@ -141,31 +141,25 @@ test "router accepted selection survives capability changes behind outcome press
     server.cancel(&pair.server, out[0].stream);
 }
 
-test "router capabilities validate protocol limits and preserve configured preference" {
+test "router capabilities select receive protocols and meshsub candidates in preference order" {
     const caps = @import("capabilities.zig");
-    var active: caps.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() };
+    var active: caps.Directional = .{ .receive = .{}, .request = .{} };
     active.receive.insert(.{ .reqresp = .ping_v1 });
     active.request.insert(.{ .meshsub = .v1_0 });
     active.request.insert(.{ .meshsub = .v1_2 });
-    var versions = [_]protocol.Version{ .v1_0, .v1_2 };
-    var router = try Router.init(std.testing.allocator, .{ .capabilities = active, .meshsub_versions = &versions });
+    var router = try Router.init(std.testing.allocator, .{ .capabilities = active });
     defer router.deinit();
-    versions[0] = .v1_1;
     try std.testing.expectEqualDeep(active, router.capabilities());
-    try std.testing.expectEqualStrings("/meshsub/1.0.0", router.meshsub_candidates[0].id);
-    try std.testing.expectEqualStrings("/meshsub/1.2.0", router.meshsub_candidates[1].id);
-    try std.testing.expectEqual(1, router.supported_count);
-    try std.testing.expectEqualStrings(rr.Protocol.ping_v1.id(), router.supported[0].id);
-    var invalid = active;
-    invalid.receive.insert(.{ .meshsub = .v1_1 });
-    try std.testing.expectError(error.InvalidCapabilities, router.validateCapabilities(invalid));
-    try std.testing.expectEqualDeep(active, router.capabilities());
-    active.receive = .initEmpty();
-    active.request = .initEmpty();
-    try router.validateCapabilities(active);
+    try std.testing.expectEqual(2, router.meshsub_candidates.count);
+    try std.testing.expectEqualStrings("/meshsub/1.2.0", router.meshsub_candidates.constSlice()[0].id);
+    try std.testing.expectEqualStrings("/meshsub/1.0.0", router.meshsub_candidates.constSlice()[1].id);
+    try std.testing.expectEqual(1, router.supported.count);
+    try std.testing.expectEqualStrings(rr.Protocol.ping_v1.id(), router.supported.constSlice()[0].id);
+    active.receive = .{};
+    active.request = .{};
     router.setCapabilities(active);
-    try std.testing.expectEqual(0, router.supported_count);
-    try std.testing.expectEqual(0, router.meshsub_count);
+    try std.testing.expectEqual(0, router.supported.count);
+    try std.testing.expectEqual(0, router.meshsub_candidates.count);
     try std.testing.expect(Router.Protocol.fromId(rr.Protocol.ping_v1.id()) != null);
 }
 
@@ -176,7 +170,7 @@ test "router capabilities changes apply before inbound protocol selection" {
         try pair.init(.{}, .{});
         defer pair.deinit();
         const handles = try support.connectPair(&pair);
-        var active: caps.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() };
+        var active: caps.Directional = .{ .receive = .{}, .request = .{} };
         if (!enable) active.receive.insert(.{ .reqresp = .ping_v1 });
         var server = try Router.init(std.testing.allocator, .{ .capabilities = active });
         defer server.deinit();
@@ -195,7 +189,7 @@ test "router capabilities changes apply before inbound protocol selection" {
         try std.testing.expectEqualStrings(multistream.header, reply_header.token);
         try std.testing.expectEqual(greeting.len, reply_header.consumed);
 
-        active.receive = .initEmpty();
+        active.receive = .{};
         if (enable) active.receive.insert(.{ .reqresp = .ping_v1 });
         server.setCapabilities(active);
         const proposal = try multistream.encodeMessage(rr.Protocol.ping_v1.id(), &bytes);
@@ -223,7 +217,7 @@ test "router capabilities enable a fallback after rejecting an earlier proposal"
     try pair.init(.{}, .{});
     defer pair.deinit();
     const handles = try support.connectPair(&pair);
-    var active: caps.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() };
+    var active: caps.Directional = .{ .receive = .{}, .request = .{} };
     active.receive.insert(.{ .reqresp = .ping_v1 });
     var server = try Router.init(std.testing.allocator, .{ .capabilities = active });
     defer server.deinit();
@@ -246,7 +240,7 @@ test "router capabilities enable a fallback after rejecting an earlier proposal"
     try std.testing.expectEqualStrings(multistream.na, refusal.token);
     try std.testing.expectEqual(rejected.len, header.consumed + refusal.consumed);
 
-    active.receive = .initEmpty();
+    active.receive = .{};
     active.receive.insert(.{ .meshsub = .v1_1 });
     server.setCapabilities(active);
     const fallback = try multistream.encodeMessage("/meshsub/1.1.0", &bytes);
@@ -272,7 +266,7 @@ test "router accepted selection survives capability changes while ACK is flow co
     defer pair.deinit();
     binding.c.quiche_config_set_initial_max_stream_data_bidi_local(pair.client.config.ptr, 8);
     const handles = try support.connectPair(&pair);
-    var active: caps.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() };
+    var active: caps.Directional = .{ .receive = .{}, .request = .{} };
     active.receive.insert(.{ .reqresp = .ping_v1 });
     var server = try Router.init(std.testing.allocator, .{ .capabilities = active });
     defer server.deinit();
@@ -290,9 +284,9 @@ test "router accepted selection survives capability changes while ACK is flow co
     server.transportEvents(&pair.server, events, pair.now);
     var out: [1]Router.Outcome = undefined;
     try std.testing.expectEqual(0, pumpRouter(&server, &pair, &pair.server, pair.now, &out));
-    try std.testing.expect(server.negotiator.entries[0].selected != null);
+    try std.testing.expect(server.negotiator.negotiations[pair.server.route(inbound).?.row].selected != null);
     try std.testing.expectEqual(0, try pair.server.streamCapacity(inbound));
-    server.setCapabilities(.{ .receive = .initEmpty(), .request = .initEmpty() });
+    server.setCapabilities(.{ .receive = .{}, .request = .{} });
 
     var ack: [256]u8 = undefined;
     var ack_len: usize = 0;
@@ -321,12 +315,12 @@ fn pumpRouter(router: *Router, pair: *support.Pair, transport: *Engine, now: typ
     return router.pump(transport, now, outcomes);
 }
 
-test "router control capacity protects outbound negotiations from unknown inbound" {
+test "router control capacity keeps reserved outbound negotiations for control requests" {
     var pair: support.Pair = .{};
     try pair.init(.{}, .{});
     defer pair.deinit();
     const handles = try support.connectPair(&pair);
-    var options: Router.Options = .{ .negotiations_max = 4 };
+    var options: Router.Options = .{ .outbound_max = 4 };
     options.outbound_control_reserved = 2;
     var router = try Router.init(std.testing.allocator, options);
     defer router.deinit();
@@ -342,10 +336,6 @@ test "router control capacity protects outbound negotiations from unknown inboun
     try std.testing.expectError(
         error.NegotiationTableFull,
         router.beginMeshsub(&pair.client, handles.client, pair.now),
-    );
-    try std.testing.expectError(
-        error.NegotiationTableFull,
-        router.negotiator.acceptInbound(&pair.client, first, pair.now),
     );
     const ping = try router.beginOutbound(
         &pair.client,
@@ -363,13 +353,13 @@ test "router control capacity counts pending and reported negotiations until rec
     const handles = try support.connectPair(&pair);
     var router = try Router.init(
         std.testing.allocator,
-        .{ .negotiations_max = 2, .outbound_control_reserved = 1 },
+        .{ .outbound_max = 2, .outbound_control_reserved = 1 },
     );
     defer router.deinit();
     _ = try router.beginMeshsub(&pair.client, handles.client, pair.now);
     pair.advance(10_000);
     try std.testing.expectEqual(0, router.pump(&pair.client, pair.now, &.{}));
-    try std.testing.expectEqual(0, router.negotiator.active());
+    try std.testing.expectEqual(0, router.negotiator.negotiatingCount());
     try std.testing.expectError(
         error.NegotiationTableFull,
         router.beginMeshsub(&pair.client, handles.client, pair.now),
@@ -406,7 +396,7 @@ test "router preserves the request protocol on outbound rejection and timeout" {
             var client = try Router.init(std.testing.allocator, .{});
             defer client.deinit();
             var server = try Router.init(std.testing.allocator, .{
-                .capabilities = .{ .receive = .initEmpty(), .request = .initEmpty() },
+                .capabilities = .{ .receive = .{}, .request = .{} },
             });
             defer server.deinit();
             const stream = try client.beginOutbound(&pair.client, handles.client, .{ .reqresp = which }, pair.now);

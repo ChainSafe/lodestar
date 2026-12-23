@@ -61,7 +61,7 @@ pub const Policy = struct {
             config.blocks_pre_deneb == 0 or config.blocks_pre_deneb > constants.MAX_REQUEST_BLOCKS or
             config.blocks_deneb == 0 or config.blocks_deneb > constants.MAX_REQUEST_BLOCKS_DENEB or
             config.number_of_columns != preset.NUMBER_OF_COLUMNS or
-            config.column_chunks == 0 or config.column_chunks > preset.MAX_REQUEST_DATA_COLUMN_SIDECARS) return error.InvalidPolicy;
+            config.column_chunks == 0 or config.column_chunks > constants_mod.MAX_REQUEST_DATA_COLUMN_SIDECARS) return error.InvalidPolicy;
         return .{ .config = config.* };
     }
 

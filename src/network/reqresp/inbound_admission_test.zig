@@ -18,8 +18,8 @@ test "reqresp source connection replacement ignores stale retirement and keeps i
     const endpoint: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
     const other: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 198, 51, 100, 1 }, .port = 2 } };
     const now = Now.fromMilliseconds(.{ .mono_ms = 0, .unix_s = 0 });
-    const old: types.Handle = .{ .index = 0, .generation = 1 };
-    const replacement: types.Handle = .{ .index = 0, .generation = 2 };
+    const old: types.ConnectionHandle = .{ .index = 0, .generation = 1 };
+    const replacement: types.ConnectionHandle = .{ .index = 0, .generation = 2 };
     owner.connectionOpened(old, &.{ .bytes = @splat(1) }, &endpoint, now);
     const original = owner.admission.sourceRow(old);
     owner.connectionOpened(old, &.{ .bytes = @splat(1) }, &other, now);
@@ -68,10 +68,10 @@ test "inbound application quotas isolate neighboring sources and retain debt acr
             alias.ip6.port = 2;
         }
         const now = Now.fromMilliseconds(.{ .mono_ms = 0, .unix_s = 0 });
-        const original: types.Handle = .{ .index = 0, .generation = 1 };
-        const independent: types.Handle = .{ .index = 1, .generation = 1 };
-        const colocated: types.Handle = .{ .index = 2, .generation = 1 };
-        const reconnect: types.Handle = .{ .index = 0, .generation = 2 };
+        const original: types.ConnectionHandle = .{ .index = 0, .generation = 1 };
+        const independent: types.ConnectionHandle = .{ .index = 1, .generation = 1 };
+        const colocated: types.ConnectionHandle = .{ .index = 2, .generation = 1 };
+        const reconnect: types.ConnectionHandle = .{ .index = 0, .generation = 2 };
         const limiter = &owner.admission.limiter;
         owner.connectionOpened(original, &.{ .bytes = @splat(1) }, &endpoint, now);
         const row = owner.admission.sourceRow(original);
@@ -105,7 +105,7 @@ test "inbound application quotas isolate neighboring sources and retain debt acr
     }
 }
 
-fn inboundStream(pair: *support.Pair, conn: types.Handle) !types.StreamHandle {
+fn inboundStream(pair: *support.Pair, conn: types.ConnectionHandle) !types.StreamHandle {
     const stream = try pair.client.openStream(conn);
     try std.testing.expectEqual(1, try pair.client.write(stream, &.{0}, false));
     try pair.pump();
@@ -162,7 +162,7 @@ fn readySlot(owner: *rr, peer: u16, which: Protocol, ordinal: u16, identity: Pee
     const index: u16 = @intCast(owner.receive_layout.first(peer, which) + ordinal);
     const slot = &owner.inbound[index];
     std.debug.assert(slot.request.available());
-    const conn: types.Handle = .{ .index = peer, .generation = 1 };
+    const conn: types.ConnectionHandle = .{ .index = peer, .generation = 1 };
     const endpoint: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 192, 0, identity.bytes[0], 1 }, .port = 1 } };
     owner.admission.connected(conn, &identity, &endpoint, accepted_ms);
     slot.admission.start_pending = true;
@@ -205,7 +205,7 @@ test "inbound control admission gives colocated peers independent maintenance al
             else
                 .{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
             for (0..opts.connections) |peer| {
-                const conn: types.Handle = .{ .index = @intCast(peer), .generation = 1 };
+                const conn: types.ConnectionHandle = .{ .index = @intCast(peer), .generation = 1 };
                 const identity: PeerId = .{ .bytes = @splat(@as(u8, @intCast(peer + 1))) };
                 owner.connectionOpened(conn, &identity, &endpoint, now);
                 const index = readySlot(&owner, @intCast(peer), which, 0, identity, 0);
@@ -230,10 +230,10 @@ test "inbound control quotas follow peer identity across overlapping connections
     const endpoint: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 192, 0, 2, 1 }, .port = 1 } };
     const moved: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 198, 51, 100, 2 }, .port = 2 } };
     const now = Now.fromMilliseconds(.{ .mono_ms = 0, .unix_s = 0 });
-    const old: types.Handle = .{ .index = 0, .generation = 1 };
-    const overlap: types.Handle = .{ .index = 1, .generation = 1 };
-    const reconnect: types.Handle = .{ .index = 0, .generation = 2 };
-    const newcomer: types.Handle = .{ .index = 1, .generation = 2 };
+    const old: types.ConnectionHandle = .{ .index = 0, .generation = 1 };
+    const overlap: types.ConnectionHandle = .{ .index = 1, .generation = 1 };
+    const reconnect: types.ConnectionHandle = .{ .index = 0, .generation = 2 };
+    const newcomer: types.ConnectionHandle = .{ .index = 1, .generation = 2 };
     const limiter = &owner.admission.limiter;
     owner.connectionOpened(old, &first, &endpoint, now);
     const row = owner.admission.sourceRow(old);
@@ -312,7 +312,7 @@ test "inbound admission retains serving source through migration disconnect and 
     const other: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 198, 51, 100, 1 }, .port = 2 } };
     const source = @import("admission.zig").Source.fromAddress(&endpoint);
     const other_source = @import("admission.zig").Source.fromAddress(&other);
-    const conn: types.Handle = .{ .index = 0, .generation = 1 };
+    const conn: types.ConnectionHandle = .{ .index = 0, .generation = 1 };
     var now = Now.fromMilliseconds(.{ .mono_ms = 0, .unix_s = 0 });
     owner.connectionOpened(conn, &.{ .bytes = @splat(1) }, &endpoint, now);
     const original_row = owner.admission.sourceRow(conn);
@@ -329,7 +329,7 @@ test "inbound admission retains serving source through migration disconnect and 
     try std.testing.expectEqual(rr.Failure.connection_closed, events[0].failed.reason);
     try std.testing.expectEqual(@as(usize, 1), owner.resourceSnapshot().retiring);
     now = Now.fromMilliseconds(.{ .mono_ms = 2000, .unix_s = 2 });
-    const replacement: types.Handle = .{ .index = 0, .generation = 2 };
+    const replacement: types.ConnectionHandle = .{ .index = 0, .generation = 2 };
     owner.connectionOpened(replacement, &.{ .bytes = @splat(1) }, &other, now);
     try std.testing.expectEqual(original_row, owner.admission.sourceRow(replacement));
     try std.testing.expectEqual(other_source, owner.admission.limiter.rows[original_row].key.address);
@@ -512,7 +512,7 @@ test "inbound admission connection and port churn share one IPv4 or IPv6 source 
         var owner = try rr.init(std.testing.allocator, options(1));
         defer owner.deinit();
         for (1..501) |generation| {
-            const conn: types.Handle = .{ .index = 0, .generation = @intCast(generation) };
+            const conn: types.ConnectionHandle = .{ .index = 0, .generation = @intCast(generation) };
             const endpoint: @import("udp").Address = if (ipv6)
                 .{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, @truncate(generation >> 8), @truncate(generation) }, .port = @intCast(generation) } }
             else

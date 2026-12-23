@@ -28,7 +28,7 @@ pub fn handle(env: napi.Env, index: u32, generation: u64) !Value {
     return object;
 }
 
-pub fn connection(env: napi.Env, value: network.quic.Engine.Handle) !Value {
+pub fn connection(env: napi.Env, value: network.quic.Engine.ConnectionHandle) !Value {
     const object = try env.createObject();
     try object.setNamedProperty("index", try env.createUint32(value.index));
     try object.setNamedProperty("generation", try env.createUint32(value.generation));

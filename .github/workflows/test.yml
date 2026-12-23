@@ -420,6 +420,9 @@ jobs:
       - name: Run bounded_array tests
         run: |
           zig build test:bounded_array
+      - name: Run index_list tests
+        run: |
+          zig build test:index_list
       - name: Run bit_array tests
         run: |
           zig build test:bit_array

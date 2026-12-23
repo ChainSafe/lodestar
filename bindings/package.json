@@ -103,11 +103,11 @@
     }
   },
   "dependencies": {
-    "@chainsafe/zapi": "5.0.0"
+    "@chainsafe/zapi": "5.0.1"
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",
-    "@chainsafe/ssz": "^1.9.3",
+    "@chainsafe/ssz": "^1.9.4",
     "@libp2p/crypto": "5.1.23",
     "@libp2p/peer-id": "6.0.15",
     "@multiformats/multiaddr": "13.0.3"

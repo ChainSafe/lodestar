@@ -22,7 +22,7 @@ test "core connection deadlines preserve fractions through millisecond expiry" {
     try core.connectUntil(&identity, &addresses, now, deadline);
     const catalog = &core.peer_manager.catalog;
     const peer = catalog.find(&identity).?;
-    var close: [Dialing.attempts_max]types.Handle = undefined;
+    var close: [Dialing.attempts_max]types.ConnectionHandle = undefined;
     const due_ms = now.millis() + 2;
     try std.testing.expectEqual(due_ms, catalog.rowFor(peer).?.dial.manual_until_ms);
     now.monotonic = time.milliseconds(due_ms - 1);
@@ -67,7 +67,7 @@ test "core peer close delivery schedules transport retirement" {
     var closed_count: usize = 0;
     for (closed.transport_events) |event| closed_count += @intFromBool(event == .closed);
     try std.testing.expectEqual(@as(usize, 1), closed_count);
-    try std.testing.expect(core.transport.engine.releasesPending());
+    try std.testing.expect(core.transport.engine.registry.releasesPending());
     try std.testing.expectEqual(@as(u16, 1), core.transport.engine.resourceSnapshot().active);
     const pending = core.schedule(now, .{});
     try std.testing.expect(pending.runnable);
@@ -75,7 +75,7 @@ test "core peer close delivery schedules transport retirement" {
     try std.testing.expect(retired.failure == null);
     try std.testing.expectEqual(@as(usize, 0), retired.transport_events.len);
     try std.testing.expectEqual(@as(u16, 0), core.transport.engine.resourceSnapshot().active);
-    try std.testing.expect(!core.transport.engine.releasesPending());
+    try std.testing.expect(!core.transport.engine.registry.releasesPending());
 }
 
 test "core advance preserves completed events when readiness fails" {

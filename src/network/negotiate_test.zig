@@ -22,14 +22,14 @@ const Setup = struct {
     pair: Pair = .{},
     dialer: Negotiator = undefined,
     listener: Negotiator = undefined,
-    handles: struct { client: Engine.Handle, server: Engine.Handle } = undefined,
+    handles: struct { client: Engine.ConnectionHandle, server: Engine.ConnectionHandle } = undefined,
 
-    fn init(self: *Setup, negotiations_max: u16) !void {
+    fn init(self: *Setup, outbound_max: u16) !void {
         try self.pair.init(.{}, .{});
         errdefer self.pair.deinit();
-        self.dialer = try Negotiator.init(std.testing.allocator, .{ .negotiations_max = negotiations_max });
+        self.dialer = try Negotiator.init(std.testing.allocator, .{ .outbound_max = outbound_max });
         errdefer self.dialer.deinit();
-        self.listener = try Negotiator.init(std.testing.allocator, .{ .negotiations_max = negotiations_max });
+        self.listener = try Negotiator.init(std.testing.allocator, .{ .outbound_max = outbound_max });
         const handles = try connectPair(&self.pair);
         self.handles = .{ .client = handles.client, .server = handles.server };
     }
@@ -89,7 +89,7 @@ test "negotiator selects a shared protocol on both sides and hands over usable s
     defer setup.deinit();
 
     const stream = try setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{});
-    try std.testing.expectEqual(@as(usize, 1), setup.dialer.active());
+    try std.testing.expectEqual(@as(usize, 1), setup.dialer.negotiatingCount());
     const outcomes = try setup.run(16);
     const accepted = outcomes.dialer orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(stream, accepted.stream);
@@ -107,8 +107,8 @@ test "negotiator selects a shared protocol on both sides and hands over usable s
 
     var storage: [4]Outcome = undefined;
     try std.testing.expectEqual(@as(usize, 0), setup.pumpDialer(&supported, &storage));
-    try std.testing.expectEqual(@as(usize, 0), setup.dialer.active());
-    try std.testing.expectEqual(@as(usize, 0), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.dialer.negotiatingCount());
+    try std.testing.expectEqual(@as(usize, 0), setup.listener.negotiatingCount());
 }
 
 test "negotiator reports rejection to the dialer and a closed stream to the listener" {
@@ -153,7 +153,7 @@ test "negotiator expires a stalled negotiation" {
     try std.testing.expectEqual(Negotiator.Failure.timeout, outcomes[0].result.failed);
     try std.testing.expectEqual(@as(?u8, ping_protocol.index), outcomes[0].protocol_index);
     try std.testing.expectEqual(@as(usize, 0), setup.pumpDialer(&supported, &outcomes));
-    try std.testing.expectEqual(@as(usize, 0), setup.dialer.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.dialer.negotiatingCount());
 }
 
 test "negotiator delivers payload bytes that arrive with the proposal as leftover" {
@@ -185,8 +185,8 @@ test "negotiator refuses to track more negotiations than its table holds" {
         error.NegotiationTableFull,
         setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{}),
     );
-    try std.testing.expectEqual(@as(usize, 2), setup.dialer.active());
-    try std.testing.expectError(error.InvalidLimits, Negotiator.init(std.testing.allocator, .{ .negotiations_max = 0 }));
+    try std.testing.expectEqual(@as(usize, 2), setup.dialer.negotiatingCount());
+    try std.testing.expectError(error.InvalidLimits, Negotiator.init(std.testing.allocator, .{ .outbound_max = 0 }));
 }
 
 test "negotiator copies outbound preference and falls back on the same stream to meshsub v1.1" {
@@ -237,7 +237,7 @@ test "negotiator sends four outbound proposals in preference order" {
     const too_many = offered ++ .{ping_protocol};
     try std.testing.expectError(error.InvalidLimits, setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{}, setup.pair.now, .{}));
     try std.testing.expectError(error.InvalidLimits, setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &too_many, setup.pair.now, .{}));
-    try std.testing.expectEqual(@as(usize, 0), setup.dialer.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.dialer.negotiatingCount());
     const stream = try setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &offered, setup.pair.now, .{});
     try std.testing.expectEqual(@as(u64, 0), stream.id);
     var inbound: Engine.StreamHandle = undefined;
@@ -273,14 +273,14 @@ test "negotiator sends four outbound proposals in preference order" {
     try std.testing.expectEqual(stream, outcomes[0].stream);
 }
 
-test "negotiator bounds each inbound connection and reserves outbound application and control work" {
+test "negotiator bounds each inbound connection and reserves outbound control work" {
     var setup: Setup = .{};
     try setup.init(1);
     defer setup.deinit();
     var owner = try Negotiator.init(std.testing.allocator, .{
-        .negotiations_max = 8,
-        .outbound_reserved = 3,
+        .outbound_max = 3,
         .outbound_control_reserved = 1,
+        .inbound_connections = 3,
         .inbound_per_connection_max = 2,
     });
     defer owner.deinit();
@@ -289,7 +289,7 @@ test "negotiator bounds each inbound connection and reserves outbound applicatio
         try owner.acceptInbound(&setup.pair.server, stream, setup.pair.now);
         if (index == 1) try std.testing.expectError(error.NegotiationTableFull, owner.acceptInbound(&setup.pair.server, .{ .conn = stream.conn, .slot = 0, .id = 100 }, setup.pair.now));
     }
-    try std.testing.expectError(error.NegotiationTableFull, owner.acceptInbound(&setup.pair.server, .{ .conn = .{ .index = 7, .generation = 1 }, .slot = 0, .id = 0 }, setup.pair.now));
+    try std.testing.expectError(error.InvalidLimits, owner.acceptInbound(&setup.pair.server, .{ .conn = .{ .index = 7, .generation = 1 }, .slot = 0, .id = 0 }, setup.pair.now));
     for (0..2) |_| _ = try owner.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{});
     try std.testing.expectError(error.NegotiationTableFull, owner.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{}));
     _ = try owner.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{ .control = true });
@@ -300,21 +300,21 @@ test "negotiator per connection reservations survive saturation and isolate outb
     try setup.init(1);
     defer setup.deinit();
     var owner = try Negotiator.init(std.testing.allocator, .{
-        .negotiations_max = 2,
+        .outbound_max = 2,
         .outbound_control_reserved = 1,
         .inbound_connections = 3,
         .inbound_per_connection_max = 2,
     });
     defer owner.deinit();
     for (0..3) |peer| {
-        const conn: Engine.Handle = .{ .index = @intCast(peer), .generation = 1 };
+        const conn: Engine.ConnectionHandle = .{ .index = @intCast(peer), .generation = 1 };
         for (0..2) |i| try owner.acceptInbound(&setup.pair.server, .{ .conn = conn, .slot = @intCast(i), .id = i * 4 }, setup.pair.now);
         try std.testing.expectError(error.NegotiationTableFull, owner.acceptInbound(&setup.pair.server, .{ .conn = conn, .slot = 2, .id = 8 }, setup.pair.now));
     }
     _ = try owner.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{});
     _ = try owner.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{ .control = true });
     try std.testing.expectError(error.NegotiationTableFull, owner.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{}));
-    try std.testing.expectEqual(@as(usize, 8), owner.active());
+    try std.testing.expectEqual(@as(usize, 8), owner.negotiatingCount());
     for (0..2) |i| owner.cancel(&setup.pair.server, .{ .conn = .{ .index = 2, .generation = 1 }, .slot = @intCast(i), .id = i * 4 });
     try owner.acceptInbound(&setup.pair.server, .{ .conn = .{ .index = 2, .generation = 2 }, .slot = 0, .id = 0 }, setup.pair.now);
     try std.testing.expectError(error.InvalidLimits, owner.acceptInbound(&setup.pair.server, .{ .conn = .{ .index = 3, .generation = 1 }, .slot = 0, .id = 0 }, setup.pair.now));
@@ -327,7 +327,7 @@ test "negotiator expires with no outcome capacity and reports later" {
     _ = try setup.dialer.beginOutbound(&setup.pair.client, setup.handles.client, &.{ping_protocol}, setup.pair.now, .{});
     setup.pair.advance(Negotiator.negotiate_timeout_ms);
     try std.testing.expectEqual(@as(usize, 0), setup.pumpDialer(&supported, &.{}));
-    try std.testing.expectEqual(@as(usize, 0), setup.dialer.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.dialer.negotiatingCount());
     var out: [1]Outcome = undefined;
     try std.testing.expectEqual(@as(usize, 1), setup.pumpDialer(&supported, &out));
     try std.testing.expectEqual(Negotiator.Failure.timeout, out[0].result.failed);
@@ -372,7 +372,7 @@ test "negotiator connection teardown invalidates an undelivered ready outcome" {
         try setup.acceptOpened();
         _ = setup.pumpListener(&supported, &.{});
     }
-    try std.testing.expectEqual(@as(usize, 0), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.listener.negotiatingCount());
     setup.listener.connectionClosed(&setup.pair.server, setup.handles.server);
     var outcomes: [1]Outcome = undefined;
     try std.testing.expectEqual(@as(usize, 1), setup.pumpListener(&supported, &outcomes));
@@ -444,7 +444,7 @@ test "negotiator uses current support for a fragmented proposal and its fallback
     try std.testing.expectEqual(@as(usize, 1), try setup.pair.client.write(stream, hello[hello.len - 1 ..], false));
     try setup.pair.pump();
     try std.testing.expectEqual(@as(usize, 0), setup.pumpListener(supported[1..], &outcomes));
-    try std.testing.expectEqual(@as(usize, 1), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 1), setup.listener.negotiatingCount());
 
     const fallback = try multistream.encodeMessage(other_protocol.id, &request);
     @memcpy(request[fallback.len..][0..5], "later");
@@ -504,7 +504,7 @@ test "negotiator retains an accepted tag across blocked acknowledgement and dela
     try std.testing.expectEqual(@as(usize, 0), try setup.pair.server.streamCapacity(inbound));
     var outcomes: [1]Outcome = undefined;
     try std.testing.expectEqual(@as(usize, 0), setup.pumpListener(&supported, &outcomes));
-    try std.testing.expectEqual(@as(usize, 1), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 1), setup.listener.negotiatingCount());
 
     try setup.pair.flush(&setup.pair.server);
     const row = setup.pair.server.route(inbound).?.row;
@@ -518,8 +518,7 @@ test "negotiator retains an accepted tag across blocked acknowledgement and dela
     _ = setup.listener.pump(&setup.pair.server, setup.pair.now, &supported, &outcomes);
     try std.testing.expect(setup.pair.server.backlog());
     var scratch: [constants.datagram_size_max]u8 = undefined;
-    try std.testing.expect(setup.pair.server.sendOne(inbound.conn.index, setup.pair.now, &scratch) == null);
-    setup.pair.server.sent(inbound.conn.index, setup.pair.now, true);
+    try std.testing.expect(support.sendDatagram(&setup.pair.server, inbound.conn, setup.pair.now, &scratch) == null);
     try std.testing.expect(!setup.pair.server.backlog());
     try setup.pair.pump();
     var received: usize = 0;
@@ -533,7 +532,7 @@ test "negotiator retains an accepted tag across blocked acknowledgement and dela
     try std.testing.expectEqual(sent, received);
     const reordered = [_]Negotiator.Protocol{ other_protocol, ping_protocol };
     try std.testing.expectEqual(@as(usize, 0), setup.pumpListener(&reordered, &.{}));
-    try std.testing.expectEqual(@as(usize, 0), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.listener.negotiatingCount());
     try std.testing.expectEqual(@as(usize, 1), setup.pumpListener(&.{}, &outcomes));
     try std.testing.expectEqual(@as(?u8, ping_protocol.index), outcomes[0].protocol_index);
     try std.testing.expectEqualStrings("kept", outcomes[0].result.ready.leftover);
@@ -626,7 +625,7 @@ test "negotiator retains final selected bytes through blocked writes and release
     @memset(&response, 0);
     setup.listener.releaseReported();
     try std.testing.expectEqual(@as(usize, 0), setup.pumpListener(&supported, &.{}));
-    try std.testing.expectEqual(@as(usize, 1), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 1), setup.listener.negotiatingCount());
     const visits = setup.listener.visits;
     for (0..8) |_| _ = setup.listener.pump(&setup.pair.server, setup.pair.now, &supported, &.{});
     try std.testing.expectEqual(visits, setup.listener.visits);
@@ -652,7 +651,7 @@ test "negotiator retains final selected bytes through blocked writes and release
     }
     try std.testing.expect(finished and received > padding);
     try std.testing.expectEqualStrings("final selected response", &tail);
-    try std.testing.expectEqual(@as(usize, 0), setup.listener.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.listener.negotiatingCount());
     try std.testing.expectEqual(@as(?u64, null), schedule_test_support.wakeupMilliseconds(setup.listener.schedule(1), setup.pair.now.millis()));
 }
 
@@ -666,7 +665,7 @@ test "negotiator final selected write retires on timeout reset connection close 
         _ = try blockSelectedWrite(&setup, streams.server);
         try std.testing.expect(setup.listener.finishSelected(&setup.pair.server, streams.server, "refused", setup.pair.now));
         _ = setup.pumpListener(&supported, &.{});
-        try std.testing.expectEqual(@as(usize, 1), setup.listener.active());
+        try std.testing.expectEqual(@as(usize, 1), setup.listener.negotiatingCount());
         switch (case) {
             .timeout => {
                 setup.pair.advance(Negotiator.negotiate_timeout_ms);
@@ -684,7 +683,7 @@ test "negotiator final selected write retires on timeout reset connection close 
             },
             .shutdown => setup.listener.cancelAll(&setup.pair.server),
         }
-        try std.testing.expectEqual(@as(usize, 0), setup.listener.active());
+        try std.testing.expectEqual(@as(usize, 0), setup.listener.negotiatingCount());
         try std.testing.expectEqual(@as(?u64, null), schedule_test_support.wakeupMilliseconds(setup.listener.schedule(1), setup.pair.now.millis()));
         if (case == .connection_closed) continue;
         const replacement = try setup.pair.client.openStream(setup.handles.client);
