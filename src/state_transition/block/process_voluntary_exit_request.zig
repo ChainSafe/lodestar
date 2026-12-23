@@ -4,7 +4,6 @@ const ct = @import("consensus_types");
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const izar = @import("../utils/izar.zig");
 const isActiveValidatorView = @import("../utils/validator.zig").isActiveValidatorView;
@@ -18,7 +17,6 @@ pub fn processVoluntaryExitRequest(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(.izar),
-    pq_registration_positions: *PqRegistrationPositionsCache,
     request: *const ct.izar.VoluntaryExitRequest.Type,
     diag: ?*Diagnostics,
 ) !void {
@@ -32,5 +30,5 @@ pub fn processVoluntaryExitRequest(
     if (current_epoch < try validator.get("activation_epoch") + config.chain.SHARD_COMMITTEE_PERIOD) return;
     if (try getPendingBalanceToWithdraw(.izar, state, index) != 0) return;
 
-    try initiateValidatorExit(.izar, config, epoch_cache, state, pq_registration_positions, validator, index, diag);
+    try initiateValidatorExit(.izar, config, epoch_cache, state, validator, index, diag);
 }

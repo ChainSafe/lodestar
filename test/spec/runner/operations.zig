@@ -333,7 +333,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .voluntary_exit_request => try state_transition.processVoluntaryExitRequest(io, cached_state.config, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op, diag),
+                .voluntary_exit_request => try state_transition.processVoluntaryExitRequest(io, cached_state.config, cached_state.epoch_cache, state, &self.op, diag),
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

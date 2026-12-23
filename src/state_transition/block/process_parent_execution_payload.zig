@@ -243,7 +243,7 @@ pub fn applyParentExecutionPayload(
         }
         for (requests.voluntary_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=voluntary_exits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processVoluntaryExitRequest(io, config, epoch_cache, state, pq_registration_positions, request, diag);
+            try processVoluntaryExitRequest(io, config, epoch_cache, state, request, diag);
         }
         for (requests.sweep_thresholds.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=sweep_thresholds index={d} parent_slot={d}", .{ i, parent_slot });
