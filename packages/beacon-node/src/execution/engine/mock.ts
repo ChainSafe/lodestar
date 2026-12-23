@@ -153,6 +153,8 @@ export class ExecutionEngineMockBackend implements JsonRpcBackend {
       engine_getPayloadBodiesByHashV2: this.getPayloadBodiesByHashV2.bind(this),
       engine_getClientVersionV1: this.getClientVersionV1.bind(this),
       engine_getBlobsV2: this.getBlobsV2.bind(this),
+      engine_getBlobsV4: () => null,
+      engine_exchangeCapabilities: () => Object.keys(this.handlers),
     };
   }
 

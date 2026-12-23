@@ -5,8 +5,9 @@
 # Scenarios: responder refresh swarm restart dual. Default: all, each with fresh nodes.
 # DISCV5_SIGP_FLAGS=--lighthouse runs the sigp nodes with Lighthouse's discovery settings.
 #
-# Linux only: every node gets its own loopback /24, because the Zig node's WHOAREYOU, handshake
-# and record quotas are per source IP and sigp's ip_limit is per /24. `dual` also needs ::1.
+# Linux only: every node gets its own loopback /24, because the Zig node rate-limits WHOAREYOU
+# challenges per source IP and limits routing-table entries per /24, and sigp's ip_limit is per
+# /24. `dual` also needs ::1.
 # Nothing here sleeps for an outcome. Every wait is for a log line or a command answer, with a
 # limit far above the time the step needs, so a slow machine changes the duration, not a verdict.
 set -euo pipefail
@@ -246,7 +247,7 @@ quiet() {
   local name
   check "node still running" kill -0 "$zig_pid"
   check "node refused no sigp packet, record or handshake" absent -hE \
-    " rejected .*reason=(admission_limited|record_admission_limited|invalid_record|invalid_handshake|invalid_response|malformed_packet|malformed_message|oversized_datagram)" \
+    " rejected .*reason=(admission_limited|invalid_record|invalid_handshake|invalid_response|malformed_packet|malformed_message|oversized_datagram)" \
     "$dir"/zig-*.log
   check "no sigp node banned a peer" absent -lE "Blacklisting|Banning|banned" "$dir"/*.log
   check "no sigp node changed its ENR socket or refused the node's record" absent -hE "socket_updated|unverifiable_enr" "$dir"/*.out
@@ -266,7 +267,7 @@ scenario_responder() {
   ask probes c talk "$zig_enr" eth2 0102
   check "sigp TALKREQ answered with an empty TALKRESP" [ "$answer" = "ok response=" ]
   check "sigp table has the node as connected, outgoing" table_has probes c "$zig_id:Connected:Outgoing:seq=1"
-  check "node PING answered by sigp, which verifies the contact" zig_logged "response .*$(peer c) kind=pong .*owner=maintenance"
+  check "node PING answered by sigp, which verifies the contact" zig_logged "response .*$(peer c) kind=pong .*owner=revalidation"
 
   ask probes d findnode "$zig_enr" 256
   check "node relays the consensus-layer record unchanged" [ "$answer" = "ok n=1 ${enr_of[c]}" ]
@@ -275,15 +276,15 @@ scenario_responder() {
   local updated=${answer#ok seq=2 }
   check "sigp record sequence is now 2" [ "$updated" != "$answer" ]
   check "sigp PING with the new sequence answered" answered probes c ping "$zig_enr"
-  check "node refetches the record after the PING" zig_logged "response .*$(peer c) kind=nodes records=1 .*owner=maintenance"
+  check "node refetches the record after its next PONG" zig_logged "response .*$(peer c) kind=nodes records=1 .*owner=revalidation"
   ask probes d findnode "$zig_enr" 256
   check "node relays the updated record unchanged" answer_has "$updated"
   check "node no longer relays the old record" not answer_has "${enr_of[c]}"
   quiet
 }
 
-# The responder scenario delivers a newer sequence in a sigp PING. Here the node only ever hears
-# from the sigp node in answers, so the newer sequence reaches it in a PONG.
+# The responder scenario raises the sequence while the sigp node is already a member. Here the
+# sequence is raised before the node starts, so the first PONG it gets already carries it.
 scenario_refresh() {
   local updated
   start_sigp probes "c,$key_c,127.0.1.1:39001" "d,$key_d,127.0.2.1:39002"
@@ -292,8 +293,8 @@ scenario_refresh() {
   check "sigp record sequence is 2 before the node starts" [ "$updated" != "$answer" ]
   start_zig 127.0.0.1 "${enr_of[c]}"
 
-  check "node PING answered by sigp with the newer sequence" zig_logged "response .*$(peer c) kind=pong .*owner=maintenance"
-  check "node refetches the record after the PONG" zig_logged "response .*$(peer c) kind=nodes records=1 .*owner=maintenance"
+  check "node PING answered by sigp with the newer sequence" zig_logged "response .*$(peer c) kind=pong .*owner=revalidation"
+  check "node refetches the record after the PONG" zig_logged "response .*$(peer c) kind=nodes records=1 .*owner=revalidation"
   ask probes d findnode "$zig_enr" 256
   check "node relays the updated record unchanged" answer_has "$updated"
   check "node no longer relays the bootnode record it started with" not answer_has "${enr_of[c]}"
@@ -312,7 +313,7 @@ scenario_swarm() {
   done
   start_zig 127.0.0.1 "${enr_of[a]}"
 
-  check "node PING answered by the sigp bootnode" zig_logged "response .*$(peer a) kind=pong .*owner=maintenance"
+  check "node PING answered by the sigp bootnode" zig_logged "response .*$(peer a) kind=pong .*owner=revalidation"
   check "node accepts 15 records from the bootnode over several NODES packets" zig_got_nodes a 15
   for index in "${!swarm_keys[@]}"; do
     check "node FINDNODE answered by s$index" zig_logged "response .*$(peer "s$index") kind=nodes .*owner=lookup"
@@ -349,12 +350,12 @@ scenario_swarm() {
 scenario_restart() {
   local spec="b,$key_b,127.0.3.1:39003"
 
-  # Without a bootnode the node contacts a verified peer again only after 5 minutes, so each
-  # recovery below starts from sigp.
+  # Without a bootnode the node does not run lookups and only slow-revalidates a verified peer (up to
+  # 9 s), so each immediate restart-and-ping recovery below starts from sigp.
   start_zig 127.0.0.1
   start_sigp restarted "$spec"
   check "sigp PING answered" answered restarted b ping "$zig_enr"
-  check "node verifies the sigp node" zig_logged "response .*$(peer b) kind=pong .*owner=maintenance"
+  check "node verifies the sigp node" zig_logged "response .*$(peer b) kind=pong .*owner=revalidation"
   stop_sigp restarted
   start_sigp restarted "$spec"
   ask restarted b ping "$zig_enr"
@@ -378,7 +379,7 @@ scenario_restart() {
   check "restarted sigp node challenged the node's old session" grep -q "Sending WHOAREYOU" "$dir/restarted.log"
   stop_zig
   start_zig 127.0.0.1 "${enr_of[b]}"
-  check "restarted node PING answered by sigp" zig_logged "response .*$(peer b) kind=pong .*owner=maintenance"
+  check "restarted node PING answered by sigp" zig_logged "response .*$(peer b) kind=pong .*owner=revalidation"
   check "sigp challenged the restarted node instead of using its old session" \
     grep -q "not encrypted with known session keys" "$dir/restarted.log"
   check "restarted node lookup answered by sigp" zig_logged "response .*$(peer b) kind=nodes .*owner=lookup"
@@ -391,7 +392,7 @@ scenario_dual() {
   start_sigp ip4 "g,$key_b,127.0.6.1:39006"
   start_zig 127.0.0.1,::1 "${enr_of[e]}"
 
-  check "node PING over IPv4 answered by the dual-stack sigp node" zig_logged "response .*$(peer e) kind=pong .*owner=maintenance"
+  check "node PING over IPv4 answered by the dual-stack sigp node" zig_logged "response .*$(peer e) kind=pong .*owner=revalidation"
   check "sigp saw the node at its IPv4 socket" wait_for "^event e session $zig_id 127\.0\.0\.1:$zig_port\$" "$dir/probes.out"
   unverified_before=$(grep -c "routing .* verified=0" "$zig_log")
   ask probes e ping "$zig_enr"

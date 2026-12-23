@@ -70,7 +70,7 @@ test "peer control wire independent exact metadata versions and hostile bounds" 
     @memcpy(bytes[0..25], &vector);
     bytes[16] = 0x10;
     try std.testing.expectError(
-        error.InvalidSyncnets,
+        error.InvalidEncoding,
         w.decodeMetadata(.metadata_v3, bytes[0..25], .{}),
     );
     bytes[16] = 9;
@@ -110,7 +110,7 @@ test "peer control bounded malformed input sweep preserves fixed scratch" {
             try std.testing.expectEqual(@as(u8, @intCast(bits)), metadata.syncnets);
         } else {
             try std.testing.expectError(
-                error.InvalidSyncnets,
+                error.InvalidEncoding,
                 w.decodeMetadata(.metadata_v2, scratch[0..17], fork),
             );
         }
@@ -130,6 +130,9 @@ test "peer control wire selects Status and Metadata versions by fork" {
     var fork: t.ForkContext = .{ .fork = .fulu };
     try std.testing.expectEqual(w.Protocol.status_v2, w.statusProtocol(fork));
     try std.testing.expectEqual(w.Protocol.metadata_v3, w.metadataProtocol(fork));
+    fork.fork = .electra;
+    try std.testing.expectEqual(w.Protocol.status_v1, w.statusProtocol(fork));
+    try std.testing.expectEqual(w.Protocol.metadata_v2, w.metadataProtocol(fork));
     fork.fork = .altair;
     try std.testing.expectEqual(w.Protocol.metadata_v2, w.metadataProtocol(fork));
     fork.fork = .phase0;

@@ -2,13 +2,24 @@ import {routes} from "@lodestar/api";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   CONSOLIDATION_REQUEST_TYPE,
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   ForkPostFulu,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
-import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Wei, capella} from "@lodestar/types";
+import {
+  BlobsBundle,
+  ColumnIndex,
+  ExecutionPayload,
+  ExecutionRequests,
+  Root,
+  RootHex,
+  Wei,
+  capella,
+} from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {LodestarError} from "@lodestar/utils";
 import {PayloadId, PayloadIdCache, WithdrawalV1} from "./payloadIdCache.js";
@@ -18,6 +29,9 @@ import {DATA} from "./utils.js";
 export {type PayloadId, PayloadIdCache, type WithdrawalV1};
 export type ClientVersion = routes.node.ClientVersion;
 export const ClientCode = routes.node.ClientCode;
+
+/** Cells and proofs of one blob at the requested columns in ascending column order, `null` where the EL lacks a cell */
+export type BlobCellsAndProofs = {cells: (Uint8Array | null)[]; proofs: (Uint8Array | null)[]};
 
 export enum ExecutionPayloadStatus {
   /** given payload is valid */
@@ -54,7 +68,9 @@ export type ExecutionRequestType =
   | typeof WITHDRAWAL_REQUEST_TYPE
   | typeof CONSOLIDATION_REQUEST_TYPE
   | typeof BUILDER_DEPOSIT_REQUEST_TYPE
-  | typeof BUILDER_EXIT_REQUEST_TYPE;
+  | typeof BUILDER_EXIT_REQUEST_TYPE
+  | typeof VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE;
 
 export function isExecutionRequestType(type: number): type is ExecutionRequestType {
   return (
@@ -62,7 +78,9 @@ export function isExecutionRequestType(type: number): type is ExecutionRequestTy
     type === WITHDRAWAL_REQUEST_TYPE ||
     type === CONSOLIDATION_REQUEST_TYPE ||
     type === BUILDER_DEPOSIT_REQUEST_TYPE ||
-    type === BUILDER_EXIT_REQUEST_TYPE
+    type === BUILDER_EXIT_REQUEST_TYPE ||
+    type === VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE ||
+    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE
   );
 }
 
@@ -201,12 +219,24 @@ export interface IExecutionEngine {
     shouldOverrideBuilder?: boolean;
   }>;
 
-  /** Amsterdam: includes the block access list; REST returns null for bodies outside the Amsterdam era. */
-  getPayloadBodiesByHashV2(blockHash: DATA[]): Promise<(ExecutionPayloadBodyV2 | null)[]>;
+  /** Includes the block access list; REST returns null for bodies outside the era of `fork` */
+  getPayloadBodiesByHashV2(blockHash: DATA[], fork: ForkName): Promise<(ExecutionPayloadBodyV2 | null)[]>;
 
   getBlobs(
     fork: ForkPostFulu,
     versionedHashes: VersionedHashes,
     buffers?: Uint8Array[]
   ): Promise<BlobAndProofV2[] | null>;
+
+  /** Whether the execution client advertises `engine_getBlobsV4` on the transport `getBlobsV4` would use */
+  supportsGetBlobsV4(): boolean;
+
+  /** `columns` must be sorted ascending, a missing blob is `null` */
+  getBlobsV4(versionedHashes: VersionedHashes, columns: ColumnIndex[]): Promise<(BlobCellsAndProofs | null)[] | null>;
+
+  /**
+   * Columns sent as `custodyColumns` on forkchoice updates from Amsterdam on, only while the execution client
+   * serves `engine_getBlobsV4`. An execution client told a partial custody set may not hold full blobs anymore.
+   */
+  setCustodyColumns(columns: ColumnIndex[]): void;
 }

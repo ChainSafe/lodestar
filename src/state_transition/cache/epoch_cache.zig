@@ -634,7 +634,7 @@ pub const EpochCache = struct {
             self.exit_queue_churn = 0;
         }
 
-        self.total_active_balance_increments = epoch_transition_cache.next_epoch_total_active_balance_by_increment;
+        self.total_active_balance_increments = @max(1, epoch_transition_cache.next_epoch_total_active_balance_by_increment);
         if (upcoming_epoch >= self.config.chain.ALTAIR_FORK_EPOCH) {
             self.sync_participant_reward = computeSyncParticipantReward(self.total_active_balance_increments);
             const sync_participant_reward_f64: f64 = @floatFromInt(self.sync_participant_reward);

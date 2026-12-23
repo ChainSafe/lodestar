@@ -6,6 +6,7 @@ const metrics = @import("../metrics.zig");
 const time = @import("time");
 const BeaconConfig = @import("config").BeaconConfig;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
@@ -50,6 +51,7 @@ pub fn processBlock(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
+    pq_registration_positions: *PqRegistrationPositionsCache,
     comptime block_type: BlockType,
     block: *const BeaconBlock(block_type, fork),
     external_data: BlockExternalData,
@@ -66,7 +68,7 @@ pub fn processBlock(
     var operation_opts = opts;
     if (comptime fork.gte(.gloas)) {
         operation_opts.parent_slot = try state.latestBlockHeaderSlot();
-        try processParentExecutionPayload(fork, allocator, io, config, epoch_cache, state, block, diag);
+        try processParentExecutionPayload(fork, allocator, io, config, epoch_cache, state, pq_registration_positions, block, diag);
     }
 
     // Build slashings cache against the *current* latest_block_header slot (pre-header update).
@@ -116,7 +118,7 @@ pub fn processBlock(
                             );
                         }
                         var root: Root = undefined;
-                        try types.capella.Withdrawals.hashTreeRoot(&actual_withdrawals, &root);
+                        try types.capella.Withdrawals.value.hashTreeRoot(&actual_withdrawals, &root);
                         break :blk root;
                     },
                     .blinded => block.body().executionPayloadHeader().inner.withdrawals_root,
@@ -157,7 +159,7 @@ pub fn processBlock(
             try gloas_withdrawals.processWithdrawals(fork, state, &result, diag);
         }
         step = "processExecutionPayloadBid";
-        try processExecutionPayloadBid(fork, allocator, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
+        try processExecutionPayloadBid(fork, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
     }
 
     timer = time.start(io);
@@ -176,7 +178,7 @@ pub fn processBlock(
     );
     timer = time.start(io);
     step = "processOperations";
-    try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, block_type, body, operation_opts);
+    try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, block_type, body, operation_opts);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processOperations },
         time.durationSeconds(time.since(io, timer)),

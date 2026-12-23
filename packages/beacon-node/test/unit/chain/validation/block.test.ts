@@ -80,6 +80,19 @@ describe("gossip block validation", () => {
     setupChain();
   });
 
+  it("rejects a Gloas block containing an attester slashing", async () => {
+    setupChain(gloasConfig);
+    chain.opts.rejectAttesterSlashings = true;
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.slot = clockSlot;
+    block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+
+    await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
+    });
+  });
+
   it("FUTURE_SLOT", async () => {
     // Set the block slot to after the current clock
     const signedBlock = {signature, message: {...block, slot: clockSlot + 1}};

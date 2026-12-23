@@ -1,11 +1,14 @@
-import {describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {ssz} from "@lodestar/types";
+import {MapDef} from "@lodestar/utils";
 import {SeenContributionAndProof, SeenSyncCommitteeMessages} from "../../../../src/chain/seenCache/index.js";
 
 const NUM_SLOTS_IN_CACHE = 3;
 
 describe("chain / seenCache / SeenSyncCommittee caches", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   describe("SeenSyncCommitteeMessages", () => {
     const slot = 10;
     const subnet = 2;
@@ -39,6 +42,17 @@ describe("chain / seenCache / SeenSyncCommittee caches", () => {
       cache.prune(99);
       // "Should not know after prune"
       expect(cache.get(slot, subnet, validatorIndex)).toBeNull();
+    });
+
+    it("does not create an entry on lookup", () => {
+      const cache = new SeenSyncCommitteeMessages();
+      const mapSet = vi.spyOn(MapDef.prototype, "set");
+
+      expect(cache.get(slot, subnet, validatorIndex)).toBeNull();
+      expect(mapSet).not.toHaveBeenCalled();
+
+      cache.add(slot, subnet, validatorIndex, rootHex);
+      expect(cache.get(slot, subnet, validatorIndex)).toBe(rootHex);
     });
   });
 
@@ -82,6 +96,22 @@ describe("chain / seenCache / SeenSyncCommittee caches", () => {
 
       expect(cache.isAggregatorKnown(slot, subcommitteeIndex, aggregatorIndex)).toBe(false);
       expect(cache.participantsKnown(contributionAndProof.contribution)).toBe(false);
+    });
+
+    it("does not create an entry on lookup", () => {
+      const cache = new SeenContributionAndProof(null);
+      const contributionAndProof = ssz.altair.ContributionAndProof.defaultValue();
+      contributionAndProof.aggregatorIndex = aggregatorIndex;
+      contributionAndProof.contribution.slot = slot;
+      contributionAndProof.contribution.subcommitteeIndex = subcommitteeIndex;
+      contributionAndProof.contribution.aggregationBits = new BitArray(new Uint8Array([0b00000011]), 8);
+      const mapSet = vi.spyOn(MapDef.prototype, "set");
+
+      expect(cache.participantsKnown(contributionAndProof.contribution)).toBe(false);
+      expect(mapSet).not.toHaveBeenCalled();
+
+      cache.add(contributionAndProof, 2);
+      expect(cache.participantsKnown(contributionAndProof.contribution)).toBe(true);
     });
 
     const testCases: {

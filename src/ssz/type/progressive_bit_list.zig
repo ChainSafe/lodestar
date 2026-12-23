@@ -1,7 +1,6 @@
 const std = @import("std");
 const BitList = @import("bit_array").BitList;
 const unlimited = @import("bit_array").unlimited;
-const expectEqualSerializedAlloc = @import("test_utils.zig").expectEqualSerializedAlloc;
 const TypeKind = @import("type_kind.zig").TypeKind;
 const BoolType = @import("bool.zig").BoolType;
 const hexToBytes = @import("hex").hexToBytes;
@@ -49,127 +48,129 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
         pub const init: Type = default_value;
         pub const default_root: [32]u8 = @import("hashing").getZeroHash(1).*;
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            return a.equals(b);
-        }
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                return a.equals(b);
+            }
 
-        pub fn deinit(allocator: std.mem.Allocator, value: *Type) void {
-            value.data.deinit(allocator);
-        }
+            pub fn deinit(allocator: std.mem.Allocator, bits: *Type) void {
+                bits.data.deinit(allocator);
+            }
 
-        pub fn chunkCount(value: *const Type) usize {
-            return chunkCountForLength(value.bit_len);
-        }
+            pub fn chunkCount(bits: *const Type) usize {
+                return chunkCountForLength(bits.bit_len);
+            }
+
+            pub fn hashTreeRoot(bits: *const Type, out: *[32]u8) !void {
+                var accumulator = try progressive.MerkleAccumulator.init(chunkCount(bits));
+                var chunks = std.mem.window(u8, bits.data.items, 32, 32);
+                while (chunks.next()) |chunk_data| {
+                    const chunk = chunk_utils.fromBytes(chunk_data);
+                    try accumulator.append(&chunk);
+                }
+                try accumulator.finish(out);
+                mixInLength(bits.bit_len, out);
+            }
+
+            /// Initialize `out` with `default_value`; the caller deinitializes it after success or
+            /// error.
+            pub fn clone(allocator: std.mem.Allocator, bits: *const Type, out: *Type) !void {
+                return cloneInto(Self, allocator, bits, out);
+            }
+
+            /// Initialize `out` with `DestinationST.default_value`; the caller deinitializes it after
+            /// success or error.
+            pub fn cloneInto(
+                comptime DestinationST: type,
+                allocator: std.mem.Allocator,
+                bits: *const Type,
+                out: *DestinationST.Type,
+            ) !void {
+                out.data = try bits.data.clone(allocator);
+                out.bit_len = bits.bit_len;
+            }
+
+            pub fn serializedSize(bits: *const Type) usize {
+                return @divCeil(@as(usize, bits.bit_len + 1), 8);
+            }
+
+            pub fn toBytes(bits: *const Type, out: []u8) usize {
+                const bit_len = bits.bit_len + 1; // + 1 for padding bit
+                const byte_len = @divCeil(@as(usize, bit_len), 8);
+                if (bits.bit_len % 8 == 0) {
+                    @memcpy(out[0 .. byte_len - 1], bits.data.items);
+                    // setting the byte in its entirety here
+                    // ensures that a possibly uninitialized byte gets overridden entirely
+                    out[byte_len - 1] = 1;
+                } else {
+                    @memcpy(out[0..byte_len], bits.data.items);
+                    out[byte_len - 1] |= @as(u8, 1) << @intCast((bit_len - 1) % 8);
+                }
+                return byte_len;
+            }
+        };
 
         fn chunkCountForLength(bit_len: usize) usize {
             return bit_len / 256 + @intFromBool(bit_len % 256 != 0);
         }
 
-        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
-            var accumulator = try progressive.MerkleAccumulator.init(chunkCount(value));
-            var chunks = std.mem.window(u8, value.data.items, 32, 32);
-            while (chunks.next()) |bytes| {
-                const chunk = chunk_utils.fromBytes(bytes);
-                try accumulator.append(&chunk);
-            }
-            try accumulator.finish(out);
-            mixInLength(value.bit_len, out);
-        }
-
-        /// Initialize `out` with `default_value`; the caller deinitializes it after success or
-        /// error.
-        pub fn clone(allocator: std.mem.Allocator, value: *const Type, out: *Type) !void {
-            return cloneInto(@This(), allocator, value, out);
-        }
-
-        /// Initialize `out` with `DestinationST.default_value`; the caller deinitializes it after
-        /// success or error.
-        pub fn cloneInto(
-            comptime DestinationST: type,
-            allocator: std.mem.Allocator,
-            value: *const Type,
-            out: *DestinationST.Type,
-        ) !void {
-            out.data = try value.data.clone(allocator);
-            out.bit_len = value.bit_len;
-        }
-
-        pub fn serializedSize(value: *const Type) usize {
-            return @divCeil(@as(usize, value.bit_len + 1), 8);
-        }
-
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            const bit_len = value.bit_len + 1; // + 1 for padding bit
-            const byte_len = @divCeil(@as(usize, bit_len), 8);
-            if (value.bit_len % 8 == 0) {
-                @memcpy(out[0 .. byte_len - 1], value.data.items);
-                // setting the byte in its entirety here
-                // ensures that a possibly uninitialized byte gets overridden entirely
-                out[byte_len - 1] = 1;
-            } else {
-                @memcpy(out[0..byte_len], value.data.items);
-                out[byte_len - 1] |= @as(u8, 1) << @intCast((bit_len - 1) % 8);
-            }
-            return byte_len;
-        }
-
-        pub fn deserializeFromBytes(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
-            if (data.len == 0) {
-                return error.InvalidSize;
-            }
-
-            // ensure padding bit and trailing zeros in last byte
-            const last_byte = data[data.len - 1];
-
-            const last_byte_clz = @clz(last_byte);
-            if (last_byte_clz == 8) {
-                return error.noPaddingBit;
-            }
-            const last_1_index: u3 = @intCast(7 - last_byte_clz);
-            const bit_len = try std.math.add(usize, try std.math.mul(usize, data.len - 1, 8), last_1_index);
-            if (bit_len > limit) return error.LengthOverLimit;
-
-            try out.resize(allocator, bit_len);
-            if (bit_len == 0) {
-                return;
-            }
-
-            // if the bit_len is a multiple of 8, we just copy one byte less
-            // and avoid removing the padding bit after
-            if (bit_len % 8 == 0) {
-                @memcpy(out.data.items, data[0 .. data.len - 1]);
-            } else {
-                @memcpy(out.data.items, data);
-
-                // remove padding bit
-                out.data.items[out.data.items.len - 1] ^= @as(u8, 1) << last_1_index;
-            }
-        }
-
         const SerializedChunkIterator = struct {
-            bytes: std.mem.WindowIterator(u8),
+            windows: std.mem.WindowIterator(u8),
             bit_len: usize,
 
             fn init(data: []const u8) !SerializedChunkIterator {
-                const bit_len = try serialized.length(data);
+                const bit_len = try bytes.length(data);
                 const byte_len = bit_len / 8 + @intFromBool(bit_len % 8 != 0);
-                return .{ .bytes = std.mem.window(u8, data[0..byte_len], 32, 32), .bit_len = bit_len };
+                return .{ .windows = std.mem.window(u8, data[0..byte_len], 32, 32), .bit_len = bit_len };
             }
 
             /// Borrows full chunks from the input; uses `out` only for padding or delimiter removal.
             fn next(self: *SerializedChunkIterator, out: *[32]u8) ?*const [32]u8 {
-                const bytes = self.bytes.next() orelse return null;
-                const has_delimiter = self.bytes.index == null and self.bit_len % 8 != 0;
-                if (bytes.len == 32 and !has_delimiter) return bytes[0..32];
-                out.* = chunk_utils.fromBytes(bytes);
+                const chunk_data = self.windows.next() orelse return null;
+                const has_delimiter = self.windows.index == null and self.bit_len % 8 != 0;
+                if (chunk_data.len == 32 and !has_delimiter) return chunk_data[0..32];
+                out.* = chunk_utils.fromBytes(chunk_data);
                 if (has_delimiter) {
-                    out[bytes.len - 1] &= ~(@as(u8, 1) << @intCast(self.bit_len % 8));
+                    out[chunk_data.len - 1] &= ~(@as(u8, 1) << @intCast(self.bit_len % 8));
                 }
                 return out;
             }
         };
 
-        pub const serialized = struct {
+        pub const bytes = struct {
+            pub fn toValue(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
+                if (data.len == 0) {
+                    return error.InvalidSize;
+                }
+
+                // ensure padding bit and trailing zeros in last byte
+                const last_byte = data[data.len - 1];
+
+                const last_byte_clz = @clz(last_byte);
+                if (last_byte_clz == 8) {
+                    return error.noPaddingBit;
+                }
+                const last_1_index: u3 = @intCast(7 - last_byte_clz);
+                const bit_len = try std.math.add(usize, try std.math.mul(usize, data.len - 1, 8), last_1_index);
+                if (bit_len > limit) return error.LengthOverLimit;
+
+                try out.resize(allocator, bit_len);
+                if (bit_len == 0) {
+                    return;
+                }
+
+                // if the bit_len is a multiple of 8, we just copy one byte less
+                // and avoid removing the padding bit after
+                if (bit_len % 8 == 0) {
+                    @memcpy(out.data.items, data[0 .. data.len - 1]);
+                } else {
+                    @memcpy(out.data.items, data);
+
+                    // remove padding bit
+                    out.data.items[out.data.items.len - 1] ^= @as(u8, 1) << last_1_index;
+                }
+            }
+
             pub fn validate(data: []const u8) !void {
                 if (data.len == 0) {
                     return error.InvalidSize;
@@ -247,7 +248,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 return (try length(node, pool)) / 8 + 1;
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 const bit_len = try length(node, pool);
                 const size = bit_len / 8 + 1;
                 if (out.len < size) return error.InvalidSize;
@@ -269,7 +270,7 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 return size;
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
                 var chunks = try SerializedChunkIterator.init(data);
                 var builder = try progressive.TreeBuilder.init(pool, chunkCountForLength(chunks.bit_len));
                 defer builder.deinit();
@@ -282,31 +283,31 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 return try pool.createBranch(contents, length_leaf);
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                var builder = try progressive.TreeBuilder.init(pool, chunkCount(value));
+            pub fn fromValue(pool: *Node.Pool, bits: *const Type) !Node.Id {
+                var builder = try progressive.TreeBuilder.init(pool, value.chunkCount(bits));
                 defer builder.deinit();
-                var chunks = std.mem.window(u8, value.data.items, 32, 32);
-                while (chunks.next()) |bytes| {
-                    const chunk = chunk_utils.fromBytes(bytes);
+                var chunks = std.mem.window(u8, bits.data.items, 32, 32);
+                while (chunks.next()) |chunk_data| {
+                    const chunk = chunk_utils.fromBytes(chunk_data);
                     try builder.appendOwned(try pool.createLeaf(&chunk));
                 }
                 const contents = try builder.finish();
                 errdefer pool.unref(contents);
-                const length_leaf = try pool.createLeafFromUint(value.bit_len);
+                const length_leaf = try pool.createLeafFromUint(bits.bit_len);
                 errdefer pool.unref(length_leaf);
                 return try pool.createBranch(contents, length_leaf);
             }
         };
 
         pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, in: *const Type) !void {
-            const bytes = try allocator.alloc(u8, serializedSize(in));
-            defer allocator.free(bytes);
-            _ = serializeIntoBytes(in, bytes);
+            const encoded = try allocator.alloc(u8, value.serializedSize(in));
+            defer allocator.free(encoded);
+            _ = value.toBytes(in, encoded);
 
-            const byte_str = try allocator.alloc(u8, hexLenFromBytes(bytes));
+            const byte_str = try allocator.alloc(u8, hexLenFromBytes(encoded));
             defer allocator.free(byte_str);
 
-            _ = try bytesToHex(byte_str, bytes);
+            _ = try bytesToHex(byte_str, encoded);
             try writer.print("\"{s}\"", .{byte_str});
         }
 
@@ -316,10 +317,10 @@ pub fn ProgressiveBitListType(comptime opts: TypeOpts) type {
                 else => return error.InvalidJson,
             };
             if (!hasOxPrefix(hex_bytes)) return error.InvalidJson;
-            const bytes = try allocator.alloc(u8, hexByteLen(hex_bytes));
-            defer allocator.free(bytes);
-            _ = try hexToBytes(bytes, hex_bytes);
-            try deserializeFromBytes(allocator, bytes, out);
+            const encoded = try allocator.alloc(u8, hexByteLen(hex_bytes));
+            defer allocator.free(encoded);
+            _ = try hexToBytes(encoded, hex_bytes);
+            try bytes.toValue(allocator, encoded, out);
         }
     };
 }

@@ -37,14 +37,14 @@ const senders: Record<string, (network: Network) => Promise<unknown>> = {
   envelopesByRoot: (network) => network.sendExecutionPayloadEnvelopesByRoot(peerId, [root]),
 };
 
-async function fixture() {
+async function fixture(fork = ForkName.fulu) {
   const config = createBeaconConfig({}, root);
   const chain = {...getMockedBeaconChain(), clock: new ClockStopped(0), config};
   const events = new NetworkEventBus();
   const aggregatorTracker = new AggregatorTracker();
   const reportPeer = vi.fn<INetworkCore["reportPeer"]>().mockResolvedValue(undefined);
   const sendReqRespRequest = vi.fn<INetworkCore["sendReqRespRequest"]>().mockImplementation(async function* () {
-    yield {data: new Uint8Array(1), fork: ForkName.fulu, protocolVersion: 2};
+    yield {data: new Uint8Array(1), fork, protocolVersion: 2};
   });
   const core = {close: async () => {}, reportPeer, sendReqRespRequest} as unknown as INetworkCore;
   const networkProcessor = new NetworkProcessor(
@@ -65,9 +65,12 @@ async function fixture() {
   return {network, reportPeer, sendReqRespRequest, logger};
 }
 
-describe.each(Object.entries(senders))("%s peer reporting", (_name, send) => {
+describe.each(Object.entries(senders))("%s peer reporting", (name, send) => {
+  // Envelope responses only have post-gloas types
+  const fork = name.startsWith("envelopes") ? ForkName.gloas : ForkName.fulu;
+
   it("reports the responder exactly once when deserialization fails", async () => {
-    const {network, reportPeer} = await fixture();
+    const {network, reportPeer} = await fixture(fork);
     try {
       await expect(send(network)).rejects.toMatchObject({type: {code: RequestErrorCode.INVALID_RESPONSE_SSZ}});
       expect(reportPeer).toHaveBeenCalledExactlyOnceWith(peerId, PeerAction.LowToleranceError, "InvalidResponseSsz");

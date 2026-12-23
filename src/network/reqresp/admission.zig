@@ -8,7 +8,7 @@ const quota_config = @import("quotas.zig");
 const Options = quota_config.Options;
 pub const Decision = enum { allowed, source_quota, global_quota };
 pub const InitError = error{ InvalidOptions, InvalidQuota } || std.mem.Allocator.Error;
-const ns_per_ms = 1_000_000;
+const ns_per_ms = std.time.ns_per_ms;
 const assert = std.debug.assert;
 
 pub const Key = union(enum) {
@@ -189,13 +189,19 @@ pub const Limiter = struct {
 };
 
 fn validateQuota(quota: quota_config.Quota) error{InvalidQuota}!void {
-    if (quota.tokens == 0 or quota.period_ms == 0 or quota.period_ms > 86_400_000) return error.InvalidQuota;
+    if (quota.tokens == 0 or quota.period_ms == 0 or quota.period_ms > std.time.ms_per_day) return error.InvalidQuota;
+}
+
+/// Time that `cost` tokens take to refill, rounded up to a whole nanosecond.
+fn charge(cost: u128, quota: quota_config.Quota) u128 {
+    const period = @as(u128, quota.period_ms) * ns_per_ms;
+    // `validateQuota` rejects a quota with no tokens.
+    return @divCeil(cost * period, quota.tokens);
 }
 
 fn eligible(previous: u128, cost: u128, quota: quota_config.Quota) u128 {
     const period = @as(u128, quota.period_ms) * ns_per_ms;
-    const charge = (cost * period + quota.tokens - 1) / quota.tokens;
-    return previous + charge -| period;
+    return previous + charge(cost, quota) -| period;
 }
 
 fn milliseconds(due_ns: u128, now_ms: u64) u64 {
@@ -211,8 +217,7 @@ fn available(debt: u128, quota: quota_config.Quota, now_ns: u128) u128 {
 fn next(previous: u128, cost: u128, quota: quota_config.Quota, now_ns: u128) ?u128 {
     assert(cost > 0 and cost <= quota.tokens);
     const period_ns = @as(u128, quota.period_ms) * ns_per_ms;
-    const charge_ns = (cost * period_ns + quota.tokens - 1) / quota.tokens;
-    const result = @max(now_ns, previous) + charge_ns;
+    const result = @max(now_ns, previous) + charge(cost, quota);
     return if (result <= now_ns + period_ns) result else null;
 }
 

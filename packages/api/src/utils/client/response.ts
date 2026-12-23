@@ -30,12 +30,14 @@ export class ApiResponse<E extends Endpoint> extends Response {
         return this._wireFormat;
       }
 
+      // A 204 never has a body, whatever its Content-Type says (Teku sends application/json with it)
+      if (this.status === HttpStatusCode.NO_CONTENT) {
+        this._wireFormat = null;
+        return this._wireFormat;
+      }
+
       const contentType = this.headers.get(HttpHeader.ContentType);
       if (contentType === null) {
-        if (this.status === HttpStatusCode.NO_CONTENT) {
-          this._wireFormat = null;
-          return this._wireFormat;
-        }
         throw Error("Content-Type header is required in response");
       }
 

@@ -82,7 +82,7 @@ pub fn preVerifyBuilderDepositsPreGloas(
         const batch_limit = @min(verification_limit - verified, cache.capacity - cache.validity.count());
         for (0..scan_count) |_| {
             if (count == batch_limit) break;
-            const item = try iterator.nextValueWithRoot();
+            const item = (try iterator.nextValueWithRoot()).?;
             const deposit = item.value;
             result.scanned_pending_deposits += 1;
             cache.scan_cursor += 1;
