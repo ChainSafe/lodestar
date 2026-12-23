@@ -36,7 +36,7 @@ const Fixture = struct {
 fn at(ms: u64) Now {
     return Now.fromMilliseconds(.{ .mono_ms = ms, .unix_s = @intCast(1_000 + ms / 1_000) });
 }
-fn admit(fixture: *Fixture, connection: t.Handle, direction: t.Direction, now: Now) !t.PeerRef {
+fn admit(fixture: *Fixture, connection: t.ConnectionHandle, direction: t.Direction, now: Now) !t.PeerRef {
     const manager = &fixture.manager;
     const admitted = manager.admit(&.{ .conn = connection, .peer_id = identity, .direction = direction }, endpoint, &fixture.io.controlIo(), now) orelse return error.AdmissionRefused;
     return admitted.peer;
@@ -52,7 +52,7 @@ fn outbound(fixture: *Fixture, now: Now) !t.PeerRef {
     try std.testing.expect(manager.dialStarted(intents[0].token, conn));
     return admit(fixture, conn, .outbound, now);
 }
-const Probe = struct { request: rr.ReqResp.RequestHandle, conn: t.Handle, protocol: rr.Protocol, after_ready: bool };
+const Probe = struct { request: rr.ReqResp.RequestHandle, conn: t.ConnectionHandle, protocol: rr.Protocol, after_ready: bool };
 fn startProbe(fixture: *Fixture, generation: u32, now: Now) !Probe {
     const manager = &fixture.manager;
     try fixture.io.maintain(&manager.control, &manager.catalog, &manager.local, now);
@@ -83,7 +83,7 @@ test "peer owner replacement rejects stale endpoint updates and retirement" {
     const manager = &fixture.manager;
     const conn = fixture.io.pair.shared.handles.client;
     const peer = try admit(&fixture, conn, .inbound, at(10));
-    const replacement: t.Handle = .{ .index = 1, .generation = 2 };
+    const replacement: t.ConnectionHandle = .{ .index = 1, .generation = 2 };
     try std.testing.expectEqualDeep(peer, try admit(&fixture, replacement, .outbound, at(20_001)));
     try std.testing.expect(manager.endpointChanged(conn, &.{ .ip4 = .{ .octets = .{ 203, 0, 113, 2 }, .port = 9001 } }, at(20_001)) == null);
     try std.testing.expectEqualDeep(endpoint, manager.catalog.get(peer).?.endpoint);
@@ -104,7 +104,7 @@ test "peer owner retires migration into a full inbound source without reputation
     const conn = fixture.io.pair.shared.handles.client;
     const peer = try admit(&fixture, conn, .inbound, at(10));
     const other_identity: t.PeerId = .{ .bytes = @splat(2) };
-    const other_conn: t.Handle = .{ .index = 1, .generation = 1 };
+    const other_conn: t.ConnectionHandle = .{ .index = 1, .generation = 1 };
     const other_address: t.Address = .{ .ip4 = .{ .octets = .{ 203, 0, 113, 2 }, .port = 9000 } };
     const other = manager.admit(&.{ .conn = other_conn, .peer_id = other_identity, .direction = .inbound }, other_address, &fixture.io.controlIo(), at(10)).?;
     const retired = manager.endpointChanged(conn, &other_address, at(11)).?;
@@ -214,7 +214,7 @@ test "peer owner shutdown retires published and unqualified connections once in 
     defer fixture.deinit();
     const manager = &fixture.manager;
     try std.testing.expect(try manager.addDirectPeer(&identity, &.{endpoint}, at(10)) == null);
-    const connections = [_]t.Handle{
+    const connections = [_]t.ConnectionHandle{
         .{ .index = 3, .generation = 1 },
         .{ .index = 0, .generation = 2 },
         .{ .index = 2, .generation = 3 },
@@ -259,7 +259,7 @@ test "peer owner shutdown retires published and unqualified connections once in 
     try std.testing.expectEqualDeep(identity, direct[0]);
 }
 
-fn exhaustStreams(fixture: *Fixture, conn: t.Handle) !void {
+fn exhaustStreams(fixture: *Fixture, conn: t.ConnectionHandle) !void {
     const engine = &fixture.io.pair.shared.pair.client;
     for (0..limits.peer_streams_bidi) |_| {
         const stream = engine.openStream(conn) catch |err| switch (err) {
@@ -271,7 +271,7 @@ fn exhaustStreams(fixture: *Fixture, conn: t.Handle) !void {
     try std.testing.expectError(error.StreamLimit, engine.openStream(conn));
 }
 
-fn receiveStatus(fixture: *Fixture, conn: t.Handle, now: Now) !void {
+fn receiveStatus(fixture: *Fixture, conn: t.ConnectionHandle, now: Now) !void {
     const manager = &fixture.manager;
     var bytes: [wire.status_size_max]u8 = undefined;
     const len = try wire.encodeStatus(.status_v1, &manager.local.status, &bytes);

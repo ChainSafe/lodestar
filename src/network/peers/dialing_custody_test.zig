@@ -155,7 +155,7 @@ test "peer dial review group shrink invalidates all hints while preserving owner
     try std.testing.expectEqual(@as(u16, 2), candidates[0].dial.priority);
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, eligible, &out));
     const token = out[0].token;
-    const conn: t.Handle = .{ .index = 2, .generation = 99 };
+    const conn: t.ConnectionHandle = .{ .index = 2, .generation = 99 };
     try std.testing.expect(q.dialStarted(token, conn));
     const lease = q.active[candidates[0].attempt.?].lease_until_ms;
     const smaller: t.ForkContext = .{ .custody_groups = 32 };

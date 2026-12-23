@@ -96,7 +96,7 @@ pub const Protocols = struct {
     pub fn request(
         self: *Protocols,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         protocol: reqresp_mod.Protocol,
         bytes: []const u8,
         sink: []u8,
@@ -116,7 +116,7 @@ pub const Protocols = struct {
         );
     }
 
-    pub fn connectionOpened(self: *Protocols, conn: Engine.Handle, identity: *const PeerId, endpoint: *const @import("udp").Address, now: types.Now) void {
+    pub fn connectionOpened(self: *Protocols, conn: Engine.ConnectionHandle, identity: *const PeerId, endpoint: *const @import("udp").Address, now: types.Now) void {
         self.reqresp.connectionOpened(conn, identity, endpoint, now);
         self.control_reqresp.connectionOpened(conn, identity, endpoint, now);
     }

@@ -1,4 +1,4 @@
-const Handle = Engine.Handle;
+const Handle = Engine.ConnectionHandle;
 const MessageId = [constants.message_id_length]u8;
 const Sessions = @import("sessions.zig").Sessions;
 const constants = @import("constants.zig");

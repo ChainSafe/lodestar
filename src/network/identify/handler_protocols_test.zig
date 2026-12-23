@@ -58,7 +58,7 @@ test "identify configured handler controls default and explicit directional capa
     try std.testing.expect(enabled.router.capabilities().receive.contains(.identify));
     try std.testing.expect(enabled.router.capabilities().request.contains(.identify));
     const caps = @import("../capabilities.zig");
-    const empty: caps.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() };
+    const empty: caps.Directional = .{ .receive = .{}, .request = .{} };
     const both = caps.withIdentify(empty);
     try std.testing.expect(both.receive.contains(.identify) and both.request.contains(.identify));
     for ([_]caps.Directional{ empty, .{ .receive = both.receive, .request = empty.request }, .{ .receive = empty.receive, .request = both.request } }) |active| {
@@ -76,12 +76,12 @@ test "identify saturation leaves reserved Ping negotiation usable" {
     defer pair.deinit();
     const handles = try support.connectPair(&pair);
     var opts = try options("small");
-    opts.router = .{ .negotiations_max = 2, .outbound_control_reserved = 1 };
+    opts.router = .{ .outbound_max = 2, .outbound_control_reserved = 1 };
     opts.reqresp.outbound_max = 2;
     opts.control_reqresp.outbound_max = 1;
     var client = try protocols_test_support.initProtocols(std.testing.allocator, opts, &pair.client);
     defer client.deinit();
-    opts.router.negotiations_max = 4;
+    opts.router.outbound_max = 4;
     var server = try protocols_test_support.initProtocols(std.testing.allocator, opts, &pair.server);
     defer server.deinit();
     try client.identify.start(&client.router, &pair.client, .{ .index = 0, .generation = 1 }, handles.client, pair.now);
@@ -144,9 +144,8 @@ test "identify blocked responder finishes immutable advertisement while new requ
     server.identify.local.agent = try .init("new");
     try server.identify.local.setAddresses(&.{.{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 19001 } }});
     var active = server.router.capabilities();
-    active.receive = .initEmpty();
+    active.receive = .{};
     active.receive.insert(.identify);
-    try server.router.validateCapabilities(active);
     server.router.setCapabilities(active);
     try std.testing.expectEqualSlices(u8, retained[0..length], inbound.outbox.bytes);
     try std.testing.expectEqual(deadline, inbound.deadline);
@@ -177,5 +176,5 @@ test "identify blocked responder finishes immutable advertisement while new requ
     try std.testing.expect(completed);
     try std.testing.expectEqual(.success, std.meta.activeTag(results[0].outcome));
     try std.testing.expectEqualStrings("new", results[0].outcome.success.agent.?.slice());
-    try std.testing.expectEqual(@as(u8, 1), results[0].outcome.success.protocols.count());
+    try std.testing.expectEqual(1, results[0].outcome.success.protocols.bits.count());
 }

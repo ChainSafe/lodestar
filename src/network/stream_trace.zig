@@ -37,7 +37,7 @@ pub const Event = struct {
         connection_closed: u64,
     },
 };
-const ConnectionState = struct { handle: t.Handle = .{ .index = 0, .generation = 0 }, event: ?Event = null };
+const ConnectionState = struct { handle: t.ConnectionHandle = .{ .index = 0, .generation = 0 }, event: ?Event = null };
 const StreamState = struct { handle: t.StreamHandle = undefined, event: ?Event = null };
 
 pub const Batch = struct {
@@ -120,7 +120,7 @@ pub const Capture = struct {
         self.next_id += 1;
         return result;
     }
-    fn connection(self: *Capture, handle: t.Handle) ?*ConnectionState {
+    fn connection(self: *Capture, handle: t.ConnectionHandle) ?*ConnectionState {
         if (handle.index >= self.connections.len) return null;
         const state = &self.connections[handle.index];
         return if (state.event != null and std.meta.eql(state.handle, handle)) state else null;
@@ -147,7 +147,7 @@ pub const Capture = struct {
         self.ready.set(self.io);
     }
 
-    pub fn connected(self: *Capture, handle: t.Handle, peer: *const PeerId, remote: t.Address, local: t.Address, direction: t.Direction) void {
+    pub fn connected(self: *Capture, handle: t.ConnectionHandle, peer: *const PeerId, remote: t.Address, local: t.Address, direction: t.Direction) void {
         self.lock();
         defer self.unlock();
         const state = &self.connections[handle.index];
@@ -164,7 +164,7 @@ pub const Capture = struct {
         self.append(&state.event.?);
     }
 
-    pub fn pathChanged(self: *Capture, handle: t.Handle, remote: t.Address, local: t.Address) void {
+    pub fn pathChanged(self: *Capture, handle: t.ConnectionHandle, remote: t.Address, local: t.Address) void {
         self.lock();
         defer self.unlock();
         const state = self.connection(handle) orelse return;
@@ -222,7 +222,7 @@ pub const Capture = struct {
         state.event = null;
     }
 
-    pub fn disconnected(self: *Capture, handle: t.Handle) void {
+    pub fn disconnected(self: *Capture, handle: t.ConnectionHandle) void {
         self.lock();
         defer self.unlock();
         const state = self.connection(handle) orelse return;

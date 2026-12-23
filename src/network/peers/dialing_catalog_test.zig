@@ -53,7 +53,7 @@ test "peer fold discovery capacity remains available while established bans and 
     const second = try candidate(2, 1);
     try d.enqueueDiscovered(&c, &first, &.{}, &.{ .syncnets = 1 }, 0);
     const peer = admit(&c, &first.peer, 0, .inbound, 0).admitted.peer;
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     d.accepted(&c, peer, conn, 0);
     _ = c.report(peer, .fatal, 0);
     try std.testing.expect(c.disconnect(peer, conn, .banned, .{}, at(0)));
@@ -125,7 +125,7 @@ test "peer fold connected custody makes progress independently of candidate work
         try d.enqueueDiscovered(&c, &hint, &context, &.{}, 0);
         if (i >= 2) continue;
         const peer = admit(&c, &hint.peer, @intCast(i), .outbound, 0).admitted.peer;
-        const conn: t.Handle = .{ .index = @intCast(i), .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = @intCast(i), .generation = 1 };
         d.accepted(&c, peer, conn, 0);
         try std.testing.expect(c.updateStatus(peer, conn, &.{ .earliest_available_slot = 0 }, 0));
         try std.testing.expect(c.updateMetadata(peer, conn, &.{ .custody_group_count = groups - 1 }, 0));
@@ -155,7 +155,7 @@ test "peer fold canonical disconnect backs off once even without a dial intent" 
     var d = try dialing.Dialing.init(.{ .capacity = 1, .concurrent_max = 1, .seed = 1 });
     const hint = try candidate(1, 1);
     const peer = admit(&c, &hint.peer, 0, .inbound, 0).admitted.peer;
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(c.disconnect(peer, conn, .health_timeout, .{}, at(1)));
     try std.testing.expect(!c.disconnect(peer, conn, .health_timeout, .{}, at(2)));
     const before = c.rowFor(peer).?.dial;
@@ -172,7 +172,7 @@ test "peer fold inbound health close leaves the discovered endpoint history unto
     try d.enqueueDiscovered(&c, &hint, &.{}, &.{}, 0);
     const key = c.history.endpointKey(&hint.peer, address);
     c.history.recordEndpoint(key, .health, hint.hints.sequence, 0);
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = admit(&c, &hint.peer, 0, .inbound, 0).admitted.peer;
     c.clearHealthStrikes(peer, conn);
     try std.testing.expectEqual(@as(u8, 1), c.history.strikesFor(key, hint.hints.sequence, 1));
@@ -185,7 +185,7 @@ test "peer fold long-lived health disconnect restarts redial backoff" {
     var c = try Catalog.initWithIntents(a, opts, 1, 8, 1);
     defer c.deinit(a);
     const hint = try candidate(1, 1);
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = admit(&c, &hint.peer, 0, .inbound, 0).admitted.peer;
     c.edit(peer).?.dial.failures = 4;
     try std.testing.expect(c.disconnect(peer, conn, .health_timeout, .{}, at(300_000)));
@@ -194,7 +194,7 @@ test "peer fold long-lived health disconnect restarts redial backoff" {
 
 /// A QUIC-admitted connection whose probes never answer: Control cools the peer down and closes it
 /// for health after about 25 s.
-fn zombieRound(c: *Catalog, d: *dialing.Dialing, identity: *const t.PeerId, conn: t.Handle, now: *u64) !t.PeerRef {
+fn zombieRound(c: *Catalog, d: *dialing.Dialing, identity: *const t.PeerId, conn: t.ConnectionHandle, now: *u64) !t.PeerRef {
     now.* = dialing_test_support.refreshAndWakeup(d, c, now.*, 1).?;
     var out: [1]dialing.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), d.poll(c, now.*, &out));
@@ -258,7 +258,7 @@ fn rejectedRound(c: *Catalog, d: *dialing.Dialing, identity: *const t.PeerId, in
     var out: [1]dialing.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), d.poll(c, now_ms, &out));
     try std.testing.expect(out[0].peer.eql(identity));
-    const conn: t.Handle = .{ .index = index, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = index, .generation = 1 };
     try std.testing.expect(d.dialStarted(out[0].token, conn));
     const peer = admit(c, identity, conn.index, .outbound, now_ms).admitted.peer;
     d.accepted(c, peer, conn, now_ms);
@@ -316,7 +316,7 @@ test "peer fold early closes escalate while manual and inbound connections bypas
     try std.testing.expectEqual(@as(usize, 1), d.poll(&c, due, &out));
     try std.testing.expect(out[0].peer.eql(&gated.peer));
     try std.testing.expect(d.dialDeferred(&c, out[0].token, due));
-    const conn: t.Handle = .{ .index = 7, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 7, .generation = 1 };
     const admission = admit(&c, &gated.peer, conn.index, .inbound, due);
     try std.testing.expect(admission == .admitted);
     d.accepted(&c, admission.admitted.peer, conn, due);

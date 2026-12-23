@@ -2,7 +2,7 @@ const std = @import("std");
 const Now = @import("../types.zig").Now;
 const t = @import("types.zig");
 const Catalog = @import("catalog.zig").Catalog;
-const Handle = t.Handle;
+const Handle = t.ConnectionHandle;
 const identify = @import("../identify/root.zig");
 const custody = @import("custody.zig");
 const opts: Catalog.Options = .{
@@ -132,7 +132,7 @@ test "peer admission preserves dial commitments through inbound churn and goodby
     defer catalog.deinit(std.testing.allocator);
     for (0..4) |index| {
         const peer: t.PeerId = .{ .bytes = @splat(@as(u8, @intCast(index + 1))) };
-        const conn: t.Handle = .{ .index = @intCast(index), .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = @intCast(index), .generation = 1 };
         try std.testing.expect(catalog.admit(&peer, &local, conn, &.{ .direction = .inbound, .endpoint = .unspecified, .now_ms = 0, .outbound_reserved = 2 }) == .admitted);
     }
     for (0..12) |index| {

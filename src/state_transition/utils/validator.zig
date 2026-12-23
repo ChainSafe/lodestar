@@ -82,12 +82,11 @@ pub fn getPendingBalanceToWithdraw(comptime fork: ForkSeq, state: *BeaconState(f
     var total: u64 = 0;
 
     var pending_partial_withdrawals = try state.pendingPartialWithdrawals();
-    const len = try pending_partial_withdrawals.length();
-    for (0..len) |i| {
-        var pending_partial_withdrawal = try pending_partial_withdrawals.get(i);
-        const idx = try pending_partial_withdrawal.get("validator_index");
-        if (idx == validator_index) {
-            total += try pending_partial_withdrawal.get("amount");
+    try pending_partial_withdrawals.commit();
+    var it = pending_partial_withdrawals.iteratorReadonly(0);
+    while (try it.nextValue()) |pending_partial_withdrawal| {
+        if (pending_partial_withdrawal.validator_index == validator_index) {
+            total += pending_partial_withdrawal.amount;
         }
     }
     return total;

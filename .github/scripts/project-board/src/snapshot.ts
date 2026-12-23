@@ -13,13 +13,17 @@ interface BackwardPageInfo {
   hasPreviousPage: boolean;
 }
 
+interface BackwardCursorPageInfo extends BackwardPageInfo {
+  startCursor: string | null;
+}
+
 /** Shape produced by PR_QUERY in github.ts — keep the two in sync. */
 export interface PrNode {
   state: "OPEN" | "MERGED" | "CLOSED";
   isDraft: boolean;
   reviewRequests: {pageInfo: ForwardPageInfo; nodes: Array<{requestedReviewer: Actor | null}>};
   reviews: {
-    pageInfo: BackwardPageInfo;
+    pageInfo: BackwardCursorPageInfo;
     nodes: Array<{state: ReviewInfo["state"]; submittedAt: string | null; author: Actor | null}>;
   };
   /** Review request and lifecycle events, newest last (query uses `last:`). */

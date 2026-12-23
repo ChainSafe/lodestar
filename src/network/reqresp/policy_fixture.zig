@@ -1,6 +1,7 @@
 const p = @import("request_policy.zig");
 const c = @import("constants");
 const preset = @import("preset");
+const constants = @import("constants.zig");
 
 pub fn config() p.Config {
     return .{
@@ -8,6 +9,6 @@ pub fn config() p.Config {
         .blocks_pre_deneb = c.MAX_REQUEST_BLOCKS,
         .blocks_deneb = c.MAX_REQUEST_BLOCKS_DENEB,
         .number_of_columns = preset.NUMBER_OF_COLUMNS,
-        .column_chunks = preset.MAX_REQUEST_DATA_COLUMN_SIDECARS,
+        .column_chunks = constants.MAX_REQUEST_DATA_COLUMN_SIDECARS,
     };
 }

@@ -2,7 +2,7 @@ const PeerOrigin = @import("../types.zig").PeerOrigin;
 const identify_mod = @import("../identify/root.zig");
 const custody = @import("custody.zig");
 pub const PeerId = @import("../wire/peer_id.zig").PeerId;
-pub const Handle = @import("../types.zig").Handle;
+pub const ConnectionHandle = @import("../types.zig").ConnectionHandle;
 pub const Direction = @import("../types.zig").Direction;
 pub const Address = @import("../types.zig").Address;
 pub const CloseReason = @import("../types.zig").CloseReason;
@@ -54,7 +54,7 @@ pub const Snapshot = struct {
     identify: ?identify_mod.Metadata = null,
     peer: PeerRef,
     identity: PeerId,
-    connection: ?Handle,
+    connection: ?ConnectionHandle,
     direction: Direction,
     endpoint: Address,
     relevant: bool,
@@ -79,7 +79,7 @@ pub const Event = union(enum) {
     closed: struct {
         peer: PeerRef,
         identity: PeerId,
-        connection: Handle,
+        connection: ConnectionHandle,
         reason: DisconnectReason,
     },
 };

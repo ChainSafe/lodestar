@@ -4,7 +4,7 @@ const mcache = @import("mcache.zig");
 const storage = @import("message_store.zig");
 const topic_mod = @import("topic.zig");
 const assert = std.debug.assert;
-const lists = @import("../index_list.zig");
+const lists = @import("index_list");
 const none = lists.none;
 const peer_book = @import("peer_book.zig");
 const gossip_limits = @import("../gossip_limits.zig");
@@ -51,10 +51,10 @@ pub const Validation = struct {
     entries: []Entry,
     recent: []Attribution,
     index: mcache.IdIndex(Attribution),
-    available_entries: lists.List = .{},
-    pending_entries: lists.List = .{},
-    free_records: lists.List = .{},
-    resolved_records: lists.List = .{},
+    available_entries: lists.LinkedList(Entry, .available_link) = .{},
+    pending_entries: lists.LinkedList(Entry, .deadline_link) = .{},
+    free_records: lists.LinkedList(Attribution, .link) = .{},
+    resolved_records: lists.LinkedList(Attribution, .link) = .{},
     topic_counts: []u32,
     attribution_eviction_age: histogram.Duration(&.{ 100, 300, 1000, 3000, 10000, 30000, 60000 }) = .{},
 
@@ -82,8 +82,8 @@ pub const Validation = struct {
         @memset(recent, .{});
         const index = try mcache.IdIndex(Attribution).init(a, recent);
         var result: Validation = .{ .topic_counts = topic_counts, .entries = entries, .recent = recent, .index = index, .timeout_ms = timeout_ms, .tombstone_ms = tombstone_ms };
-        for (0..entries.len) |i| result.available_entries.append(entries, "available_link", @intCast(i));
-        for (0..recent.len) |i| result.free_records.append(recent, "link", @intCast(i));
+        for (0..entries.len) |i| result.available_entries.append(entries, @intCast(i));
+        for (0..recent.len) |i| result.free_records.append(recent, @intCast(i));
         return result;
     }
 
@@ -109,13 +109,13 @@ pub const Validation = struct {
             entry.state = .free;
             entry.available_link = .{};
             entry.deadline_link = .{};
-            if (entry.generation < std.math.maxInt(u64)) self.available_entries.append(self.entries, "available_link", @intCast(i));
+            if (entry.generation < std.math.maxInt(u64)) self.available_entries.append(self.entries, @intCast(i));
         }
         for (self.recent, 0..) |*record, i| {
             self.releaseAttribution(record, peers);
             record.state = .free;
             record.link = .{};
-            self.free_records.append(self.recent, "link", @intCast(i));
+            self.free_records.append(self.recent, @intCast(i));
         }
         self.index.clear();
         assert(std.mem.allEqual(u32, self.topic_counts, 0));
@@ -159,11 +159,11 @@ pub const Validation = struct {
         assert(record_index != none);
         const entry = &self.entries[selected];
         const record = &self.recent[record_index];
-        self.available_entries.remove(self.entries, "available_link", selected);
-        if (record.state == .free) self.free_records.remove(self.recent, "link", record_index) else {
+        self.available_entries.remove(self.entries, selected);
+        if (record.state == .free) self.free_records.remove(self.recent, record_index) else {
             if (now < record.until and !std.mem.eql(u8, &record.id, &id))
                 self.attribution_eviction_age.observe(now -| (record.until -| self.tombstone_ms));
-            self.resolved_records.remove(self.recent, "link", record_index);
+            self.resolved_records.remove(self.recent, record_index);
             self.index.remove(record.id);
             self.releaseAttribution(record, peers);
         }
@@ -179,18 +179,18 @@ pub const Validation = struct {
         self.index.insert(id, record_index);
         entry.* = .{ .generation = handle.generation, .state = .{ .pending = .{ .message = message, .delivery = record_index, .deadline = now +| self.timeout_ms } } };
         if (self.pending_entries.tail != none) assert(self.entries[self.pending_entries.tail].state.pending.deadline <= entry.state.pending.deadline);
-        self.pending_entries.append(self.entries, "deadline_link", selected);
+        self.pending_entries.append(self.entries, selected);
         store.retainValidation(message);
         return handle;
     }
 
     fn removeRecord(self: *Validation, index: u32, peers: *Peers) void {
         const record = &self.recent[index];
-        if (record.state == .resolved) self.resolved_records.remove(self.recent, "link", index);
+        if (record.state == .resolved) self.resolved_records.remove(self.recent, index);
         self.index.remove(record.id);
         self.releaseAttribution(record, peers);
         record.state = .free;
-        self.free_records.append(self.recent, "link", index);
+        self.free_records.append(self.recent, index);
     }
 
     pub fn chargedBytes(len: usize) usize {
@@ -206,8 +206,8 @@ pub const Validation = struct {
         self.pending_per_peer[record.source.index] -= 1;
         self.pending_per_peer_kind[record.source.index][kind] -= 1;
         self.bytes_per_peer_kind[record.source.index][kind] -= chargedBytes(store.get(pending.message).?.len);
-        self.pending_entries.remove(self.entries, "deadline_link", index);
-        if (entry.generation < std.math.maxInt(u64)) self.available_entries.append(self.entries, "available_link", index);
+        self.pending_entries.remove(self.entries, index);
+        if (entry.generation < std.math.maxInt(u64)) self.available_entries.append(self.entries, index);
         store.releaseValidation(pending.message);
     }
 
@@ -263,7 +263,7 @@ pub const Validation = struct {
         record.until = now +| self.tombstone_ms;
         e.state = .{ .resolved = record.until };
         if (self.resolved_records.tail != none) assert(self.recent[self.resolved_records.tail].until <= record.until);
-        self.resolved_records.append(self.recent, "link", pending.delivery);
+        self.resolved_records.append(self.recent, pending.delivery);
     }
 
     pub fn cancel(self: *Validation, store: *storage.Store, peers: *Peers, h: Handle, now: u64) bool {

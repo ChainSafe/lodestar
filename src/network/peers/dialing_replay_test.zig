@@ -40,7 +40,7 @@ fn dialAll(c: *Catalog, d: *dialing.Dialing, candidates: []const enr.Candidate, 
     for (out[0..candidates.len]) |intent| {
         var index: u16 = 0;
         while (!candidates[index].peer.eql(&intent.peer)) index += 1;
-        const conn: t.Handle = .{ .index = index, .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = index, .generation = 1 };
         try std.testing.expect(d.dialStarted(intent.token, conn));
         peers[index] = admit(c, &intent.peer, index, .outbound, now_ms).admitted.peer;
         d.accepted(c, peers[index], conn, now_ms);
@@ -54,19 +54,19 @@ test "remembered qualification takes our dialed endpoint once a ready connection
     var d = try dialing.Dialing.init(.{ .capacity = 2, .concurrent_max = 1, .seed = 1 });
     const dialed = try candidate(1, 0);
     const peer = (try dialAll(&c, &d, &.{dialed}, 0))[0];
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     // A path change moves the connection, not the endpoint our dial proved.
     const moved: t.Address = .{ .ip4 = .{ .octets = .{ 127, 0, 0, 2 }, .port = 9002 } };
     try std.testing.expect(try c.updateEndpoint(peer, conn, &moved));
     const inbound = try candidate(2, 0);
-    const inbound_conn: t.Handle = .{ .index = 1, .generation = 1 };
+    const inbound_conn: t.ConnectionHandle = .{ .index = 1, .generation = 1 };
     const inbound_peer = admit(&c, &inbound.peer, inbound_conn.index, .inbound, 0).admitted.peer;
-    for ([_]t.PeerRef{ peer, inbound_peer }, [_]t.Handle{ conn, inbound_conn }) |ref, handle| {
+    for ([_]t.PeerRef{ peer, inbound_peer }, [_]t.ConnectionHandle{ conn, inbound_conn }) |ref, handle| {
         try std.testing.expect(c.updateStatus(ref, handle, &.{}, 0));
     }
     c.rememberConnected(at(remembered.qualify_ms));
     try std.testing.expectEqual(@as(u16, 0), c.remembered.count);
-    for ([_]t.PeerRef{ peer, inbound_peer }, [_]t.Handle{ conn, inbound_conn }) |ref, handle| {
+    for ([_]t.PeerRef{ peer, inbound_peer }, [_]t.ConnectionHandle{ conn, inbound_conn }) |ref, handle| {
         try std.testing.expect(c.updateMetadata(ref, handle, &.{}, 0));
     }
     c.rememberConnected(at(remembered.qualify_ms - 1));
@@ -100,7 +100,7 @@ test "remembered records refresh at a served close and drop on rejection, health
     c.remembered.load(&seeds, &local, unix_s, c.random.random());
     const peers = try dialAll(&c, &d, candidates[0..6], 0);
     const now = at(remembered.qualify_ms);
-    var conns: [6]t.Handle = undefined;
+    var conns: [6]t.ConnectionHandle = undefined;
     for (&conns, 0..) |*conn, i| conn.* = .{ .index = @intCast(i), .generation = 1 };
     // A remote shutdown ends service without rejecting us, so it refreshes the record.
     try std.testing.expect(c.disconnect(peers[0], conns[0], .remote_goodbye, .{ .ready = true, .rejection = .shutdown }, now));
@@ -120,7 +120,7 @@ test "remembered records refresh at a served close and drop on rejection, health
     try d.enqueueDiscovered(&c, &candidates[6], &.{}, &.{}, 0);
     var out: [1]dialing.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), d.poll(&c, 0, &out));
-    const handle: t.Handle = .{ .index = 6, .generation = 1 };
+    const handle: t.ConnectionHandle = .{ .index = 6, .generation = 1 };
     try std.testing.expect(d.dialStarted(out[0].token, handle));
     try std.testing.expect(d.dialClosed(&c, handle, .peer_id_mismatch, 1));
     const records = rememberedAt(&c, remembered.qualify_ms);

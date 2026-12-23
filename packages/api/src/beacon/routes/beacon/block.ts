@@ -16,6 +16,8 @@ import {
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadEnvelopeContents,
   Slot,
   deneb,
   gloas,
@@ -200,7 +202,7 @@ export type Endpoints = {
   publishExecutionPayloadEnvelope: Endpoint<
     "POST",
     {
-      signedEnvelopeOrContents: gloas.SignedExecutionPayloadEnvelopeContents | gloas.SignedExecutionPayloadEnvelope;
+      signedEnvelopeOrContents: SignedExecutionPayloadEnvelopeContents | SignedExecutionPayloadEnvelope;
       broadcastValidation?: BroadcastValidation;
     },
     {
@@ -236,7 +238,7 @@ export type Endpoints = {
     "GET",
     BlockArgs,
     {params: {block_id: string}},
-    gloas.SignedExecutionPayloadEnvelope,
+    SignedExecutionPayloadEnvelope,
     ExecutionOptimisticFinalizedAndVersionMeta
   >;
 

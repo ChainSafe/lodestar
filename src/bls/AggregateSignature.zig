@@ -24,6 +24,18 @@ pub fn toSignature(self: *const Self) Signature {
     return sig;
 }
 
+/// Starts an aggregate signature from a single signature.
+pub fn fromSignature(sig: *const Signature) Self {
+    var agg_sig = Self{};
+    c.blst_p2_from_affine(&agg_sig.point, @ptrCast(&sig.point));
+    return agg_sig;
+}
+
+/// Aggregate a single signature into this aggregate signature.
+pub fn add(self: *Self, sig: *const Signature) void {
+    c.blst_p2_add_or_double_affine(&self.point, &self.point, &sig.point);
+}
+
 /// Aggregates multiple signatures into a single aggregate signature.
 ///
 /// Validates each signature before aggregation if `sigs_groupcheck` is true.
@@ -39,6 +51,10 @@ pub fn aggregate(sigs: []const Signature, sigs_groupcheck: bool) BlstError!Self 
     }
 
     return agg_sig;
+}
+
+test fromSignature {
+    _ = @import("aggregate_signature_test.zig");
 }
 
 const std = @import("std");

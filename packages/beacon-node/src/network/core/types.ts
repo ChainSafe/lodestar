@@ -95,6 +95,7 @@ export type NetworkWorkerData = {
   localMultiaddrs: string[];
   metricsEnabled: boolean;
   peerStoreDir?: string;
+  metadataFile?: string;
   loggerOpts: LoggerNodeOpts;
 };
 

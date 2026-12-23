@@ -3,7 +3,7 @@ const time = @import("../time.zig");
 const session_io = @import("session_io.zig");
 const rpc_handler = @import("rpc_handler.zig");
 const Router = @import("../router.zig").Router;
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const snappy = @import("snappy");
 const constants = @import("constants.zig");
 const topic_policy = @import("topic_policy.zig");
@@ -28,7 +28,7 @@ const PeerId = @import("../wire/peer_id.zig").PeerId;
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const Handle = Engine.Handle;
+const Handle = Engine.ConnectionHandle;
 const Now = types.Now;
 const timing = @import("../metrics/timing.zig");
 const Sessions = sessions_mod.Sessions;
@@ -644,7 +644,7 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     const marked = @min(self.sessions.ready.len, self.options.peers_per_pump);
     var openings: usize = 0;
     for (0..marked) |_| {
-        const index: u16 = @intCast(self.sessions.ready.pop(self.sessions.rows, "ready_link") orelse break);
+        const index: u16 = @intCast(self.sessions.ready.pop(self.sessions.rows) orelse break);
         self.sessions.visits +|= 1;
         session_io.serviceSession(self, router, engine, index, turn, &openings);
         self.sessions.serviced(index, &self.options);

@@ -31,14 +31,12 @@
 //! Qualify names at domain boundaries. Protocol and JavaScript terminology keeps its
 //! domain meaning, including consensus slots and epochs and Promise settlement.
 
-pub const index_list = @import("index_list.zig");
 pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
 pub const identify = @import("identify/root.zig");
 pub const capabilities = @import("capabilities.zig");
 pub const peer_manager = @import("peer_manager.zig");
 pub const PeerManager = peer_manager.PeerManager;
-pub const transport_driver = @import("transport_driver.zig");
 pub const Schedule = types.Schedule;
 pub const peers = @import("peers/root.zig");
 pub const advertisement = @import("advertisement.zig");
@@ -61,7 +59,7 @@ pub const gossipsub = @import("gossipsub/root.zig");
 pub const Transport = @import("transport.zig").Transport;
 pub const Negotiator = @import("negotiate.zig").Negotiator;
 pub const Engine = quic.Engine;
-pub const Handle = types.Handle;
+pub const ConnectionHandle = types.ConnectionHandle;
 pub const StreamHandle = types.StreamHandle;
 pub const Event = quic.Engine.Event;
 pub const Limits = quic.Engine.Limits;
@@ -74,6 +72,7 @@ pub const KeyPair = wire.keys.KeyPair;
 
 test {
     _ = peers;
+    _ = advertisement;
     _ = local_state;
     _ = control_wire;
     _ = constants;
@@ -90,10 +89,8 @@ test {
     _ = @import("wait.zig");
     _ = Router;
     _ = Protocols;
-    _ = transport_driver;
     _ = @import("counting_allocator.zig");
     _ = @import("deadline_heap.zig");
-    _ = index_list;
     _ = @import("capabilities.zig");
     _ = identify;
     _ = logging;

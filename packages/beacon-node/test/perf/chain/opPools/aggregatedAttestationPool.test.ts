@@ -134,6 +134,7 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
           },
           balances: originalState.epochCtx.effectiveBalanceIncrements,
         },
+        finalizedBlockDependentRoots: null,
         finalizedCheckpoint: {
           ...finalizedCheckpoint,
           rootHex: toHexString(finalizedCheckpoint.root),

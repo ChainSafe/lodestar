@@ -1,18 +1,19 @@
-//! A Lookup is one iterative FINDNODE walk toward a target. It holds only candidates and call
-//! handles, while deadlines and response accumulation stay in the call table.
+//! A Lookup is one iterative FINDNODE walk toward a target. Holds only candidates and call
+//! handles.
+//!
+//! For deadlines and response accumulation, see `ActiveCalls`.
 
 const std = @import("std");
-const address_policy = @import("address_policy.zig");
-const CallTable = @import("CallTable.zig");
+const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
+const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
 
 pub const result_max: usize = RoutingTable.bucket_size;
 pub const parallelism: usize = 3;
-const request_distance_count: usize = 3;
 pub const candidate_capacity: usize = RoutingTable.table_capacity;
 pub const discovered_port_min: u16 = 1_025;
 
@@ -28,11 +29,6 @@ filter: ?Filter = null,
 ip_mode: types.Mode,
 query_limit: u16 = candidate_capacity,
 
-pub const Error = Engine.Error || error{
-    InvalidSeed,
-    TooManySeeds,
-};
-
 pub const FinishReason = enum {
     converged,
     exhausted,
@@ -40,15 +36,19 @@ pub const FinishReason = enum {
     cancelled,
 };
 
-pub const Statistics = struct {
+pub const Result = struct {
+    target: types.NodeId,
+    reason: FinishReason,
     queries_started: u16,
+    candidate_count: u16,
+    succeeded_count: u16,
     /// Saturating count of admissible records dropped at capacity, including repeated drops.
     capacity_drops: u32,
 };
 
 const State = union(enum) {
     unqueried,
-    waiting: CallTable.Handle,
+    waiting: ActiveCalls.Handle,
     succeeded,
     failed,
 };
@@ -57,10 +57,6 @@ pub const Candidate = struct {
     peer: types.Endpoint,
     record: enr.Record,
     state: State,
-    eligible_families: u2,
-    attempted_families: u2 = 0,
-    requeued_families: u2 = 0,
-    resident: bool = false,
 };
 
 /// The caller keeps context at a stable address until the lookup is cancelled or finished.
@@ -73,16 +69,21 @@ pub const Candidates = [candidate_capacity]Candidate;
 
 const Lookup = @This();
 
-/// Borrows `candidates` for the life of the lookup and allocates nothing.
+/// Inits a `Lookup`.
+///
+/// Assumptions:
+/// 1. Each node in `seeds` have a unique node ID,
+/// 2. This node is not included as one of the `seeds`,
+/// 3. Each seed's node ID must equal its ENR's node ID.
 pub fn init(
     self: *Lookup,
     candidates: *Candidates,
     local_id: types.NodeId,
     target: types.NodeId,
-    seeds: []const RoutingTable.Entry,
+    seeds: []const *const RoutingTable.Node,
     ip_mode: types.Mode,
-) Error!void {
-    if (seeds.len > result_max) return error.TooManySeeds;
+) void {
+    std.debug.assert(seeds.len <= result_max);
     self.* = .{
         .local_id = local_id,
         .ip_mode = ip_mode,
@@ -94,48 +95,46 @@ pub fn init(
         .capacity_drops = 0,
         .finish_reason = null,
     };
-    for (seeds) |*seed| try self.addSeed(seed);
+    for (seeds) |seed| self.addSeed(seed);
 }
 
-pub fn candidateCount(self: *const Lookup) usize {
-    return self.candidate_count;
+pub fn result(self: *const Lookup) Result {
+    var succeeded: u16 = 0;
+    for (self.activeCandidates()) |*candidate| {
+        succeeded += @intFromBool(candidate.state == .succeeded);
+    }
+    return .{
+        .target = self.target,
+        .reason = self.finish_reason.?,
+        .queries_started = self.queries_started,
+        .candidate_count = self.candidate_count,
+        .succeeded_count = succeeded,
+        .capacity_drops = self.capacity_drops,
+    };
 }
 
-pub fn waitingCount(self: *const Lookup) usize {
-    std.debug.assert(self.waiting_count <= parallelism);
-    return self.waiting_count;
+pub fn needsPoll(self: *const Lookup, calls: *const ActiveCalls) bool {
+    if (self.finish_reason != null or self.waiting_count == parallelism) return false;
+    if (self.queries_started >= self.query_limit) return self.waiting_count == 0;
+    if (self.nextCandidateIndex(calls) != null) return !calls.isFull();
+    return self.waiting_count == 0 and self.nextCandidateIndex(null) == null;
 }
 
-pub fn isFinished(self: *const Lookup) bool {
-    return self.finish_reason != null;
-}
-
-pub fn finishReason(self: *const Lookup) ?FinishReason {
-    return self.finish_reason;
-}
-
-pub fn statistics(self: *const Lookup) Statistics {
-    return .{ .queries_started = self.queries_started, .capacity_drops = self.capacity_drops };
-}
-
-/// Starts at most one call to the closest eligible unqueried candidate, preferring one the
-/// filter matches. Busy peers remain candidates for a later call, so a temporarily blocked
-/// lookup does not finish.
+/// Starts at most one call to the closest eligible unqueried candidate. Busy peers remain
+/// candidates for a later call, so a temporarily blocked lookup does not finish.
 pub fn startNext(
     self: *Lookup,
     core: *Engine,
-    out: []u8,
-    request_id: message.RequestId,
+    out: *[constants.packet_size_max]u8,
     now_ms: u64,
-    entropy: *const Engine.StartEntropy,
-) Error!?Engine.OutboundCall {
-    if (self.isFinished() or self.waiting_count == parallelism) return null;
+) Engine.Error!?Engine.OutboundCall {
+    if (self.finish_reason != null or self.waiting_count == parallelism) return null;
     std.debug.assert(self.query_limit > 0 and self.query_limit <= candidate_capacity);
     if (self.queries_started >= self.query_limit) {
         if (self.waiting_count == 0) self.finish_reason = .budget_exhausted;
         return null;
     }
-    const index = self.nextCandidateIndex(core) orelse {
+    const index = self.nextCandidateIndex(&core.calls) orelse {
         if (self.waiting_count == 0 and self.nextCandidateIndex(null) == null) {
             self.finish_reason = if (self.capacity_drops > 0)
                 .budget_exhausted
@@ -147,113 +146,66 @@ pub fn startNext(
         return null;
     };
     const candidate = &self.candidates[index];
+    std.debug.assert(self.ip_mode.supports(candidate.peer.address));
     const distances = requestDistances(&self.target, &candidate.peer.node_id);
     const request = message.Message{ .find_node = .{
-        .request_id = request_id,
+        .request_id = core.randomRequestId(),
         .distances = &distances,
     } };
-    const started = try core.startCall(
+    const started = core.startCallFrom(
+        .lookup,
         candidate.peer,
         &candidate.record,
         &request,
         now_ms,
-        entropy,
         out,
-    );
-    candidate.attempted_families |= familyBit(candidate.peer.address);
-    candidate.resident = core.routing.contains(&candidate.peer.node_id);
+    ) catch |err| switch (err) {
+        error.TableFull => return null,
+        else => return err,
+    };
     candidate.state = .{ .waiting = started.handle };
     self.waiting_count += 1;
     self.queries_started += 1;
-    return .{ .call = started, .peer = candidate.peer };
+    return .{
+        .handle = started.handle,
+        .peer = candidate.peer,
+        .source = .lookup,
+        .packet_length = started.packet_length,
+    };
 }
 
-/// Adds discovered records as candidates and, on the terminal fragment, confirms the responder
-/// in routing. A responder whose routing entry was removed while the call was in flight stays
-/// out: its newer record superseded that entry.
-pub fn onEvent(
+/// Adds discovered records as candidates and marks the candidate succeeded on the terminal fragment.
+pub fn onResponse(
     self: *Lookup,
-    core: *Engine,
-    event: *const Engine.Event,
-    now_ms: u64,
-) Engine.Event.Consumption {
-    const response = switch (event.*) {
-        .response => |*response| response,
-        .failed => |failed| return .{ .consumed = self.onFailure(core, failed.handle) },
-        else => return .{},
-    };
-    const index = self.waitingIndex(response.matched.handle) orelse return .{};
-    std.debug.assert(response.matched.response == .nodes);
-    std.debug.assert(response.peer.eql(&self.candidates[index].peer));
-    const result = Engine.Event.Consumption{
-        .consumed = true,
-        .responder = if (response.matched.terminal) self.candidates[index].record else null,
-    };
-    const source = response.peer.address;
-    for (response.node_records) |*record| self.addDiscovered(record, source);
-    if (!response.matched.terminal) return result;
+    handle: ActiveCalls.Handle,
+    source: types.Address,
+    node_records: []const enr.Record,
+    terminal: bool,
+) void {
+    const index = self.waitingIndex(handle).?;
+    for (node_records) |*record| self.addDiscovered(record, source);
+    if (!terminal) return;
 
     self.candidates[index].state = .succeeded;
     self.waiting_count -= 1;
-    const candidate = &self.candidates[index];
-    if (candidate.resident and !core.routing.contains(&candidate.peer.node_id)) return result;
-    _ = core.confirmPeer(
-        &candidate.peer,
-        &candidate.record,
-        now_ms,
-    ) catch {};
-    return result;
 }
 
 pub fn onFailure(
     self: *Lookup,
-    core: *Engine,
-    handle: CallTable.Handle,
+    handle: ActiveCalls.Handle,
 ) bool {
     const index = self.waitingIndex(handle) orelse return false;
-    self.failCandidate(core, index, handle);
-    return true;
-}
-
-/// Requeues a candidate whose request never left this host, once per address family. A second
-/// local failure on that family counts as a failed attempt, so a socket that keeps failing
-/// cannot hold the lookup on one candidate.
-pub fn onLocalFailure(self: *Lookup, core: *Engine, handle: CallTable.Handle) bool {
-    const index = self.waitingIndex(handle) orelse return false;
-    const candidate = &self.candidates[index];
-    const family = familyBit(candidate.peer.address);
-    if (candidate.requeued_families & family != 0) {
-        self.failCandidate(core, index, handle);
-        return true;
-    }
-    _ = core.calls.cancel(handle);
-    candidate.requeued_families |= family;
-    candidate.attempted_families &= ~family;
-    candidate.state = .unqueried;
+    self.candidates[index].state = .failed;
     self.waiting_count -= 1;
     return true;
 }
 
-fn failCandidate(self: *Lookup, core: *Engine, index: usize, handle: CallTable.Handle) void {
-    _ = core.calls.cancel(handle);
-    const candidate = &self.candidates[index];
-    candidate.state = .failed;
-    for (candidate.record.endpoints()) |endpoint| {
-        const address = endpoint orelse continue;
-        const family = familyBit(address);
-        if (candidate.eligible_families & family == 0 or candidate.attempted_families & family != 0) continue;
-        candidate.peer.address = address;
-        candidate.state = .unqueried;
-        break;
-    }
-    self.waiting_count -= 1;
-}
-
-pub fn cancel(self: *Lookup, core: *Engine) void {
-    if (self.isFinished()) return;
+pub fn cancel(self: *Lookup, calls: *ActiveCalls) void {
+    if (self.finish_reason != null) return;
     for (self.candidates[0..self.candidate_count]) |*candidate| switch (candidate.state) {
         .waiting => |handle| {
-            _ = core.calls.cancel(handle);
+            const cancelled = calls.cancel(handle);
+            std.debug.assert(cancelled);
             candidate.state = .failed;
         },
         else => {},
@@ -262,14 +214,13 @@ pub fn cancel(self: *Lookup, core: *Engine) void {
     self.finish_reason = .cancelled;
 }
 
-fn addSeed(self: *Lookup, seed: *const RoutingTable.Entry) Error!void {
-    if (!std.mem.eql(u8, &seed.peer.node_id, &seed.record.node_id))
-        return error.InvalidSeed;
-    if (std.mem.eql(u8, &seed.peer.node_id, &self.local_id)) return;
-    if (self.findCandidate(&seed.peer.node_id) != null) return;
+fn addSeed(self: *Lookup, seed: *const RoutingTable.Node) void {
+    std.debug.assert(std.mem.eql(u8, &seed.peer.node_id, &seed.record.node_id));
+    std.debug.assert(!std.mem.eql(u8, &seed.peer.node_id, &self.local_id));
+    std.debug.assert(self.findCandidate(&seed.peer.node_id) == null);
     var peer = seed.peer;
     if (!self.ip_mode.supports(peer.address)) peer.address = seed.record.endpointFor(self.ip_mode) orelse return;
-    self.appendCandidate(peer, &seed.record, self.eligibleFamilies(&seed.record, seed.peer.address, 0));
+    self.appendCandidate(peer, &seed.record);
 }
 
 fn addDiscovered(
@@ -278,19 +229,15 @@ fn addDiscovered(
     source: types.Address,
 ) void {
     if (std.mem.eql(u8, &record.node_id, &self.local_id)) return;
-    const eligible = self.eligibleFamilies(record, source, discovered_port_min);
-    const address = for (record.endpoints()) |candidate| {
-        const address = candidate orelse continue;
-        if (eligible & familyBit(address) != 0) break address;
+    const address = for (record.endpoints()) |endpoint| {
+        const address = endpoint orelse continue;
+        if (self.ip_mode.supports(address) and address.port() >= discovered_port_min and source.relayAllowed(address)) break address;
     } else return;
     if (self.findCandidate(&record.node_id)) |index| {
         const candidate = &self.candidates[index];
-        if (candidate.state == .unqueried and candidate.attempted_families == 0 and
-            record.sequence > candidate.record.sequence)
-        {
+        if (candidate.state == .unqueried and record.sequence > candidate.record.sequence) {
             candidate.peer.address = address;
             candidate.record = record.*;
-            candidate.eligible_families = eligible;
         }
         return;
     }
@@ -298,67 +245,43 @@ fn addDiscovered(
         self.capacity_drops +|= 1;
         return;
     }
-    self.appendCandidate(.{ .node_id = record.node_id, .address = address }, record, eligible);
+    self.appendCandidate(.{ .node_id = record.node_id, .address = address }, record);
 }
 
 fn appendCandidate(
     self: *Lookup,
     peer: types.Endpoint,
     record: *const enr.Record,
-    eligible_families: u2,
 ) void {
     std.debug.assert(self.candidate_count < candidate_capacity);
     self.candidates[self.candidate_count] = .{
         .peer = peer,
         .record = record.*,
         .state = .unqueried,
-        .eligible_families = eligible_families,
     };
     self.candidate_count += 1;
 }
 
-fn eligibleFamilies(self: *const Lookup, record: *const enr.Record, source: types.Address, port_min: u16) u2 {
-    var mask: u2 = 0;
-    for (record.endpoints()) |endpoint| {
-        const address = endpoint orelse continue;
-        if (self.ip_mode.supports(address) and address.port() >= port_min and address_policy.relayAllowed(source, address))
-            mask |= familyBit(address);
-    }
-    return mask;
-}
-
-fn familyBit(address: types.Address) u2 {
-    return switch (address) {
-        .ip4 => 1,
-        .ip6 => 2,
-    };
-}
-
-fn nextCandidateIndex(self: *const Lookup, core: ?*const Engine) ?usize {
+fn nextCandidateIndex(self: *const Lookup, calls: ?*const ActiveCalls) ?usize {
     const boundary = self.successBoundary();
     var selected: ?usize = null;
-    var selected_preferred = false;
     for (self.activeCandidates(), 0..) |*candidate, index| {
         if (candidate.state != .unqueried) continue;
-        if (!self.ip_mode.supports(candidate.peer.address)) continue;
         if (boundary) |node_id| {
             if (!types.xorCloser(&candidate.peer.node_id, &node_id, &self.target))
                 continue;
         }
-        if (core) |engine| {
-            if (engine.calls.isPeerBusy(&candidate.peer.node_id)) continue;
+        if (calls) |active| {
+            if (active.isPeerBusy(&candidate.peer.node_id)) continue;
         }
-        const preferred = self.matches(&candidate.record);
         if (selected) |previous| {
-            if (!preferred and selected_preferred) continue;
-            if (preferred == selected_preferred and !types.xorCloser(
+            if (!types.xorCloser(
                 &candidate.peer.node_id,
                 &self.candidates[previous].peer.node_id,
                 &self.target,
             )) continue;
         }
         selected = index;
-        selected_preferred = preferred;
     }
     return selected;
 }
@@ -369,14 +292,7 @@ fn successBoundary(self: *const Lookup) ?types.NodeId {
     var length: usize = 0;
     for (self.activeCandidates()) |*candidate| {
         if (candidate.state != .succeeded or !self.matches(&candidate.record)) continue;
-        length = types.insertClosest(
-            *const Candidate,
-            candidateNodeId,
-            &closest,
-            length,
-            candidate,
-            &self.target,
-        );
+        length = types.insertClosest(Candidate, &closest, length, candidate, &self.target);
     }
     if (length < result_max) return null;
     return closest[result_max - 1].peer.node_id;
@@ -397,7 +313,7 @@ fn findCandidate(
     return null;
 }
 
-fn waitingIndex(self: *const Lookup, handle: CallTable.Handle) ?usize {
+fn waitingIndex(self: *const Lookup, handle: ActiveCalls.Handle) ?usize {
     for (self.activeCandidates(), 0..) |*candidate, index| switch (candidate.state) {
         .waiting => |stored| if (std.meta.eql(stored, handle)) return index,
         else => {},
@@ -411,32 +327,11 @@ fn activeCandidates(self: *const Lookup) []const Candidate {
 
 /// Returns the target's distance from `destination` together with the nearest distance on
 /// either side, so one query covers the bucket and its neighbours.
-pub fn requestDistances(
-    target: *const types.NodeId,
-    destination: *const types.NodeId,
-) [request_distance_count]u16 {
-    const center: usize = types.logDistance(target, destination);
-    var result: [request_distance_count]u16 = undefined;
-    result[0] = @intCast(center);
-    var count: usize = 1;
-    for (1..257) |offset| {
-        if (count == result.len) break;
-        if (center + offset <= 256) {
-            result[count] = @intCast(center + offset);
-            count += 1;
-        }
-        if (count == result.len) break;
-        if (center > offset) {
-            result[count] = @intCast(center - offset);
-            count += 1;
-        }
-    }
-    std.debug.assert(count == result.len);
-    return result;
-}
-
-fn candidateNodeId(candidate: *const *const Candidate) *const types.NodeId {
-    return &candidate.*.peer.node_id;
+pub fn requestDistances(target: *const types.NodeId, destination: *const types.NodeId) [3]u16 {
+    const center = types.logDistance(target, destination);
+    if (center == types.distance_max) return .{ center, center - 1, center - 2 };
+    if (center <= 1) return .{ center, center + 1, center + 2 };
+    return .{ center, center + 1, center - 1 };
 }
 
 comptime {
@@ -444,8 +339,6 @@ comptime {
     std.debug.assert(candidate_capacity == 272);
     std.debug.assert(parallelism > 0);
     std.debug.assert(parallelism <= std.math.maxInt(u8));
-    std.debug.assert(request_distance_count > 0);
-    std.debug.assert(request_distance_count < types.distance_count);
     std.debug.assert(@sizeOf(Candidate) <= 512);
     std.debug.assert(@sizeOf(Lookup) <= 128);
 }

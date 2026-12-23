@@ -1,33 +1,29 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Negotiator = @import("negotiate.zig").Negotiator;
 const Engine = @import("quic/Engine.zig");
+const limits = @import("quic/limits.zig");
 const types = @import("types.zig");
 const reqresp = @import("reqresp/protocol.zig");
 const capability = @import("capabilities.zig");
 const meshsub = @import("gossipsub/protocol.zig");
-const Version = meshsub.Version;
 
 pub const Router = struct {
     negotiator: Negotiator,
-    supported: [capability.protocol_count]Negotiator.Protocol = undefined,
-    supported_count: u8 = 0,
-    available: capability.Set,
-    active_capabilities: capability.Directional = .{ .receive = .initEmpty(), .request = .initEmpty() },
-    meshsub_versions: [3]Version = undefined,
-    meshsub_versions_count: u8,
-    meshsub_candidates: [3]Negotiator.Protocol = undefined,
-    meshsub_count: u8 = 0,
+    supported: BoundedArray(Negotiator.Protocol, capability.protocol_count) = .{},
+    active_capabilities: capability.Directional = .{ .receive = .{}, .request = .{} },
+    meshsub_candidates: BoundedArray(Negotiator.Protocol, meshsub.versions.len) = .{},
     /// The negotiator's results that `pump` translates. A field rather than a local so
     /// ReleaseSafe does not fill it every turn.
     raw_outcomes: [outcomes_per_pump]Negotiator.Outcome = undefined,
 
-    pub const Kind = @import("protocol.zig").Kind;
     pub const Protocol = @import("protocol.zig").Protocol;
     pub const outcomes_per_pump: usize = 16;
 
-    /// Leftover bytes remain borrowed until the next router pump. The selected
-    /// handler must copy or consume them synchronously, including a coalesced FIN.
-    /// The selection echo is queued, not necessarily sent.
+    /// The borrow of `leftover` ends at `releaseOutcomes()` or the next `pump()`, whichever
+    /// comes first. Cancelling this stream also ends its borrow. The selected handler
+    /// must copy or consume the bytes synchronously and handle any coalesced FIN.
+    /// For a listener, the selection reply is queued in QUIC but may not have been sent.
     pub const Selection = struct { protocol: Protocol, leftover: []const u8, fin: bool };
     pub const Outcome = struct {
         stream: Engine.StreamHandle,
@@ -36,21 +32,19 @@ pub const Router = struct {
         result: union(enum) { ready: Selection, rejected, failed: Negotiator.Failure },
     };
 
-    pub const Error = Negotiator.Error || error{ InvalidCapabilities, ProtocolDisabled };
+    pub const Error = Negotiator.Error || error{ProtocolDisabled};
     pub const Options = struct {
         capabilities: ?capability.Directional = null,
-        negotiations_max: u16 = Negotiator.negotiations_max_default,
+        /// This and the next three options are passed to the negotiator; see `Negotiator.Options`.
+        outbound_max: u16 = Negotiator.outbound_max_default,
         outbound_control_reserved: u16 = 0,
-        outbound_reserved: ?u16 = null,
         inbound_per_connection_max: u16 = 16,
-        inbound_connections: u16 = 0,
-        meshsub_versions: []const Version = &meshsub.versions,
+        inbound_connections: u16 = limits.connections_max_default,
 
         fn negotiation(options: Options) Negotiator.Options {
             return .{
-                .negotiations_max = options.negotiations_max,
+                .outbound_max = options.outbound_max,
                 .outbound_control_reserved = options.outbound_control_reserved,
-                .outbound_reserved = options.outbound_reserved,
                 .inbound_per_connection_max = options.inbound_per_connection_max,
                 .inbound_connections = options.inbound_connections,
             };
@@ -58,28 +52,11 @@ pub const Router = struct {
     };
 
     pub fn validateOptions(options: Options) Error!void {
-        if (options.meshsub_versions.len == 0 or options.meshsub_versions.len > 3) {
-            return error.InvalidLimits;
-        }
-        for (options.meshsub_versions, 0..) |version, index| {
-            for (options.meshsub_versions[0..index]) |prior| {
-                if (version == prior) return error.InvalidLimits;
-            }
-        }
-        if (options.capabilities) |active| try validateSet(availableFor(options), active);
         try Negotiator.validateOptions(options.negotiation());
     }
 
     pub fn init(allocator: std.mem.Allocator, options: Options) Error!Router {
-        try validateOptions(options);
-        var negotiator = try Negotiator.init(allocator, options.negotiation());
-        errdefer negotiator.deinit();
-        var router: Router = .{
-            .negotiator = negotiator,
-            .available = availableFor(options),
-            .meshsub_versions_count = @intCast(options.meshsub_versions.len),
-        };
-        @memcpy(router.meshsub_versions[0..options.meshsub_versions.len], options.meshsub_versions);
+        var router: Router = .{ .negotiator = try Negotiator.init(allocator, options.negotiation()) };
         router.setCapabilities(initialCapabilities(options));
         return router;
     }
@@ -89,55 +66,35 @@ pub const Router = struct {
         self.* = undefined;
     }
 
-    fn availableFor(options: Options) capability.Set {
-        var available: capability.Set = .initEmpty();
-        available.insert(.identify);
-        for (std.enums.values(reqresp.Protocol)) |which| available.insert(.{ .reqresp = which });
-        for (options.meshsub_versions) |version| available.insert(.{ .meshsub = version });
-        return available;
-    }
-
     pub fn initialCapabilities(options: Options) capability.Directional {
-        const available = availableFor(options);
-        return options.capabilities orelse .{ .receive = available, .request = available };
+        return options.capabilities orelse .{ .receive = .{ .bits = .full }, .request = .{ .bits = .full } };
     }
 
-    fn validateSet(available: capability.Set, active: capability.Directional) error{InvalidCapabilities}!void {
-        if ((active.receive.bits | active.request.bits) & ~available.bits != 0) return error.InvalidCapabilities;
-    }
-
-    pub fn validateCapabilities(self: *const Router, active: capability.Directional) error{InvalidCapabilities}!void {
-        try validateSet(self.available, active);
-    }
-
-    /// Applies to unselected proposals; accepted streams retain their protocol.
+    /// New outbound negotiations and unselected inbound proposals use the new capabilities.
+    /// Outbound negotiations in progress keep their original candidate list, including
+    /// later proposals. Selected streams retain their protocol.
     pub fn setCapabilities(self: *Router, active: capability.Directional) void {
-        self.validateCapabilities(active) catch unreachable;
         self.active_capabilities = active;
-        self.supported_count = 0;
-        self.meshsub_count = 0;
+        self.supported.clear();
+        self.meshsub_candidates.clear();
         for (std.enums.values(reqresp.Protocol)) |which| {
             if (active.receive.contains(.{ .reqresp = which })) {
-                self.supported[self.supported_count] = descriptor(.{ .reqresp = which });
-                self.supported_count += 1;
+                self.supported.push(descriptor(.{ .reqresp = which }));
             }
         }
-        for (self.meshsub_versions[0..self.meshsub_versions_count]) |version| {
+        for (meshsub.versions) |version| {
             const protocol: Protocol = .{ .meshsub = version };
             if (active.receive.contains(protocol)) {
-                self.supported[self.supported_count] = descriptor(protocol);
-                self.supported_count += 1;
+                self.supported.push(descriptor(protocol));
             }
             if (active.request.contains(protocol)) {
-                self.meshsub_candidates[self.meshsub_count] = descriptor(protocol);
-                self.meshsub_count += 1;
+                self.meshsub_candidates.push(descriptor(protocol));
             }
         }
         if (active.receive.contains(.identify)) {
-            self.supported[self.supported_count] = descriptor(.identify);
-            self.supported_count += 1;
+            self.supported.push(descriptor(.identify));
         }
-        std.debug.assert(self.supported_count == active.receive.count());
+        std.debug.assert(self.supported.count == active.receive.bits.count());
     }
 
     pub fn capabilities(self: *const Router) capability.Directional {
@@ -151,7 +108,7 @@ pub const Router = struct {
     pub fn beginOutbound(
         self: *Router,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         protocol: Protocol,
         now: types.Now,
     ) Error!Engine.StreamHandle {
@@ -164,7 +121,7 @@ pub const Router = struct {
     pub fn beginReqRespTimed(
         self: *Router,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         protocol: reqresp.Protocol,
         now: types.Now,
         timeout: std.Io.Duration,
@@ -178,11 +135,11 @@ pub const Router = struct {
     pub fn beginMeshsub(
         self: *Router,
         engine: *Engine,
-        conn: Engine.Handle,
+        conn: Engine.ConnectionHandle,
         now: types.Now,
     ) Error!Engine.StreamHandle {
-        if (self.meshsub_count == 0) return error.ProtocolDisabled;
-        return self.negotiator.beginOutbound(engine, conn, self.meshsub_candidates[0..self.meshsub_count], now, .{});
+        if (self.meshsub_candidates.empty()) return error.ProtocolDisabled;
+        return self.negotiator.beginOutbound(engine, conn, self.meshsub_candidates.constSlice(), now, .{});
     }
 
     pub fn transportEvents(
@@ -218,25 +175,28 @@ pub const Router = struct {
     pub fn pump(self: *Router, engine: *Engine, now: types.Now, out: []Outcome) usize {
         std.debug.assert(out.len <= outcomes_per_pump);
         const raw = self.raw_outcomes[0..out.len];
-        const count = self.negotiator.pump(engine, now, self.supported[0..self.supported_count], raw);
+        const count = self.negotiator.pump(engine, now, self.supported.constSlice(), raw);
         for (raw[0..count], out[0..count]) |result, *outcome| {
             if (result.direction == .inbound and result.result == .failed) {
                 std.log.scoped(.network_quic).debug("inbound_negotiation_failed connection={d}:{d} stream={d} reason={s}", .{ result.stream.conn.index, result.stream.conn.generation, result.stream.id, @tagName(result.result.failed) });
             }
             const selected: ?Protocol = if (result.protocol_index) |index| Protocol.fromIndex(index) else null;
-            if (result.result == .ready) if (engine.stream_capture) |capture| {
-                capture.selected(result.stream, selected.?, result.direction, result.result.ready.leftover);
-            };
             outcome.* = .{
                 .stream = result.stream,
                 .direction = result.direction,
                 .protocol = selected,
                 .result = switch (result.result) {
-                    .ready => |ready| .{ .ready = .{
-                        .protocol = selected.?,
-                        .leftover = ready.leftover,
-                        .fin = ready.fin,
-                    } },
+                    .ready => |ready| blk: {
+                        const protocol = selected.?;
+                        if (engine.stream_capture) |capture| {
+                            capture.selected(result.stream, protocol, result.direction, ready.leftover);
+                        }
+                        break :blk .{ .ready = .{
+                            .protocol = protocol,
+                            .leftover = ready.leftover,
+                            .fin = ready.fin,
+                        } };
+                    },
                     .rejected => .rejected,
                     .failed => |failure| .{ .failed = failure },
                 },

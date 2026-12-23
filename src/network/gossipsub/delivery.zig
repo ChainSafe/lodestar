@@ -3,7 +3,7 @@ const storage = @import("message_store.zig");
 const constants = @import("constants.zig");
 const gossip_limits = @import("../gossip_limits.zig");
 const trace = @import("trace.zig");
-const Connection = @import("../quic/Engine.zig").Handle;
+const Connection = @import("../quic/Engine.zig").ConnectionHandle;
 const assert = std.debug.assert;
 const none = std.math.maxInt(u32);
 

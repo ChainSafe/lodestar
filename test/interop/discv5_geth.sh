@@ -87,7 +87,7 @@ if [ -z "$id" ]; then
   exit 1
 fi
 
-check "node PING answered by geth A" wait_for 15 "response .*peer=$id_a kind=pong .*owner=maintenance" "$out/node.log"
+check "node PING answered by geth A" wait_for 15 "response .*peer=$id_a kind=pong .*owner=revalidation" "$out/node.log"
 check "node lookup finds and queries all three geth nodes" wait_for 60 "lookup_finished .*succeeded=3" "$out/node.log"
 check "node FINDNODE answered by geth B" grep -Eq "response .*peer=$id_b kind=nodes .*owner=lookup" "$out/node.log"
 check "node FINDNODE answered by geth C" grep -Eq "response .*peer=$id_c kind=nodes .*owner=lookup" "$out/node.log"

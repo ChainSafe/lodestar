@@ -65,7 +65,7 @@ pub const PeerManager = struct {
     };
     pub const PeerCounts = struct { connected: u16, relevant: u16, outbound_relevant: u16 };
     pub const Capacities = struct { peers: usize, dials: usize };
-    pub const Admission = struct { peer: t.PeerRef, displaced: ?t.Handle, direct: bool };
+    pub const Admission = struct { peer: t.PeerRef, displaced: ?t.ConnectionHandle, direct: bool };
 
     pub fn validateOptions(options: Options) !void {
         try options.peers.validate();
@@ -184,7 +184,7 @@ pub const PeerManager = struct {
         }
         return true;
     }
-    pub const Retired = struct { peer: t.PeerRef, conn: t.Handle };
+    pub const Retired = struct { peer: t.PeerRef, conn: t.ConnectionHandle };
     /// Settles an ended dial and connection once. Preserve remote evidence before retirement
     /// releases Status, Metadata and dial state. The caller then cancels protocol/gossip I/O.
     pub fn transportClosed(self: *PeerManager, closed: *const @FieldType(Engine.Event, "closed"), goodbye: ?u64, now: Now) ?Retired {
@@ -198,7 +198,7 @@ pub const PeerManager = struct {
     }
     /// Completes policy retirement before returning the connection whose I/O the caller releases.
     /// Duplicate and stale generations have no effect. Evidence is settled before catalog clearing.
-    pub fn retireConnection(self: *PeerManager, peer: t.PeerRef, conn: t.Handle, reason: t.DisconnectReason, now: Now) ?Retired {
+    pub fn retireConnection(self: *PeerManager, peer: t.PeerRef, conn: t.ConnectionHandle, reason: t.DisconnectReason, now: Now) ?Retired {
         const current = self.catalog.findConnection(conn) orelse return null;
         if (!std.meta.eql(current, peer)) return null;
         const evidence = self.control.close(peer, conn, reason) orelse return null;
@@ -220,7 +220,7 @@ pub const PeerManager = struct {
         }
         return null;
     }
-    pub fn endpointChanged(self: *PeerManager, conn: t.Handle, endpoint: *const t.Address, now: Now) ?Retired {
+    pub fn endpointChanged(self: *PeerManager, conn: t.ConnectionHandle, endpoint: *const t.Address, now: Now) ?Retired {
         const peer = self.catalog.findConnection(conn) orelse return null;
         _ = self.catalog.updateEndpoint(peer, conn, endpoint) catch {
             return self.retireConnection(peer, conn, .capacity, now);
@@ -341,7 +341,7 @@ pub const PeerManager = struct {
         self: *PeerManager,
         gossipsub: *gossip.Gossipsub,
         snapshot: *const t.Snapshot,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         local_subscriptions: *const gossip.topic_policy.Subnets,
         now: Now,
     ) policy.Input {
@@ -426,7 +426,7 @@ pub const PeerManager = struct {
         _ = self.catalog.advanceCustody(&self.local.fork, now.millis(), self.metadata_freshness_ms, &budget);
         self.catalog.selection_dirty = true;
     }
-    pub fn reStatusPeer(self: *PeerManager, peer: t.PeerRef, connection: t.Handle, now: Now) bool {
+    pub fn reStatusPeer(self: *PeerManager, peer: t.PeerRef, connection: t.ConnectionHandle, now: Now) bool {
         if (self.phase == .stopped) return false;
         return self.control.reStatusPeer(&self.catalog, peer, connection, now);
     }
@@ -473,16 +473,16 @@ pub const PeerManager = struct {
         self.catalog.selection_dirty = true;
     }
     /// Retires dial ownership before returning the connection for the owner to close or abandon.
-    pub fn cancelConnect(self: *PeerManager, identity: *const t.PeerId, now: Now) ?t.Handle {
+    pub fn cancelConnect(self: *PeerManager, identity: *const t.PeerId, now: Now) ?t.ConnectionHandle {
         const close = self.dialing.cancelConnect(&self.catalog, identity, now.millis());
         self.catalog.selection_dirty = true;
         return close;
     }
-    pub fn expireDials(self: *PeerManager, now: Now, close: *[peers.Dialing.attempts_max]t.Handle) []const t.Handle {
+    pub fn expireDials(self: *PeerManager, now: Now, close: *[peers.Dialing.attempts_max]t.ConnectionHandle) []const t.ConnectionHandle {
         const count = self.dialing.expire(&self.catalog, now.millis(), close);
         return close[0..count];
     }
-    pub fn shutdownDials(self: *PeerManager, now: Now, close: *[peers.Dialing.attempts_max]t.Handle) []const t.Handle {
+    pub fn shutdownDials(self: *PeerManager, now: Now, close: *[peers.Dialing.attempts_max]t.ConnectionHandle) []const t.ConnectionHandle {
         const count = self.dialing.shutdown(&self.catalog, now.millis(), close);
         return close[0..count];
     }
@@ -497,7 +497,7 @@ pub const PeerManager = struct {
         identity: *const t.PeerId,
         addresses: []const t.Address,
         now: Now,
-    ) !?t.Handle {
+    ) !?t.ConnectionHandle {
         if (self.phase != .running) return error.Stopped;
         if (identity.eql(&self.local_identity)) return error.SelfDial;
         const already_direct = if (self.catalog.find(identity)) |peer| self.catalog.rowFor(peer).?.direct else false;
@@ -549,7 +549,7 @@ pub const PeerManager = struct {
         }
         return count;
     }
-    pub fn dialStarted(self: *PeerManager, token: peers.Dialing.Token, conn: t.Handle) bool {
+    pub fn dialStarted(self: *PeerManager, token: peers.Dialing.Token, conn: t.ConnectionHandle) bool {
         return self.dialing.dialStarted(token, conn);
     }
     pub fn dialDeferred(self: *PeerManager, token: peers.Dialing.Token, now: Now) bool {

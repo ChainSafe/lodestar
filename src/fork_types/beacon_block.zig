@@ -5,26 +5,6 @@ const ForkTypes = @import("./fork_types.zig").ForkTypes;
 const ExecutionPayload = @import("./execution_payload.zig").ExecutionPayload;
 const ExecutionPayloadHeader = @import("./execution_payload.zig").ExecutionPayloadHeader;
 
-pub fn SignedBeaconBlock(comptime bt: BlockType, comptime f: ForkSeq) type {
-    if (bt == .blinded and f.gte(.gloas)) @compileError("ePBS forks (gloas+) don't have blinded blocks");
-
-    return struct {
-        const Self = @This();
-
-        inner: switch (bt) {
-            .full => ForkTypes(f).SignedBeaconBlock.Type,
-            .blinded => ForkTypes(f).SignedBlindedBeaconBlock.Type,
-        },
-
-        pub const block_type = bt;
-        pub const fork_seq = f;
-
-        pub inline fn message(self: *const Self) *const BeaconBlock(bt, f) {
-            return @ptrCast(&self.inner.body);
-        }
-    };
-}
-
 pub fn BeaconBlock(comptime bt: BlockType, comptime f: ForkSeq) type {
     if (bt == .blinded and f.gte(.gloas)) @compileError("ePBS forks (gloas+) don't have blinded blocks");
 
@@ -35,9 +15,6 @@ pub fn BeaconBlock(comptime bt: BlockType, comptime f: ForkSeq) type {
             .full => ForkTypes(f).BeaconBlock.Type,
             .blinded => ForkTypes(f).BlindedBeaconBlock.Type,
         },
-
-        pub const block_type = bt;
-        pub const fork_seq = f;
 
         pub inline fn slot(self: *const Self) u64 {
             return self.inner.slot;
@@ -68,14 +45,11 @@ pub fn BeaconBlockBody(comptime bt: BlockType, comptime f: ForkSeq) type {
             .blinded => ForkTypes(f).BlindedBeaconBlockBody.Type,
         },
 
-        pub const block_type = bt;
-        pub const fork_seq = f;
-
         pub inline fn hashTreeRoot(self: *const Self, out: *[32]u8) !void {
             if (bt == .full) {
-                return ForkTypes(f).BeaconBlockBody.hashTreeRoot(&self.inner, out);
+                return ForkTypes(f).BeaconBlockBody.value.hashTreeRoot(&self.inner, out);
             }
-            return ForkTypes(f).BlindedBeaconBlockBody.hashTreeRoot(&self.inner, out);
+            return ForkTypes(f).BlindedBeaconBlockBody.value.hashTreeRoot(&self.inner, out);
         }
 
         pub inline fn eth1Data(self: *const Self) *const ForkTypes(f).Eth1Data.Type {

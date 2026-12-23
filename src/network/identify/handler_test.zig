@@ -26,7 +26,7 @@ test "identify delivers retained completions before recycled lower slots" {
     defer router.deinit();
     var handler = try identify.Handler.init(std.testing.allocator, .{ .outbound_max = 4 }, &try protocols_test_support.fixtureLocal(.{}));
     defer handler.deinit();
-    const conn: Engine.Handle = .{ .index = 0, .generation = 1 };
+    const conn: Engine.ConnectionHandle = .{ .index = 0, .generation = 1 };
     for (handler.outbound, 0..) |*slot, index| {
         const peer: PeerRef = .{ .index = @intCast(index), .generation = 1 };
         slot.* = .{ .stream = .{ .conn = conn, .id = index * 4, .slot = @intCast(index) }, .peer = peer, .phase = .terminal, .result = .{ .peer = peer, .conn = conn, .outcome = .{ .success = .{} } } };

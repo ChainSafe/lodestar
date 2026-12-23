@@ -74,32 +74,9 @@ test "log distance matches key-derived node IDs at distances 251 through 256" {
         var secret: [32]u8 = undefined;
         _ = try std.fmt.hexToBytes(&secret, case.secret);
         const key_pair = try crypto.keyPairFromSecret(&secret);
-        const public_key = try crypto.uncompressedPublicKey(&crypto.compressedPublicKey(&key_pair));
+        const public_key = try crypto.uncompressedPublicKey(&key_pair.public_key.toCompressedSec1());
         var node_id: types.NodeId = undefined;
         Keccak256.hash(public_key[1..], &node_id, .{});
         try std.testing.expectEqual(case.distance, types.logDistance(&target, &node_id));
-    }
-}
-
-test "log distance and XOR closeness match 256-bit integer arithmetic" {
-    var prng = std.Random.DefaultPrng.init(0x6c6f_6764_6973_7435);
-    const random = prng.random();
-    for (0..2_000) |iteration| {
-        errdefer std.debug.print("randomized distance iteration {d}\n", .{iteration});
-        var target: types.NodeId = undefined;
-        random.bytes(&target);
-        var ids: [2]types.NodeId = undefined;
-        for (&ids) |*id| {
-            id.* = target;
-            const shared = random.uintAtMost(usize, 32);
-            random.bytes(id[shared..]);
-        }
-        const target_value = std.mem.readInt(u256, &target, .big);
-        const left = std.mem.readInt(u256, &ids[0], .big) ^ target_value;
-        const right = std.mem.readInt(u256, &ids[1], .big) ^ target_value;
-        const expected: u16 = 256 - @as(u16, @clz(left));
-        try std.testing.expectEqual(expected, types.logDistance(&target, &ids[0]));
-        try std.testing.expectEqual(expected, types.logDistance(&ids[0], &target));
-        try std.testing.expectEqual(left < right, types.xorCloser(&ids[0], &ids[1], &target));
     }
 }

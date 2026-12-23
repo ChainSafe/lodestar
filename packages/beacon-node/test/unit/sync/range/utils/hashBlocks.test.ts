@@ -1,4 +1,5 @@
 import {describe, expect, it} from "vitest";
+import {ForkName} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {IBlockInput} from "../../../../../src/chain/blocks/blockInput/types.js";
@@ -13,7 +14,7 @@ describe("sync / range / utils / hashBlocks", () => {
   }
 
   // Lightweight stubs: hashBlocks only reads blockRootHex / hasBlock / getBlock().signature on blocks
-  // and hasPayloadEnvelope / getPayloadEnvelope on envelopes.
+  // and forkName / hasPayloadEnvelope / getPayloadEnvelope on envelopes.
   function fakeBlock(blockRootHex: string, signature = Buffer.alloc(96, 0)): IBlockInput {
     return {
       blockRootHex,
@@ -33,6 +34,7 @@ describe("sync / range / utils / hashBlocks", () => {
     signedEnvelope.message.builderIndex = builderIndex;
     signedEnvelope.signature = signature;
     return {
+      forkName: ForkName.gloas,
       hasPayloadEnvelope: () => hasPayload,
       getPayloadEnvelope: () => signedEnvelope,
     } as unknown as PayloadEnvelopeInput;

@@ -40,22 +40,26 @@ test "TreeView composite list iteratorReadonly nextValuePtr walks struct element
 
     var it = view.iteratorReadonly(0);
     for (0..5) |i| {
-        const ptr = try it.nextValuePtr();
+        const ptr = (try it.nextValuePtr()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), ptr.epoch);
         try std.testing.expectEqual(@as(u8, @intCast(i)), ptr.root[0]);
     }
+    try std.testing.expectEqual(null, try it.nextValuePtr());
 
     var it_offset = view.iteratorReadonly(3);
-    try std.testing.expectEqual(@as(u64, 4), (try it_offset.nextValuePtr()).epoch);
-    try std.testing.expectEqual(@as(u64, 5), (try it_offset.nextValuePtr()).epoch);
+    try std.testing.expectEqual(@as(u64, 4), (try it_offset.nextValuePtr()).?.epoch);
+    try std.testing.expectEqual(@as(u64, 5), (try it_offset.nextValuePtr()).?.epoch);
+    try std.testing.expectEqual(null, try it_offset.nextValuePtr());
 
     var value_with_root_it = view.iteratorReadonly(0);
     var root_it = view.iteratorReadonly(0);
     for (0..5) |i| {
-        const item = try value_with_root_it.nextValueWithRoot();
+        const item = (try value_with_root_it.nextValueWithRoot()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), item.value.epoch);
-        try std.testing.expectEqualSlices(u8, try root_it.nextRoot(), &item.root);
+        try std.testing.expectEqualSlices(u8, (try root_it.nextRoot()).?, &item.root);
     }
+    try std.testing.expectEqual(null, try value_with_root_it.nextValueWithRoot());
+    try std.testing.expectEqual(null, try root_it.nextRoot());
 }
 
 test "TreeView composite list getValueWithRoot includes pending element changes" {
@@ -80,7 +84,7 @@ test "TreeView composite list getValueWithRoot includes pending element changes"
             const item = try view.getValueWithRoot(index);
             const expected: ElementType.Type = .{ .epoch = @intCast(index + 1), .root = @splat(@intCast(index)) };
             var expected_root: [32]u8 = undefined;
-            try ElementType.hashTreeRoot(&expected, &expected_root);
+            try ElementType.value.hashTreeRoot(&expected, &expected_root);
             try std.testing.expectEqualDeep(expected, item.value);
             try std.testing.expectEqualSlices(u8, &expected_root, &item.root);
         }
@@ -93,7 +97,7 @@ test "TreeView composite list getValueWithRoot includes pending element changes"
         const changed = try view.getValueWithRoot(5);
         try std.testing.expectEqual(@as(u64, 100), changed.value.epoch);
         var changed_root: [32]u8 = undefined;
-        try ElementType.hashTreeRoot(&changed.value, &changed_root);
+        try ElementType.value.hashTreeRoot(&changed.value, &changed_root);
         try std.testing.expectEqualSlices(u8, &changed_root, &changed.root);
         try std.testing.expectEqualDeep(replacement, (try view.getValueWithRoot(0)).value);
         try std.testing.expectEqual(original, view.getRoot());
@@ -101,7 +105,7 @@ test "TreeView composite list getValueWithRoot includes pending element changes"
         try view.commit();
         var iterator = view.iteratorReadonly(0);
         for (0..8) |index| {
-            const expected = try iterator.nextValueWithRoot();
+            const expected = (try iterator.nextValueWithRoot()).?;
             const actual = try view.getValueWithRoot(index);
             try std.testing.expectEqualDeep(expected, actual);
         }
@@ -318,20 +322,20 @@ test "TreeView list of list commits inner length updates" {
     const OuterListType = VariableListType(InnerListType, 8);
 
     var outer_value: OuterListType.Type = .empty;
-    defer OuterListType.deinit(allocator, &outer_value);
+    defer OuterListType.value.deinit(allocator, &outer_value);
     const outer_root = try OuterListType.tree.fromValue(&pool, &outer_value);
     var outer_view = try OuterListType.TreeView.init(allocator, &pool, outer_root);
     defer outer_view.deinit();
 
     var inner_value: InnerListType.Type = .empty;
-    defer InnerListType.deinit(allocator, &inner_value);
+    defer InnerListType.value.deinit(allocator, &inner_value);
     const inner_root = try InnerListType.tree.fromValue(&pool, &inner_value);
     var inner_view = try InnerListType.TreeView.init(allocator, &pool, inner_root);
     var transferred = false;
     defer if (!transferred) inner_view.deinit();
 
     var e1_value: InnerElement.Type = InnerElement.default_value;
-    defer InnerElement.deinit(allocator, &e1_value);
+    defer InnerElement.value.deinit(allocator, &e1_value);
     const e1_root = try InnerElement.tree.fromValue(&pool, &e1_value);
     var e1_view: ?*InnerElement.TreeView = try InnerElement.TreeView.init(allocator, &pool, e1_root);
     defer if (e1_view) |view| view.deinit();
@@ -417,7 +421,7 @@ test "TreeView list of list commits inner length updates" {
     e1_view = null;
 
     var e2_value: InnerElement.Type = InnerElement.default_value;
-    defer InnerElement.deinit(allocator, &e2_value);
+    defer InnerElement.value.deinit(allocator, &e2_value);
     const e2_root = try InnerElement.tree.fromValue(&pool, &e2_value);
     var e2_view: ?*InnerElement.TreeView = try InnerElement.TreeView.init(allocator, &pool, e2_root);
     defer if (e2_view) |view| view.deinit();
@@ -440,7 +444,7 @@ test "TreeView list of list commits inner length updates" {
 
     {
         var e3_value: InnerElement.Type = InnerElement.default_value;
-        defer InnerElement.deinit(allocator, &e3_value);
+        defer InnerElement.value.deinit(allocator, &e3_value);
         const e3_root = try InnerElement.tree.fromValue(&pool, &e3_value);
         var e3_view: ?*InnerElement.TreeView = try InnerElement.TreeView.init(allocator, &pool, e3_root);
         defer if (e3_view) |view| view.deinit();
@@ -459,7 +463,7 @@ test "TreeView list of list commits inner length updates" {
 
     // Roundtrip and verify nested lengths and values.
     var roundtrip: OuterListType.Type = .empty;
-    defer OuterListType.deinit(allocator, &roundtrip);
+    defer OuterListType.value.deinit(allocator, &roundtrip);
     try OuterListType.tree.toValue(allocator, outer_view.getRoot(), &pool, &roundtrip);
 
     try std.testing.expectEqual(@as(usize, 1), roundtrip.items.len);
@@ -525,21 +529,21 @@ test "TreeView composite list sliceTo matches incremental snapshots" {
         }
 
         var expected_root: [32]u8 = undefined;
-        try ListType.hashTreeRoot(&expected, &expected_root);
+        try ListType.value.hashTreeRoot(&expected, &expected_root);
 
         var actual_root: [32]u8 = undefined;
         try sliced.hashTreeRootInto(&actual_root);
 
         try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
 
-        const serialized_len = ListType.serializedSize(&expected);
+        const serialized_len = ListType.value.serializedSize(&expected);
         const expected_bytes = try allocator.alloc(u8, serialized_len);
         defer allocator.free(expected_bytes);
         const actual_bytes = try allocator.alloc(u8, serialized_len);
         defer allocator.free(actual_bytes);
 
-        _ = ListType.serializeIntoBytes(&expected, expected_bytes);
-        _ = ListType.serializeIntoBytes(&actual, actual_bytes);
+        _ = ListType.value.toBytes(&expected, expected_bytes);
+        _ = ListType.value.toBytes(&actual, actual_bytes);
 
         try std.testing.expectEqualSlices(u8, expected_bytes, actual_bytes);
     }
@@ -578,7 +582,7 @@ test "ListCompositeTreeView - push and serialize" {
     const size = try view.serializedSize();
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = try view.serializeIntoBytes(serialized);
+    const written = try view.toBytes(serialized);
     try std.testing.expectEqual(size, written);
 
     try std.testing.expectEqual(@as(usize, 64), serialized.len);
@@ -589,6 +593,29 @@ test "ListCompositeTreeView - push and serialize" {
     try view.hashTreeRootInto(&hash_root);
     const expected_root = [_]u8{ 0x0c, 0xb9, 0x47, 0x37, 0x7e, 0x17, 0x7f, 0x77, 0x47, 0x19, 0xea, 0xd8, 0xd2, 0x10, 0xaf, 0x9c, 0x64, 0x61, 0xf4, 0x1b, 0xaf, 0x5b, 0x40, 0x82, 0xf8, 0x6a, 0x39, 0x11, 0x45, 0x48, 0x31, 0xb8 };
     try std.testing.expectEqualSlices(u8, &expected_root, &hash_root);
+}
+
+test "TreeView composite list getValueAlloc copies variable-size elements into caller-owned values" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 256 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(32);
+    const ListType = VariableListType(Bytes, 4);
+    var source: ListType.Type = .empty;
+    defer ListType.value.deinit(allocator, &source);
+    try source.append(allocator, Bytes.default_value);
+    try source.append(allocator, Bytes.default_value);
+    try source.items[1].appendSlice(allocator, &.{ 1, 2, 3 });
+
+    var view = try ListType.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+
+    var value = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &value);
+    try view.getValueAlloc(allocator, 1, &value);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, value.items);
+    try std.testing.expectError(error.IndexOutOfBounds, view.getValueAlloc(allocator, 2, &value));
 }
 
 test "memory_safety: getAllReadonlyValues should deinit completed prefix and current value on conversion OOM" {
@@ -608,7 +635,7 @@ test "memory_safety: getAllReadonlyValues should deinit completed prefix and cur
     defer pool.deinit();
 
     var source: ListType.Type = .empty;
-    defer ListType.deinit(allocator, &source);
+    defer ListType.value.deinit(allocator, &source);
 
     try source.append(allocator, Element.default_value);
     try source.append(allocator, Element.default_value);
@@ -629,7 +656,7 @@ test "memory_safety: getAllReadonlyValues should deinit completed prefix and cur
         ) !void {
             const values = try input.getAllReadonlyValues(output_allocator);
             defer output_allocator.free(values);
-            defer for (values) |*value| Element.deinit(output_allocator, value);
+            defer for (values) |*value| Element.value.deinit(output_allocator, value);
             try std.testing.expectEqual(@as(usize, 2), values.len);
         }
     }.run, .{view});
@@ -652,7 +679,7 @@ test "memory_safety: iterator nextValue should deinit current value on conversio
     defer pool.deinit();
 
     var source: ListType.Type = .empty;
-    defer ListType.deinit(allocator, &source);
+    defer ListType.value.deinit(allocator, &source);
 
     try source.append(allocator, Element.default_value);
     try source.items[0].first.appendSlice(allocator, &.{1});
@@ -669,8 +696,8 @@ test "memory_safety: iterator nextValue should deinit current value on conversio
             input: *ListType.TreeView,
         ) !void {
             var iterator = input.iteratorReadonly(0);
-            var value = try iterator.nextValue(output_allocator);
-            defer Element.deinit(output_allocator, &value);
+            var value = (try iterator.nextValue(output_allocator)).?;
+            defer Element.value.deinit(output_allocator, &value);
             try std.testing.expectEqualSlices(u8, &.{1}, value.first.items);
             try std.testing.expectEqualSlices(u8, &.{2}, value.second.items);
         }
@@ -795,7 +822,7 @@ test "memory_safety: TreeView composite list set(index, ownedView) - failed set 
                 defer elem_view.deinit();
                 var actual: Checkpoint.Type = undefined;
                 try elem_view.toValue(allocator, &actual);
-                try std.testing.expect(Checkpoint.equals(&newval, &actual));
+                try std.testing.expect(Checkpoint.value.equals(&newval, &actual));
                 return err;
             };
         }

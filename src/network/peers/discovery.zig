@@ -451,6 +451,6 @@ fn matchesNetwork(context_opaque: *const anyopaque, record: *const d.identity.en
 
 pub fn relayAllowed(source: d.types.Address, candidate: types.Address) bool {
     if (candidate.port() < d.Lookup.discovered_port_min) return false;
-    if (candidate == .ip6 and candidate.ip6.octets[0] == 0xfe and candidate.ip6.octets[1] & 0xc0 == 0x80) return false;
-    return d.address_policy.relayAllowed(source, candidate);
+    if (candidate == .ip6 and types.Address.isIp6LinkLocal(candidate.ip6.octets)) return false;
+    return source.relayAllowed(candidate);
 }
