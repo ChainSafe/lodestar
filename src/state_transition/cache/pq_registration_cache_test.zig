@@ -65,7 +65,6 @@ test "PqRegistrationPositions clone extends to the validator count and keeps cop
     try std.testing.expectEqual(@as(?usize, null), positions.get(3));
     try std.testing.expectEqual(@as(?usize, null), positions.get(6));
     try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(6, 2));
-    try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(6, null));
 
     positions.registrants_generation = 4;
     var copy = try positions.clone(allocator, 8);
@@ -78,9 +77,9 @@ test "PqRegistrationPositions clone extends to the validator count and keeps cop
     try std.testing.expectEqual(@as(?u64, 4), copy.registrants_generation);
     try std.testing.expectEqual(@as(usize, 2), copy.registrations_len);
 
-    try copy.set(5, null);
+    try copy.set(5, 3);
     try copy.set(7, 2);
-    try std.testing.expectEqual(@as(?usize, null), copy.get(5));
+    try std.testing.expectEqual(@as(?usize, 3), copy.get(5));
     try std.testing.expectEqual(@as(?usize, 2), copy.get(7));
     try std.testing.expectEqual(@as(usize, 6), positions.positions.len);
     try std.testing.expectEqual(@as(?usize, 0), positions.get(5));

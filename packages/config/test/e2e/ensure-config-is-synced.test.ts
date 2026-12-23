@@ -54,6 +54,10 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" as keyof ChainConfig,
   // Izar is not implemented.
   "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY" as keyof ChainConfig,
+  "CORE_SIZE" as keyof ChainConfig,
+  "ORBIT_SIZE" as keyof ChainConfig,
+  "ATTESTATION_SUBNET_COUNT_IZAR" as keyof ChainConfig,
+  "SUBNETS_PER_NODE_IZAR" as keyof ChainConfig,
 ];
 
 /**

@@ -5,7 +5,6 @@ const time = @import("time");
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const BeaconState = @import("fork_types").BeaconState;
 const BlockType = @import("fork_types").BlockType;
@@ -35,7 +34,6 @@ pub fn processOperations(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
-    pq_registration_positions: *PqRegistrationPositionsCache,
     comptime block_type: BlockType,
     body: *const BeaconBlockBody(block_type, fork),
     opts: ProcessBlockOpts,
@@ -57,7 +55,7 @@ pub fn processOperations(
         const timer = time.start(io);
         for (body.inner.proposer_slashings.items, 0..) |*proposer_slashing, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=proposer_slashings index={d}", .{i});
-            try processProposerSlashing(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, proposer_slashing, opts.verify_signature, opts.diagnostics);
+            try processProposerSlashing(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, proposer_slashing, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
             .{ .step = .processProposerSlashing },
@@ -78,7 +76,6 @@ pub fn processOperations(
                 state,
                 proposer_rewards,
                 slashings_cache,
-                pq_registration_positions,
                 current_epoch,
                 attester_slashing,
                 opts.verify_signature,
@@ -116,7 +113,7 @@ pub fn processOperations(
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=voluntary_exits index={d}", .{i});
-            try processVoluntaryExit(fork, io, config, epoch_cache, state, pq_registration_positions, voluntary_exit, opts.verify_signature, opts.diagnostics);
+            try processVoluntaryExit(fork, io, config, epoch_cache, state, voluntary_exit, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
             .{ .step = .processVoluntaryExit },
@@ -162,7 +159,7 @@ pub fn processOperations(
             const timer = time.start(io);
             for (execution_requests.withdrawals.items, 0..) |*withdrawal_request, i| {
                 errdefer Diagnostics.fallback(opts.diagnostics, "operation=withdrawals index={d}", .{i});
-                try processWithdrawalRequest(fork, io, config, epoch_cache, state, pq_registration_positions, withdrawal_request, opts.diagnostics);
+                try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal_request, opts.diagnostics);
             }
             try metrics.state_transition.process_operations_step.observe(
                 .{ .step = .processWithdrawalRequest },
@@ -174,7 +171,7 @@ pub fn processOperations(
             const timer = time.start(io);
             for (execution_requests.consolidations.items, 0..) |*consolidation_request, i| {
                 errdefer Diagnostics.fallback(opts.diagnostics, "operation=consolidations index={d}", .{i});
-                try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation_request);
+                try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation_request);
             }
             try metrics.state_transition.process_operations_step.observe(
                 .{ .step = .processConsolidationRequest },
