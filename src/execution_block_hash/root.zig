@@ -105,15 +105,15 @@ pub fn computeBlockHash(
 
     // Variable fields in serialization order, each ending where the next begins
     var offsets: BoundedArray(usize, 5) = .{};
-    offsets.push(readU32(payload, layout.extra_data));
-    offsets.push(readU32(payload, layout.transactions));
+    offsets.appendAssumeCapacity(readU32(payload, layout.extra_data));
+    offsets.appendAssumeCapacity(readU32(payload, layout.transactions));
     if (fork.gte(.capella)) {
-        offsets.push(readU32(payload, layout.withdrawals.?));
+        offsets.appendAssumeCapacity(readU32(payload, layout.withdrawals.?));
     }
     if (fork.gte(.gloas)) {
-        offsets.push(readU32(payload, layout.block_access_list.?));
+        offsets.appendAssumeCapacity(readU32(payload, layout.block_access_list.?));
     }
-    offsets.push(payload.len);
+    offsets.appendAssumeCapacity(payload.len);
 
     const bounds = offsets.constSlice();
     if (bounds[0] != layout.fixed_end) return error.InvalidPayload;
