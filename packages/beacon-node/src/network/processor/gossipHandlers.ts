@@ -127,6 +127,7 @@ export type ValidatorFnsModules = {
 };
 
 const MAX_UNKNOWN_BLOCK_ROOT_RETRIES = 1;
+const MAX_UNKNOWN_PAYLOAD_RETRIES = 1;
 const BLOCK_AVAILABILITY_CUTOFF_MS = 3_000;
 
 /**
@@ -1612,6 +1613,7 @@ export async function validateGossipFnRetryUnknownRoot<T>(
   blockRoot: Root
 ): Promise<T> {
   let unknownBlockRootRetries = 0;
+  let unknownPayloadRetries = 0;
   while (true) {
     try {
       return await fn();
@@ -1640,6 +1642,22 @@ export async function validateGossipFnRetryUnknownRoot<T>(
           if (foundBlock) {
             continue;
           }
+        }
+      }
+
+      if (
+        e instanceof AttestationError &&
+        e.type.code === AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN &&
+        slot <= chain.clock.currentSlotWithGossipDisparity &&
+        unknownPayloadRetries++ < MAX_UNKNOWN_PAYLOAD_RETRIES
+      ) {
+        const rootHex = toRootHex(blockRoot);
+        if (chain.forkChoice.getBlockHex(rootHex, PayloadStatus.FULL) !== null) {
+          continue;
+        }
+        network.searchUnknownEnvelope({slot, root: rootHex}, BlockInputSource.gossip);
+        if (await chain.waitForPayload(slot, rootHex)) {
+          continue;
         }
       }
 

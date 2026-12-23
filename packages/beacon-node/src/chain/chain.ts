@@ -1641,6 +1641,10 @@ export class BeaconChain implements IBeaconChain {
     return this.reprocessController.waitForBlockOfAttestation(slot, root);
   }
 
+  waitForPayload(slot: Slot, root: RootHex): Promise<boolean> {
+    return this.reprocessController.waitForPayloadOfAttestation(slot, root);
+  }
+
   persistBlock(data: BeaconBlock | BlindedBeaconBlock, suffix?: string): void {
     const slot = data.slot;
     if (isBlindedBeaconBlock(data)) {

@@ -297,6 +297,7 @@ export interface IBeaconChain {
   getProposerHead(slot: Slot): ProtoBlock;
 
   waitForBlock(slot: Slot, root: RootHex): Promise<boolean>;
+  waitForPayload(slot: Slot, root: RootHex): Promise<boolean>;
 
   updateBeaconProposerData(epoch: Epoch, proposers: ProposerPreparationData[]): Promise<void>;
   /** Track validators that use this node for duties, e.g. by subscribing to attestation subnets */
