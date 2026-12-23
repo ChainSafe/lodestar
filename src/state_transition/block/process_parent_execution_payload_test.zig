@@ -173,6 +173,7 @@ test "Heze registers and overwrites validator and builder PQ registrations" {
         .{ .source_address = b0.execution_address, .builder_pubkey = b0.pubkey, .pq_data = @splat(0x31) },
         .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x31) },
         .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x32) },
+        .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x33) },
     });
 
     try applyParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &requests, null);
@@ -192,6 +193,14 @@ test "Heze registers and overwrites validator and builder PQ registrations" {
 
     var bld_regs = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try bld_regs.length());
+    var br0: ct.heze.BuilderPQRegistration.Type = undefined;
+    var br1: ct.heze.BuilderPQRegistration.Type = undefined;
+    try bld_regs.getValue(0, &br0);
+    try bld_regs.getValue(1, &br1);
+    try std.testing.expectEqualSlices(u8, &b0.pubkey, &br0.builder_pubkey);
+    try std.testing.expectEqualSlices(u8, &@as([40]u8, @splat(0x31)), &br0.pq_data);
+    try std.testing.expectEqualSlices(u8, &b1.pubkey, &br1.builder_pubkey);
+    try std.testing.expectEqualSlices(u8, &@as([40]u8, @splat(0x33)), &br1.pq_data);
 }
 
 test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {
