@@ -514,14 +514,14 @@ pub fn CompositeChunks(
 
         pub const Value = ST.Element.Type;
 
-        /// Copies a fixed-size element into `out`, which owns no memory. Like `getReadonly`, this may
-        /// still allocate and cache the element's child view.
+        /// Copies a fixed-size element into `out`, which owns no memory.
         pub fn getValue(self: *Self, index: usize, out: *Value) !void {
             if (comptime !isFixedType(ST.Element)) @compileError("variable-size element: use getValueAlloc");
             return self.copyElementValue(undefined, index, out);
         }
 
-        /// `out` owns memory from `allocator`; caller deinits it.
+        /// Caller owns `out`: initialize it with `init` before the call and deinitialize it after
+        /// success or error.
         pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
             if (comptime isFixedType(ST.Element)) @compileError("fixed-size element: use getValue");
             return self.copyElementValue(allocator, index, out);

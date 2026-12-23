@@ -252,7 +252,7 @@ pub fn BeaconState(comptime f: ForkSeq) type {
         }
 
         pub fn previousJustifiedCheckpoint(self: *Self, out: *ForkTypes(f).Checkpoint.Type) !void {
-            try self.inner.getValue(undefined, "previous_justified_checkpoint", out);
+            try self.inner.getValue("previous_justified_checkpoint", out);
         }
 
         pub fn setPreviousJustifiedCheckpoint(self: *Self, checkpoint: *const ForkTypes(f).Checkpoint.Type) !void {
@@ -260,7 +260,7 @@ pub fn BeaconState(comptime f: ForkSeq) type {
         }
 
         pub fn currentJustifiedCheckpoint(self: *Self, out: *ForkTypes(f).Checkpoint.Type) !void {
-            try self.inner.getValue(undefined, "current_justified_checkpoint", out);
+            try self.inner.getValue("current_justified_checkpoint", out);
         }
 
         pub fn setCurrentJustifiedCheckpoint(self: *Self, checkpoint: *const ForkTypes(f).Checkpoint.Type) !void {
@@ -268,7 +268,7 @@ pub fn BeaconState(comptime f: ForkSeq) type {
         }
 
         pub fn finalizedCheckpoint(self: *Self, out: *ForkTypes(f).Checkpoint.Type) !void {
-            try self.inner.getValue(undefined, "finalized_checkpoint", out);
+            try self.inner.getValue("finalized_checkpoint", out);
         }
 
         pub fn setFinalizedCheckpoint(self: *Self, checkpoint: *const ForkTypes(f).Checkpoint.Type) !void {
@@ -303,7 +303,7 @@ pub fn BeaconState(comptime f: ForkSeq) type {
 
         pub fn latestExecutionPayloadHeader(self: *Self, allocator: std.mem.Allocator, out: *ForkTypes(f).ExecutionPayloadHeader.Type) !void {
             if (comptime (f.lt(.bellatrix))) return error.InvalidAtFork;
-            try self.inner.getValue(allocator, "latest_execution_payload_header", out);
+            try self.inner.getValueAlloc(allocator, "latest_execution_payload_header", out);
         }
 
         pub fn latestExecutionPayloadHeaderBlockHash(self: *Self) !*const [32]u8 {

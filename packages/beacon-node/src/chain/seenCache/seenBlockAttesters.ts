@@ -25,7 +25,7 @@ export class SeenBlockAttesters {
   /** `validatorIndexes` must be indices of the validator registry */
   addIndices(epoch: Epoch, validatorIndexes: ValidatorIndex[]): void {
     if (epoch < this.lowestPermissibleEpoch) {
-      throw Error(`EpochTooLow ${epoch} < ${this.lowestPermissibleEpoch}`);
+      return;
     }
 
     let bits = this.bitsByEpoch.get(epoch);
