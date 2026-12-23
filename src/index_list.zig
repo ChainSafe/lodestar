@@ -39,6 +39,7 @@ pub fn LinkedList(comptime T: type, comptime link: std.meta.FieldEnum(T)) type {
             self.len += 1;
         }
 
+        /// The entry at `index` must be linked to this list instance.
         pub fn remove(self: *Self, entries: []T, index: u32) void {
             const node = linkOf(entries, index);
             assert(node.linked and self.len > 0);

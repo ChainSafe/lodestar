@@ -10,6 +10,10 @@ test "index lists unlink ends and middle and reuse independent memberships" {
     first.prepend(&entries, 0);
     first.append(&entries, 2);
     second.append(&entries, 1);
+    first.remove(&entries, 2);
+    try std.testing.expectEqual(@as(u32, 1), first.tail);
+    try std.testing.expectEqual(l.none, entries[1].a.next);
+    first.append(&entries, 2);
     first.remove(&entries, 1);
     try std.testing.expectEqual(@as(u32, 0), first.pop(&entries).?);
     try std.testing.expectEqual(@as(u32, 2), first.pop(&entries).?);
