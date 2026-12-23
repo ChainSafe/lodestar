@@ -82,8 +82,8 @@ export const defaultSkipOpts: SkipOpts = {
     // cell level DAS is ready
     /^fulu\/ssz_static\/PartialDataColumn(GroupID|Header|PartsMetadata|Sidecar)\/.*$/,
     /^gloas\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
-    /^heze\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
-    /^(gloas|heze)\/ssz_static\/CellsBitList\/.*$/,
+    /^(heze|izar)\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
+    /^(gloas|heze|izar)\/ssz_static\/CellsBitList\/.*$/,
     /^heze\/fork_choice_compliance\/.*/,
     // Izar has no JS state transition and these runners do not handle its handlers or XMSS keys.
     // The native spec runner runs the Izar vectors.
