@@ -30,12 +30,10 @@ export class BeaconSync implements IBeaconSync {
   private readonly rangeSync: RangeSync;
   private readonly unknownBlockSync: BlockInputSync;
 
-  /** For metrics only */
   private readonly peerSyncType = new Map<string, PeerSyncType>();
   private readonly slotImportTolerance: Slot;
   /** The requested subscription state, set while a change is being applied */
   private pendingGossipSubscribed: boolean | undefined;
-  private hasBeenSynced: boolean;
 
   constructor(opts: SyncOptions, modules: SyncModules) {
     const {config, chain, db, metrics, network, logger} = modules;
@@ -48,7 +46,6 @@ export class BeaconSync implements IBeaconSync {
     this.rangeSync = new RangeSync(modules, opts);
     this.unknownBlockSync = new BlockInputSync(config, network, chain, logger, metrics, opts);
     this.slotImportTolerance = opts.slotImportTolerance ?? SLOTS_PER_EPOCH;
-    this.hasBeenSynced = opts.isSingleNode === true;
 
     // Subscribe to RangeSync completing a SyncChain and recompute sync state
     if (!opts.disableRangeSync) {
@@ -180,7 +177,13 @@ export class BeaconSync implements IBeaconSync {
       case RangeSyncStatus.Head:
         return SyncState.SyncingHead;
       case RangeSyncStatus.Idle:
-        return this.hasBeenSynced ? SyncState.Stalled : SyncState.Initializing;
+        if (this.opts.isSingleNode) return SyncState.Stalled;
+        // A peer at our head means the network itself is at our head (halt), so serve duties.
+        // Otherwise return 503 so the VC can call a fallback node.
+        for (const syncType of this.peerSyncType.values()) {
+          if (syncType === PeerSyncType.FullySynced) return SyncState.Stalled;
+        }
+        return SyncState.Initializing;
       default:
         throw new Error("Unreachable code");
     }
@@ -223,7 +226,6 @@ export class BeaconSync implements IBeaconSync {
       remoteHeadRoot: toRootHex(data.status.headRoot),
     });
 
-    // For metrics only
     this.peerSyncType.set(data.peer, syncType);
 
     if (syncType === PeerSyncType.Advanced) {
@@ -300,7 +302,6 @@ export class BeaconSync implements IBeaconSync {
 
     // We have become synced, subscribe to all the gossip core topics
     if (state === SyncState.Synced && this.chain.clock.currentEpoch >= MIN_EPOCH_TO_START_GOSSIP) {
-      this.hasBeenSynced = true;
       this.chain.forkChoice.resumeFastConfirmation();
 
       this.setGossipSubscription(true);

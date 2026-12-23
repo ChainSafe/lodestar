@@ -44,7 +44,7 @@ describe("api/validator - prepareBeaconCommitteeSubnet", () => {
       api.prepareBeaconCommitteeSubnet({
         subscriptions: [{committeesAtSlot: 2, committeeIndex: 1, slot: 160, isAggregator: false, validatorIndex: 7}],
       })
-    ).rejects.toThrow("waiting for peers after a restart");
+    ).rejects.toThrow("waiting for peers");
 
     expect(modules.chain.updateAttachedValidators).toHaveBeenCalledExactlyOnceWith(5, [7]);
     expect(modules.network.prepareBeaconCommitteeSubnets).not.toHaveBeenCalled();

@@ -30,7 +30,7 @@ export enum SyncState {
   SyncingHead = "SyncingHead",
   /** The node is up to date with all known peers */
   Synced = "Synced",
-  /** Range sync is idle and the node has not been synced since startup, so it does not know where the network is */
+  /** Range sync is idle with the head behind the clock and no peer at our head */
   Initializing = "Initializing",
 }
 

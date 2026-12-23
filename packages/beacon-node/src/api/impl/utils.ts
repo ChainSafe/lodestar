@@ -57,7 +57,7 @@ export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void
     }
 
     case SyncState.Initializing:
-      throw new NodeIsSyncing("waiting for peers after a restart");
+      throw new NodeIsSyncing("waiting for peers");
   }
 }
 

@@ -75,7 +75,7 @@ describe("api / impl / utils", () => {
       {
         state: SyncState.Initializing,
         headSlot: currentSlot,
-        error: "Node is syncing - waiting for peers after a restart",
+        error: "Node is syncing - waiting for peers",
       },
     ];
 

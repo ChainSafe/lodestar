@@ -169,16 +169,39 @@ describe("BeaconSync network halt", () => {
       clock.emit(ClockEvent.epoch, clock.currentEpoch);
       await new Promise((resolve) => setImmediate(resolve));
     };
-    return {chain, network, sync, tickEpoch, isGossipSubscribed: () => gossipSubscribed};
+    const status: Status = {
+      forkDigest: Buffer.alloc(4),
+      finalizedRoot: Buffer.alloc(32),
+      finalizedEpoch: 0,
+      headRoot: Buffer.alloc(32, 1),
+      headSlot: opts.headSlot,
+    };
+    chain.getStatus = vi.fn(() => status);
+    const connectPeer = (peer: string, peerStatus: Status = status): void => {
+      network.events.emit(NetworkEvent.peerConnected, {peer, status: peerStatus, clientAgent: "", custodyColumns: []});
+    };
+    const disconnectPeer = (peer: string): void => {
+      network.events.emit(NetworkEvent.peerDisconnected, {peer});
+    };
+    return {
+      chain,
+      network,
+      sync,
+      tickEpoch,
+      connectPeer,
+      disconnectPeer,
+      isGossipSubscribed: () => gossipSubscribed,
+    };
   }
 
   afterEach(() => {
     vi.clearAllMocks();
   });
 
-  it("keeps serving and pauses gossip after the head falls behind a once-synced node", async () => {
-    const {chain, network, sync, tickEpoch, isGossipSubscribed} = fixture({headSlot: startSlot});
+  it("keeps serving and pauses gossip after the head falls behind with a peer at our head", async () => {
+    const {chain, network, sync, tickEpoch, connectPeer, isGossipSubscribed} = fixture({headSlot: startSlot});
     try {
+      connectPeer("peer");
       await tickEpoch(startSlot);
       expect(isGossipSubscribed()).toBe(true);
       expect(sync.state).toBe(SyncState.Synced);
@@ -212,33 +235,66 @@ describe("BeaconSync network halt", () => {
       expect(network.subscribeGossipCoreTopics).not.toHaveBeenCalled();
       expect(isGossipSubscribed()).toBe(false);
       expect(chain.forkChoice.resumeFastConfirmation).not.toHaveBeenCalled();
-      expect(() => notWhileSyncing(chain, sync.state)).toThrow("Node is syncing - waiting for peers after a restart");
+      expect(() => notWhileSyncing(chain, sync.state)).toThrow("Node is syncing - waiting for peers");
     } finally {
       sync.close();
     }
   });
 
-  it("stays Initializing after a peer reports the same head", async () => {
-    const {chain, network, sync, tickEpoch} = fixture({headSlot: startSlot});
+  it("serves after a restart once a peer reports the same head", async () => {
+    const {chain, sync, tickEpoch, connectPeer} = fixture({headSlot: startSlot});
     try {
       await tickEpoch(behindSlot);
-      const status: Status = {
-        forkDigest: Buffer.alloc(4),
-        finalizedRoot: Buffer.alloc(32),
-        finalizedEpoch: 0,
-        headRoot: Buffer.alloc(32, 1),
-        headSlot: startSlot,
-      };
-      chain.getStatus = vi.fn(() => status);
-
-      network.events.emit(NetworkEvent.peerConnected, {
-        peer: "peer",
-        status,
-        clientAgent: "",
-        custodyColumns: [],
-      });
-
       expect(sync.state).toBe(SyncState.Initializing);
+
+      connectPeer("peer");
+
+      expect(sync.state).toBe(SyncState.Stalled);
+      expect(() => notWhileSyncing(chain, sync.state)).not.toThrow();
+    } finally {
+      sync.close();
+    }
+  });
+
+  it("stays Initializing with only a peer behind our head", async () => {
+    const {chain, sync, tickEpoch, connectPeer} = fixture({headSlot: startSlot});
+    const behindStatus: Status = {
+      forkDigest: Buffer.alloc(4),
+      finalizedRoot: Buffer.alloc(32),
+      finalizedEpoch: 0,
+      headRoot: Buffer.alloc(32, 2),
+      headSlot: 1,
+    };
+    try {
+      await tickEpoch(behindSlot);
+      connectPeer("peer1", behindStatus);
+      expect(sync.state).toBe(SyncState.Initializing);
+      expect(() => notWhileSyncing(chain, sync.state)).toThrow("Node is syncing - waiting for peers");
+
+      connectPeer("peer2");
+      expect(sync.state).toBe(SyncState.Stalled);
+
+      connectPeer("peer2", behindStatus);
+      expect(sync.state).toBe(SyncState.Initializing);
+    } finally {
+      sync.close();
+    }
+  });
+
+  it("stops serving when the last peer at our head disconnects", async () => {
+    const {chain, sync, tickEpoch, connectPeer, disconnectPeer} = fixture({headSlot: startSlot});
+    try {
+      connectPeer("peer1");
+      connectPeer("peer2");
+      await tickEpoch(behindSlot);
+      expect(sync.state).toBe(SyncState.Stalled);
+
+      disconnectPeer("peer1");
+      expect(sync.state).toBe(SyncState.Stalled);
+
+      disconnectPeer("peer2");
+      expect(sync.state).toBe(SyncState.Initializing);
+      expect(() => notWhileSyncing(chain, sync.state)).toThrow("Node is syncing - waiting for peers");
     } finally {
       sync.close();
     }

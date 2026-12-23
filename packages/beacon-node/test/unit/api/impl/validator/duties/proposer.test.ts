@@ -119,9 +119,7 @@ describe("get proposers api impl", () => {
     vi.advanceTimersByTime((SYNC_TOLERANCE_EPOCHS * SLOTS_PER_EPOCH + 1) * config.SLOT_DURATION_MS);
     vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Initializing);
 
-    await expect(api.getProposerDutiesV2({epoch: 1})).rejects.toThrow(
-      "Node is syncing - waiting for peers after a restart"
-    );
+    await expect(api.getProposerDutiesV2({epoch: 1})).rejects.toThrow("Node is syncing - waiting for peers");
   });
 
   it("should get proposers for current epoch", async () => {

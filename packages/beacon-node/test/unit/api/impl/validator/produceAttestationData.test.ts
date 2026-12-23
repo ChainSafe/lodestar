@@ -41,7 +41,7 @@ describe("api - validator - produceAttestationData", () => {
 
     // Should not allow any call to validator API
     await expect(api.produceAttestationData({committeeIndex: 0, slot: 0})).rejects.toThrow(
-      "Node is syncing - waiting for peers after a restart"
+      "Node is syncing - waiting for peers"
     );
   });
 
