@@ -3,7 +3,7 @@ import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {IForkChoice, ProtoBlock, ProtoNode, PtcQuorum} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {BUILDER_INDEX_SELF_BUILD, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {ssz} from "@lodestar/types";
+import {RootHex, Slot, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {PayloadEnvelopeInputSource} from "../../../src/chain/blocks/payloadEnvelopeInput/index.js";
 import {
@@ -182,7 +182,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
       hasPayloadHexUnsafe: () => scenario.payloadImported,
       isProposerEquivocation: () => scenario.equivocation,
       getPtcQuorum: () => scenario.ptcQuorum,
-      getAncestor: () => ({attestationScore: scenario.attestationScore}) as ProtoNode,
+      getAncestor: (root: RootHex, ancestorSlot: Slot) =>
+        ({attestationScore: root === blockRoot && ancestorSlot === slot ? scenario.attestationScore : 0n}) as ProtoNode,
       getJustifiedTotalBalanceIncrements: () => SLOTS_PER_EPOCH * 100,
     } as unknown as IForkChoice;
     const seenPayloadEnvelopeInputCache = {
@@ -428,6 +429,8 @@ describe("BuilderCircuitBreaker builder bans", () => {
     scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
     scenario.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
     breaker.updateBans(clockSlot);
+    // Only prunes, fork choice is not at this slot
+    breaker.updateBans(clockSlot + 1);
     expect(breaker.isBuilderBanned(builderIndex, slot - 1 + SLOTS_PER_EPOCH - 1)).toBe(true);
 
     breaker.banBuilder(builderIndex, slot, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.missedReveal);

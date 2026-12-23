@@ -240,7 +240,11 @@ export class BuilderCircuitBreaker {
       opPool.hasSeenProposerSlashing(block.proposerIndex)
     ) {
       this.countPayloadCheck(block.blockRoot, PayloadCheckResult.lateBlock);
-      logger.debug("Builder not charged for missing payload, block was late", logCtx);
+      logger.debug("Builder not charged for missing payload, block was late or its proposer equivocated", {
+        ...logCtx,
+        timeliness: block.timeliness,
+        importedTimely: block.importedTimely,
+      });
       return;
     }
     if (ptcQuorum?.payloadPresent !== false && !dataWithheld) {

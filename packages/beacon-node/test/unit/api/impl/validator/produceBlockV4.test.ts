@@ -140,9 +140,13 @@ describe("api/validator - produceBlockV4", () => {
     expect(modules.chain.builderCircuitBreaker.updateBans.mock.invocationCallOrder[0]).toBeLessThan(
       modules.chain.executionPayloadBidPool.getBestBid.mock.invocationCallOrder[0]
     );
-    const isEligible = modules.chain.executionPayloadBidPool.getBestBid.mock.calls[0][3];
-    expect(isEligible?.(42)).toBe(false);
-    expect(isEligible?.(7)).toBe(true);
+    const getBestBidCalls = modules.chain.executionPayloadBidPool.getBestBid.mock.calls;
+    expect(getBestBidCalls.length).toBe(2);
+    for (const [index, call] of getBestBidCalls.entries()) {
+      const isEligible = call[3];
+      expect(isEligible?.(42), `banned builder eligible in pool read ${index}`).toBe(false);
+      expect(isEligible?.(7), `builder not eligible in pool read ${index}`).toBe(true);
+    }
     expect(modules.chain.builderCircuitBreaker.isBuilderBanned).toHaveBeenCalledWith(42, slot);
     expect(block).toEqual(engineBlock);
   });
