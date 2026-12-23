@@ -32,7 +32,7 @@ test "full production lane leaves catalog close pending until output resumes" {
     const remote_key = try n.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{2}));
     const local = n.PeerId.fromPublicKey(&local_key.publicKey());
     const remote = n.PeerId.fromPublicKey(&remote_key.publicKey());
-    const handle: t.Handle = .{ .index = 0, .generation = 7 };
+    const handle: t.ConnectionHandle = .{ .index = 0, .generation = 7 };
     const peer = catalog.admit(&remote, &local, handle, &.{ .direction = .outbound, .endpoint = .unspecified, .now_ms = 0 }).admitted.peer;
     var lane: Lane = .{};
     var output: [64]t.Event = undefined;

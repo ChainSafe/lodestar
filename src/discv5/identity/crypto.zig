@@ -21,14 +21,9 @@ pub const PublicKey = Ecdsa.PublicKey;
 
 pub fn keyPairFromSecret(secret: *const [32]u8) Error!KeyPair {
     Secp256k1.scalar.rejectNonCanonical(secret.*, .big) catch return error.InvalidSecretKey;
-    var secret_key = Ecdsa.SecretKey.fromBytes(secret.*) catch
-        return error.InvalidSecretKey;
+    var secret_key: Ecdsa.SecretKey = .{ .bytes = secret.* };
     defer std.crypto.secureZero(u8, std.mem.asBytes(&secret_key));
     return KeyPair.fromSecretKey(secret_key) catch return error.InvalidSecretKey;
-}
-
-pub fn compressedPublicKey(key_pair: *const KeyPair) [33]u8 {
-    return key_pair.public_key.toCompressedSec1();
 }
 
 pub fn uncompressedPublicKey(compressed: *const [33]u8) Error![65]u8 {
@@ -52,18 +47,10 @@ pub fn sign(digest: *const [32]u8, key_pair: *const KeyPair) Error![64]u8 {
 }
 
 /// Rejects high-S signatures, since a third party could otherwise re-encode a valid one.
-pub fn verify(
-    digest: *const [32]u8,
-    signature: *const [64]u8,
-    public_key: *const [33]u8,
-) Error!void {
-    _ = try verifyAndDecode(digest, signature, public_key);
-}
-
 /// Returns the authenticated public point so identity derivation need not decode it again.
-pub fn verifyAndDecode(digest: *const [32]u8, signature: *const [64]u8, public_key: *const [33]u8) Error!PublicKey {
+pub fn verify(digest: *const [32]u8, signature: *const [64]u8, public_key: *const [33]u8) Error!PublicKey {
     const s = std.mem.readInt(u256, signature[32..64], .big);
-    if (s == 0 or s > half_scalar_order) return error.InvalidSignature;
+    if (s > half_scalar_order) return error.InvalidSignature;
     const key = PublicKey.fromSec1(public_key) catch return error.InvalidPublicKey;
     const parsed = Ecdsa.Signature.fromBytes(signature.*);
     parsed.verifyPrehashed(digest.*, key) catch return error.InvalidSignature;

@@ -20,16 +20,18 @@ import {
   isGloasBlock,
 } from "./interface.js";
 
+const PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR = 2;
+const DATA_AVAILABILITY_THRESHOLD_DENOMINATOR = 2;
 /**
  * Threshold for payload timeliness (>50% of PTC must vote)
- * Spec: gloas/fork-choice.md (PAYLOAD_TIMELY_THRESHOLD = PTC_SIZE // 2)
+ * Spec: gloas/fork-choice.md (PTC_SIZE // PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR)
  */
-const PAYLOAD_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / 2);
+const PAYLOAD_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR);
 /**
  * Threshold for blob data availability via PTC vote
- * Spec: gloas/fork-choice.md (DATA_AVAILABILITY_TIMELY_THRESHOLD = PTC_SIZE // 2)
+ * Spec: gloas/fork-choice.md (PTC_SIZE // DATA_AVAILABILITY_THRESHOLD_DENOMINATOR)
  */
-const DATA_AVAILABILITY_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / 2);
+const DATA_AVAILABILITY_TIMELY_THRESHOLD = Math.floor(PTC_SIZE / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR);
 
 /**
  * Proposer boost deltas, back-propagated to the boosted node's ancestors in applyScoreChanges().
@@ -418,6 +420,10 @@ export class ProtoArray {
         });
       }
 
+      // Reset before the second pass so stale links from prior calls cannot survive
+      node.bestChild = undefined;
+      node.bestDescendant = undefined;
+
       // There is no need to adjust the balances or manage parent of the zero hash since it
       // is an alias to the genesis block. The weight applied to the genesis block is
       // irrelevant as we _always_ choose it and it's impossible for it to have a parent.
@@ -574,7 +580,9 @@ export class ProtoArray {
       // [PENDING, EMPTY, undefined] - FULL will be added later if payload arrives
       this.indices.set(block.blockRoot, [pendingIndex, emptyIndex]);
 
-      // Update bestChild pointers
+      // Link PENDING -> EMPTY first so parent -> PENDING records EMPTY (never PENDING) as bestDescendant
+      this.maybeUpdateBestChildAndDescendant(pendingIndex, emptyIndex, currentSlot, proposerBoostRoot);
+
       if (parentIndex !== undefined) {
         this.maybeUpdateBestChildAndDescendant(parentIndex, pendingIndex, currentSlot, proposerBoostRoot);
 
@@ -582,9 +590,6 @@ export class ProtoArray {
           this.propagateValidExecutionStatusByIndex(parentIndex);
         }
       }
-
-      // Update bestChild for PENDING → EMPTY edge
-      this.maybeUpdateBestChildAndDescendant(pendingIndex, emptyIndex, currentSlot, proposerBoostRoot);
 
       // Initialize PTC vote bitvectors for this block.
       // Spec: gloas/fork-choice.md#modified-on_block
@@ -1411,15 +1416,18 @@ export class ProtoArray {
      * blocks = get_filtered_block_tree(store)
      * head = store.justified_checkpoint.root
      */
-    if (bestDescendantIndex !== justifiedIndex && !this.nodeIsViableForHead(bestNode, currentSlot)) {
+    if (
+      bestNode.payloadStatus === PayloadStatus.PENDING ||
+      (bestDescendantIndex !== justifiedIndex && !this.nodeIsViableForHead(bestNode, currentSlot))
+    ) {
       throw new ProtoArrayError({
         code: ProtoArrayErrorCode.INVALID_BEST_NODE,
         startRoot: justifiedRoot,
         justifiedEpoch: this.justifiedEpoch,
         finalizedEpoch: this.finalizedEpoch,
-        headRoot: justifiedNode.blockRoot,
-        headJustifiedEpoch: justifiedNode.justifiedEpoch,
-        headFinalizedEpoch: justifiedNode.finalizedEpoch,
+        headRoot: bestNode.blockRoot,
+        headJustifiedEpoch: bestNode.justifiedEpoch,
+        headFinalizedEpoch: bestNode.finalizedEpoch,
       });
     }
 

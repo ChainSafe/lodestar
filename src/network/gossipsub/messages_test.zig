@@ -151,8 +151,8 @@ test "gossip retention pressure preserves delayed verdicts and permits refused m
         defer inbox.deinit();
         inbox.attach(&g);
         try support.subscribe(&g, test_topic);
-        const first_conn: @import("../quic/Engine.zig").Handle = .{ .index = 0, .generation = 1 };
-        const second_conn: @import("../quic/Engine.zig").Handle = .{ .index = 1, .generation = 1 };
+        const first_conn: @import("../quic/Engine.zig").ConnectionHandle = .{ .index = 0, .generation = 1 };
+        const second_conn: @import("../quic/Engine.zig").ConnectionHandle = .{ .index = 1, .generation = 1 };
         const first = support.addPeer(&g, first_conn, .v1_2).?;
         const second = support.addPeer(&g, second_conn, .v1_2).?;
         const original = g.logical(first.index);

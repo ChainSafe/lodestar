@@ -27,7 +27,7 @@ pub fn selectNext(q: *mod.Dialing, catalog: *Catalog, now: *u64) !mod.Dialing.To
     try std.testing.expectEqual(@as(usize, 1), q.poll(catalog, now.*, &out));
     return out[0].token;
 }
-pub fn accept(q: *mod.Dialing, catalog: *Catalog, peer: *const t.PeerId, conn: t.Handle, now_ms: u64) void {
+pub fn accept(q: *mod.Dialing, catalog: *Catalog, peer: *const t.PeerId, conn: t.ConnectionHandle, now_ms: u64) void {
     var events: [8]t.Event = undefined;
     _ = catalog.pollEvents(&events);
     const local: t.PeerId = .{ .bytes = @splat(0) };
@@ -44,7 +44,7 @@ pub fn disconnect(catalog: *Catalog, peer: *const t.PeerId, connected_at_ms: u64
 }
 
 pub fn expire(queue: *mod.Dialing, catalog: *Catalog, now_ms: u64) !void {
-    var close: [mod.Dialing.attempts_max]t.Handle = undefined;
+    var close: [mod.Dialing.attempts_max]t.ConnectionHandle = undefined;
     try std.testing.expectEqual(@as(usize, 0), queue.expire(catalog, now_ms, &close));
 }
 

@@ -1,10 +1,15 @@
-import {afterEach, beforeEach, describe, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
+import {ForkSeq} from "@lodestar/params";
 import {BeaconStateView} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
-import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
+import {
+  validateApiAttesterSlashing,
+  validateGossipAttesterSlashing,
+} from "../../../../src/chain/validation/attesterSlashing.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
 import {generateCachedState} from "../../../utils/state.js";
@@ -28,6 +33,22 @@ describe("GossipMessageValidator", () => {
   });
 
   describe("validate attester slashing", () => {
+    it.each([validateGossipAttesterSlashing, validateApiAttesterSlashing])(
+      "%p ignores attester slashings from Gloas before touching the seen cache or verifying signatures",
+      async (validate) => {
+        const getForkSeq = vi.spyOn(chainStub.config, "getForkSeq").mockReturnValueOnce(ForkSeq.gloas);
+        const slashing = ssz.electra.AttesterSlashing.defaultValue();
+
+        await expect(validate(chainStub, slashing)).rejects.toMatchObject({
+          action: GossipAction.IGNORE,
+          type: {code: AttesterSlashingErrorCode.DISABLED},
+        });
+        expect(getForkSeq).toHaveBeenCalledWith(chainStub.clock.currentSlot);
+        expect(opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
+        expect(chainStub.bls.verifySignatureSets).not.toHaveBeenCalled();
+      }
+    );
+
     it("should return invalid attester slashing - already exisits", async () => {
       const attesterSlashing = ssz.phase0.AttesterSlashing.defaultValue();
       opPool.hasSeenAttesterSlashing.mockReturnValue(true);

@@ -61,6 +61,7 @@ export type BaseNetworkInit = {
   config: BeaconConfig;
   privateKey: PrivateKey;
   peerStoreDir: string | undefined;
+  metadataFile: string | undefined;
   logger: LoggerNode;
   metricsRegistry: RegistryMetricCreator | null;
   clock: IClock;
@@ -142,6 +143,7 @@ export class NetworkCore implements INetworkCore {
     config,
     privateKey,
     peerStoreDir,
+    metadataFile,
     logger,
     metricsRegistry,
     events,
@@ -175,7 +177,7 @@ export class NetworkCore implements INetworkCore {
       config,
       custodyConfig: new CustodyConfig({nodeId, config, initialCustodyGroupCount}),
     };
-    const metadata = new MetadataController({}, {networkConfig, logger, onSetValue: onMetadataSetValue});
+    const metadata = new MetadataController({metadataFile}, {networkConfig, logger, onSetValue: onMetadataSetValue});
 
     const reqResp = new ReqRespBeaconNode(
       {
@@ -494,7 +496,7 @@ export class NetworkCore implements INetworkCore {
         (peerData.status as fulu.Status).earliestAvailableSlot ?? 0;
     }
     return {
-      ...formatNodePeer(peerIdStr, connections),
+      ...formatNodePeer(peerIdStr, connections, peerData?.enr?.txt),
       agentVersion: peerData?.agentVersion ?? "NA",
       status: peerData?.status ? sszTypesFor(fork).Status.toJson(peerData.status) : null,
       metadata: peerData?.metadata ? sszTypesFor(fork).Metadata.toJson(peerData.metadata) : null,

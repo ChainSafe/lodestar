@@ -14,7 +14,7 @@ pub fn emit(peer: *Peer, id: u32) !void {
         }
     }
     var negotiations: usize = 0;
-    for (peer.protocols.router.negotiator.entries) |entry| {
+    for (peer.protocols.router.negotiator.negotiations) |entry| {
         if (entry.state != .free) negotiations += 1;
     }
     var has_inbound = false;

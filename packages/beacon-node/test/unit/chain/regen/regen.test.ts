@@ -4,8 +4,10 @@ import {chainConfig as chainConfigDef} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {RegenCaller} from "../../../../src/chain/regen/interface.js";
 import {processSlotsToNearestCheckpoint} from "../../../../src/chain/regen/regen.js";
+import {ShufflingCache} from "../../../../src/chain/shufflingCache.js";
 import {FIFOBlockStateCache} from "../../../../src/chain/stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "../../../../src/chain/stateCache/persistentCheckpointsCache.js";
 import {getTestDatastore} from "../../../utils/chain/stateCache/datastore.js";
@@ -101,6 +103,7 @@ describe("regen", () => {
       const modules = {
         config,
         checkpointStateCache: cache,
+        shufflingCache: null,
         metrics: null,
         validatorMonitor: null,
         emitter: null,
@@ -116,6 +119,35 @@ describe("regen", () => {
       expect(fileApisBuffer.size).toEqual(0);
     });
 
+    it("should cache the shufflings before emitting the checkpoint", async () => {
+      const shufflingCache = new ShufflingCache();
+      const emitter = new ChainEventEmitter();
+      let cachedAtEmit: boolean | null = null;
+      emitter.on(ChainEvent.checkpoint, (_cp, state) => {
+        cachedAtEmit = shufflingCache.getSync(state.epoch + 1, state.nextDecisionRoot) !== null;
+      });
+      const modules = {
+        config,
+        checkpointStateCache: cache,
+        shufflingCache,
+        metrics: null,
+        validatorMonitor: null,
+        emitter,
+        logger: null,
+      };
+      await processSlotsToNearestCheckpoint(
+        modules,
+        states["cp1"],
+        startSlotEpoch22,
+        RegenCaller.processBlocksInEpoch,
+        {
+          dontTransferCache: true,
+        }
+      );
+
+      expect(cachedAtEmit).toBe(true);
+    });
+
     /**
      * PreState is 0b at epoch 20 and dial to epoch 22
      * There are multiple epoch transitions so it'd prune/persist states if needed
@@ -128,6 +160,7 @@ describe("regen", () => {
       const modules = {
         config,
         checkpointStateCache: cache,
+        shufflingCache: null,
         metrics: null,
         validatorMonitor: null,
         emitter: null,

@@ -1,7 +1,8 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
-import {IndexedAttestation, RootHex, Slot, ssz} from "@lodestar/types";
+import {IndexedAttestation, RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
   ExecutionStatus,
@@ -32,16 +33,10 @@ describe("NativeForkChoice onExecutionPayload head", () => {
   const anchorParentPayload = new Uint8Array(32).fill(0x33);
   const bPayload = new Uint8Array(32).fill(0x11);
 
-  // B and C carry the anchor's bid parent hash, so B hangs from J.EMPTY and C from B.EMPTY. They arrive a slot
-  // late, so neither takes the proposer boost, as in the proto-array version of these tests
-  function build(
-    currentSlot: Slot,
-    withC: boolean,
-    cPayload = new Uint8Array(32).fill(0x12)
-  ): {forkChoice: NativeForkChoice; bRoot: RootHex; cRoot: RootHex} {
+  function newForkChoice(currentSlot: Slot): NativeForkChoice {
     const store = makeStore();
     store.currentSlot = currentSlot;
-    const forkChoice = new NativeForkChoice(
+    return new NativeForkChoice(
       gloasConfig,
       store,
       {
@@ -61,30 +56,48 @@ describe("NativeForkChoice onExecutionPayload head", () => {
       },
       null
     );
-    const importBlock = (slot: Slot, parentRoot: Uint8Array, payload: Uint8Array): RootHex => {
-      const block = ssz.gloas.BeaconBlock.defaultValue();
-      block.slot = slot;
-      block.parentRoot = parentRoot;
-      block.body.signedExecutionPayloadBid.message.parentBlockHash = anchorParentPayload;
-      block.body.signedExecutionPayloadBid.message.blockHash = payload;
-      const state = {
-        currentJustifiedCheckpoint: jCheckpoint,
-        finalizedCheckpoint: jCheckpoint,
-        getBlockRootAtSlot: () => jRoot,
-        validatorCount: VALIDATOR_COUNT,
-      } as unknown as IBeaconStateView;
-      return forkChoice.onBlock(
-        block,
-        state,
-        gloasConfig.SLOT_DURATION_MS,
-        gloasConfig.SLOT_DURATION_MS,
-        currentSlot,
-        ExecutionStatus.Syncing,
-        DataAvailabilityStatus.Available
-      ).blockRoot;
-    };
-    const bRoot = importBlock(bSlot, jRoot, bPayload);
-    const cRoot = withC ? importBlock(cSlot, fromHexString(bRoot), cPayload) : "";
+  }
+
+  function importBlock(
+    forkChoice: NativeForkChoice,
+    slot: Slot,
+    parentRoot: Uint8Array,
+    payload: Uint8Array,
+    justified: phase0.Checkpoint = jCheckpoint
+  ): RootHex {
+    const block = ssz.gloas.BeaconBlock.defaultValue();
+    block.slot = slot;
+    block.parentRoot = parentRoot;
+    block.body.signedExecutionPayloadBid.message.parentBlockHash = anchorParentPayload;
+    block.body.signedExecutionPayloadBid.message.blockHash = payload;
+    const state = {
+      currentJustifiedCheckpoint: justified,
+      finalizedCheckpoint: jCheckpoint,
+      computeUnrealizedCheckpoints: () => ({justifiedCheckpoint: justified, finalizedCheckpoint: jCheckpoint}),
+      getBlockRootAtSlot: () => jRoot,
+      validatorCount: VALIDATOR_COUNT,
+    } as unknown as IBeaconStateView;
+    return forkChoice.onBlock(
+      block,
+      state,
+      gloasConfig.SLOT_DURATION_MS,
+      gloasConfig.SLOT_DURATION_MS,
+      forkChoice.getTime(),
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    ).blockRoot;
+  }
+
+  // B and C carry the anchor's bid parent hash, so B hangs from J.EMPTY and C from B.EMPTY. They arrive a slot
+  // late, so neither takes the proposer boost, as in the proto-array version of these tests
+  function build(
+    currentSlot: Slot,
+    withC: boolean,
+    cPayload = new Uint8Array(32).fill(0x12)
+  ): {forkChoice: NativeForkChoice; bRoot: RootHex; cRoot: RootHex} {
+    const forkChoice = newForkChoice(currentSlot);
+    const bRoot = importBlock(forkChoice, bSlot, jRoot, bPayload);
+    const cRoot = withC ? importBlock(forkChoice, cSlot, fromHexString(bRoot), cPayload) : "";
     return {forkChoice, bRoot, cRoot};
   }
 
@@ -184,5 +197,44 @@ describe("NativeForkChoice onExecutionPayload head", () => {
       code: ForkChoiceErrorCode.INVALID_BLOCK,
       err: {code: InvalidBlockCode.EXECUTION_INVALID, root: cRoot, hash: toRootHex(bPayload)},
     });
+  });
+
+  it("recomputes the head when its branch lost viability at an epoch boundary", () => {
+    const forkChoice = newForkChoice(3 * SLOTS_PER_EPOCH + 3);
+    const lagPayload = new Uint8Array(32).fill(0x13);
+    // The heavier branch has a voting source behind the store's justified checkpoint
+    const lagRoot = importBlock(forkChoice, 3 * SLOTS_PER_EPOCH + 1, jRoot, lagPayload, {epoch: 1, root: jRoot});
+    const viableRoot = importBlock(forkChoice, 3 * SLOTS_PER_EPOCH + 2, jRoot, new Uint8Array(32).fill(0x14), {
+      epoch: 2,
+      root: jRoot,
+    });
+    const target = {epoch: 3, root: jRoot};
+    for (const [slot, root, validators] of [
+      [3 * SLOTS_PER_EPOCH + 1, lagRoot, [0, 1]],
+      [3 * SLOTS_PER_EPOCH + 2, viableRoot, [2]],
+    ] as const) {
+      forkChoice.onAttestation(
+        {
+          attestingIndices: [...validators],
+          data: {slot, index: 0, beaconBlockRoot: fromHexString(root), source: jCheckpoint, target},
+          signature: new Uint8Array(96),
+        },
+        root
+      );
+    }
+    expect(forkChoice.getJustifiedCheckpoint().epoch).toBe(2);
+    expect(forkChoice.updateHead().blockRoot).toBe(lagRoot);
+    forkChoice.updateTime(4 * SLOTS_PER_EPOCH);
+
+    forkChoice.onExecutionPayload(
+      lagRoot,
+      toRootHex(lagPayload),
+      3 * SLOTS_PER_EPOCH + 1,
+      30_000_000,
+      ExecutionStatus.Valid,
+      DataAvailabilityStatus.Available
+    );
+
+    expect(forkChoice.getHead()).toMatchObject({blockRoot: viableRoot, payloadStatus: PayloadStatus.EMPTY});
   });
 });

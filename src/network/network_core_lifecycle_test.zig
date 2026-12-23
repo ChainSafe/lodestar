@@ -68,7 +68,7 @@ fn quiescenceRequest(mode: enum { fin, selection, delivered }) !void {
     for (0..20) |_| try setup.step(0);
     var held = false;
     if (hold_selection) {
-        for (setup.client.protocols.router.negotiator.entries) |entry| {
+        for (setup.client.protocols.router.negotiator.negotiations) |entry| {
             if (entry.state == .negotiating and entry.role == .listener and entry.stream.id == stream.id) held = true;
         }
     } else {
@@ -118,7 +118,7 @@ fn quiescenceGossip(hold_selection: bool) !void {
         try std.testing.expectEqual(header.len, try setup.pair.server.write(stream, header, false));
         for (0..10) |_| try setup.step(0);
         var held = false;
-        for (setup.client.protocols.router.negotiator.entries) |entry| {
+        for (setup.client.protocols.router.negotiator.negotiations) |entry| {
             if (entry.state == .negotiating and entry.role == .listener and entry.stream.id == stream.id) held = true;
         }
         try std.testing.expect(held);
@@ -220,12 +220,12 @@ test "core native shutdown cancels shared negotiations before deinit" {
     _ = setup.client.peer_manager.snapshots(&snapshots);
     const conn = snapshots[0].connection.?;
     _ = try setup.client.protocols.router.beginMeshsub(setup.pair.client, conn, setup.pair.now);
-    try std.testing.expect(setup.client.protocols.router.negotiator.active() > 0);
+    try std.testing.expect(setup.client.protocols.router.negotiator.negotiatingCount() > 0);
     setup.client.shutdown(setup.pair.now);
     setup.client.shutdown(setup.pair.now);
     try std.testing.expectEqual(@as(u16, 0), setup.client.peerCounts().connected);
     try std.testing.expectEqual(@as(u64, 1), setup.client.peer_manager.control.counters.closed[@backingInt(t.DisconnectReason.shutdown)]);
-    try std.testing.expectEqual(@as(usize, 0), setup.client.protocols.router.negotiator.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.client.protocols.router.negotiator.negotiatingCount());
     setup.client.deinit(setup.pair.io());
     try std.testing.expect(!setup.client.initialized);
 }
@@ -286,7 +286,7 @@ test "application graceful quiescence sends shutdown Goodbye and suppresses admi
     for (0..50) |_| try setup.step(0);
     setup.client.beginGracefulClose(setup.pair.now);
     try std.testing.expect(setup.client.phase() == .quiescing);
-    try std.testing.expectEqual(@as(u8, 0), setup.client.protocols.router.capabilities().receive.count());
+    try std.testing.expectEqual(@as(usize, 0), setup.client.protocols.router.capabilities().receive.bits.count());
     var received = false;
     for (0..80) |_| {
         try setup.pair.pump();

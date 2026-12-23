@@ -20,5 +20,9 @@ pub fn processSlashingsReset(
     const slashing = try slashings.get(slash_index);
     const old_slashing_value_by_increment = slashing / preset.EFFECTIVE_BALANCE_INCREMENT;
     try slashings.set(slash_index, 0);
-    epoch_cache.total_slashings_by_increment = @max(0, epoch_cache.total_slashings_by_increment - old_slashing_value_by_increment);
+    epoch_cache.total_slashings_by_increment -|= old_slashing_value_by_increment;
+}
+
+test {
+    _ = @import("./process_slashings_reset_test.zig");
 }

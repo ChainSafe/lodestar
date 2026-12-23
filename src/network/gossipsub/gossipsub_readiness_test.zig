@@ -204,7 +204,7 @@ test "gossip publish reaches a mesh peer in the turn after it and leaves no read
     try std.testing.expect(!g.sessions.rows[index].io.tx.pending());
     try std.testing.expectEqual(@as(usize, 0), g.sessions.ready.len);
     try std.testing.expect(gossip_test.sessionWakeup(g, setup.shared.pair.now) > setup.shared.pair.now.millis());
-    try std.testing.expect(setup.shared.pair.client.backlog() or setup.shared.pair.client.dirtyCount() > 0);
+    try std.testing.expect(setup.shared.pair.client.backlog() or setup.shared.pair.client.registry.dirtyCount() > 0);
     try setup.shared.pair.pump();
     _ = setup.shared.processServer(.{});
     try std.testing.expectEqual(@as(usize, 1), setup.serverMessages().len);

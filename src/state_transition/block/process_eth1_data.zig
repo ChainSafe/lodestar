@@ -33,10 +33,10 @@ pub fn becomesNewEth1Data(
     var state_eth1_data_view = try state.eth1Data();
     var state_eth1_data: Eth1Data = undefined;
     try state_eth1_data_view.toValue(undefined, &state_eth1_data);
-    if (types.phase0.Eth1Data.equals(&state_eth1_data, new_eth1_data)) return false;
+    if (types.phase0.Eth1Data.value.equals(&state_eth1_data, new_eth1_data)) return false;
 
     var new_eth1_data_root: [32]u8 = undefined;
-    try types.phase0.Eth1Data.hashTreeRoot(new_eth1_data, &new_eth1_data_root);
+    try types.phase0.Eth1Data.value.hashTreeRoot(new_eth1_data, &new_eth1_data_root);
 
     // Close to half the EPOCHS_PER_ETH1_VOTING_PERIOD it can be expensive to do so many comparisions.
     //
@@ -45,8 +45,7 @@ pub fn becomesNewEth1Data(
     // than doing structural equality, which requires tree -> value conversions
     var same_votes_count: usize = 0;
     var eth1_data_votes_it = state_eth1_data_votes_view.iteratorReadonly(0);
-    for (0..state_eth1_data_votes_len) |_| {
-        const state_eth1_data_vote_root = try eth1_data_votes_it.nextRoot();
+    while (try eth1_data_votes_it.nextRoot()) |state_eth1_data_vote_root| {
         if (std.mem.eql(u8, state_eth1_data_vote_root, &new_eth1_data_root)) {
             same_votes_count += 1;
         }

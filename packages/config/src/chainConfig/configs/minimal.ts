@@ -56,6 +56,9 @@ export const chainConfig: ChainConfig = {
   // HEZE
   HEZE_FORK_VERSION: b("0x08000001"),
   HEZE_FORK_EPOCH: Infinity,
+  // IZAR
+  IZAR_FORK_VERSION: b("0x09000001"),
+  IZAR_FORK_EPOCH: Infinity,
 
   // Time parameters
   // ---------------------------------------------------------------

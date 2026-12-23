@@ -122,7 +122,7 @@ test "core fork revalidation excludes peers that never established relevance" {
     try setup.initOwners(&.{});
     defer setup.deinit();
     const identity = setup.server.peerId();
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = setup.client.peer_manager.catalog.admit(&identity, &setup.client.peer_manager.local_identity, conn, &.{ .direction = .inbound, .endpoint = .unspecified, .now_ms = setup.pair.now.millis() }).admitted.peer;
     setup.client.peer_manager.control.connected(&setup.client.peer_manager.catalog, peer, conn, .inbound, setup.pair.now);
     var next = setup.client.peer_manager.local;
@@ -136,7 +136,7 @@ test "core production fork capabilities defer rejected Status probes only during
     const capabilities = @import("capabilities.zig");
     var setup: Setup = .{};
     var opts = network_core_test_support.resolvedOptions();
-    opts.core.protocols.router.capabilities = try capabilities.forFork(.electra, false, &.{.v1_2});
+    opts.core.protocols.router.capabilities = capabilities.forFork(.electra, false);
     try setup.initOwnersWithOptions(&.{ .fork = .{ .fork = .electra } }, opts);
     defer setup.deinit();
     _ = try setup.pair.dial();
@@ -147,7 +147,7 @@ test "core production fork capabilities defer rejected Status probes only during
     next.fork.fork = .fulu;
     next.fork.digest = @splat(1);
     next.status.fork_digest = next.fork.digest;
-    setup.client.protocols.router.setCapabilities(try capabilities.forFork(.fulu, false, &.{.v1_2}));
+    setup.client.protocols.router.setCapabilities(capabilities.forFork(.fulu, false));
     try network_core_test_support.updateLocal(&setup.client, &next, setup.pair.now);
     const deadline = setup.client.peer_manager.control.connections[peer.index].transition_until_ms;
     for (0..80) |_| try setup.step(0);
@@ -169,7 +169,7 @@ test "core production Fulu receives old Status only with established revalidatio
     for ([_]bool{ false, true }) |established| {
         var setup: Setup = .{};
         var opts = network_core_test_support.resolvedOptions();
-        opts.core.protocols.router.capabilities = try capabilities.forFork(.electra, false, &.{.v1_2});
+        opts.core.protocols.router.capabilities = capabilities.forFork(.electra, false);
         try setup.initOwnersWithOptions(&.{ .fork = .{ .fork = .electra } }, opts);
         defer setup.deinit();
         _ = try setup.pair.dial();
@@ -181,7 +181,7 @@ test "core production Fulu receives old Status only with established revalidatio
         next.fork.fork = .fulu;
         next.fork.digest = @splat(1);
         next.status.fork_digest = next.fork.digest;
-        setup.server.protocols.router.setCapabilities(try capabilities.forFork(.fulu, false, &.{.v1_2}));
+        setup.server.protocols.router.setCapabilities(capabilities.forFork(.fulu, false));
         try network_core_test_support.updateLocal(&setup.server, &next, setup.pair.now);
         const deadline = setup.server.peer_manager.control.connections[peer.index].transition_until_ms;
         setup.server.peer_manager.control.connections[peer.index].retry_ms = std.math.maxInt(u64);
@@ -699,7 +699,7 @@ test "core native gossip admission precedes Status without establishing relevanc
     try setup.pair.pump();
     var transport: [32]Engine.Event = undefined;
     const client_events = setup.pair.events(setup.pair.client, &transport);
-    var conn: ?Engine.Handle = null;
+    var conn: ?Engine.ConnectionHandle = null;
     for (client_events) |event| if (event == .connected) {
         conn = event.connected.conn;
     };
@@ -1022,7 +1022,7 @@ test "core control capabilities pre-Fulu Metadata3 serves configured custody cou
     var setup: Setup = .{};
     try setup.init(&local);
     defer setup.deinit();
-    const active = try capabilities_mod.forFork(.phase0, false, &.{ .v1_2, .v1_1 });
+    const active = capabilities_mod.forFork(.phase0, false);
     setup.client.protocols.router.setCapabilities(active);
     setup.server.protocols.router.setCapabilities(active);
     for (0..50) |_| try setup.step(0);
@@ -1063,7 +1063,7 @@ test "core native targeted Status only schedules the full current nonclosing own
     _ = setup.client.peer_manager.snapshots(&snapshots);
     const selected = snapshots[0];
     const other_peer: t.PeerRef = .{ .index = 3, .generation = 55 };
-    const other_conn: t.Handle = .{ .index = 3, .generation = 56 };
+    const other_conn: t.ConnectionHandle = .{ .index = 3, .generation = 56 };
     setup.client.peer_manager.control.connected(&setup.client.peer_manager.catalog, other_peer, other_conn, .inbound, setup.pair.now);
     const other_before = setup.client.peer_manager.control.connections[3];
     const before = setup.client.peer_manager.control.connections[selected.peer.index];
@@ -1100,7 +1100,7 @@ test "peer control retires each connection's schedule once across connection gen
     _ = setup.client.peer_manager.snapshots(&snapshots);
     const peer = snapshots[0].peer;
     const old = snapshots[0].connection.?;
-    const replacement: t.Handle = .{ .index = old.index, .generation = old.generation + 1 };
+    const replacement: t.ConnectionHandle = .{ .index = old.index, .generation = old.generation + 1 };
     const control = &setup.client.peer_manager.control;
     const schedule = &control.connections[peer.index];
     const io: Control.Io = .{ .reqresp = &setup.client.protocols.control_reqresp, .router = &setup.client.protocols.router, .engine = &setup.client.transport.engine };

@@ -35,46 +35,31 @@ pub const RejectReason = enum {
     invalid_response,
     duplicate_response,
     admission_limited,
-    record_admission_limited,
 };
 
 /// Returns the log2 XOR distance, which is 0 for equal IDs and 256 when the top bits differ.
 pub fn logDistance(left: *const NodeId, right: *const NodeId) u16 {
-    for (left, right, 0..) |left_byte, right_byte, index| {
-        const difference = left_byte ^ right_byte;
-        if (difference == 0) continue;
-        const leading: u16 = @intCast(@clz(difference));
-        return @intCast(256 - index * 8 - leading);
-    }
-    return 0;
+    return 256 - @as(u16, @clz(std.mem.readInt(u256, left, .big) ^ std.mem.readInt(u256, right, .big)));
 }
 
 /// Returns true when `left` is strictly closer to `target` than `right`.
-pub fn xorCloser(
-    left: *const NodeId,
-    right: *const NodeId,
-    target: *const NodeId,
-) bool {
-    for (left, right, target) |left_byte, right_byte, target_byte| {
-        const left_distance = left_byte ^ target_byte;
-        const right_distance = right_byte ^ target_byte;
-        if (left_distance != right_distance) return left_distance < right_distance;
-    }
-    return false;
+pub fn xorCloser(left: *const NodeId, right: *const NodeId, target: *const NodeId) bool {
+    const target_value = std.mem.readInt(u256, target, .big);
+    return std.mem.readInt(u256, left, .big) ^ target_value < std.mem.readInt(u256, right, .big) ^ target_value;
 }
 
 /// Keeps `out[0..length]` ordered by XOR distance to `target`, dropping the farthest when full.
+/// `T` is any struct with a `peer: Endpoint`.
 pub fn insertClosest(
     comptime T: type,
-    comptime nodeIdOf: fn (*const T) *const NodeId,
-    out: []T,
+    out: []*const T,
     length: usize,
-    item: T,
+    item: *const T,
     target: *const NodeId,
 ) usize {
     std.debug.assert(length <= out.len);
     var position: usize = 0;
-    while (position < length and !xorCloser(nodeIdOf(&item), nodeIdOf(&out[position]), target)) {
+    while (position < length and !xorCloser(&item.peer.node_id, &out[position].peer.node_id, target)) {
         position += 1;
     }
     if (position == out.len) return length;

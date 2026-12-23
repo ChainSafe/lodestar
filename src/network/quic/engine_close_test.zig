@@ -20,10 +20,10 @@ test "engine stale handles are rejected" {
     try pair.init(.{}, .{});
     defer pair.deinit();
     const handles = try connectPair(&pair);
-    const stale = Engine.Handle{ .index = handles.client.index, .generation = handles.client.generation +% 1 };
+    const stale = Engine.ConnectionHandle{ .index = handles.client.index, .generation = handles.client.generation +% 1 };
     try std.testing.expectError(error.StaleHandle, pair.client.openStream(stale));
     try std.testing.expect(pair.client.peerId(stale) == null);
-    const out_of_range = Engine.Handle{ .index = 9_999, .generation = 0 };
+    const out_of_range = Engine.ConnectionHandle{ .index = 9_999, .generation = 0 };
     try std.testing.expectError(error.StaleHandle, pair.client.openStream(out_of_range));
 
     const stream = try pair.client.openStream(handles.client);
@@ -118,7 +118,7 @@ test "engine closes on peer id mismatch" {
 
 /// Dials, then delivers the server's flight so the client is established before it has sent its
 /// own final flight. The first Initial draws a Retry.
-fn establishClient(pair: *Pair) !Engine.Handle {
+fn establishClient(pair: *Pair) !Engine.ConnectionHandle {
     const handle = try pair.dial();
     try pair.flush(&pair.client);
     try pair.flush(&pair.client);
@@ -143,19 +143,18 @@ test "engine delivers a close requested before the establishing flight leaves" {
         try std.testing.expect(pair.client.close(handle, 7));
         for (0..unserviced) |_| {
             pair.settle(&pair.client);
-            pair.client.finishFlush(pair.now);
+            pair.client.checkInvariants(pair.now);
         }
 
         // One datagram carries the whole final flight, within quiche's two-datagram minimum window.
         var datagrams: usize = 0;
         var out: [constants.datagram_size_max]u8 = undefined;
         for (0..4) |_| {
-            const datagram = pair.sendOne(&pair.client, handle.index, &out) orelse break;
+            const datagram = pair.sendOne(&pair.client, handle, &out) orelse break;
             var response: [constants.datagram_size_max]u8 = undefined;
             try std.testing.expect(pair.server.receive(datagram, &client_address, &server_address, pair.now, &response) == .accepted);
             datagrams += 1;
         }
-        pair.client.sent(handle.index, pair.now, true);
         try std.testing.expectEqual(@as(usize, 1), datagrams);
         pair.settle(&pair.server);
         var storage: [8]Event = undefined;
@@ -456,7 +455,7 @@ test "engine deferred host close delays peer claims until the final flight drain
     defer pair.deinit();
     const handle = try establishClient(&pair);
     var packet: [constants.datagram_size_max]u8 = undefined;
-    const flight = pair.sendOne(&pair.client, handle.index, &packet).?;
+    const flight = pair.sendOne(&pair.client, handle, &packet).?;
     var reply: [constants.datagram_size_max]u8 = undefined;
     try std.testing.expect(pair.server.receive(flight, &client_address, &server_address, pair.now, &reply) == .accepted);
     pair.settle(&pair.server);
@@ -526,6 +525,9 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expect(!pair.client.failSend(.{ .index = first.index, .generation = first.generation + 1 }));
     try std.testing.expect(pair.client.failSend(first));
     try std.testing.expect(!pair.client.failSend(first));
+    var packet: [constants.datagram_size_max]u8 = undefined;
+    try std.testing.expect(support.sendDatagram(&pair.client, first, pair.now, &packet) == null);
+    try std.testing.expect(pair.client.registry.nextDirty() == null);
     var events: [2]Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), pair.client.pollEvents(&events));
     try std.testing.expectEqual(Engine.CloseReason.send_failed, try expectClosed(events[0], first, .outbound, null));
@@ -536,7 +538,9 @@ test "engine send failures reject stale handles and count each close once" {
     try std.testing.expectEqual(first.index, replacement.index);
     try std.testing.expect(first.generation != replacement.generation);
     try std.testing.expect(!pair.client.failSend(first));
-    try std.testing.expectEqual(replacement, pair.client.sendOwner(replacement.index).?);
+    try std.testing.expect(pair.client.registry.getSendable(replacement) != null);
+    try std.testing.expectEqual(replacement, pair.client.registry.nextDirty().?);
+    try std.testing.expect(pair.client.registry.getSendable(first) == null);
     try std.testing.expectEqual(@as(usize, 0), pair.client.pollEvents(&events));
     const direction = @backingInt(Engine.Direction.outbound);
     const reason = @backingInt(Engine.CloseReason.send_failed);

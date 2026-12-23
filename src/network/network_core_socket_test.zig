@@ -146,9 +146,9 @@ test "core native wait honors engine timers and pending lifecycle work" {
     const first = driver.step(&node, std.testing.io, now, .{}, .deadlineOnly(time.optionalMilliseconds(now.millis() +| 100)));
     try std.testing.expect(first.failure == null);
     try std.testing.expect(first.transport.datagrams_sent > 0);
-    try std.testing.expect(!first.transport.backlog);
+    try std.testing.expect(!node.transport.engine.backlog());
     const current = node.last_now;
-    const deadline = node.transport.nextDeadlineNs().?;
+    const deadline = node.transport.engine.nextDeadlineNs().?;
     const deadline_ms = deadline / std.time.ns_per_ms + @intFromBool(deadline % std.time.ns_per_ms != 0);
     try std.testing.expect(deadline_ms <= now.millis() + 80);
     try std.testing.expect(schedule_test_support.wakeupMilliseconds(node.schedule(current, .{}), current.millis()).? <= deadline_ms);
@@ -159,9 +159,9 @@ test "core native wait honors engine timers and pending lifecycle work" {
     try std.testing.expect(node.transport.engine.eventsPending());
     const lifecycle = driver.step(&node, std.testing.io, node.last_now, .{}, .deadlineOnly(time.optionalMilliseconds(node.last_now.millis() +| 100)));
     try std.testing.expect(lifecycle.failure == null);
-    try std.testing.expect(lifecycle.transport.events > 0);
+    try std.testing.expect(lifecycle.transport_events.len > 0);
     const repeated = driver.step(&node, std.testing.io, node.last_now, .{}, .deadlineOnly(time.optionalMilliseconds(node.last_now.millis())));
-    try std.testing.expectEqual(@as(usize, 0), repeated.transport.events);
+    try std.testing.expectEqual(@as(usize, 0), repeated.transport_events.len);
 }
 
 test "core flushes a protocol reply in the turn that wrote it" {
@@ -179,14 +179,14 @@ test "core flushes a protocol reply in the turn that wrote it" {
     var events: [32]Engine.Event = undefined;
     var connected = false;
     for (0..400) |_| {
-        const stepped = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+        const stepped = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         for (events[0..stepped.events]) |event| connected = connected or event == .connected;
         _ = try stepAfter(&node, 1);
         if (connected) break;
     }
     try std.testing.expect(connected);
     for (0..20) |_| {
-        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         _ = try stepAfter(&node, 1);
     }
 
@@ -195,22 +195,22 @@ test "core flushes a protocol reply in the turn that wrote it" {
     var proposal: [256]u8 = undefined;
     const hello = try dialer.initialWrite(&proposal);
     try std.testing.expectEqual(hello.len, try spoke.engine.write(stream, hello, false));
-    const flushed = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
-    try std.testing.expect(flushed.datagrams_sent > 0);
+    const flushed = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).check();
+    try std.testing.expect(flushed.progress.datagrams_sent > 0);
 
     const turn = try stepAfter(&node, 100);
     try std.testing.expect(turn.failure == null);
     try std.testing.expect(turn.transport.datagrams_received > 0);
     try std.testing.expect(turn.transport.datagrams_sent > 0);
-    try std.testing.expect(!turn.transport.backlog);
-    try std.testing.expect(!turn.transport.events_pending);
-    try std.testing.expect(node.transport.nextDeadlineNs().? > node.last_now.nanos());
+    try std.testing.expect(!node.transport.engine.backlog());
+    try std.testing.expect(!node.transport.engine.eventsPending());
+    try std.testing.expect(node.transport.engine.nextDeadlineNs().? > node.last_now.nanos());
 
     // The spoke reads the reply without the node taking another turn.
     var reply: [256]u8 = undefined;
     var received: usize = 0;
     for (0..20) |_| {
-        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(10) });
+        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(10) }).check();
         received += (try spoke.engine.read(stream, reply[received..])).len;
         if (received >= hello.len) break;
     }
@@ -255,10 +255,10 @@ test "core idle turns with pending negotiations are never due for reqresp or neg
     _ = try spoke.dialPeer(std.testing.io, node.transport.localAddress(), node.peerId(), try Now.read(std.testing.io));
     var events: [32]Engine.Event = undefined;
     for (0..40) |_| {
-        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         _ = try stepAfter(&node, 1);
     }
-    try std.testing.expect(node.protocols.router.negotiator.active() > 0);
+    try std.testing.expect(node.protocols.router.negotiator.negotiatingCount() > 0);
     const visits = .{ node.protocols.reqresp.visits, node.protocols.router.negotiator.visits };
     for (0..64) |_| {
         const now = try Now.read(std.testing.io);
@@ -268,5 +268,5 @@ test "core idle turns with pending negotiations are never due for reqresp or neg
     }
     try std.testing.expectEqual(visits[0], node.protocols.reqresp.visits);
     try std.testing.expectEqual(visits[1], node.protocols.router.negotiator.visits);
-    try std.testing.expect(node.protocols.router.negotiator.active() > 0);
+    try std.testing.expect(node.protocols.router.negotiator.negotiatingCount() > 0);
 }

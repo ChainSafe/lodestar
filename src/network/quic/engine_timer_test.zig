@@ -96,7 +96,7 @@ test "engine timer invariants tolerate time passing after scheduling" {
     const scheduled = pair.client.nextDeadlineNs().?;
 
     try std.Io.sleep(std.testing.io, .fromMilliseconds(400), .awake);
-    pair.client.finishFlush(pair.now);
+    pair.client.checkInvariants(pair.now);
     try std.testing.expectEqual(scheduled, pair.client.nextDeadlineNs());
 }
 
@@ -157,7 +157,7 @@ test "engine native path validation timeout preserves the original path and conn
     try std.testing.expect(pair.server.peerId(handles.server) != null);
 }
 
-fn pathValidation(engine: *const Engine, handle: Engine.Handle, address: Engine.Address) !?isize {
+fn pathValidation(engine: *const Engine, handle: Engine.ConnectionHandle, address: Engine.Address) !?isize {
     const binding = @import("binding.zig");
     const conn = engine.registry.slots[handle.index].conn.?;
     for (0..2) |index| {

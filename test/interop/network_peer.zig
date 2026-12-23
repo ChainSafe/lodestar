@@ -28,7 +28,7 @@ pub const Peer = struct {
     protocols: network.Protocols,
     io: std.Io,
     allocator: std.mem.Allocator,
-    conn: ?Engine.Handle = null,
+    conn: ?Engine.ConnectionHandle = null,
     now: network.Now = Now.fromMilliseconds(.{ .mono_ms = 0, .unix_s = 0 }),
     clock_offset: u64 = 0,
     emitted: usize = 0,
@@ -88,12 +88,12 @@ pub const Peer = struct {
         self.steps += 1;
         var events: [32]Engine.Event = undefined;
         var requests: [16]network.reqresp.ReqResp.Event = undefined;
-        const stepped = network.transport_driver.step(&self.transport, self.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+        const stepped = network.transport_test_support.step(&self.transport, self.io, &events, .{ .wait_max = .fromMilliseconds(1) });
         const result = stepped.progress;
         self.now = result.now;
         self.now.monotonic = network.time.milliseconds(self.now.millis() + self.clock_offset);
         if (self.held_since) |since| if (self.now.millis() -| since >= 10_000) return error.FinHoldTimeout;
-        for (events[0..result.events]) |event| switch (event) {
+        for (events[0..stepped.events]) |event| switch (event) {
             .connected => |c| {
                 self.conn = c.conn;
                 _ = self.protocols.gossipsub.peerConnected(&self.transport.engine, c.conn, false, self.now);
@@ -111,7 +111,7 @@ pub const Peer = struct {
         };
         var controls: [16]network.reqresp.ReqResp.Event = undefined;
         var identified: [4]network.identify.Handler.Result = undefined;
-        const counts = self.protocols.process(&self.transport.engine, events[0..result.events], self.now, .{ .application = &requests, .control = &controls, .identify = &identified });
+        const counts = self.protocols.process(&self.transport.engine, events[0..stepped.events], self.now, .{ .application = &requests, .control = &controls, .identify = &identified });
         for (requests[0..counts.application]) |event| try self.requestEvent(&self.protocols.reqresp, event);
         for (controls[0..counts.control]) |event| try self.requestEvent(&self.protocols.control_reqresp, event);
         for (identified[0..counts.identify]) |*completion| switch (completion.outcome) {
@@ -209,17 +209,16 @@ pub const Peer = struct {
                 .ip4 => |a| if (!std.mem.eql(u8, &a.octets, &.{ 127, 0, 0, 1 })) return error.NotLoopback,
                 else => return error.NotLoopback,
             }
-            self.conn = try self.transport.dial(self.io, &target, try network.Now.read(self.io));
+            self.conn = try self.transport.dialPeer(self.io, target.address, target.peer orelse return error.MissingPeerId, try network.Now.read(self.io));
         } else if (std.mem.eql(u8, c.op, "identifyMode") or std.mem.eql(u8, c.op, "enableGossipRequest")) {
-            var active = network.capabilities.withIdentify(try network.capabilities.forFork(.fulu, true, &.{ .v1_2, .v1_1 }));
+            var active = network.capabilities.withIdentify(network.capabilities.forFork(.fulu, true));
             if (std.mem.eql(u8, c.op, "identifyMode")) {
-                active.request = .initEmpty();
+                active.request = .{};
                 for (std.enums.values(network.reqresp.Protocol)) |protocol| if (active.receive.contains(.{ .reqresp = protocol })) {
                     active.request.insert(.{ .reqresp = protocol });
                 };
                 active.request.insert(.identify);
             }
-            try self.protocols.router.validateCapabilities(active);
             self.protocols.router.setCapabilities(active);
             if (std.mem.eql(u8, c.op, "enableGossipRequest")) {
                 const sessions = self.protocols.gossipsub.sessions;
@@ -358,7 +357,7 @@ pub fn main(init: std.process.Init) !void {
             .forks = forks,
             .progress_timeout_ms = 5000,
         },
-        .router = .{ .negotiations_max = 16 },
+        .router = .{ .outbound_max = 16 },
         .gossipsub = .{ .topic_policy = &gossip_topics, .message_id_policy = .{ .phase0_digest = .{ 1, 0, 0, 0 } }, .random_seed = 0x6d2b79f5 },
     };
     const local = try protocols_options.identify.makeLocal(&peer.transport.peerId(), &peer.transport.sockets.localAddresses());

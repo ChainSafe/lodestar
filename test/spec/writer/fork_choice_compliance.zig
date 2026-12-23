@@ -60,24 +60,6 @@ const test_template =
     \\
 ;
 
-const skip_template =
-    \\// Skipped: {s}
-    \\test "{s} fork_choice_compliance {s} {s}" {{
-    \\    return error.SkipZigTest;
-    \\}}
-    \\
-    \\
-;
-
-/// The v1.7.0-beta.5 vector expects no proposer boost at step 119, where pyspec boosts the
-/// block: the consensus-specs reference runner fails it at the same check.
-fn skipReason(fork: ForkSeq, handler: Handler, test_case_name: []const u8) ?[]const u8 {
-    if (fork == .gloas and handler == .block_tree_test and std.mem.eql(u8, test_case_name, "block_tree_test_5_196133628_1")) {
-        return "expects no proposer boost where pyspec boosts";
-    }
-    return null;
-}
-
 pub fn writeHeader(writer: *std.Io.Writer) !void {
     try writer.print(header, .{});
 }
@@ -88,10 +70,6 @@ pub fn writeTest(
     handler: Handler,
     test_case_name: []const u8,
 ) !void {
-    if (skipReason(fork, handler, test_case_name)) |reason| {
-        try writer.print(skip_template, .{ reason, @tagName(fork), @tagName(handler), test_case_name });
-        return;
-    }
     try writer.print(test_template, .{
         @tagName(fork),
         @tagName(handler),

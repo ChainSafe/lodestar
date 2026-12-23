@@ -43,6 +43,7 @@ const config = createBeaconConfig(
     ELECTRA_FORK_EPOCH: 0,
     FULU_FORK_EPOCH: Infinity,
     GLOAS_FORK_EPOCH: Infinity,
+    GAS_LIMIT_SCHEDULE: [],
   },
   new Uint8Array(32)
 );

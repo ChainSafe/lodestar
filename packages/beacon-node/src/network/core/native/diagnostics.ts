@@ -104,6 +104,7 @@ export async function dumpNativePeerScores(network: Network): Promise<PeerScoreS
       ignoreNegativeGossipScore: false,
       score: peer.score + gossipScore,
       lastUpdate: unixTime(peer.scoreAtMs, snapshot),
+      reconnectionCoolDownUntil: 0,
     };
   });
 }

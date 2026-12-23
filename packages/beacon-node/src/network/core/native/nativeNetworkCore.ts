@@ -25,7 +25,7 @@ import {NativePeers, formatNativePeer} from "./peers.js";
 import {NativePeerReports} from "./reports.js";
 import {outgoingNativeRequest, serveNativeRequest} from "./requests.js";
 
-type NativeNetworkInit = Omit<BaseNetworkInit, "metricsRegistry">;
+type NativeNetworkInit = Omit<BaseNetworkInit, "metricsRegistry" | "metadataFile">;
 
 export class NativeNetworkCore implements INetworkCore {
   private intent!: NativeIntent;

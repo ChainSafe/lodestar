@@ -18,6 +18,7 @@
 //! `left`+`right`+`cache` collapse into one u64 (`payload`). Branch
 //! navigation reads exactly two columns per visit (state + payload).
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
@@ -746,17 +747,12 @@ pub const Pool = struct {
     }
 
     pub fn unref(self: *Pool, node_id: Id) void {
-        var stack: [max_depth]Id = undefined;
+        var stack: BoundedArray(Id, max_depth) = .{};
         var current: ?Id = node_id;
-        var sp: Depth = 0;
 
         while (true) {
             const id = current orelse {
-                if (sp == 0) {
-                    break;
-                }
-                sp -= 1;
-                current = stack[sp];
+                current = stack.pop() orelse break;
                 continue;
             };
 
@@ -795,8 +791,7 @@ pub const Pool = struct {
             switch (k) {
                 .branch => {
                     const c = self.nodes.items(.payload)[@backingInt(id)];
-                    stack[sp] = unpackRight(c);
-                    sp += 1;
+                    stack.push(unpackRight(c));
                     current = unpackLeft(c);
                 },
                 .chunked_leaf => {
@@ -969,10 +964,8 @@ pub const Id = enum(u32) {
     // traversal bounds instead of panicking; `getRoot` then hashes serially what the walk did not
     // reach, or panics on an invalid tree.
     fn computeLazyChunkedLeafRoots(node_id: Id, pool: *Pool, io: std.Io) std.Io.Cancelable!void {
-        var batch: [lazy_chunked_leaves_per_batch]Id = undefined;
-        var batch_len: usize = 0;
-        var pending_rights: [max_depth]Id = undefined;
-        var depth: usize = 0;
+        var batch: BoundedArray(Id, lazy_chunked_leaves_per_batch) = .{};
+        var pending_rights: BoundedArray(Id, max_depth) = .{};
         var current = node_id;
 
         var remaining_visits = 2 * @as(u64, pool.nodes.len) + 1;
@@ -982,28 +975,24 @@ pub const Id = enum(u32) {
             const idx = @backingInt(current);
             switch (states[idx].kind()) {
                 .branch => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
-                    if (depth == max_depth) break;
+                    if (pending_rights.full()) break;
                     const children = pool.nodes.items(.payload)[idx];
-                    pending_rights[depth] = unpackRight(children);
-                    depth += 1;
+                    pending_rights.push(unpackRight(children));
                     current = unpackLeft(children);
                     continue;
                 },
                 .chunked_leaf => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
-                    batch[batch_len] = current;
-                    batch_len += 1;
-                    if (batch_len == batch.len) {
-                        try computeDistinctChunkedLeafRoots(pool, io, &batch);
-                        batch_len = 0;
+                    batch.push(current);
+                    if (batch.full()) {
+                        try computeDistinctChunkedLeafRoots(pool, io, batch.slice());
+                        batch.clear();
                     }
                 },
                 .zero, .leaf, .container_struct, .free => {},
             }
-            if (depth == 0) break;
-            depth -= 1;
-            current = pending_rights[depth];
+            current = pending_rights.pop() orelse break;
         }
-        try computeDistinctChunkedLeafRoots(pool, io, batch[0..batch_len]);
+        try computeDistinctChunkedLeafRoots(pool, io, batch.slice());
     }
 
     // `computeChunkedLeafRoots` for ids that may repeat: a lazy leaf shared by two parents is

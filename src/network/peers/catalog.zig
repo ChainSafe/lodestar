@@ -2,7 +2,7 @@ const std = @import("std");
 const t = @import("types.zig");
 const custody = @import("custody.zig");
 const reputation = @import("reputation.zig");
-const lists = @import("../index_list.zig");
+const lists = @import("index_list");
 const enr = @import("enr.zig");
 const identity_index = @import("identity_index.zig");
 const dial_history = @import("dial_history.zig");
@@ -70,7 +70,7 @@ pub const Catalog = struct {
         occupied: bool = false,
         identity: t.PeerId = undefined,
         node_id: ?[32]u8 = null,
-        connection: ?t.Handle = null,
+        connection: ?t.ConnectionHandle = null,
         closing_reason: ?t.DisconnectReason = null,
         /// The connection held a relevant Status when its close was scheduled, which clears it.
         closing_relevant: bool = false,
@@ -90,10 +90,10 @@ pub const Catalog = struct {
         reputation: reputation.State = .{},
         published: bool = false,
         pending_update: bool = false,
-        pending_close: ?struct { connection: t.Handle, reason: t.DisconnectReason } = null,
+        pending_close: ?struct { connection: t.ConnectionHandle, reason: t.DisconnectReason } = null,
     };
     pub const Admission = union(enum) {
-        admitted: struct { peer: t.PeerRef, displaced: ?t.Handle = null, fresh: bool },
+        admitted: struct { peer: t.PeerRef, displaced: ?t.ConnectionHandle = null, fresh: bool },
         duplicate,
         pending,
         banned,
@@ -141,7 +141,7 @@ pub const Catalog = struct {
     history: dial_history.History,
     remembered: remembered.Memory,
     established: []?u16,
-    free: lists.List = .{},
+    free: lists.LinkedList(Row, .free_link) = .{},
     connected_count: u16 = 0,
     direct_count: u16 = 0,
     intents_dirty: bool = true,
@@ -210,7 +210,7 @@ pub const Catalog = struct {
             .events = .{ .bit_length = rows.len, .masks = event_masks.ptr },
             .event_masks = event_masks,
         };
-        for (0..rows.len) |index| result.free.append(rows, "free_link", @intCast(index));
+        for (0..rows.len) |index| result.free.append(rows, @intCast(index));
         return result;
     }
 
@@ -352,7 +352,7 @@ pub const Catalog = struct {
         return .{ .index = index, .generation = self.rows[index].generation };
     }
 
-    pub fn findConnection(self: *const Catalog, conn: t.Handle) ?t.PeerRef {
+    pub fn findConnection(self: *const Catalog, conn: t.ConnectionHandle) ?t.PeerRef {
         if (conn.index >= self.by_connection.len) return null;
         const index = self.by_connection[conn.index] orelse return null;
         const row = &self.rows[index];
@@ -370,7 +370,7 @@ pub const Catalog = struct {
         return &self.rows[ref.index];
     }
 
-    fn connectedRow(self: *Catalog, ref: t.PeerRef, conn: t.Handle) ?*Row {
+    fn connectedRow(self: *Catalog, ref: t.PeerRef, conn: t.ConnectionHandle) ?*Row {
         const row = self.rowFor(ref) orelse return null;
         const current = row.connection orelse return null;
         return if (std.meta.eql(current, conn)) self.edit(ref) else null;
@@ -424,7 +424,7 @@ pub const Catalog = struct {
         self: *Catalog,
         identity: *const t.PeerId,
         local: *const t.PeerId,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         options: *const AdmissionOptions,
     ) Admission {
         std.debug.assert(conn.index < self.by_connection.len);
@@ -437,7 +437,7 @@ pub const Catalog = struct {
             if (options.now_ms < current_reputation.goodbye_until_ms or
                 (options.direction == .inbound and !row.direct and options.now_ms < current_reputation.redial_until_ms)) return .cooldown;
             if (row.pending_close != null) return .pending;
-            var displaced: ?t.Handle = null;
+            var displaced: ?t.ConnectionHandle = null;
             if (row.connection) |current| {
                 const local_smaller = std.mem.order(u8, &local.bytes, &identity.bytes) == .lt;
                 const preferred: t.Direction = if (local_smaller)
@@ -511,7 +511,7 @@ pub const Catalog = struct {
 
     fn allocate(self: *Catalog, identity: *const t.PeerId) ?t.PeerRef {
         for (0..self.rows.len) |_| {
-            const index = self.free.pop(self.rows, "free_link") orelse return null;
+            const index = self.free.pop(self.rows) orelse return null;
             const row = &self.rows[index];
             if (row.generation == std.math.maxInt(u64)) continue;
             row.* = .{ .occupied = true, .generation = row.generation + 1, .identity = identity.* };
@@ -566,7 +566,7 @@ pub const Catalog = struct {
         }
         assert(!self.events.isSet(peer.index));
         row.* = .{ .generation = row.generation };
-        self.free.prepend(self.rows, "free_link", peer.index);
+        self.free.prepend(self.rows, peer.index);
     }
 
     fn promote(self: *Catalog, peer: t.PeerRef, direction: t.Direction, now_ms: u64) bool {
@@ -607,7 +607,7 @@ pub const Catalog = struct {
         return victim;
     }
 
-    fn connect(row: *Row, conn: t.Handle, options: *const AdmissionOptions) void {
+    fn connect(row: *Row, conn: t.ConnectionHandle, options: *const AdmissionOptions) void {
         std.log.scoped(.network_peers).debug("peer_admitted peer={f} connection={d}:{d} direction={s}", .{ logging.peer(&row.identity), conn.index, conn.generation, @tagName(options.direction) });
         row.identify = null;
         row.custody_work = null;
@@ -673,7 +673,7 @@ pub const Catalog = struct {
     pub fn disconnect(
         self: *Catalog,
         ref: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         reason: t.DisconnectReason,
         evidence: CloseEvidence,
         now: Now,
@@ -742,7 +742,7 @@ pub const Catalog = struct {
     /// Clears the connection-failure evidence of the endpoint the connection was dialed to. Control
     /// calls it once the connection completed a valid relevant Status and a valid Metadata exchange:
     /// a QUIC handshake alone does not show the endpoint serves the peer.
-    pub fn clearDialFailures(self: *Catalog, ref: t.PeerRef, conn: t.Handle) void {
+    pub fn clearDialFailures(self: *Catalog, ref: t.PeerRef, conn: t.ConnectionHandle) void {
         const row = self.connectedRow(ref, conn) orelse return;
         const endpoint = row.dialed orelse return;
         self.history.clearFailures(self.history.endpointKey(&row.identity, endpoint));
@@ -793,7 +793,7 @@ pub const Catalog = struct {
     /// Clears the health evidence of the endpoint the connection was dialed to. Control calls it once
     /// a probe started after the Status and Metadata exchange succeeded, so a peer that answers that
     /// exchange and then stops answering keeps its strikes across reconnects.
-    pub fn clearHealthStrikes(self: *Catalog, ref: t.PeerRef, conn: t.Handle) void {
+    pub fn clearHealthStrikes(self: *Catalog, ref: t.PeerRef, conn: t.ConnectionHandle) void {
         const row = self.connectedRow(ref, conn) orelse return;
         self.history.clearHealth(self.history.endpointKey(&row.identity, row.dialed orelse return));
     }
@@ -801,7 +801,7 @@ pub const Catalog = struct {
     pub fn markUnavailable(
         self: *Catalog,
         ref: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         reason: t.DisconnectReason,
     ) bool {
         const row = self.connectedRow(ref, conn) orelse return false;
@@ -815,7 +815,7 @@ pub const Catalog = struct {
         return true;
     }
 
-    pub fn invalidateStatus(self: *Catalog, ref: t.PeerRef, conn: t.Handle) bool {
+    pub fn invalidateStatus(self: *Catalog, ref: t.PeerRef, conn: t.ConnectionHandle) bool {
         const row = self.connectedRow(ref, conn) orelse return false;
         if (row.closing_reason != null) return false;
         if (row.status == null and row.custody_work == null) return true;
@@ -831,7 +831,7 @@ pub const Catalog = struct {
     pub fn updateStatus(
         self: *Catalog,
         ref: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         status: *const t.Status,
         now_ms: u64,
     ) bool {
@@ -846,7 +846,7 @@ pub const Catalog = struct {
         return true;
     }
 
-    pub fn updateIdentify(self: *Catalog, ref: t.PeerRef, conn: t.Handle, metadata: *const identify_mod.Metadata) bool {
+    pub fn updateIdentify(self: *Catalog, ref: t.PeerRef, conn: t.ConnectionHandle, metadata: *const identify_mod.Metadata) bool {
         const row = self.connectedRow(ref, conn) orelse return false;
         if (row.closing_reason != null) return false;
         row.identify = metadata.*;
@@ -857,7 +857,7 @@ pub const Catalog = struct {
     }
 
     /// Apply a validated, normalized transport endpoint. Close on SourceCapacity without a peer penalty.
-    pub fn updateEndpoint(self: *Catalog, ref: t.PeerRef, conn: t.Handle, endpoint: *const t.Address) error{SourceCapacity}!bool {
+    pub fn updateEndpoint(self: *Catalog, ref: t.PeerRef, conn: t.ConnectionHandle, endpoint: *const t.Address) error{SourceCapacity}!bool {
         const row = self.connectedRow(ref, conn) orelse return false;
         if (row.closing_reason != null) return false;
         if (row.endpoint.eql(endpoint.*)) return true;
@@ -872,7 +872,7 @@ pub const Catalog = struct {
     pub fn updateMetadata(
         self: *Catalog,
         ref: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         metadata: *const t.Metadata,
         now_ms: u64,
     ) bool {
@@ -935,7 +935,7 @@ pub const Catalog = struct {
     pub fn cooldown(
         self: *Catalog,
         ref: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         now_ms: u64,
         duration_ms: u64,
     ) bool {
@@ -953,7 +953,7 @@ pub const Catalog = struct {
     pub fn deferRedial(
         self: *Catalog,
         ref: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         now_ms: u64,
         duration_ms: u64,
     ) bool {

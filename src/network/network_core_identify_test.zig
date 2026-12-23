@@ -7,7 +7,7 @@ const time = @import("time.zig");
 const network_core_test_support = @import("network_core_test_support.zig");
 
 /// Bidirectional streams the client opened on the connection.
-fn clientStreams(setup: *Setup, conn: Engine.Handle) u64 {
+fn clientStreams(setup: *Setup, conn: Engine.ConnectionHandle) u64 {
     return setup.pair.client.registry.slots[conn.index].table.next_local_id / 4;
 }
 
@@ -43,8 +43,8 @@ test "identify remote refusal completes generation without losing accepted Statu
     try setup.initOwnersWithOptions(&.{}, options);
     defer setup.deinit();
     var active = setup.server.protocols.router.capabilities();
-    const only_identify = caps.withIdentify(.{ .receive = .initEmpty(), .request = .initEmpty() });
-    active.receive.bits &= ~only_identify.receive.bits;
+    const only_identify = caps.withIdentify(.{ .receive = .{}, .request = .{} });
+    active.receive.bits = active.receive.bits.differenceWith(only_identify.receive.bits);
     setup.server.protocols.router.setCapabilities(active);
     _ = try setup.pair.dial();
     for (0..100) |_| try setup.step(0);

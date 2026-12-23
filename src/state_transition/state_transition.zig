@@ -32,6 +32,7 @@ const upgradeStateToElectra = @import("slot/upgrade_state_to_electra.zig").upgra
 const upgradeStateToFulu = @import("slot/upgrade_state_to_fulu.zig").upgradeStateToFulu;
 const upgradeStateToGloas = @import("slot/upgrade_state_to_gloas.zig").upgradeStateToGloas;
 const upgradeStateToHeze = @import("slot/upgrade_state_to_heze.zig").upgradeStateToHeze;
+const upgradeStateToIzar = @import("slot/upgrade_state_to_izar.zig").upgradeStateToIzar;
 
 pub const ExecutionPayloadStatus = enum(u8) {
     invalid,
@@ -108,6 +109,7 @@ pub fn processSlots(
                         config,
                         epoch_cache,
                         state.castToFork(f),
+                        &cached_state.pq_registration_positions,
                         &epoch_transition_cache,
                         diag,
                     );
@@ -181,6 +183,13 @@ pub fn processSlots(
                 const gloas_state = try state.tryCastToFork(.gloas);
                 const upgraded = try upgradeStateToHeze(config, gloas_state);
                 state.* = .{ .heze = upgraded.inner };
+            }
+
+            if (state_epoch == config.chain.IZAR_FORK_EPOCH) {
+                step = "upgradeStateToIzar";
+                const heze_state = try state.tryCastToFork(.heze);
+                const upgraded = try upgradeStateToIzar(config, heze_state);
+                state.* = .{ .izar = upgraded.inner };
             }
 
             step = "finalProcessEpoch";
@@ -309,6 +318,7 @@ pub fn stateTransition(
                             post_state.castToFork(f),
                             &post_cached_state.proposer_rewards,
                             &post_cached_state.slashings_cache,
+                            &post_cached_state.pq_registration_positions,
                             bt,
                             block.castToFork(bt, f),
                             opts.block_external_data,

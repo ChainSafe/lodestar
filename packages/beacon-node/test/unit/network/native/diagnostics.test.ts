@@ -59,7 +59,15 @@ function fixture() {
 it("exposes native score components, real timestamps, IPs and empty mesh subscriptions", async () => {
   const {runtime, peerId} = fixture();
   expect(await dumpNativePeerScores(runtime)).toEqual([
-    {peerId, lodestarScore: -2, gossipScore: -5, ignoreNegativeGossipScore: false, score: -7, lastUpdate: 999000},
+    {
+      peerId,
+      lodestarScore: -2,
+      gossipScore: -5,
+      ignoreNegativeGossipScore: false,
+      score: -7,
+      lastUpdate: 999000,
+      reconnectionCoolDownUntil: 0,
+    },
   ]);
   expect(runtime.getGossipDiagnostics).not.toHaveBeenCalled();
   const gossip = await dumpNativeGossipScores(runtime);
