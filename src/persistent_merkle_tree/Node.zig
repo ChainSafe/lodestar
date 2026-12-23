@@ -966,10 +966,9 @@ pub const Id = enum(u32) {
     }
 
     // Hashes the lazy chunked leaves and struct containers reachable through lazy branches of
-    // `node_id`. No branch root
-    // is cached, so a shared lazy subtree is revisited once per path. The walk stops at `getRoot`'s
-    // traversal bounds instead of panicking; `getRoot` then hashes serially what the walk did not
-    // reach, or panics on an invalid tree.
+    // `node_id`. No branch root is cached, so a shared lazy subtree is revisited once per path. The
+    // walk stops at `getRoot`'s traversal bounds instead of panicking; `getRoot` then hashes
+    // serially what the walk did not reach, or panics on an invalid tree.
     fn computeLazyChunkedLeafRoots(node_id: Id, pool: *Pool, io: std.Io) std.Io.Cancelable!void {
         var batch: BoundedArray(Id, lazy_chunked_leaves_per_batch) = .{};
         var pending_rights: BoundedArray(Id, max_depth) = .{};

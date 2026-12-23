@@ -416,6 +416,10 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             if (self.store.hasBlock(root)) return;
 
             try self.checkDataAvailability(step, block, root);
+            // EIP-8560 is enforced on block import, outside the store
+            if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
+                if (block.castToFork(.full, fork).body().inner.attester_slashings.items.len > 0) return error.AttesterSlashingsDisabled;
+            }
             try self.store.validateBlock(block, root);
             const execution_status = try self.executionStatus(block);
             const parent_state = self.block_states.get(block.parentRoot().*) orelse return error.UnknownParent;
