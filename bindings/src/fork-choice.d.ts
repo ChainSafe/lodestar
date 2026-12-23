@@ -234,6 +234,11 @@ export declare class ForkChoice {
    * build on when the head is reorged out, otherwise the reason it is kept
    */
   getProposerHead(headNode: number, slot: number, msIntoSlot: number): number | KeepHeadReason;
+  /**
+   * Read-only prediction of `get_proposer_head` before the slot ends, projecting queued votes with
+   * `slot < head.slot + 1` onto `is_head_weak` and `is_parent_strong` without mutating the store
+   */
+  predictProposerHead(headNode: number, currentSlot: number, msIntoSlot: number): number | KeepHeadReason;
   isHeadWeak(blockIndex: number): boolean;
   /** Spec `is_parent_strong` for the parent of the block */
   isParentStrong(blockIndex: number): boolean;

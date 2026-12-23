@@ -219,7 +219,7 @@ export class PrepareNextSlotScheduler {
         //    last-block-of-epoch and build slot 0 on the strong parent (epoch-boundary reorg),
         //    so we should dial the strong parent through the boundary instead of the weak head.
         if (feeRecipient || isEpochTransition) {
-          const proposerHead = this.chain.predictProposerHead();
+          const proposerHead = this.chain.predictProposerHead(prepareSlot);
           const {slot: proposerHeadSlot, blockRoot: proposerHeadRoot} = proposerHead;
 
           // If we predict a reorg, we build the epoch transition on the proposer head (parent) instead
@@ -643,7 +643,8 @@ export class PrepareNextSlotScheduler {
       return;
     }
     const isEpochTransition = computeEpochAtSlot(prepareSlot) > computeEpochAtSlot(prepareSlot - 1);
-    const proposerHead = feeRecipient !== undefined || isEpochTransition ? this.chain.predictProposerHead() : headBlock;
+    const proposerHead =
+      feeRecipient !== undefined || isEpochTransition ? this.chain.predictProposerHead(prepareSlot) : headBlock;
     const head = proposerHead.blockRoot !== headBlock.blockRoot ? proposerHead : headBlock;
 
     const buildOnFull = isForkPostGloas(fork) ? this.chain.forkChoice.shouldBuildOnFull(head, prepareSlot) : null;

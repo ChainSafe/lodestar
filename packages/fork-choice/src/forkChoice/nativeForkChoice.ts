@@ -362,16 +362,49 @@ export class NativeForkChoice implements IForkChoice {
 
   /** The proposer head of the next slot, as `ForkChoice.predictProposerHead` */
   predictProposerHead(headBlock: ProtoBlock, msFromSlot: number, currentSlot: Slot): ProtoBlock {
-    const result = this.shouldOverrideForkChoiceUpdate(headBlock, msFromSlot, currentSlot);
-    if (!result.shouldOverrideFcu) {
+    if (!this.opts?.proposerBoostReorg) {
+      return headBlock;
+    }
+
+    const headNode = this.getNodeId(headBlock.blockRoot, headBlock.payloadStatus);
+    if (headNode === undefined) {
+      return headBlock;
+    }
+    if (this.parentNodes[Math.floor(headNode / NODES_PER_BLOCK)] === undefined) {
+      return headBlock;
+    }
+
+    let decision: number | KeepHeadReason;
+    try {
+      decision = this.store.predictProposerHead(headNode, currentSlot, Math.max(0, Math.floor(msFromSlot)));
+    } catch (e) {
+      if (!(e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.BEACON_STATE_ERROR)) throw e;
+      this.logger?.warn(
+        "Proposer reorg prediction skipped, head state not available",
+        {slot: currentSlot, head: headBlock.blockRoot},
+        e
+      );
+      return headBlock;
+    }
+    if (typeof decision === "string") {
+      this.logger?.verbose("Current head is strong. Predicting next block to be built on head", {
+        slot: currentSlot,
+        head: headBlock.blockRoot,
+        reason: KEEP_HEAD_REASONS[decision],
+      });
+      return headBlock;
+    }
+
+    const parentBlock = this.nodes[decision];
+    if (parentBlock === undefined) {
       return headBlock;
     }
     this.logger?.verbose("Current head is weak. Predicting next block to be built on parent of head.", {
       slot: currentSlot,
-      proposerHead: result.parentBlock.blockRoot,
+      proposerHead: parentBlock.blockRoot,
       weakHead: headBlock.blockRoot,
     });
-    return result.parentBlock;
+    return parentBlock;
   }
 
   /** The block-only conditions of `get_proposer_head`, null when they allow a reorg */

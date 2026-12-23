@@ -26,6 +26,7 @@ export {
   EpochDifference,
   type IForkChoice,
   NotReorgedReason,
+  ProposerHeadPredictionResult,
   type PtcQuorumEvent,
 } from "./forkChoice/interface.js";
 export {NativeForkChoice, type NativeForkChoiceAnchor} from "./forkChoice/nativeForkChoice.js";

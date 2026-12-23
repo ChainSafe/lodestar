@@ -81,13 +81,14 @@ describe("NativeForkChoice shouldOverrideForkChoiceUpdate", () => {
     return {forkChoice, parent, head};
   }
 
-  it("overrides a late head and predicts its parent as the next proposer head", () => {
+  it("overrides a late head in shouldOverrideForkChoiceUpdate while predictProposerHead requires projected parent support", () => {
     const {forkChoice, parent, head} = chain(true, lateMs);
     expect(forkChoice.shouldOverrideForkChoiceUpdate(head, lateMs, head.slot)).toEqual({
       shouldOverrideFcu: true,
       parentBlock: expect.objectContaining({blockRoot: parent.blockRoot}),
     });
-    expect(forkChoice.predictProposerHead(head, lateMs, head.slot).blockRoot).toBe(parent.blockRoot);
+    // Without parent votes, projected parent weight is 0 (<= 160%), so predictProposerHead keeps head.
+    expect(forkChoice.predictProposerHead(head, lateMs, head.slot).blockRoot).toBe(head.blockRoot);
   });
 
   it("keeps a timely head", () => {
