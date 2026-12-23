@@ -31,7 +31,7 @@ async function fixture(close: () => Promise<void>, config = createBeaconConfig(d
   const chain = {...getMockedBeaconChain(), clock, config, getStatus: vi.fn(() => ssz.fulu.Status.defaultValue())};
   const events = new NetworkEventBus();
   const aggregatorTracker = new AggregatorTracker();
-  const publishGossip = vi.fn(async () => 0);
+  const publishGossip = vi.fn<INetworkCore["publishGossip"]>().mockResolvedValue(0);
   const updateStatus = vi.fn<INetworkCore["updateStatus"]>().mockResolvedValue(undefined);
   const setTargetGroupCount = vi.fn<INetworkCore["setTargetGroupCount"]>().mockResolvedValue(undefined);
   const core = {close, publishGossip, updateStatus, setTargetGroupCount} as unknown as INetworkCore;
@@ -196,7 +196,14 @@ describe("network publication completion", () => {
       );
       const {network, clock, publishGossip} = await fixture(async () => {}, config);
       clock.setSlot(3 * SLOTS_PER_EPOCH);
-      const publications = Array.from({length: 6}, () => defer<number>());
+      // At epoch 3, Capella expires two epochs after Deneb and Heze enters the two-epoch lookahead.
+      const expectedTopics = [1, 2, 3, 4, 5].map((epoch) =>
+        stringifyGossipTopic(config, {
+          type: GossipType.bls_to_execution_change,
+          boundary: config.getForkBoundaryAtEpoch(epoch),
+        })
+      );
+      const publications = expectedTopics.map(() => defer<number>());
       for (const publication of publications) publishGossip.mockReturnValueOnce(publication.promise);
       const finished = vi.fn();
       const published = network.publishBlsToExecutionChange(ssz.capella.SignedBLSToExecutionChange.defaultValue());
@@ -205,10 +212,10 @@ describe("network publication completion", () => {
         if (firstFails) publications[0].reject(new Error("first fork refused"));
         else publications[0].resolve(3);
         await yieldToIO();
-        expect(publishGossip).toHaveBeenCalledTimes(6);
+        expect(publishGossip.mock.calls.map(([topic]) => topic)).toEqual(expectedTopics);
         expect(finished).not.toHaveBeenCalled();
-        for (const index of [4, 2, 5, 3]) {
-          if (index === 5 && !lastFails) publications[index].resolve(4);
+        for (const index of [3, 4, 2]) {
+          if (index === 4 && !lastFails) publications[index].resolve(4);
           else publications[index].reject(new Error(`fork ${index} refused`));
           await yieldToIO();
           expect(finished, `publication 1 is still pending after settling ${index}`).not.toHaveBeenCalled();
