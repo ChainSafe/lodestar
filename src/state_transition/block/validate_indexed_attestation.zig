@@ -8,11 +8,8 @@ const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getIndexedAttestationSignatureSet = @import("../signature_sets/indexed_attestation.zig").getIndexedAttestationSignatureSet;
-const c = @import("constants");
-const types = @import("consensus_types");
+const getAttestationDataSigningRoot = @import("../signature_sets/indexed_attestation.zig").getAttestationDataSigningRoot;
 const pq = @import("../utils/pq.zig");
-const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
-const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 
 pub fn validateIndexedAttestation(
     comptime fork: ForkSeq,
@@ -59,9 +56,8 @@ pub fn validateIndexedAttestation(
             try Diagnostics.fail(diag, invalid, field ++ ".signature indices={d} signatures={d}", .{ indices.len, signatures.len });
         }
         if (!verify_signature) return;
-        const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_ATTESTER, computeStartSlotAtEpoch(indexed_attestation.data.target.epoch));
         var signing_root: [32]u8 = undefined;
-        try computeSigningRoot(types.phase0.AttestationData, &indexed_attestation.data, domain, &signing_root);
+        try getAttestationDataSigningRoot(config, epoch_cache.epoch, &indexed_attestation.data, &signing_root);
         // The keys come from the state, as an attester slashing can name exited validators and the shared cache holds the
         // key of the branches where a validator is active
         var validators = try state.validators();
