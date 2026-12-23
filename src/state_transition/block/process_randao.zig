@@ -73,7 +73,7 @@ fn processVrfRandao(
     var validators = try state.validators();
     var proposer = try validators.getReadonly(@intCast(proposer_idx));
     var vrf_root: pq.VrfValue = undefined;
-    try proposer.getValue(undefined, "vrf_root", &vrf_root);
+    try proposer.getValue("vrf_root", &vrf_root);
     const slot = try state.slot();
     if (!pq.isValidVrfProof(&vrf_root, slot, proof)) try Diagnostics.fail(
         diag,

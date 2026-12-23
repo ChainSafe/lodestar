@@ -18,22 +18,6 @@ export const knownIssues = [
     issue: "https://github.com/OffchainLabs/prysm/issues/17681",
   },
   {
-    client: "lighthouse",
-    failure:
-      /^payloads not built on after the first epoch: \d+ \(lighthouse bn \+ lodestar vc\)(?:, \d+ \(lighthouse bn \+ lodestar vc\))*$/,
-    // the columns came too late for the payload timeliness committee, each payload needs its own vote, a payload lost
-    // for another reason fails
-    evidence: [
-      "bn3-lodestar.log",
-      (log, failure) =>
-        [...failure.matchAll(/(\d+) \(lighthouse bn \+ lodestar vc\)/g)].every(([, slot]) =>
-          new RegExp(`Produced payload attestation data .*blockSlot=${slot}, payloadPresent=true, blobDataAvailable=false`).test(log)
-        ),
-    ],
-    note: "the lighthouse bn recomputes the cell proofs of a self-built payload before it publishes the data columns, they can arrive after the payload timeliness deadline",
-    issue: "https://github.com/sigp/lighthouse/issues/10853",
-  },
-  {
     client: "nimbus",
     // the second finality wait of the gloas scenario, with the payloads of the nimbus bn paying 0x0
     failure: /^finalized epoch \d+ after 600s, wanted 5 /,

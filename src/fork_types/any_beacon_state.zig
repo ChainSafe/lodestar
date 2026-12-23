@@ -458,7 +458,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn previousJustifiedCheckpoint(self: *AnyBeaconState, out: *ct.phase0.Checkpoint.Type) !void {
         return switch (self.*) {
-            inline else => |state| try state.getValue(undefined, "previous_justified_checkpoint", out),
+            inline else => |state| try state.getValue("previous_justified_checkpoint", out),
         };
     }
 
@@ -470,7 +470,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn currentJustifiedCheckpoint(self: *AnyBeaconState, out: *ct.phase0.Checkpoint.Type) !void {
         return switch (self.*) {
-            inline else => |state| try state.getValue(undefined, "current_justified_checkpoint", out),
+            inline else => |state| try state.getValue("current_justified_checkpoint", out),
         };
     }
 
@@ -482,7 +482,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn finalizedCheckpoint(self: *AnyBeaconState, out: *ct.phase0.Checkpoint.Type) !void {
         return switch (self.*) {
-            inline else => |state| try state.getValue(undefined, "finalized_checkpoint", out),
+            inline else => |state| try state.getValue("finalized_checkpoint", out),
         };
     }
 
@@ -538,23 +538,23 @@ pub const AnyBeaconState = union(ForkSeq) {
             .phase0, .altair, .gloas, .heze, .izar => error.InvalidAtFork,
             .bellatrix => |state| {
                 out.* = .{ .bellatrix = ct.bellatrix.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.bellatrix);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.bellatrix);
             },
             .capella => |state| {
                 out.* = .{ .capella = ct.capella.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.capella);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.capella);
             },
             .deneb => |state| {
                 out.* = .{ .deneb = ct.deneb.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.deneb);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.deneb);
             },
             .electra => |state| {
                 out.* = .{ .deneb = ct.deneb.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.deneb);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.deneb);
             },
             .fulu => |state| {
                 out.* = .{ .deneb = ct.deneb.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.deneb);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.deneb);
             },
         };
     }

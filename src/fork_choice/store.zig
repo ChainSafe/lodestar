@@ -344,9 +344,10 @@ pub const AnchorAncestor = struct {
     slot: Slot,
 };
 
-/// The finalized block, the justified block and the anchor's parent, plus the checkpoint
-/// block and the block before it for the anchor's epoch and the previous epoch.
-pub const MAX_ANCHOR_ANCESTORS = 7;
+/// The finalized block, the justified block and every block from the previous dependent root of
+/// the earliest checkpoint the chain can finalize next, at most 3 epochs before the anchor state's
+/// epoch, to the anchor's parent: at most 6 epochs of blocks.
+pub const MAX_ANCHOR_ANCESTORS = 6 * preset.SLOTS_PER_EPOCH + 2;
 
 /// Balances of the justified checkpoint state (spec `store.checkpoint_states[store.justified_checkpoint]`).
 /// Owned by the store once returned from `StateProvider`.
@@ -1269,7 +1270,7 @@ pub const Store = struct {
                     }
                     if (message.positions.count() == 0) continue;
                     message.block = self.blockIndex(data.beacon_block_root).?;
-                    out.push(message);
+                    out.appendAssumeCapacity(message);
                 }
             },
             else => unreachable,

@@ -85,7 +85,6 @@
     "@multiformats/multiaddr": "^13.0.1",
     "deepmerge": "^4.3.1",
     "ethereum-cryptography": "^2.2.1",
-    "ethers": "^6.7.0",
     "find-up": "^6.3.0",
     "inquirer": "^9.1.5",
     "js-yaml": "^4.1.0",

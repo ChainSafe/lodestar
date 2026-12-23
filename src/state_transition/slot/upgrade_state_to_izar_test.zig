@@ -315,7 +315,7 @@ test "Izar upgrade gives validators and builders with a finalized PQ registratio
     const state = fixture.cached.state.castToFork(.izar);
 
     var fork = ct.izar.Fork.default_value;
-    try state.inner.getValue(std.testing.allocator, "fork", &fork);
+    try state.inner.getValue("fork", &fork);
     try std.testing.expectEqualSlices(u8, &fixture.config.chain.HEZE_FORK_VERSION, &fork.previous_version);
     try std.testing.expectEqualSlices(u8, &fixture.config.chain.IZAR_FORK_VERSION, &fork.current_version);
     try std.testing.expectEqual(upgrade_epoch, fork.epoch);
@@ -715,7 +715,7 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
     // The epoch transition moves the committees of the last Heze epoch to the front of the window
     const heze_window = try std.testing.allocator.create(ct.heze.PtcWindow.Type);
     defer std.testing.allocator.destroy(heze_window);
-    try cached.state.castToFork(.heze).inner.getValue(std.testing.allocator, "ptc_window", heze_window);
+    try cached.state.castToFork(.heze).inner.getValue("ptc_window", heze_window);
     const previous_committees = heze_window[preset.SLOTS_PER_EPOCH..][0..preset.SLOTS_PER_EPOCH];
     // All but the slashed, the exited, the pending source and the unactivated validator
     try std.testing.expectEqual(validator_count - 4, epoch_cache.getActiveIndicesAtEpoch(upgrade_epoch).?.len);
@@ -753,7 +753,7 @@ test "Izar upgrade computes the duties of the upgrade epoch and the next for the
 
     const window = try std.testing.allocator.create(ct.izar.PtcWindow.Type);
     defer std.testing.allocator.destroy(window);
-    try state.inner.getValue(std.testing.allocator, "ptc_window", window);
+    try state.inner.getValue("ptc_window", window);
     for (previous_committees, window[0..preset.SLOTS_PER_EPOCH]) |expected, actual| {
         try std.testing.expectEqualSlices(u64, expected[0..preset.PTC_SIZE_IZAR], &actual);
     }

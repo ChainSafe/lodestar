@@ -576,7 +576,7 @@ fn resetPtcWindow(
     // PTC_SIZE_IZAR members are those that the selection draws for the smaller committee
     const previous = try allocator.create(ct.heze.PtcWindow.Type);
     defer allocator.destroy(previous);
-    try heze_state.inner.getValue(allocator, "ptc_window", previous);
+    try heze_state.inner.getValue("ptc_window", previous);
     for (window[0..preset.SLOTS_PER_EPOCH], previous[0..preset.SLOTS_PER_EPOCH]) |*committee, *previous_committee| {
         committee.* = previous_committee[0..preset.PTC_SIZE_IZAR].*;
     }
