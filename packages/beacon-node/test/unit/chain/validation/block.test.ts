@@ -153,6 +153,30 @@ describe("gossip block validation", () => {
       );
     });
 
+    it("ignores a repeat proposal containing an attester slashing", async () => {
+      chain.opts.rejectAttesterSlashings = true;
+      const forkTypes = gloasConfig.getForkTypes(clockSlot);
+      const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      signedBlock.message.proposerIndex = proposerIndex;
+      const blockRoot = toRootHex(forkTypes.BeaconBlock.hashTreeRoot(signedBlock.message));
+      chain.seenBlockProposers.observeBlockRoot(
+        clockSlot,
+        proposerIndex,
+        blockRoot,
+        signedBlockToSignedHeader(gloasConfig, signedBlock)
+      );
+      chain.seenBlockProposers.add(clockSlot, proposerIndex, blockRoot);
+
+      const conflictingBlock = forkTypes.SignedBeaconBlock.clone(signedBlock);
+      conflictingBlock.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+
+      await expect(validateGossipBlock(gloasConfig, chain, conflictingBlock, ForkName.gloas)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: BlockErrorCode.REPEAT_PROPOSAL},
+      });
+    });
+
     it("records a conflicting block root after verifying the proposer signature", async () => {
       const forkTypes = gloasConfig.getForkTypes(clockSlot);
       const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();

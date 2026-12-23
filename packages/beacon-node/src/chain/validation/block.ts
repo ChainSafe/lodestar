@@ -32,15 +32,6 @@ export async function validateGossipBlock(
   const blockSlot = block.slot;
   const blockEpoch = computeEpochAtSlot(blockSlot);
 
-  // [REJECT] The block contains no attester slashings
-  if (
-    chain.opts.rejectAttesterSlashings !== false &&
-    block.body.attesterSlashings.length > 0 &&
-    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
-  ) {
-    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
-  }
-
   // [IGNORE] The block is not from a future slot (with a MAXIMUM_GOSSIP_CLOCK_DISPARITY allowance) -- i.e.validate
   // that signed_beacon_block.message.slot <= current_slot (a client MAY queue future blocks for processing at the
   // appropriate slot).
@@ -107,6 +98,15 @@ export async function validateGossipBlock(
       });
     }
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
+  }
+
+  // [REJECT] The block contains no attester slashings
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
+  ) {
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
   }
 
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
