@@ -287,7 +287,7 @@ describe("BuilderCircuitBreaker builder bans", () => {
         s.envelope = {source: PayloadEnvelopeInputSource.byRoot, seenSec: payloadDueSec - 0.1};
         s.ptcQuorum = {payloadPresent: true, blobDataAvailable: true};
       },
-      PayloadCheckResult.unknownArrival,
+      PayloadCheckResult.ptcNotAbsent,
     ],
   ];
 

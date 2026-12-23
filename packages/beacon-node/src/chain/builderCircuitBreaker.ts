@@ -49,7 +49,6 @@ export enum BuilderBanReason {
 export enum PayloadCheckResult {
   delivered = "delivered",
   noPayloadInput = "no_payload_input",
-  unknownArrival = "unknown_arrival",
   lateBlock = "late_block",
   ptcNotAbsent = "ptc_not_absent",
   belowQuorum = "below_quorum",
@@ -215,15 +214,10 @@ export class BuilderCircuitBreaker {
       // Same cutoff as the payload attestation of this node
       const payloadDueSec = config.getPayloadDueMs(config.getForkName(slot)) / 1000;
       const seenSec = clock.secFromSlot(slot, seenTimestampSec);
-      // Other sources record when the envelope was downloaded or validated, only gossip and API record its arrival.
-      // A peer can trigger a download before payload due, so it is no excuse if the PTC voted the payload absent
+      // Only gossip and API record when the envelope arrived. An envelope a peer served on request does not show
+      // that the builder broadcast it, the PTC decides below
       const arrivalKnown = source === PayloadEnvelopeInputSource.gossip || source === PayloadEnvelopeInputSource.api;
-      if (seenSec < payloadDueSec && (arrivalKnown || ptcQuorum?.payloadPresent !== false)) {
-        if (!arrivalKnown) {
-          metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.unknownArrival});
-          logger.debug("Builder not charged, payload arrival time unknown", {...logCtx, source});
-          return;
-        }
+      if (arrivalKnown && seenSec < payloadDueSec) {
         // An invalid payload is charged within its slot, so a later offense may be recorded already. A payload
         // that was not imported may still turn out invalid
         const ban = this.bans.get(builderIndex);
@@ -252,7 +246,7 @@ export class BuilderCircuitBreaker {
     if (ptcQuorum?.payloadPresent !== false && !dataWithheld) {
       metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.ptcNotAbsent});
       logger.debug(
-        "Builder not charged for missing payload, no PTC majority voted it absent or its blob data unavailable",
+        "Builder not charged, no PTC majority voted its payload absent or its blob data unavailable",
         logCtx
       );
       return;
