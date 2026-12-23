@@ -1,5 +1,8 @@
-//! Fixed-capacity array with inline storage. Checked appends return
-//! error.Overflow without modifying the array if the items do not fit.
+//! An array whose length can change at runtime and whose capacity is known
+//! at comptime. It stores elements inline and requires no allocator.
+//!
+//! If the items do not fit, `append` and `appendSlice` return `error.Overflow`
+//! without modifying the array.
 
 const std = @import("std");
 
