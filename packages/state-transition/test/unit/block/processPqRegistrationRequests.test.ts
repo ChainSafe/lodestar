@@ -322,6 +322,7 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     const b1 = state.builders.getReadonly(1);
     const pq0 = new Uint8Array(40).fill(0x41);
     const pq1 = new Uint8Array(40).fill(0x42);
+    const pq2 = new Uint8Array(40).fill(0x43);
     const indexed = new IndexedBuilderState(state);
 
     processBuilderPqRegistrationRequest(indexed, {
@@ -339,12 +340,17 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       builderPubkey: b1.pubkey,
       pqData: pq1,
     });
+    processBuilderPqRegistrationRequest(indexed, {
+      sourceAddress: b1.executionAddress,
+      builderPubkey: b1.pubkey,
+      pqData: pq2,
+    });
 
     expect(state.builderPqRegistrations.length).toBe(2);
     expect(state.builderPqRegistrations.getReadonly(0).builderPubkey).toEqual(b0.pubkey);
     expect(state.builderPqRegistrations.getReadonly(0).pqData).toEqual(pq0);
     expect(state.builderPqRegistrations.getReadonly(1).builderPubkey).toEqual(b1.pubkey);
-    expect(state.builderPqRegistrations.getReadonly(1).pqData).toEqual(pq1);
+    expect(state.builderPqRegistrations.getReadonly(1).pqData).toEqual(pq2);
   });
 
   it("verifies a pre-Heze full parent against gloas.ExecutionRequests and rejects PQ requests", () => {
