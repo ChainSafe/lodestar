@@ -7,11 +7,25 @@ const capabilities = @import("../capabilities.zig");
 const protocol = @import("../reqresp/protocol.zig");
 const protocol_mod = @import("../gossipsub/protocol.zig");
 const Multiaddr = @import("../wire/multiaddr.zig").Multiaddr;
-const protobuf = @import("../wire/protobuf.zig");
+const pb = @import("../wire/protobuf.zig");
+
 fn identity() !PeerId {
     const key = try keys.PublicKey.fromBytes(&.{ 0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98 });
     return PeerId.fromPublicKey(&key);
 }
+
+fn expectLocalEqual(expected: *const codec.Local, actual: *const codec.Local) !void {
+    try std.testing.expectEqualSlices(u8, &expected.public_key, &actual.public_key);
+    try std.testing.expectEqualStrings(expected.agent.constSlice(), actual.agent.constSlice());
+    try std.testing.expectEqualStrings(expected.protocol_version.constSlice(), actual.protocol_version.constSlice());
+    const before = expected.addresses.constSlice();
+    const after = actual.addresses.constSlice();
+    try std.testing.expectEqual(before.len, after.len);
+    for (before, after) |*a, *b| {
+        try std.testing.expectEqualSlices(u8, a.constSlice(), b.constSlice());
+    }
+}
+
 test "identify independent unknown protocol and empty agent publish only at FIN" {
     const peer = try identity();
     var decoder = codec.Decoder.init(&peer);
@@ -19,11 +33,14 @@ test "identify independent unknown protocol and empty agent publish only at FIN"
     try std.testing.expect(decoder.result() == null);
     try decoder.feed(&.{}, true);
     const result = decoder.result().?;
-    try std.testing.expectEqualStrings("", result.agent.?.slice());
+    try std.testing.expectEqualStrings("", result.agent.?.constSlice());
     try std.testing.expectEqual(0, result.protocols.bits.count());
     try std.testing.expect(result.protocol_version == null);
     try std.testing.expectError(error.Finished, decoder.feed(&.{0}, false));
-    try std.testing.expectEqualDeep(result, decoder.result().?);
+    const after = decoder.result().?;
+    try std.testing.expectEqualStrings(result.agent.?.constSlice(), after.agent.?.constSlice());
+    try std.testing.expect(after.protocol_version == null);
+    try std.testing.expectEqual(result.protocols, after.protocols);
 }
 
 test "identify independent fragmented two byte prefix and coalesced frames" {
@@ -36,8 +53,8 @@ test "identify independent fragmented two byte prefix and coalesced frames" {
         try decoder.feed(bytes[0..split], false);
         try std.testing.expect(decoder.result() == null);
         try decoder.feed(bytes[split..], true);
-        try std.testing.expectEqualStrings(&agent, decoder.result().?.agent.?.slice());
-        try std.testing.expectEqualStrings("", decoder.result().?.protocol_version.?.slice());
+        try std.testing.expectEqualStrings(&agent, decoder.result().?.agent.?.constSlice());
+        try std.testing.expectEqualStrings("", decoder.result().?.protocol_version.?.constSlice());
     }
     var decoder = codec.Decoder.init(&peer);
     for (&bytes) |byte| try decoder.feed(&.{byte}, false);
@@ -62,6 +79,7 @@ test "identify rejects malformed framing and protobuf without publication" {
         .{ .bytes = &.{ 1, 0 }, .err = error.InvalidField },
         .{ .bytes = &.{ 1, 0x4b }, .err = error.BadWireType },
         .{ .bytes = &.{ 0x81, 0x40 }, .err = error.FrameLimit },
+        .{ .bytes = &.{ 3, 0x1a, 1, 0xff }, .err = error.InvalidUtf8 },
         .{ .bytes = &.{ 3, 0x32, 1, 0xff }, .err = error.InvalidUtf8 },
         .{ .bytes = &.{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }, .err = error.Overflow },
         .{ .bytes = &.{ 11, 0x48, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }, .err = error.Overflow },
@@ -126,7 +144,6 @@ test "identify ten maximum frames use one buffer and bound aggregate" {
 }
 
 fn fieldFrame(out: []u8, field: u32, value: []const u8, occurrences: usize) []const u8 {
-    const pb = @import("../wire/protobuf.zig");
     var writer = pb.Writer.init(out);
     writer.varint(pb.bytesFieldSize(field, value.len) * occurrences);
     for (0..occurrences) |_| writer.bytesField(field, value);
@@ -151,10 +168,33 @@ test "identify enforces exact string and occurrence bounds including ignored add
     try std.testing.expectError(error.OccurrenceLimit, decoder.feed(fieldFrame(&frame, 3, "", 1), true));
 }
 
+test "identify checks byte limits before UTF-8 validity for local and remote text" {
+    const peer = try identity();
+    var frame: [codec.encoded_frame_max]u8 = undefined;
+    const bytes: [257]u8 = @splat(0xff);
+    const Case = struct { field: u32, value: []const u8, err: codec.Error };
+    const cases = [_]Case{
+        .{ .field = 6, .value = &bytes, .err = error.StringLimit },
+        .{ .field = 5, .value = bytes[0..65], .err = error.StringLimit },
+        .{ .field = 6, .value = bytes[0..256], .err = error.InvalidUtf8 },
+        .{ .field = 5, .value = bytes[0..64], .err = error.InvalidUtf8 },
+    };
+    for (cases) |case| {
+        const agent = if (case.field == 6) case.value else "";
+        const version = if (case.field == 5) case.value else "";
+        try std.testing.expectError(case.err, codec.Local.validate(agent, version, &.{}));
+        if (codec.Local.init(&peer, agent, version, &.{})) |_| {
+            return error.TestExpectedError;
+        } else |err| try std.testing.expectEqual(case.err, err);
+        var decoder = codec.Decoder.init(&peer);
+        try std.testing.expectError(case.err, decoder.feed(fieldFrame(&frame, case.field, case.value, 1), true));
+        try std.testing.expect(decoder.result() == null);
+    }
+}
+
 test "identify accepts many listen addresses plus an observed address without losing identity or protocols" {
     const peer = try identity();
     const key = (try peer.publicKey()).encodeProtobuf();
-    const pb = @import("../wire/protobuf.zig");
     const address = [_]u8{ 4, 127, 0, 0, 1, 0x91, 2, 0x23, 0x29, 0xcd, 3 };
     for ([_]usize{ 32, 34 }) |listen_count| {
         var body: [1024]u8 = undefined;
@@ -172,7 +212,7 @@ test "identify accepts many listen addresses plus an observed address without lo
         for (framed.written()) |byte| try decoder.feed(&.{byte}, false);
         try std.testing.expect(decoder.result() == null);
         try decoder.feed(&.{}, true);
-        try std.testing.expectEqualStrings("compatible-peer", decoder.result().?.agent.?.slice());
+        try std.testing.expectEqualStrings("compatible-peer", decoder.result().?.agent.?.constSlice());
         try std.testing.expect(decoder.result().?.protocols.contains(.identify));
         var other = peer;
         other.bytes[6] = 3;
@@ -206,7 +246,7 @@ test "identify repeated scalar fields use last valid occurrence and merge known 
     try decoder.feed(fieldFrame(&frame, 6, "old", 1), false);
     try decoder.feed(fieldFrame(&frame, 6, "", 1), false);
     try decoder.feed(fieldFrame(&frame, 3, "/ipfs/id/1.0.0", 2), true);
-    try std.testing.expectEqualStrings("", decoder.result().?.agent.?.slice());
+    try std.testing.expectEqualStrings("", decoder.result().?.agent.?.constSlice());
     try std.testing.expect(decoder.result().?.protocols.contains(.identify));
     decoder = codec.Decoder.init(&peer);
     try decoder.feed(fieldFrame(&frame, 6, "valid", 1), false);
@@ -227,7 +267,6 @@ test "identify validates every key and accepts only the canonical key encoding" 
     var envelope: [257]u8 = @splat(0);
     decoder = codec.Decoder.init(&peer);
     try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, &envelope, 1), true));
-    const pb = @import("../wire/protobuf.zig");
     // Fields out of tag order.
     var writer = pb.Writer.init(&envelope);
     writer.bytesField(2, key[4..]);
@@ -258,7 +297,11 @@ test "identify validates every key and accepts only the canonical key encoding" 
 test "identify encoder uses canonical identity copied binary QUIC addresses and receive only" {
     const peer = try identity();
     var addresses = [_]types.Address{.{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9000 } }};
-    var local = try codec.Local.init(&peer, "stock", "ipfs/0.1.0", &addresses);
+    var agent = "stock".*;
+    var version = "ipfs/0.1.0".*;
+    var local = try codec.Local.init(&peer, &agent, &version, &addresses);
+    agent[0] = 'x';
+    version[0] = 'x';
     addresses[0].ip4.port = 1;
     var protocols: capabilities.Set = .{};
     protocols.insert(.identify);
@@ -268,18 +311,19 @@ test "identify encoder uses canonical identity copied binary QUIC addresses and 
     try std.testing.expectEqualSlices(u8, &expected, bytes[1..]);
     var decoder = codec.Decoder.init(&peer);
     try decoder.feed(bytes, true);
-    try std.testing.expectEqualStrings("stock", decoder.result().?.agent.?.slice());
+    try std.testing.expectEqualStrings("stock", decoder.result().?.agent.?.constSlice());
+    try std.testing.expectEqualStrings("ipfs/0.1.0", decoder.result().?.protocol_version.?.constSlice());
     try std.testing.expectError(error.BufferTooSmall, local.encode(protocols, null, &.{}));
     const previous = local;
-    try std.testing.expectError(error.InvalidAddress, local.setAddresses(&.{.{ .ip4 = .{ .octets = @splat(0), .port = 9000 } }}));
-    try std.testing.expectEqualDeep(previous, local);
+    const invalid: types.Address = .{ .ip4 = .{ .octets = @splat(0), .port = 9000 } };
+    try std.testing.expectError(error.InvalidAddress, local.setAddresses(&.{ addresses[0], invalid }));
+    try expectLocalEqual(&previous, &local);
 }
 
 test "identify rejects a padded key envelope and advertisement respects all exact local bounds" {
     const peer = try identity();
     const key = (try peer.publicKey()).encodeProtobuf();
     var envelope: [256]u8 = undefined;
-    const pb = @import("../wire/protobuf.zig");
     var writer = pb.Writer.init(&envelope);
     writer.bytes(&key);
     writer.bytesField(9, &(@as([216]u8, @splat(0))));
@@ -291,8 +335,10 @@ test "identify rejects a padded key envelope and advertisement respects all exac
     decoder = codec.Decoder.init(&peer);
     try std.testing.expectError(error.InvalidKey, decoder.feed(fieldFrame(&frame, 1, &malformed, 1), true));
     const address: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9000 } };
-    const addresses: [9]types.Address = @splat(address);
-    var local = try codec.Local.init(&peer, &(@as([256]u8, @splat('a'))), &(@as([64]u8, @splat('v'))), addresses[0..8]);
+    var addresses: [9]types.Address = @splat(address);
+    const agent: [256]u8 = @splat('a');
+    const protocol_version: [64]u8 = @splat('v');
+    var local = try codec.Local.init(&peer, &agent, &protocol_version, addresses[0..8]);
     var protocols: capabilities.Set = .{};
     protocols.insert(.identify);
     for (std.enums.values(protocol.Protocol)) |which| protocols.insert(.{ .reqresp = which });
@@ -301,10 +347,39 @@ test "identify rejects a padded key envelope and advertisement respects all exac
     try std.testing.expect(encoded.len <= codec.encoded_frame_max);
     decoder = codec.Decoder.init(&peer);
     try decoder.feed(encoded, true);
-    try std.testing.expectEqual(protocols, decoder.result().?.protocols);
+    const result = decoder.result().?;
+    try std.testing.expectEqual(protocols, result.protocols);
+    try std.testing.expectEqualStrings(&agent, result.agent.?.constSlice());
+    try std.testing.expectEqualStrings(&protocol_version, result.protocol_version.?.constSlice());
     const previous = local;
+    try std.testing.expectEqual(8, local.addresses.constSlice().len);
+    addresses[0].ip6.port = 0;
+    try std.testing.expectError(error.OccurrenceLimit, codec.Local.validate("", "", &addresses));
     try std.testing.expectError(error.OccurrenceLimit, local.setAddresses(&addresses));
-    try std.testing.expectEqualDeep(previous, local);
+    try expectLocalEqual(&previous, &local);
+}
+
+test "identify replaces listen addresses in order and drops removed entries from the wire" {
+    const peer = try identity();
+    const addresses = [_]types.Address{
+        .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9000 } },
+        .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 9001 } },
+    };
+    var local = try codec.Local.init(&peer, "", "", &.{});
+    var frame: [codec.encoded_frame_max]u8 = undefined;
+    for ([_][]const types.Address{ &addresses, addresses[1..], &.{} }) |replacement| {
+        try local.setAddresses(replacement);
+        var reader = pb.Reader.init(try local.encode(.{}, null, &frame));
+        _ = try reader.varint();
+        try std.testing.expectEqual(1, (try reader.tag()).field);
+        _ = try reader.lenDelimited();
+        for (replacement) |expected| {
+            try std.testing.expectEqual(2, (try reader.tag()).field);
+            const actual = try Multiaddr.decode(try reader.lenDelimited());
+            try std.testing.expect(actual.address.eql(expected));
+        }
+        try std.testing.expectEqual(5, (try reader.tag()).field);
+    }
 }
 
 test "identify includes the current observed QUIC endpoint" {
@@ -313,7 +388,7 @@ test "identify includes the current observed QUIC endpoint" {
     const endpoint: types.Address = .{ .ip4 = .{ .octets = .{ 192, 0, 2, 10 }, .port = 9010 } };
     var frame: [codec.encoded_frame_max]u8 = undefined;
     const bytes = try local.encode(.{}, endpoint, &frame);
-    var reader = protobuf.Reader.init(bytes);
+    var reader = pb.Reader.init(bytes);
     _ = try reader.varint();
     var observed: usize = 0;
     for (0..128) |_| {
@@ -336,7 +411,7 @@ test "identify rejects scoped listen and observed addresses without changing loc
     const previous = local;
     try std.testing.expectError(error.InvalidAddress, codec.Local.validate("stock", "ipfs/0.1.0", &.{endpoint}));
     try std.testing.expectError(error.InvalidAddress, local.setAddresses(&.{endpoint}));
-    try std.testing.expectEqualDeep(previous, local);
+    try expectLocalEqual(&previous, &local);
     var frame: [codec.encoded_frame_max]u8 = undefined;
     try std.testing.expectError(error.InvalidAddress, local.encode(.{}, endpoint, &frame));
 }

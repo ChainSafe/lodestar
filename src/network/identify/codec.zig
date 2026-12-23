@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const pb = @import("../wire/protobuf.zig");
 const keys = @import("../wire/keys.zig");
 const varint = @import("../wire/varint.zig");
@@ -14,66 +15,67 @@ pub const frames_max = 10;
 pub const aggregate_max = frame_max * frames_max;
 pub const Error = pb.Error || error{ InvalidField, FrameLimit, StringLimit, OccurrenceLimit, InvalidUtf8, InvalidKey, IdentityMismatch, Finished, InvalidAddress, BufferTooSmall };
 
-fn Text(comptime capacity: usize) type {
-    return struct {
-        bytes: [capacity]u8 = @splat(0),
-        len: u16 = 0,
-        pub fn init(bytes: []const u8) Error!@This() {
-            if (bytes.len > capacity) return error.StringLimit;
-            if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidUtf8;
-            var result: @This() = .{};
-            @memcpy(result.bytes[0..bytes.len], bytes);
-            result.len = @intCast(bytes.len);
-            return result;
-        }
-        pub fn slice(self: *const @This()) []const u8 {
-            return self.bytes[0..self.len];
-        }
-    };
+const Agent = BoundedArray(u8, 256);
+const ProtocolVersion = BoundedArray(u8, 64);
+
+fn validateText(bytes: []const u8, comptime limit: usize) Error!void {
+    if (bytes.len > limit) return error.StringLimit;
+    if (!std.unicode.utf8ValidateSlice(bytes)) return error.InvalidUtf8;
 }
+
+fn initText(comptime T: type, bytes: []const u8) Error!T {
+    try validateText(bytes, T.capacity);
+    var text: T = .{};
+    text.appendSliceAssumeCapacity(bytes);
+    return text;
+}
+
 pub const Metadata = struct {
-    agent: ?Text(256) = null,
-    protocol_version: ?Text(64) = null,
+    agent: ?Agent = null,
+    protocol_version: ?ProtocolVersion = null,
     protocols: Set = .{},
 };
 
 pub const Local = struct {
     public_key: [keys.protobuf_length]u8,
-    agent: Text(256),
-    protocol_version: Text(64),
-    addresses: [8]EncodedAddress = @splat(.{}),
-    address_count: u8 = 0,
+    agent: Agent,
+    protocol_version: ProtocolVersion,
+    addresses: Addresses = .{},
 
-    const EncodedAddress = struct { bytes: [multiaddr.binary_length_max]u8 = @splat(0), len: u8 = 0 };
+    const Addresses = BoundedArray(EncodedAddress, 8);
+    const EncodedAddress = BoundedArray(u8, multiaddr.binary_length_max);
 
     pub fn validate(agent: []const u8, version: []const u8, addresses: []const Address) Error!void {
-        _ = try @FieldType(Local, "agent").init(agent);
-        _ = try @FieldType(Local, "protocol_version").init(version);
-        var encoded: @FieldType(Local, "addresses") = undefined;
-        try encodeAddresses(addresses, &encoded);
+        try validateText(agent, Agent.capacity);
+        try validateText(version, ProtocolVersion.capacity);
+        _ = try encodeAddresses(addresses);
     }
 
     pub fn init(peer: *const PeerId, agent: []const u8, version: []const u8, addresses: []const Address) Error!Local {
         const key = peer.publicKey() catch return error.InvalidKey;
-        var local: Local = .{ .public_key = key.encodeProtobuf(), .agent = try .init(agent), .protocol_version = try .init(version) };
-        try local.setAddresses(addresses);
-        return local;
+        return .{
+            .public_key = key.encodeProtobuf(),
+            .agent = try initText(Agent, agent),
+            .protocol_version = try initText(ProtocolVersion, version),
+            .addresses = try encodeAddresses(addresses),
+        };
     }
 
     pub fn setAddresses(self: *Local, addresses: []const Address) Error!void {
-        var copied = self.addresses;
-        try encodeAddresses(addresses, &copied);
-        self.addresses = copied;
-        self.address_count = @intCast(addresses.len);
+        self.addresses = try encodeAddresses(addresses);
     }
 
-    fn encodeAddresses(addresses: []const Address, copied: *@FieldType(Local, "addresses")) Error!void {
-        if (addresses.len > copied.len) return error.OccurrenceLimit;
+    fn encodeAddresses(addresses: []const Address) Error!Addresses {
+        if (addresses.len > Addresses.capacity) return error.OccurrenceLimit;
+        var encoded: Addresses = .{};
         for (addresses, 0..) |address, i| {
             if (!address.isUsable()) return error.InvalidAddress;
-            const encoded = (multiaddr.Multiaddr{ .address = address }).encode(&copied[i].bytes) catch return error.InvalidAddress;
-            copied[i].len = @intCast(encoded.len);
+            encoded.appendAssumeCapacity(.{});
+            const entry = &encoded.slice()[i];
+            const bytes = (multiaddr.Multiaddr{ .address = address }).encode(&entry.buffer) catch return error.InvalidAddress;
+            entry.count = @intCast(bytes.len);
         }
+        return encoded;
     }
 
     pub fn encode(self: *const Local, receive: Set, observed: ?Address, out: []u8) Error![]const u8 {
@@ -82,9 +84,11 @@ pub const Local = struct {
             (multiaddr.Multiaddr{ .address = address }).encode(&observed_storage) catch return error.InvalidAddress
         else
             null;
-        var size = pb.bytesFieldSize(1, self.public_key.len) + pb.bytesFieldSize(5, self.protocol_version.len) + pb.bytesFieldSize(6, self.agent.len);
+        const version = self.protocol_version.constSlice();
+        const agent = self.agent.constSlice();
+        var size = pb.bytesFieldSize(1, self.public_key.len) + pb.bytesFieldSize(5, version.len) + pb.bytesFieldSize(6, agent.len);
         if (observed_bytes) |bytes| size += pb.bytesFieldSize(4, bytes.len);
-        for (self.addresses[0..self.address_count]) |address| size += pb.bytesFieldSize(2, address.len);
+        for (self.addresses.constSlice()) |*address| size += pb.bytesFieldSize(2, address.constSlice().len);
         var protocols = receive.bits.iterator(.{});
         while (protocols.next()) |index| size += pb.bytesFieldSize(3, Protocol.fromIndex(@intCast(index)).id().len);
         if (size > frame_max) return error.FrameLimit;
@@ -92,12 +96,12 @@ pub const Local = struct {
         var writer = pb.Writer.init(out);
         writer.varint(size);
         writer.bytesField(1, &self.public_key);
-        for (self.addresses[0..self.address_count]) |address| writer.bytesField(2, address.bytes[0..address.len]);
+        for (self.addresses.constSlice()) |*address| writer.bytesField(2, address.constSlice());
         protocols = receive.bits.iterator(.{});
         while (protocols.next()) |index| writer.bytesField(3, Protocol.fromIndex(@intCast(index)).id());
         if (observed_bytes) |bytes| writer.bytesField(4, bytes);
-        writer.bytesField(5, self.protocol_version.slice());
-        writer.bytesField(6, self.agent.slice());
+        writer.bytesField(5, version);
+        writer.bytesField(6, agent);
         std.debug.assert(writer.len == pb.varintLen(size) + size);
         return writer.written();
     }
@@ -139,12 +143,11 @@ const Merge = struct {
                     return error.StringLimit;
                 },
                 3 => {
-                    if (value.len > 256) return error.StringLimit;
-                    if (!std.unicode.utf8ValidateSlice(value)) return error.InvalidUtf8;
+                    try validateText(value, 256);
                     if (Protocol.fromId(value)) |protocol| self.metadata.protocols.insert(protocol);
                 },
-                5 => self.metadata.protocol_version = try .init(value),
-                6 => self.metadata.agent = try .init(value),
+                5 => self.metadata.protocol_version = try initText(ProtocolVersion, value),
+                6 => self.metadata.agent = try initText(Agent, value),
                 else => {},
             }
         }
