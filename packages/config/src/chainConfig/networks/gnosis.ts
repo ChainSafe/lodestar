@@ -62,6 +62,8 @@ export const gnosisChainConfig: ChainConfig = {
   // Gloas
   GLOAS_FORK_VERSION: b("0x07000064"),
   GLOAS_FORK_EPOCH: Infinity,
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
 
   // Deneb
   MAX_BLOBS_PER_BLOCK: 2,

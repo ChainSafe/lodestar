@@ -7,9 +7,6 @@ export const mainnetChainConfig: ChainConfig = {
 
   CONFIG_NAME: "mainnet",
 
-  // EIP-8560
-  ATTESTER_SLASHINGS_DISABLED_EPOCH: 501248, // January 7, 2027, 06:27:35am UTC
-
   DEPOSIT_CONTRACT_ADDRESS: b("0x00000000219ab540356cBB839Cbe05303d7705Fa"),
 
   DEPOSIT_CHAIN_ID: 1,
