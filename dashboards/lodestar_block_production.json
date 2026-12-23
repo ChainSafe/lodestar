@@ -3825,6 +3825,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "proposer_equivocation"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "super-light-orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "ptc_not_absent"
             },
             "properties": [
