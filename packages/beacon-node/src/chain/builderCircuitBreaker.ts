@@ -50,6 +50,7 @@ export enum PayloadCheckResult {
   delivered = "delivered",
   noPayloadInput = "no_payload_input",
   lateBlock = "late_block",
+  proposerEquivocation = "proposer_equivocation",
   ptcNotAbsent = "ptc_not_absent",
   belowQuorum = "below_quorum",
   charged = "charged",
@@ -230,20 +231,27 @@ export class BuilderCircuitBreaker {
       }
     }
 
-    // An honest builder may withhold the payload of a block that was late or not the head. A conflicting block
-    // that is not in fork choice is still a reason to withhold, the beacon node refuses to publish the envelope
+    // An honest builder may withhold the payload of a block that was late or not the head
+    if (!block.timeliness || !block.importedTimely) {
+      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.lateBlock);
+      logger.debug("Builder not charged for missing payload, block was late", {
+        ...logCtx,
+        timeliness: block.timeliness,
+        importedTimely: block.importedTimely,
+      });
+      return;
+    }
+    // A conflicting block that is not in fork choice is still a reason to withhold, the beacon node refuses to
+    // publish the envelope
     if (
-      !block.timeliness ||
-      !block.importedTimely ||
       forkChoice.isProposerEquivocation(block) ||
       seenBlockProposers.isEquivocating(slot, block.proposerIndex) ||
       opPool.hasSeenProposerSlashing(block.proposerIndex)
     ) {
-      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.lateBlock);
-      logger.debug("Builder not charged for missing payload, block was late or its proposer equivocated", {
+      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.proposerEquivocation);
+      logger.debug("Builder not charged for missing payload, proposer equivocated", {
         ...logCtx,
-        timeliness: block.timeliness,
-        importedTimely: block.importedTimely,
+        proposerIndex: block.proposerIndex,
       });
       return;
     }

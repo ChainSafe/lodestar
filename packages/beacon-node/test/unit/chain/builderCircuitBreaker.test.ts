@@ -247,7 +247,7 @@ describe("BuilderCircuitBreaker builder bans", () => {
       (s) => (s.block = {...(s.block as ProtoBlock), importedTimely: false}),
       PayloadCheckResult.lateBlock,
     ],
-    ["proposer equivocation", (s) => (s.equivocation = true), PayloadCheckResult.lateBlock],
+    ["proposer equivocation", (s) => (s.equivocation = true), PayloadCheckResult.proposerEquivocation],
     [
       "PTC voted the payload present",
       (s) => (s.ptcQuorum = {payloadPresent: true, blobDataAvailable: true}),
@@ -262,9 +262,13 @@ describe("BuilderCircuitBreaker builder bans", () => {
     [
       "conflicting block of the proposer seen but not in fork choice",
       (s) => (s.seenEquivocation = true),
-      PayloadCheckResult.lateBlock,
+      PayloadCheckResult.proposerEquivocation,
     ],
-    ["proposer slashing of the proposer seen", (s) => (s.seenProposerSlashing = true), PayloadCheckResult.lateBlock],
+    [
+      "proposer slashing of the proposer seen",
+      (s) => (s.seenProposerSlashing = true),
+      PayloadCheckResult.proposerEquivocation,
+    ],
     ["block below the payment quorum", (s) => (s.attestationScore = quorum - 1n), PayloadCheckResult.belowQuorum],
     [
       "envelope seen via gossip before payload due",
