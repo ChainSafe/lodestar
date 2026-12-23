@@ -140,7 +140,13 @@ describe("native fork choice from an unfinalized Gloas state", () => {
     latestBlockHeader.slot = anchorSlot;
     latestBlockHeader.parentRoot = new Uint8Array(32).fill(0x0b);
     const blockRoots = ssz.phase0.BeaconState.defaultValue().blockRoots;
+    for (let slot = 0; slot < anchorSlot; slot++) {
+      blockRoots[slot] = new Uint8Array(32).fill(0x40 + slot);
+    }
+    blockRoots[SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0f);
+    blockRoots[2 * SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0a);
     blockRoots[3 * SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0c);
+    blockRoots[anchorSlot - 1] = latestBlockHeader.parentRoot;
     const state = generateState(
       {
         slot: anchorSlot,
