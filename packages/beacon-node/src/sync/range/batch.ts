@@ -7,6 +7,7 @@ import {IBlockInput} from "../../chain/blocks/blockInput/types.js";
 import {isDaOutOfRange} from "../../chain/blocks/blockInput/utils.js";
 import {PayloadError, PayloadErrorCode} from "../../chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInput} from "../../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
+import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/types.js";
 import {BlockError, BlockErrorCode} from "../../chain/errors/index.js";
 import {ZERO_HASH} from "../../constants/constants.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
@@ -52,9 +53,10 @@ export type Attempt = {
  */
 export type FailedAttempt = Attempt & {
   /**
-   * True when the failure is evidence the peers served bad data, so they may be downscored..
+   * True when the failure is evidence the peers served bad data, so they may be downscored.
    */
   peerAttributable: boolean;
+  excludeFromRetry: boolean;
 };
 
 type TrackedRequest = {
@@ -423,8 +425,14 @@ export class Batch {
    * Gives a list of peers from which this batch has had a failed download attempt, or a
    * peer-attributable failed processing/execution attempt.
    */
-  getFailedPeers(): PeerIdStr[] {
-    return [...this.failedDownloadAttempts, ...this.getPeerAttributableAttempts().flatMap((a) => a.peers)];
+  getFailedPeers(includeExecutionInvalid = true): PeerIdStr[] {
+    const attempts = [...this.failedProcessingAttempts, ...this.executionErrorAttempts];
+    return [
+      ...this.failedDownloadAttempts,
+      ...attempts
+        .filter((a) => a.peerAttributable || (includeExecutionInvalid && a.excludeFromRetry))
+        .flatMap((a) => a.peers),
+    ];
   }
 
   /**
@@ -765,7 +773,17 @@ export class Batch {
 
   private routeProcessingFailure(err: Error, attempt: Attempt): void {
     const code = err instanceof BlockError || err instanceof PayloadError ? err.type.code : null;
-    const failedAttempt: FailedAttempt = {...attempt, peerAttributable: isPeerAttributableFailure(code)};
+    const servedByAttempt =
+      !(err instanceof PayloadError) ||
+      (err.payloadInput.hasPayloadEnvelope() &&
+        err.payloadInput.getPayloadEnvelopeSource().source === PayloadEnvelopeInputSource.byRange &&
+        attempt.peers.includes(err.payloadInput.getPayloadEnvelopeSource().peerIdStr ?? ""));
+    const peerAttributable = isPeerAttributableFailure(code) && servedByAttempt;
+    const excludeFromRetry =
+      peerAttributable ||
+      (servedByAttempt &&
+        (code === BlockErrorCode.EXECUTION_ENGINE_INVALID || code === PayloadErrorCode.EXECUTION_ENGINE_INVALID));
+    const failedAttempt: FailedAttempt = {...attempt, peerAttributable, excludeFromRetry};
 
     if (isExecutionEngineFailure(code)) {
       this.onExecutionEngineError(failedAttempt);
@@ -814,6 +832,7 @@ export class Batch {
    * every peer fails the retry for lack of blocks to validate the data against.
    */
   private resetRequests(): void {
+    this.successfulDownloads.clear();
     this.requests = this.getRequests([]);
   }
 
@@ -867,9 +886,6 @@ function isExecutionEngineFailure(code: BlockErrorCode | PayloadErrorCode | null
  */
 function isPeerAttributableFailure(code: BlockErrorCode | PayloadErrorCode | null): boolean {
   switch (code) {
-    // EL returned a definitive INVALID verdict on the payload
-    case BlockErrorCode.EXECUTION_ENGINE_INVALID:
-    case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
     // a block or envelope signature is invalid
     case BlockErrorCode.INVALID_SIGNATURE:
     case PayloadErrorCode.INVALID_SIGNATURE:

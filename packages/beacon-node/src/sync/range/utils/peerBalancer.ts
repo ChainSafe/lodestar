@@ -62,7 +62,10 @@ export class ChainPeersBalancer {
     const {columnsRequest} = batch.requests;
     // TODO(fulu): This is fulu specific and hinders our peer selection PreFulu
     const pendingDataColumns = columnsRequest?.columns ?? this.custodyConfig.sampledColumns;
-    const eligiblePeers = this.filterPeers(batch, pendingDataColumns, false);
+    let eligiblePeers = this.filterPeers(batch, pendingDataColumns, false);
+    if (eligiblePeers.length === 0) {
+      eligiblePeers = this.filterPeers(batch, pendingDataColumns, false, false);
+    }
     const triedPeerCounts = batch.getTriedPeerCounts();
 
     const sortedBestPeers = sortBy(
@@ -112,7 +115,12 @@ export class ChainPeersBalancer {
     return undefined;
   }
 
-  private filterPeers(batch: Batch, requestColumns: number[], noActiveRequest: boolean): PeerInfoColumn[] {
+  private filterPeers(
+    batch: Batch,
+    requestColumns: number[],
+    noActiveRequest: boolean,
+    includeExecutionInvalid = true
+  ): PeerInfoColumn[] {
     const eligiblePeers: PeerInfoColumn[] = [];
 
     if (batch.state.status !== BatchStatus.AwaitingDownload) {
@@ -120,7 +128,7 @@ export class ChainPeersBalancer {
     }
 
     // Skip peers that failed this batch, or that already returned the exact current request shape.
-    const failedPeers = new Set<PeerIdStr>(batch.getFailedPeers());
+    const failedPeers = new Set<PeerIdStr>(batch.getFailedPeers(includeExecutionInvalid));
 
     for (const peer of this.peers) {
       const {earliestAvailableSlot, target, peerId} = peer;
