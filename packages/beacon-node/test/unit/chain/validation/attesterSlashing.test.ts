@@ -1,7 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
-import {ForkSeq} from "@lodestar/params";
 import {BeaconStateView} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
@@ -34,18 +33,22 @@ describe("GossipMessageValidator", () => {
 
   describe("validate attester slashing", () => {
     it.each([validateGossipAttesterSlashing, validateApiAttesterSlashing])(
-      "%p ignores attester slashings from Gloas before touching the seen cache or verifying signatures",
+      "%p ignores disabled attester slashings before touching the seen cache or verifying signatures",
       async (validate) => {
-        const getForkSeq = vi.spyOn(chainStub.config, "getForkSeq").mockReturnValueOnce(ForkSeq.gloas);
+        const chain = getMockedBeaconChain({
+          config: createBeaconConfig({...chainConfigDef, ATTESTER_SLASHINGS_DISABLED_EPOCH: 0}, Buffer.alloc(32, 0xaa)),
+        });
+        const getForkSeq = vi.spyOn(chain.config, "getForkSeq");
+        vi.spyOn(chain.opPool, "hasSeenAttesterSlashing");
         const slashing = ssz.electra.AttesterSlashing.defaultValue();
 
-        await expect(validate(chainStub, slashing)).rejects.toMatchObject({
+        await expect(validate(chain, slashing)).rejects.toMatchObject({
           action: GossipAction.IGNORE,
           type: {code: AttesterSlashingErrorCode.DISABLED},
         });
-        expect(getForkSeq).toHaveBeenCalledWith(chainStub.clock.currentSlot);
-        expect(opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
-        expect(chainStub.bls.verifySignatureSets).not.toHaveBeenCalled();
+        expect(getForkSeq).toHaveBeenCalledWith(chain.clock.currentSlot);
+        expect(chain.opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
+        expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
       }
     );
 

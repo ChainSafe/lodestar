@@ -397,6 +397,8 @@ export async function runGossipValidationTest(
 
   const anchorState = loadState(testCaseDir, fork);
   const testCaseConfig = {...getConfig(fork), ...loadSpecTestConfig(testCaseDir)};
+  // The spec activates EIP-8560 at Gloas
+  testCaseConfig.ATTESTER_SLASHINGS_DISABLED_EPOCH = testCaseConfig.GLOAS_FORK_EPOCH;
   const beaconConfig = createBeaconConfig(testCaseConfig, anchorState.genesisValidatorsRoot);
 
   const genesisTimeSec = Number(anchorState.genesisTime);
