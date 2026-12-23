@@ -76,8 +76,8 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
-    const policy = node.discovery.?.transport.engine.config.address_votes;
-    try std.testing.expect(policy[0].enabled and !policy[1].enabled);
+    const votes = node.discovery.?.transport.engine.votes orelse return error.TestUnexpectedResult;
+    try std.testing.expect(votes.tables[0].policy.enabled and !votes.tables[1].policy.enabled);
     try std.testing.expect(node.localRecord().?.ip4 == null);
     const initial = node.localRecord().?.sequence;
     try peers.observe(&node, 9, 1);

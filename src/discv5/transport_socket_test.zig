@@ -245,6 +245,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         defer if (owned) sockets.close(io);
         record.* = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
         try transport.init(std.testing.allocator, io, sockets, key, record.*, config);
+        test_support.pauseRevalidation(&transport.engine);
         owned = false;
         initialized += 1;
     }
