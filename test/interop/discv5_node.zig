@@ -3,12 +3,13 @@
 //! Usage: discv5_interop_node <ip>[,<ip6>] <port> [bootnode-enr] [secret-key]
 //!
 //! Prints the local ENR on stdout, then serves with default protocol and revalidation policy
-//! until killed. A second address binds both families on the same port number. The secret key
-//! is 64 hex digits and random when absent. Every TALKREQ gets an empty TALKRESP, which the
-//! spec requires for an unknown protocol. With a bootnode, the node also runs a lookup toward a
-//! random target at a fixed interval. Protocol outcomes go to stderr, one `name key=value` line
-//! each. A `routing` line follows every step that changed how many peers the table holds or how
-//! many of them are verified.
+//! (with external address voting enabled for both families) until killed. A second address binds
+//! both families on the same port number. The optional bootnode ENR (`enr:...`) and 64-hex-digit
+//! secret key may appear in either order; the key is random when absent. Every TALKREQ gets an
+//! empty TALKRESP, which the spec requires for an unknown protocol. With a bootnode, the node
+//! also runs a lookup toward a random target at a fixed interval. Protocol outcomes go to stderr,
+//! one `name key=value` line each. A `routing` line follows every step that changed how many
+//! peers the table holds or how many of them are verified.
 
 const std = @import("std");
 const discv5 = @import("discv5");

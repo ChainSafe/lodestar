@@ -35,6 +35,7 @@ const Nodes = struct {
                 .challenge_timeout_ms = 1_000,
                 .session_idle_timeout_ms = std.math.maxInt(u64),
             });
+            test_support.pauseRevalidation(&transport.engine);
             started += 1;
         }
     }

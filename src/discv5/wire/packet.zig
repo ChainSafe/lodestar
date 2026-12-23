@@ -73,7 +73,8 @@ pub const HandshakeAuthdataArgs = struct {
     enr: []const u8,
 };
 
-/// The result borrows `raw` and `associated_data`.
+/// Unmasks and parses a discv5 packet header. Returned slices point into `raw` and
+/// `associated_data`.
 pub fn decode(
     raw: []const u8,
     recipient_id: *const types.NodeId,
@@ -110,7 +111,7 @@ pub fn decode(
 
 /// Decrypts a `.message` or `.handshake` packet returned by `decode` (`ciphertext.len` at least
 /// `constants.gcm_tag_size` and plaintext length at most `constants.ordinary_plaintext_size_max`).
-/// The result borrows `out`.
+/// Writes plaintext into `out` and returns the written prefix.
 pub fn decrypt(
     packet: *const Packet,
     read_key: *const [16]u8,

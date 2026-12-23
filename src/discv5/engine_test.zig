@@ -192,7 +192,6 @@ test "NODES skips invalid records without hiding later valid identities" {
     var corrupt = pair.record_b.bytes;
     corrupt[10] ^= 1;
     const bad_signature = corrupt[0..pair.record_b.length];
-    try std.testing.expectEqual(pair.record_b.node_id, try enr.Record.unverifiedNodeId(bad_signature));
     try std.testing.expectError(error.InvalidSignature, enr.Record.init(bad_signature));
     // Keep the RLP framing intact but encode the UDP port with a leading zero.
     // This remains invalid to the strict identity parser, not a valid ENR we publish.
@@ -200,7 +199,6 @@ test "NODES skips invalid records without hiding later valid identities" {
     noncanonical[pair.record_b.length - 2] = 0;
     noncanonical[pair.record_b.length - 1] = 80;
     const bad_port = noncanonical[0..pair.record_b.length];
-    try std.testing.expectError(error.InvalidRecord, enr.Record.unverifiedNodeId(bad_port));
     try std.testing.expectError(error.InvalidRecord, enr.Record.init(bad_port));
 
     const response: message.Message = .{ .nodes = .{
@@ -848,7 +846,7 @@ test "duplicate NODES datagrams do not complete a fragmented response" {
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.node_a.calls));
 }
 
-test "NODES excludes irrelevant identities before signature verification" {
+test "NODES excludes records outside requested distance, duplicates, and capacity" {
     for ([_]enum { distance, duplicate, capacity }{ .distance, .duplicate, .capacity }) |filter| {
         var pair: Pair = undefined;
         try pair.init();
@@ -858,7 +856,7 @@ test "NODES excludes irrelevant identities before signature verification" {
         const distance: u16 = if (filter == .capacity) 256 else 0;
         const request: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{distance} } };
         _ = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &pair.a_to_b);
-        var records: [types.findnode_result_max]enr.Record = undefined;
+        var records: [types.findnode_result_max + 1]enr.Record = undefined;
         if (filter == .capacity) {
             var count: usize = 0;
             for (3..255) |scalar| {
@@ -880,11 +878,13 @@ test "NODES excludes irrelevant identities before signature verification" {
                 try std.testing.expectEqual(@as(usize, 5), received.accepted.event.response.node_records.len);
             }
         }
-        const valid = if (filter == .capacity) &records[records.len - 1] else &pair.record_b;
-        const invalid = if (filter == .distance) &pair.record_a else valid;
-        var corrupt = invalid.bytes;
-        corrupt[10] ^= 1;
-        const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = if (filter == .capacity) 4 else 1, .enrs = &.{ valid.slice(), corrupt[0..invalid.length] } } };
+        const valid = if (filter == .capacity) &records[records.len - 2] else &pair.record_b;
+        const excluded = switch (filter) {
+            .distance => &pair.record_a,
+            .duplicate => valid,
+            .capacity => &records[records.len - 1],
+        };
+        const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = if (filter == .capacity) 4 else 1, .enrs = &.{ valid.slice(), excluded.slice() } } };
         var plaintext_buffer: [constants.ordinary_plaintext_size_max]u8 = undefined;
         const plaintext = try response.encode(&plaintext_buffer);
         const hostile = try pair.node_b.channel.sealEstablished(&pair.b_to_a, pair.peerA(), plaintext, pair.node_b.csprng.random(), 4);

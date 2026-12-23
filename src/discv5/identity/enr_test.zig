@@ -5,7 +5,7 @@ const types = @import("../types.zig");
 const rlp = @import("../wire/rlp.zig");
 const hexBytes = @import("../test_support.zig").hexBytes;
 
-// A record list prefix of two bytes and the 66-byte signature item precede the signed content.
+/// A record list prefix of two bytes and the 66-byte signature item precede the signed content.
 const signed_content_offset = 68;
 
 const Bootnode = struct {

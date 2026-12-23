@@ -1,3 +1,8 @@
+//! RLP codec for the 6 discv5 protocol messages (PING, PONG, FINDNODE, NODES, TALKREQ,
+//! TALKRESP) carried in decrypted packet payloads.
+//!
+//! discv5 wire spec:
+//! https://github.com/ethereum/devp2p/blob/master/discv5/discv5-wire.md#protocol-messages
 const std = @import("std");
 const constants = @import("constants.zig");
 const rlp = @import("rlp.zig");
@@ -87,7 +92,7 @@ pub const Message = union(enum) {
         return out[0 .. 1 + writer.bytes().len];
     }
 
-    /// The result borrows `data` and `scratch`.
+    /// Decodes a wire message. Returned slices point into `data` and `scratch`.
     pub fn decode(data: []const u8, scratch: *DecodeScratch) Error!Message {
         if (data.len == 0 or data.len > constants.ordinary_plaintext_size_max) {
             return error.InvalidMessage;
