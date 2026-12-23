@@ -41,8 +41,9 @@ const vexInstructionPattern =
   /\b(vmov|vadd|vsub|vmul|vdiv|vxor|vpxor|vpand|vpor|vpcmp|vshuf|vperm|vbroadcast|vinsert|vextract|vzero|vfmadd|vfmsub|vfnmadd|vfnmsub|vcvt|vpack|vpunpck|vpalign|vblend|vround|vtest|vptest)[a-z]*\b/;
 
 // PMULL is left out: objdump prints the baseline NEON polynomial multiply with the same mnemonic.
+// eor3, bcax, rax1 and xar are the SHA3 extension (ARMv8.2), which Cortex-A76 boards like the Raspberry Pi 5 lack.
 const armCryptoInstructionPattern =
-  /\t(?:aes(?:e|d|mc|imc)|sha1(?:c|p|m|h|su0|su1)|sha256(?:h2?|su[01])|sha512(?:h2?|su[01]))\t/;
+  /\t(?:aes(?:e|d|mc|imc)|sha1(?:c|p|m|h|su0|su1)|sha256(?:h2?|su[01])|sha512(?:h2?|su[01])|eor3|bcax|rax1|xar)\t/;
 
 function resolveManifest(fromDir, packageName) {
   let currentDir = fromDir;
