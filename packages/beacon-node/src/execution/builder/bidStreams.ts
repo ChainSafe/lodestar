@@ -227,7 +227,11 @@ class BidStream {
     try {
       await sleep(Math.max(0, slotStartMs - STREAM_LEAD_MS - Date.now()), signal);
 
-      for (let backoffMs = RETRY_BACKOFF_MS; auctionEndMs - Date.now() > MIN_STREAM_WINDOW_MS; backoffMs *= 2) {
+      for (
+        let backoffMs = RETRY_BACKOFF_MS;
+        !signal.aborted && auctionEndMs - Date.now() > MIN_STREAM_WINDOW_MS;
+        backoffMs *= 2
+      ) {
         const {retry} = await this.stream();
         if (!retry) {
           return;
@@ -248,6 +252,9 @@ class BidStream {
     const {opts} = this;
     const {metrics, logger, clock} = this.modules;
     const {signal} = this.abortController;
+    if (signal.aborted) {
+      return Promise.resolve({retry: false});
+    }
 
     return new Promise((resolve) => {
       const nowMs = Date.now();

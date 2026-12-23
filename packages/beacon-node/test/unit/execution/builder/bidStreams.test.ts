@@ -415,4 +415,18 @@ describe("execution/builder/bidStreams", () => {
     hezeClient.openBidStreams(context);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("does not dial if cancelled right as the connect timer fires", async () => {
+    const onRequest = vi.fn();
+    const url = await startBuilder(vi.fn(), onRequest);
+    const {client} = await getClient(url, {slotStartMs: Date.now() + 2000});
+
+    client.openBidStreams(context);
+    vi.advanceTimersByTime(1000);
+    client.close();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(onRequest).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

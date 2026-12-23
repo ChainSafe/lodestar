@@ -155,7 +155,9 @@ export class BuilderApiClient {
           if (typeof result !== "string") {
             this.metrics?.builderApi.bidsReceived.inc();
             this.metrics?.builderApi.bidSource.inc({source: "stream"});
-            this.metrics?.builderApi.bidStreamBidAge.observe((this.clock.msFromSlot(slot) - result.receivedMs) / 1000);
+            this.metrics?.builderApi.bidStreamBidAge.observe(
+              Math.max(0, this.clock.msFromSlot(slot) - result.receivedMs) / 1000
+            );
             bids.push({url, entry, ...result});
             return;
           }
