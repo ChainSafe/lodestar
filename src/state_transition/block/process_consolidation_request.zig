@@ -28,7 +28,7 @@ pub fn processConsolidationRequest(
     comptime fork: ForkSeq,
     io: std.Io,
     config: *const BeaconConfig,
-    epoch_cache: *EpochCache,
+    epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
     consolidation: *const ConsolidationRequest,
 ) !void {

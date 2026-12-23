@@ -39,9 +39,7 @@ function registration(validatorIndex: number): heze.ValidatorPQRegistration {
   return {validatorIndex, pqData: pqData(validatorIndex), targetIndex: validatorIndex, sweepThreshold: 32, slot: 0};
 }
 
-/**
- * Heze state with `registrationCount` registrations of validators that the benchmarks do not use
- */
+/** Heze state with `registrationCount` registrations of validators that the benchmarks do not use */
 function getStateBytes(registrationCount: number): Uint8Array {
   const state = ssz.heze.BeaconState.defaultValue();
   state.slot = (chainConfig.SHARD_COMMITTEE_PERIOD + 1) * SLOTS_PER_EPOCH;
@@ -126,7 +124,7 @@ for (const registrationCount of [100_000]) {
         return state;
       },
       fn: (state) => {
-        getValidatorPqRegistration(state, 0);
+        getValidatorPqRegistration(state, warmupValidator);
       },
     });
 

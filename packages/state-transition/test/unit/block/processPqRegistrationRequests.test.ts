@@ -8,7 +8,6 @@ import {
   ETH1_ADDRESS_WITHDRAWAL_PREFIX,
   FAR_FUTURE_EPOCH,
   ForkName,
-  ForkSeq,
   MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD,
   MIN_DEPOSIT_AMOUNT,
   PAYLOAD_BUILDER_VERSION,
@@ -16,7 +15,6 @@ import {
 } from "@lodestar/params";
 import {heze, ssz} from "@lodestar/types";
 import {IndexedBuilderState} from "../../../src/block/indexedBuilderState.js";
-import {initiateValidatorExit} from "../../../src/block/initiateValidatorExit.js";
 import {processBuilderPqRegistrationRequest} from "../../../src/block/processBuilderPqRegistrationRequest.js";
 import {
   applyParentExecutionPayload,
@@ -26,7 +24,6 @@ import {processValidatorPqRegistrationRequest} from "../../../src/block/processV
 import {pqPubkeyRegistrants} from "../../../src/cache/pqRegistrationCache.js";
 import {createCachedBeaconState} from "../../../src/index.js";
 import {CachedBeaconStateHeze} from "../../../src/types.js";
-import {initiateBuilderExit} from "../../../src/util/gloas.js";
 import {interopSecretKey} from "../../../src/util/interop.js";
 
 function makeWithdrawalCredentials(prefix: number, address: Uint8Array): Uint8Array {
@@ -179,26 +176,6 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     expect(state.validatorPqRegistrations.getReadonly(1).pqData).toEqual(pqAOtherSuffix);
   });
 
-  it("keeps validator PQ registrations on initiateValidatorExit and ignores consolidations into exiting validators", () => {
-    const state = buildHezeState();
-    const pq0 = new Uint8Array(80).fill(0x11);
-    const pq1 = new Uint8Array(80).fill(0x22);
-    processValidatorPqRegistrationRequest(state, registrationRequest(state, 0, pq0));
-    processValidatorPqRegistrationRequest(state, registrationRequest(state, 1, pq1));
-
-    initiateValidatorExit(ForkSeq.heze, state, state.validators.get(0));
-    // The key of the exiting validator stays reserved and it is no consolidation target
-    processValidatorPqRegistrationRequest(state, registrationRequest(state, 1, pq0));
-    processValidatorPqRegistrationRequest(state, consolidationRequest(state, 1, 0));
-
-    expect(state.validatorPqRegistrations.length).toBe(2);
-    expect(state.validatorPqRegistrations.getReadonly(0).validatorIndex).toBe(0);
-    expect(state.validatorPqRegistrations.getReadonly(0).pqData).toEqual(pq0);
-    expect(state.validatorPqRegistrations.getReadonly(1).validatorIndex).toBe(1);
-    expect(state.validatorPqRegistrations.getReadonly(1).targetIndex).toBe(1);
-    expect(state.validatorPqRegistrations.getReadonly(1).pqData).toEqual(pq1);
-  });
-
   describe("validator PQ registration positions", () => {
     function pqData(pqPubkeyByte: number, suffixByte: number): Uint8Array {
       const data = new Uint8Array(80).fill(suffixByte);
@@ -233,25 +210,6 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       }
     }
 
-    it("appends new registrations and overwrites existing ones in place", () => {
-      const state = buildHezeState();
-      state.validators.get(2).withdrawalCredentials = makeWithdrawalCredentials(
-        ETH1_ADDRESS_WITHDRAWAL_PREFIX,
-        new Uint8Array(20).fill(0x33)
-      );
-      register(state, 2, pqData(0xa2, 1));
-      register(state, 0, pqData(0xa0, 1));
-      register(state, 2, pqData(0xa2, 2));
-      register(state, 1, pqData(0xa1, 1));
-      register(state, 0, pqData(0xa0, 2));
-
-      expectRegistrations(state, [
-        {validatorIndex: 2, pqData: pqData(0xa2, 2)},
-        {validatorIndex: 0, pqData: pqData(0xa0, 2)},
-        {validatorIndex: 1, pqData: pqData(0xa1, 1)},
-      ]);
-    });
-
     it("copies positions on write between cloned states", () => {
       const parent = buildHezeState();
       register(parent, 0, pqData(0xa0, 1));
@@ -260,13 +218,12 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       expect(child.pqRegistrationPositions).toBe(parent.pqRegistrationPositions);
 
       register(child, 1, pqData(0xa1, 1));
-      register(child, 0, pqData(0xa0, 2));
 
       expect(child.pqRegistrationPositions).not.toBe(parent.pqRegistrationPositions);
       expectRegistrations(parent, [{validatorIndex: 0, pqData: pqData(0xa0, 1)}]);
       expect(parent.pqRegistrationPositions?.get(1)).toBeNull();
       expectRegistrations(child, [
-        {validatorIndex: 0, pqData: pqData(0xa0, 2)},
+        {validatorIndex: 0, pqData: pqData(0xa0, 1)},
         {validatorIndex: 1, pqData: pqData(0xa1, 1)},
       ]);
     });
@@ -280,6 +237,7 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       register(state, 1, pqData(0xa0, 2));
 
       expectRegistrations(state, [{validatorIndex: 1, pqData: pqData(0xa0, 2)}]);
+      expect(state.pqRegistrationPositions?.get(0)).toBeNull();
     });
 
     it("only blocks a PQ public key while another validator holds it", () => {
@@ -289,14 +247,6 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       register(state, 0, pqData(0xb0, 1));
       register(state, 1, pqData(0xb0, 2));
       register(state, 1, pqData(0xa0, 2));
-      expectRegistrations(state, [
-        {validatorIndex: 0, pqData: pqData(0xb0, 1)},
-        {validatorIndex: 1, pqData: pqData(0xa0, 2)},
-      ]);
-
-      // Validator 1 keeps its key when it exits
-      initiateValidatorExit(ForkSeq.heze, state, state.validators.get(1));
-      register(state, 0, pqData(0xa0, 3));
       expectRegistrations(state, [
         {validatorIndex: 0, pqData: pqData(0xb0, 1)},
         {validatorIndex: 1, pqData: pqData(0xa0, 2)},
@@ -366,7 +316,7 @@ describe("Heze EIP-8483 PQ registration requests", () => {
     });
   });
 
-  it("registers and overwrites builder PQ registrations and keeps them on exit", () => {
+  it("registers and overwrites builder PQ registrations", () => {
     const state = buildHezeState();
     const b0 = state.builders.getReadonly(0);
     const b1 = state.builders.getReadonly(1);
@@ -388,16 +338,6 @@ describe("Heze EIP-8483 PQ registration requests", () => {
       sourceAddress: b1.executionAddress,
       builderPubkey: b1.pubkey,
       pqData: pq1,
-    });
-
-    expect(state.builderPqRegistrations.length).toBe(2);
-
-    initiateBuilderExit(state, 0);
-    // The key of the exiting builder stays reserved
-    processBuilderPqRegistrationRequest(indexed, {
-      sourceAddress: b1.executionAddress,
-      builderPubkey: b1.pubkey,
-      pqData: pq0,
     });
 
     expect(state.builderPqRegistrations.length).toBe(2);

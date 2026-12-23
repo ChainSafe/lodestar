@@ -41,7 +41,10 @@ export function processValidatorPqRegistrationRequest(
       return;
     }
     const targetValidator = state.validators.getReadonly(targetIndex);
-    if (!isActiveValidator(targetValidator, state.epochCtx.epoch) || targetValidator.exitEpoch !== FAR_FUTURE_EPOCH) {
+    if (!isActiveValidator(targetValidator, state.epochCtx.epoch)) {
+      return;
+    }
+    if (targetValidator.exitEpoch !== FAR_FUTURE_EPOCH) {
       return;
     }
     // Verify the target has registered for itself

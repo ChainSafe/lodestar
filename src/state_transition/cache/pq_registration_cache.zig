@@ -1,7 +1,7 @@
 //! Lookups over `validator_pq_registrations` that outlive a block.
 //!
 //! `PqRegistrationPositions` belongs to one state and is shared copy-on-write through `CachedBeaconState`:
-//! it holds the position of each validator's registration, so lookups and overwrites find it without a scan.
+//! it holds the position of each validator's registration, so requests find it without a scan.
 //!
 //! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
 //! registered each PQ public key in a state processed since the last clear. Each state adds all of its
@@ -143,8 +143,8 @@ pub const PqRegistrationPositions = struct {
         return if (position == 0) null else position - 1;
     }
 
-    pub fn set(self: *PqRegistrationPositions, validator_index: u64, position: ?usize) !void {
-        const value: u32 = if (position) |p| std.math.cast(u32, p + 1) orelse return error.PqRegistrationPositionOverflow else 0;
+    pub fn set(self: *PqRegistrationPositions, validator_index: u64, position: usize) !void {
+        const value = std.math.cast(u32, position + 1) orelse return error.PqRegistrationPositionOverflow;
         if (validator_index >= self.positions.len) return error.PqRegistrationPositionOverflow;
         self.positions[@intCast(validator_index)] = value;
     }
