@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {BeaconStateView} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
@@ -38,6 +39,7 @@ describe("GossipMessageValidator", () => {
         const chain = getMockedBeaconChain({
           config: createBeaconConfig({...chainConfigDef, ATTESTER_SLASHINGS_DISABLED_EPOCH: 0}, Buffer.alloc(32, 0xaa)),
         });
+        vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(1);
         const getForkSeq = vi.spyOn(chain.config, "getForkSeq");
         vi.spyOn(chain.opPool, "hasSeenAttesterSlashing");
         const slashing = ssz.electra.AttesterSlashing.defaultValue();
@@ -46,9 +48,28 @@ describe("GossipMessageValidator", () => {
           action: GossipAction.IGNORE,
           type: {code: AttesterSlashingErrorCode.DISABLED},
         });
-        expect(getForkSeq).toHaveBeenCalledWith(chain.clock.currentSlot);
+        expect(getForkSeq).toHaveBeenCalledWith(1);
         expect(chain.opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
         expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      {disparitySlot: SLOTS_PER_EPOCH - 1, code: AttesterSlashingErrorCode.ALREADY_EXISTS},
+      {disparitySlot: SLOTS_PER_EPOCH, code: AttesterSlashingErrorCode.DISABLED},
+    ])(
+      "applies the gossip clock disparity at the activation epoch, slot $disparitySlot",
+      async ({disparitySlot, code}) => {
+        const chain = getMockedBeaconChain({
+          config: createBeaconConfig({...chainConfigDef, ATTESTER_SLASHINGS_DISABLED_EPOCH: 1}, Buffer.alloc(32, 0xaa)),
+        });
+        vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(disparitySlot);
+        vi.spyOn(chain.opPool, "hasSeenAttesterSlashing").mockReturnValue(true);
+
+        await expectRejectedWithLodestarError(
+          validateGossipAttesterSlashing(chain, ssz.electra.AttesterSlashing.defaultValue()),
+          code
+        );
       }
     );
 

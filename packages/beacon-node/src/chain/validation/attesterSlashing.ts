@@ -32,7 +32,7 @@ export async function validateAttesterSlashing(
   // [IGNORE] Attester slashings are not disabled at the current slot (EIP-8560), checked first
   if (
     chain.opts.rejectAttesterSlashings !== false &&
-    attesterSlashingsDisabledAtSlot(chain.config, chain.clock.currentSlot)
+    attesterSlashingsDisabledAtSlot(chain.config, chain.clock.currentSlotWithGossipDisparity)
   ) {
     throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.DISABLED});
   }
