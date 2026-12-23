@@ -148,7 +148,7 @@ pub fn applyParentExecutionPayload(
             .amount = parent_bid_value,
             .builder_index = try parent_bid.get("builder_index"),
         };
-        try parent_bid.getValue(allocator, "fee_recipient", &withdrawal.fee_recipient);
+        try parent_bid.getValue("fee_recipient", &withdrawal.fee_recipient);
         var builder_pending_withdrawals = try state.inner.get("builder_pending_withdrawals");
         try builder_pending_withdrawals.pushValue(&withdrawal);
         try state.inner.set("builder_pending_withdrawals", builder_pending_withdrawals);
