@@ -298,7 +298,7 @@ pub fn init(allocator: std.mem.Allocator, options: Options) InitError!ReqResp {
         .admission = admission,
         .request_fork = options.request_fork,
     };
-    result.forks.appendSlice(options.forks);
+    result.forks.appendSliceAssumeCapacity(options.forks);
     return result;
 }
 

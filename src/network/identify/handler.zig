@@ -51,7 +51,7 @@ pub const Handler = struct {
             var addresses: BoundedArray(types.Address, bound.len) = .{};
             for (bound) |address| if (address) |value| {
                 if (!value.isUsable()) continue;
-                addresses.push(value);
+                addresses.appendAssumeCapacity(value);
             };
             return codec.Local.init(peer, self.agent, self.protocol_version, addresses.constSlice());
         }

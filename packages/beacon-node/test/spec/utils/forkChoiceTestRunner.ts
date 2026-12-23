@@ -126,8 +126,6 @@ export const forkChoiceTestRunner =
         const chain = new BeaconChain(
           {
             ...defaultChainOptions,
-            // Disable non-spec rejection of attester slashings for conformance tests
-            rejectAttesterSlashings: false,
             // Do not start workers
             blsVerifyAllMainThread: true,
             // Do not run any archiver tasks

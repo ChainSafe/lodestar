@@ -52,7 +52,7 @@ export function getActiveForkBoundaries(
       continue;
     }
 
-    if (toEpoch >= currentEpoch - FORK_EPOCH_LOOKAHEAD && fromEpoch <= nextEpoch + FORK_EPOCH_LOOKAHEAD) {
+    if (toEpoch >= currentEpoch - FORK_EPOCH_LOOKAHEAD && fromEpoch < nextEpoch + FORK_EPOCH_LOOKAHEAD) {
       activeBoundaries.push(currentForkBoundary);
     }
   }

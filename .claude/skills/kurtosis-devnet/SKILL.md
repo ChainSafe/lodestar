@@ -149,7 +149,7 @@ participants:
 
 ### Supernode Mode
 
-Set `supernode: true` to run beacon+validator in a single process (faster startup, simpler topology):
+Set `supernode: true` to subscribe to all PeerDAS data column subnets and store and serve all data columns. This passes `--supernode` to Lodestar. The validator client runs separately.
 
 ```yaml
 - cl_type: lodestar

@@ -79,20 +79,20 @@ pub const Router = struct {
         self.meshsub_candidates.clear();
         for (std.enums.values(reqresp.Protocol)) |which| {
             if (active.receive.contains(.{ .reqresp = which })) {
-                self.supported.push(descriptor(.{ .reqresp = which }));
+                self.supported.appendAssumeCapacity(descriptor(.{ .reqresp = which }));
             }
         }
         for (meshsub.versions) |version| {
             const protocol: Protocol = .{ .meshsub = version };
             if (active.receive.contains(protocol)) {
-                self.supported.push(descriptor(protocol));
+                self.supported.appendAssumeCapacity(descriptor(protocol));
             }
             if (active.request.contains(protocol)) {
-                self.meshsub_candidates.push(descriptor(protocol));
+                self.meshsub_candidates.appendAssumeCapacity(descriptor(protocol));
             }
         }
         if (active.receive.contains(.identify)) {
-            self.supported.push(descriptor(.identify));
+            self.supported.appendAssumeCapacity(descriptor(.identify));
         }
         std.debug.assert(self.supported.count == active.receive.bits.count());
     }

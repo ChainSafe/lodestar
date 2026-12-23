@@ -50,7 +50,7 @@ function fixture() {
     }
   );
   const update = (synced: boolean): void => {
-    state.mockReturnValue(synced ? SyncState.Synced : SyncState.Stalled);
+    state.mockReturnValue(synced ? SyncState.Synced : SyncState.SyncingHead);
     clock.emit(ClockEvent.epoch, clock.currentEpoch);
   };
   const complete = async (index: number, failure?: Error): Promise<void> => {

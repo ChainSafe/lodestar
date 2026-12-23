@@ -26,7 +26,7 @@ test "Izar upgrade sets the fork and preserves state fields" {
     defer upgraded.deinit();
 
     var fork = ct.izar.Fork.default_value;
-    try upgraded.inner.getValue(allocator, "fork", &fork);
+    try upgraded.inner.getValue("fork", &fork);
     try std.testing.expectEqualSlices(u8, &config.chain.HEZE_FORK_VERSION, &fork.previous_version);
     try std.testing.expectEqualSlices(u8, &config.chain.IZAR_FORK_VERSION, &fork.current_version);
     try std.testing.expectEqual(3, fork.epoch);

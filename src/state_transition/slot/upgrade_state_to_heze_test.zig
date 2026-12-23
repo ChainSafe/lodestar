@@ -43,7 +43,7 @@ test "Heze upgrade preserves bid fields" {
     try std.testing.expectEqual(3, try (try upgraded.fork()).get("epoch"));
     var bid = ct.heze.ExecutionPayloadBid.default_value;
     defer ct.heze.ExecutionPayloadBid.value.deinit(allocator, &bid);
-    try upgraded.inner.getValue(allocator, "latest_execution_payload_bid", &bid);
+    try upgraded.inner.getValueAlloc(allocator, "latest_execution_payload_bid", &bid);
     inline for (ct.gloas.ExecutionPayloadBid.fields) |field| {
         try std.testing.expect(field.type.value.equals(&@field(value.latest_execution_payload_bid, field.name), &@field(bid, field.name)));
     }
