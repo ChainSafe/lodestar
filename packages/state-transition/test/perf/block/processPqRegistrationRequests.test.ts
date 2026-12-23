@@ -2,36 +2,22 @@ import {bench, describe} from "@chainsafe/benchmark";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {
-  COMPOUNDING_WITHDRAWAL_PREFIX,
-  FAR_FUTURE_EPOCH,
-  FULL_EXIT_REQUEST_AMOUNT,
-  ForkName,
-  ForkSeq,
-  MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD,
-  SLOTS_PER_EPOCH,
-} from "@lodestar/params";
+import {COMPOUNDING_WITHDRAWAL_PREFIX, FAR_FUTURE_EPOCH, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {heze, ssz} from "@lodestar/types";
-import {initiateValidatorExit} from "../../../src/block/initiateValidatorExit.js";
 import {processValidatorPqRegistrationRequest} from "../../../src/block/processValidatorPqRegistrationRequest.js";
 import {createCachedBeaconState} from "../../../src/index.js";
 import {IBeaconStateViewGloas} from "../../../src/stateView/interface.js";
 import {createBeaconStateView} from "../../../src/stateView/stateViewFactory.js";
 import {CachedBeaconStateHeze} from "../../../src/types.js";
-import {removeValidatorPqRegistration} from "../../../src/util/heze.js";
+import {getValidatorPqRegistration} from "../../../src/util/heze.js";
 import {interopSecretKey} from "../../../src/util/interop.js";
 
 // PERF: The registrations of a state grow with the number of registered validators, up to the whole validator set.
-// Requests, exits and overwrites look up one validator and a removal only moves the last registration, so they must
-// not depend on that number.
+// Requests and overwrites look up one validator, so they must not depend on that number.
 
 const requestCount = 1024;
-const exitCount = MAX_WITHDRAWAL_REQUESTS_PER_PAYLOAD;
-// Requesters, then validators that exit with a registration, then validators that exit without one, then one
-// validator that registers before the benchmarks so that they start from built positions
-const registeredExiter = (i: number): number => requestCount + i;
-const unregisteredExiter = (i: number): number => requestCount + exitCount + i;
-const warmupValidator = requestCount + 2 * exitCount;
+// Requesters, then one validator that registers before the benchmarks so that they start from built positions
+const warmupValidator = requestCount;
 const validatorCount = warmupValidator + 1;
 
 const chainConfig = {...getConfig(ForkName.heze), HEZE_FORK_EPOCH: 0};
@@ -54,8 +40,7 @@ function registration(validatorIndex: number): heze.ValidatorPQRegistration {
 }
 
 /**
- * Heze state with `registrationCount` registrations. Most belong to validators that the benchmarks do not use,
- * and the registered exiters are spread over the list.
+ * Heze state with `registrationCount` registrations of validators that the benchmarks do not use
  */
 function getStateBytes(registrationCount: number): Uint8Array {
   const state = ssz.heze.BeaconState.defaultValue();
@@ -93,10 +78,6 @@ function getStateBytes(registrationCount: number): Uint8Array {
   for (let i = 0; i < registrationCount; i++) {
     state.validatorPqRegistrations.push(registration(validatorCount + i));
   }
-  for (let i = 0; i < exitCount; i++) {
-    const position = Math.floor(((i + 0.5) * registrationCount) / exitCount);
-    state.validatorPqRegistrations[position] = registration(registeredExiter(i));
-  }
   pubkeyCache.ensureCapacity(pubkeys.length);
   return ssz.heze.BeaconState.serialize(state);
 }
@@ -108,18 +89,6 @@ function registrationRequest(validatorIndex: number): heze.ValidatorPQRegistrati
     pqData: pqData(validatorIndex),
     sweepThreshold: 32,
   };
-}
-
-function fullExitRequests(validatorIndex: (i: number) => number): heze.ExecutionRequests {
-  const requests = ssz.heze.ExecutionRequests.defaultValue();
-  for (let i = 0; i < exitCount; i++) {
-    requests.withdrawals.push({
-      sourceAddress: address(validatorIndex(i)),
-      validatorPubkey: interopSecretKey(validatorIndex(i)).toPublicKey().toBytes(),
-      amount: BigInt(FULL_EXIT_REQUEST_AMOUNT),
-    });
-  }
-  return requests;
 }
 
 for (const registrationCount of [100_000]) {
@@ -147,29 +116,6 @@ for (const registrationCount of [100_000]) {
     });
 
     bench({
-      id: `TS ${exitCount} exits without PQ registration`,
-      beforeEach: () => warmState.clone(),
-      fn: (state) => {
-        for (let i = 0; i < exitCount; i++) {
-          const index = unregisteredExiter(i);
-          initiateValidatorExit(ForkSeq.heze, state, state.validators.get(index), index);
-        }
-      },
-    });
-
-    bench({
-      id: "TS 1 exit with PQ registration",
-      minRuns: 3,
-      maxRuns: 5,
-      maxWarmUpRuns: 1,
-      beforeEach: () => warmState.clone(),
-      fn: (state) => {
-        const index = registeredExiter(exitCount >> 1);
-        initiateValidatorExit(ForkSeq.heze, state, state.validators.get(index), index);
-      },
-    });
-
-    bench({
       id: "TS build PQ registration positions",
       minRuns: 3,
       maxRuns: 5,
@@ -179,7 +125,9 @@ for (const registrationCount of [100_000]) {
         state.pqRegistrationPositions = null;
         return state;
       },
-      fn: (state) => removeValidatorPqRegistration(state, unregisteredExiter(0)),
+      fn: (state) => {
+        getValidatorPqRegistration(state, 0);
+      },
     });
 
     // The native view builds its positions in the post state of a parent payload, later ones share them
@@ -198,21 +146,6 @@ for (const registrationCount of [100_000]) {
     bench({
       id: `native ${requestCount} validator PQ registration requests`,
       fn: () => warmNative.withParentPayloadApplied(registrationPayload).release(),
-    });
-
-    const registeredExits = fullExitRequests(registeredExiter);
-    bench({
-      id: `native ${exitCount} full exits with PQ registration`,
-      minRuns: 3,
-      maxRuns: 5,
-      maxWarmUpRuns: 1,
-      fn: () => warmNative.withParentPayloadApplied(registeredExits).release(),
-    });
-
-    const unregisteredExits = fullExitRequests(unregisteredExiter);
-    bench({
-      id: `native ${exitCount} full exits without PQ registration`,
-      fn: () => warmNative.withParentPayloadApplied(unregisteredExits).release(),
     });
   });
 }

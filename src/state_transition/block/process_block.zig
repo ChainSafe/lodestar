@@ -181,7 +181,7 @@ pub fn processBlock(
     );
     timer = time.start(io);
     step = "processOperations";
-    try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, block_type, body, operation_opts);
+    try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, block_type, body, operation_opts);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processOperations },
         time.durationSeconds(time.since(io, timer)),

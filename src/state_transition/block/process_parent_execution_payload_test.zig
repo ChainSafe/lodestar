@@ -75,7 +75,7 @@ fn interopPubkey(index: u64) ![48]u8 {
     return sk.toPublicKey().compress();
 }
 
-test "Heze registers, overwrites, and removes validator and builder PQ registrations" {
+test "Heze registers and overwrites validator and builder PQ registrations and keeps them on exit" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 350_000 });
     defer pool.deinit();
@@ -195,20 +195,43 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var bld_regs = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try bld_regs.length());
 
-    // Exiting validator 0 and builder 0 removes their PQ registrations
+    // Exiting validator 0 and builder 0 keeps their PQ registrations
     const v0 = try (try state.validators()).get(0);
-    try initiateValidatorExit(.heze, &config, cache, state, &pq_registration_positions, v0, 0, null);
-    var val_regs_after = try state.inner.getReadonly("validator_pq_registrations");
-    try std.testing.expectEqual(@as(usize, 1), try val_regs_after.length());
-    try val_regs_after.getValue(0, &vr0);
-    try std.testing.expectEqual(@as(u64, 1), vr0.validator_index);
-
+    try initiateValidatorExit(.heze, &config, cache, state, v0, 0, null);
     try initiateBuilderExit(.heze, &config, state, 0);
+    try state.commit();
+    var val_regs_after = try state.inner.getReadonly("validator_pq_registrations");
+    try std.testing.expectEqual(@as(usize, 2), try val_regs_after.length());
+    try val_regs_after.getValue(0, &vr0);
+    try std.testing.expectEqual(@as(u64, 0), vr0.validator_index);
+    try std.testing.expectEqualSlices(u8, &pq_a_other_key_tail, &vr0.pq_data);
     var bld_regs_after = try state.inner.getReadonly("builder_pq_registrations");
-    try std.testing.expectEqual(@as(usize, 1), try bld_regs_after.length());
-    var br0: ct.heze.BuilderPQRegistration.Type = undefined;
-    try bld_regs_after.getValue(0, &br0);
-    try std.testing.expectEqualSlices(u8, &b1.pubkey, &br0.builder_pubkey);
+    try std.testing.expectEqual(@as(usize, 2), try bld_regs_after.length());
+
+    // Their keys stay reserved, and an exiting validator is no consolidation target
+    var consolidation_pq_data: [80]u8 = @splat(0);
+    @memcpy(consolidation_pq_data[32..80], &pk0);
+    var after_exit = ct.heze.ExecutionRequests.default_value;
+    defer ct.heze.ExecutionRequests.value.deinit(allocator, &after_exit);
+    try after_exit.validator_pq_registrations.appendSlice(allocator, &.{
+        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_other_key_tail, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = consolidation_pq_data, .sweep_threshold = 0 },
+    });
+    try after_exit.builder_pq_registrations.append(allocator, .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x31) });
+    try applyParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &after_exit, null);
+    try state.commit();
+
+    var val_regs_final = try state.inner.getReadonly("validator_pq_registrations");
+    try std.testing.expectEqual(@as(usize, 2), try val_regs_final.length());
+    try val_regs_final.getValue(1, &vr1);
+    try std.testing.expectEqual(@as(u64, 1), vr1.target_index);
+    try std.testing.expectEqualSlices(u8, &pq_a_other_suffix, &vr1.pq_data);
+    var bld_regs_final = try state.inner.getReadonly("builder_pq_registrations");
+    var br1: ct.heze.BuilderPQRegistration.Type = undefined;
+    try bld_regs_final.getValue(1, &br1);
+    try std.testing.expectEqualSlices(u8, &b1.pubkey, &br1.builder_pubkey);
+    const expected_b1_pq_data: [40]u8 = @splat(0x32);
+    try std.testing.expectEqualSlices(u8, &expected_b1_pq_data, &br1.pq_data);
 }
 
 test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {

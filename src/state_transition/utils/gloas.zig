@@ -20,7 +20,6 @@ const EpochShuffling = @import("./epoch_shuffling.zig").EpochShuffling;
 const isActiveValidator = @import("./validator.zig").isActiveValidator;
 const computeEpochShufflingForFork = @import("./epoch_shuffling.zig").computeEpochShufflingForFork;
 const computePayloadTimelinessCommitteesForEpoch = @import("./seed.zig").computePayloadTimelinessCommitteesForEpoch;
-const removeBuilderPqRegistration = @import("./heze.zig").removeBuilderPqRegistration;
 const requestPubkey = @import("./izar.zig").requestPubkey;
 
 const BLSPubkey = ct.primitive.BLSPubkey.Type;
@@ -130,8 +129,6 @@ pub fn initiateBuilderExit(comptime fork: ForkSeq, config: *const BeaconConfig, 
     const current_epoch = computeEpochAtSlot(try state.slot());
     builder.withdrawable_epoch = current_epoch + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
     try builders.setValue(builder_index, &builder);
-
-    if (comptime fork == .heze) try removeBuilderPqRegistration(fork, state, &builder.pubkey);
 }
 
 pub fn findBuilderIndexByPubkey(comptime fork: ForkSeq, state: *BeaconState(fork), pubkey: *const BLSPubkey) !?usize {

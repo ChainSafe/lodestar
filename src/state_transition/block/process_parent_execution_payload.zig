@@ -187,12 +187,12 @@ pub fn applyParentExecutionPayload(
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
         errdefer Diagnostics.fallback(diag, "operation=withdrawals index={d} parent_slot={d}", .{ i, parent_slot });
-        try processWithdrawalRequest(fork, io, config, epoch_cache, state, pq_registration_positions, withdrawal, diag);
+        try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal, diag);
     }
 
     for (requests.consolidations.items, 0..) |*consolidation, i| {
         errdefer Diagnostics.fallback(diag, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
-        try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation);
+        try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
     }
 
     const has_builder_pq_registrations = if (comptime fork == .heze)
@@ -233,7 +233,7 @@ pub fn applyParentExecutionPayload(
     if (comptime fork.gte(.izar)) {
         for (requests.voluntary_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=voluntary_exits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processVoluntaryExitRequest(io, config, epoch_cache, state, pq_registration_positions, request, diag);
+            try processVoluntaryExitRequest(io, config, epoch_cache, state, request, diag);
         }
         for (requests.sweep_thresholds.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=sweep_thresholds index={d} parent_slot={d}", .{ i, parent_slot });

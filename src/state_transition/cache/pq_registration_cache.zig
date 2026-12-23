@@ -1,7 +1,7 @@
 //! Lookups over `validator_pq_registrations` that outlive a block.
 //!
 //! `PqRegistrationPositions` belongs to one state and is shared copy-on-write through `CachedBeaconState`:
-//! it holds the position of each validator's registration, so exits and overwrites find it without a scan.
+//! it holds the position of each validator's registration, so lookups and overwrites find it without a scan.
 //!
 //! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
 //! registered each PQ public key in a state processed since the last clear. Each state adds all of its

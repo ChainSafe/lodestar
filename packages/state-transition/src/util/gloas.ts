@@ -7,7 +7,6 @@ import {
   DOMAIN_BUILDER_DEPOSIT,
   EFFECTIVE_BALANCE_INCREMENT,
   FAR_FUTURE_EPOCH,
-  ForkSeq,
   MIN_DEPOSIT_AMOUNT,
   MIN_SEED_LOOKAHEAD,
   PTC_SIZE,
@@ -17,16 +16,10 @@ import {BuilderIndex, Epoch, ValidatorIndex, gloas, ssz} from "@lodestar/types";
 import {AttestationData} from "@lodestar/types/phase0";
 import {byteArrayEquals} from "@lodestar/utils";
 import {ZERO_HASH} from "../constants/index.js";
-import {
-  CachedBeaconStateFulu,
-  CachedBeaconStateGloas,
-  CachedBeaconStateHeze,
-  CachedBeaconStatePostGloas,
-} from "../types.js";
+import {CachedBeaconStateFulu, CachedBeaconStateGloas, CachedBeaconStatePostGloas} from "../types.js";
 import {computeDomain} from "./domain.js";
 import {computeEpochAtSlot} from "./epoch.js";
 import {computeEpochShuffling} from "./epochShuffling.js";
-import {removeBuilderPqRegistration} from "./heze.js";
 import {RootCache} from "./rootCache.js";
 import {computePayloadTimelinessCommitteesForEpoch} from "./seed.js";
 import {createSingleSignatureSetFromComponents, verifySignatureSet} from "./signatureSets.js";
@@ -194,10 +187,6 @@ export function initiateBuilderExit(state: CachedBeaconStatePostGloas, builderIn
   // Set builder exit epoch
   const currentEpoch = computeEpochAtSlot(state.slot);
   builder.withdrawableEpoch = currentEpoch + state.config.MIN_BUILDER_WITHDRAWABILITY_DELAY;
-
-  if (state.config.getForkSeq(state.slot) >= ForkSeq.heze) {
-    removeBuilderPqRegistration(state as CachedBeaconStateHeze, builder.pubkey);
-  }
 }
 
 /**
