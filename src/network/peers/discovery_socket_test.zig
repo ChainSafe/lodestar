@@ -15,13 +15,13 @@ test "peer discovery independent local nodes confirm signed candidates and stop 
     var a: Node = undefined;
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{b.transport.engine.localRecord().*} });
     defer a.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     const controller = &a.owner;
     try controller.request(.{ .general = true });
     var output: [1]adapter.Candidate = undefined;
     var found = false;
     for (0..100) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const result = try support.advance(controller, io, tick, &output);
         if (result.failure) |failure| return failure.cause;
         const remote = try d.driver.step(b.transport, io, .{ .wait_max = .fromMilliseconds(10) });
@@ -38,12 +38,12 @@ test "peer discovery independent local nodes confirm signed candidates and stop 
     try std.testing.expect(controller.counters.lookups_started > 0);
     try handoff(&output[0]);
     const background = a.transport.engine.revalidation.schedules;
-    const active = a.transport.engine.calls.count();
-    const foreground = if (a.transport.engine.lookup) |*lookup| lookup.waitingCount() else 0;
+    const active = support.callCount(&a.transport.engine.calls);
+    const foreground = if (a.transport.engine.lookup) |*lookup| lookup.waiting_count else 0;
     controller.shutdown();
     controller.shutdown();
     try std.testing.expect(a.transport.engine.lookup == null);
-    try std.testing.expectEqual(active - foreground, a.transport.engine.calls.count());
+    try std.testing.expectEqual(active - foreground, support.callCount(&a.transport.engine.calls));
     try std.testing.expectEqualDeep(background, a.transport.engine.revalidation.schedules);
     try std.testing.expect(schedule_test_support.wakeupMilliseconds(controller.schedule(), now) == null);
     try std.testing.expectError(error.Stopped, controller.request(.{ .general = true }));
@@ -63,7 +63,7 @@ test "dual-stack discovery confirms both families in one routing table" {
     const controller = &hub.owner;
     try controller.request(.{ .general = true });
     for (0..400) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const result = try support.advance(controller, io, tick, &.{});
         if (result.failure) |failure| return failure.cause;
         for ([_]*Node{ &ipv4, &ipv6 }) |node| {
@@ -91,7 +91,7 @@ test "IPv6-only discovery bootstraps a dual-stack record over IPv6" {
     const controller = &node.owner;
     try controller.request(.{ .general = true });
     for (0..100) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const result = try support.advance(controller, io, tick, &.{});
         if (result.failure) |failure| return failure.cause;
         const response = try d.driver.step(seed.transport, io, .{ .wait_max = .fromMilliseconds(10) });

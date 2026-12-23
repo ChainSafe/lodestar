@@ -36,7 +36,7 @@ test "peer pruning requires rediscovery or explicit intent without recording fai
         const candidates = catalog.rows[0..q.options.capacity];
         const candidate = try discovered(1, 1);
         try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{ .syncnets = 1 }, 0);
-        const conn: t.Handle = .{ .index = 0, .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
         accept(&q, &catalog, &candidate.peer, conn, 0);
         _ = catalog.deferRedial(catalog.find(&candidate.peer).?, conn, 0, 300_000);
         disconnect(&catalog, &candidate.peer, 0, .count_pruning, 2_000);
@@ -68,7 +68,7 @@ test "peer local closes end discovery retries while preserving direct intent" {
             const candidate = try discovered(1, 1);
             try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{ .syncnets = 1 }, 0);
             if (direct) try q.enqueue(&catalog, &candidate.peer, &.{address}, true, 0);
-            const conn: t.Handle = .{ .index = 0, .generation = 1 };
+            const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
             accept(&q, &catalog, &candidate.peer, conn, 1);
             disconnect(&catalog, &candidate.peer, 1, reason, 2);
             try std.testing.expectEqual(@as(u16, @intFromBool(direct)), catalog.intent_count);
@@ -117,7 +117,7 @@ test "peer dial dead discovery endpoints do not return as untried candidates" {
     for (0..2) |i| {
         const due = support.refreshAndWakeup(&q, &catalog, now, 1).?;
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, due, &out));
-        const conn: t.Handle = .{ .index = 0, .generation = @intCast(i + 1) };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = @intCast(i + 1) };
         try std.testing.expect(q.dialStarted(out[0].token, conn));
         now = due + 3_000;
         try std.testing.expect(q.dialClosed(&catalog, conn, .dial_unanswered, now));
@@ -202,7 +202,7 @@ test "peer dial counts no retry for the other endpoint of a mismatched peer" {
     var out: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
     try std.testing.expect(out[0].address.eql(address));
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, conn));
     try std.testing.expect(q.dialClosed(&catalog, conn, .peer_id_mismatch, 100));
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, support.refreshAndWakeup(&q, &catalog, 100, 1).?, &out));
@@ -221,7 +221,7 @@ test "peer dial counts a redial of a failed endpoint once by that endpoint's fai
     try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{}, 0);
     var out: [1]mod.Dialing.SelectedDial = undefined;
     var now: u64 = 0;
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     for ([_]t.Address{ address, alternate, address, address, alternate }, 0..) |expected, step| {
         now = support.refreshAndWakeup(&q, &catalog, now, 1).?;
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, now, &out));
@@ -270,7 +270,7 @@ test "peer dial peer id mismatch blocks the endpoint even for a newer record" {
     try q.enqueueDiscovered(&catalog, &candidate, &.{}, &.{}, 0);
     var out: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, conn));
     try std.testing.expect(q.dialClosed(&catalog, conn, .peer_id_mismatch, 100));
     try std.testing.expect(catalog.find(&candidate.peer) == null);
@@ -290,7 +290,7 @@ test "peer dial local transport closes leave no endpoint strike" {
     var now: u64 = 0;
     for (0..3) |i| {
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, now, &out));
-        const conn: t.Handle = .{ .index = 0, .generation = @intCast(i + 1) };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = @intCast(i + 1) };
         try std.testing.expect(q.dialStarted(out[0].token, conn));
         try std.testing.expect(q.dialClosed(&catalog, conn, .host, now));
         now = support.refreshAndWakeup(&q, &catalog, now, 1).?;
@@ -314,7 +314,7 @@ test "peer dial never returns to the mismatched endpoint of a two-address candid
     for ([_]t.CloseReason{ .peer_id_mismatch, .host, .dial_unanswered, .dial_unanswered }, 0..) |reason, i| {
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, now, &out));
         try std.testing.expect(out[0].address.eql(if (i == 0) address else alternate));
-        const conn: t.Handle = .{ .index = 0, .generation = @intCast(i + 1) };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = @intCast(i + 1) };
         try std.testing.expect(q.dialStarted(out[0].token, conn));
         try std.testing.expect(q.dialClosed(&catalog, conn, reason, now));
         if (i < 3) now = support.refreshAndWakeup(&q, &catalog, now, 1).?;
@@ -332,7 +332,7 @@ test "peer dial mismatch after a mid-dial refresh blocks the dialed endpoint, no
     var out: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
     try std.testing.expect(out[0].address.eql(address));
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, conn));
     candidate.hints.sequence = 2;
     candidate.addresses[0] = moved;
@@ -361,7 +361,7 @@ test "peer dial redundant mismatch blocks its endpoint without failing the inten
         var out: [1]mod.Dialing.SelectedDial = undefined;
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
         try std.testing.expect(out[0].address.eql(address));
-        const dial: t.Handle = .{ .index = 0, .generation = 1 };
+        const dial: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
         try std.testing.expect(q.dialStarted(out[0].token, dial));
         accept(&q, &catalog, &candidate.peer, .{ .index = 1, .generation = 1 }, 10);
         try std.testing.expect(q.dialClosed(&catalog, dial, .peer_id_mismatch, 20));
@@ -392,7 +392,7 @@ test "peer dial landed connections keep dial failures until the application exch
         const due = support.refreshAndWakeup(&q, &catalog, 0, 1).?;
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, due, &out));
         try std.testing.expect(out[0].address.eql(address));
-        const conn: t.Handle = .{ .index = 0, .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
         try std.testing.expect(q.dialStarted(out[0].token, conn));
         candidate.hints.sequence = 2;
         candidate.addresses[0] = .{ .ip4 = .{ .octets = .{ 127, 0, 0, 2 }, .port = 2222 } };

@@ -22,7 +22,7 @@ test "peer dial metrics count selections including local deferrals and ignore du
     try std.testing.expect(q.dialDeferred(&catalog, out[0].token, 100));
     try std.testing.expectEqual(@as(u64, 1), q.selected_attempts[@backingInt(mod.Dialing.Source.direct)]);
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 1100, &out));
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, conn));
     accept(&q, &catalog, &peer, conn, 1250);
     accept(&q, &catalog, &peer, conn, 1300);
@@ -43,7 +43,7 @@ test "peer dial outcomes count every retired attempt once and retries count each
     defer catalog.deinit(a);
     const peer: t.PeerId = .{ .bytes = @splat(1) };
     try q.enqueueUntil(&catalog, &peer, &.{address}, true, 0, 3_600_000);
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     var now: u64 = 0;
     try std.testing.expect(q.dialStarted(try selectNext(&q, &catalog, &now), conn));
     try std.testing.expect(q.dialClosed(&catalog, conn, .peer_id_mismatch, now));
@@ -95,7 +95,7 @@ test "peer dial time samples each retired attempt once from its own selection" {
     const connected = out[0].token;
     try std.testing.expectEqual(deferred.index, connected.index);
     try std.testing.expect(connected.generation != deferred.generation);
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(!q.dialStarted(deferred, conn));
     try std.testing.expect(q.dialStarted(connected, conn));
     accept(&q, &catalog, &first, conn, 1_180);

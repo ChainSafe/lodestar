@@ -155,7 +155,7 @@ test "reqresp admission lifecycle control traffic preserves application quota fa
         slot.state = .ready;
         slot.admission.cost = if (peer == 0) 4 else 1;
         slot.progress_ms = setup.shared.pair.now.millis();
-        const conn: types.Handle = .{ .index = @intCast(peer), .generation = std.math.maxInt(u32) };
+        const conn: types.ConnectionHandle = .{ .index = @intCast(peer), .generation = std.math.maxInt(u32) };
         const endpoint: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 192, 0, @intCast(peer), 1 }, .port = 1 } };
         owner.admission.connected(conn, &.{ .bytes = @splat(1) }, &endpoint, setup.shared.pair.now.millis());
         try std.testing.expectEqual(.allowed, owner.admission.limiter.start(owner.admission.sourceRow(conn), setup.shared.pair.now.millis()));
@@ -211,7 +211,7 @@ test "reqresp admission lifecycle a fresh burst starts full requests before spli
         slot.state = .ready;
         slot.admission.cost = 4;
         slot.progress_ms = setup.shared.pair.now.millis();
-        const conn: types.Handle = .{ .index = @intCast(peer), .generation = std.math.maxInt(u32) };
+        const conn: types.ConnectionHandle = .{ .index = @intCast(peer), .generation = std.math.maxInt(u32) };
         const endpoint: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 192, 0, @intCast(peer), 1 }, .port = 1 } };
         owner.admission.connected(conn, &.{ .bytes = @splat(1) }, &endpoint, setup.shared.pair.now.millis());
         try std.testing.expectEqual(.allowed, owner.admission.limiter.start(owner.admission.sourceRow(conn), setup.shared.pair.now.millis()));

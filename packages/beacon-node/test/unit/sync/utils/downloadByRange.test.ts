@@ -36,6 +36,7 @@ import {
   config as blocksAndDataConfig,
   generateBlockWithColumnSidecars,
   generateChainOfBlockMaybeSidecars,
+  slots,
 } from "../../../utils/blocksAndData.js";
 
 /**
@@ -439,6 +440,40 @@ describe("downloadByRange request errors", () => {
   });
 });
 
+describe("attester slashings", () => {
+  const gloasConfig = createChainForkConfig({FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+
+  it.each([
+    {gloas: true, count: 0, enabled: true, accepted: true},
+    {gloas: true, count: 1, enabled: true, accepted: false},
+    {gloas: true, count: 1, enabled: false, accepted: true},
+    {gloas: false, count: 1, enabled: true, accepted: true},
+  ])(
+    "range response with $count attester slashings, gloas=$gloas, flag=$enabled, accepted=$accepted",
+    async ({gloas, count, enabled, accepted}) => {
+      const block = (gloas ? ssz.gloas : ssz.phase0).SignedBeaconBlock.defaultValue();
+      block.message.body.attesterSlashings = Array.from({length: count}, () =>
+        ssz.gloas.AttesterSlashing.defaultValue()
+      );
+      const result = downloadByRange({
+        config: gloas ? gloasConfig : config,
+        rejectAttesterSlashings: enabled,
+        network: {sendBeaconBlocksByRange: async () => [block]} as Partial<INetwork> as INetwork,
+        logger: testLogger(),
+        peerIdStr: "peer",
+        blocksRequest: {startSlot: 0, count: 1, step: 1},
+      });
+      if (accepted) {
+        expect((await result).result.responses.validatedBlocks?.[0].block).toBe(block);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          type: {code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot: 0},
+        });
+      }
+    }
+  );
+});
+
 describe("block commitment limit", () => {
   const forkConfig = createChainForkConfig({
     FULU_FORK_EPOCH: 0,
@@ -557,6 +592,46 @@ describe("validateColumnsByRangeResponse", () => {
     );
 
     expect(warnings?.map((w) => w.type.code)).toEqual([DownloadByRangeErrorCode.OUT_OF_ORDER_COLUMNS]);
+  });
+});
+
+describe("downloadByRange dangling parent columns", () => {
+  it("does not check the parent columns by root against the order of columns by range", async () => {
+    const parent = generateBlockWithColumnSidecars({forkName: ForkName.gloas, slot: slots.gloas});
+    const child = generateBlockWithColumnSidecars({
+      forkName: ForkName.gloas,
+      slot: slots.gloas + 1,
+      parentRoot: parent.blockRoot,
+    });
+    const network = {
+      sendBeaconBlocksByRange: async () => [child.block],
+      sendDataColumnSidecarsByRange: async () => [child.columnSidecars[0]],
+      sendDataColumnSidecarsByRoot: async () => [parent.columnSidecars[0]],
+    } as Partial<INetwork> as INetwork;
+
+    const {result, warnings} = await downloadByRange({
+      config: blocksAndDataConfig,
+      network,
+      logger: testLogger(),
+      peerIdStr: "peer",
+      blocksRequest: {startSlot: child.block.message.slot, count: 1, step: 1},
+      columnsRequest: {startSlot: child.block.message.slot, count: 1, columns: [0]},
+      parentPayloadRequest: {blockRoot: parent.blockRoot, columns: [0]},
+      parentPayload: {
+        blockRoot: parent.blockRoot,
+        blockRootHex: parent.rootHex,
+        slot: parent.block.message.slot,
+        proposerIndex: parent.block.message.proposerIndex,
+        forkName: ForkName.gloas,
+        bid: parent.block.message.body.signedExecutionPayloadBid.message,
+      },
+    });
+
+    expect(warnings).toBeNull();
+    expect(result.responses.validatedColumnSidecars?.map(({blockRoot}) => toRootHex(blockRoot))).toEqual([
+      child.rootHex,
+      parent.rootHex,
+    ]);
   });
 });
 

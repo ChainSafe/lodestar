@@ -505,7 +505,7 @@ test "core inbound admission is not blocked by unanswered dials in flight" {
     opts.limits.dialing_max = 3;
     try setup.initOwnersWithOptions(&.{}, opts);
     defer setup.deinit();
-    setup.pair.client.limits.dialing_max = 3;
+    setup.pair.client.registry.admission.dialing_max = 3;
     const dead: t.Address = .{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 4_999 } };
     setup.pair.drop_to_address = dead;
     for (0..3) |index| {

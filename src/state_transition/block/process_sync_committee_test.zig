@@ -70,7 +70,7 @@ test "process sync aggregate - sanity" {
         var actual = std.Io.Writer.fixed(&actual_buf);
         try diag.write(case.err, &actual);
         try std.testing.expectEqualStrings(
-            try std.fmt.bufPrint(&expected, "{s} sync_aggregate.signature slot={d} participants=1 signing_root=0x{x}", .{ @errorName(case.err), previous_slot, &signing_root }),
+            try std.mem.print(&expected, "{s} sync_aggregate.signature slot={d} participants=1 signing_root=0x{x}", .{ @errorName(case.err), previous_slot, &signing_root }),
             actual.buffered(),
         );
     }

@@ -136,8 +136,8 @@ pub const NetworkCore = struct {
         try resolved.socket_buffers.validate();
         if (!wait.supported) return error.UnsupportedWait;
         if (startup.remembered.len > peers.remembered.capacity) return error.InvalidOptions;
-        var local: t.LocalState = undefined;
-        try local_state.copyServingLocal(&local, &startup.local, router.Router.initialCapabilities(resolved.core.protocols.router).receive);
+        const local = startup.local;
+        try local.validateServing(router.Router.initialCapabilities(resolved.core.protocols.router).receive);
         try validateSchedule(&local, startup.schedule);
         try validateForkTable(resolved.core.protocols.reqresp.forks, &local.fork);
         self.initialized = false;
@@ -214,7 +214,7 @@ pub const NetworkCore = struct {
         self.protocols.shutdown(&self.transport.engine, now);
         var cursor: usize = 0;
         while (pm.retireNextConnection(&cursor, now)) |retired| self.releaseConnection(retired, now);
-        var close: [peers.Dialing.attempts_max]t.Handle = undefined;
+        var close: [peers.Dialing.attempts_max]t.ConnectionHandle = undefined;
         for (pm.shutdownDials(now, &close)) |conn| self.closeDial(conn);
         if (self.discovery) |owned| owned.shutdown();
         self.transport.engine.closeAll();
@@ -248,7 +248,7 @@ pub const NetworkCore = struct {
     pub fn cancelConnect(self: *NetworkCore, identity: *const t.PeerId, now: Now) void {
         if (self.peer_manager.cancelConnect(identity, now)) |conn| self.closeDial(conn);
     }
-    fn closeDial(self: *NetworkCore, conn: t.Handle) void {
+    fn closeDial(self: *NetworkCore, conn: t.ConnectionHandle) void {
         const engine = &self.transport.engine;
         if (engine.peerId(conn) != null) _ = engine.close(conn, 0) else _ = engine.abandon(conn);
     }
@@ -329,7 +329,7 @@ pub const NetworkCore = struct {
     pub fn responseReadiness(self: *NetworkCore, request: rr.ReqResp.RequestHandle) rr.ReqResp.ResponseReadiness {
         return self.protocols.reqresp.responseReadiness(request);
     }
-    pub fn peerIdentity(self: *const NetworkCore, connection: t.Handle) ?t.PeerId {
+    pub fn peerIdentity(self: *const NetworkCore, connection: t.ConnectionHandle) ?t.PeerId {
         return self.transport.engine.peerId(connection);
     }
 
@@ -383,7 +383,7 @@ pub const NetworkCore = struct {
         self.transport.engine.stopAdmission();
         self.protocols.closeApplications(&self.transport.engine, now);
         var active = self.protocols.router.active_capabilities;
-        active.receive = .initEmpty();
+        active.receive = .{};
         self.protocols.router.setCapabilities(active);
     }
 
@@ -431,15 +431,14 @@ pub const NetworkCore = struct {
         const fork_schedule = update.schedule;
         const endpoints = update.endpoints;
         const capabilities = update.capabilities;
-        try self.protocols.router.validateCapabilities(capabilities);
         if ((endpoints == null) != (self.discovery == null)) return error.InvalidAdvertisement;
         if (endpoints) |value| try advertisement.validate(value);
         var local = update.local;
         local.metadata.seq_number = self.peer_manager.local.metadata.seq_number;
-        try local_state.copyServingLocal(&local, &local, capabilities.receive);
+        try local.validateServing(capabilities.receive);
         try validateSchedule(&local, fork_schedule);
         const request = &self.protocols.reqresp;
-        try validateForkTable(request.forks[0..request.fork_count], &local.fork);
+        try validateForkTable(request.forks.constSlice(), &local.fork);
         const identify_local = try prepareIdentifyLocal(&self.protocols.identify.local, endpoints, capabilities);
         const metadata_changed = !std.meta.eql(local.metadata, self.peer_manager.local.metadata);
         if (metadata_changed) local.metadata.seq_number = try peers.enr.nextSequence(local.metadata.seq_number);
@@ -527,10 +526,7 @@ pub const NetworkCore = struct {
         const pm = &self.peer_manager;
         var result = pm.schedule(self.protocols.gossipsub, now, .{ .peers = outputs.peers.len, .dials = dials_per_turn });
         result = result.merge(self.protocols.schedule(.{ .application = outputs.application.len, .control = controls_per_turn, .identify = identify_per_turn }));
-        const quic = &self.transport.engine;
-        result = result.merge(.{ .runnable = quic.backlog() });
-        result = result.merge(.{ .runnable = quic.eventsPending() or quic.releasesPending() });
-        result = result.merge(.{ .deadline = if (quic.nextDeadlineNs()) |deadline| .{ .clock = .awake, .raw = .fromNanoseconds(deadline) } else null });
+        result = result.merge(self.transport.engine.schedule(self.native_events.len));
         if (pm.phase == .running) if (self.discovery) |owned| {
             result = result.merge(owned.schedule());
         };
@@ -587,8 +583,9 @@ pub const NetworkCore = struct {
         const start = timing.now(io);
         self.turn_timing.begin(start);
         self.last_now = tick;
+        self.transport.engine.releaseReported();
         var result: Result = .{
-            .transport = self.transport.beginTurn(tick),
+            .transport = .{ .now = tick },
             .readiness = readiness,
             .cancelled = readiness.cancelled,
             .failure = readiness.failure orelse input.clock_failure,
@@ -612,9 +609,9 @@ pub const NetworkCore = struct {
             };
         }
         self.turn_timing.mark(io, .receive);
-        result.transport.events = self.transport.process(tick, self.native_events);
-        result.transport.events_pending = self.transport.engine.eventsPending();
-        result.transport_events = self.native_events[0..result.transport.events];
+        self.transport.engine.advance(tick);
+        const event_count = self.transport.engine.pollEvents(self.native_events);
+        result.transport_events = self.native_events[0..event_count];
         self.turn_timing.mark(io, .transport);
         if (!result.cancelled) {
             if (host.handler) |handler| {
@@ -625,7 +622,7 @@ pub const NetworkCore = struct {
             } else self.host_runnable = false;
         }
         self.turn_timing.mark(io, .host);
-        result.counts = self.process(self.native_events[0..result.transport.events], tick, slot, outputs);
+        result.counts = self.process(self.native_events[0..event_count], tick, slot, outputs);
         self.turn_timing.mark(io, .protocols);
         if (self.peer_manager.phase == .running and !result.cancelled) {
             // This turn's coverage selection already ran, without a second protocol pump.
@@ -683,7 +680,7 @@ pub const NetworkCore = struct {
         const pm = &self.peer_manager;
         const quic = &self.transport.engine;
         if (pm.phase == .running) {
-            var close: [peers.Dialing.attempts_max]t.Handle = undefined;
+            var close: [peers.Dialing.attempts_max]t.ConnectionHandle = undefined;
             for (pm.expireDials(now, &close)) |conn| self.closeDial(conn);
         }
         for (events) |*event| self.transportEvent(event, now);
@@ -758,7 +755,7 @@ pub const NetworkCore = struct {
     }
 
     /// Peer policy settles all evidence and retry consequences before I/O releases the connection.
-    fn closeConnection(self: *NetworkCore, peer: t.PeerRef, conn: t.Handle, reason: t.DisconnectReason, now: Now) void {
+    fn closeConnection(self: *NetworkCore, peer: t.PeerRef, conn: t.ConnectionHandle, reason: t.DisconnectReason, now: Now) void {
         const retired = self.peer_manager.retireConnection(peer, conn, reason, now) orelse return;
         self.releaseConnection(retired, now);
     }

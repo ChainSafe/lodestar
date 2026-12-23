@@ -127,7 +127,7 @@ test "engine reports connection metadata through handles" {
 
     try std.testing.expectEqual(pair.client.memoryPlan().connection_window_bytes / 2, pair.client.memoryPlan().stream_window_bytes);
 
-    const stale = Engine.Handle{
+    const stale = Engine.ConnectionHandle{
         .index = handles.client.index,
         .generation = handles.client.generation +% 1,
     };

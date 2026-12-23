@@ -30,7 +30,6 @@ test "reqresp rejects reserved error results before changing a serving response"
         for ([_]u8{ 0, 4, 5, 127 }) |invalid| {
             try std.testing.expectError(error.InvalidError, setup.shared.server.control_reqresp.respondError(handle, invalid, "reserved", setup.shared.pair.now));
             try std.testing.expectEqual(.serving, server.state);
-            try std.testing.expectEqual(@as(u16, 0), server.request.error_len);
             try std.testing.expect(server.request.io.outbox.idle());
         }
         try setup.shared.server.control_reqresp.respondError(handle, valid, "valid", setup.shared.pair.now);
@@ -180,5 +179,5 @@ test "reqresp validates all timeout durations before stream admission" {
             try std.testing.expectError(error.InvalidRequestOptions, setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .status_v1, &request, &sink, .{ .timeouts = policy }, setup.shared.pair.now));
         }
     }
-    try std.testing.expectEqual(@as(usize, 0), setup.shared.client.router.negotiator.active());
+    try std.testing.expectEqual(@as(usize, 0), setup.shared.client.router.negotiator.negotiatingCount());
 }

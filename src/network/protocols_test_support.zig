@@ -35,7 +35,7 @@ pub const ProtocolsPair = struct {
     server: Protocols = undefined,
     client_inbox: Inbox = .{},
     server_inbox: Inbox = .{},
-    handles: struct { client: Engine.Handle, server: Engine.Handle } = undefined,
+    handles: struct { client: Engine.ConnectionHandle, server: Engine.ConnectionHandle } = undefined,
 
     pub fn init(self: *ProtocolsPair, client: Protocols.Options, server: Protocols.Options) !void {
         try self.initWindow(client, server, null);

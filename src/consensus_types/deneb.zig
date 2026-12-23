@@ -63,7 +63,7 @@ pub const VersionedHashes = ssz.FixedListType(p.VersionedHash, preset.MAX_BLOB_C
 pub const Withdrawal = capella.Withdrawal;
 pub const BLSToExecutionChange = capella.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = capella.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = capella.SignedBLSToExecutionChanges;
+pub const BLSToExecutionChanges = capella.BLSToExecutionChanges;
 pub const HistoricalSummary = capella.HistoricalSummary;
 pub const Withdrawals = capella.Withdrawals;
 
@@ -157,7 +157,7 @@ pub const ExecutionPayloadHeader = ssz.VariableContainerType(struct {
     excess_blob_gas: p.Uint64,
 });
 
-pub const BlobKzgCommitments = ssz.FixedListType(p.KZGCommitment, preset.MAX_BLOB_COMMITMENTS_PER_BLOCK, .{});
+pub const BlobKZGCommitments = ssz.FixedListType(p.KZGCommitment, preset.MAX_BLOB_COMMITMENTS_PER_BLOCK, .{});
 
 pub const NewPayloadRequest = ssz.VariableContainerType(struct {
     execution_payload: ExecutionPayload,
@@ -176,8 +176,8 @@ pub const BeaconBlockBody = ssz.VariableContainerType(struct {
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
     execution_payload: ExecutionPayload,
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
-    blob_kzg_commitments: BlobKzgCommitments,
+    bls_to_execution_changes: BLSToExecutionChanges,
+    blob_kzg_commitments: BlobKZGCommitments,
 });
 
 pub const BeaconBlock = ssz.VariableContainerType(struct {

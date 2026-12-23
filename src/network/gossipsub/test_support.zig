@@ -150,7 +150,7 @@ fn setSubscription(g: *Gossipsub, name: []const u8, subscribed: bool) !void {
     g.commitSubscriptions(&workspace);
 }
 
-pub fn addPeer(g: *Gossipsub, conn: Engine.Handle, version: sessions_mod.Version) ?sessions_mod.SessionRef {
+pub fn addPeer(g: *Gossipsub, conn: Engine.ConnectionHandle, version: sessions_mod.Version) ?sessions_mod.SessionRef {
     var metadata: peers.Metadata = .{
         .identity = .{ .bytes = @as([peer_id.length]u8, @splat(0)) },
         .address = .unspecified,
@@ -174,7 +174,7 @@ pub fn invalidDeliveries(g: *const Gossipsub) f64 {
     return total;
 }
 
-pub fn penalize(g: *Gossipsub, conn: Engine.Handle, count: f64) void {
+pub fn penalize(g: *Gossipsub, conn: Engine.ConnectionHandle, count: f64) void {
     const index = g.sessions.find(conn).?;
     g.peers.scores.penalize(g.sessions.rows[index].logical.index, count);
 }
@@ -188,7 +188,7 @@ pub fn pump(g: *Gossipsub, transport: *Engine, now: Now) usize {
 }
 
 pub fn pumpTurn(g: *Gossipsub, transport: *Engine, now: Now) Turn {
-    var router = router_mod.Router.init(std.testing.allocator, .{ .negotiations_max = 1 }) catch @panic("test router allocation failed");
+    var router = router_mod.Router.init(std.testing.allocator, .{ .outbound_max = 1 }) catch @panic("test router allocation failed");
     defer router.deinit();
     var turn = Gossipsub.beginPump(g, now);
     Gossipsub.runTurn(g, &router, transport, &turn);

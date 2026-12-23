@@ -64,7 +64,7 @@ const MaintenancePeers = struct {
             opts.resolved.core.protocols.reqresp.outbound_max = 6;
             opts.resolved.core.protocols.control_reqresp.outbound_max = 4;
             opts.resolved.core.protocols.reqresp.outbound_per_connection_max = 2;
-            opts.resolved.core.protocols.router = .{ .negotiations_max = 16, .outbound_control_reserved = 4, .outbound_reserved = 8 };
+            opts.resolved.core.protocols.router = .{ .outbound_max = 16, .outbound_control_reserved = 4 };
             try node.init(if (index == 0) hub_allocator else std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
             initialized += 1;
         }
@@ -80,7 +80,7 @@ const MaintenancePeers = struct {
             for (snapshots[0..count]) |snapshot| metadata = metadata and snapshot.metadata != null;
             var retired = true;
             for (hub.protocols.reqresp.outbound) |slot| retired = retired and !slot.request.occupied();
-            for (hub.protocols.router.negotiator.entries) |entry| retired = retired and entry.state == .free;
+            for (hub.protocols.router.negotiator.negotiations) |negotiation| retired = retired and negotiation.state == .free;
             if (metadata and retired) return .{ .nodes = nodes };
         }
         return error.TestUnexpectedResult;
@@ -647,7 +647,7 @@ test "core receive capacities measure reservations and unwind byte exhaustion" {
         defer if (initialized) node.deinit(std.testing.io);
         const measured = ledger.bytes;
         const mib = 1024 * 1024;
-        std.debug.print("core receive memory {d}: total={d} reqresp={d} negotiations={d}\n", .{ receive_bytes, measured, node.protocols.reqresp.memoryPlan().total_bytes, node.protocols.router.negotiator.entries.len });
+        std.debug.print("core receive memory {d}: total={d} reqresp={d} negotiations={d}\n", .{ receive_bytes, measured, node.protocols.reqresp.memoryPlan().total_bytes, node.protocols.router.negotiator.negotiations.len });
         try std.testing.expectEqual(@as(u64, 512 * mib), node.transport.engine.memoryPlan().receive_window_bytes);
         try std.testing.expect(measured <= node.allocations.byte_limit.?);
         node.deinit(std.testing.io);
@@ -815,7 +815,7 @@ test "application transport borrow authenticates while remote Status remains una
     const key_a = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{51}));
     const key_b = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{52}));
     var opts_b = options(&key_b);
-    var active: capability.Set = .initEmpty();
+    var active: capability.Set = .{};
     for (0..rr.Protocol.count) |i| {
         const protocol: rr.Protocol = @fromBackingInt(@intCast(i));
         if (protocol == .status_v1 or protocol == .status_v2) continue;
@@ -866,7 +866,7 @@ test "compact peer scores include all 512 occupied disconnected rows" {
         std.mem.writeInt(u32, secret[28..32], @intCast(i + 2), .big);
         const remote_key = try keys.KeyPair.fromSecretKey(&secret);
         const remote = PeerId.fromPublicKey(&remote_key.publicKey());
-        const handle: t.Handle = .{ .index = 0, .generation = @intCast(i + 1) };
+        const handle: t.ConnectionHandle = .{ .index = 0, .generation = @intCast(i + 1) };
         const peer = node.peer_manager.catalog.admit(&remote, &local, handle, &.{ .direction = .outbound, .endpoint = .unspecified, .now_ms = 0 }).admitted.peer;
         try std.testing.expectEqual(@as(u16, @intCast(i)), peer.index);
         _ = node.peer_manager.catalog.report(peer, .fatal, 0);
@@ -933,11 +933,11 @@ test "core discovery config bounds session capacity and idle lifetime" {
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
-    const config = node.discovery.?.transport.engine.config;
-    try std.testing.expectEqual(discovery.Discovery.discovery_session_capacity, config.session_capacity);
-    try std.testing.expectEqual(discovery.Discovery.discovery_session_idle_timeout_ms, config.session_idle_timeout_ms);
-    try std.testing.expectEqual(@as(usize, 2_048), config.session_capacity);
-    try std.testing.expectEqual(@as(u64, 600_000), config.session_idle_timeout_ms);
+    const sessions = &node.discovery.?.transport.engine.channel.sessions;
+    try std.testing.expectEqual(discovery.Discovery.discovery_session_capacity, sessions.session_capacity);
+    try std.testing.expectEqual(discovery.Discovery.discovery_session_idle_timeout_ms, sessions.session_idle_timeout_ms);
+    try std.testing.expectEqual(@as(usize, 2_048), sessions.session_capacity);
+    try std.testing.expectEqual(@as(u64, 600_000), sessions.session_idle_timeout_ms);
 }
 
 test "core cancellation releases every selected dial without blaming unstarted peers" {
@@ -965,7 +965,7 @@ test "core cancellation releases every selected dial without blaming unstarted p
     try std.testing.expectEqual(@as(u16, 0), node.peer_manager.dialing.held.total);
     try std.testing.expectEqual(@as(u16, 0), node.peer_manager.dialing.held.unstarted);
     try std.testing.expectEqual(@as(u16, 0), node.transport.engine.registry.active_len);
-    var close: [Dialing.attempts_max]t.Handle = undefined;
+    var close: [Dialing.attempts_max]t.ConnectionHandle = undefined;
     try std.testing.expectEqual(@as(usize, 0), node.peer_manager.expireDials(Now.fromMilliseconds(.{ .mono_ms = now.millis() + 10_001, .unix_s = now.unixSeconds() }), &close).len);
     for (peers) |peer| {
         const row = node.peer_manager.catalog.rowFor(node.peer_manager.catalog.find(&peer).?).?;

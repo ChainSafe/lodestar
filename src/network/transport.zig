@@ -57,7 +57,7 @@ pub const Transport = struct {
         outgoing: [constants.send_batch_max]SocketPair.Outgoing = undefined,
         release_times: [constants.send_batch_max]u64 = undefined,
         scratch: SocketPair.BatchScratch = undefined,
-        owners: [constants.send_batch_max]types.Handle = undefined,
+        owners: [constants.send_batch_max]types.ConnectionHandle = undefined,
     };
 
     pub const ReceiveBatch = struct {
@@ -66,16 +66,8 @@ pub const Transport = struct {
         scratch: SocketPair.ReceiveScratch,
     };
 
-    /// Configured QUIC windows and packet batches, excluding native overhead.
-    pub const MemoryPlan = struct {
-        engine: Engine.MemoryPlan,
-        ready_batch_datagrams: u8 = constants.send_batch_max,
-        ready_batch_storage_bytes: u64 = @sizeOf(SendBatch),
-        receive_batch_storage_bytes: u64 = @sizeOf(ReceiveBatch),
-    };
-
     pub const AdvanceError = SocketPair.DatagramError;
-    pub const DialError = SocketPair.SendError || Engine.DialError || error{ DestinationUnreachable, MissingPeerId, SourceUnavailable };
+    pub const DialError = SocketPair.SendError || Engine.DialError || error{ DestinationUnreachable, SourceUnavailable };
 
     pub const Progress = struct {
         now: Engine.Now,
@@ -87,16 +79,6 @@ pub const Transport = struct {
         send_calls: u32 = 0,
         receive_errors: u32 = 0,
         send_failures: u32 = 0,
-        events: usize = 0,
-        events_pending: bool = false,
-        /// A flush stopped at a burst or turn budget, so connections still have output.
-        backlog: bool = false,
-    };
-
-    pub const AdvanceResult = struct {
-        progress: Progress,
-        cancelled: bool = false,
-        failure: ?AdvanceError = null,
     };
 
     pub const Counters = struct {
@@ -139,7 +121,6 @@ pub const Transport = struct {
         target.batch_len = 0;
         target.counters = .{};
         target.send_drops = .{};
-        assert(target.engine.registry.slots.len == options.limits.connections_max);
     }
 
     pub fn deinit(self: *Transport, io: std.Io) void {
@@ -149,37 +130,15 @@ pub const Transport = struct {
     }
 
     pub fn peerId(self: *const Transport) peer_id.PeerId {
-        assert(self.engine.registry.slots.len > 0);
-        return self.engine.tls.local_peer_id;
+        return self.engine.localPeerId();
     }
 
     pub fn localAddress(self: *const Transport) types.Address {
-        assert(self.engine.registry.slots.len > 0);
         return self.sockets.localAddress();
     }
 
     pub fn localMultiaddr(self: *const Transport) multiaddr.Multiaddr {
-        assert(self.engine.registry.slots.len > 0);
-        return .{ .address = self.sockets.localAddress(), .peer = self.engine.tls.local_peer_id };
-    }
-
-    pub fn memoryPlan(self: *const Transport) MemoryPlan {
-        return .{ .engine = self.engine.memoryPlan() };
-    }
-
-    pub fn dial(
-        self: *Transport,
-        io: std.Io,
-        target: *const multiaddr.Multiaddr,
-        now: Engine.Now,
-    ) DialError!Engine.Handle {
-        const expected = target.peer orelse return error.MissingPeerId;
-        return self.dialPeer(io, target.address, expected, now);
-    }
-
-    /// Earliest engine timer key in monotonic nanoseconds. O(1).
-    pub fn nextDeadlineNs(self: *const Transport) ?u64 {
-        return self.engine.nextDeadlineNs();
+        return .{ .address = self.sockets.localAddress(), .peer = self.engine.localPeerId() };
     }
 
     /// Produces the first flight before returning. Local pressure drops it for QUIC loss recovery;
@@ -191,7 +150,7 @@ pub const Transport = struct {
         peer: types.Address,
         expected: peer_id.PeerId,
         now: Engine.Now,
-    ) DialError!Engine.Handle {
+    ) DialError!Engine.ConnectionHandle {
         const local = self.sockets.sourceFor(io, peer) catch |err| switch (err) {
             error.AddressFamilyUnsupported => return error.DestinationUnreachable,
             else => |source| return source,
@@ -200,54 +159,16 @@ pub const Transport = struct {
             error.AddressFamilyUnsupported => return error.DestinationUnreachable,
             else => return err,
         };
+        errdefer _ = self.engine.abandon(handle);
         assert(self.batch_len == 0);
         var result = Progress{ .now = now };
-        var remaining: u32 = self.work_limits.send_per_turn_max;
-        assert(remaining > 0);
-        const drained = self.burst(io, handle.index, handle, now, &remaining, &result) catch |err| {
-            self.engine.sent(handle.index, keyClock(io, now), false);
-            _ = self.engine.abandon(handle);
-            return err;
-        };
-        const failure = self.submit(io, &result);
-        self.engine.sent(handle.index, keyClock(io, now), drained);
-        if (failure) |err| {
-            _ = self.engine.abandon(handle);
+        var keyed = now;
+        var transmits = self.engine.transmitIteratorFor(handle, self.work_limits.burst_per_connection);
+        defer transmits.finish(keyClock(io, keyed));
+        if (self.sendTransmits(io, &transmits, &keyed, &result)) |err| {
             return if (SocketPair.destinationUnreachable(err)) error.DestinationUnreachable else err;
         }
         return handle;
-    }
-
-    /// Ends the preceding turn's transport-event borrow and retires reported connections.
-    pub fn beginTurn(self: *Transport, now: Engine.Now) Progress {
-        self.engine.releaseReported();
-        return .{ .now = now };
-    }
-
-    pub const Input = struct {
-        now: Engine.Now,
-        ready: [2]bool = @splat(false),
-        cancelled: bool = false,
-    };
-
-    /// Uses the same receive/process/flush ordering as NetworkCore. Events caused by
-    /// flush remain pending for the next turn. Consume event borrows before advancing again.
-    pub fn advance(self: *Transport, io: std.Io, input: Input, events: []Engine.Event) AdvanceResult {
-        const now = input.now;
-        var result = self.beginTurn(now);
-        var cancelled = input.cancelled;
-        var failure: ?AdvanceError = if (cancelled) error.Canceled else null;
-        if (!cancelled) self.receive(io, &result, input.ready) catch |err| {
-            cancelled = cancelled or err == error.Canceled;
-            failure = failure orelse err;
-        };
-        result.events = self.process(now, events);
-        result.events_pending = self.engine.eventsPending();
-        if (!cancelled) self.flush(io, now, &result) catch |err| {
-            cancelled = true;
-            failure = failure orelse err;
-        };
-        return .{ .progress = result, .cancelled = cancelled, .failure = failure };
     }
 
     /// Non-blocking drain of the QUIC sockets into the engine, up to the receive budget. Reads
@@ -255,129 +176,6 @@ pub const Transport = struct {
     /// A family found empty is not read again this turn; a later arrival keeps its
     /// socket readable for the owner's next poll.
     pub fn receive(self: *Transport, io: std.Io, result: *Progress, ready: [2]bool) AdvanceError!void {
-        return self.receiveBatch(io, result, ready);
-    }
-
-    /// Advances the receive batch and due timers, then drains connection and stream events.
-    pub fn process(self: *Transport, now: Engine.Now, events: []Engine.Event) usize {
-        self.engine.advance(now);
-        return self.engine.pollEvents(events);
-    }
-
-    /// Drains the dirty connections in bursts of burst_per_connection datagrams until each
-    /// reports Done or the turn's send budget runs out. A connection its burst did not finish
-    /// moves to the dirty tail, so busy connections share the budget round-robin. A failed
-    /// datagram fails only its own connection; the rest of its batch is resubmitted. Temporary
-    /// local pressure instead drops the unsent suffix for QUIC loss recovery.
-    /// Cancellation stops production and submission, retains completed progress, and leaves
-    /// connection recovery state intact. It never identifies a failed destination.
-    pub fn flush(self: *Transport, io: std.Io, now: Engine.Now, result: *Progress) std.Io.Cancelable!void {
-        assert(self.batch_len == 0);
-        var remaining: u32 = self.work_limits.send_per_turn_max;
-        assert(remaining > 0);
-        // The latest clock read that keyed a timer.
-        var keyed = now;
-        defer {
-            result.backlog = self.engine.backlog();
-            self.engine.finishFlush(keyed);
-        }
-        // Each visit either drains its connection or sends at least one datagram.
-        const visits_max = self.engine.dirtyCount() + remaining;
-        for (0..visits_max) |_| {
-            if (remaining == 0) break;
-            const index = self.engine.nextDirty() orelse break;
-            const owner = self.engine.sendOwner(index) orelse {
-                self.engine.sent(index, keyed, true);
-                continue;
-            };
-            const drained = self.burst(io, index, owner, now, &remaining, result) catch |err| {
-                keyed = keyClock(io, keyed);
-                self.engine.sent(index, keyed, false);
-                return err;
-            };
-            keyed = keyClock(io, keyed);
-            self.engine.sent(index, keyed, drained);
-        }
-        if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
-    }
-
-    /// quiche reports the time left on its timer from its own clock read, so a timer key built on
-    /// a clock read earlier in the turn lands early by the time the turn has run since.
-    /// Refresh the supplied timestamp after the burst, using the same I/O clock as the driver.
-    fn keyClock(io: std.Io, after: Engine.Now) Engine.Now {
-        const read = std.Io.Clock.Timestamp.now(io, .awake);
-        if (read.raw.nanoseconds > std.math.maxInt(u64) or !read.compare(.gt, after.monotonic)) return after;
-        return .{ .monotonic = read, .wall = after.wall };
-    }
-
-    /// Sends up to burst_per_connection datagrams of one connection into the shared batch.
-    /// Returns whether quiche reported nothing left to send.
-    fn burst(self: *Transport, io: std.Io, index: u16, owner: types.Handle, now: Engine.Now, remaining: *u32, result: *Progress) std.Io.Cancelable!bool {
-        var count: u16 = 0;
-        while (count < self.work_limits.burst_per_connection and remaining.* > 0) : (count += 1) {
-            if (self.batch_len == constants.send_batch_max) {
-                if (self.submit(io, result)) |err| if (err == error.Canceled) return error.Canceled;
-            }
-            const at = self.batch_len;
-            const sent = self.engine.sendOne(index, now, &self.batch.buffers[at]) orelse return true;
-            assert(sent.bytes.len <= constants.datagram_size_max);
-            self.batch.outgoing[at] = .{ .to = sent.to, .bytes = sent.bytes, .from = sent.from };
-            self.batch.release_times[at] = sent.transmit_at_ns;
-            self.batch.owners[at] = owner;
-            self.batch_len += 1;
-            remaining.* -= 1;
-        }
-        return false;
-    }
-
-    /// QUIC already accounts for produced packets as sent. Local pressure and transient routing failures on
-    /// authenticated connections drop bytes for loss recovery; unreachable handshakes fail immediately.
-    fn submit(self: *Transport, io: std.Io, result: *Progress) ?SocketPair.SendError {
-        const count = self.batch_len;
-        if (count == 0) return null;
-        defer self.batch_len = 0;
-        if (builtin.mode == .debug) assertReleased(io, self.batch.release_times[0..count]);
-        var first: ?SocketPair.SendError = null;
-        var begin: usize = 0;
-        while (begin < count) {
-            result.send_calls += 1;
-            const outcome = self.sockets.sendMany(io, self.batch.outgoing[begin..count], constants.datagram_size_max, &self.batch.scratch);
-            for (self.batch.outgoing[begin..][0..outcome.sent]) |sent| {
-                self.counters.sent_bytes +|= sent.bytes.len;
-                self.counters.sent_datagrams +|= 1;
-            }
-            assert(begin + outcome.sent <= count);
-            result.datagrams_sent += @intCast(outcome.sent);
-            begin += outcome.sent;
-            const err = outcome.failure orelse break;
-            if (SocketPair.SendDrops.Reason.fromError(err)) |reason| {
-                for (self.batch.outgoing[begin..count]) |unsent| self.send_drops.add(reason, unsent.bytes.len);
-                break;
-            }
-            if (err == error.Canceled) return error.Canceled;
-            const owner = self.batch.owners[begin];
-            var end = begin + 1;
-            while (end < count and std.meta.eql(self.batch.owners[end], owner)) : (end += 1) {}
-            if (SocketPair.destinationUnreachable(err) and self.engine.peerId(owner) != null) {
-                for (self.batch.outgoing[begin..end]) |unsent| self.send_drops.add(.destination_unreachable, unsent.bytes.len);
-            } else {
-                first = first orelse err;
-                if (self.engine.failSend(owner)) result.send_failures += 1;
-            }
-            begin = end;
-        }
-        return first;
-    }
-
-    pub fn schedule(self: *const Transport, event_capacity: usize) types.Schedule {
-        const deadline = self.engine.nextDeadlineNs();
-        return .{
-            .runnable = self.engine.backlog() or (event_capacity > 0 and self.engine.eventsPending()) or self.engine.releasesPending(),
-            .deadline = if (deadline) |ns| .{ .clock = .awake, .raw = .fromNanoseconds(ns) } else null,
-        };
-    }
-
-    fn receiveBatch(self: *Transport, io: std.Io, result: *Progress, ready: [2]bool) AdvanceError!void {
         assert(self.batch_len == 0);
         var eligible = ready;
         var count: u32 = 0;
@@ -406,6 +204,98 @@ pub const Transport = struct {
                 try self.recordReceiveError(result, err);
             } else if (received.received == 0) break;
         }
+    }
+
+    /// Polls the engine's dirty connections, round-robin in bursts of burst_per_connection
+    /// datagrams, until none has output or the turn's send budget runs out. A connection its
+    /// burst did not finish moves to the dirty tail, so busy connections share the budget. A
+    /// failed datagram fails only its own connection; the rest of its batch is resubmitted.
+    /// Temporary local pressure instead drops the unsent suffix for QUIC loss recovery.
+    /// Cancellation stops production and submission, retains completed progress, and leaves
+    /// connection recovery state intact. It never identifies a failed destination.
+    pub fn flush(self: *Transport, io: std.Io, now: Engine.Now, result: *Progress) std.Io.Cancelable!void {
+        assert(self.batch_len == 0);
+        // The latest clock read that keyed a timer.
+        var keyed = now;
+        var transmits = self.engine.transmitIterator(self.work_limits.burst_per_connection);
+        defer transmits.finish(keyClock(io, keyed));
+        if (self.sendTransmits(io, &transmits, &keyed, result)) |err| if (err == error.Canceled) return error.Canceled;
+    }
+
+    /// Sends the pass's datagrams up to the turn's send budget. `keyed` ends as the latest clock
+    /// read. Returns Canceled, or the final submission's first error: an earlier batch's failure
+    /// already failed its connection.
+    fn sendTransmits(self: *Transport, io: std.Io, transmits: *Engine.TransmitIterator, keyed: *Engine.Now, result: *Progress) ?SocketPair.SendError {
+        for (0..self.work_limits.send_per_turn_max) |_| {
+            if (self.batch_len == constants.send_batch_max) {
+                if (self.submit(io, transmits, result)) |err| if (err == error.Canceled) return error.Canceled;
+            }
+            keyed.* = keyClock(io, keyed.*);
+            const transmit = transmits.next(keyed.*, &self.batch.buffers[self.batch_len]) orelse break;
+            self.appendToBatch(transmit);
+        }
+        return self.submit(io, transmits, result);
+    }
+
+    /// quiche reports the time left on its timer from its own clock read, so a timer key built on
+    /// a clock read earlier in the turn lands early by the time the turn has run since.
+    /// Refresh the supplied timestamp before each poll, using the same I/O clock as the driver.
+    fn keyClock(io: std.Io, after: Engine.Now) Engine.Now {
+        const read = std.Io.Clock.Timestamp.now(io, .awake);
+        if (read.raw.nanoseconds > std.math.maxInt(u64) or !read.compare(.gt, after.monotonic)) return after;
+        return .{ .monotonic = read, .wall = after.wall };
+    }
+
+    fn appendToBatch(self: *Transport, transmit: Engine.Transmit) void {
+        const at = self.batch_len;
+        assert(at < constants.send_batch_max);
+        assert(transmit.datagram.bytes.len <= constants.datagram_size_max);
+        self.batch.outgoing[at] = .{ .to = transmit.datagram.to, .bytes = transmit.datagram.bytes, .from = transmit.datagram.from };
+        self.batch.release_times[at] = transmit.datagram.transmit_at_ns;
+        self.batch.owners[at] = transmit.conn;
+        self.batch_len += 1;
+    }
+
+    /// QUIC already accounts for produced packets as sent. Local pressure and transient routing failures on
+    /// authenticated connections drop bytes for loss recovery; unreachable handshakes fail immediately.
+    fn submit(self: *Transport, io: std.Io, transmits: *Engine.TransmitIterator, result: *Progress) ?SocketPair.SendError {
+        const count = self.batch_len;
+        if (count == 0) return null;
+        defer self.batch_len = 0;
+        if (builtin.mode == .debug) assertReleased(io, self.batch.release_times[0..count]);
+        var first: ?SocketPair.SendError = null;
+        var begin: usize = 0;
+        while (begin < count) {
+            result.send_calls += 1;
+            const outcome = self.sockets.sendMany(io, self.batch.outgoing[begin..count], constants.datagram_size_max, &self.batch.scratch);
+            for (self.batch.outgoing[begin..][0..outcome.sent]) |sent| {
+                self.counters.sent_bytes +|= sent.bytes.len;
+                self.counters.sent_datagrams +|= 1;
+            }
+            assert(begin + outcome.sent <= count);
+            result.datagrams_sent += @intCast(outcome.sent);
+            begin += outcome.sent;
+            const err = outcome.failure orelse break;
+            if (SocketPair.SendDrops.Reason.fromError(err)) |reason| {
+                for (self.batch.outgoing[begin..count]) |unsent| self.send_drops.add(reason, unsent.bytes.len);
+                break;
+            }
+            if (err == error.Canceled) return error.Canceled;
+            const owner = self.batch.owners[begin];
+            var end = begin + 1;
+            while (end < count and std.meta.eql(self.batch.owners[end], owner)) : (end += 1) {}
+            const failure: Engine.SendFailure = if (SocketPair.destinationUnreachable(err)) .destination_unreachable else .other;
+            switch (transmits.reportSendFailure(owner, failure)) {
+                .dropped => for (self.batch.outgoing[begin..end]) |unsent| self.send_drops.add(.destination_unreachable, unsent.bytes.len),
+                .closed => {
+                    first = first orelse err;
+                    result.send_failures += 1;
+                },
+                .already_closed => first = first orelse err,
+            }
+            begin = end;
+        }
+        return first;
     }
 
     fn receivePacket(self: *Transport, io: std.Io, result: *Progress, datagram: *const SocketPair.Datagram) AdvanceError!void {

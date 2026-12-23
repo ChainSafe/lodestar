@@ -33,7 +33,7 @@ const ConnectionState = struct {
     previous_protocol: rr.Protocol = .status_v1,
     transition_until_ms: u64 = 0,
     peer: ?t.PeerRef = null,
-    conn: t.Handle = undefined,
+    conn: t.ConnectionHandle = undefined,
     status_due_ms: u64 = 0,
     ping_due_ms: u64 = 0,
     retry_ms: u64 = 0,
@@ -135,7 +135,7 @@ pub const Control = struct {
         a.free(self.connections);
         self.* = undefined;
     }
-    fn connectionState(self: *Control, peer: t.PeerRef, conn: t.Handle) ?*ConnectionState {
+    fn connectionState(self: *Control, peer: t.PeerRef, conn: t.ConnectionHandle) ?*ConnectionState {
         if (peer.index >= self.connections.len) return null;
         const row = &self.connections[peer.index];
         return if (std.meta.eql(row.peer, peer) and std.meta.eql(row.conn, conn)) row else null;
@@ -145,7 +145,7 @@ pub const Control = struct {
         self: *Control,
         catalog: *const Catalog,
         peer: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         direction: t.Direction,
         now: Now,
     ) void {
@@ -178,7 +178,7 @@ pub const Control = struct {
         return dueAt(row, current.status != null, row.request != null);
     }
     /// The catalog row for this peer, if it still refers to this connection.
-    fn connectedRow(catalog: *const Catalog, peer: t.PeerRef, conn: t.Handle) ?*const Catalog.Row {
+    fn connectedRow(catalog: *const Catalog, peer: t.PeerRef, conn: t.ConnectionHandle) ?*const Catalog.Row {
         const current = catalog.rowFor(peer) orelse return null;
         if (current.established_slot == null or !std.meta.eql(current.connection, conn)) return null;
         return current;
@@ -190,7 +190,7 @@ pub const Control = struct {
             self.options.ping_outbound_ms;
     }
     /// Removes connection policy. The owner abandons its request before reusing this row.
-    fn retire(self: *Control, peer: t.PeerRef, conn: t.Handle) void {
+    fn retire(self: *Control, peer: t.PeerRef, conn: t.ConnectionHandle) void {
         if (self.connectionState(peer, conn)) |row| {
             row.peer = null;
             self.deadlines.clear(peer.index);
@@ -201,7 +201,7 @@ pub const Control = struct {
         self: *Control,
         catalog: *Catalog,
         peer: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         reason: t.DisconnectReason,
         now: Now,
     ) ?*Closing {
@@ -221,7 +221,7 @@ pub const Control = struct {
         self.rekey(catalog, peer.index);
         return &row.closing.?;
     }
-    pub fn reStatusPeer(self: *Control, catalog: *const Catalog, peer: t.PeerRef, conn: t.Handle, now: Now) bool {
+    pub fn reStatusPeer(self: *Control, catalog: *const Catalog, peer: t.PeerRef, conn: t.ConnectionHandle, now: Now) bool {
         const row = self.connectionState(peer, conn) orelse return false;
         if (row.closing != null) return false;
         row.status_due_ms = @min(row.status_due_ms, now.millis());
@@ -259,7 +259,7 @@ pub const Control = struct {
         self.rekey(catalog, index);
         return fault;
     }
-    pub fn revalidationDeadline(self: *const Control, peer: t.PeerRef, conn: t.Handle, now: Now) ?u64 {
+    pub fn revalidationDeadline(self: *const Control, peer: t.PeerRef, conn: t.ConnectionHandle, now: Now) ?u64 {
         if (peer.index >= self.connections.len) return null;
         const row = &self.connections[peer.index];
         if (!std.meta.eql(row.peer, peer) or !std.meta.eql(row.conn, conn) or row.closing != null or now.millis() >= row.transition_until_ms) return null;
@@ -320,7 +320,7 @@ pub const Control = struct {
 
     /// Discards an obsolete outbound request before its row or local fork state changes.
     /// Call only outside consumption of a borrowed reqresp event batch.
-    fn abandon(self: *Control, io: *const Io, peer: t.PeerRef, conn: t.Handle, now: Now) ?rr.ReqResp.PeerFault {
+    fn abandon(self: *Control, io: *const Io, peer: t.PeerRef, conn: t.ConnectionHandle, now: Now) ?rr.ReqResp.PeerFault {
         assert(!self.consuming);
         if (peer.index >= self.connections.len) return null;
         const row = &self.connections[peer.index];
@@ -332,7 +332,7 @@ pub const Control = struct {
 
     /// Ends outbound buffer borrows before the row can be reused. Call outside a borrowed event
     /// batch and account for the returned peer fault. Inbound responses retain terminal delivery.
-    pub fn releaseConnection(self: *Control, io: *const Io, peer: t.PeerRef, conn: t.Handle, now: Now) ?rr.ReqResp.PeerFault {
+    pub fn releaseConnection(self: *Control, io: *const Io, peer: t.PeerRef, conn: t.ConnectionHandle, now: Now) ?rr.ReqResp.PeerFault {
         const fault = self.abandon(io, peer, conn, now);
         self.retire(peer, conn);
         return fault;
@@ -374,7 +374,7 @@ pub const Control = struct {
         }
     }
 
-    pub const Close = struct { peer: t.PeerRef, conn: t.Handle, reason: t.DisconnectReason };
+    pub const Close = struct { peer: t.PeerRef, conn: t.ConnectionHandle, reason: t.DisconnectReason };
 
     /// Executes a bounded maintenance pass and returns the connections the owner must close
     /// before its next turn. The output has room for every connected peer.
@@ -497,7 +497,7 @@ pub const Control = struct {
         }
     }
 
-    pub fn receivedGoodbye(self: *Control, catalog: *Catalog, peer: t.PeerRef, conn: t.Handle, code: u64, during_close: bool) void {
+    pub fn receivedGoodbye(self: *Control, catalog: *Catalog, peer: t.PeerRef, conn: t.ConnectionHandle, code: u64, during_close: bool) void {
         const reason = goodbye.reason(code);
         const snapshot = catalog.rowFor(peer).?;
         self.counters.events.goodbyeReceived(code);
@@ -508,7 +508,7 @@ pub const Control = struct {
 
     /// Notes a close the remote initiated. On our dial before the Status and Metadata exchange
     /// completed, it is an early close.
-    pub fn remoteClosed(self: *Control, peer: t.PeerRef, conn: t.Handle) void {
+    pub fn remoteClosed(self: *Control, peer: t.PeerRef, conn: t.ConnectionHandle) void {
         earlyClose(self.connectionState(peer, conn) orelse return);
     }
 
@@ -523,7 +523,7 @@ pub const Control = struct {
     pub fn close(
         self: *Control,
         peer: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         reason: t.DisconnectReason,
     ) ?Catalog.CloseEvidence {
         const row = self.connectionState(peer, conn) orelse return null;
@@ -536,7 +536,7 @@ pub const Control = struct {
         self: *Control,
         catalog: *Catalog,
         peer: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         protocol: rr.Protocol,
         bytes: []const u8,
         local: *const t.LocalState,
@@ -569,7 +569,7 @@ pub const Control = struct {
         applicationReady(catalog, row, peer, conn);
     }
     /// Marks the connection ready once it holds a valid relevant Status and a valid Metadata.
-    fn applicationReady(catalog: *Catalog, row: *ConnectionState, peer: t.PeerRef, conn: t.Handle) void {
+    fn applicationReady(catalog: *Catalog, row: *ConnectionState, peer: t.PeerRef, conn: t.ConnectionHandle) void {
         if (row.evidence != .pending) return;
         const current = connectedRow(catalog, peer, conn) orelse return;
         if (current.status == null or current.metadata == null) return;
@@ -580,7 +580,7 @@ pub const Control = struct {
         self: *Control,
         catalog: *Catalog,
         peer: t.PeerRef,
-        conn: t.Handle,
+        conn: t.ConnectionHandle,
         seq: u64,
         now: Now,
     ) void {

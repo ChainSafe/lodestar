@@ -360,9 +360,8 @@ test "core capabilities activation rolls back all owners on rejected candidates"
     const caps = @import("capabilities.zig");
     const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{24}));
     var opts = options(&key);
-    opts.resolved.core.protocols.router.meshsub_versions = &.{.v1_2};
     opts.resolved.core.protocols.identify = .{ .agent = "capability-rollback" };
-    opts.resolved.core.protocols.router.capabilities = caps.withIdentify(try caps.forFork(.phase0, false, &.{.v1_2}));
+    opts.resolved.core.protocols.router.capabilities = caps.withIdentify(caps.forFork(.phase0, false));
     opts.startup.local.metadata.custody_group_count = 1;
     opts.startup.discovery = .{ .bind = .{ .ip4 = .loopback(0) }, .sequence = std.math.maxInt(u64) };
     var node: NetworkCore = undefined;
@@ -386,10 +385,7 @@ test "core capabilities activation rolls back all owners on rejected candidates"
     update.capabilities = before.capabilities;
     update.local.status.head_slot = 10;
     update.endpoints.?.quic = 443;
-    update.capabilities.request.insert(.{ .meshsub = .v1_0 });
-    try std.testing.expectError(error.InvalidCapabilities, applyLocal(&node, &update, now));
-    try before.expectUnchanged(&node);
-    update.capabilities = try caps.forFork(.fulu, false, &.{.v1_2});
+    update.capabilities = caps.forFork(.fulu, false);
     update.local.fork.fork = .fulu;
     update.local.status.earliest_available_slot = 0;
     try std.testing.expectError(error.UnknownFork, applyLocal(&node, &update, now));
@@ -408,7 +404,7 @@ test "core capabilities activation commits fork BPO and copied directional value
     const quotas = admission_fixture.quotas(2048, 1000);
 
     opts.resolved.core.protocols.reqresp.admission = .{ .policy = policy_fixture.config(), .limits = .{ .source = quotas, .global = quotas } };
-    opts.resolved.core.protocols.router.capabilities = try caps.forFork(.phase0, true, &.{ .v1_2, .v1_1 });
+    opts.resolved.core.protocols.router.capabilities = caps.forFork(.phase0, true);
     opts.resolved.core.protocols.reqresp.forks = &.{
         .{ .digest = @splat(0), .fork = .phase0 },
         .{ .digest = .{ 1, 2, 3, 4 }, .fork = .fulu },
@@ -429,7 +425,7 @@ test "core capabilities activation commits fork BPO and copied directional value
     const allocations = backing_node.allocations;
     const before = ActivationSnapshot.capture(&node);
     var update: local_state.LocalUpdate = .{ .local = before.local, .schedule = before.schedule, .endpoints = before.endpoints, .capabilities = before.capabilities };
-    update.capabilities.request = .initEmpty();
+    update.capabilities.request = .{};
     try std.testing.expect(try applyLocal(&node, &update, node.last_now));
     try std.testing.expectEqualDeep(before.local, node.localState());
     try std.testing.expectEqual(before.record.sequence, node.localRecord().?.sequence);
@@ -437,7 +433,7 @@ test "core capabilities activation commits fork BPO and copied directional value
     update.local.fork = .{ .fork = .fulu, .digest = .{ 1, 2, 3, 4 } };
     update.local.status.fork_digest = update.local.fork.digest;
     update.local.status.earliest_available_slot = 0;
-    update.capabilities = try caps.forFork(.fulu, false, &.{ .v1_2, .v1_1 });
+    update.capabilities = caps.forFork(.fulu, false);
     try std.testing.expect(try applyLocal(&node, &update, node.last_now));
     try std.testing.expectEqual(t.ForkSeq.fulu, node.protocols.reqresp.request_fork);
     const active = node.protocols.router.capabilities();
@@ -460,7 +456,7 @@ test "core capabilities activation commits fork BPO and copied directional value
     const committed = ActivationSnapshot.capture(&node);
     try std.testing.expect(!try applyLocal(&node, &update, node.last_now));
     update.local.metadata.attnets[0] = 1;
-    update.capabilities.receive = .initEmpty();
+    update.capabilities.receive = .{};
     update.endpoints.?.quic = 443;
     update.schedule.next_epoch = 5;
     try committed.expectUnchanged(&node);
@@ -721,7 +717,7 @@ test "core local intent fork BPO announcements remembered peer and event borrows
         intent.update.local.fork.digest = .{ 1, 2, 3, 4 };
         intent.update.local.status.fork_digest = intent.update.local.fork.digest;
         intent.update.local.status.earliest_available_slot = 0;
-        intent.update.capabilities = try capabilities_mod.forFork(.fulu, false, &.{ .v1_2, .v1_1 });
+        intent.update.capabilities = capabilities_mod.forFork(.fulu, false);
     }
     b_intent.subscriptions = topic_fixture.subscriptions(&.{active});
     try std.testing.expect(try pair.a.applyIntent(&a_intent, pair.a.last_now));

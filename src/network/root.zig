@@ -32,7 +32,6 @@
 //! domain meaning, including consensus slots and epochs and Promise settlement.
 
 pub const gossip_processor = @import("gossip_processor/root.zig");
-pub const index_list = @import("index_list.zig");
 pub const chain = @import("chain.zig");
 pub const application_policy = @import("application_policy.zig");
 pub const SlotClock = @import("slot_clock.zig").SlotClock;
@@ -47,8 +46,8 @@ pub const capabilities = @import("capabilities.zig");
 pub const peer_manager = @import("peer_manager.zig");
 pub const PeerManager = peer_manager.PeerManager;
 pub const NetworkCore = @import("network_core.zig").NetworkCore;
-pub const transport_driver = @import("transport_driver.zig");
 pub const driver = @import("driver.zig");
+pub const transport_test_support = @import("transport_test_support.zig");
 pub const Schedule = types.Schedule;
 pub const peers = @import("peers/root.zig");
 pub const advertisement = @import("advertisement.zig");
@@ -71,7 +70,7 @@ pub const gossipsub = @import("gossipsub/root.zig");
 pub const Transport = @import("transport.zig").Transport;
 pub const Negotiator = @import("negotiate.zig").Negotiator;
 pub const Engine = quic.Engine;
-pub const Handle = types.Handle;
+pub const ConnectionHandle = types.ConnectionHandle;
 pub const StreamHandle = types.StreamHandle;
 pub const Event = quic.Engine.Event;
 pub const Limits = quic.Engine.Limits;
@@ -87,6 +86,7 @@ test {
     _ = @import("chain.zig");
     _ = gossip_processor;
     _ = peers;
+    _ = advertisement;
     _ = local_state;
     _ = control_wire;
     _ = constants;
@@ -105,10 +105,8 @@ test {
     _ = Protocols;
     _ = @import("network_core.zig");
     _ = driver;
-    _ = transport_driver;
     _ = @import("counting_allocator.zig");
     _ = @import("deadline_heap.zig");
-    _ = index_list;
     _ = configuration;
     _ = application_policy;
     _ = application_state;

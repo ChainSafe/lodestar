@@ -42,10 +42,9 @@ pub const Node = struct {
             .quic = quic,
         };
         const record = try adapter.build(&key, 1, &local, &options.fork);
-        const now = d.Transport.monotonicMilliseconds(io);
+        const now = d.driver.monotonicMilliseconds(io);
         try self.owner.initBound(std.testing.allocator, io, sockets, &key, &record, &options.fork, options.bootstrap, now, options.discovery, .{
             .session_capacity = 8,
-            .challenge_capacity = 8,
             .call_capacity = 8,
             .address_votes = options.address_votes,
         });
@@ -120,4 +119,10 @@ pub fn admitBatch(candidates: []const adapter.Candidate) !void {
 pub fn advance(owner: *discovery.Discovery, io: std.Io, now_ms: u64, output: []adapter.Candidate) !discovery.Discovery.Result {
     var ready: [2]bool = @splat(true);
     return owner.advance(io, now_ms, &ready, output);
+}
+
+pub fn callCount(calls: *const d.ActiveCalls) usize {
+    var count: usize = 0;
+    for (calls.entries) |entry| count += @intFromBool(entry != null);
+    return count;
 }

@@ -288,7 +288,7 @@ pub const Discovery = struct {
             }
             // Revalidation may have refreshed routing after the lookup took its snapshot.
             const resident = self.transport.engine.routing.get(&response.peer.node_id);
-            if (resident) |*node| {
+            if (resident) |node| {
                 if (node.record.sequence > responder.sequence) responder = &node.record;
             }
             self.publish(responder, response.peer.address, out, result);

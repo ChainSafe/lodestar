@@ -2,6 +2,7 @@ const std = @import("std");
 const p = @import("request_policy.zig");
 const c = @import("constants");
 const preset = @import("preset");
+const reqresp_constants = @import("constants.zig");
 const Protocol = @import("protocol.zig").Protocol;
 const consensus_types = @import("consensus_types");
 const protocol = @import("protocol.zig");
@@ -151,7 +152,7 @@ test "reqresp request admission policy configured limits and full preset column 
         offset(&roots, start + 32, 36);
     }
     const full = try policy.inspect(.data_column_sidecars_by_root_v1, roots[0 .. (4 + element_size) * c.MAX_REQUEST_BLOCKS_DENEB], .fulu);
-    try std.testing.expectEqual(@as(u32, preset.MAX_REQUEST_DATA_COLUMN_SIDECARS), full.chunks_max);
+    try std.testing.expectEqual(@as(u32, reqresp_constants.MAX_REQUEST_DATA_COLUMN_SIDECARS), full.chunks_max);
     offset(&roots, 0, 4 * (c.MAX_REQUEST_BLOCKS_DENEB + 1));
     try std.testing.expectError(error.MalformedSsz, policy.inspect(.data_column_sidecars_by_root_v1, &roots, .fulu));
     var empty = @as([40]u8, @splat(0));

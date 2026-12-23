@@ -92,7 +92,7 @@ test "engine notifications preserve generations through active swaps retirement 
     try pair.init(.{}, .{ .connections_max = 4, .handshaking_max = 4, .dialing_max = 4, .outbound_max = 4 });
     defer pair.deinit();
     _ = try support.connectPair(&pair);
-    var owners: [3]Engine.Handle = undefined;
+    var owners: [3]Engine.ConnectionHandle = undefined;
     for (&owners) |*owner| {
         owner.* = try pair.server.dial(&support.client_address, &support.server_address, pair.client_ctx.local_peer_id, pair.now);
         try std.testing.expect(pair.server.failSend(owner.*));
@@ -108,7 +108,7 @@ test "engine notifications preserve generations through active swaps retirement 
     try std.testing.expectEqual(owners[0].index, replacement.index);
     try std.testing.expect(replacement.generation != owners[0].generation);
     try std.testing.expect(pair.server.failSend(replacement));
-    const expected = [_]Engine.Handle{ owners[1], owners[2], replacement };
+    const expected = [_]Engine.ConnectionHandle{ owners[1], owners[2], replacement };
     for (expected) |owner| {
         try std.testing.expectEqual(@as(usize, 1), pair.server.pollEvents(&one));
         _ = try support.expectClosed(one[0], owner, .outbound, null);
@@ -125,7 +125,7 @@ test "engine notifications preserve lifecycle order across one-event polls" {
     defer pair.deinit();
     const client = try pair.dial();
     try pair.pump();
-    const server = pair.server.sendOwner(0).?;
+    const server = pair.server.registry.toHandle(&pair.server.registry.slots[0]);
     const rebound = Engine.Address{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 4003 } };
     pair.client_source = rebound;
     const outgoing = try pair.client.openStream(client);

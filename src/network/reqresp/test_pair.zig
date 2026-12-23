@@ -44,8 +44,8 @@ pub const Endpoint = struct {
         errdefer router.deinit();
         const configured = router.capabilities();
         var active = configured;
-        active.receive = .initEmpty();
-        active.request = .initEmpty();
+        active.receive = .{};
+        active.request = .{};
         for (std.enums.values(protocol.Protocol)) |which| {
             if (configured.receive.contains(.{ .reqresp = which })) active.receive.insert(.{ .reqresp = which });
             if (configured.request.contains(.{ .reqresp = which })) active.request.insert(.{ .reqresp = which });
@@ -112,7 +112,7 @@ const TransportPair = struct {
     pair: support.Pair = .{},
     client: Endpoint = undefined,
     server: Endpoint = undefined,
-    handles: struct { client: Engine.Handle, server: Engine.Handle } = undefined,
+    handles: struct { client: Engine.ConnectionHandle, server: Engine.ConnectionHandle } = undefined,
 
     fn init(self: *TransportPair, client: reqresp.Options, server: reqresp.Options, client_control: reqresp.Options, server_control: reqresp.Options) !void {
         const defaults: Engine.Limits = .{};
@@ -126,9 +126,9 @@ const TransportPair = struct {
             .dialing_max = @min(server.connections, defaults.dialing_max),
         });
         errdefer self.pair.deinit();
-        self.client = try Endpoint.init(test_allocator, client, client_control, .{ .negotiations_max = 16 });
+        self.client = try Endpoint.init(test_allocator, client, client_control, .{ .outbound_max = 16 });
         errdefer self.client.deinit();
-        self.server = try Endpoint.init(test_allocator, server, server_control, .{ .negotiations_max = 16 });
+        self.server = try Endpoint.init(test_allocator, server, server_control, .{ .outbound_max = 16 });
         errdefer self.server.deinit();
         const handles = try support.connectPair(&self.pair);
         self.handles = .{ .client = handles.client, .server = handles.server };
@@ -254,7 +254,7 @@ pub const Pair = struct {
         return self.openRawOn(self.shared.handles.client, which);
     }
 
-    pub fn openRawOn(self: *Pair, conn: Engine.Handle, which: protocol.Protocol) !Engine.StreamHandle {
+    pub fn openRawOn(self: *Pair, conn: Engine.ConnectionHandle, which: protocol.Protocol) !Engine.StreamHandle {
         const stream = try self.shared.pair.client.openStream(conn);
         var dialer = try multistream.Dialer.init(which.id());
         var bytes: [2 * multistream.message_length_max]u8 = undefined;
@@ -301,7 +301,7 @@ pub fn statusBytes(seed: u8) [ct.phase0.Status.fixed_size]u8 {
         .head_slot = @as(u64, seed) * 32,
     };
     var bytes: [ct.phase0.Status.fixed_size]u8 = undefined;
-    _ = ct.phase0.Status.serializeIntoBytes(&status, &bytes);
+    _ = ct.phase0.Status.value.toBytes(&status, &bytes);
     return bytes;
 }
 
@@ -322,7 +322,7 @@ pub fn requestStatus(setup: *Pair, request_ssz: *[ct.phase0.Status.fixed_size]u8
 pub fn requestBlocks(setup: *Pair, request_ssz: *[24]u8, count: u64, sink: []u8) !reqresp.RequestHandle {
     const Request = ct.phase0.BeaconBlocksByRangeRequest;
     const request = Request.Type{ .start_slot = 1, .count = count, .step = 1 };
-    _ = Request.serializeIntoBytes(&request, request_ssz);
+    _ = Request.value.toBytes(&request, request_ssz);
     return setup.shared.client.reqresp.request(
         &setup.shared.pair.client,
         &setup.shared.client.router,

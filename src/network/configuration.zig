@@ -33,10 +33,8 @@ pub const IdentifyOverrides = struct {
 };
 pub const RouterOverrides = struct {
     capabilities: ?@FieldType(Router.Options, "capabilities") = null,
-    negotiations_max: ?u16 = null,
-    outbound_reserved: ??u16 = null,
+    outbound_max: ?u16 = null,
     inbound_per_connection_max: ?u16 = null,
-    meshsub_versions: ?@FieldType(Router.Options, "meshsub_versions") = null,
 };
 
 /// Shared capacities derive from the peer and transport limits.
@@ -146,9 +144,8 @@ pub fn resolve(options: Options) !Resolved {
     var identify: identify_mod.Handler.Options = .{ .inbound_max = 4, .outbound_max = 4 };
     applyOverrides(&identify, options.identify);
     var router_options: Router.Options = .{
-        .negotiations_max = peer_options.max_peers + 248,
+        .outbound_max = peer_options.max_peers + 248,
         .outbound_control_reserved = control_requests.outbound_max,
-        .outbound_reserved = peer_options.max_peers + 64,
         .inbound_connections = limits.connections_max,
         .inbound_per_connection_max = @as(u16, requests.inbound_per_connection_max) + control_requests.inbound_per_connection_max + rr.outbound_stream_headroom,
     };

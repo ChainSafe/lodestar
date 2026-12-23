@@ -15,11 +15,12 @@ pub fn processBlsToExecutionChange(
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     signed_bls_to_execution_change: *const SignedBLSToExecutionChange,
+    verify_signature: bool,
     diag: ?*Diagnostics,
 ) !void {
     const address_change = signed_bls_to_execution_change.message;
 
-    try isValidBlsToExecutionChange(fork, config, state, signed_bls_to_execution_change, true, diag);
+    try isValidBlsToExecutionChange(fork, config, state, signed_bls_to_execution_change, verify_signature, diag);
 
     errdefer Diagnostics.fallback(
         diag,

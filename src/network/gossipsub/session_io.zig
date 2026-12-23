@@ -16,7 +16,7 @@ const assert = std.debug.assert;
 const logging = @import("../logging.zig");
 const outbox = @import("outbox.zig");
 
-const Handle = Engine.Handle;
+const Handle = Engine.ConnectionHandle;
 const StreamHandle = Engine.StreamHandle;
 const TransportEvent = Engine.Event;
 const Now = types.Now;

@@ -118,7 +118,7 @@ test "configuration control admission quotas permit the full two hundred peer wo
         try std.testing.expectEqual(quota.tokens * 200, quotas.global.get(which, .fulu).tokens);
         for (0..200) |index| {
             const identity: @import("wire/peer_id.zig").PeerId = .{ .bytes = @splat(@as(u8, @intCast(index))) };
-            const conn: @import("types.zig").Handle = .{ .index = @intCast(index), .generation = 1 };
+            const conn: @import("types.zig").ConnectionHandle = .{ .index = @intCast(index), .generation = 1 };
             const endpoint: @import("udp").Address = .{ .ip4 = .{ .octets = .{ 192, 0, 2, @intCast(index) }, .port = 1 } };
             owner.connectionOpened(conn, &identity, &endpoint, @import("types.zig").Now.fromMilliseconds(.{ .mono_ms = 0, .unix_s = 0 }));
             const row = owner.admission.sourceRow(conn);
@@ -138,7 +138,7 @@ test "configuration overrides derive shared capacities from their owners" {
         .peers = .{ .capacity = 24, .outbound_reserve = 3, .max_peers = 6, .target_peers = 4, .min_outbound = 1 },
         .reqresp = .{ .work_per_pump_max = 7, .outbound_max = 12 },
         .gossip = .{ .validation_capacity = 16 },
-        .router = .{ .negotiations_max = 20, .outbound_reserved = 8 },
+        .router = .{ .outbound_max = 20 },
         .admission_policy = policy_fixture.config(),
     });
     const protocols = &resolved.core.protocols;
@@ -150,7 +150,7 @@ test "configuration overrides derive shared capacities from their owners" {
     try std.testing.expectEqual(@as(u16, 7), protocols.reqresp.work_per_pump_max);
     try std.testing.expectEqual(@as(u16, 0), protocols.control_reqresp.serving_max);
     try std.testing.expectEqual(@as(u16, 6), protocols.router.outbound_control_reserved);
-    try std.testing.expectEqual(@as(u16, 20), protocols.router.negotiations_max);
+    try std.testing.expectEqual(@as(u16, 20), protocols.router.outbound_max);
     try std.testing.expectEqual(@as(u16, 6), protocols.gossipsub.connected_capacity);
     try std.testing.expectEqual(@as(u16, 24), protocols.gossipsub.retained_capacity);
     try std.testing.expectEqual(@as(u16, 3), protocols.gossipsub.retained_outbound_reserve);
@@ -283,7 +283,7 @@ test "configuration rejects invalid complete sections" {
             3 => request.gossip.score_params = .{ .decay_interval_ms = 0 },
             4 => request.limits = .{ .handshaking_max = 0 },
             5 => request.peers = .{ .capacity = 0 },
-            6 => request.router = .{ .negotiations_max = 2 },
+            6 => request.router = .{ .outbound_max = 2 },
             else => unreachable,
         }
         try std.testing.expectError(expected, resolve(request));

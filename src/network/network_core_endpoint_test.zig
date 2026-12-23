@@ -40,7 +40,7 @@ const Peers = struct {
         for (self.nodes[0..peers]) |*remote| {
             const record = remote.engine.localRecord();
             const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = remote.sockets.localAddress() };
-            const now_ms = d.Transport.monotonicMilliseconds(std.testing.io);
+            const now_ms = d.driver.monotonicMilliseconds(std.testing.io);
             try owner.transport.startCall(std.testing.io, peer, record, &.{ .ping = .{
                 .request_id = try .init(&.{id}),
                 .enr_sequence = node.localRecord().?.sequence,
@@ -76,8 +76,8 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
-    const policy = node.discovery.?.transport.engine.config.address_votes;
-    try std.testing.expect(policy[0].enabled and !policy[1].enabled);
+    const votes = node.discovery.?.transport.engine.votes orelse return error.TestUnexpectedResult;
+    try std.testing.expect(votes.tables[0].policy.enabled and !votes.tables[1].policy.enabled);
     try std.testing.expect(node.localRecord().?.ip4 == null);
     const initial = node.localRecord().?.sequence;
     try peers.observe(&node, 9, 1);
@@ -136,10 +136,10 @@ test "discovery enables address votes only for unpinned listeners and preserves 
         var node: NetworkCore = undefined;
         try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
         defer node.deinit(std.testing.io);
-        const policy = node.discovery.?.transport.engine.config.address_votes;
-        try std.testing.expect(!policy[pinned].enabled);
-        try std.testing.expect(policy[1 - pinned].enabled);
-        try std.testing.expectEqual(@as(?u16, if (pinned == 0) 19002 else 19001), policy[1 - pinned].fixed_port);
+        const tables = &node.discovery.?.transport.engine.votes.?.tables;
+        try std.testing.expect(!tables[pinned].policy.enabled);
+        try std.testing.expect(tables[1 - pinned].policy.enabled);
+        try std.testing.expectEqual(@as(?u16, if (pinned == 0) 19002 else 19001), tables[1 - pinned].policy.fixed_port);
     }
 }
 

@@ -16,7 +16,7 @@ test "a dialed connection keeps the local address it was given and sends from it
     defer pair.deinit();
     const handle = try pair.client.dial(&server_address, &other_client, pair.server_ctx.local_peer_id, pair.now);
     var packet: [constants.datagram_size_max]u8 = undefined;
-    const initial = pair.client.sendOne(handle.index, pair.now, &packet).?;
+    const initial = support.sendDatagram(&pair.client, handle, pair.now, &packet).?;
     try std.testing.expectEqualDeep(other_client, initial.from);
     try std.testing.expectEqualDeep(server_address, initial.to);
     try std.testing.expectEqualDeep(@as(?types.Address, other_client), pair.client.localAddress(handle));
@@ -31,10 +31,12 @@ test "a datagram sent to another local address is dropped before quiche and answ
     const handle = try pair.dial();
     var packet: [constants.datagram_size_max]u8 = undefined;
     var retry: [constants.datagram_size_max]u8 = undefined;
-    const initial = pair.client.sendOne(handle.index, pair.now, &packet).?;
+    const initial = support.sendDatagram(&pair.client, handle, pair.now, &packet).?;
     const answer = pair.server.receive(initial.bytes, &client_address, &server_address, pair.now, &retry);
     try std.testing.expect(answer == .retry);
-    pair.client.sent(handle.index, pair.now, true);
+    var drain = pair.client.transmitIteratorFor(handle, 8);
+    while (drain.next(pair.now, &packet)) |_| {}
+    drain.finish(pair.now);
 
     const slot = &pair.client.registry.slots[handle.index];
     var out: [constants.datagram_size_max]u8 = undefined;
@@ -61,7 +63,7 @@ test "an accepted connection takes the address its Initial was sent to and repli
     try std.testing.expectEqualDeep(@as(?types.Address, other_server), pair.client.peerAddress(handles.client));
     try std.testing.expect(pair.server.close(handles.server, 0));
     var packet: [constants.datagram_size_max]u8 = undefined;
-    const closing = pair.server.sendOne(handles.server.index, pair.now, &packet).?;
+    const closing = support.sendDatagram(&pair.server, handles.server, pair.now, &packet).?;
     try std.testing.expectEqualDeep(other_server, closing.from);
     try std.testing.expectEqualDeep(client_address, closing.to);
 }
@@ -75,9 +77,8 @@ test "an established connection ignores packets sent to another local address an
     const stream = try pair.client.openStream(handles.client);
     try std.testing.expectEqual(@as(usize, 4), try pair.client.write(stream, "ping", false));
     var packet: [constants.datagram_size_max]u8 = undefined;
-    const sent = pair.client.sendOne(handles.client.index, pair.now, &packet).?;
+    const sent = support.sendDatagram(&pair.client, handles.client, pair.now, &packet).?;
     try std.testing.expect(sent.bytes[0] & 0x80 == 0);
-    pair.client.sent(handles.client.index, pair.now, false);
 
     const slot = &pair.server.registry.slots[handles.server.index];
     const received = slot.receivedPackets();

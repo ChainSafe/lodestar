@@ -40,7 +40,7 @@ pub const Io = struct {
         control.receive(catalog, local, &self.controlIo(), &.{event}, now, slot);
     }
 
-    pub fn release(self: *Io, control: *Control, peer: types.PeerRef, conn: types.Handle, now: Now) void {
+    pub fn release(self: *Io, control: *Control, peer: types.PeerRef, conn: types.ConnectionHandle, now: Now) void {
         self.pair.shared.pair.now = now;
         std.debug.assert(control.releaseConnection(&self.controlIo(), peer, conn, now) == null);
     }

@@ -23,14 +23,14 @@ test "peer discovery seeds the configured list without claiming reachability or 
         const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{scalar}));
         record.* = try d.identity.enr.Record.initTrusted(&key, 1, .{ .ip4 = .{ .octets = .{ 203, scalar, 1, 1 }, .port = 9000 } });
     }
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     var owner: discovery.Discovery = undefined;
     var sockets = try SocketPair.bind(io, .{ .ip4 = .loopback(0) });
     var sockets_owned = true;
     defer if (sockets_owned) sockets.close(io);
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const local_record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
-    try owner.initBound(std.testing.allocator, io, sockets, &key, &local_record, &context, &records, now, .{}, .{ .session_capacity = 8, .challenge_capacity = 8, .call_capacity = 8 });
+    try owner.initBound(std.testing.allocator, io, sockets, &key, &local_record, &context, &records, now, .{}, .{ .session_capacity = 8, .call_capacity = 8 });
     sockets_owned = false;
     defer owner.deinit(io);
     const controller = &owner;
@@ -43,7 +43,7 @@ test "peer discovery seeds the configured list without claiming reachability or 
     // The engine revalidates a seed even without foreground demand.
     const idle = try support.advance(controller, io, now, &.{});
     if (idle.failure) |failure| return failure.cause;
-    try std.testing.expectEqual(@as(usize, 1), owner.transport.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), support.callCount(&owner.transport.engine.calls));
     try std.testing.expectEqual(@as(u64, 0), controller.counters.lookups_started);
     try std.testing.expect(owner.transport.engine.lookup == null);
 }
@@ -116,10 +116,10 @@ test "peer discovery answers unknown TALK protocols without demand or candidate 
         try requester.transport.startCall(io, .{
             .node_id = responder.transport.engine.localRecord().node_id,
             .address = responder.transport.sockets.localAddress(),
-        }, responder.transport.engine.localRecord(), &request, d.Transport.monotonicMilliseconds(io));
+        }, responder.transport.engine.localRecord(), &request, d.driver.monotonicMilliseconds(io));
         var completed = false;
         for (0..100) |_| {
-            const tick = d.Transport.monotonicMilliseconds(io);
+            const tick = d.driver.monotonicMilliseconds(io);
             const result = try support.advance(controller, io, tick, &.{});
             if (result.failure) |failure| return failure.cause;
             try std.testing.expectEqual(@as(usize, 0), result.candidates);
@@ -136,7 +136,7 @@ test "peer discovery answers unknown TALK protocols without demand or candidate 
             }
         }
         try std.testing.expect(completed);
-        try std.testing.expectEqual(@as(usize, 0), requester.transport.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), support.callCount(&requester.transport.engine.calls));
     }
 }
 
@@ -149,7 +149,7 @@ test "peer discovery refused TALK reply fails only its destination and preserves
     var responder: Node = undefined;
     try responder.init(io, 34, 9034, &.{});
     defer responder.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     const from: d.types.Endpoint = .{ .node_id = requester.transport.engine.localRecord().node_id, .address = requester.transport.sockets.localAddress() };
     const to: d.types.Endpoint = .{ .node_id = responder.transport.engine.localRecord().node_id, .address = responder.transport.sockets.localAddress() };
     const session: d.SessionStore.Session = .{ .read_key = @splat(7), .write_key = @splat(7) };
@@ -161,14 +161,14 @@ test "peer discovery refused TALK reply fails only its destination and preserves
         .protocol = "unknown",
         .request = &.{},
     } };
-    try requester.transport.startCall(io, to, responder.transport.engine.localRecord(), &request, d.Transport.monotonicMilliseconds(io));
+    try requester.transport.startCall(io, to, responder.transport.engine.localRecord(), &request, d.driver.monotonicMilliseconds(io));
     const expired = try responder.transport.engine.calls.begin(.direct, from, requester.transport.engine.localRecord(), &request, now, d.wire.constants.ordinary_plaintext_size_max);
     var host: SendFailure = .{ .base = io, .receive_enabled = true };
     const result = try support.advance(controller, host.io(), now, &.{});
     if (result.failure) |failure| return failure.cause;
     try std.testing.expectEqual(@as(usize, 1), host.sends);
     try std.testing.expectEqual(@as(usize, 0), result.candidates);
-    try std.testing.expect(responder.transport.engine.calls.endpoint(expired) == null);
+    try std.testing.expect(responder.transport.engine.calls.get(expired) == null);
 }
 
 test "peer discovery publishes signed referrals before their discovery endpoint responds" {
@@ -194,7 +194,7 @@ fn referralCase(rejection: ?discovery.Discovery.Rejection, custody_only: bool) !
     var c: Node = undefined;
     try c.init(io, 7, if (rejection == .no_quic) null else if (rejection == .endpoint_scope) 1024 else 9003, &.{});
     defer c.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     const b_peer: d.types.Endpoint = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.sockets.localAddress() };
     const c_peer: d.types.Endpoint = .{ .node_id = c.transport.engine.localRecord().node_id, .address = c.transport.sockets.localAddress() };
     _ = try b.transport.engine.routing.upsertVerified(&c_peer, c.transport.engine.localRecord(), now);
@@ -214,7 +214,7 @@ fn referralCase(rejection: ?discovery.Discovery.Rejection, custody_only: bool) !
     var output: [16]adapter.Candidate = undefined;
     var found: ?adapter.Candidate = null;
     for (0..100) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const result = try support.advance(controller, io, tick, output[0..if (rejection == .output_capacity) @as(usize, 0) else output.len]);
         if (result.failure) |failure| return failure.cause;
         const remote = try d.driver.step(b.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, tick) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
@@ -273,7 +273,7 @@ test "peer discovery prefers the revalidated responder ENR over a stale lookup s
         if (entry.record.sequence == 1) continue;
         try std.testing.expectEqual(@as(u64, 2), entry.record.sequence);
         if (!revalidated) {
-            try std.testing.expect(engine.lookup != null and engine.lookup.?.waitingCount() == 1);
+            try std.testing.expect(engine.lookup != null and engine.lookup.?.waiting_count == 1);
             try std.testing.expectEqual(@as(u64, 1), local.owner.rejections[no_quic]);
             revalidated = true;
         }
@@ -292,7 +292,7 @@ test "peer discovery publishes authenticated lookup responders outside a full ro
     var b: Node = undefined;
     try b.init(io, 2, 9002, &.{});
     defer b.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     var a: Node = undefined;
     const seed = b.owner.localRecord();
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{seed.*} });
@@ -305,7 +305,7 @@ test "peer discovery publishes authenticated lookup responders outside a full ro
     var output: [1]adapter.Candidate = undefined;
     const started = try support.advance(controller, io, now, &output);
     if (started.failure) |failure| return failure.cause;
-    try std.testing.expectEqual(@as(usize, 1), engine.lookup.?.waitingCount());
+    try std.testing.expectEqual(@as(usize, 1), engine.lookup.?.waiting_count);
     engine.routing.failed(&seed.node_id, engine.csprng.random());
     try fillResponderBucket(engine, seed, now);
     for (0..30) |_| {
@@ -333,7 +333,8 @@ fn fillResponderBucket(engine: *d.Engine, responder: *const d.identity.enr.Recor
         record.ip4 = .{ 10, @intCast(index), 0, 1 };
         record.udp = 19_000;
         const peer: d.types.Endpoint = .{ .node_id = record.node_id, .address = record.endpoint().? };
-        try std.testing.expectEqual(d.RoutingTable.PutResult.inserted, try engine.routing.upsertVerified(&peer, &record, now_ms));
+        try engine.routing.upsertVerified(&peer, &record, now_ms);
+        try std.testing.expect(engine.routing.get(&peer.node_id) != null);
     }
 }
 
@@ -343,7 +344,7 @@ test "peer discovery reserves output for the responder alongside a full referral
     var b: Node = undefined;
     try b.init(io, 2, 9002, &.{});
     defer b.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     const peer: d.types.Endpoint = .{ .node_id = b.transport.engine.localRecord().node_id, .address = b.transport.sockets.localAddress() };
     var records: [d.types.findnode_result_max]d.identity.enr.Record = undefined;
     var raw: [records.len][]const u8 = undefined;
@@ -411,24 +412,26 @@ test "peer discovery clears an active foreground walk when demand ends and can r
             }
         }
         try std.testing.expect(confirmed);
+        // A due revalidation PING would keep the only seed busy, leaving the restarted walk idle.
+        for (&a.transport.engine.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
         try controller.request(.{});
         network.now_ms = 2_000;
         try controller.request(.{ .attnets = .{1} ++ @as([7]u8, @splat(0)) });
         _ = try support.advance(controller, io, network.now_ms, &candidates);
-        try std.testing.expect(controller.transport.engine.lookup != null and controller.transport.engine.lookup.?.waitingCount() > 0);
-        const waiting = controller.transport.engine.lookup.?.waitingCount();
-        const count = a.transport.engine.calls.count();
+        try std.testing.expect(controller.transport.engine.lookup != null and controller.transport.engine.lookup.?.waiting_count > 0);
+        const waiting = controller.transport.engine.lookup.?.waiting_count;
+        const count = support.callCount(&a.transport.engine.calls);
         const background = controller.transport.engine.revalidation.schedules;
         network.now_ms += 1;
         try controller.request(.{});
         try std.testing.expect(controller.transport.engine.lookup == null);
-        try std.testing.expectEqual(count - waiting, a.transport.engine.calls.count());
+        try std.testing.expectEqual(count - waiting, support.callCount(&a.transport.engine.calls));
         try std.testing.expectEqualDeep(background, controller.transport.engine.revalidation.schedules);
         try std.testing.expect(!controller.stopped);
         network.now_ms = 4_000;
         try controller.request(.{ .general = true });
         _ = try support.advance(controller, io, network.now_ms, &candidates);
-        try std.testing.expect(controller.transport.engine.lookup != null and controller.transport.engine.lookup.?.waitingCount() > 0);
+        try std.testing.expect(controller.transport.engine.lookup != null and controller.transport.engine.lookup.?.waiting_count > 0);
     }
 }
 
@@ -504,7 +507,7 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     var b: Node = undefined;
     try b.init(io, 2, 9002, &.{});
     defer b.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     var a: Node = undefined;
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{b.transport.engine.localRecord().*} });
     defer a.deinit();
@@ -512,10 +515,10 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     try controller.request(.{ .general = true });
     var output: [1]adapter.Candidate = undefined;
     _ = try support.advance(controller, io, now, &output);
-    try std.testing.expectEqual(@as(usize, 1), a.transport.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), support.callCount(&a.transport.engine.calls));
     var candidate: ?adapter.Candidate = null;
     for (0..30) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const remote = try d.driver.step(b.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, tick) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
         if (remote.failure) |failure| return failure.cause;
         var progress = try d.driver.step(a.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, tick) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
@@ -536,7 +539,7 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     _ = try d.driver.step(a.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, now) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
     try adapter.requireIdentity(b.transport.engine.localRecord(), &candidate.?.peer);
     try std.testing.expectEqual(@as(u16, 9002), candidate.?.addresses[0].port());
-    const completed_ms = d.Transport.monotonicMilliseconds(io);
+    const completed_ms = d.driver.monotonicMilliseconds(io);
     _ = try support.advance(controller, io, completed_ms, &.{});
     try std.testing.expect(controller.transport.engine.lookup == null);
     try std.testing.expectEqual(@as(u64, 1), controller.counters.lookup_time.count);
@@ -545,7 +548,7 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     // Expire the lookup itself, not a revalidation PING that would unblock a fresh query.
     for (&a.transport.engine.revalidation.schedules) |*schedule| schedule.due_ms = network.now_ms + 2_000;
     _ = try support.advance(controller, io, network.now_ms, &.{});
-    try std.testing.expectEqual(@as(usize, 1), a.transport.engine.lookup.?.waitingCount());
+    try std.testing.expectEqual(@as(usize, 1), a.transport.engine.lookup.?.waiting_count);
     network.now_ms += 1_000;
     var progress = try d.driver.step(a.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, network.now_ms) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(progress.expired_calls > 0);
@@ -557,7 +560,7 @@ test "peer discovery consumes actual response and expiry alongside failure befor
     try std.testing.expectEqual(error.DestinationUnreachable, consumed.failure.?.cause);
     try std.testing.expect(a.transport.engine.routing.get(&b.transport.engine.localRecord().node_id) != null);
     controller.shutdown();
-    try std.testing.expectEqual(@as(usize, 0), a.transport.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), support.callCount(&a.transport.engine.calls));
 }
 
 test "peer discovery no QUIC nodes remain confirmed but produce no dial candidates" {
@@ -574,7 +577,7 @@ test "peer discovery no QUIC nodes remain confirmed but produce no dial candidat
     var output: [1]adapter.Candidate = undefined;
     var rejected: usize = 0;
     for (0..30) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const result = try support.advance(controller, io, tick, &output);
         if (result.failure) |failure| return failure.cause;
         rejected = @intCast(rejectionCount(controller));
@@ -586,7 +589,7 @@ test "peer discovery no QUIC nodes remain confirmed but produce no dial candidat
     try std.testing.expect(rejected > 0);
     try std.testing.expectEqual(@as(usize, 1), a.transport.engine.routing.count());
     controller.shutdown();
-    try std.testing.expectEqual(@as(usize, 0), a.transport.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 0), support.callCount(&a.transport.engine.calls));
 }
 
 const SendFailure = struct {
@@ -646,7 +649,7 @@ test "peer discovery refused lookup send releases its call and continues with ot
     try c.init(io, 3, 9003, &.{});
     defer c.deinit();
     const refused = c.transport.engine.localRecord().node_id;
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     var a: Node = undefined;
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{ b.transport.engine.localRecord().*, c.transport.engine.localRecord().* } });
     defer a.deinit();
@@ -661,15 +664,15 @@ test "peer discovery refused lookup send releases its call and continues with ot
     try std.testing.expectEqual(@as(usize, 1), host.sends);
     try std.testing.expectEqual(now + controller.options.query_interval_ms, controller.query_due_ms);
     const lookup = &controller.transport.engine.lookup.?;
-    try std.testing.expectEqual(@as(usize, 1), lookup.waitingCount());
-    try std.testing.expectEqual(@as(usize, 1), a.transport.engine.calls.count());
-    for (lookup.candidates[0..lookup.candidateCount()]) |candidate| {
+    try std.testing.expectEqual(@as(usize, 1), lookup.waiting_count);
+    try std.testing.expectEqual(@as(usize, 1), support.callCount(&a.transport.engine.calls));
+    for (lookup.candidates[0..lookup.candidate_count]) |candidate| {
         if (std.mem.eql(u8, &candidate.peer.node_id, &refused)) try std.testing.expect(candidate.state == .failed);
     }
     try std.testing.expect(a.transport.engine.routing.get(&refused) != null);
     var found = false;
     for (0..30) |_| {
-        const tick = d.Transport.monotonicMilliseconds(io);
+        const tick = d.driver.monotonicMilliseconds(io);
         const remote = try d.driver.step(b.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, tick) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
         if (remote.failure) |failure| return failure.cause;
         const next = try support.advance(controller, io, tick, &output);
@@ -692,7 +695,7 @@ test "peer discovery refused revalidation probe releases its call and the step g
     var c: Node = undefined;
     try c.init(io, 3, 9003, &.{});
     defer c.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     const refused: d.types.Endpoint = .{ .node_id = c.transport.engine.localRecord().node_id, .address = c.transport.sockets.localAddress() };
     var a: Node = undefined;
     try a.init(io, 1, 9001, &.{ .bootstrap = &.{b.transport.engine.localRecord().*} });
@@ -709,7 +712,7 @@ test "peer discovery refused revalidation probe releases its call and the step g
     // The slow-list probe to the verified peer and both lookup seeds start; both sends to it are refused.
     try std.testing.expectEqual(@as(u16, 2), controller.transport.engine.lookup.?.queries_started);
     try std.testing.expectEqual(@as(usize, 2), host.sends);
-    try std.testing.expectEqual(@as(usize, 1), a.transport.engine.calls.count());
+    try std.testing.expectEqual(@as(usize, 1), support.callCount(&a.transport.engine.calls));
     try std.testing.expectEqual(now + controller.options.query_interval_ms, controller.query_due_ms);
     try std.testing.expect(a.transport.engine.revalidation.schedules[1].call == null);
 }
@@ -727,7 +730,8 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
                 .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 },
                 .ip4 = .{ 127, 0, 0, 1 },
                 .udp = b.transport.sockets.localAddress().port(),
-                .ip6 = @as([15]u8, @splat(0)) ++ .{1},
+                // A loopback source may relay IPv6 loopback, but never IPv6 link-local.
+                .ip6 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1},
                 .quic6 = 9003,
             }, &context);
             try b.transport.engine.channel.updateLocalRecord(&dual);
@@ -742,7 +746,7 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
         var output: [1]adapter.Candidate = undefined;
         var filtered: usize = 0;
         for (0..30) |_| {
-            const tick = d.Transport.monotonicMilliseconds(io);
+            const tick = d.driver.monotonicMilliseconds(io);
             const result = try support.advance(controller, io, tick, output[0..if (mode == 2) @as(usize, 0) else 1]);
             if (result.failure) |failure| return failure.cause;
             filtered = @intCast(rejectionCount(controller));
@@ -763,7 +767,7 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
         try std.testing.expect(controller.rejections[@backingInt(reason)] > 0);
         try std.testing.expectEqual(@as(usize, 1), a.transport.engine.routing.count());
         controller.shutdown();
-        try std.testing.expectEqual(@as(usize, 0), a.transport.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), support.callCount(&a.transport.engine.calls));
     }
 }
 
@@ -793,10 +797,10 @@ test "peer discovery foreground retains authenticated IPv6 source over alternate
         var b: Node = undefined;
         try b.init(io, 2, 9001, &.{ .bindings = .{ .ip6 = .loopback(0) }, .alternate_ip4 = alternate });
         defer b.deinit();
-        try b.transport.startCall(io, .{ .node_id = a.transport.engine.localRecord().node_id, .address = a.transport.sockets.localAddress() }, a.transport.engine.localRecord(), &.{ .ping = .{ .request_id = try d.wire.message.RequestId.init(&.{1}), .enr_sequence = 1 } }, d.Transport.monotonicMilliseconds(io));
+        try b.transport.startCall(io, .{ .node_id = a.transport.engine.localRecord().node_id, .address = a.transport.sockets.localAddress() }, a.transport.engine.localRecord(), &.{ .ping = .{ .request_id = try d.wire.message.RequestId.init(&.{1}), .enr_sequence = 1 } }, d.driver.monotonicMilliseconds(io));
         var authenticated = false;
         for (0..30) |_| {
-            const now = d.Transport.monotonicMilliseconds(io);
+            const now = d.driver.monotonicMilliseconds(io);
             const incoming = try d.driver.step(a.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, now) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
             if (incoming.failure) |failure| return failure.cause;
             const response = try d.driver.step(b.transport, io, .{ .deadline = .{ .clock = .awake, .raw = .fromNanoseconds(@as(i96, now) * std.time.ns_per_ms) }, .wait_max = .fromMilliseconds(10) });
@@ -815,11 +819,14 @@ test "peer discovery foreground retains authenticated IPv6 source over alternate
         var output: [1]adapter.Candidate = undefined;
         var completed = false;
         for (0..30) |_| {
-            const tick = d.Transport.monotonicMilliseconds(io);
+            const tick = d.driver.monotonicMilliseconds(io);
             const result = try support.advance(controller, io, tick, &output);
             if (result.failure) |failure| return failure.cause;
-            try std.testing.expectEqual(@as(usize, 0), result.candidates);
-            if (rejectionCount(controller) > 0) {
+            // A loopback source may relay a private or loopback address of either family.
+            if (result.candidates > 0) {
+                try std.testing.expectEqual(@as(u8, 1), output[0].address_count);
+                try std.testing.expectEqualDeep(types.Address{ .ip4 = .{ .octets = alternate, .port = 9001 } }, output[0].addresses[0]);
+                try std.testing.expectEqual(@as(usize, 0), rejectionCount(controller));
                 completed = true;
                 break;
             }
@@ -829,7 +836,7 @@ test "peer discovery foreground retains authenticated IPv6 source over alternate
         try std.testing.expect(completed);
         try std.testing.expectEqual(@as(u64, 1), controller.counters.lookups_started);
         controller.shutdown();
-        try std.testing.expectEqual(@as(usize, 0), a.transport.engine.calls.count());
+        try std.testing.expectEqual(@as(usize, 0), support.callCount(&a.transport.engine.calls));
     }
 }
 
@@ -839,7 +846,7 @@ test "peer discovery ready step refills demand without reading an ineligible soc
     var b: Node = undefined;
     try b.init(io, 62, 9062, &.{});
     defer b.deinit();
-    const now = d.Transport.monotonicMilliseconds(io);
+    const now = d.driver.monotonicMilliseconds(io);
     var a: Node = undefined;
     try a.init(io, 61, 9061, &.{ .bootstrap = &.{b.transport.engine.localRecord().*} });
     defer a.deinit();
@@ -850,7 +857,7 @@ test "peer discovery ready step refills demand without reading an ineligible soc
     var candidates: [16]adapter.Candidate = undefined;
     const result = try controller.advance(faults.io(), now, &ready, &candidates);
     try std.testing.expect(result.failure == null);
-    try std.testing.expect(a.transport.engine.calls.count() > 0);
+    try std.testing.expect(support.callCount(&a.transport.engine.calls) > 0);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
 }
 
@@ -867,7 +874,7 @@ fn constructOwner(allocator: std.mem.Allocator) !void {
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{119}));
     const record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
     var owner: discovery.Discovery = undefined;
-    try owner.initBound(allocator, io, sockets, &key, &record, &context, &.{record}, 0, .{}, .{ .session_capacity = 8, .challenge_capacity = 8, .call_capacity = 8 });
+    try owner.initBound(allocator, io, sockets, &key, &record, &context, &.{record}, 0, .{}, .{ .session_capacity = 8, .call_capacity = 8 });
     sockets_owned = false;
     defer owner.deinit(io);
     try owner.request(.{ .general = true });

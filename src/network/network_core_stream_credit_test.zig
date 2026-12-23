@@ -27,7 +27,7 @@ const Shape = enum {
 
 const Occupancy = struct { local: usize, peer: usize };
 
-fn occupancy(engine: *const Engine, conn: Engine.Handle) Occupancy {
+fn occupancy(engine: *const Engine, conn: Engine.ConnectionHandle) Occupancy {
     const entries = &engine.registry.slots[conn.index].table.entries;
     var result: Occupancy = .{ .local = 0, .peer = 0 };
     for (entries[0..half]) |*entry| result.local += @intFromBool(entry.claimed);
@@ -35,7 +35,7 @@ fn occupancy(engine: *const Engine, conn: Engine.Handle) Occupancy {
     return result;
 }
 
-fn connection(node: *const NetworkCore) !t.Handle {
+fn connection(node: *const NetworkCore) !t.ConnectionHandle {
     var snapshots: [4]t.Snapshot = undefined;
     const count = node.peer_manager.snapshots(&snapshots);
     try std.testing.expectEqual(@as(usize, 1), count);
@@ -94,7 +94,7 @@ const Exchange = struct {
     }
 };
 
-fn reopenGossip(node: *NetworkCore, conn: t.Handle) !Engine.StreamHandle {
+fn reopenGossip(node: *NetworkCore, conn: t.ConnectionHandle) !Engine.StreamHandle {
     const handler = node.protocols.gossipsub;
     const index = handler.sessions.find(conn).?;
     const stream = handler.sessions.outStream(index).?;
@@ -105,7 +105,7 @@ fn reopenGossip(node: *NetworkCore, conn: t.Handle) !Engine.StreamHandle {
 
 /// With every earlier stream collected by both ends, the opener holds its long-lived streams and
 /// exactly the rest of the peer's limit.
-fn expectCreditRestored(setup: *Setup, opener: *Engine, conn: t.Handle, open: usize) !void {
+fn expectCreditRestored(setup: *Setup, opener: *Engine, conn: t.ConnectionHandle, open: usize) !void {
     for (0..limits.peer_streams_bidi - open) |opened| {
         errdefer std.debug.print("open={d} opened={d}\n", .{ open, opened });
         const stream = try opener.openStream(conn);
@@ -186,7 +186,7 @@ test "core connection returns to resting stream credit after mixed stream lifecy
         try std.testing.expect(node.peer_manager.control.counters.started - before >= 320);
         try std.testing.expectEqualSlices(u64, &.{ 0, 0, 0 }, &node.peer_manager.control.counters.health_failures);
         try std.testing.expectEqual(@as(usize, 0), core_test.controlOperations(node));
-        try std.testing.expectEqual(@as(usize, 0), node.protocols.router.negotiator.active());
+        try std.testing.expectEqual(@as(usize, 0), node.protocols.router.negotiator.negotiatingCount());
         for ([_]*const rr.ReqResp{ &node.protocols.reqresp, &node.protocols.control_reqresp }) |requests| {
             const pending = requests.pendingCounts();
             try std.testing.expectEqual(@as(u16, 0), pending.outbound);

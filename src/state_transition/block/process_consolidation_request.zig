@@ -3,6 +3,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const types = @import("consensus_types");
 const preset = @import("preset").preset;
 const FAR_FUTURE_EPOCH = @import("constants").FAR_FUTURE_EPOCH;
@@ -14,6 +15,7 @@ const hasCompoundingWithdrawalCredential = electra_utils.hasCompoundingWithdrawa
 const hasExecutionWithdrawalCredential = electra_utils.hasExecutionWithdrawalCredential;
 const switchToCompoundingValidator = electra_utils.switchToCompoundingValidator;
 const computeConsolidationEpochAndUpdateChurn = @import("../utils/epoch.zig").computeConsolidationEpochAndUpdateChurn;
+const removeValidatorPqRegistration = @import("../utils/heze.zig").removeValidatorPqRegistration;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
 const getPendingBalanceToWithdraw = validator_utils.getPendingBalanceToWithdraw;
@@ -24,8 +26,9 @@ pub fn processConsolidationRequest(
     comptime fork: ForkSeq,
     io: std.Io,
     config: *const BeaconConfig,
-    epoch_cache: *const EpochCache,
+    epoch_cache: *EpochCache,
     state: *BeaconState(fork),
+    pq_registration_positions: *PqRegistrationPositionsCache,
     consolidation: *const ConsolidationRequest,
 ) !void {
     const source_pubkey = consolidation.source_pubkey;
@@ -113,6 +116,8 @@ pub fn processConsolidationRequest(
         .target_index = target_index,
     };
     try pending_consolidations.pushValue(&pending_consolidation);
+
+    try removeValidatorPqRegistration(fork, state, pq_registration_positions, source_index);
 }
 
 fn isValidSwitchToCompoundRequest(

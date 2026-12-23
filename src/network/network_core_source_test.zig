@@ -37,10 +37,12 @@ fn loopback(last: u8, port: u16) types.Address {
     return .{ .ip4 = .{ .octets = .{ 127, 0, 0, last }, .port = port } };
 }
 
-fn onlyConnection(engine: *const Engine) !Engine.Handle {
+fn onlyConnection(engine: *const Engine) !Engine.ConnectionHandle {
     const active = engine.registry.activeIndices();
     try std.testing.expectEqual(@as(usize, 1), active.len);
-    return engine.sendOwner(active[0]) orelse error.TestUnexpectedResult;
+    const handle = engine.registry.toHandle(&engine.registry.slots[active[0]]);
+    try std.testing.expect(engine.registry.getSendable(handle) != null);
+    return handle;
 }
 
 test "wildcard cores connect, answer a request and deliver gossip when one is dialed at another loopback address" {

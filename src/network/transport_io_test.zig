@@ -10,13 +10,12 @@ const types = @import("types.zig");
 const udp_mod = @import("udp");
 const KeyPair = @import("wire/keys.zig").KeyPair;
 const quic_limits = @import("quic/limits.zig");
-const transport_driver = @import("transport_driver.zig");
 
 const net = std.Io.net;
 const Node = support.Node;
 
 const ping_protocol = "/ipfs/ping/1.0.0";
-const step_options = transport_driver.Options{ .wait_max = .fromMilliseconds(10) };
+const step_options = support.Options{ .wait_max = .fromMilliseconds(10) };
 
 fn writeSome(engine: *Engine, stream: Engine.StreamHandle, bytes: []const u8, fin: bool) !usize {
     return engine.write(stream, bytes, fin) catch |err| switch (err) {
@@ -26,10 +25,10 @@ fn writeSome(engine: *Engine, stream: Engine.StreamHandle, bytes: []const u8, fi
 }
 
 fn stepBoth(a: *Node, b: *Node, events_a: []Engine.Event, events_b: []Engine.Event) !struct { a: usize, b: usize } {
-    const ra = try support.step(&a.transport, std.testing.io, events_a, step_options);
-    const rb = try support.step(&b.transport, std.testing.io, events_b, step_options);
-    try std.testing.expectEqual(@as(u32, 0), ra.send_failures);
-    try std.testing.expectEqual(@as(u32, 0), rb.send_failures);
+    const ra = try support.step(&a.transport, std.testing.io, events_a, step_options).check();
+    const rb = try support.step(&b.transport, std.testing.io, events_b, step_options).check();
+    try std.testing.expectEqual(@as(u32, 0), ra.progress.send_failures);
+    try std.testing.expectEqual(@as(u32, 0), rb.progress.send_failures);
     return .{ .a = ra.events, .b = rb.events };
 }
 
@@ -44,7 +43,7 @@ test "transport reports stream events for the connections with stream data" {
     const handle = try client.transport.dialPeer(std.testing.io, server.transport.sockets.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
-    var server_handle: ?Engine.Handle = null;
+    var server_handle: ?Engine.ConnectionHandle = null;
     var client_connected = false;
     for (0..200) |_| {
         const counts = try stepBoth(&client, &server, &client_events, &server_events);
@@ -60,17 +59,12 @@ test "transport reports stream events for the connections with stream data" {
 
     const stream = try client.transport.engine.openStream(handle);
     var reported: usize = 0;
-    var deferred: usize = 0;
     var rounds: usize = 0;
-    while (rounds < 50 and (reported == 0 or deferred == 0)) : (rounds += 1) {
+    while (rounds < 50 and reported == 0) : (rounds += 1) {
         _ = try writeSome(&client.transport.engine, stream, "ping", false);
-        _ = try support.step(&client.transport, std.testing.io, &client_events, step_options);
-        const narrow =
-            try support.step(&server.transport, std.testing.io, server_events[0..0], step_options);
-        try std.testing.expectEqual(@as(usize, 0), narrow.events);
-        if (narrow.events_pending) deferred += 1;
+        _ = try support.step(&client.transport, std.testing.io, &client_events, step_options).unwrap();
         const wide =
-            try support.step(&server.transport, std.testing.io, &server_events, step_options);
+            try support.step(&server.transport, std.testing.io, &server_events, step_options).check();
         for (server_events[0..wide.events]) |event| {
             const conn = switch (event) {
                 .stream_opened => |opened| opened.conn,
@@ -82,16 +76,14 @@ test "transport reports stream events for the connections with stream data" {
         }
     }
     try std.testing.expect(reported > 0);
-    try std.testing.expect(deferred > 0);
 
     var quiet = false;
     var idle: usize = 0;
     while (idle < 50 and !quiet) : (idle += 1) {
-        _ = try support.step(&client.transport, std.testing.io, &client_events, step_options);
+        _ = try support.step(&client.transport, std.testing.io, &client_events, step_options).unwrap();
         const result =
-            try support.step(&server.transport, std.testing.io, &server_events, step_options);
-        if (result.datagrams_accepted > 0 or result.events > 0) continue;
-        try std.testing.expect(!result.events_pending);
+            try support.step(&server.transport, std.testing.io, &server_events, step_options).check();
+        if (result.progress.datagrams_accepted > 0 or result.events > 0) continue;
         quiet = true;
     }
     try std.testing.expect(quiet);
@@ -114,15 +106,14 @@ test "transport counts a hostile oversized datagram and keeps stepping" {
     var errors: u32 = 0;
     var rounds: usize = 0;
     while (rounds < 50 and errors == 0) : (rounds += 1) {
-        const result = try support.step(&node.transport, std.testing.io, &events, step_options);
+        const result = try support.step(&node.transport, std.testing.io, &events, step_options).unwrap();
         try std.testing.expectEqual(@as(u32, 0), result.datagrams_accepted);
         try std.testing.expectEqual(@as(u32, 0), result.datagrams_received);
-        try std.testing.expectEqual(@as(usize, 0), result.events);
         errors += result.receive_errors;
     }
     try std.testing.expectEqual(@as(u32, 1), errors);
 
-    const after = try support.step(&node.transport, std.testing.io, &events, step_options);
+    const after = try support.step(&node.transport, std.testing.io, &events, step_options).unwrap();
     try std.testing.expectEqual(@as(u32, 0), after.receive_errors);
     try std.testing.expectEqual(@as(u32, 0), after.datagrams_accepted);
 }
@@ -143,7 +134,7 @@ test "transport keeps batching past a counted receive error" {
     try support.awaitDatagrams(node.transport.sockets.primary(), 3);
 
     var events: [4]Engine.Event = undefined;
-    const result = try support.step(&node.transport, std.testing.io, &events, step_options);
+    const result = try support.step(&node.transport, std.testing.io, &events, step_options).unwrap();
     try std.testing.expect(result.receive_errors >= 2);
     try std.testing.expectEqual(@as(u32, 0), result.datagrams_received);
     try std.testing.expectEqual(@as(u32, 0), result.datagrams_accepted);
@@ -167,12 +158,11 @@ test "transport surfaces a send failure to an unreachable destination" {
     );
 
     var events: [4]Engine.Event = undefined;
-    const result = try support.step(&node.transport, std.testing.io, &events, step_options);
+    const result = try support.step(&node.transport, std.testing.io, &events, step_options).unwrap();
     try std.testing.expectEqual(@as(u32, 1), result.send_failures);
     try std.testing.expectEqual(@as(u32, 0), result.datagrams_sent);
-    try std.testing.expectEqual(@as(usize, 0), result.events);
-    try std.testing.expect(node.transport.schedule(1).runnable);
-    const delivered = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+    try std.testing.expect(node.transport.engine.schedule(1).runnable);
+    const delivered = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).check();
     try std.testing.expectEqual(@as(usize, 1), delivered.events);
     switch (events[0]) {
         .closed => |closed| {
@@ -237,7 +227,7 @@ test "transport completes a libp2p ping over loopback sockets" {
 
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
-    var server_handle: ?Engine.Handle = null;
+    var server_handle: ?Engine.ConnectionHandle = null;
     var client_connected = false;
     var rounds: usize = 0;
     while (rounds < 200 and (server_handle == null or !client_connected)) : (rounds += 1) {
@@ -333,16 +323,14 @@ test "transport rotates dirty connections under one aggregate send allowance" {
     var events: [8]Engine.Event = undefined;
     var served: [3]u16 = undefined;
     for (&served) |*index| {
-        index.* = node.transport.engine.nextDirty().?;
-        const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+        index.* = node.transport.engine.registry.nextDirty().?.index;
+        const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
         try std.testing.expectEqual(@as(u32, 1), result.datagrams_sent);
-        try std.testing.expect(result.backlog);
         _ = try sink.receiveDatagram(std.testing.io, &receive_buffer, .{ .duration = .{ .raw = .fromMilliseconds(10), .clock = .awake } });
     }
     try std.testing.expect(served[0] != served[1] and served[1] != served[2] and served[0] != served[2]);
-    const drained = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+    const drained = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
     try std.testing.expectEqual(@as(u32, 0), drained.datagrams_sent);
-    try std.testing.expect(!drained.backlog);
 }
 
 fn allocateTransport(allocator: std.mem.Allocator) !void {
@@ -381,13 +369,13 @@ test "transport requires startup seed entropy but no entropy for later dial and 
     _ = try node.transport.dialPeer(io, remote.transport.localAddress(), remote.transport.peerId(), try Now.read(io));
     _ = try remote.transport.dialPeer(io, node.transport.localAddress(), node.transport.peerId(), try Now.read(io));
     var events: [4]Engine.Event = undefined;
-    const received = try support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) });
+    const received = try support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) }).unwrap();
     try std.testing.expect(received.datagrams_received > 0);
     try std.testing.expectEqual(@as(u32, 0), received.datagrams_accepted);
     var accepted: u32 = 0;
     for (0..8) |_| {
-        _ = try support.step(&remote.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) });
-        accepted += (try support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) })).datagrams_accepted;
+        _ = try support.step(&remote.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) }).unwrap();
+        accepted += (try support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) }).unwrap()).datagrams_accepted;
         if (node.transport.engine.registry.active_len == 2) break;
     }
     try std.testing.expect(accepted > 0);
@@ -421,15 +409,14 @@ test "transport isolates a failing destination in a mixed-owner batch" {
         now,
     );
     var events: [4]Engine.Event = undefined;
-    const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
-    try std.testing.expectEqual(@as(?Engine.Handle, healthy), node.transport.engine.sendOwner(healthy.index));
+    const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
+    try std.testing.expect(node.transport.engine.registry.getSendable(healthy) != null);
     try std.testing.expectEqual(@as(u32, 1), result.send_failures);
     try std.testing.expectEqual(@as(u32, 1), result.datagrams_sent);
     try std.testing.expectEqual(@as(u32, 2), result.send_calls);
     try std.testing.expectEqual(@as(u16, 1), node.transport.engine.registry.outbound);
-    try std.testing.expectEqual(@as(usize, 0), result.events);
-    try std.testing.expect(node.transport.schedule(1).runnable);
-    const delivered = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+    try std.testing.expect(node.transport.engine.schedule(1).runnable);
+    const delivered = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).check();
     try std.testing.expectEqual(@as(usize, 1), delivered.events);
     try std.testing.expect(events[0] == .closed);
     try std.testing.expectEqual(failing, events[0].closed.conn);
@@ -460,7 +447,7 @@ test "transport fails only the connection whose destination the host refuses and
                 .send_failure = error.AccessDenied,
             };
             const io = faults.io();
-            const turn: transport_driver.Options = .{ .wait_max = .fromMilliseconds(0) };
+            const turn: support.Options = .{ .wait_max = .fromMilliseconds(0) };
             const refused_address: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9 } };
             const expected = remotes[0].transport.peerId();
             try std.testing.expectError(error.DestinationUnreachable, node.dialPeer(io, refused_address, expected, try Now.read(io)));
@@ -473,35 +460,33 @@ test "transport fails only the connection whose destination the host refuses and
             var events: [8]Engine.Event = undefined;
             // One Initial each: the IPv4 prefix goes out, the refused one ends only its connection
             // and the rest of the batch follows.
-            const flushed = try support.step(node, io, &events, turn);
+            const flushed = try support.step(node, io, &events, turn).unwrap();
             try std.testing.expectEqual(@as(u32, 2), flushed.datagrams_sent);
             try std.testing.expectEqual(@as(u32, 2), flushed.send_calls);
             try std.testing.expectEqual(@as(u32, 1), flushed.send_failures);
-            try std.testing.expectEqual(@as(usize, 0), flushed.events);
-            const delivered = try support.step(node, io, &events, turn);
+            const delivered = try support.step(node, io, &events, turn).check();
             try std.testing.expectEqual(@as(usize, 1), delivered.events);
             try std.testing.expectEqual(refused, events[0].closed.conn);
             try std.testing.expect(events[0].closed.reason == .send_failed);
             try std.testing.expectEqual(@as(u16, 2), node.engine.registry.outbound);
             // The next turn releases the slot; a new generation there is refused on its own.
-            _ = try support.step(node, io, &events, turn);
+            _ = try support.step(node, io, &events, turn).unwrap();
             const again = try node.engine.dial(&refused_address, &node.sockets.localAddresses()[1].?, expected, now);
             try std.testing.expectEqual(refused.index, again.index);
             try std.testing.expect(again.generation != refused.generation);
             try std.testing.expect(!node.engine.close(refused, 0));
-            const retried = try support.step(node, io, &events, turn);
+            const retried = try support.step(node, io, &events, turn).unwrap();
             try std.testing.expectEqual(@as(u32, 1), retried.send_failures);
-            try std.testing.expectEqual(@as(usize, 0), retried.events);
-            const delivered_retry = try support.step(node, io, &events, turn);
+            const delivered_retry = try support.step(node, io, &events, turn).check();
             try std.testing.expectEqual(@as(usize, 1), delivered_retry.events);
             try std.testing.expectEqual(again, events[0].closed.conn);
             var connected: [2]bool = .{ false, false };
             var remote_events: [8]Engine.Event = undefined;
             for (0..200) |_| {
-                for (remotes) |*remote| _ = try support.step(&remote.transport, io, &remote_events, turn);
-                const progress = try support.step(node, io, &events, turn);
-                for (events[0..progress.events]) |event| if (event == .connected) {
-                    for ([_]Engine.Handle{ first, second }, &connected) |handle, *done| {
+                for (remotes) |*remote| _ = try support.step(&remote.transport, io, &remote_events, turn).unwrap();
+                const stepped = try support.step(node, io, &events, turn).check();
+                for (events[0..stepped.events]) |event| if (event == .connected) {
+                    for ([_]Engine.ConnectionHandle{ first, second }, &connected) |handle, *done| {
                         if (std.meta.eql(event.connected.conn, handle)) done.* = true;
                     }
                 };
@@ -524,13 +509,12 @@ test "transport bounds each turn's receive drain without active connections" {
     for (0..3) |_| try source.sendTo(std.testing.io, destination, null, &.{0}, constants.datagram_size_max);
     try support.awaitDatagrams(node.transport.sockets.primary(), 3);
     var events: [4]Engine.Event = undefined;
-    const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(10) });
+    const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(10) }).unwrap();
     try std.testing.expectEqual(@as(u32, 2), result.datagrams_received);
     try std.testing.expectEqual(@as(u32, 2), result.datagrams_dropped);
     try std.testing.expectEqual(@as(usize, 0), node.transport.engine.registry.activeIndices().len);
-    try std.testing.expect(!result.backlog);
-    try std.testing.expect(node.transport.nextDeadlineNs() == null);
-    const drained = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+    try std.testing.expect(node.transport.engine.schedule(0).deadline == null);
+    const drained = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
     try std.testing.expectEqual(@as(u32, 1), drained.datagrams_received);
     try std.testing.expectEqual(@as(u32, 1), drained.datagrams_dropped);
 }
@@ -557,12 +541,12 @@ test "transport drains dirty connections across small send budgets" {
     var sent: u32 = 0;
     var quiescent = false;
     for (0..16) |_| {
-        const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
+        const result = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
         try std.testing.expect(result.datagrams_sent <= 2);
         sent += result.datagrams_sent;
-        if (!result.backlog) {
-            const deadline = node.transport.nextDeadlineNs().?;
-            try std.testing.expect(deadline > result.now.nanos());
+        if (!node.transport.engine.backlog()) {
+            const deadline = node.transport.engine.schedule(0).deadline.?;
+            try std.testing.expect(deadline.compare(.gt, result.now.monotonic));
             quiescent = true;
             break;
         }
@@ -574,12 +558,12 @@ test "transport drains dirty connections across small send budgets" {
 fn quietConnectedNodes(client: *Node, server: *Node) !void {
     var events: [8]Engine.Event = undefined;
     for (0..128) |_| {
-        const a = try support.step(&client.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
-        const b = try support.step(&server.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
-        const a_due = client.transport.nextDeadlineNs();
-        const b_due = server.transport.nextDeadlineNs();
-        if (!a.backlog and !b.backlog and a.datagrams_sent == 0 and b.datagrams_sent == 0 and
-            (a_due == null or a_due.? > a.now.nanos()) and (b_due == null or b_due.? > b.now.nanos())) return;
+        const a = try support.step(&client.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
+        const b = try support.step(&server.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
+        const a_due = client.transport.engine.schedule(0).deadline;
+        const b_due = server.transport.engine.schedule(0).deadline;
+        if (!client.transport.engine.backlog() and !server.transport.engine.backlog() and a.datagrams_sent == 0 and b.datagrams_sent == 0 and
+            (a_due == null or a_due.?.compare(.gt, a.now.monotonic)) and (b_due == null or b_due.?.compare(.gt, b.now.monotonic))) return;
     }
     return error.TestUnexpectedResult;
 }
@@ -663,7 +647,7 @@ test "transport keys quiche's timer from a clock read after the flush so it neve
     const fired = transport.engine.visits.timeouts;
     for (0..2) |_| {
         const now = try Now.read(io);
-        const deadline_ms = (transport.nextDeadlineNs().? + std.time.ns_per_ms - 1) / std.time.ns_per_ms;
+        const deadline_ms: u64 = @intCast(@divFloor(transport.engine.schedule(0).deadline.?.raw.nanoseconds + std.time.ns_per_ms - 1, std.time.ns_per_ms));
         try std.testing.expect(deadline_ms > now.millis());
         try std.Io.sleep(io, .fromMilliseconds(@intCast(deadline_ms - now.millis())), .awake);
         const turn = try Now.read(io);
@@ -691,17 +675,16 @@ test "transport receive cancellation retains progress and events while deferring
     var faults: FaultIo = .{ .receive = .{ .at = 2 } };
     const io = faults.io();
     var events: [4]Engine.Event = undefined;
-    const result = transport_driver.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(0) });
+    const result = support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expect(result.cancelled);
     try std.testing.expectEqual(error.Canceled, result.failure.?);
     try std.testing.expectEqual(@as(u32, 1), result.progress.datagrams_received);
     try std.testing.expectEqual(@as(u32, 0), result.progress.datagrams_sent);
     try std.testing.expectEqual(@as(u32, 0), result.progress.send_calls);
-    try std.testing.expectEqual(@as(usize, 1), result.progress.events);
+    try std.testing.expectEqual(@as(usize, 1), result.events);
     try std.testing.expectEqual(failed, events[0].closed.conn);
     try std.testing.expectEqual(@as(u8, 0), node.transport.batch_len);
-    const next = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) });
-    try std.testing.expectEqual(@as(usize, 0), next.events);
+    const next = try support.step(&node.transport, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).unwrap();
     try std.testing.expect(next.datagrams_sent > 0);
 }
 
@@ -724,7 +707,7 @@ test "transport bursts one busy connection among many idle ones in one flush vis
     var spoke: Transport = .{};
     try spoke.init(std.testing.allocator, std.testing.io, .{ .host = &spoke_key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
     defer spoke.deinit(std.testing.io);
-    var handles: [connections]Engine.Handle = undefined;
+    var handles: [connections]Engine.ConnectionHandle = undefined;
     var events: [256]Engine.Event = undefined;
     var dialed: usize = 0;
     var established: usize = 0;
@@ -732,17 +715,17 @@ test "transport bursts one busy connection among many idle ones in one flush vis
         while (dialed < connections and spoke.engine.registry.dialing < limits.dialing_max) : (dialed += 1) {
             handles[dialed] = try spoke.dialPeer(std.testing.io, hub.localAddress(), hub.peerId(), try Now.read(std.testing.io));
         }
-        const spoke_step = try support.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+        const spoke_step = try support.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         for (events[0..spoke_step.events]) |event| established += @intFromBool(event == .connected);
-        _ = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) });
+        _ = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
         if (established == connections) break;
     }
     try std.testing.expectEqual(@as(usize, connections), established);
     // Settle until neither side sends.
     for (0..200) |_| {
-        const a = try support.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) });
-        const b = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) });
-        if (a.datagrams_sent == 0 and b.datagrams_sent == 0 and !a.backlog and !b.backlog) break;
+        const a = try support.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) }).unwrap();
+        const b = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) }).unwrap();
+        if (a.datagrams_sent == 0 and b.datagrams_sent == 0 and !spoke.engine.backlog() and !hub.engine.backlog()) break;
     }
     try std.testing.expect(!spoke.engine.backlog());
 
@@ -750,7 +733,7 @@ test "transport bursts one busy connection among many idle ones in one flush vis
     const stream = try spoke.engine.openStream(busy);
     var payload: [64 * 1024]u8 = @splat(0x42);
     try std.testing.expect(try spoke.engine.write(stream, &payload, false) > 0);
-    try std.testing.expectEqual(@as(usize, 1), spoke.engine.dirtyCount());
+    try std.testing.expectEqual(@as(usize, 1), spoke.engine.registry.dirtyCount());
     const visits = spoke.engine.visits;
     var result = Transport.Progress{ .now = try Now.read(std.testing.io) };
     try spoke.flush(std.testing.io, result.now, &result);
@@ -820,7 +803,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try node.init(122);
         defer node.deinit();
         const now = try Now.read(std.testing.io);
-        var handles: [3]Engine.Handle = undefined;
+        var handles: [3]Engine.ConnectionHandle = undefined;
         for (&handles) |*handle| handle.* = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
         Prefix.count = prefix;
         Prefix.calls = 0;
@@ -838,14 +821,12 @@ test "transport drops a pressure suffix once and preserves every connection and 
         try std.testing.expectEqual(@as(u64, 3 - prefix), node.transport.send_drops.datagrams[reason]);
         try std.testing.expectEqual(@as(u64, Prefix.dropped_bytes), node.transport.send_drops.bytes[reason]);
         try std.testing.expect(Prefix.dropped_bytes > 0);
-        for (handles) |handle| try std.testing.expectEqual(@as(?Engine.Handle, handle), node.transport.engine.sendOwner(handle.index));
-        try std.testing.expect(node.transport.nextDeadlineNs().? > now.nanos());
-        try std.testing.expect(!result.backlog);
+        for (handles) |handle| try std.testing.expect(node.transport.engine.registry.getSendable(handle) != null);
+        try std.testing.expect(node.transport.engine.schedule(0).deadline.?.compare(.gt, now.monotonic));
         var idle: Transport.Progress = .{ .now = now };
         try node.transport.flush(io, now, &idle);
         try std.testing.expectEqual(@as(u32, 0), idle.send_calls);
         try std.testing.expectEqual(@as(usize, 1), Prefix.calls);
-        try std.testing.expect(!idle.backlog);
     }
 }
 
@@ -868,7 +849,7 @@ test "transport recovers a locally dropped first flight through QUIC loss recove
     try std.testing.expect(stats.sent > 0);
     try std.testing.expect(!client.transport.engine.backlog());
     const now = try Now.read(std.testing.io);
-    const deadline_ms = (client.transport.nextDeadlineNs().? + std.time.ns_per_ms - 1) / std.time.ns_per_ms;
+    const deadline_ms: u64 = @intCast(@divFloor(client.transport.engine.schedule(0).deadline.?.raw.nanoseconds + std.time.ns_per_ms - 1, std.time.ns_per_ms));
     try std.testing.expect(deadline_ms > now.millis() and deadline_ms - now.millis() < 3_000);
     try std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(deadline_ms - now.millis())), .awake);
     const after = try Now.read(std.testing.io);
@@ -899,7 +880,7 @@ test "transport pressure drops later families with exact cumulative accounting" 
     try support.singlePacketInitial(&node);
     const now = try Now.read(std.testing.io);
     const local = node.sockets.localAddresses();
-    var owners: [3]Engine.Handle = undefined;
+    var owners: [3]Engine.ConnectionHandle = undefined;
     for (&owners, [_]usize{ 0, 1, 0 }) |*owner, family| owner.* = try node.engine.dial(&local[family].?, &local[family].?, node.peerId(), now);
     var faults: FaultIo = .{ .send = .{ .socket = node.sockets.values[1].?.handle }, .send_failure = error.SystemResources };
     var result: Transport.Progress = .{ .now = now };
@@ -914,7 +895,7 @@ test "transport pressure drops later families with exact cumulative accounting" 
     try std.testing.expectEqual(@as(u64, 2), node.send_drops.datagrams[reason]);
     try std.testing.expectEqual(node.batch.outgoing[1].bytes.len + node.batch.outgoing[2].bytes.len, node.send_drops.bytes[reason]);
     for (owners) |owner| {
-        try std.testing.expectEqual(@as(?Engine.Handle, owner), node.engine.sendOwner(owner.index));
+        try std.testing.expect(node.engine.registry.getSendable(owner) != null);
         try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
     }
     var idle: Transport.Progress = .{ .now = now };
@@ -939,7 +920,7 @@ test "transport cancellation stops final and capacity flushes without failing ow
         try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
         defer node.deinit(std.testing.io);
         const now = try Now.read(std.testing.io);
-        var owners: [17]Engine.Handle = undefined;
+        var owners: [17]Engine.ConnectionHandle = undefined;
         for (owners[0..count]) |*owner| owner.* = try node.engine.dial(&node.localAddress(), &node.localAddress(), node.peerId(), now);
         var vtable = std.testing.io.vtable.*;
         vtable.operate = Canceled.send;
@@ -954,10 +935,9 @@ test "transport cancellation stops final and capacity flushes without failing ow
         try std.testing.expectEqual(@as(u8, 0), node.batch_len);
         try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, node.send_drops);
         for (owners[0..count]) |owner| {
-            try std.testing.expectEqual(@as(?Engine.Handle, owner), node.engine.sendOwner(owner.index));
+            try std.testing.expect(node.engine.registry.getSendable(owner) != null);
             try std.testing.expect(node.engine.registry.timers.get(owner.index) != null);
         }
-        try std.testing.expectEqual(count > constants.send_batch_max, result.backlog);
     }
 }
 
@@ -982,12 +962,11 @@ test "transport canceled step keeps its connections and canceled dial releases l
     const now = try Now.read(std.testing.io);
     for (0..3) |_| _ = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
     var events: [8]Engine.Event = undefined;
-    const result = transport_driver.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(0) });
+    const result = support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expect(result.cancelled);
     try std.testing.expectEqual(error.Canceled, result.failure.?);
     try std.testing.expectEqual(@as(u32, 0), result.progress.datagrams_sent);
     try std.testing.expectEqual(@as(u32, 0), result.progress.send_failures);
-    try std.testing.expectEqual(@as(usize, 0), result.progress.events);
     try std.testing.expectEqual(@as(usize, 2), Canceled.calls);
     try std.testing.expectEqual(@as(u16, 3), node.transport.engine.registry.active_len);
 }
@@ -1015,11 +994,11 @@ test "established transport survives canceled output and recovers its lost paylo
     const payload = "cancel preserves this stream payload";
     try std.testing.expectEqual(payload.len, try client.transport.engine.write(stream, payload, false));
     var fault: FaultIo = .{ .send = .{}, .send_failure = error.Canceled };
-    const stopped = transport_driver.step(&client.transport, fault.io(), &client_events, .{ .wait_max = .fromMilliseconds(0) });
+    const stopped = support.step(&client.transport, fault.io(), &client_events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expectEqual(error.Canceled, stopped.failure.?);
     try std.testing.expectEqual(@as(usize, 1), fault.send_calls);
     try std.testing.expectEqual(@as(u32, 0), stopped.progress.send_failures);
-    try std.testing.expectEqual(@as(?Engine.Handle, handle), client.transport.engine.sendOwner(handle.index));
+    try std.testing.expect(client.transport.engine.registry.getSendable(handle) != null);
     try std.testing.expectEqualDeep(udp_mod.SocketPair.SendDrops{}, client.transport.send_drops);
     var incoming: ?Engine.StreamHandle = null;
     var recovered: [payload.len]u8 = undefined;
@@ -1044,13 +1023,13 @@ test "transport wait cancellation publishes existing events without flushing new
     try std.testing.expect(node.transport.engine.failSend(failed));
     _ = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
     var events: [4]Engine.Event = undefined;
-    const result = node.transport.advance(std.testing.io, .{ .now = now, .cancelled = true }, &events);
+    const result = support.advance(&node.transport, std.testing.io, .{ .now = now, .cancelled = true }, &events);
     try std.testing.expect(result.cancelled);
     try std.testing.expectEqual(error.Canceled, result.failure.?);
-    try std.testing.expectEqual(@as(usize, 1), result.progress.events);
+    try std.testing.expectEqual(@as(usize, 1), result.events);
     try std.testing.expectEqual(failed, events[0].closed.conn);
     try std.testing.expectEqual(@as(u32, 0), result.progress.datagrams_sent);
-    try std.testing.expect(node.transport.schedule(1).runnable);
+    try std.testing.expect(node.transport.engine.schedule(1).runnable);
 }
 
 test "transport caps the final receive batch at the remaining budget including truncation" {

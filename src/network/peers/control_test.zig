@@ -15,7 +15,7 @@ test "control disconnect returns the original closing state and refuses stale co
     var control = try Control.init(a, .{}, 1);
     defer control.deinit(a);
     const now = Now.fromMilliseconds(.{ .mono_ms = 10, .unix_s = 0 });
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = catalog.admit(&.{ .bytes = @splat(1) }, &.{ .bytes = @splat(0) }, conn, &.{ .direction = .inbound, .endpoint = .unspecified, .now_ms = now.millis() }).admitted.peer;
     control.connected(&catalog, peer, conn, .inbound, now);
     try std.testing.expect(control.disconnect(&catalog, peer, .{ .index = 0, .generation = 2 }, .host, now) == null);
@@ -39,8 +39,8 @@ test "control repeated Status intent preserves the first due time" {
     defer catalog.deinit(std.testing.allocator);
     const first: t.PeerRef = .{ .index = 0, .generation = 1 };
     const second: t.PeerRef = .{ .index = 1, .generation = 1 };
-    const first_conn: t.Handle = .{ .index = 0, .generation = 1 };
-    const second_conn: t.Handle = .{ .index = 1, .generation = 1 };
+    const first_conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
+    const second_conn: t.ConnectionHandle = .{ .index = 1, .generation = 1 };
     control.connected(&catalog, first, first_conn, .outbound, Now.fromMilliseconds(.{ .mono_ms = 10, .unix_s = 0 }));
     control.connected(&catalog, second, second_conn, .inbound, Now.fromMilliseconds(.{ .mono_ms = 10, .unix_s = 0 }));
     for ([_]u64{ 20, 30, 40 }) |now| {
@@ -83,7 +83,7 @@ test "control start quota and cursor preserve order across Identify and RPC star
     const local_identity: t.PeerId = .{ .bytes = @splat(0) };
     for (0..4) |index| {
         const identity: t.PeerId = .{ .bytes = @splat(@intCast(index + 1)) };
-        const conn: t.Handle = .{ .index = @intCast(index), .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = @intCast(index), .generation = 1 };
         const peer = catalog.admit(&identity, &local_identity, conn, &.{ .direction = .outbound, .endpoint = .unspecified, .now_ms = now.millis() }).admitted.peer;
         try std.testing.expect(catalog.updateStatus(peer, conn, &local.status, now.millis()));
         control.connected(&catalog, peer, conn, .outbound, now);
@@ -176,7 +176,7 @@ fn statusVerdict(io: *support.Io, local: *const t.LocalState, remote: *const t.S
     var control = try Control.init(a, .{}, 1);
     defer control.deinit(a);
     const now: Now = Now.fromMilliseconds(.{ .mono_ms = 10, .unix_s = 0 });
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = catalog.admit(&.{ .bytes = @splat(1) }, &.{ .bytes = @splat(0) }, conn, &.{ .direction = .inbound, .endpoint = .unspecified, .now_ms = now.millis() }).admitted.peer;
     control.connected(&catalog, peer, conn, .inbound, now);
     // Status v1 carries no earliest available slot.
