@@ -108,6 +108,7 @@ describe("options / beaconNodeOptions", () => {
       "builder.bidDeadline": 500,
       "builder.faultInspectionWindow": 32,
       "builder.allowedFaults": 8,
+      "builder.banSlots": 16,
 
       metrics: true,
       "metrics.port": 8765,
@@ -201,6 +202,7 @@ describe("options / beaconNodeOptions", () => {
         maxCPStateEpochsOnDisk: 1000,
         faultInspectionWindow: 32,
         allowedFaults: 8,
+        builderBanSlots: 16,
         pruneHistory: true,
       },
       executionEngine: {

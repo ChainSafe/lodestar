@@ -724,6 +724,10 @@ export class ForkChoice implements IForkChoice {
     return this.fcStore.justified.checkpoint;
   }
 
+  getJustifiedTotalBalanceIncrements(): number {
+    return this.fcStore.justified.totalBalance;
+  }
+
   /**
    * Add `block` to the fork choice DAG.
    *
