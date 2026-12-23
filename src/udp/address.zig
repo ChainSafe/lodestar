@@ -88,6 +88,16 @@ pub const Address = union(enum) {
         };
     }
 
+    /// Whether this IP may be announced to peers; the port is not checked. IPv6 link-local is
+    /// excluded because its interface scope is local to this host, so peers cannot use it.
+    pub fn isAdvertisable(self: Address) bool {
+        return switch (self.class()) {
+            .invalid => false,
+            .link_local => self == .ip4,
+            .public, .private, .loopback => true,
+        };
+    }
+
     fn class(self: Address) enum { invalid, public, private, loopback, link_local } {
         switch (self) {
             .ip4 => |value| {

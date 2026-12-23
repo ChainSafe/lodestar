@@ -143,6 +143,30 @@ test "relay policy accepts public records from anyone and LAN records only from 
     }
 }
 
+test "advertisable addresses exclude invalid ranges and IPv6 link-local" {
+    const accepted = [_][]const u8{
+        "192.0.2.1",
+        "10.0.1.1",
+        "127.0.0.1",
+        "169.254.1.1",
+        "2001:db8::1",
+        "fd12:3456::1",
+        "::1",
+    };
+    for (accepted, 0..) |text, index| {
+        errdefer std.debug.print("accepted row {d}\n", .{index});
+        try std.testing.expect((try parseAddress(text)).isAdvertisable());
+    }
+    const rejected = [_][]const u8{ "0.0.0.0", "224.0.0.1", "::", "fe80::1", "febf::1", "ff02::1" };
+    for (rejected, 0..) |text, index| {
+        errdefer std.debug.print("rejected row {d}\n", .{index});
+        try std.testing.expect(!(try parseAddress(text)).isAdvertisable());
+    }
+    const mapped: [16]u8 = @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 192, 0, 2, 1 };
+    try std.testing.expect(!address6(mapped, 9000).isAdvertisable());
+    try std.testing.expect(address4(192, 0, 2, 1, 0).isAdvertisable());
+}
+
 fn parseAddress(text: []const u8) !Address {
     return Address.fromNetwork(try Address.parseIpText(text, 9000));
 }
