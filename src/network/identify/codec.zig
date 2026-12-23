@@ -15,6 +15,15 @@ pub const frames_max = 10;
 pub const aggregate_max = frame_max * frames_max;
 pub const Error = pb.Error || error{ InvalidField, FrameLimit, StringLimit, OccurrenceLimit, InvalidUtf8, InvalidKey, IdentityMismatch, Finished, InvalidAddress, BufferTooSmall };
 
+const Field = struct {
+    const public_key = 1;
+    const listen_addrs = 2;
+    const protocols = 3;
+    const observed_addr = 4;
+    const protocol_version = 5;
+    const agent_version = 6;
+};
+
 const Agent = BoundedArray(u8, 256);
 const ProtocolVersion = BoundedArray(u8, 64);
 
@@ -88,22 +97,28 @@ pub const Local = struct {
             null;
         const version = self.protocol_version.constSlice();
         const agent = self.agent.constSlice();
-        var size = pb.bytesFieldSize(1, self.public_key.len) + pb.bytesFieldSize(5, version.len) + pb.bytesFieldSize(6, agent.len);
-        if (observed_bytes) |bytes| size += pb.bytesFieldSize(4, bytes.len);
-        for (self.addresses.constSlice()) |*address| size += pb.bytesFieldSize(2, address.constSlice().len);
+        var size = pb.bytesFieldSize(Field.public_key, self.public_key.len) +
+            pb.bytesFieldSize(Field.protocol_version, version.len) +
+            pb.bytesFieldSize(Field.agent_version, agent.len);
+        if (observed_bytes) |bytes| size += pb.bytesFieldSize(Field.observed_addr, bytes.len);
+        for (self.addresses.constSlice()) |*address| {
+            size += pb.bytesFieldSize(Field.listen_addrs, address.constSlice().len);
+        }
         var protocols = receive.bits.iterator(.{});
-        while (protocols.next()) |index| size += pb.bytesFieldSize(3, Protocol.fromIndex(@intCast(index)).id().len);
+        while (protocols.next()) |index| {
+            size += pb.bytesFieldSize(Field.protocols, Protocol.fromIndex(@intCast(index)).id().len);
+        }
         if (size > frame_max) return error.FrameLimit;
         if (out.len < pb.varintLen(size) + size) return error.BufferTooSmall;
         var writer = pb.Writer.init(out);
         writer.varint(size);
-        writer.bytesField(1, &self.public_key);
-        for (self.addresses.constSlice()) |*address| writer.bytesField(2, address.constSlice());
+        writer.bytesField(Field.public_key, &self.public_key);
+        for (self.addresses.constSlice()) |*address| writer.bytesField(Field.listen_addrs, address.constSlice());
         protocols = receive.bits.iterator(.{});
-        while (protocols.next()) |index| writer.bytesField(3, Protocol.fromIndex(@intCast(index)).id());
-        if (observed_bytes) |bytes| writer.bytesField(4, bytes);
-        writer.bytesField(5, version);
-        writer.bytesField(6, agent);
+        while (protocols.next()) |index| writer.bytesField(Field.protocols, Protocol.fromIndex(@intCast(index)).id());
+        if (observed_bytes) |bytes| writer.bytesField(Field.observed_addr, bytes);
+        writer.bytesField(Field.protocol_version, version);
+        writer.bytesField(Field.agent_version, agent);
         std.debug.assert(writer.len == pb.varintLen(size) + size);
         return writer.written();
     }
@@ -111,13 +126,19 @@ pub const Local = struct {
 
 /// Merges protobuf fields without retaining slices into the reusable frame.
 const Merge = struct {
+    const fields_per_frame_max = 128;
+    const fields_max = 1024;
+    const protocols_max = 64;
+    const protocol_id_length_max = 256;
+    const address_hint_length_max = 1024;
+
     expected: PeerId,
     metadata: Metadata = .{},
     fields: usize = 0,
     protocols: usize = 0,
 
     fn visit(self: *Merge, frame_fields: *usize) Error!void {
-        if (frame_fields.* == 128 or self.fields == 1024) return error.FieldLimit;
+        if (frame_fields.* == fields_per_frame_max or self.fields == fields_max) return error.FieldLimit;
         frame_fields.* += 1;
         self.fields += 1;
     }
@@ -129,8 +150,8 @@ const Merge = struct {
         while (!reader.atEnd()) {
             try self.visit(&fields);
             const tag = try reader.tag();
-            if (tag.field == 3) {
-                if (self.protocols == 64) return error.OccurrenceLimit;
+            if (tag.field == Field.protocols) {
+                if (self.protocols == protocols_max) return error.OccurrenceLimit;
                 self.protocols += 1;
             }
             if (tag.wire != pb.wire_len) {
@@ -139,17 +160,17 @@ const Merge = struct {
             }
             const value = try reader.lenDelimited();
             switch (tag.field) {
-                1 => try self.publicKey(value),
+                Field.public_key => try self.publicKey(value),
                 // Address hints are not retained; frame and field budgets bound skipping them.
-                2, 4 => if (value.len > 1024) {
+                Field.listen_addrs, Field.observed_addr => if (value.len > address_hint_length_max) {
                     return error.StringLimit;
                 },
-                3 => {
-                    try validateText(value, 256);
+                Field.protocols => {
+                    try validateText(value, protocol_id_length_max);
                     if (Protocol.fromId(value)) |protocol| self.metadata.protocols.insert(protocol);
                 },
-                5 => self.metadata.protocol_version = try initText(ProtocolVersion, value),
-                6 => self.metadata.agent = try initText(Agent, value),
+                Field.protocol_version => self.metadata.protocol_version = try initText(ProtocolVersion, value),
+                Field.agent_version => self.metadata.agent = try initText(Agent, value),
                 else => {},
             }
         }
@@ -182,7 +203,7 @@ pub const Decoder = struct {
     pub fn feed(self: *Decoder, bytes: []const u8, fin: bool) Error!void {
         if (self.finished or self.failed) return error.Finished;
         errdefer self.failed = true;
-        if (bytes.len > aggregate_max + 10 * frames_max) return error.FrameLimit;
+        if (bytes.len > aggregate_max + varint.length_max * frames_max) return error.FrameLimit;
         var pos: usize = 0;
         while (pos < bytes.len) {
             if (self.body_len == null) {
