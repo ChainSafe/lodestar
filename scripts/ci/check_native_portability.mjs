@@ -6,8 +6,9 @@
 // have CPUID-based runtime dispatch to fall back on CPUs without AVX support
 // (e.g. Intel Atom/Celeron).
 //
-// For arm64 Linux binaries, the
-// equivalent of CPUID-based runtime dispatch is  getauxval.
+// For arm64 Linux binaries, the equivalent of CPUID-based runtime dispatch is getauxval.
+// Some boards Ethereum on ARM supports lack the AES/SHA or SHA3 extensions:
+// https://ethereum-on-arm-documentation.readthedocs.io/en/latest/overview/supported-hardware.html
 //
 // Catches issues like https://github.com/ChainSafe/lodestar/issues/9042
 // where a dependency was compiled with hard-coded -C target-feature=+avx2.

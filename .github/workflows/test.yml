@@ -762,9 +762,8 @@ jobs:
         with:
           node: 26
       - uses: ./.github/actions/setup-zig
-      # `Native portability` scans only the Linux bindings, and `Native platform builds (arm64)` builds the arm64
-      # ones for pull requests, so pull requests skip the other targets here. Pushes still build every target, so a
-      # broken cross-compile shows up once merged.
+      # `Native portability` scans the x86_64 Linux bindings from this job, so pull requests skip the other
+      # targets. Pushes still build every target, so a broken cross-compile shows up once merged.
       - name: Limit pull request builds to x86_64 Linux
         if: github.event_name == 'pull_request'
         run: |
