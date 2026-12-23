@@ -59,17 +59,17 @@ test "Gloas builder topups require builder credentials and only reset fully swep
     var request = ct.gloas.BuilderDepositRequest.default_value;
     request.pubkey = builder.pubkey;
     request.amount = 5;
-    try processBuilderDepositRequest(.gloas, allocator, &config, &state, &request, &indexed);
+    try processBuilderDepositRequest(.gloas, &config, &state, &request, &indexed);
     try builders.getValue(0, &builder);
     try std.testing.expectEqual(@as(u64, 10), builder.balance);
     request.withdrawal_credentials[0] = c.BUILDER_WITHDRAWAL_PREFIX;
-    try processBuilderDepositRequest(.gloas, allocator, &config, &state, &request, &indexed);
+    try processBuilderDepositRequest(.gloas, &config, &state, &request, &indexed);
     try builders.getValue(0, &builder);
     try std.testing.expectEqual(@as(u64, 15), builder.balance);
     try std.testing.expectEqual(@as(u64, 3), builder.withdrawable_epoch);
     builder.balance = 0;
     try builders.setValue(0, &builder);
-    try processBuilderDepositRequest(.gloas, allocator, &config, &state, &request, &indexed);
+    try processBuilderDepositRequest(.gloas, &config, &state, &request, &indexed);
     try builders.getValue(0, &builder);
     try std.testing.expectEqual(@as(u64, 5), builder.balance);
     try std.testing.expectEqual(@as(u64, 12), builder.withdrawable_epoch);
@@ -103,7 +103,7 @@ test "Izar builder deposits for a BLS public key create an exited builder and on
     var indexed = try IndexedBuilderState(.izar).init(allocator, std.testing.io, &state);
     defer indexed.deinit();
     for ([_]*const ct.izar.BuilderDepositRequest.Type{ &foreign_request, &request, &request }) |deposit| {
-        try processBuilderDepositRequest(.izar, allocator, &config, &state, deposit, &indexed);
+        try processBuilderDepositRequest(.izar, &config, &state, deposit, &indexed);
     }
 
     try std.testing.expectEqual(2, try builders.length());

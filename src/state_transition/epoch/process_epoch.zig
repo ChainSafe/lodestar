@@ -6,7 +6,6 @@ const time = @import("time");
 const processBuilderPendingPayments = @import("process_builder_pending_payments.zig").processBuilderPendingPayments;
 const processPtcWindow = @import("process_ptc_window.zig").processPtcWindow;
 const processAttestingSetUpdate = @import("process_attesting_set_update.zig").processAttestingSetUpdate;
-const processPreregistrationExpiry = @import("process_preregistration_expiry.zig").processPreregistrationExpiry;
 
 const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
@@ -158,9 +157,5 @@ pub fn processEpoch(
         step = "process_ptc_window";
         try processPtcWindow(fork, allocator, io, epoch_cache, state, cache);
         try observeEpochTransitionStep(.{ .step = .process_ptc_window }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
-    }
-    if (comptime fork.gte(.izar)) {
-        step = "process_preregistration_expiry";
-        try processPreregistrationExpiry(allocator, state);
     }
 }

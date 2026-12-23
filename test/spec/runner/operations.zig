@@ -28,7 +28,6 @@ pub const Operation = enum {
     builder_deposit_request,
     builder_exit_request,
     builder_pq_registration_request,
-    builder_preregistration_request,
     consolidation_request,
     deposit,
     deposit_request,
@@ -41,7 +40,6 @@ pub const Operation = enum {
     sync_aggregate,
     sync_aggregate_random,
     validator_pq_registration_request,
-    validator_preregistration_request,
     voluntary_exit,
     voluntary_exit_churn,
     voluntary_exit_request,
@@ -69,7 +67,6 @@ pub const Operation = enum {
             .builder_deposit_request => "BuilderDepositRequest",
             .builder_exit_request => "BuilderExitRequest",
             .builder_pq_registration_request => "BuilderPQRegistrationRequest",
-            .builder_preregistration_request => "BuilderPreregistrationRequest",
             .consolidation_request => "ConsolidationRequest",
             .deposit => "Deposit",
             .deposit_request => "DepositRequest",
@@ -80,7 +77,6 @@ pub const Operation = enum {
             .proposer_slashing => "ProposerSlashing",
             .sync_aggregate, .sync_aggregate_random => "SyncAggregate",
             .validator_pq_registration_request => "ValidatorPQRegistrationRequest",
-            .validator_preregistration_request => "ValidatorPreregistrationRequest",
             .voluntary_exit, .voluntary_exit_churn => "SignedVoluntaryExit",
             .voluntary_exit_request => "VoluntaryExitRequest",
             .withdrawal_request => "WithdrawalRequest",
@@ -227,14 +223,13 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     const config = cached_state.config;
                     try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, verify, diag);
                 },
-                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
+                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, cached_state.config, state, &self.op),
                 .builder_exit_request => try state_transition.processBuilderExitRequest(fork, cached_state.config, state, &self.op),
                 .builder_pq_registration_request => {
                     var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
                     defer indexed_builder.deinit();
                     try state_transition.processBuilderPqRegistrationRequest(fork, state, &self.op, &indexed_builder);
                 },
-                .builder_preregistration_request => try state_transition.processBuilderPreregistrationRequest(cached_state.epoch_cache, state, &self.op),
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
@@ -247,7 +242,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 },
                 .deposit_request => {
                     if (comptime fork.gte(.izar)) {
-                        try state_transition.processDepositRequestIzar(allocator, state, &self.op);
+                        try state_transition.processDepositRequestIzar(state, &self.op);
                     } else {
                         try state_transition.processDepositRequest(fork, state, &self.op);
                     }
@@ -320,7 +315,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     );
                 },
                 .validator_pq_registration_request => try state_transition.processValidatorPqRegistrationRequest(fork, io, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &self.op),
-                .validator_preregistration_request => try state_transition.processValidatorPreregistrationRequest(io, cached_state.epoch_cache, state, &self.op),
                 .voluntary_exit, .voluntary_exit_churn => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

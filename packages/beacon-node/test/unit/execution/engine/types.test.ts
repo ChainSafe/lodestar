@@ -302,7 +302,7 @@ describe("execution / engine / types", () => {
         validatorPubkey: new Uint8Array(40).fill(0x22),
         threshold: 4096_000_000_000,
       };
-      const serialized = ["0x0a" + toHex(ssz.izar.SweepThresholdRequests.serialize([sweepThreshold])).slice(2)];
+      const serialized = ["0x08" + toHex(ssz.izar.SweepThresholdRequests.serialize([sweepThreshold])).slice(2)];
 
       const deserialized = deserializeExecutionRequests(ForkName.izar, serialized) as izar.ExecutionRequests;
       expect(deserialized.sweepThresholds).toEqual([sweepThreshold]);
