@@ -166,6 +166,7 @@ async function validateExecutionPayloadBid(
 
   // [IGNORE] Non-spec: the builder is not banned by the builder circuit breaker.
   if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    // Also counts a bid a builder publishes through the beacon API of this node, which runs this validation
     chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
       code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
