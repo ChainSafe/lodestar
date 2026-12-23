@@ -1268,7 +1268,7 @@ pub const Store = struct {
                     }
                     if (message.positions.count() == 0) continue;
                     message.block = self.blockIndex(data.beacon_block_root).?;
-                    out.push(message);
+                    out.appendAssumeCapacity(message);
                 }
             },
             else => unreachable,
