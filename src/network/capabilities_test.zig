@@ -7,7 +7,7 @@ const protocol_mod = @import("gossipsub/protocol.zig");
 test "capabilities fork sets match every implemented host protocol in both directions" {
     const common = [_]rr.Protocol{ .goodbye_v1, .ping_v1, .metadata_v3, .blocks_by_range_v2, .blocks_by_root_v2 };
     const light_client = [_]rr.Protocol{ .light_client_bootstrap_v1, .light_client_updates_by_range_v1, .light_client_finality_update_v1, .light_client_optimistic_update_v1 };
-    for ([_]ForkSeq{ .phase0, .altair, .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze }) |fork| {
+    for (std.enums.values(ForkSeq)) |fork| {
         for ([_]bool{ false, true }) |serve| {
             const active = capabilities.forFork(fork, serve);
             var expected: capabilities.Set = .{};

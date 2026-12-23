@@ -130,6 +130,9 @@ test "peer control wire selects Status and Metadata versions by fork" {
     var fork: t.ForkContext = .{ .fork = .fulu };
     try std.testing.expectEqual(w.Protocol.status_v2, w.statusProtocol(fork));
     try std.testing.expectEqual(w.Protocol.metadata_v3, w.metadataProtocol(fork));
+    fork.fork = .electra;
+    try std.testing.expectEqual(w.Protocol.status_v1, w.statusProtocol(fork));
+    try std.testing.expectEqual(w.Protocol.metadata_v2, w.metadataProtocol(fork));
     fork.fork = .altair;
     try std.testing.expectEqual(w.Protocol.metadata_v2, w.metadataProtocol(fork));
     fork.fork = .phase0;

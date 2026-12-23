@@ -11,7 +11,9 @@ test "wildcard startup omits endpoints, hints fill them and explicit fields pin 
     const cached = try ad.resolve(&hint, &.{}, &quic, &udp);
     try std.testing.expectEqual(@as(?u16, 40000), cached.endpoints.udp);
     try std.testing.expectEqual(@as(?u16, 9001), cached.endpoints.quic);
-    const pinned = try ad.resolve(&hint, &.{ .ip4 = .{ 192, 0, 2, 1 } }, &quic, &udp);
+    const fixed: ad.Endpoints = .{ .ip4 = .{ 192, 0, 2, 1 } };
+    const pinned = try ad.resolve(&hint, &fixed, &quic, &udp);
+    try std.testing.expectEqual(fixed.ip4, pinned.endpoints.ip4);
     try std.testing.expectEqual(@as(?u16, 9000), pinned.endpoints.udp);
     const port_only = try ad.resolve(null, &.{ .udp = 443, .quic = 444 }, &quic, &udp);
     try std.testing.expectEqualDeep(ad.Endpoints{}, port_only.endpoints);
