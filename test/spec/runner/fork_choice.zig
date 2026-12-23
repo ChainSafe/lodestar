@@ -413,7 +413,14 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const block = signed.beaconBlock();
             var root: Root = undefined;
             try block.hashTreeRoot(&root);
-            if (self.store.hasBlock(root)) return;
+            if (self.store.hasBlock(root)) {
+                // The step still executes the block's attestations. One that was invalid on an earlier delivery
+                // can be valid now, e.g. a vote for a payload that has arrived since
+                for (block.castToFork(.full, fork).body().inner.attestations.items) |*attestation| {
+                    self.processAttestation(attestation, true) catch |err| try self.blockMessageFault(err);
+                }
+                return;
+            }
 
             try self.checkDataAvailability(step, block, root);
             // EIP-8560 is enforced on block import, outside the store
