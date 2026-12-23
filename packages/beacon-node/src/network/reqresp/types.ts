@@ -1,5 +1,6 @@
 import {Type} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
+import {NativePeerReportContext} from "@lodestar/native/network";
 import {
   ForkName,
   ForkPostAltair,
@@ -9,7 +10,7 @@ import {
   isForkPostFulu,
   isForkPostGloas,
 } from "@lodestar/params";
-import {Protocol, ProtocolHandler, ReqRespRequest} from "@lodestar/reqresp";
+import {Protocol, ProtocolHandler, ReqRespRequest, ResponseIncoming as RpcResponseIncoming} from "@lodestar/reqresp";
 import {
   DataColumnSidecar,
   LightClientBootstrap,
@@ -36,6 +37,8 @@ import {
   ExecutionPayloadEnvelopesByRootRequest,
   ExecutionPayloadEnvelopesByRootRequestType,
 } from "../../util/types.js";
+
+export type ResponseIncoming = RpcResponseIncoming & {peerReportContext?: NativePeerReportContext};
 
 export type ProtocolNoHandler = Omit<Protocol, "handler">;
 
