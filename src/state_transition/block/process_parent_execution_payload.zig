@@ -11,8 +11,6 @@ const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig
 const preset = @import("preset").preset;
 const processDepositRequest = @import("./process_deposit_request.zig").processDepositRequest;
 const processDepositRequestIzar = @import("./process_deposit_request.zig").processDepositRequestIzar;
-const processValidatorPreregistrationRequest = @import("./process_preregistration_request.zig").processValidatorPreregistrationRequest;
-const processBuilderPreregistrationRequest = @import("./process_preregistration_request.zig").processBuilderPreregistrationRequest;
 const processVoluntaryExitRequest = @import("./process_voluntary_exit_request.zig").processVoluntaryExitRequest;
 const processSetSweepThresholdRequest = @import("./process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const processWithdrawalRequest = @import("./process_withdrawal_request.zig").processWithdrawalRequest;
@@ -51,7 +49,7 @@ pub fn processParentExecutionPayload(
             requests.validator_pq_registrations.items.len == 0 and requests.builder_pq_registrations.items.len == 0
         else
             true) and (if (comptime fork.gte(.izar))
-            requests.validator_preregistrations.items.len == 0 and requests.builder_preregistrations.items.len == 0 and requests.voluntary_exits.items.len == 0 and requests.sweep_thresholds.items.len == 0
+            requests.voluntary_exits.items.len == 0 and requests.sweep_thresholds.items.len == 0
         else
             true);
         if (requests.deposits.items.len != 0 or
@@ -93,7 +91,7 @@ pub fn processParentExecutionPayload(
         const parent_bid_slot = try parent_bid.get("slot");
         if (computeEpochAtSlot(parent_bid_slot) < config.chain.IZAR_FORK_EPOCH) {
             // [Modified in PQ:EIP8530] A full parent from before the upgrade commits to the Heze type
-            if (requests.validator_preregistrations.items.len != 0 or requests.builder_preregistrations.items.len != 0 or requests.voluntary_exits.items.len != 0 or requests.sweep_thresholds.items.len != 0) {
+            if (requests.voluntary_exits.items.len != 0 or requests.sweep_thresholds.items.len != 0) {
                 try Diagnostics.fail(diag, error.PreIzarParentRequestsNotEmpty, "parent_bid_slot={d}", .{parent_bid_slot});
             }
             const heze_requests: ForkTypes(.heze).ExecutionRequests.Type = .{
@@ -184,7 +182,7 @@ pub fn applyParentExecutionPayload(
 
     for (requests.deposits.items, 0..) |*deposit, i| {
         errdefer Diagnostics.fallback(diag, "operation=deposits index={d} parent_slot={d}", .{ i, parent_slot });
-        if (comptime fork.gte(.izar)) try processDepositRequestIzar(allocator, state, deposit) else try processDepositRequest(fork, state, deposit);
+        if (comptime fork.gte(.izar)) try processDepositRequestIzar(state, deposit) else try processDepositRequest(fork, state, deposit);
     }
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
@@ -212,7 +210,7 @@ pub fn applyParentExecutionPayload(
     if (indexed_builder) |*indexed| {
         for (requests.builder_deposits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderDepositRequest(fork, allocator, config, state, request, indexed);
+            try processBuilderDepositRequest(fork, config, state, request, indexed);
         }
         for (requests.builder_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
@@ -233,14 +231,6 @@ pub fn applyParentExecutionPayload(
     }
 
     if (comptime fork.gte(.izar)) {
-        for (requests.validator_preregistrations.items, 0..) |*request, i| {
-            errdefer Diagnostics.fallback(diag, "operation=validator_preregistrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processValidatorPreregistrationRequest(io, epoch_cache, state, request);
-        }
-        for (requests.builder_preregistrations.items, 0..) |*request, i| {
-            errdefer Diagnostics.fallback(diag, "operation=builder_preregistrations index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderPreregistrationRequest(epoch_cache, state, request);
-        }
         for (requests.voluntary_exits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=voluntary_exits index={d} parent_slot={d}", .{ i, parent_slot });
             try processVoluntaryExitRequest(io, config, epoch_cache, state, request, diag);

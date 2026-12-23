@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -13,21 +12,18 @@ const findBuilderIndexByPubkey = gloas_utils.findBuilderIndexByPubkey;
 const isValidBuilderDepositSignature = gloas_utils.isValidBuilderDepositSignature;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
 const izar = @import("../utils/izar.zig");
-const preregistration = @import("../utils/preregistration.zig");
 
 pub fn processBuilderDepositRequest(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderDepositRequest.Type,
 ) !void {
-    try processBuilderDepositRequestWithIndex(fork, allocator, config, state, request, null);
+    try processBuilderDepositRequestWithIndex(fork, config, state, request, null);
 }
 
 pub fn processBuilderDepositRequestWithIndex(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderDepositRequest.Type,
@@ -39,12 +35,6 @@ pub fn processBuilderDepositRequestWithIndex(
         izar.padXmssPubkey(&izar.computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials))
     else
         request.pubkey;
-    if (comptime fork.gte(.izar)) {
-        if (try preregistration.find(.builder, state, pubkey[8..48])) |found| {
-            if (!std.mem.eql(u8, &found.withdrawal_credentials, &request.withdrawal_credentials)) return;
-            try preregistration.remove(.builder, allocator, state, pubkey[8..48]);
-        }
-    }
     const builder_index = if (indexed) |cache| cache.find(&pubkey) else try findBuilderIndexByPubkey(fork, state, &pubkey);
     if (builder_index) |idx| {
         var builders = try state.inner.get("builders");

@@ -13,16 +13,7 @@ const specVersion = pinnedSpecFixtureVersions().consensus;
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [
-  // Orbit (EIP-8558) presets of the pq-orbit branch, not in a spec release
-  "ATTESTING_SET_EPOCHS",
-  "ATTESTING_SET_LIMIT",
-  "MAX_ATTESTATION_SIGNATURES_PER_BLOCK",
-  "MAX_ATTESTATIONS_IZAR",
-  "MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK",
-  "MAX_ATTESTER_SLASHINGS_IZAR",
-  "MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK",
-];
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
 
 const ignoredRemotePresetFields: string[] = [];
 

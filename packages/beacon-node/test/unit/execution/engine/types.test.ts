@@ -296,20 +296,32 @@ describe("execution / engine / types", () => {
       expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
     });
 
-    it("should reject sweep threshold requests pre-izar and deserialize them post-izar", () => {
-      const sweepThreshold = {
-        sourceAddress: new Uint8Array(20).fill(0x11),
-        validatorPubkey: new Uint8Array(40).fill(0x22),
-        threshold: 4096_000_000_000,
-      };
-      const serialized = ["0x0a" + toHex(ssz.izar.SweepThresholdRequests.serialize([sweepThreshold])).slice(2)];
+    it("should reject voluntary exit and sweep threshold requests pre-izar and deserialize them post-izar", () => {
+      const voluntaryExit = {pubkey: new Uint8Array(40).fill(0x33)};
+      const sweepThresholds = [
+        {
+          sourceAddress: new Uint8Array(20).fill(0x11),
+          validatorPubkey: new Uint8Array(40).fill(0x22),
+          threshold: BigInt(4096_000_000_000),
+        },
+        {
+          sourceAddress: new Uint8Array(20).fill(0x11),
+          validatorPubkey: new Uint8Array(40).fill(0x22),
+          threshold: BigInt("0xffffffffffffffff"),
+        },
+      ];
+      const serialized = [
+        "0x07" + toHex(ssz.izar.VoluntaryExitRequests.serialize([voluntaryExit])).slice(2),
+        "0x08" + toHex(ssz.izar.SweepThresholdRequests.serialize(sweepThresholds)).slice(2),
+      ];
 
       const deserialized = deserializeExecutionRequests(ForkName.izar, serialized) as izar.ExecutionRequests;
-      expect(deserialized.sweepThresholds).toEqual([sweepThreshold]);
-      expect(deserialized.voluntaryExits).toEqual([]);
+      expect(deserialized.voluntaryExits).toEqual([voluntaryExit]);
+      expect(deserialized.sweepThresholds).toEqual(sweepThresholds);
       expect(serializeExecutionRequests(ForkName.izar, deserialized)).toEqual(serialized);
 
-      expect(() => deserializeExecutionRequests(ForkName.heze, serialized)).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.heze, [serialized[0]])).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.heze, [serialized[1]])).toThrow();
     });
 
     it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {

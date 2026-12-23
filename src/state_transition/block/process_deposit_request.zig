@@ -4,9 +4,7 @@ const types = @import("consensus_types");
 const DepositRequest = types.electra.DepositRequest.Type;
 const PendingDeposit = types.electra.PendingDeposit.Type;
 const c = @import("constants");
-const std = @import("std");
 const izar = @import("../utils/izar.zig");
-const preregistration = @import("../utils/preregistration.zig");
 
 pub fn processDepositRequest(comptime fork: ForkSeq, state: *BeaconState(fork), deposit_request: *const DepositRequest) !void {
     // Izar processes deposit requests in `processDepositRequestIzar`
@@ -30,17 +28,10 @@ pub fn processDepositRequest(comptime fork: ForkSeq, state: *BeaconState(fork), 
     try pending_deposits.pushValue(&pending_deposit);
 }
 
-/// [Modified in PQ:EIP8205:EIP8530] A deposit request that names a BLS public key is ignored, and
-/// its amount is not credited. A preregistered key takes deposits only with the withdrawal
-/// credentials and VRF root it was preregistered with.
-pub fn processDepositRequestIzar(allocator: std.mem.Allocator, state: *BeaconState(.izar), deposit_request: *const DepositRequest) !void {
+/// [Modified in PQ:EIP8530] A deposit request that names a BLS public key is ignored, and its
+/// amount is not credited.
+pub fn processDepositRequestIzar(state: *BeaconState(.izar), deposit_request: *const DepositRequest) !void {
     if (izar.isLegacyPubkey(&deposit_request.pubkey)) return;
-    const pubkey = izar.computeDepositPubkey(&deposit_request.pubkey, &deposit_request.withdrawal_credentials);
-    if (try preregistration.find(.validator, state, &pubkey)) |found| {
-        if (!std.mem.eql(u8, &deposit_request.withdrawal_credentials, &found.withdrawal_credentials)) return;
-        if (!std.mem.eql(u8, deposit_request.signature[0..found.vrf_root.len], &found.vrf_root)) return;
-        try preregistration.remove(.validator, allocator, state, &pubkey);
-    }
 
     const pending_deposit = PendingDeposit{
         .pubkey = deposit_request.pubkey,

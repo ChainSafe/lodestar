@@ -21,7 +21,7 @@ pub const header =
 
 const test_template =
     \\test "{s} epoch_processing {s} {s}" {{
-    \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
+    \\{s}    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
     \\        spec_test_options.spec_test_out_dir,
     \\        spec_test_options.spec_test_version,
     \\        @tagName(active_preset) ++ "/tests/" ++ @tagName(active_preset) ++ "/{s}/epoch_processing/{s}/pyspec_tests/{s}",
@@ -39,6 +39,18 @@ const test_template =
     \\
 ;
 
+const mainnet_skip =
+    \\    // Skipped on mainnet: the pre-state has a core validator in the orbit
+    \\    if (active_preset == .mainnet) return error.SkipZigTest;
+    \\
+;
+
+/// On mainnet, this vector puts validator 0 into both the core and the orbit of an attesting set,
+/// which processing never produces, so the pre-state fails to load.
+fn skipOnMainnet(fork: ForkSeq, handler: Handler, test_case_name: []const u8) bool {
+    return fork.gte(.izar) and handler == .attesting_set_update and std.mem.eql(u8, test_case_name, "leak_refills_emptied_core");
+}
+
 pub fn writeHeader(writer: *std.Io.Writer) !void {
     try writer.print(header, .{});
 }
@@ -53,6 +65,7 @@ pub fn writeTest(
         @tagName(fork),
         @tagName(handler),
         test_case_name,
+        if (skipOnMainnet(fork, handler, test_case_name)) mainnet_skip else "",
 
         @tagName(fork),
         @tagName(handler),

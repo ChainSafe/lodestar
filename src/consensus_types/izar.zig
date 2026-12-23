@@ -204,28 +204,8 @@ pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [New in PQ:EIP8205] The system contracts verify the signature of a preregistration and of a
-// voluntary exit, so their requests carry none.
-pub const ValidatorPreregistrationRequest = ssz.FixedContainerType(struct {
-    pubkey: XMSSPubkey,
-    withdrawal_credentials: p.Bytes32,
-    vrf_root: VRFRoot,
-});
-pub const ValidatorPreregistration = ssz.FixedContainerType(struct {
-    pubkey: XMSSPubkey,
-    withdrawal_credentials: p.Bytes32,
-    vrf_root: VRFRoot,
-    expiry_epoch: p.Epoch,
-});
-pub const BuilderPreregistrationRequest = ssz.FixedContainerType(struct {
-    pubkey: XMSSPubkey,
-    withdrawal_credentials: p.Bytes32,
-});
-pub const BuilderPreregistration = ssz.FixedContainerType(struct {
-    pubkey: XMSSPubkey,
-    withdrawal_credentials: p.Bytes32,
-    expiry_epoch: p.Epoch,
-});
+// [New in PQ:EIP8531] The system contract verifies the signature of a voluntary exit, so its
+// request carries none.
 pub const VoluntaryExitRequest = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
 });
@@ -235,13 +215,8 @@ pub const SetSweepThresholdRequest = ssz.FixedContainerType(struct {
     validator_pubkey: XMSSPubkey,
     threshold: p.Gwei,
 });
-pub const ValidatorPreregistrationRequests = ssz.FixedProgressiveListType(ValidatorPreregistrationRequest, .{ .limit = preset.MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD });
-pub const BuilderPreregistrationRequests = ssz.FixedProgressiveListType(BuilderPreregistrationRequest, .{ .limit = preset.MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD });
 pub const VoluntaryExitRequests = ssz.FixedProgressiveListType(VoluntaryExitRequest, .{ .limit = preset.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD });
 pub const SweepThresholdRequests = ssz.FixedProgressiveListType(SetSweepThresholdRequest, .{ .limit = preset.MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD });
-// `PREREGISTRATIONS_LIMIT` is checked where a preregistration is stored
-pub const ValidatorPreregistrations = ssz.FixedProgressiveListType(ValidatorPreregistration, .{});
-pub const BuilderPreregistrations = ssz.FixedProgressiveListType(BuilderPreregistration, .{});
 
 // [New in PQ:EIP8558]
 pub const AttestingSetIndices = ssz.FixedProgressiveListType(p.ValidatorIndex, .{ .limit = preset.ATTESTING_SET_LIMIT });
@@ -263,11 +238,9 @@ pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
     builder_exits: BuilderExitRequests,
     validator_pq_registrations: ValidatorPQRegistrationRequests,
     builder_pq_registrations: BuilderPQRegistrationRequests,
-    validator_preregistrations: ValidatorPreregistrationRequests,
-    builder_preregistrations: BuilderPreregistrationRequests,
     voluntary_exits: VoluntaryExitRequests,
     sweep_thresholds: SweepThresholdRequests,
-}, &@as([11]u1, @splat(1)));
+}, &@as([9]u1, @splat(1)));
 
 pub const NewPayloadRequest = ssz.VariableProgressiveContainerType(struct {
     execution_payload: ExecutionPayload,
@@ -313,7 +286,7 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [Modified in PQ:EIP8205:EIP8390:EIP8530:EIP8558] Removed the sync committees (22, 23) and the
+// [Modified in PQ:EIP8390:EIP8530:EIP8558] Removed the sync committees (22, 23) and the
 // EIP-8483 registrations (46, 47)
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     genesis_time: p.Uint64,
@@ -356,8 +329,6 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     latest_execution_payload_bid: ExecutionPayloadBid,
     payload_expected_withdrawals: Withdrawals,
     ptc_window: PtcWindow,
-    validator_preregistrations: ValidatorPreregistrations,
-    builder_preregistrations: BuilderPreregistrations,
     attesting_sets: AttestingSets,
     core_entry_balance: p.Gwei,
-}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1 });
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1 });

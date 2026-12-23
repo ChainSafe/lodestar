@@ -12,12 +12,10 @@ import {
   ATTESTING_SET_LIMIT,
   MAX_ATTESTATIONS_IZAR,
   MAX_ATTESTER_SLASHINGS_IZAR,
-  MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_COMMITTEES_PER_SLOT,
   MAX_PROPOSER_SLASHINGS,
   MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
   MAX_VALIDATORS_PER_COMMITTEE,
-  MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
   MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
   MIN_SEED_LOOKAHEAD,
   PTC_SIZE_IZAR,
@@ -36,8 +34,7 @@ import {ssz as primitiveSsz} from "../primitive/index.js";
 
 // biome-ignore lint/suspicious/noShadowRestrictedNames: We explicitly want `Boolean` name to be imported
 const {Boolean} = primitiveSsz;
-const {Bytes32, CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintBn64, UintNum64, ValidatorIndex} =
-  primitiveSsz;
+const {CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintBn64, UintNum64, ValidatorIndex} = primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
@@ -214,44 +211,7 @@ export const SignedExecutionPayloadBid = new ContainerType(
   {typeName: "SignedExecutionPayloadBid", jsonCase: "eth2"}
 );
 
-// The system contracts verify the signature of a preregistration and of a voluntary exit, so
-// their requests carry none
-export const ValidatorPreregistrationRequest = new ContainerType(
-  {
-    pubkey: XMSSPubkey,
-    withdrawalCredentials: Bytes32,
-    vrfRoot: VRFRoot,
-  },
-  {typeName: "ValidatorPreregistrationRequest", jsonCase: "eth2"}
-);
-
-export const ValidatorPreregistration = new ContainerType(
-  {
-    pubkey: XMSSPubkey,
-    withdrawalCredentials: Bytes32,
-    vrfRoot: VRFRoot,
-    expiryEpoch: Epoch,
-  },
-  {typeName: "ValidatorPreregistration", jsonCase: "eth2"}
-);
-
-export const BuilderPreregistrationRequest = new ContainerType(
-  {
-    pubkey: XMSSPubkey,
-    withdrawalCredentials: Bytes32,
-  },
-  {typeName: "BuilderPreregistrationRequest", jsonCase: "eth2"}
-);
-
-export const BuilderPreregistration = new ContainerType(
-  {
-    pubkey: XMSSPubkey,
-    withdrawalCredentials: Bytes32,
-    expiryEpoch: Epoch,
-  },
-  {typeName: "BuilderPreregistration", jsonCase: "eth2"}
-);
-
+// The system contract verifies the signature of a voluntary exit, so its request carries none
 export const VoluntaryExitRequest = new ContainerType(
   {
     pubkey: XMSSPubkey,
@@ -264,7 +224,8 @@ export const SetSweepThresholdRequest = new ContainerType(
   {
     sourceAddress: ExecutionAddress,
     validatorPubkey: XMSSPubkey,
-    threshold: UintNum64,
+    // An EL request can carry any uint64, and processing ignores one above MAX_EFFECTIVE_BALANCE_IZAR
+    threshold: UintBn64,
   },
   {typeName: "SetSweepThresholdRequest", jsonCase: "eth2"}
 );
@@ -274,28 +235,9 @@ export const SweepThresholdRequests = new ProgressiveListCompositeType(SetSweepT
   limit: MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
 });
 
-export const ValidatorPreregistrationRequests = new ProgressiveListCompositeType(ValidatorPreregistrationRequest, {
-  typeName: "ValidatorPreregistrationRequests",
-  limit: MAX_VALIDATOR_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
-});
-
-export const BuilderPreregistrationRequests = new ProgressiveListCompositeType(BuilderPreregistrationRequest, {
-  typeName: "BuilderPreregistrationRequests",
-  limit: MAX_BUILDER_PREREGISTRATION_REQUESTS_PER_PAYLOAD,
-});
-
 export const VoluntaryExitRequests = new ProgressiveListCompositeType(VoluntaryExitRequest, {
   typeName: "VoluntaryExitRequests",
   limit: MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
-});
-
-// Unbounded: `PREREGISTRATIONS_LIMIT` is checked where a preregistration is stored
-export const ValidatorPreregistrations = new ProgressiveListCompositeType(ValidatorPreregistration, {
-  typeName: "ValidatorPreregistrations",
-});
-
-export const BuilderPreregistrations = new ProgressiveListCompositeType(BuilderPreregistration, {
-  typeName: "BuilderPreregistrations",
 });
 
 export const AttestingSetIndices = new ProgressiveListBasicType(ValidatorIndex, {
@@ -320,12 +262,10 @@ export const AttestingSets = new VectorCompositeType(AttestingSet, ATTESTING_SET
 export const ExecutionRequests = new ProgressiveContainerType(
   {
     ...hezeSsz.ExecutionRequests.fields,
-    validatorPreregistrations: ValidatorPreregistrationRequests,
-    builderPreregistrations: BuilderPreregistrationRequests,
     voluntaryExits: VoluntaryExitRequests,
     sweepThresholds: SweepThresholdRequests,
   },
-  activeFields(11),
+  activeFields(9),
   {typeName: "ExecutionRequests", jsonCase: "eth2"}
 );
 
@@ -442,13 +382,11 @@ export const BeaconState = new ProgressiveContainerType(
     validators: Validators,
     builders: Builders,
     ptcWindow: PayloadTimelinessCommitteeWindow,
-    validatorPreregistrations: ValidatorPreregistrations,
-    builderPreregistrations: BuilderPreregistrations,
     attestingSets: AttestingSets,
     coreEntryBalance: UintNum64,
   },
-  // [Modified in PQ:EIP8205:EIP8390:EIP8530:EIP8558] gaps keep the surviving generalized indices stable
-  activeFields(52, [8, 9, 10, 22, 23, 28, 46, 47]),
+  // [Modified in PQ:EIP8390:EIP8530:EIP8558] gaps keep the surviving generalized indices stable
+  activeFields(50, [8, 9, 10, 22, 23, 28, 46, 47]),
   {typeName: "BeaconState", jsonCase: "eth2"}
 );
 
