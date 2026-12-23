@@ -62,9 +62,7 @@ describe("sync / range sync through 0-block epochs for gloas", () => {
     const bn = await getDevBeaconNode({
       params: testParams,
       options: {
-        // after the gap the head is more than an epoch behind the clock, the default tolerance would make the node
-        // consider itself syncing and refuse validator duties, so no block would follow the gap
-        sync: {isSingleNode: true, slotImportTolerance: (EMPTY_EPOCHS + 2) * SLOTS_PER_EPOCH},
+        sync: {isSingleNode: true},
         network: {allowPublishToZeroPeers: true},
         chain: {blsVerifyAllMainThread: true},
       },

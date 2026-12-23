@@ -74,6 +74,7 @@ const testScenarios: {
           {fork: ForkName.electra, epoch: 50},
         ],
       },
+      {epoch: 52, activeBoundaries: [{fork: ForkName.electra, epoch: 50}]},
       {epoch: 55, activeBoundaries: [{fork: ForkName.electra, epoch: 50}]},
     ],
   },
@@ -214,7 +215,7 @@ const testScenarios: {
         ],
       },
       {
-        epoch: 23,
+        epoch: 22,
         activeBoundaries: [
           {fork: ForkName.fulu, epoch: 20},
           {fork: ForkName.fulu, epoch: 22},
@@ -246,3 +247,19 @@ for (const testScenario of testScenarios) {
     }
   });
 }
+
+it("includes the expiring boundary when querying both epochs for cleanup", () => {
+  const config = getForkConfig({
+    altair: 0,
+    bellatrix: 0,
+    capella: 0,
+    deneb: 0,
+    electra: 10,
+    fulu: 20,
+    blobSchedule: [],
+  });
+  expect(getActiveForkBoundaries(config, 21, 22)).toEqual([
+    {fork: ForkName.electra, epoch: 10},
+    {fork: ForkName.fulu, epoch: 20},
+  ]);
+});
