@@ -1269,6 +1269,30 @@ test "editChunkedLeaf invalidates computed roots without allocating" {
 }
 
 test "getRootParallel should match getRoot across batches and shared lazy leaves" {
+    const Record = struct {
+        value: u64,
+
+        pub fn init(record_allocator: std.mem.Allocator, record: *const @This()) !*const @This() {
+            const ptr = try record_allocator.create(@This());
+            ptr.* = record.*;
+            return ptr;
+        }
+
+        pub fn deinit(self: *@This(), record_allocator: std.mem.Allocator) void {
+            record_allocator.destroy(self);
+        }
+
+        pub fn getRoot(self: *const @This(), out: *[32]u8) void {
+            out.* = @splat(0x5a);
+            std.mem.writeInt(u64, out[0..8], self.value, .little);
+        }
+
+        pub fn toTree(self: *const @This(), tree_pool: *Node.Pool) !Node.Id {
+            var root: [32]u8 = undefined;
+            self.getRoot(&root);
+            return tree_pool.createLeaf(&root);
+        }
+    };
     const allocator = std.testing.allocator;
     const depth: Depth = 13;
     // More lazy leaves than one batch holds, so the walk hashes several batches.
@@ -1285,6 +1309,10 @@ test "getRootParallel should match getRoot across batches and shared lazy leaves
     var trees: [2]Node.Id = undefined;
     for (&trees) |*tree| {
         for (leaves, 0..) |*leaf, i| {
+            if (i % 3 == 0) {
+                leaf.* = try pool.createContainerStruct(Record, &.{ .value = i });
+                continue;
+            }
             var chunks: [ChunkedLeaf.K][32]u8 align(64) = undefined;
             for (&chunks, 0..) |*chunk, c| chunk.* = @splat(@as(u8, @truncate(i * 31 + c)));
             leaf.* = try pool.createChunkedLeaf(&chunks, ChunkedLeaf.K);
@@ -1312,6 +1340,20 @@ test "getRootParallel should match getRoot across batches and shared lazy leaves
         u8,
         reference.getRoot(&pool),
         try twin.getRootParallel(&pool, std.testing.io),
+    );
+
+    const shared_record = try pool.createContainerStruct(Record, &.{ .value = 7 });
+    const record_twin = try pool.createBranch(shared_record, shared_record);
+    defer pool.unref(record_twin);
+    const record_reference = try pool.createBranch(
+        try pool.createContainerStruct(Record, &.{ .value = 7 }),
+        try pool.createContainerStruct(Record, &.{ .value = 7 }),
+    );
+    defer pool.unref(record_reference);
+    try std.testing.expectEqualSlices(
+        u8,
+        record_reference.getRoot(&pool),
+        try record_twin.getRootParallel(&pool, std.testing.io),
     );
 }
 
