@@ -2024,11 +2024,12 @@
     - file: packages/types/src/phase0/sszTypes.ts
       search: export const Eth1Block =
   spec: |
-    <spec container="Eth1Block" fork="phase0" hash="587ddda8">
+    <spec container="Eth1Block" fork="phase0" hash="73a478ff">
     class Eth1Block(Container):
         timestamp: Uint64
         deposit_root: Root
         deposit_count: Uint64
+        # All other eth1 block fields
     </spec>
 
 - name: Eth1Data#phase0
@@ -2621,12 +2622,15 @@
 - name: IndexedAttestation#izar
   sources: []
   spec: |
-    <spec container="IndexedAttestation" fork="izar" hash="6ba72e1c">
+    <spec container="IndexedAttestation" fork="izar" hash="e23c36cd">
     class IndexedAttestation(ProgressiveContainer):
         ACTIVE_FIELDS = active_fields(width=2)
 
         attesting_indices: AttestingIndices
         data: AttestationData
+        # [Modified in Izar:EIP8530]
+        # Removed `signature`
+        # TODO: Add a field that proves the signatures of the attesters
     </spec>
 
 - name: IndexedPayloadAttestation#gloas
@@ -3070,11 +3074,13 @@
 - name: PartialDataColumnSidecar#gloas
   sources: []
   spec: |
-    <spec container="PartialDataColumnSidecar" fork="gloas" hash="b7052f45">
+    <spec container="PartialDataColumnSidecar" fork="gloas" hash="ba4f134e">
     class PartialDataColumnSidecar(Container):
         cells_present_bitmap: CellsBitList
         partial_column: DataColumn
         kzg_proofs: KZGProofs
+        # [Modified in Gloas:EIP7732]
+        # Removed `header`
     </spec>
 
 - name: PayloadAttestation#gloas
