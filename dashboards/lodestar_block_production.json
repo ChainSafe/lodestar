@@ -753,7 +753,7 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
-          "expr": "rate(lodestar_api_rest_errors_total{operationId=~\"produceBlockV3|produceBlockV4|publishBlockV2|publishBlindedBlockV2\"}[$rate_interval])",
+          "expr": "rate(lodestar_api_rest_errors_total{operationId=~\"produceBlockV3|produceBlockV4|publishBlockV2|publishBlindedBlockV2|publishExecutionPayloadEnvelope\"}[$rate_interval])",
           "legendFormat": "{{operationId}}",
           "range": true,
           "refId": "A"
@@ -2006,7 +2006,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Execution payload bids received from external builders per interval, split by transport source (WebSocket stream vs HTTP) alongside total received and validation-discarded bids.",
+      "description": "Bids received from external builders per interval by transport, and how many of them were discarded because they failed validation",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2030,7 +2030,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -2047,38 +2047,10 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "total received"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "light-blue",
-                  "mode": "fixed"
-                }
-              },
-              {
-                "id": "custom.lineStyle",
-                "value": {
-                  "dash": [
-                    6,
-                    4
-                  ],
-                  "fill": "dash"
-                }
-              },
-              {
-                "id": "custom.fillOpacity",
-                "value": 0
-              }
-            ]
-          },
           {
             "matcher": {
               "id": "byName",
@@ -2153,19 +2125,6 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum(increase(lodestar_builder_api_bids_received_total[$rate_interval]))",
-          "instant": false,
-          "legendFormat": "total received",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "editorMode": "code",
-          "exemplar": false,
           "expr": "sum(increase(lodestar_builder_api_bid_source_total{source=\"stream\"}[$rate_interval]))",
           "instant": false,
           "legendFormat": "stream",
@@ -2207,7 +2166,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "HTTP getExecutionPayloadBid requests/errors and signed beacon block submissions to winning external builders per interval.",
+      "description": "Bid requests over HTTP and signed blocks submitted to the builder that won the auction, per interval",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2231,7 +2190,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -2248,7 +2207,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -2394,7 +2354,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Pre-proposal builder status checks and proposer builder preferences forwarded to external builders per interval.",
+      "description": "Status checks ahead of a proposal and builder preferences forwarded for the proposer, per interval",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2418,7 +2378,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -2435,7 +2395,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -2581,7 +2542,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "WebSocket bid stream handshake outcomes per interval (left axis) and currently open stream connections (right axis; should return to 0 between proposals).",
+      "description": "Outcome of connecting to builders per interval. Streams are only open for a short time around a proposal, any that stay open for the whole interval are leaked (right axis)",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2605,7 +2566,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -2622,7 +2583,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -2688,21 +2650,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "timeout"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "semi-dark-orange",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "bad_request"
             },
             "properties": [
@@ -2748,7 +2695,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "active streams"
+              "options": "leaked streams"
             },
             "properties": [
               {
@@ -2764,7 +2711,7 @@
               },
               {
                 "id": "custom.axisLabel",
-                "value": "active"
+                "value": "leaked"
               },
               {
                 "id": "custom.axisSoftMin",
@@ -2830,14 +2777,14 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum(lodestar_builder_api_bid_streams_active)",
+          "expr": "sum(min_over_time(lodestar_builder_api_bid_streams_active[$rate_interval]))",
           "instant": false,
-          "legendFormat": "active streams",
+          "legendFormat": "leaked streams",
           "range": true,
           "refId": "B"
         }
       ],
-      "title": "Bid Stream Handshakes & Active Streams",
+      "title": "Bid Stream Handshakes",
       "type": "timeseries"
     },
     {
@@ -2845,7 +2792,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Messages received on open builder bid streams per interval by validation outcome (valid frames vs malformed, wrong-fork, context-mismatch, or oversized messages).",
+      "description": "Messages received on bid streams per interval, only valid ones update the bid of the builder",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2869,7 +2816,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -2886,7 +2833,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -2937,21 +2885,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "oversized"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "dark-red",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "context_mismatch"
             },
             "properties": [
@@ -2974,21 +2907,6 @@
                 "id": "color",
                 "value": {
                   "fixedColor": "semi-dark-orange",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "too_short"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "yellow",
                   "mode": "fixed"
                 }
               }
@@ -3060,7 +2978,7 @@
           "refId": "A"
         }
       ],
-      "title": "Bid Stream Frames",
+      "title": "Bid Stream Messages",
       "type": "timeseries"
     },
     {
@@ -3068,7 +2986,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "HTTP bid fallback requests triggered while bid streaming is enabled (by reason) alongside connected streams that closed cleanly without sending a bid.",
+      "description": "Bids requested over HTTP because the stream could not provide one, by reason, and streams on which the builder did not send a valid bid, per interval",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3092,7 +3010,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -3109,7 +3027,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -3175,28 +3094,13 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "fallback: auth_mismatch"
+              "options": "no bid"
             },
             "properties": [
               {
                 "id": "color",
                 "value": {
-                  "fixedColor": "semi-dark-red",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "clean no-bid close"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "light-green",
+                  "fixedColor": "purple",
                   "mode": "fixed"
                 }
               }
@@ -3246,12 +3150,12 @@
           "exemplar": false,
           "expr": "sum(increase(lodestar_builder_api_bid_stream_no_bid_total[$rate_interval]))",
           "instant": false,
-          "legendFormat": "clean no-bid close",
+          "legendFormat": "no bid",
           "range": true,
           "refId": "B"
         }
       ],
-      "title": "Bid Stream Fallbacks & Clean No-Bid Closes",
+      "title": "Bid Stream Fallbacks to HTTP & No Bid",
       "type": "timeseries"
     },
     {
@@ -3259,7 +3163,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Elapsed time between receiving a streamed builder bid and returning it for block production (p50, p95, p99, and average).",
+      "description": "Average time between receiving the bid used for block production and the end of the auction",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3282,7 +3186,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -3305,21 +3209,6 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "p50"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "green",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
               "options": "avg"
             },
             "properties": [
@@ -3327,36 +3216,6 @@
                 "id": "color",
                 "value": {
                   "fixedColor": "blue",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "p95"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "yellow",
-                  "mode": "fixed"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "p99"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "fixedColor": "orange",
                   "mode": "fixed"
                 }
               }
@@ -3391,50 +3250,11 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(lodestar_builder_api_bid_stream_bid_age_seconds_bucket[$rate_interval])))",
-          "instant": false,
-          "legendFormat": "p50",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "editorMode": "code",
-          "exemplar": false,
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(lodestar_builder_api_bid_stream_bid_age_seconds_bucket[$rate_interval])))",
-          "instant": false,
-          "legendFormat": "p95",
-          "range": true,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "editorMode": "code",
-          "exemplar": false,
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(lodestar_builder_api_bid_stream_bid_age_seconds_bucket[$rate_interval])))",
-          "instant": false,
-          "legendFormat": "p99",
-          "range": true,
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_PROMETHEUS}"
-          },
-          "editorMode": "code",
-          "exemplar": false,
           "expr": "sum(rate(lodestar_builder_api_bid_stream_bid_age_seconds_sum[$rate_interval])) / sum(rate(lodestar_builder_api_bid_stream_bid_age_seconds_count[$rate_interval]))",
           "instant": false,
           "legendFormat": "avg",
           "range": true,
-          "refId": "D"
+          "refId": "A"
         }
       ],
       "title": "Bid Stream Bid Age",
@@ -3445,7 +3265,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Distribution of time between receiving a streamed builder bid and returning it for block production.",
+      "description": "Time between receiving the bid used for block production and the end of the auction",
       "fieldConfig": {
         "defaults": {
           "custom": {
@@ -3514,14 +3334,14 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum by (le) (rate(lodestar_builder_api_bid_stream_bid_age_seconds_bucket[$rate_interval]))",
+          "expr": "sum by (le) (increase(lodestar_builder_api_bid_stream_bid_age_seconds_bucket[$rate_interval]))",
           "format": "heatmap",
           "interval": "",
           "legendFormat": "{{le}}",
           "refId": "A"
         }
       ],
-      "title": "Bid Stream Bid Age Histogram",
+      "title": "Bid Stream Bid Age Heatmap",
       "type": "heatmap"
     },
     {
@@ -3529,7 +3349,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Canonical FULL vs EMPTY block counts in the fault inspection window (left axis) and whether the circuit breaker is active ignoring external builder bids (right axis, 0 or 1).",
+      "description": "FULL and EMPTY blocks in the fault inspection window. While the circuit breaker is active (right axis) all builder bids are ignored, including those received via p2p. Only updated ahead of proposals of the node",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3552,7 +3372,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -3569,7 +3389,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -3689,7 +3510,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "avg(beacon_builder_circuit_breaker_canonical_blocks)",
+          "expr": "beacon_builder_circuit_breaker_canonical_blocks",
           "instant": false,
           "legendFormat": "canonical blocks",
           "range": true,
@@ -3702,7 +3523,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "avg(beacon_builder_circuit_breaker_full_blocks)",
+          "expr": "beacon_builder_circuit_breaker_full_blocks",
           "instant": false,
           "legendFormat": "full blocks",
           "range": true,
@@ -3715,7 +3536,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "avg(beacon_builder_circuit_breaker_empty_blocks)",
+          "expr": "beacon_builder_circuit_breaker_empty_blocks",
           "instant": false,
           "legendFormat": "empty blocks",
           "range": true,
@@ -3728,7 +3549,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "max(beacon_builder_circuit_breaker_active)",
+          "expr": "beacon_builder_circuit_breaker_active",
           "instant": false,
           "legendFormat": "breaker active",
           "range": true,
@@ -3743,7 +3564,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Builders banned per interval by reason (missed reveal or invalid payload, left axis) and count of currently banned builders (right axis).",
+      "description": "Bans since the node started by reason, and builders that are currently banned (right axis)",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3767,7 +3588,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -3784,13 +3605,14 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
             "matcher": {
               "id": "byName",
-              "options": "ban: missed_reveal"
+              "options": "missed_reveal"
             },
             "properties": [
               {
@@ -3805,7 +3627,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "ban: invalid_payload"
+              "options": "invalid_payload"
             },
             "properties": [
               {
@@ -3859,6 +3681,21 @@
                 "value": 0
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "blob_data_unavailable"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "yellow",
+                  "mode": "fixed"
+                }
+              }
+            ]
           }
         ]
       },
@@ -3889,9 +3726,9 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum by (reason) (increase(beacon_builder_circuit_breaker_bans_total[$rate_interval]))",
+          "expr": "sum by (reason) (beacon_builder_circuit_breaker_bans_total)",
           "instant": false,
-          "legendFormat": "ban: {{reason}}",
+          "legendFormat": "{{reason}}",
           "range": true,
           "refId": "A"
         },
@@ -3917,7 +3754,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Outcome of checking whether the winning builder of the previous slot delivered its execution payload on time per interval.",
+      "description": "Result of checking whether the builder of the previous block delivered its payload, per interval. Only charged results count towards a ban, delivered is on the right axis",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3941,7 +3778,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -3958,7 +3795,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
@@ -3973,6 +3811,14 @@
                   "fixedColor": "green",
                   "mode": "fixed"
                 }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "delivered"
               }
             ]
           },
@@ -4050,6 +3896,21 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "no_payload_input"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
           }
         ]
       },
@@ -4095,7 +3956,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Execution payload bids ignored per interval because their builder is currently banned, split by source (gossip vs api).",
+      "description": "Bids ignored because the builder is banned, by source, per interval",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -4119,7 +3980,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 1,
             "pointSize": 5,
             "scaleDistribution": {
               "type": "linear"
@@ -4136,7 +3997,8 @@
           },
           "mappings": [],
           "unit": "short",
-          "min": 0
+          "min": 0,
+          "decimals": 0
         },
         "overrides": [
           {
