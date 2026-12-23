@@ -73,7 +73,7 @@ describe("api / impl / utils", () => {
         error: `Node is syncing - headSlot ${currentSlot - stalledServeWindow} currentSlot ${currentSlot}`,
       },
       {
-        state: SyncState.Initializing,
+        state: SyncState.WaitingForPeers,
         headSlot: currentSlot,
         error: "Node is syncing - waiting for peers",
       },
@@ -88,8 +88,8 @@ describe("api / impl / utils", () => {
       }
     });
 
-    it("serves an initializing node before the end of the first epoch", () => {
-      expect(() => notWhileSyncing(chainWithHead(0, SLOTS_PER_EPOCH - 1), SyncState.Initializing)).not.toThrow();
+    it("serves a node waiting for peers before the end of the first epoch", () => {
+      expect(() => notWhileSyncing(chainWithHead(0, SLOTS_PER_EPOCH - 1), SyncState.WaitingForPeers)).not.toThrow();
     });
   });
 });

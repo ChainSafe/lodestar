@@ -115,9 +115,9 @@ describe("get proposers api impl", () => {
     await expect(api.getProposerDutiesV2({epoch: 1})).rejects.toThrow("Node is syncing - headSlot 0 currentSlot 97");
   });
 
-  it("should raise error if node is initializing", async () => {
+  it("should raise error if node is waiting for peers", async () => {
     vi.advanceTimersByTime((SYNC_TOLERANCE_EPOCHS * SLOTS_PER_EPOCH + 1) * config.SLOT_DURATION_MS);
-    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Initializing);
+    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.WaitingForPeers);
 
     await expect(api.getProposerDutiesV2({epoch: 1})).rejects.toThrow("Node is syncing - waiting for peers");
   });

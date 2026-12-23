@@ -37,7 +37,7 @@ describe("api/validator - prepareBeaconCommitteeSubnet", () => {
   });
 
   it("tracks the subscribing validators while syncing", async () => {
-    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Initializing);
+    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.WaitingForPeers);
     vi.spyOn(modules.chain.clock, "currentSlot", "get").mockReturnValue(5 * SLOTS_PER_EPOCH);
 
     await expect(

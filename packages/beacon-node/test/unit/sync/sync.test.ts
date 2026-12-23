@@ -226,12 +226,12 @@ describe("BeaconSync network halt", () => {
     }
   });
 
-  it("is Initializing and keeps gossip off when started behind the clock", async () => {
+  it("is WaitingForPeers and keeps gossip off when started behind the clock", async () => {
     const {chain, network, sync, tickEpoch, isGossipSubscribed} = fixture({headSlot: startSlot});
     try {
       await tickEpoch(behindSlot);
 
-      expect(sync.state).toBe(SyncState.Initializing);
+      expect(sync.state).toBe(SyncState.WaitingForPeers);
       expect(network.subscribeGossipCoreTopics).not.toHaveBeenCalled();
       expect(isGossipSubscribed()).toBe(false);
       expect(chain.forkChoice.resumeFastConfirmation).not.toHaveBeenCalled();
@@ -245,7 +245,7 @@ describe("BeaconSync network halt", () => {
     const {chain, sync, tickEpoch, connectPeer} = fixture({headSlot: startSlot});
     try {
       await tickEpoch(behindSlot);
-      expect(sync.state).toBe(SyncState.Initializing);
+      expect(sync.state).toBe(SyncState.WaitingForPeers);
 
       connectPeer("peer");
 
@@ -256,7 +256,7 @@ describe("BeaconSync network halt", () => {
     }
   });
 
-  it("stays Initializing with only a peer behind our head", async () => {
+  it("stays WaitingForPeers with only a peer behind our head", async () => {
     const {chain, sync, tickEpoch, connectPeer} = fixture({headSlot: startSlot});
     const behindStatus: Status = {
       forkDigest: Buffer.alloc(4),
@@ -268,14 +268,14 @@ describe("BeaconSync network halt", () => {
     try {
       await tickEpoch(behindSlot);
       connectPeer("peer1", behindStatus);
-      expect(sync.state).toBe(SyncState.Initializing);
+      expect(sync.state).toBe(SyncState.WaitingForPeers);
       expect(() => notWhileSyncing(chain, sync.state)).toThrow("Node is syncing - waiting for peers");
 
       connectPeer("peer2");
       expect(sync.state).toBe(SyncState.Stalled);
 
       connectPeer("peer2", behindStatus);
-      expect(sync.state).toBe(SyncState.Initializing);
+      expect(sync.state).toBe(SyncState.WaitingForPeers);
     } finally {
       sync.close();
     }
@@ -293,7 +293,7 @@ describe("BeaconSync network halt", () => {
       expect(sync.state).toBe(SyncState.Stalled);
 
       disconnectPeer("peer2");
-      expect(sync.state).toBe(SyncState.Initializing);
+      expect(sync.state).toBe(SyncState.WaitingForPeers);
       expect(() => notWhileSyncing(chain, sync.state)).toThrow("Node is syncing - waiting for peers");
     } finally {
       sync.close();

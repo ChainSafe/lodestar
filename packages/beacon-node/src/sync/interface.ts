@@ -22,7 +22,7 @@ export interface IBeaconSync {
 }
 
 export enum SyncState {
-  /** No useful peers are connected */
+  /** Range sync is idle with the head behind the clock and a peer at our head */
   Stalled = "Stalled",
   /** The node is performing a long-range sync over a finalized chain */
   SyncingFinalized = "SyncingFinalized",
@@ -31,7 +31,7 @@ export enum SyncState {
   /** The node is up to date with all known peers */
   Synced = "Synced",
   /** Range sync is idle with the head behind the clock and no peer at our head */
-  Initializing = "Initializing",
+  WaitingForPeers = "WaitingForPeers",
 }
 
 /** Map a SyncState to an integer for rendering in Grafana */
@@ -40,7 +40,7 @@ export const syncStateMetric: {[K in SyncState]: number} = {
   [SyncState.SyncingFinalized]: 1,
   [SyncState.SyncingHead]: 2,
   [SyncState.Synced]: 3,
-  [SyncState.Initializing]: 4,
+  [SyncState.WaitingForPeers]: 4,
 };
 
 export type SlotRange = {

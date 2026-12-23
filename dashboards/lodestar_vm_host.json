@@ -2874,7 +2874,7 @@
                   "text": "Synced"
                 },
                 "4": {
-                  "text": "Initializing"
+                  "text": "WaitingForPeers"
                 }
               },
               "type": "value"

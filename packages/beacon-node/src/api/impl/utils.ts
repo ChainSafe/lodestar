@@ -19,10 +19,10 @@ import {ApiError, NodeIsSyncing} from "./errors.js";
 export const SYNC_TOLERANCE_EPOCHS = 1;
 
 /**
- * Reject any request while the node is syncing or initializing. Used by validator duties and by beacon state
- * lookups whose regen could otherwise walk past the block-root window (`SLOTS_PER_HISTORICAL_ROOT`) and wedge the
- * node. A stalled node (network halt) keeps serving within that window so attached validators can restart the chain.
- * Throws {@link NodeIsSyncing} (503).
+ * Reject any request while the node is syncing. Used by endpoints that must not serve while the
+ * node is behind — validator duties, and beacon state lookups whose regen could otherwise walk
+ * back past the block-root window (`SLOTS_PER_HISTORICAL_ROOT`) and wedge the node. Throws
+ * {@link NodeIsSyncing} (503).
  */
 export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void {
   // Consider node synced before or close to genesis
@@ -56,7 +56,7 @@ export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void
       return;
     }
 
-    case SyncState.Initializing:
+    case SyncState.WaitingForPeers:
       throw new NodeIsSyncing("waiting for peers");
   }
 }

@@ -119,7 +119,7 @@ export async function runNodeNotifier(modules: NodeNotifierModules): Promise<voi
           break;
         }
 
-        case SyncState.Initializing: {
+        case SyncState.WaitingForPeers: {
           // Searching peers - peers - head - finalized - clock
           nodeState = ["Searching peers", peersRow, clockSlotRow, headRow, ...executionInfo, finalizedCheckpointRow];
         }

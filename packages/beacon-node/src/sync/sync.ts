@@ -121,7 +121,7 @@ export class BeaconSync implements IBeaconSync {
       case SyncState.SyncingFinalized:
       case SyncState.SyncingHead:
       case SyncState.Stalled:
-      case SyncState.Initializing:
+      case SyncState.WaitingForPeers:
         return {
           headSlot: head.slot,
           syncDistance: currentSlot - head.slot,
@@ -183,7 +183,7 @@ export class BeaconSync implements IBeaconSync {
         for (const syncType of this.peerSyncType.values()) {
           if (syncType === PeerSyncType.FullySynced) return SyncState.Stalled;
         }
-        return SyncState.Initializing;
+        return SyncState.WaitingForPeers;
       default:
         throw new Error("Unreachable code");
     }

@@ -140,9 +140,9 @@ describe("beacon state api utils", () => {
       await expect(getStateResponseWithRegen(syncingChain, sync, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(NodeIsSyncing);
     });
 
-    it("throws NodeIsSyncing for a regen-triggering slot while the node is initializing", async () => {
-      const initializing = {state: SyncState.Initializing} as unknown as IBeaconSync;
-      await expect(getStateResponseWithRegen(syncingChain, initializing, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+    it("throws NodeIsSyncing for a regen-triggering slot while the node is waiting for peers", async () => {
+      const waitingForPeers = {state: SyncState.WaitingForPeers} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, waitingForPeers, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
         NodeIsSyncing
       );
     });
