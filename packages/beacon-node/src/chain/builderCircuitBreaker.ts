@@ -219,10 +219,17 @@ export class BuilderCircuitBreaker {
       // that the builder broadcast it, the PTC decides below
       const arrivalKnown = source === PayloadEnvelopeInputSource.gossip || source === PayloadEnvelopeInputSource.api;
       if (arrivalKnown && seenSec < payloadDueSec) {
-        // An invalid payload is charged within its slot, so a later offense may be recorded already. A payload
-        // that was not imported may still turn out invalid
+        // An invalid payload is charged within its slot, so a later offense may be recorded already. The count is
+        // only reset for a payload that was imported and that a PTC majority voted present with its blob data, else
+        // it may still turn out invalid or did not reach the network in time
         const ban = this.bans.get(builderIndex);
-        if (ban !== undefined && slot > ban.lastOffenseSlot && forkChoice.hasPayloadHexUnsafe(block.blockRoot)) {
+        if (
+          ban !== undefined &&
+          slot > ban.lastOffenseSlot &&
+          forkChoice.hasPayloadHexUnsafe(block.blockRoot) &&
+          ptcQuorum?.payloadPresent === true &&
+          ptcQuorum.blobDataAvailable === true
+        ) {
           ban.offenses = 0;
         }
         this.countPayloadCheck(block.blockRoot, PayloadCheckResult.delivered);

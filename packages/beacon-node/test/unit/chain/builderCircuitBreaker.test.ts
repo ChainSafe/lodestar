@@ -419,6 +419,24 @@ describe("BuilderCircuitBreaker builder bans", () => {
     expect(breaker.isBuilderBanned(builderIndex, slot + 2 * SLOTS_PER_EPOCH - 1)).toBe(true);
   });
 
+  for (const [name, ptcQuorum] of [
+    ["voted the payload absent", {payloadPresent: false, blobDataAvailable: true}],
+    ["did not vote the payload present", {payloadPresent: null, blobDataAvailable: true}],
+    ["did not vote the blob data available", {payloadPresent: true, blobDataAvailable: null}],
+  ] as [string, PtcQuorum][]) {
+    it(`keeps the offense count on a timely delivery if a PTC majority ${name}`, () => {
+      const {breaker, payloadChecks} = setup();
+      breaker.banBuilder(builderIndex, slot - 1, toRootHex(Buffer.alloc(32, 2)), BuilderBanReason.missedReveal);
+      scenario.envelope = {source: PayloadEnvelopeInputSource.gossip, seenSec: 0};
+      scenario.ptcQuorum = ptcQuorum;
+      breaker.updateBans(clockSlot);
+      expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.delivered});
+
+      breaker.banBuilder(builderIndex, slot, toRootHex(Buffer.alloc(32, 3)), BuilderBanReason.invalidPayload);
+      expect(breaker.isBuilderBanned(builderIndex, slot + 2 * SLOTS_PER_EPOCH - 1)).toBe(true);
+    });
+  }
+
   it("charges a block only once", () => {
     const {breaker} = setup();
     breaker.updateBans(clockSlot);
