@@ -506,11 +506,6 @@ export class BeaconChain implements IBeaconChain {
     // so the EL blobpool fetches every column getBlobsV4 requests on a default non-validating node (8 vs 4)
     this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
 
-    this.builderCircuitBreaker = new BuilderCircuitBreaker(
-      {faultInspectionWindow: opts.faultInspectionWindow, allowedFaults: opts.allowedFaults},
-      {forkChoice, logger, metrics}
-    );
-
     this.builderApiClient = new BuilderApiClient(builderApiClientOpts ?? {}, config, clock, bls, metrics, logger);
 
     this.seenPayloadEnvelopeInputCache = new SeenPayloadEnvelopeInput({
@@ -526,6 +521,26 @@ export class BeaconChain implements IBeaconChain {
       metrics,
       logger,
     });
+
+    this.builderCircuitBreaker = new BuilderCircuitBreaker(
+      {
+        faultInspectionWindow: opts.faultInspectionWindow,
+        allowedFaults: opts.allowedFaults,
+        builderBanSlots: opts.builderBanSlots,
+      },
+      {
+        config,
+        clock,
+        forkChoice,
+        seenPayloadEnvelopeInputCache: this.seenPayloadEnvelopeInputCache,
+        executionPayloadBidPool: this.executionPayloadBidPool,
+        seenExecutionPayloadBids: this.seenExecutionPayloadBids,
+        seenBlockProposers: this.seenBlockProposers,
+        opPool: this.opPool,
+        logger,
+        metrics,
+      }
+    );
 
     const anchorBlockSlot = anchorState.latestBlockHeader.slot;
     const anchorBlockFork = config.getForkName(anchorBlockSlot);

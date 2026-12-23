@@ -388,6 +388,11 @@ describe("PrepareNextSlot scheduler", () => {
     ]);
 
     expect(chainStub.builderCircuitBreaker.update).toHaveBeenCalledWith(SLOTS_PER_EPOCH - 2, proposerHead);
+    expect(chainStub.builderCircuitBreaker.updateBans).toHaveBeenCalledWith(SLOTS_PER_EPOCH - 2);
+    // The ban check reads attestation scores updated by recomputing the head
+    expect(chainStub.builderCircuitBreaker.updateBans.mock.invocationCallOrder[0]).toBeGreaterThan(
+      chainStub.recomputeForkChoiceHead.mock.invocationCallOrder[0]
+    );
     // The legacy pre-gloas builder status path stays untouched
     expect(updateBuilderStatus).not.toHaveBeenCalled();
 

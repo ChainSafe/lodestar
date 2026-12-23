@@ -164,6 +164,17 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // [IGNORE] Non-spec: the builder is not banned by the builder circuit breaker.
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    // Also counts a bid a builder publishes through the beacon API of this node, which runs this validation
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
+    });
+  }
+
   // [IGNORE] this bid is the highest value bid seen for the tuple
   // `(bid.slot, bid.parent_block_hash, bid.parent_block_root)`.
   const highestValue = chain.seenExecutionPayloadBids.getHighestValue(bid.slot, bidParentBlockHash, bidParentBlockRoot);
@@ -432,6 +443,16 @@ async function validateExecutionPayloadBid(
       parentBlockRoot: bidParentBlockRoot,
       parentBlockHash: bidParentBlockHash,
       bidLimit,
+    });
+  }
+
+  // Repeat the ban check, the builder may have been banned during the awaited signature verification.
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
     });
   }
 

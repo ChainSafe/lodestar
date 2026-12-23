@@ -167,6 +167,8 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
         isActive: vi.fn(),
         isCurrentlyActive: vi.fn().mockReturnValue(false),
         update: vi.fn(),
+        isBuilderBanned: vi.fn().mockReturnValue(false),
+        updateBans: vi.fn(),
       },
       executionPayloadBidPool: {
         add: vi.fn(),
