@@ -145,7 +145,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
                             self.pool,
                             &child_value,
                         );
-                        fresh_basic_nodes.push(child_node);
+                        fresh_basic_nodes.appendAssumeCapacity(child_node);
                         nodes[changed_idx] = child_node;
                         indices[changed_idx] = i;
                         changed_idx += 1;

@@ -791,7 +791,7 @@ pub const Pool = struct {
             switch (k) {
                 .branch => {
                     const c = self.nodes.items(.payload)[@backingInt(id)];
-                    stack.push(unpackRight(c));
+                    stack.appendAssumeCapacity(unpackRight(c));
                     current = unpackLeft(c);
                 },
                 .chunked_leaf => {
@@ -977,12 +977,12 @@ pub const Id = enum(u32) {
                 .branch => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
                     if (pending_rights.full()) break;
                     const children = pool.nodes.items(.payload)[idx];
-                    pending_rights.push(unpackRight(children));
+                    pending_rights.appendAssumeCapacity(unpackRight(children));
                     current = unpackLeft(children);
                     continue;
                 },
                 .chunked_leaf => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
-                    batch.push(current);
+                    batch.appendAssumeCapacity(current);
                     if (batch.full()) {
                         try computeDistinctChunkedLeafRoots(pool, io, batch.slice());
                         batch.clear();

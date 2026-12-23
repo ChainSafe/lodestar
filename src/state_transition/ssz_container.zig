@@ -42,7 +42,7 @@ pub fn deserializeContainerOverrideFieldsWithRanges(
             return err;
         };
         nodes[position] = node;
-        owned_nodes.push(node);
+        owned_nodes.appendAssumeCapacity(node);
     }
 
     const root = if (comptime ContainerST.kind == .progressive_container)
