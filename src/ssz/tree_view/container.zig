@@ -428,14 +428,14 @@ pub fn ContainerTreeView(comptime ST: type) type {
             }
         }
 
-        /// Copies a fixed-size field into `out`, which owns no memory. Like `getReadonly`, this may
-        /// still allocate and cache the field's child view.
+        /// Copies a fixed-size field into `out`, which owns no memory.
         pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             if (comptime !isFixedType(ST.getFieldType(field_name))) @compileError("variable-size field " ++ field_name ++ ": use getValueAlloc");
             return self.copyFieldValue(undefined, field_name, out);
         }
 
-        /// `out` owns memory from `allocator`; caller deinits it.
+        /// Caller owns `out`: initialize it with `init` before the call and deinitialize it after
+        /// success or error.
         pub fn getValueAlloc(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             if (comptime isFixedType(ST.getFieldType(field_name))) @compileError("fixed-size field " ++ field_name ++ ": use getValue");
             return self.copyFieldValue(allocator, field_name, out);
