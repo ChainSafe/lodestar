@@ -84,8 +84,7 @@ pub const PeerManager = struct {
         receive: capabilities.Set,
         connections: u16,
     ) !PeerManager {
-        var copied: t.LocalState = undefined;
-        try local_state.copyServingLocal(&copied, local, receive);
+        try local.validateServing(receive);
         try validateOptions(options);
         var catalog = try peers.Catalog.initWithIntents(a, options.peers, options.dial.capacity, connections, options.dial.seed);
         errdefer catalog.deinit(a);
@@ -102,7 +101,7 @@ pub const PeerManager = struct {
             .control = control,
             .dialing = dialing,
             .local_identity = identity.*,
-            .local = copied,
+            .local = local.*,
             .snapshot_scratch = scratch,
             .policy_scratch = policy_scratch,
             .metadata_freshness_ms = options.metadata_freshness_ms,
@@ -414,7 +413,8 @@ pub const PeerManager = struct {
     pub fn updateStatus(self: *PeerManager, receive: capabilities.Set, status: *const t.Status) !void {
         var local = self.local;
         local.status = status.*;
-        try local_state.copyServingLocal(&self.local, &local, receive);
+        try local.validateServing(receive);
+        self.local = local;
         self.catalog.selection_dirty = true;
     }
 
