@@ -9,7 +9,8 @@ const ForkSeq = @import("config").ForkSeq;
 pub const Options = @import("options.zig").Options;
 pub const Source = @import("../gossipsub/peer_book.zig").Ref;
 const limits_mod = @import("../gossip_limits.zig");
-const lists = @import("../index_list.zig");
+const lists = @import("index_list");
+const StateList = lists.LinkedList(Cell, .state_link);
 const Groups = @import("groups.zig").Groups;
 const Dependencies = @import("dependencies.zig").Dependencies;
 const none = lists.none;
@@ -29,9 +30,9 @@ cells: []Cell,
 backing: std.mem.Allocator,
 diag: Diagnostics = .{},
 order: u64 = 0,
-queues: [limits_mod.kind_count][state_count]lists.List = @splat(@splat(.{})),
-ready: [limits_mod.kind_count]lists.List = @splat(.{}),
-expiry: lists.List = .{},
+queues: [limits_mod.kind_count][state_count]StateList = @splat(@splat(.{})),
+ready: [limits_mod.kind_count]lists.LinkedList(Cell, .ready_link) = @splat(.{}),
+expiry: lists.LinkedList(Cell, .expiry_link) = .{},
 groups: Groups,
 dependencies: Dependencies,
 store: storage.Store,
@@ -76,7 +77,7 @@ pub const Cell = struct {
     handle: native.Gossipsub.ValidationHandle = undefined,
     identity: PeerId = undefined,
     source: ?Source = null,
-    connection: Engine.Handle = undefined,
+    connection: Engine.ConnectionHandle = undefined,
     endpoint: ?Engine.Address = null,
     id: native.Gossipsub.MessageId = undefined,
     topic: [topic_max]u8 = undefined,
@@ -188,7 +189,7 @@ pub fn init(backing: std.mem.Allocator, options: Options) !GossipProcessor {
             end += limits[k].items;
         }
         cell.kind = @fromBackingInt(@intCast(k));
-        self.queues[k][@backingInt(State.free)].append(cells, "state_link", @intCast(i));
+        self.queues[k][@backingInt(State.free)].append(cells, @intCast(i));
     }
     return self;
 }
@@ -216,10 +217,10 @@ pub fn trim(self: *GossipProcessor) void {
     self.deinit();
     self.cells = &.{};
 }
-fn queue(self: *GossipProcessor, kind: Kind, state: State) *lists.List {
+fn queue(self: *GossipProcessor, kind: Kind, state: State) *StateList {
     return &self.queues[@backingInt(kind)][@backingInt(state)];
 }
-fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) lists.List {
+fn queueValue(self: *const GossipProcessor, kind: Kind, state: State) StateList {
     return self.queues[@backingInt(kind)][@backingInt(state)];
 }
 fn token(self: *const GossipProcessor, index: u32) Token {
@@ -337,7 +338,7 @@ pub fn capture(self: *GossipProcessor, message: *const native.Gossipsub.MessageE
     self.last_now = @max(self.last_now, cell.admitted_ms);
     // All deadlines use the startup timeout and serialized admission clock.
     if (self.expiry.tail != none) assert(self.cells[self.expiry.tail].deadline <= cell.deadline);
-    self.expiry.append(self.cells, "expiry_link", index);
+    self.expiry.append(self.cells, index);
     self.transition(index, if (cell.metadata.root != null) .needs_check else .queued);
 }
 fn chargedBytes(len: usize) usize {
@@ -358,7 +359,7 @@ fn transition(self: *GossipProcessor, index: u32, state: State) void {
     const previous = cell.state;
     const k = @backingInt(cell.kind);
     if (previous == .queued) {
-        if (cell.group_index != none) self.groups.leave(self.cells, index, self.last_now) else self.ready[k].remove(self.cells, "ready_link", index);
+        if (cell.group_index != none) self.groups.leave(self.cells, index, self.last_now) else self.ready[k].remove(self.cells, index);
     }
     if (previous == .waiting) {
         self.dependencies.leave(self.cells, index);
@@ -369,12 +370,12 @@ fn transition(self: *GossipProcessor, index: u32, state: State) void {
         }
     }
     self.countState(previous, false, cell.input.len);
-    self.queue(cell.kind, previous).remove(self.cells, "state_link", index);
+    self.queue(cell.kind, previous).remove(self.cells, index);
     cell.state = state;
-    self.queue(cell.kind, state).append(self.cells, "state_link", index);
+    self.queue(cell.kind, state).append(self.cells, index);
     self.countState(state, true, cell.input.len);
     if (state == .queued) {
-        if (cell.kind == .beacon_attestation and cell.metadata.group != null) self.groups.join(self.cells, index, self.last_now) else self.ready[k].append(self.cells, "ready_link", index);
+        if (cell.kind == .beacon_attestation and cell.metadata.group != null) self.groups.join(self.cells, index, self.last_now) else self.ready[k].append(self.cells, index);
     }
     if (state == .waiting) {
         self.dependencies.join(self.cells, index);
@@ -433,7 +434,7 @@ fn releaseExecution(self: *GossipProcessor, cell: *Cell) void {
 pub fn retire(self: *GossipProcessor, handle: Token) void {
     const cell = self.get(handle).?;
     assert(cell.state != .copying);
-    if (cell.expiry_link.linked) self.expiry.remove(self.cells, "expiry_link", handle.index);
+    if (cell.expiry_link.linked) self.expiry.remove(self.cells, handle.index);
     self.releasePayload(cell);
     self.releaseExecution(cell);
     self.transition(handle.index, .free);
@@ -457,7 +458,7 @@ pub fn retire(self: *GossipProcessor, handle: Token) void {
 /// A cell whose last generation is spent leaves the free list for good.
 fn freed(self: *GossipProcessor, index: u32) void {
     const cell = &self.cells[index];
-    if (cell.generation == std.math.maxInt(u64)) self.queue(cell.kind, .free).remove(self.cells, "state_link", index);
+    if (cell.generation == std.math.maxInt(u64)) self.queue(cell.kind, .free).remove(self.cells, index);
 }
 pub fn oldest(self: *const GossipProcessor) ?Token {
     var selected: u32 = none;
@@ -491,7 +492,7 @@ pub fn expire(self: *GossipProcessor, now: u64) void {
         const cost = if (cell.state == .copying or cell.state == .delivered) 0 else cell.input.len;
         if (bytes > 0 and cost > batch_bytes -| bytes) break;
         bytes += cost;
-        self.expiry.remove(self.cells, "expiry_link", index);
+        self.expiry.remove(self.cells, index);
         if (cell.state != .delivered and cell.state != .completion_pending) self.diag.queuedExpired +|= 1 else self.diag.deliveredExpired +|= 1;
         cell.retired = true;
         if (cell.state != .copying and cell.state != .delivered) self.retire(self.token(index));

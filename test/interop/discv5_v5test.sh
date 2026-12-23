@@ -2,8 +2,8 @@
 # Runs go-ethereum's discv5 conformance suite (`devp2p discv5 test`) against discv5_interop_node
 # and compares every verdict with discv5_v5test_expected.tsv.
 #
-# Each case gets a fresh node. All cases send from one IP and so share the node's per-source
-# WHOAREYOU quota, which makes verdicts in a single suite run depend on the cases before them.
+# Each case gets a fresh node because running the whole suite against one node makes all cases
+# share its per-source WHOAREYOU quota from one IP, causing verdicts to depend on earlier cases.
 #
 # Usage: discv5_v5test.sh <devp2p> <discv5_interop_node> <output-dir> [discv5tests.go]
 # Needs two local IPv4 addresses, 127.0.0.1 and 127.0.0.2 by default. Linux has both.

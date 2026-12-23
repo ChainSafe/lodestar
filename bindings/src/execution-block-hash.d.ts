@@ -1,6 +1,6 @@
 /**
  * Execution block hash of an SSZ-serialized `ExecutionPayload` of the fork with sequence number `forkSeq`,
- * bellatrix through heze: keccak256 of the RLP-encoded execution block header.
+ * bellatrix through izar: keccak256 of the RLP-encoded execution block header.
  *
  * `parentBeaconBlockRoot` is required from deneb. `executionRequests`, the SSZ-serialized `ExecutionRequests`
  * of the same fork, is required from electra.

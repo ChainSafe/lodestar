@@ -170,7 +170,7 @@ test "reqresp streams blocks by range chunks with fork context" {
 
     const request = ct.phase0.BeaconBlocksByRangeRequest.Type{ .start_slot = 100, .count = 3, .step = 1 };
     var request_ssz: [24]u8 = undefined;
-    _ = ct.phase0.BeaconBlocksByRangeRequest.serializeIntoBytes(&request, &request_ssz);
+    _ = ct.phase0.BeaconBlocksByRangeRequest.value.toBytes(&request, &request_ssz);
     const sink = try std.testing.allocator.alloc(u8, Protocol.blocks_by_range_v2.info().response_max);
     defer std.testing.allocator.free(sink);
     _ = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_range_v2, &request_ssz, sink, .{}, setup.shared.pair.now);

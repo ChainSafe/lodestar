@@ -2,7 +2,7 @@ const std = @import("std");
 const processor = @import("root.zig");
 const gossip = @import("../gossipsub/root.zig");
 const storage = @import("../gossipsub/message_store.zig");
-const none = @import("../index_list.zig").none;
+const none = @import("index_list").none;
 const assert = std.debug.assert;
 
 pub fn admit(table: *processor.GossipProcessor, candidate: *gossip.Gossipsub.MessageAdmission, now: u64, received_at: u64, slot: u64) bool {

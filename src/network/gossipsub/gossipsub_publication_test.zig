@@ -119,7 +119,7 @@ test "publication recipient policy tops up without graft and accounts unique sha
     try support.subscribe(&g, test_topic);
     const t = g.overlay.findTopic(test_topic).?;
     for (0..12) |index| {
-        const conn: Engine.Handle = .{ .index = @intCast(index), .generation = 1 };
+        const conn: Engine.ConnectionHandle = .{ .index = @intCast(index), .generation = 1 };
         const peer = support.addPeer(&g, conn, .v1_2).?;
         _ = g.overlay.peerSubscription(&g.overlayContext(g.last_now_ms), peer.index, test_topic, true);
         g.sessions.rows[peer.index].outbound = .{ .live = .{ .stream = .{ .conn = conn, .id = 2, .slot = 0 }, .version = .v1_2 } };
@@ -176,7 +176,7 @@ test "publication failed history admission retains payloads and recovery attribu
     boundary.rules[@backingInt(topic_mod.Kind.beacon_block)] = .{ .count = 1, .ssz_max = 64 * message_store.page_bytes };
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1, .topic_policy = &.{boundary}, .payload_limits = limits, .validation_capacity = gossip_limits.items(&limits) });
     defer g.deinit();
-    const conn: Engine.Handle = .{ .index = 0, .generation = 1 };
+    const conn: Engine.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = support.addPeer(&g, conn, .v1_2).?;
     var random = std.Random.DefaultPrng.init(1);
     var payload: [1024]u8 = undefined;
@@ -196,7 +196,7 @@ test "publication failed history admission retains payloads and recovery attribu
     try std.testing.expectEqual(@as(usize, 65), message_store.Store.pagesFor(compressed));
     const id = topic_mod.validMessageId(test_topic, retry, .{});
     const logical = g.sessions.rows[peer.index].logical;
-    const second_conn: Engine.Handle = .{ .index = 1, .generation = 1 };
+    const second_conn: Engine.ConnectionHandle = .{ .index = 1, .generation = 1 };
     const second_peer = support.addPeer(&g, second_conn, .v1_2).?;
     const second_logical = g.sessions.rows[second_peer.index].logical;
     try g.recovery.add(&g.peers, id, logical, conn, 1, 30_000);
@@ -236,7 +236,7 @@ test "publication empty subscribed mesh reuses bounded fanout and full mesh excl
     try support.subscribe(&g, test_topic);
     const t = g.overlay.findTopic(test_topic).?;
     for (0..10) |index| {
-        const conn: Engine.Handle = .{ .index = @intCast(index), .generation = 1 };
+        const conn: Engine.ConnectionHandle = .{ .index = @intCast(index), .generation = 1 };
         const p = support.addPeer(&g, conn, .v1_2).?;
         _ = g.overlay.peerSubscription(&g.overlayContext(g.last_now_ms), p.index, test_topic, true);
         g.sessions.rows[p.index].outbound = .{ .live = .{ .stream = .{ .conn = conn, .id = 2, .slot = 0 }, .version = .v1_2 } };
@@ -297,7 +297,7 @@ test "delivery recipients count refused frames and completions by origin" {
     const Outcome = @import("metrics.zig").Delivery.Outcome;
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
     defer g.deinit();
-    const conn: Engine.Handle = .{ .index = 0, .generation = 1 };
+    const conn: Engine.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = support.addPeer(&g, conn, .v1_2).?;
     _ = g.overlay.peerSubscription(&g.overlayContext(g.last_now_ms), peer.index, test_topic, true);
     g.markDirect(conn);
@@ -335,7 +335,7 @@ test "publication priority belongs to each attempt: an IWANT for our publication
     const Outcome = @import("metrics.zig").Delivery.Outcome;
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
     defer g.deinit();
-    const conn: Engine.Handle = .{ .index = 0, .generation = 1 };
+    const conn: Engine.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = support.addPeer(&g, conn, .v1_2).?;
     _ = g.overlay.peerSubscription(&g.overlayContext(g.last_now_ms), peer.index, test_topic, true);
     g.markDirect(conn);

@@ -1,6 +1,6 @@
 const std = @import("std");
 const binding = @import("binding.zig");
-const index_list = @import("../index_list.zig");
+const index_list = @import("index_list");
 const limits = @import("limits.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const StreamTable = @import("StreamTable.zig");
@@ -19,9 +19,9 @@ pub const Error = binding.Error || tls.Error || error{
 };
 
 pub const Event = union(enum) {
-    connected: struct { conn: types.Handle, peer_id: PeerId, direction: types.Direction },
+    connected: struct { conn: types.ConnectionHandle, peer_id: PeerId, direction: types.Direction },
     closed: struct {
-        conn: types.Handle,
+        conn: types.ConnectionHandle,
         peer_id: ?PeerId,
         direction: types.Direction,
         reason: types.CloseReason,
@@ -34,7 +34,7 @@ pub const Event = union(enum) {
     stream_ready: struct { stream: types.StreamHandle, ready: types.Readiness },
     /// Only unrouted streams emit a close event. Routed owners consume terminal I/O results.
     stream_closed: struct { stream: types.StreamHandle, reset_code: ?u64 },
-    path_changed: struct { conn: types.Handle, peer: types.Address },
+    path_changed: struct { conn: types.ConnectionHandle, peer: types.Address },
 };
 
 const State = enum { free, handshaking, established, closed };
@@ -58,7 +58,7 @@ const OpenedStream = struct {
     index: u8,
 };
 
-const Sent = types.Sent;
+const OutgoingDatagram = types.OutgoingDatagram;
 
 pub const OpenParams = struct {
     direction: types.Direction,
@@ -72,6 +72,8 @@ pub const OpenParams = struct {
 
 const Connection = @This();
 
+/// Row in the registry's storage, owned by the registry. Set once by `Registry.init`.
+index: u16,
 state: State = .free,
 generation: u32 = 0,
 direction: types.Direction = .inbound,
@@ -178,7 +180,7 @@ pub fn recv(self: *Connection, datagram: []u8, from: *const binding.SockAddr, to
     _ = try binding.check(c.quiche_conn_recv(self.conn.?, datagram.ptr, datagram.len, &info));
 }
 
-pub fn send(self: *Connection, now_ms: u64, out: []u8) Error!?Sent {
+pub fn send(self: *Connection, now_ms: u64, out: []u8) Error!?OutgoingDatagram {
     assert(self.conn != null);
     var info: binding.SendInfo = undefined;
     const rc = binding.connSend(self.conn.?, out, &info);
@@ -330,7 +332,7 @@ pub fn checkStreamInvariants(self: *const Connection) void {
     }
 }
 
-pub fn drainEvents(self: *Connection, conn: types.Handle, events: []Event) usize {
+pub fn drainEvents(self: *Connection, conn: types.ConnectionHandle, events: []Event) usize {
     assert(conn.generation == self.generation and self.state != .free);
     var count: usize = 0;
     if (self.connected_pending) {

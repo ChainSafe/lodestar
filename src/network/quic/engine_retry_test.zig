@@ -19,7 +19,7 @@ test "QUIC Retry does not allocate a connection for repeated unvalidated Initial
     defer pair.deinit();
     const handle = try pair.dial();
     var packet: [constants.datagram_size_max]u8 = undefined;
-    const initial = pair.sendOne(&pair.client, handle.index, &packet).?;
+    const initial = pair.sendOne(&pair.client, handle, &packet).?;
     var out: [packet.len]u8 = undefined;
     for (0..4) |_| {
         const outcome = pair.server.receive(initial, &support.client_address, &support.server_address, pair.now, &out);
@@ -102,13 +102,13 @@ test "QUIC Retry keys an admitted handshake before its first advance" {
     const handle = try pair.dial();
     var packet: [constants.datagram_size_max]u8 = undefined;
     var out: [packet.len]u8 = undefined;
-    const unvalidated = pair.sendOne(&pair.client, handle.index, &packet).?;
+    const unvalidated = pair.sendOne(&pair.client, handle, &packet).?;
     const answer = pair.server.receive(unvalidated, &support.client_address, &support.server_address, pair.now, &out);
     try std.testing.expect(answer == .retry);
     var token_reply: [packet.len]u8 = undefined;
     @memcpy(token_reply[0..answer.retry.len], answer.retry);
     _ = pair.client.receive(token_reply[0..answer.retry.len], &support.server_address, &support.client_address, pair.now, &out);
-    const validated = pair.sendOne(&pair.client, handle.index, &packet).?;
+    const validated = pair.sendOne(&pair.client, handle, &packet).?;
     const outcome = pair.server.receive(validated, &support.client_address, &support.server_address, pair.now, &out);
     try std.testing.expect(outcome == .accepted);
     try std.testing.expectEqual(@as(u16, 1), pair.server.registry.handshaking);

@@ -26,7 +26,7 @@ test "peer dial expiry returns every started connection once at maximum concurre
     for (selected, 0..) |intent, index| {
         try std.testing.expect(queue.dialStarted(intent.token, .{ .index = @intCast(index), .generation = 1 }));
     }
-    var expected: [Dialing.attempts_max]t.Handle = undefined;
+    var expected: [Dialing.attempts_max]t.ConnectionHandle = undefined;
     var count: usize = 0;
     for (catalog.rows) |*row| {
         if (row.attempt == null or row.direct) continue;
@@ -39,15 +39,15 @@ test "peer dial expiry returns every started connection once at maximum concurre
         count += 1;
     }
     try std.testing.expectEqual(expected.len, count);
-    var close: [Dialing.attempts_max]t.Handle = undefined;
+    var close: [Dialing.attempts_max]t.ConnectionHandle = undefined;
     try std.testing.expectEqual(@as(usize, 0), queue.expire(&catalog, 9_999, &close));
     try std.testing.expectEqual(expected.len, queue.expire(&catalog, 10_000, &close));
-    try std.testing.expectEqualSlices(t.Handle, &expected, &close);
+    try std.testing.expectEqualSlices(t.ConnectionHandle, &expected, &close);
     try std.testing.expectEqual(@as(usize, 0), queue.expire(&catalog, 10_000, &close));
     try std.testing.expectEqual(@as(u64, Dialing.attempts_max / 2), queue.outcomes[@backingInt(t.DialOutcome.cancelled)]);
     try std.testing.expectEqual(@as(u64, Dialing.attempts_max / 2), queue.outcomes[@backingInt(t.DialOutcome.expired)]);
     for (selected, 0..) |intent, index| {
-        const conn: t.Handle = .{ .index = @intCast(index), .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = @intCast(index), .generation = 1 };
         try std.testing.expect(!queue.dialStarted(intent.token, conn));
         try std.testing.expect(!queue.dialClosed(&catalog, conn, .handshake_timeout, 10_000));
     }
@@ -62,7 +62,7 @@ test "peer dial cancellation returns its started connection once and preserves d
         try queue.enqueue(&catalog, &peer, &.{address}, direct, 0);
         var selected: [1]mod.Dialing.SelectedDial = undefined;
         try std.testing.expectEqual(@as(usize, 1), queue.poll(&catalog, 0, &selected));
-        const conn: t.Handle = .{ .index = 0, .generation = 1 };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
         try std.testing.expect(queue.dialStarted(selected[0].token, conn));
         try std.testing.expectEqual(conn, queue.cancelConnect(&catalog, &peer, 1).?);
         try std.testing.expect(queue.cancelConnect(&catalog, &peer, 1) == null);
@@ -83,11 +83,11 @@ test "peer dial shutdown retires unstarted attempts and returns only started con
     }
     var selected: [3]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(selected.len, queue.poll(&catalog, 0, &selected));
-    const connections = [_]t.Handle{ .{ .index = 4, .generation = 1 }, .{ .index = 8, .generation = 2 } };
+    const connections = [_]t.ConnectionHandle{ .{ .index = 4, .generation = 1 }, .{ .index = 8, .generation = 2 } };
     for (selected[1..], connections) |intent, conn| try std.testing.expect(queue.dialStarted(intent.token, conn));
-    var close: [mod.Dialing.attempts_max]t.Handle = undefined;
+    var close: [mod.Dialing.attempts_max]t.ConnectionHandle = undefined;
     try std.testing.expectEqual(connections.len, queue.shutdown(&catalog, 1, &close));
-    try std.testing.expectEqualSlices(t.Handle, &connections, close[0..connections.len]);
+    try std.testing.expectEqualSlices(t.ConnectionHandle, &connections, close[0..connections.len]);
     try std.testing.expectEqual(@as(usize, 0), catalog.intent_count);
     try std.testing.expectEqual(@as(u16, 0), catalog.direct_count);
     try std.testing.expectEqual(@as(usize, 0), queue.shutdown(&catalog, 1, &close));
@@ -129,7 +129,7 @@ test "peer dial local admission refusal retires without failure or address rotat
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
     try std.testing.expect(q.selectedPeer(&catalog, &peer, 0));
     try std.testing.expect(!q.selectedPeer(&catalog, &peer, 10_000));
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, conn));
     try std.testing.expectEqual(@as(u16, 1), q.pendingPeers(&catalog, null));
     try std.testing.expectEqual(@as(u16, 0), q.pendingPeers(&catalog, &peer));
@@ -213,7 +213,7 @@ test "peer dial queue polling and failure without native owner preserve started 
     var out: [1]mod.Dialing.SelectedDial = undefined;
     _ = q.poll(&catalog, 0, &out);
     const token = out[0].token;
-    const conn: t.Handle = .{ .index = 0, .generation = 0 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 0 };
     try std.testing.expect(q.dialStarted(token, conn));
     try std.testing.expect(!q.dialFailed(&catalog, token, 1));
     try std.testing.expectEqual(@as(usize, 0), q.poll(&catalog, 10_000, &out));
@@ -344,7 +344,7 @@ test "peer retained attempt does not hide canonical connection closure" {
     var intents: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &intents));
     const token = intents[0].token;
-    const attempt: t.Handle = .{ .index = 0, .generation = 4 };
+    const attempt: t.ConnectionHandle = .{ .index = 0, .generation = 4 };
     try std.testing.expect(q.dialStarted(token, attempt));
     accept(&q, &catalog, &peer, .{ .index = 1, .generation = 7 }, 10);
     try std.testing.expect(candidates[0].connection != null);
@@ -384,7 +384,7 @@ test "peer manual dial completes once and expires without retaining intent" {
     try q.enqueueUntil(&catalog, &peer, &.{address}, false, 0, 5_000);
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
     const token = out[0].token;
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(token, conn));
     accept(&q, &catalog, &peer, conn, 1);
     disconnect(&catalog, &peer, 1, .transport_closed, 20);
@@ -412,7 +412,7 @@ test "peer manual dial deadlines merge while direct reconnects back off" {
     var now: u64 = 2;
     for (0..3) |i| {
         try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, now, &out));
-        const conn: t.Handle = .{ .index = 0, .generation = @intCast(i) };
+        const conn: t.ConnectionHandle = .{ .index = 0, .generation = @intCast(i) };
         try std.testing.expect(q.dialStarted(out[0].token, conn));
         accept(&q, &catalog, &peer, conn, now);
         disconnect(&catalog, &peer, now, .health_timeout, now + 100);
@@ -435,7 +435,7 @@ test "peer dial simultaneous inbound success does not record the redundant outbo
     try q.enqueue(&catalog, &peer, &.{address}, true, 0);
     var out: [1]mod.Dialing.SelectedDial = undefined;
     try std.testing.expectEqual(@as(usize, 1), q.poll(&catalog, 0, &out));
-    const outbound: t.Handle = .{ .index = 0, .generation = 1 };
+    const outbound: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     try std.testing.expect(q.dialStarted(out[0].token, outbound));
     accept(&q, &catalog, &peer, .{ .index = 1, .generation = 1 }, 100);
     try std.testing.expect(q.dialClosed(&catalog, outbound, .handshake_timeout, 200));

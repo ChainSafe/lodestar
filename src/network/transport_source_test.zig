@@ -5,12 +5,11 @@ const Engine = @import("quic/Engine.zig");
 const KeyPair = @import("wire/keys.zig").KeyPair;
 const Transport = @import("transport.zig").Transport;
 const support = @import("transport_test_support.zig");
-const transport_driver = @import("transport_driver.zig");
 const types = @import("types.zig");
 
 const Now = types.Now;
 const io = std.testing.io;
-const step_options = transport_driver.Options{ .wait_max = .fromMilliseconds(10) };
+const step_options = support.Options{ .wait_max = .fromMilliseconds(10) };
 
 fn wildcard(transport: *Transport, seed: u8) !void {
     const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
@@ -35,14 +34,14 @@ test "a wildcard listener handshakes on the address it was dialed at and both en
     try std.testing.expectEqualDeep(@as(?types.Address, source), dialer.engine.localAddress(handle));
 
     var events: [8]Engine.Event = undefined;
-    var accepted: ?Engine.Handle = null;
+    var accepted: ?Engine.ConnectionHandle = null;
     var connected = false;
     for (0..200) |_| {
-        const listened = try support.step(&listener, io, &events, step_options);
+        const listened = try support.step(&listener, io, &events, step_options).check();
         for (events[0..listened.events]) |event| if (event == .connected) {
             accepted = event.connected.conn;
         };
-        const stepped = try support.step(&dialer, io, &events, step_options);
+        const stepped = try support.step(&dialer, io, &events, step_options).check();
         for (events[0..stepped.events]) |event| connected = connected or event == .connected;
         if (connected and accepted != null) break;
     }
@@ -70,14 +69,14 @@ test "retry and version negotiation leave from the address the Initial was sent 
     unsupported[5] = 8;
     unsupported[14] = 8;
     try dialer.sockets.sendTo(io, dialed, null, &unsupported, constants.datagram_size_max);
-    const negotiated = try support.step(&listener, io, &events, step_options);
+    const negotiated = try support.step(&listener, io, &events, step_options).unwrap();
     try std.testing.expectEqual(@as(u32, 1), negotiated.version_negotiations);
     const negotiation = try dialer.sockets.receiveDatagram(io, &buffer, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } });
     try std.testing.expectEqualDeep(dialed, negotiation.from);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, negotiation.bytes[1..5]);
 
     _ = try dialer.dialPeer(io, dialed, listener.peerId(), try Now.read(io));
-    _ = try support.step(&listener, io, &events, step_options);
+    _ = try support.step(&listener, io, &events, step_options).unwrap();
     const retry = try dialer.sockets.receiveDatagram(io, &buffer, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } });
     try std.testing.expectEqualDeep(dialed, retry.from);
     try std.testing.expectEqual(@as(u8, 0xf0), retry.bytes[0] & 0xf0);

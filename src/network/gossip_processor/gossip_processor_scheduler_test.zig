@@ -2,7 +2,7 @@ const std = @import("std");
 const topic_mod = @import("../gossipsub/topic.zig");
 const t = std.testing;
 const p = @import("root.zig");
-const lists = @import("../index_list.zig");
+const lists = @import("index_list");
 const Kind = p.limits.Kind;
 const Gossipsub = @import("../gossipsub/root.zig").Gossipsub;
 

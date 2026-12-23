@@ -24,7 +24,7 @@ const Fixture = struct {
         }, .{
             .peers = .{ .capacity = 4, .outbound_reserve = 0, .target_peers = 1, .max_peers = 4, .min_outbound = 0 },
             .dial = .{ .capacity = 4, .concurrent_max = 2, .seed = 1 },
-        }, .initEmpty(), 4);
+        }, .{}, 4);
         errdefer manager.deinit();
         const gossip = try test_support.init(std.testing.allocator, .{
             .random_seed = 1,
@@ -83,7 +83,7 @@ test "peer manager reconciliation reads preserve completed demand and catalog ev
     try std.testing.expectEqualDeep(DiscoveryNeed{ .general = true }, view.discoveryNeed());
 
     const identity: t.PeerId = .{ .bytes = @splat(1) };
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = owner.catalog.admit(&identity, &view.local_identity, conn, &.{ .direction = .outbound, .endpoint = quic_test_support.server_address, .now_ms = now.millis() }).admitted.peer;
     try std.testing.expect(owner.catalog.updateStatus(peer, conn, &owner.local.status, now.millis()));
     try std.testing.expect(owner.catalog.setDirect(peer, true));
@@ -119,7 +119,7 @@ test "peer manager periodically reconciles and observes accepted Status immediat
     owner.reconcile(g, Now.fromMilliseconds(.{ .mono_ms = 2000, .unix_s = 0 }));
     try std.testing.expectEqual(time.milliseconds(3000), fixture.schedule(now, blocked).deadline.?);
 
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     const peer = owner.catalog.admit(&.{ .bytes = @splat(1) }, &owner.local_identity, conn, &.{ .direction = .outbound, .endpoint = quic_test_support.server_address, .now_ms = 2000 }).admitted.peer;
     try std.testing.expect(owner.catalog.setDirect(peer, true));
     const accepted = Now.fromMilliseconds(.{ .mono_ms = 2000, .unix_s = 0 });
@@ -156,7 +156,7 @@ test "peer manager wakeups preserve dial bookkeeping and expiry without output c
     try std.testing.expect(fixture.schedule(now, .{ .peers = 0, .dials = 1 }).due(now.monotonic));
 
     const expired = Now.fromMilliseconds(.{ .mono_ms = 4000, .unix_s = 3 });
-    var close: [Dialing.attempts_max]t.Handle = undefined;
+    var close: [Dialing.attempts_max]t.ConnectionHandle = undefined;
     try std.testing.expectEqual(@as(usize, 0), owner.expireDials(expired, &close).len);
     owner.reconcile(&fixture.gossip, expired);
     try std.testing.expect(owner.catalog.find(&identity) == null);
@@ -197,7 +197,7 @@ test "peer manager quiescence preserves control and peer delivery wakeups" {
     const owner = &fixture.manager;
     const now = Now.fromMilliseconds(.{ .mono_ms = 1000, .unix_s = 0 });
     const identity: t.PeerId = .{ .bytes = @splat(1) };
-    const conn: t.Handle = .{ .index = 0, .generation = 1 };
+    const conn: t.ConnectionHandle = .{ .index = 0, .generation = 1 };
     var io: control_test_support.Io = .{};
     try io.init();
     defer io.deinit();

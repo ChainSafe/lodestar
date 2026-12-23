@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
-import {beforeEach, describe, expect, it} from "vitest";
+import {beforeAll, beforeEach, describe, expect, it} from "vitest";
 import {
   PublicKey,
   SecretKey,
   Signature,
   aggregatePublicKeys,
   aggregateSerializedPublicKeys,
+  aggregateSignatures,
   aggregateVerify,
   fastAggregateVerify,
   verify,
@@ -363,6 +364,102 @@ describe("blst", () => {
     }
   });
 
+  describe("signature aggregation", () => {
+    const aggregators: [string, (sigs: Signature[], sigsGroupcheck?: boolean) => Signature][] = [
+      ["aggregateSignatures", aggregateSignatures],
+      ["Signature.aggregate", (sigs, sigsGroupcheck) => Signature.aggregate(sigs, sigsGroupcheck)],
+    ];
+    let sigs: Signature[];
+    let pks: PublicKey[];
+    let torsionSig: Signature;
+
+    beforeAll(() => {
+      const sets = arrayOfIndexes(0, 4).map(() => buildTestSetFromMessage());
+      sigs = sets.map((set) => set.sig);
+      pks = sets.map((set) => set.pk);
+      torsionSig = Signature.fromBytes(G2_SIGNATURE_WITH_TORSION);
+    });
+
+    it("should return the same result from both entry points", () => {
+      for (const groupcheck of [true, false]) {
+        expectEqualHex(
+          aggregateSignatures(sigs, groupcheck).toBytes(),
+          Signature.aggregate(sigs, groupcheck).toBytes()
+        );
+      }
+    });
+
+    for (const [name, aggregate] of aggregators) {
+      describe(name, () => {
+        it("should return the same signature for a single signature", () => {
+          expectEqualHex(aggregate([sigs[0]], true).toBytes(), sigs[0].toBytes());
+        });
+
+        it("should produce a signature that verifies against the aggregated public keys", () => {
+          for (let count = 1; count <= sigs.length; count++) {
+            const agg = aggregate(sigs.slice(0, count), true);
+            expect(fastAggregateVerify(DEFAULT_TEST_MESSAGE, pks.slice(0, count), agg, true)).toBe(true);
+            expect(fastAggregateVerify(DEFAULT_TEST_MESSAGE, pks.slice(0, count + 1), agg, true)).toBe(
+              count === sigs.length
+            );
+          }
+        });
+
+        it("should not depend on signature order", () => {
+          const forward = aggregate(sigs, false).toBytes();
+          expectEqualHex(aggregate([...sigs].reverse(), false).toBytes(), forward);
+          expectEqualHex(aggregate([sigs[2], sigs[0], sigs[4], sigs[1], sigs[3]], false).toBytes(), forward);
+        });
+
+        it("should be associative", () => {
+          const partial = aggregate(sigs.slice(0, 3), false);
+          expectEqualHex(aggregate([partial, ...sigs.slice(3)], false).toBytes(), aggregate(sigs, false).toBytes());
+        });
+
+        it("should double a signature that appears twice", () => {
+          const doubled = aggregate([sigs[0], sigs[0]], false);
+          expectNotEqualHex(doubled.toBytes(), sigs[0].toBytes());
+          expect(fastAggregateVerify(DEFAULT_TEST_MESSAGE, [pks[0], pks[0]], doubled, true)).toBe(true);
+        });
+
+        it("should throw EmptySignatureArray on an empty array", () => {
+          expect(() => aggregate([], true)).toThrow("EmptySignatureArray");
+          expect(() => aggregate([], false)).toThrow("EmptySignatureArray");
+        });
+
+        for (const position of ["first", "middle", "last"] as const) {
+          it(`should throw AggregationFailed for a non-subgroup signature at the ${position} position when group checking`, () => {
+            const input = [...sigs];
+            const index = position === "first" ? 0 : position === "middle" ? 2 : input.length;
+            input.splice(index, 0, torsionSig);
+            expect(() => aggregate(input, true)).toThrow("AggregationFailed");
+          });
+        }
+
+        it("should skip group checks when disabled or omitted", () => {
+          expect(aggregate([torsionSig, ...sigs], false)).toBeInstanceOf(Signature);
+          expect(aggregate([...sigs, torsionSig])).toBeInstanceOf(Signature);
+        });
+
+        it("should accept an infinity signature when group checking", () => {
+          const infinity = new Uint8Array(96);
+          infinity[0] = 0xc0;
+          const infinitySig = Signature.fromBytes(infinity);
+          expectEqualHex(aggregate([sigs[0], infinitySig], true).toBytes(), sigs[0].toBytes());
+          expectEqualHex(aggregate([infinitySig, sigs[0]], true).toBytes(), sigs[0].toBytes());
+        });
+
+        for (const index of [0, 1, 4]) {
+          it(`should throw TypeMismatch for a non-Signature element at index ${index}`, () => {
+            const input: unknown[] = [...sigs];
+            input[index] = pks[0];
+            expect(() => aggregate(input as Signature[], false)).toThrow("TypeMismatch");
+          });
+        }
+      });
+    }
+  });
+
   describe("aggregatePublicKeys", () => {
     it("should reject SecretKey objects", () => {
       const sk = SecretKey.fromBytes(SECRET_KEY_BYTES);
@@ -521,6 +618,20 @@ const invalidInputs: [string, any][] = [
   ["Map", new Map()],
   ["Set", new Set()],
 ];
+
+/**
+ * Generated by adding [r]P to the valid signature made with an all-0x01 IKM
+ * and an all-0x02 message. The result decodes but is outside G2. Same vector as
+ * `bls-verifier.test.ts`.
+ */
+const G2_SIGNATURE_WITH_TORSION = Uint8Array.from(
+  Buffer.from(
+    "99de7bff0cf5337f1d09fec80f5c9f5af01436b61656692b9520ca79f8211266" +
+      "8bbedce24f69d56c171a39b0425e508017c04962b77d77d80233bd92f45ba9bb" +
+      "93917964f576e8c5a1d2b9487c1e9b0d99021fb8ecfe5fec421d41c19674b609",
+    "hex"
+  )
+);
 
 const KEY_MATERIAL = Uint8Array.from(Buffer.alloc(32, "123"));
 

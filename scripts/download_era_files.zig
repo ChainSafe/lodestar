@@ -77,7 +77,7 @@ fn download_era_file(
     });
 
     // An interrupted download must not leave a truncated file that passes as downloaded.
-    const partial_path = try std.fmt.allocPrint(allocator, "{s}.partial", .{out_path});
+    const partial_path = try allocator.print("{s}.partial", .{out_path});
     defer allocator.free(partial_path);
 
     const file = try std.Io.Dir.createFile(.cwd(), io, partial_path, .{});

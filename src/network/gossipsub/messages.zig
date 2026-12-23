@@ -35,7 +35,7 @@ pub const MessageEvent = struct {
     source: ?PeerRef = null,
     handle: Handle,
     id: topic_mod.MessageId,
-    peer: Engine.Handle,
+    peer: Engine.ConnectionHandle,
     endpoint: ?Address = null,
     topic: []const u8,
     bytes: []const u8,
@@ -101,7 +101,7 @@ pub const Context = struct {
 pub const Source = struct {
     peer: PeerRef,
     session: SessionRef,
-    connection: Engine.Handle,
+    connection: Engine.ConnectionHandle,
     endpoint: ?Address = null,
 };
 

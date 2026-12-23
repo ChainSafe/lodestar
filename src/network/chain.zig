@@ -10,7 +10,6 @@ const values = @import("local_state.zig");
 const capabilities = @import("capabilities.zig");
 const ForkEntry = @import("types.zig").ForkEntry;
 const gossipsub_constants = @import("gossipsub/constants.zig");
-const meshsub = @import("gossipsub/protocol.zig");
 
 pub const boundary_max = topics.boundary_max;
 pub const Boundary = struct { epoch: u64, fork: config.ForkSeq, digest: [4]u8, version: [4]u8 };
@@ -33,7 +32,7 @@ pub const Config = struct {
         const chain = &cfg.chain;
         if (chain.PRESET_BASE != preset.active_preset or chain.BLOB_SCHEDULE.len > boundary_max - config.ForkSeq.count or
             chain.MAX_PAYLOAD_SIZE == 0 or chain.MAX_PAYLOAD_SIZE > gossipsub_constants.MAX_PAYLOAD_SIZE or
-            chain.NUMBER_OF_CUSTODY_GROUPS == 0 or chain.NUMBER_OF_CUSTODY_GROUPS > preset.NUMBER_OF_CUSTODY_GROUPS or
+            chain.NUMBER_OF_CUSTODY_GROUPS == 0 or chain.NUMBER_OF_CUSTODY_GROUPS > preset.NUMBER_OF_COLUMNS or
             chain.CUSTODY_REQUIREMENT == 0 or chain.CUSTODY_REQUIREMENT > chain.NUMBER_OF_CUSTODY_GROUPS or
             chain.SAMPLES_PER_SLOT == 0 or chain.SAMPLES_PER_SLOT > chain.NUMBER_OF_CUSTODY_GROUPS)
             return error.InvalidNetworkChain;
@@ -125,7 +124,7 @@ pub const Config = struct {
             .local = local,
             .endpoints = endpoints,
             .schedule = .{ .fulu_scheduled = self.fulu_scheduled, .next_version = current.version },
-            .capabilities = capabilities.withIdentify(try capabilities.forFork(current.fork, self.serve_light_clients, &meshsub.versions)),
+            .capabilities = capabilities.withIdentify(capabilities.forFork(current.fork, self.serve_light_clients)),
         };
         result.local.fork = .{
             .fork = current.fork,
@@ -141,7 +140,7 @@ pub const Config = struct {
             result.schedule.next_epoch = next.epoch;
             result.schedule.next_digest = next.digest;
         }
-        try values.copyServingLocal(&result.local, &result.local, result.capabilities.receive);
+        try result.local.validateServing(result.capabilities.receive);
         return result;
     }
 };

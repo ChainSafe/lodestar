@@ -214,7 +214,7 @@ test "engine server can open a stream toward the client" {
     try std.testing.expectError(error.StreamStopped, pair.server.write(stream, "more", false));
 }
 
-fn activePeerStreams(engine: *const Engine, handle: Engine.Handle) usize {
+fn activePeerStreams(engine: *const Engine, handle: Engine.ConnectionHandle) usize {
     var count: usize = 0;
     const peer_half = engine.registry.slots[handle.index].table.entries[limits.streams_per_connection / 2 ..];
     for (peer_half) |*entry| {
@@ -530,7 +530,7 @@ const CloseShape = enum {
     acceptor_late,
 };
 
-fn claimedStreams(engine: *const Engine, handle: Engine.Handle) usize {
+fn claimedStreams(engine: *const Engine, handle: Engine.ConnectionHandle) usize {
     var count: usize = 0;
     for (&engine.registry.slots[handle.index].table.entries) |*entry| count += @intFromBool(entry.claimed);
     return count;
@@ -545,9 +545,9 @@ fn closeOpened(pair: *Pair, engine: *Engine, storage: []Event) void {
 
 /// A side whose every earlier stream was collected by both ends holds exactly its peer's limit of
 /// open streams.
-fn expectStreamCreditRestored(pair: *Pair, client: Engine.Handle, server: Engine.Handle) !void {
+fn expectStreamCreditRestored(pair: *Pair, client: Engine.ConnectionHandle, server: Engine.ConnectionHandle) !void {
     var storage: [limits.streams_per_connection]Event = undefined;
-    const Side = struct { opener: *Engine, conn: Engine.Handle, acceptor: *Engine, peer: Engine.Handle };
+    const Side = struct { opener: *Engine, conn: Engine.ConnectionHandle, acceptor: *Engine, peer: Engine.ConnectionHandle };
     for ([_]Side{
         .{ .opener = &pair.client, .conn = client, .acceptor = &pair.server, .peer = server },
         .{ .opener = &pair.server, .conn = server, .acceptor = &pair.client, .peer = client },
@@ -893,10 +893,10 @@ test "engine blocked write marks the connection dirty after a flush" {
     }
     try std.testing.expect(attempts < 64);
     try pair.flush(&pair.client);
-    try std.testing.expect(pair.client.nextDirty() == null);
+    try std.testing.expect(pair.client.registry.nextDirty() == null);
 
     try std.testing.expectError(error.WouldBlock, pair.client.write(stream, &payload, false));
-    try std.testing.expect(pair.client.nextDirty() != null);
+    try std.testing.expect(pair.client.registry.nextDirty() != null);
 }
 
 test "engine write on a stopped stream marks the connection dirty when the window is exhausted" {
@@ -926,10 +926,10 @@ test "engine write on a stopped stream marks the connection dirty when the windo
     }
     try std.testing.expect(attempts < 64);
     try pair.flush(&pair.client);
-    try std.testing.expect(pair.client.nextDirty() == null);
+    try std.testing.expect(pair.client.registry.nextDirty() == null);
 
     try std.testing.expectError(error.StreamStopped, pair.client.write(stopped, payload[0..1], true));
-    try std.testing.expect(pair.client.nextDirty() != null);
+    try std.testing.expect(pair.client.registry.nextDirty() != null);
 }
 
 test "engine capacity on a stopped complete stream marks the connection dirty" {
@@ -959,8 +959,8 @@ test "engine capacity on a stopped complete stream marks the connection dirty" {
     try pair.flush(&pair.server);
     try pair.flush(&pair.client);
     try pair.flush(&pair.server);
-    try std.testing.expect(pair.server.nextDirty() == null);
+    try std.testing.expect(pair.server.registry.nextDirty() == null);
 
     try std.testing.expectError(error.StreamStopped, pair.server.streamCapacity(inbound));
-    try std.testing.expect(pair.server.nextDirty() != null);
+    try std.testing.expect(pair.server.registry.nextDirty() != null);
 }
