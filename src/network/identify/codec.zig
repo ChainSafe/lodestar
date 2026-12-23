@@ -68,13 +68,15 @@ pub const Local = struct {
     fn encodeAddresses(addresses: []const Address) Error!Addresses {
         if (addresses.len > Addresses.capacity) return error.OccurrenceLimit;
         var encoded: Addresses = .{};
-        for (addresses, 0..) |address, i| {
+        const entries = encoded.unusedCapacitySlice()[0..addresses.len];
+        for (addresses, entries) |address, *entry| {
             if (!address.isUsable()) return error.InvalidAddress;
-            encoded.appendAssumeCapacity(.{});
-            const entry = &encoded.slice()[i];
-            const bytes = (multiaddr.Multiaddr{ .address = address }).encode(&entry.buffer) catch return error.InvalidAddress;
-            entry.count = @intCast(bytes.len);
+            entry.* = .{};
+            const addr = multiaddr.Multiaddr{ .address = address };
+            const bytes = addr.encode(entry.unusedCapacitySlice()) catch return error.InvalidAddress;
+            entry.resize(bytes.len) catch unreachable;
         }
+        encoded.resize(entries.len) catch unreachable;
         return encoded;
     }
 
