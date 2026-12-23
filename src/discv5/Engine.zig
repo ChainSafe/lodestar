@@ -1,5 +1,4 @@
-//! A single-threaded Engine that applies protocol policy over the channel, active calls,
-//! routing table, revalidation, lookup, and external address voting.
+//! Sans-I/O, single-threaded DiscV5 protocol state machine.
 
 const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
@@ -82,7 +81,8 @@ pub const AuthenticatedResponse = struct {
     matched: ActiveCalls.Matched,
     /// The responder's record, updated by any newer ENR carried in the handshake.
     record: enr.Record,
-    /// The validated records at requested distances, in NODES order. They borrow scratch.
+    /// The validated records at requested distances, in NODES order. Slices into
+    /// `Scratch.node_records`; valid until the next `process` call using the same scratch.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
 };
@@ -156,14 +156,19 @@ pub fn init(
         .session_idle_timeout_ms = config.session_idle_timeout_ms,
     });
     errdefer self.channel.deinit(allocator);
+
     try self.calls.init(allocator, config.call_capacity);
     errdefer self.calls.deinit(allocator);
+
     try self.routing.init(allocator, local_record.node_id);
     errdefer self.routing.deinit(allocator);
+
     self.admission = try Admission.init(allocator);
     errdefer self.admission.deinit(allocator);
+
     self.lookup_candidates = try allocator.create(Lookup.Candidates);
     errdefer allocator.destroy(self.lookup_candidates);
+
     var votes: ?*AddressVotes = null;
     if (config.address_votes[0].enabled or config.address_votes[1].enabled) {
         const allocated = try allocator.create(AddressVotes);
@@ -565,12 +570,10 @@ fn dispatchResponse(
         .nodes => |nodes| blk: {
             var count: usize = 0;
             for (nodes.enrs) |raw| {
-                const node_id = enr.Record.unverifiedNodeId(raw) catch continue;
-                // Only verified records enter `scratch.node_ids[0..count]`: an invalid record must
-                // not suppress a later valid record claiming the same identity.
-                if (!self.calls.wantsNode(handle, &node_id, scratch.node_ids[0..count])) continue;
-                scratch.node_records[count] = enr.Record.init(raw) catch continue;
-                scratch.node_ids[count] = node_id;
+                const parsed = enr.Record.init(raw) catch continue;
+                if (!self.calls.wantsNode(handle, &parsed.node_id, scratch.node_ids[0..count])) continue;
+                scratch.node_records[count] = parsed;
+                scratch.node_ids[count] = parsed.node_id;
                 scratch.message_decode.enrs[count] = raw;
                 count += 1;
             }

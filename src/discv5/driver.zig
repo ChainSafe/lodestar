@@ -1,3 +1,6 @@
+//! Standalone `std.Io` runner for `Transport`. Handles monotonic clock reads and waiting up to
+//! the next engine deadline before calling `Transport.advance`, for callers that do not drive
+//! `Transport` from their own event loop.
 const std = @import("std");
 const Transport = @import("Transport.zig");
 

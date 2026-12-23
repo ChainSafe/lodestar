@@ -1,6 +1,9 @@
-//! Learns our external address from the endpoint that PONGs mirror back. Each node and each IPv4
-//! /24 or IPv6 /48 holds one live vote, and its newest PONG replaces its older vote. Neither proves
-//! operator independence. The caller decides which PONGs vote.
+//! Per-family (IPv4 and IPv6) fixed-capacity vote tables that infer our external IP and UDP port
+//! from the endpoints peers echo back in PONG replies.
+//!
+//! Each table holds up to 200 live votes (5-minute lifetime, one vote per node ID and routed
+//! subnet: IPv4 /24 or IPv6 /48) and reports the clear leader once it reaches `quorum`. The
+//! caller decides which PONGs may vote.
 const std = @import("std");
 const types = @import("types.zig");
 const message = @import("wire/message.zig");

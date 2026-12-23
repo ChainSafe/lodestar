@@ -1,5 +1,5 @@
-//! The reply to one inbound request, staged for sending. NODES fragments are cut by encoded
-//! size, so up to sixteen records go out in as few packets as fit.
+//! Fixed-size, zero-allocation staging buffer for the reply to one inbound request
+//! (`PONG`, `TALKRESP`, or multi-packet `NODES`), reused across replies.
 
 const std = @import("std");
 const enr = @import("identity/enr.zig");
@@ -40,7 +40,8 @@ pub fn packetCount(self: *const OutboundResponse) u8 {
     };
 }
 
-/// The returned NODES message borrows `raw` for its record slices.
+/// Builds the message for packet `index`. For `.nodes`, the returned `enrs` slice points into
+/// `raw`, and its elements point into `self`.
 pub fn packetAt(self: *const OutboundResponse, index: u8, raw: *RawRecords) message.Message {
     std.debug.assert(index < self.packetCount());
     return switch (self.body) {
@@ -83,7 +84,9 @@ pub fn prepareTalkResponse(self: *OutboundResponse, peer: types.Endpoint, reques
     self.body = .{ .talk_response = request_id };
 }
 
-/// Cuts `records[0..record_count]` into packets. The caller fills `records` in place first.
+/// Packs `records[0..record_count]` into `boundaries` by encoded byte length so `packetCount`
+/// (the `total` field required in every `NODES` packet) is known before encoding packet 0.
+/// The caller fills `records` in place first.
 pub fn prepareNodes(
     self: *OutboundResponse,
     peer: types.Endpoint,
