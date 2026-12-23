@@ -1,3 +1,4 @@
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {fromHex as b} from "@lodestar/utils";
 import {chainConfig as mainnet} from "../configs/mainnet.js";
 import {ChainConfig} from "../types.js";
@@ -71,6 +72,9 @@ const baseChainConfig: ChainConfig = {
 // values.env GENESIS_INTERVAL
 const RESET_INTERVAL_SECONDS = 2419200;
 
+// EIP-8560 activates at the same time as on mainnet, January 7, 2027, 06:27:35am UTC
+const ATTESTER_SLASHINGS_DISABLED_TIME = 1799303255;
+
 /**
  * Resolve the ephemery config for the iteration active at `nowMs`, in whole seconds so
  * every process within an iteration agrees (#10160). values.env publishes the next
@@ -80,11 +84,19 @@ export function getEphemeryChainConfig(nowMs: number = Date.now()): ChainConfig 
   const nowSeconds = Math.floor(nowMs / 1000);
   const iterations = Math.floor((nowSeconds - baseChainConfig.MIN_GENESIS_TIME) / RESET_INTERVAL_SECONDS);
 
+  const minGenesisTime = baseChainConfig.MIN_GENESIS_TIME + iterations * RESET_INTERVAL_SECONDS;
+  const genesisTime = minGenesisTime + baseChainConfig.GENESIS_DELAY;
+  const epochSeconds = (baseChainConfig.SLOT_DURATION_MS / 1000) * SLOTS_PER_EPOCH;
+
   return {
     ...baseChainConfig,
-    MIN_GENESIS_TIME: baseChainConfig.MIN_GENESIS_TIME + iterations * RESET_INTERVAL_SECONDS,
+    MIN_GENESIS_TIME: minGenesisTime,
     DEPOSIT_CHAIN_ID: baseChainConfig.DEPOSIT_CHAIN_ID + iterations,
     DEPOSIT_NETWORK_ID: baseChainConfig.DEPOSIT_NETWORK_ID + iterations,
+    ATTESTER_SLASHINGS_DISABLED_EPOCH: Math.max(
+      0,
+      Math.ceil((ATTESTER_SLASHINGS_DISABLED_TIME - genesisTime) / epochSeconds)
+    ),
   };
 }
 

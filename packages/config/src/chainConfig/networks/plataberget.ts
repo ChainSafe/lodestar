@@ -48,6 +48,8 @@ export const platabergetChainConfig: ChainConfig = {
   // Heze
   HEZE_FORK_VERSION: b("0x90000000"),
   HEZE_FORK_EPOCH: Infinity,
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: 33024, // January 7, 2027, 06:33:36am UTC
 
   // Deposit contract
   // ---------------------------------------------------------------
