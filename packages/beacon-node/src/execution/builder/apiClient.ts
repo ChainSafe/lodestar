@@ -149,10 +149,7 @@ export class BuilderApiClient {
     const bids: BuilderApiBid[] = [];
     await Promise.all(
       requests.map(async ({url, entry}) => {
-        let timeoutMs = this.bidDeadline;
-
         if (this.bidStreams !== null) {
-          const startedMs = Date.now();
           const context = {slot, parentHash, parentRoot, proposerPubkey};
           const result = await this.bidStreams.takeBid(context, url, entry.auth.message.data);
           if (typeof result !== "string") {
@@ -163,9 +160,7 @@ export class BuilderApiClient {
             return;
           }
 
-          // Only the rest of the bid deadline is left if the stream failed while waiting for it
-          timeoutMs -= Date.now() - startedMs;
-          if (result === "no_bid" || timeoutMs <= 0) {
+          if (result === "no_bid") {
             this.metrics?.builderApi.bidStreamNoBid.inc();
             this.logger?.debug("No bid received on builder bid stream", {slot, builder: toPrintableUrl(url)});
             return;
@@ -185,10 +180,10 @@ export class BuilderApiClient {
               proposerPubkey,
               requestAuth: entry.auth,
               dateMilliseconds: Date.now(),
-              timeoutMs,
+              timeoutMs: this.bidDeadline,
             },
             // Event loop lag must not discard bids that arrived in time
-            {timeoutMs: timeoutMs + BUILDER_BID_LAG_BUFFER_MS}
+            {timeoutMs: this.bidDeadline + BUILDER_BID_LAG_BUFFER_MS}
           );
           const signedBid = res.value();
           if (signedBid === undefined) {

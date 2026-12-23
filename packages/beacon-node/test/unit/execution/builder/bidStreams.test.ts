@@ -213,8 +213,6 @@ describe("execution/builder/bidStreams", () => {
       ws.send(getBidMessage(getBid(200, {slot: slot + 1})));
       ws.send(getBidMessage(getBid(200, {parentBlockHash: Buffer.alloc(32, 1)})));
       ws.send(getBidMessage(getBid(200, {parentBlockRoot: Buffer.alloc(32, 1)})));
-      ws.send(getBidMessage(getBid(200, {blockHash: parentHash})));
-      ws.send(getBidMessage(getBid(200, {blobKzgCommitments: Array.from({length: 100}, () => Buffer.alloc(48))})));
       ws.close();
     });
     const {getBidValues, openStreams} = await getClient(url);
@@ -225,15 +223,14 @@ describe("execution/builder/bidStreams", () => {
 
   // The time is not advanced, block production does not have to wait for the end of the auction
   const maxMessages = 1024;
-  it.each<{id: string; onStream: (ws: WebSocket) => void; bids: number[]; httpRequests: number}>([
-    {id: "builder closes without a bid", onStream: (ws) => ws.close(), bids: [], httpRequests: 0},
-    {id: "builder goes away without a bid", onStream: (ws) => ws.close(1001), bids: [httpBidValue], httpRequests: 1},
-    {id: "connection drops without a bid", onStream: (ws) => ws.terminate(), bids: [httpBidValue], httpRequests: 1},
+  it.each<{id: string; onStream: (ws: WebSocket) => void; bids: number[]}>([
+    {id: "builder closes without a bid", onStream: (ws) => ws.close(), bids: []},
+    {id: "builder goes away without a bid", onStream: (ws) => ws.close(1001), bids: []},
+    {id: "connection drops without a bid", onStream: (ws) => ws.terminate(), bids: []},
     {
       id: "connection drops after a bid",
       onStream: (ws) => ws.send(getBidMessage(getBid(100)), () => ws.terminate()),
       bids: [100],
-      httpRequests: 0,
     },
     {
       id: "message is too large",
@@ -243,13 +240,6 @@ describe("execution/builder/bidStreams", () => {
         ws.send(getBidMessage(getBid(200)));
       },
       bids: [100],
-      httpRequests: 0,
-    },
-    {
-      id: "message is too large without a bid",
-      onStream: (ws) => ws.send(Buffer.alloc(64 * 1024 + 1)),
-      bids: [httpBidValue],
-      httpRequests: 1,
     },
     {
       id: "message has too many fragments",
@@ -258,7 +248,6 @@ describe("execution/builder/bidStreams", () => {
         for (let i = 0; i < 100; i++) ws.send(Buffer.alloc(0), {fin: false});
       },
       bids: [100],
-      httpRequests: 0,
     },
     {
       id: "too many messages are received",
@@ -266,9 +255,8 @@ describe("execution/builder/bidStreams", () => {
         for (let i = 1; i <= maxMessages + 1; i++) ws.send(getBidMessage(getBid(i)));
       },
       bids: [maxMessages],
-      httpRequests: 0,
     },
-  ])("stream ends if $id", async ({onStream, bids, httpRequests}) => {
+  ])("stream ends if $id", async ({onStream, bids}) => {
     const onClose = vi.fn();
     const url = await startBuilder((ws) => {
       ws.on("close", onClose);
@@ -278,7 +266,7 @@ describe("execution/builder/bidStreams", () => {
 
     await openStreams();
     expect(await getBidValues()).toEqual(bids);
-    expect(getExecutionPayloadBid).toHaveBeenCalledTimes(httpRequests);
+    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
     await waitFor(() => onClose.mock.calls.length === 1);
   });
 

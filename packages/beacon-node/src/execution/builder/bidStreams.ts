@@ -2,7 +2,6 @@ import WebSocket from "ws";
 import {ChainForkConfig} from "@lodestar/config";
 import {Logger} from "@lodestar/logger";
 import {ForkName, MAX_BUILDER_ENTRIES} from "@lodestar/params";
-import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {BLSPubkey, Root, Slot, gloas, ssz} from "@lodestar/types";
 import {byteArrayEquals, isErrorAborted, sleep, toHex, toPrintableUrl, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
@@ -35,18 +34,12 @@ export type BidStreamHandshakeOutcome =
   | "unavailable"
   | "connect_error";
 
-type InvalidMessageReason =
-  | "text"
-  | "unknown_type"
-  | "wrong_fork"
-  | "decode_failed"
-  | "context_mismatch"
-  | "invalid_bid";
+type InvalidMessageReason = "text" | "unknown_type" | "wrong_fork" | "decode_failed" | "context_mismatch";
 
 export type BidStreamMessageOutcome = "valid" | InvalidMessageReason;
 
 /** Reasons to request the bid over HTTP instead */
-export type BidStreamFallbackReason = "no_stream" | "context_mismatch" | "not_connected" | "stream_error";
+export type BidStreamFallbackReason = "no_stream" | "context_mismatch" | "not_connected";
 
 export type BidStreamContext = {
   slot: Slot;
@@ -149,7 +142,8 @@ export class BuilderBidStreams {
   }
 
   /**
-   * Latest bid streamed by a builder, waits until the auction ends if the stream is connected.
+   * Latest bid streamed by a builder, waits until the auction ends if the stream is connected. Same as in
+   * Commit-Boost, the bid must not be requested over HTTP if the stream ended without one.
    * The builder is forgotten to not reopen the stream if the next slot is prepared again.
    */
   async takeBid(
@@ -196,7 +190,6 @@ class BidStream {
   private readonly finished: Promise<void>;
   private readonly logCtx: {slot: Slot; builder: string};
   private connected = false;
-  private failed = false;
   private latestBid: StreamedBid | null = null;
 
   constructor(
@@ -222,7 +215,7 @@ class BidStream {
       return "not_connected";
     }
     await this.finished;
-    return this.latestBid ?? (this.failed ? "stream_error" : "no_bid");
+    return this.latestBid ?? "no_bid";
   }
 
   private async run(): Promise<void> {
@@ -317,7 +310,7 @@ class BidStream {
       ws.on("ping", onMessage);
       ws.on("pong", onMessage);
       ws.on("message", (data: Buffer, isBinary) => {
-        const result = isBinary ? parseBidMessage(data, opts, this.modules.config) : "text";
+        const result = isBinary ? parseBidMessage(data, opts) : "text";
         if (typeof result === "string") {
           metrics?.builderApi.bidStreamFrames.inc({outcome: result});
           logger?.debug("Ignoring invalid message on builder bid stream", {...this.logCtx, reason: result});
@@ -329,9 +322,7 @@ class BidStream {
       });
 
       ws.on("error", (e) => {
-        if (this.connected) {
-          this.failed = true;
-        } else {
+        if (!this.connected) {
           metrics?.builderApi.bidStreamHandshakes.inc({outcome: "connect_error"});
         }
         logger?.debug("Builder bid stream error", {...this.logCtx, connected: this.connected}, e);
@@ -339,8 +330,6 @@ class BidStream {
       });
 
       ws.on("close", (code) => {
-        // A builder without a bid closes normally, there is no need to request it again
-        this.failed = code !== 1000 && code !== 1005;
         logger?.debug("Builder closed bid stream", {...this.logCtx, code});
         end();
       });
@@ -368,14 +357,10 @@ function getHandshakeOutcome(statusCode: number): BidStreamHandshakeOutcome {
   return "refused";
 }
 
-/**
- * Only checks what is required to not replace a usable bid with one that can never be included,
- * the bid used for block production is fully validated like any other bid.
- */
+/** Same checks as Commit-Boost, block production fully validates the latest bid like any other bid */
 function parseBidMessage(
   data: Buffer,
-  {slot, parentHash, parentRoot}: BidStreamContext,
-  config: ChainForkConfig
+  {slot, parentHash, parentRoot}: BidStreamContext
 ): gloas.SignedExecutionPayloadBid | InvalidMessageReason {
   if (data[0] !== BID_MESSAGE_TYPE) return "unknown_type";
   if (data[1] !== GLOAS_FORK_BYTE) return "wrong_fork";
@@ -396,12 +381,6 @@ function parseBidMessage(
     !byteArrayEquals(bid.parentBlockRoot, parentRoot)
   ) {
     return "context_mismatch";
-  }
-  if (
-    byteArrayEquals(bid.blockHash, bid.parentBlockHash) ||
-    bid.blobKzgCommitments.length > config.getMaxBlobsPerBlock(computeEpochAtSlot(slot))
-  ) {
-    return "invalid_bid";
   }
   return signedBid;
 }
