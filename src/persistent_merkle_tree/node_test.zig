@@ -1296,7 +1296,7 @@ test "getRootParallel should match getRoot across batches and shared lazy leaves
     const allocator = std.testing.allocator;
     const depth: Depth = 13;
     // More lazy leaves than one batch holds, so the walk hashes several batches.
-    const leaf_count = Node.Id.lazy_chunked_leaves_per_batch + 5;
+    const leaf_count = Node.Id.lazy_leaves_per_batch + 5;
     var pool = try Node.Pool.init(.{
         .page_allocator = allocator,
         .allocator = allocator,
