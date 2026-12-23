@@ -94,6 +94,7 @@ export class BuilderCircuitBreaker {
   private readonly bans = new Map<BuilderIndex, BuilderBan>();
   /** Offending block roots and their slots, a block is only charged once */
   private readonly chargedRoots = new Map<RootHex, Slot>();
+  private lastCountedCheck: {blockRoot: RootHex; result: PayloadCheckResult} | null = null;
 
   constructor(
     opts: BuilderCircuitBreakerOpts,
@@ -183,8 +184,7 @@ export class BuilderCircuitBreaker {
     }
     this.prune(clockSlot);
 
-    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, seenBlockProposers, opPool, logger, metrics} =
-      this.modules;
+    const {config, clock, forkChoice, seenPayloadEnvelopeInputCache, seenBlockProposers, opPool, logger} = this.modules;
     if (forkChoice.getTime() !== clockSlot) {
       return;
     }
@@ -196,7 +196,7 @@ export class BuilderCircuitBreaker {
     }
     const payloadInput = seenPayloadEnvelopeInputCache.get(block.blockRoot);
     if (payloadInput === undefined) {
-      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.noPayloadInput});
+      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.noPayloadInput);
       logger.debug("Builder not checked, payload input of block is not cached", {slot, blockRoot: block.blockRoot});
       return;
     }
@@ -224,7 +224,7 @@ export class BuilderCircuitBreaker {
         if (ban !== undefined && slot > ban.lastOffenseSlot && forkChoice.hasPayloadHexUnsafe(block.blockRoot)) {
           ban.offenses = 0;
         }
-        metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.delivered});
+        this.countPayloadCheck(block.blockRoot, PayloadCheckResult.delivered);
         logger.debug("Builder delivered payload on time", {...logCtx, seenSec});
         return;
       }
@@ -239,12 +239,12 @@ export class BuilderCircuitBreaker {
       seenBlockProposers.isEquivocating(slot, block.proposerIndex) ||
       opPool.hasSeenProposerSlashing(block.proposerIndex)
     ) {
-      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.lateBlock});
+      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.lateBlock);
       logger.debug("Builder not charged for missing payload, block was late", logCtx);
       return;
     }
     if (ptcQuorum?.payloadPresent !== false && !dataWithheld) {
-      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.ptcNotAbsent});
+      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.ptcNotAbsent);
       logger.debug(
         "Builder not charged, no PTC majority voted its payload absent or its blob data unavailable",
         logCtx
@@ -254,7 +254,7 @@ export class BuilderCircuitBreaker {
     const {attestationScore} = forkChoice.getAncestor(block.blockRoot, slot);
     const quorum = this.getBuilderPaymentQuorum();
     if (attestationScore < quorum) {
-      metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.belowQuorum});
+      this.countPayloadCheck(block.blockRoot, PayloadCheckResult.belowQuorum);
       logger.debug("Builder not charged for missing payload, block below payment quorum", {
         ...logCtx,
         attestationScore,
@@ -263,10 +263,19 @@ export class BuilderCircuitBreaker {
       return;
     }
 
-    metrics?.builderCircuitBreaker.payloadChecks.inc({result: PayloadCheckResult.charged});
+    this.countPayloadCheck(block.blockRoot, PayloadCheckResult.charged);
     const reason =
       ptcQuorum?.payloadPresent === false ? BuilderBanReason.missedReveal : BuilderBanReason.blobDataUnavailable;
     this.banBuilder(builderIndex, slot, block.blockRoot, reason, {attestationScore, quorum});
+  }
+
+  /** A block is checked again after producing a block in the same slot, only count it twice if the result changed */
+  private countPayloadCheck(blockRoot: RootHex, result: PayloadCheckResult): void {
+    if (this.lastCountedCheck?.blockRoot === blockRoot && this.lastCountedCheck.result === result) {
+      return;
+    }
+    this.lastCountedCheck = {blockRoot, result};
+    this.modules.metrics?.builderCircuitBreaker.payloadChecks.inc({result});
   }
 
   /**

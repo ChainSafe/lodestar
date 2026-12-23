@@ -305,6 +305,20 @@ describe("BuilderCircuitBreaker builder bans", () => {
     });
   }
 
+  it("counts a block that is checked again in the same slot only if the result changed", () => {
+    scenario.ptcQuorum = null;
+    const {breaker, payloadChecks} = setup();
+    breaker.updateBans(clockSlot);
+    breaker.updateBans(clockSlot);
+    expect(payloadChecks).toHaveBeenCalledExactlyOnceWith({result: PayloadCheckResult.ptcNotAbsent});
+
+    // The block of the current slot included the missing PTC votes
+    scenario.ptcQuorum = {payloadPresent: false, blobDataAvailable: false};
+    breaker.updateBans(clockSlot);
+    expect(payloadChecks).toHaveBeenCalledTimes(2);
+    expect(payloadChecks).toHaveBeenLastCalledWith({result: PayloadCheckResult.charged});
+  });
+
   for (const source of [PayloadEnvelopeInputSource.gossip, PayloadEnvelopeInputSource.byRoot]) {
     it(`bans the builder of an envelope received via ${source} after payload due`, () => {
       scenario.envelope = {source, seenSec: payloadDueSec};
