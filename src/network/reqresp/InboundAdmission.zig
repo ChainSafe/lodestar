@@ -160,10 +160,12 @@ pub fn accept(self: *InboundAdmission, owner: *ReqResp, engine: *Engine, stream:
     if (ready.leftover.len > slot.receive.read.len) return error.InvalidHandoff;
     const request_sink = slot.receive.sink;
     assert(request_sink.len >= bounds.request_max);
-    // A responder rate-limits by withholding its response, never by closing the stream, so a
-    // request past the starts limiter waits in `.ready` for its start. One arriving behind a
-    // request still owed its start waits too, uncharged, so it cannot take the refill that one
-    // awaits. A connection retains its original accounting key even when its QUIC path changes.
+    // A responder rate-limits by withholding its response instead of answering with an error,
+    // so a request past the starts limiter waits in `.ready` for its start. The wait is bounded:
+    // after `Options.quota_timeout_ms` the request fails with `quota_timeout` and its stream is
+    // closed. One arriving behind a request still owed its start waits too, uncharged, so it
+    // cannot take the refill that one awaits. A connection retains its original accounting key
+    // even when its QUIC path changes.
     const source = self.sourceRow(stream.conn);
     const start_due: ?u64 = if (self.startsPending(owner.inbound, stream.conn))
         limiter.startAt(source, now.millis())
@@ -191,14 +193,15 @@ fn availableInbound(owner: *ReqResp, conn: Handle, which: Protocol) ?u16 {
 pub fn settle(self: *InboundAdmission, slots: []Server, index: u16) void {
     const slot = &slots[index];
     const conn = index / self.slots_per_connection;
-    const bit = @as(u64, 1) << @intCast(index % self.slots_per_connection);
+    const local = index % self.slots_per_connection;
     const cursor = &self.connection_cursors[conn];
     const waiting = slot.request.running() and slot.state == .ready;
-    if (waiting and cursor.ready_mask & bit == 0 and slot.admission.wait == .none) self.pending = true;
-    if (waiting) cursor.ready_mask |= bit else cursor.ready_mask &= ~bit;
+    if (waiting and !cursor.ready_mask.isSet(local) and slot.admission.wait == .none) self.pending = true;
+    cursor.ready_mask.setValue(local, waiting);
     const linked = cursor.ready_link.linked;
-    if (cursor.ready_mask != 0 and !linked) self.ready.append(self.connection_cursors, conn);
-    if (cursor.ready_mask == 0 and linked) self.ready.remove(self.connection_cursors, conn);
+    const any_ready = cursor.ready_mask.count() != 0;
+    if (any_ready and !linked) self.ready.append(self.connection_cursors, conn);
+    if (!any_ready and linked) self.ready.remove(self.connection_cursors, conn);
 }
 
 /// One admission attempt per connection. A connection that was
@@ -223,7 +226,7 @@ pub fn promoteReady(self: *InboundAdmission, owner: *ReqResp, now: Now) void {
         if (self.promoteConnection(owner, conn, now)) {
             promoted += 1;
             // The connection's other `.ready` slots wait for the next round.
-            if (cursor.ready_mask != 0) {
+            if (cursor.ready_mask.count() != 0) {
                 self.pending = true;
                 list.remove(self.connection_cursors, conn);
                 list.append(self.connection_cursors, conn);
@@ -240,7 +243,7 @@ fn promoteConnection(self: *InboundAdmission, owner: *ReqResp, conn: u16, now: N
     const start = cursor.admission;
     for (0..self.slots_per_connection) |offset| {
         const local: u8 = @intCast((start + offset) % self.slots_per_connection);
-        if (cursor.ready_mask & (@as(u64, 1) << @intCast(local)) == 0) continue;
+        if (!cursor.ready_mask.isSet(local)) continue;
         const index: u16 = @intCast(first + local);
         owner.visits +|= 1;
         const result = self.promote(owner, index, now);
@@ -329,11 +332,9 @@ fn startQueued(self: *const InboundAdmission, slots: []const Server, index: u16)
         const held = cursor.source orelse continue;
         if (held.row != source) continue;
         const first = connection * self.slots_per_connection;
-        var mask = cursor.ready_mask;
-        for (0..self.slots_per_connection) |_| {
-            if (mask == 0) break;
-            const other = first + @ctz(mask);
-            mask &= mask - 1;
+        var ready = cursor.ready_mask.iterator(.{});
+        while (ready.next()) |local| {
+            const other = first + local;
             const waiter = &slots[other];
             if (other == index or !waiter.admission.start_pending) continue;
             if (waiter.request.started_ms < slot.request.started_ms) return true;
@@ -356,10 +357,9 @@ pub fn chargeRejected(self: *InboundAdmission, owner: *ReqResp, slot: *const Ser
 }
 
 pub fn checkSlot(self: *const InboundAdmission, slot: *const Server, index: u16) void {
-    const bit = @as(u64, 1) << @intCast(index % self.slots_per_connection);
     const waiting = slot.request.running() and slot.state == .ready;
     const cursor = &self.connection_cursors[index / self.slots_per_connection];
-    assert((cursor.ready_mask & bit != 0) == waiting);
+    assert(cursor.ready_mask.isSet(index % self.slots_per_connection) == waiting);
     if (waiting) assert(cursor.ready_link.linked);
     if (waiting and slot.admission.wait == .none) assert(self.pending);
 }
@@ -368,7 +368,7 @@ pub fn checkSlot(self: *const InboundAdmission, slot: *const Server, index: u16)
 const ConnectionCursor = struct {
     source: ?struct { row: u16, generation: u32 } = null,
     admission: u8 = 0,
-    ready_mask: u64 = 0,
+    ready_mask: std.bit_set.Integer(64) = .empty,
     ready_link: index_list.Link = .{},
 };
 

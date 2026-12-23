@@ -1,6 +1,7 @@
 const std = @import("std");
 const pb = @import("../wire/protobuf.zig");
 const keys = @import("../wire/keys.zig");
+const varint = @import("../wire/varint.zig");
 const PeerId = @import("../wire/peer_id.zig").PeerId;
 const Protocol = @import("../protocol.zig").Protocol;
 const Set = @import("../capabilities.zig").Set;
@@ -122,7 +123,6 @@ const Merge = struct {
         while (!reader.atEnd()) {
             try self.visit(&fields);
             const tag = try reader.tag();
-            if (tag.field == 0) return error.InvalidField;
             if (tag.field == 3) {
                 if (self.protocols == 64) return error.OccurrenceLimit;
                 self.protocols += 1;
@@ -133,7 +133,7 @@ const Merge = struct {
             }
             const value = try reader.lenDelimited();
             switch (tag.field) {
-                1 => try self.publicKey(value, &fields),
+                1 => try self.publicKey(value),
                 // Address hints are not retained; frame and field budgets bound skipping them.
                 2, 4 => if (value.len > 1024) {
                     return error.StringLimit;
@@ -150,33 +150,10 @@ const Merge = struct {
         }
     }
 
-    fn publicKey(self: *Merge, bytes: []const u8, frame_fields: *usize) Error!void {
-        if (bytes.len > 256) return error.InvalidKey;
-        var reader = pb.Reader.init(bytes);
-        var key_type: ?u64 = null;
-        var data: ?[]const u8 = null;
-        for (0..16) |_| {
-            if (reader.atEnd()) break;
-            try self.visit(frame_fields);
-            const tag = try reader.tag();
-            if (tag.field == 0) return error.InvalidField;
-            switch (tag.field) {
-                1 => if (tag.wire == pb.wire_varint) {
-                    key_type = try reader.varint();
-                } else try reader.skip(tag.wire),
-                2 => if (tag.wire == pb.wire_len) {
-                    data = try reader.lenDelimited();
-                } else try reader.skip(tag.wire),
-                else => try reader.skip(tag.wire),
-            }
-        }
-        if (!reader.atEnd()) return error.FieldLimit;
-        if (key_type != 2) return error.InvalidKey;
-        const raw = data orelse return error.InvalidKey;
-        if (raw.len != 33 and raw.len != 65) return error.InvalidKey;
-        const point = std.crypto.sign.ecdsa.EcdsaSecp256k1Sha256.PublicKey.fromSec1(raw) catch return error.InvalidKey;
-        const canonical: keys.PublicKey = .{ .bytes = point.toCompressedSec1() };
-        const peer = PeerId.fromPublicKey(&canonical);
+    /// The key must be the deterministic protobuf encoding the libp2p peer id spec requires.
+    fn publicKey(self: *Merge, bytes: []const u8) Error!void {
+        const key = keys.PublicKey.decodeProtobuf(bytes) catch return error.InvalidKey;
+        const peer = PeerId.fromPublicKey(&key);
         if (!self.expected.eql(&peer)) return error.IdentityMismatch;
     }
 };
@@ -184,7 +161,7 @@ const Merge = struct {
 pub const Decoder = struct {
     frame: [frame_max]u8 = undefined,
     merge: Merge,
-    prefix_value: u64 = 0,
+    prefix: [varint.length_max]u8 = undefined,
     prefix_len: u4 = 0,
     body_len: ?usize = null,
     filled: usize = 0,
@@ -205,15 +182,16 @@ pub const Decoder = struct {
         while (pos < bytes.len) {
             if (self.body_len == null) {
                 if (self.frames == frames_max) return error.FrameLimit;
-                const byte = bytes[pos];
-                pos += 1;
-                if (self.prefix_len == 9 and byte > 1) return error.Overflow;
-                self.prefix_value |= @as(u64, byte & 0x7f) << @as(u6, @intCast(@as(u8, self.prefix_len) * 7));
+                self.prefix[self.prefix_len] = bytes[pos];
                 self.prefix_len += 1;
-                if (byte & 0x80 != 0) continue;
-                if (self.prefix_value > frame_max or self.prefix_value > aggregate_max - self.aggregate) return error.FrameLimit;
-                self.body_len = @intCast(self.prefix_value);
-                self.aggregate += @intCast(self.prefix_value);
+                pos += 1;
+                const prefix = varint.decode(self.prefix[0..self.prefix_len]) catch |err| switch (err) {
+                    error.Truncated => continue,
+                    error.Overflow => return error.Overflow,
+                };
+                if (prefix.value > frame_max or prefix.value > aggregate_max - self.aggregate) return error.FrameLimit;
+                self.body_len = @intCast(prefix.value);
+                self.aggregate += @intCast(prefix.value);
             }
             const len = self.body_len.?;
             const count = @min(len - self.filled, bytes.len - pos);
@@ -226,7 +204,6 @@ pub const Decoder = struct {
                 self.body_len = null;
                 self.filled = 0;
                 self.prefix_len = 0;
-                self.prefix_value = 0;
             }
         }
         if (fin) {
@@ -236,7 +213,7 @@ pub const Decoder = struct {
     }
 
     pub fn result(self: *const Decoder) ?Metadata {
-        return if (self.finished and !self.failed) self.merge.metadata else null;
+        return if (self.finished) self.merge.metadata else null;
     }
 };
 

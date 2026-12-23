@@ -1,7 +1,6 @@
 const std = @import("std");
 const config = @import("config");
 const codec = @import("codec.zig");
-const constants = @import("constants.zig");
 const ReqResp = @import("ReqResp.zig");
 const RequestIO = @import("RequestIO.zig");
 const Engine = @import("../quic/Engine.zig");
@@ -190,7 +189,6 @@ fn completeChunk(
     if (request.io.decoder.isError()) {
         const message_len: u16 = @intCast(@min(payload.len, codec.error_message_max));
         @memcpy(request.inline_bytes[0..message_len], payload[0..message_len]);
-        request.error_len = message_len;
         const code = request.io.decoder.result();
         const reason = Failure{ .peer_error = .{ .code = code, .message_len = message_len } };
         slot.fail(owner, engine, router, index, reason, now);

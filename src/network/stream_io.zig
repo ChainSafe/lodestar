@@ -59,14 +59,9 @@ pub fn Inbox(comptime capacity: usize) type {
             return self.buffer[0..self.len];
         }
 
-        pub fn free(self: *const Self) usize {
+        pub fn fill(self: *Self, engine: *Engine, stream: StreamHandle) (StreamError || error{Overflow})!types.Read {
             assert(self.len <= capacity);
-            return capacity - self.len;
-        }
-
-        pub fn fill(self: *Self, engine: *Engine, stream: StreamHandle) StreamError!types.Read {
-            assert(self.len <= capacity);
-            if (self.len == capacity) return .{ .len = 0, .fin = false };
+            if (self.len == capacity) return error.Overflow;
             const read = try engine.read(stream, self.buffer[self.len..]);
             assert(read.len <= capacity - self.len);
             self.len += read.len;
@@ -83,8 +78,8 @@ pub fn Inbox(comptime capacity: usize) type {
         pub fn drop(self: *Self, count: usize) void {
             assert(count <= self.len);
             const kept = self.len - count;
-            std.mem.copyForwards(u8, self.buffer[0..kept], self.buffer[count..self.len]);
-            self.len -= count;
+            @memmove(self.buffer[0..kept], self.buffer[count..self.len]);
+            self.len = kept;
             assert(self.len <= capacity);
         }
     };

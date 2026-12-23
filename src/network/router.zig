@@ -17,12 +17,12 @@ pub const Router = struct {
     /// ReleaseSafe does not fill it every turn.
     raw_outcomes: [outcomes_per_pump]Negotiator.Outcome = undefined,
 
-    pub const Kind = @import("protocol.zig").Kind;
     pub const Protocol = @import("protocol.zig").Protocol;
     pub const outcomes_per_pump: usize = 16;
 
-    /// Leftover bytes remain borrowed until the next router pump. The selected
-    /// handler must copy or consume them synchronously, including a coalesced FIN.
+    /// The borrow of `leftover` ends at `releaseOutcomes()` or the next `pump()`, whichever
+    /// comes first. Cancelling this stream also ends its borrow. The selected handler
+    /// must copy or consume the bytes synchronously and handle any coalesced FIN.
     /// For a listener, the selection reply is queued in QUIC but may not have been sent.
     pub const Selection = struct { protocol: Protocol, leftover: []const u8, fin: bool };
     pub const Outcome = struct {
@@ -56,10 +56,7 @@ pub const Router = struct {
     }
 
     pub fn init(allocator: std.mem.Allocator, options: Options) Error!Router {
-        try validateOptions(options);
-        var negotiator = try Negotiator.init(allocator, options.negotiation());
-        errdefer negotiator.deinit();
-        var router: Router = .{ .negotiator = negotiator };
+        var router: Router = .{ .negotiator = try Negotiator.init(allocator, options.negotiation()) };
         router.setCapabilities(initialCapabilities(options));
         return router;
     }
@@ -73,7 +70,9 @@ pub const Router = struct {
         return options.capabilities orelse .{ .receive = .{ .bits = .full }, .request = .{ .bits = .full } };
     }
 
-    /// Applies to unselected proposals; accepted streams retain their protocol.
+    /// New outbound negotiations and unselected inbound proposals use the new capabilities.
+    /// Outbound negotiations in progress keep their original candidate list, including
+    /// later proposals. Selected streams retain their protocol.
     pub fn setCapabilities(self: *Router, active: capability.Directional) void {
         self.active_capabilities = active;
         self.supported.clear();
@@ -182,19 +181,22 @@ pub const Router = struct {
                 std.log.scoped(.network_quic).debug("inbound_negotiation_failed connection={d}:{d} stream={d} reason={s}", .{ result.stream.conn.index, result.stream.conn.generation, result.stream.id, @tagName(result.result.failed) });
             }
             const selected: ?Protocol = if (result.protocol_index) |index| Protocol.fromIndex(index) else null;
-            if (result.result == .ready) if (engine.stream_capture) |capture| {
-                capture.selected(result.stream, selected.?, result.direction, result.result.ready.leftover);
-            };
             outcome.* = .{
                 .stream = result.stream,
                 .direction = result.direction,
                 .protocol = selected,
                 .result = switch (result.result) {
-                    .ready => |ready| .{ .ready = .{
-                        .protocol = selected.?,
-                        .leftover = ready.leftover,
-                        .fin = ready.fin,
-                    } },
+                    .ready => |ready| blk: {
+                        const protocol = selected.?;
+                        if (engine.stream_capture) |capture| {
+                            capture.selected(result.stream, protocol, result.direction, ready.leftover);
+                        }
+                        break :blk .{ .ready = .{
+                            .protocol = protocol,
+                            .leftover = ready.leftover,
+                            .fin = ready.fin,
+                        } };
+                    },
                     .rejected => .rejected,
                     .failed => |failure| .{ .failed = failure },
                 },

@@ -44,7 +44,7 @@ pub fn available(self: *const ServingPool, source: Source) ?u16 {
         if (entry.request != null and entry.source.eql(source)) occupied += 1;
     }
     if (occupied >= self.per_source_max) return null;
-    for (self.entries, 0..) |*entry, index| if (entry.request == null and entry.generation != std.math.maxInt(u64)) return @intCast(index);
+    for (self.entries, 0..) |*entry, index| if (entry.request == null) return @intCast(index);
     return null;
 }
 
@@ -67,7 +67,7 @@ pub fn retire(self: *ServingPool, index: u16) void {
 pub fn retain(self: *ServingPool, request: RequestHandle) ?Handle {
     for (self.entries, 0..) |*entry, index| if (entry.request) |handle| {
         if (!std.meta.eql(handle, request)) continue;
-        if (entry.retained or entry.retiring or entry.generation == std.math.maxInt(u64)) return null;
+        if (entry.retained or entry.retiring) return null;
         entry.generation += 1;
         entry.retained = true;
         return .{ .index = @intCast(index), .generation = entry.generation };

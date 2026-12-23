@@ -28,7 +28,6 @@ chunks: u32 = 0,
 chunks_max: u32 = 1,
 io: RequestIO = .{},
 inline_bytes: [codec.error_message_max]u8 = undefined,
-error_len: u16 = 0,
 failure_detail: []const u8 = "none",
 peer_fault: ?events.PeerFault.Kind = null,
 

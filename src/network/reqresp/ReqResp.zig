@@ -166,7 +166,7 @@ request_fork: config.ForkSeq,
 last_pump_ms: u64 = 0,
 protocol_counters: [Protocol.count]metrics.ProtocolCounters = @splat(.{}),
 outgoing_error_reasons: [metrics.error_reason_count]u64 = @splat(0),
-forks: BoundedArray(ForkEntry, 64) = .{},
+forks: BoundedArray(ForkEntry, options_mod.fork_table_max) = .{},
 
 /// Occupied request slots and their undelivered events, inbound slots by phase, and serving
 /// resources held or retiring.
@@ -400,7 +400,7 @@ pub fn request(
 
 pub fn negotiationResult(self: *ReqResp, router: *Router, engine: *Engine, outcome: Router.Outcome, now: Now) void {
     if (outcome.direction == .outbound) {
-        if (!self.negotiated(engine, router, outcome, now)) engine.closeStream(outcome.stream, 0);
+        if (!self.negotiated(engine, router, outcome, now)) engine.closeStream(outcome.stream, types.app_error_normal);
         return;
     }
     switch (outcome.result) {
@@ -415,7 +415,7 @@ pub fn negotiationResult(self: *ReqResp, router: *Router, engine: *Engine, outco
                 const response = codec.encodeChunk(constants.result_rate_limited, null, message, &wire) catch unreachable;
                 if (router.finishSelected(engine, outcome.stream, response, now)) return;
             }
-            engine.closeStream(outcome.stream, 0);
+            engine.closeStream(outcome.stream, types.app_error_normal);
         },
         else => {},
     }
@@ -729,7 +729,6 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
             failed.peer_fault = fault;
             if (failed.reason == .peer_error) {
                 const len = failed.reason.peer_error.message_len;
-                assert(len == record.error_len);
                 @memcpy(failed.message[0..len], record.inline_bytes[0..len]);
             }
         },
@@ -825,7 +824,7 @@ pub fn pump(self: *ReqResp, engine: *Engine, router: *Router, now: Now, events: 
 /// one retires its slot or moves its key into the future. A slot re-marked while serviced
 /// waits for the next pump, behind the slots marked before it.
 fn advance(self: *ReqResp, engine: *Engine, router: *Router, now: Now) bool {
-    assert(now.millis() >= self.last_pump_ms or self.last_pump_ms == 0);
+    assert(now.millis() >= self.last_pump_ms);
     self.last_pump_ms = now.millis();
     // The slots marked before this pump that are still on `ready`.
     var marked = self.ready.len;
