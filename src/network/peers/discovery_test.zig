@@ -412,6 +412,8 @@ test "peer discovery clears an active foreground walk when demand ends and can r
             }
         }
         try std.testing.expect(confirmed);
+        // A due revalidation PING would keep the only seed busy, leaving the restarted walk idle.
+        for (&a.transport.engine.revalidation.schedules) |*schedule| schedule.due_ms = std.math.maxInt(u64);
         try controller.request(.{});
         network.now_ms = 2_000;
         try controller.request(.{ .attnets = .{1} ++ @as([7]u8, @splat(0)) });
@@ -728,7 +730,8 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
                 .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 },
                 .ip4 = .{ 127, 0, 0, 1 },
                 .udp = b.transport.sockets.localAddress().port(),
-                .ip6 = @as([15]u8, @splat(0)) ++ .{1},
+                // A loopback source may relay IPv6 loopback, but never IPv6 link-local.
+                .ip6 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1},
                 .quic6 = 9003,
             }, &context);
             try b.transport.engine.channel.updateLocalRecord(&dual);
@@ -819,8 +822,11 @@ test "peer discovery foreground retains authenticated IPv6 source over alternate
             const tick = d.driver.monotonicMilliseconds(io);
             const result = try support.advance(controller, io, tick, &output);
             if (result.failure) |failure| return failure.cause;
-            try std.testing.expectEqual(@as(usize, 0), result.candidates);
-            if (rejectionCount(controller) > 0) {
+            // A loopback source may relay a private or loopback address of either family.
+            if (result.candidates > 0) {
+                try std.testing.expectEqual(@as(u8, 1), output[0].address_count);
+                try std.testing.expectEqualDeep(types.Address{ .ip4 = .{ .octets = alternate, .port = 9001 } }, output[0].addresses[0]);
+                try std.testing.expectEqual(@as(usize, 0), rejectionCount(controller));
                 completed = true;
                 break;
             }
