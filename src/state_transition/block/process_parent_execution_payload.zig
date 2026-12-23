@@ -189,12 +189,12 @@ pub fn applyParentExecutionPayload(
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
         errdefer Diagnostics.fallback(diag, "operation=withdrawals index={d} parent_slot={d}", .{ i, parent_slot });
-        try processWithdrawalRequest(fork, io, config, epoch_cache, state, pq_registration_positions, withdrawal, diag);
+        try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal, diag);
     }
 
     for (requests.consolidations.items, 0..) |*consolidation, i| {
         errdefer Diagnostics.fallback(diag, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
-        try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation);
+        try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
     }
 
     const has_builder_pq_registrations = if (comptime fork == .heze)

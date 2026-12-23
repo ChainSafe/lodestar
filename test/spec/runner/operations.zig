@@ -204,7 +204,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
-                        &cached_state.pq_registration_positions,
                         current_epoch,
                         &self.op,
                         verify,
@@ -238,7 +237,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op);
+                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &self.op);
                 },
                 .deposit => {
                     const config = cached_state.config;
@@ -292,7 +291,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
-                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -330,7 +328,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         config,
                         epoch_cache,
                         state,
-                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -340,7 +337,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op, diag);
+                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .withdrawals => {
                     const epoch_cache = cached_state.epoch_cache;
