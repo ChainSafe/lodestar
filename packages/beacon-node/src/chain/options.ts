@@ -56,6 +56,8 @@ export type IChainOptions = BlockProcessOpts &
     faultInspectionWindow?: number;
     /** Canonical EMPTY blocks allowed per `faultInspectionWindow` observed blocks */
     allowedFaults?: number;
+    /** Length in slots of the first ban of a builder that did not deliver a valid payload, 0 disables builder bans */
+    builderBanSlots?: number;
   };
 
 export type BlockProcessOpts = {

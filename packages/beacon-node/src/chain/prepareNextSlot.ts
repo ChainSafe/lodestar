@@ -159,6 +159,10 @@ export class PrepareNextSlotScheduler {
 
       // calling updateHead() here before we produce a block to reduce reorg possibility
       const headBlock = this.chain.recomputeForkChoiceHead(ForkchoiceCaller.prepareNextSlot);
+      if (isForkPostGloas(currentFork)) {
+        // Checks the block of the previous slot, the votes for the block of the current slot are not applied yet
+        this.chain.builderCircuitBreaker.updateBans(clockSlot);
+      }
       const {slot: headSlot, blockRoot: headRoot} = headBlock;
       // may be updated below if we predict a proposer-boost-reorg
       let updatedHead = headBlock;

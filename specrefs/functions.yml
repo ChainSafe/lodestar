@@ -2499,13 +2499,14 @@
     - file: packages/beacon-node/src/chain/validation/attestation.ts
       search: export function computeSubnetForSlot(
   spec: |
-    <spec fn="compute_subnet_for_attestation" fork="phase0" hash="f68bbbac">
+    <spec fn="compute_subnet_for_attestation" fork="phase0" hash="c20c1471">
     def compute_subnet_for_attestation(
-        committees_per_slot: Uint64, slot: Slot, committee_index: CommitteeIndex
+        committees_per_slot: Uint64,
+        slot: Slot,
+        committee_index: CommitteeIndex,
     ) -> SubnetID:
         """
-        Compute the correct subnet for an attestation for Phase 0.
-        Note, this mimics expected future behavior where attestations will be mapped to their shard subnet.
+        Compute the correct subnet for an attestation.
         """
         slots_since_epoch_start = Uint64(slot % SLOTS_PER_EPOCH)
         committees_since_epoch_start = committees_per_slot * slots_since_epoch_start
@@ -4353,6 +4354,14 @@
         return Checkpoint(epoch=epoch, root=get_checkpoint_block(store, block_root, epoch))
     </spec>
 
+- name: get_checkpoint_state#phase0
+  sources: []
+  spec: |
+    <spec fn="get_checkpoint_state" fork="phase0" hash="42add5e2">
+    def get_checkpoint_state(store: Store, checkpoint: Checkpoint) -> BeaconState:
+        return store.checkpoint_states[checkpoint]
+    </spec>
+
 - name: get_committee_assignment#phase0
   sources:
     - file: packages/state-transition/src/cache/epochCache.ts
@@ -4554,10 +4563,10 @@
     - file: packages/fork-choice/src/forkChoice/fastConfirmation/utils.ts
       search: export function getCurrentBalanceSource(
   spec: |
-    <spec fn="get_current_balance_source" fork="phase0" hash="75c0851b">
+    <spec fn="get_current_balance_source" fork="phase0" hash="7689ad86">
     def get_current_balance_source(fcr_store: FastConfirmationStore) -> BeaconState:
         store = fcr_store.store
-        return store.checkpoint_states[fcr_store.current_epoch_observed_justified_checkpoint]
+        return get_checkpoint_state(store, fcr_store.current_epoch_observed_justified_checkpoint)
     </spec>
 
 - name: get_current_epoch#phase0
@@ -6924,10 +6933,10 @@
     - file: packages/fork-choice/src/forkChoice/fastConfirmation/utils.ts
       search: export function getPreviousBalanceSource(
   spec: |
-    <spec fn="get_previous_balance_source" fork="phase0" hash="18421690">
+    <spec fn="get_previous_balance_source" fork="phase0" hash="aea09505">
     def get_previous_balance_source(fcr_store: FastConfirmationStore) -> BeaconState:
         store = fcr_store.store
-        return store.checkpoint_states[fcr_store.previous_epoch_observed_justified_checkpoint]
+        return get_checkpoint_state(store, fcr_store.previous_epoch_observed_justified_checkpoint)
     </spec>
 
 - name: get_previous_epoch#phase0
@@ -7149,9 +7158,9 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: private getProposerBoost(
   spec: |
-    <spec fn="get_proposer_score" fork="phase0" hash="2c8d8a27">
+    <spec fn="get_proposer_score" fork="phase0" hash="af6ce7f8">
     def get_proposer_score(store: Store) -> Gwei:
-        justified_checkpoint_state = store.checkpoint_states[store.justified_checkpoint]
+        justified_checkpoint_state = get_checkpoint_state(store, store.justified_checkpoint)
         return compute_proposer_score(justified_checkpoint_state)
     </spec>
 
@@ -8202,9 +8211,9 @@
       search: '^\s+applyScoreChanges\(\{'
       regex: true
   spec: |
-    <spec fn="get_weight" fork="phase0" hash="fc6b8e1a">
+    <spec fn="get_weight" fork="phase0" hash="493d3b8c">
     def get_weight(store: Store, node: ForkChoiceNode) -> Gwei:
-        state = store.checkpoint_states[store.justified_checkpoint]
+        state = get_checkpoint_state(store, store.justified_checkpoint)
         attestation_score = get_attestation_score(store, node, state)
         if store.proposer_boost_root == Root():
             # Return only attestation score if ``proposer_boost_root`` is not set
@@ -8230,13 +8239,13 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: "const proposerBoost = this.shouldApplyProposerBoost() ? this.getProposerBoost() : null;"
   spec: |
-    <spec fn="get_weight" fork="gloas" hash="ab3e64d6">
+    <spec fn="get_weight" fork="gloas" hash="5f66fd30">
     def get_weight(store: Store, node: ForkChoiceNode) -> Gwei:
         # [New in Gloas:EIP7732]
         if is_previous_slot_payload_decision(store, node):
             return Gwei(0)
 
-        state = store.checkpoint_states[store.justified_checkpoint]
+        state = get_checkpoint_state(store, store.justified_checkpoint)
         attestation_score = get_attestation_score(store, node, state)
         # [Modified in Gloas:EIP7732]
         if not should_apply_proposer_boost(store):
@@ -9413,10 +9422,10 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: "* https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md#is_head_weak"
   spec: |
-    <spec fn="is_head_weak" fork="phase0" hash="99cf8799">
+    <spec fn="is_head_weak" fork="phase0" hash="ef8b24f9">
     def is_head_weak(store: Store, head_root: Root) -> bool:
         # Calculate weight threshold for weak head
-        justified_state = store.checkpoint_states[store.justified_checkpoint]
+        justified_state = get_checkpoint_state(store, store.justified_checkpoint)
         reorg_threshold = calculate_committee_fraction(justified_state, REORG_HEAD_WEIGHT_THRESHOLD)
 
         # Compute head weight including equivocations
@@ -9443,10 +9452,10 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: "* https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.11/specs/gloas/fork-choice.md#modified-is_head_weak"
   spec: |
-    <spec fn="is_head_weak" fork="gloas" hash="a98e1174">
+    <spec fn="is_head_weak" fork="gloas" hash="a70f6ddf">
     def is_head_weak(store: Store, head_root: Root) -> bool:
         # Calculate weight threshold for weak head
-        justified_state = store.checkpoint_states[store.justified_checkpoint]
+        justified_state = get_checkpoint_state(store, store.justified_checkpoint)
         reorg_threshold = calculate_committee_fraction(justified_state, REORG_HEAD_WEIGHT_THRESHOLD)
 
         # Compute head weight including equivocations
@@ -9637,9 +9646,9 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: "* https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/fork-choice.md#is_parent_strong"
   spec: |
-    <spec fn="is_parent_strong" fork="phase0" hash="f7f4e624">
+    <spec fn="is_parent_strong" fork="phase0" hash="cbc2c521">
     def is_parent_strong(store: Store, root: Root) -> bool:
-        justified_state = store.checkpoint_states[store.justified_checkpoint]
+        justified_state = get_checkpoint_state(store, store.justified_checkpoint)
         parent_threshold = calculate_committee_fraction(justified_state, REORG_PARENT_WEIGHT_THRESHOLD)
         parent_root = store.blocks[root].parent_root
         parent_node = ForkChoiceNode(root=parent_root)
@@ -9652,9 +9661,9 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: "* https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.12/specs/gloas/fork-choice.md#modified-is_parent_strong"
   spec: |
-    <spec fn="is_parent_strong" fork="gloas" hash="3177c56c">
+    <spec fn="is_parent_strong" fork="gloas" hash="937088b8">
     def is_parent_strong(store: Store, root: Root) -> bool:
-        justified_state = store.checkpoint_states[store.justified_checkpoint]
+        justified_state = get_checkpoint_state(store, store.justified_checkpoint)
         parent_threshold = calculate_committee_fraction(justified_state, REORG_PARENT_WEIGHT_THRESHOLD)
         parent_root = store.blocks[root].parent_root
         # [Modified in Gloas:EIP7732]
@@ -10940,8 +10949,10 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: '^\s+onBlock\('
       regex: true
+    - file: packages/beacon-node/src/chain/blocks/verifyBlock.ts
+      search: export async function verifyBlocksInEpoch(
   spec: |
-    <spec fn="on_block" fork="gloas" hash="3b25dfb4">
+    <spec fn="on_block" fork="gloas" hash="f421166e">
     def on_block(store: Store, signed_block: SignedBeaconBlock) -> None:
         """
         Run ``on_block`` upon receiving a new block.
@@ -10975,6 +10986,10 @@
             store.finalized_checkpoint.epoch,
         )
         assert store.finalized_checkpoint.root == finalized_checkpoint_block
+
+        # [New in Gloas:EIP8560]
+        # Attester slashings are disabled
+        assert len(block.body.attester_slashings) == 0
 
         # Make a copy of the state to avoid mutability issues
         state = store.block_states[block.parent_root].copy()
@@ -12094,7 +12109,7 @@
 - name: process_block#izar
   sources: []
   spec: |
-    <spec fn="process_block" fork="izar" hash="1937da1a">
+    <spec fn="process_block" fork="izar" hash="b84d54ca">
     def process_block(state: BeaconState, block: BeaconBlock) -> None:
         parent_slot = state.latest_block_header.slot
 
@@ -12104,6 +12119,8 @@
         process_execution_payload_bid(state, block.body.signed_execution_payload_bid)
         process_randao(state, block.body)
         process_operations(state, block.body, parent_slot)
+        # [Modified in Izar:EIP8390]
+        # Removed `process_sync_aggregate`
     </spec>
 
 - name: process_block_header#phase0
@@ -13745,7 +13762,7 @@
 - name: process_operations#izar
   sources: []
   spec: |
-    <spec fn="process_operations" fork="izar" hash="184ef87b">
+    <spec fn="process_operations" fork="izar" hash="4cd34c3a">
     def process_operations(state: BeaconState, body: BeaconBlockBody, parent_slot: Slot) -> None:
         def for_ops(operations: Sequence[Any], fn: Callable[..., None], *args: Any) -> None:
             for operation in operations:
@@ -13754,6 +13771,12 @@
         for_ops(body.proposer_slashings, process_proposer_slashing)
         for_ops(body.attester_slashings, process_attester_slashing)
         for_ops(body.attestations, process_attestation, parent_slot)
+        # [Modified in Izar:EIP8531]
+        # Removed `process_voluntary_exit`
+        # [Modified in Izar:EIP8530]
+        # Removed `process_bls_to_execution_change`
+        # [Modified in Izar:EIP8530]
+        # Removed `process_payload_attestation`
     </spec>
 
 - name: process_parent_execution_payload#gloas
@@ -17486,6 +17509,144 @@
         seen.attester_slashing_indices.update(slashable_indices)
     </spec>
 
+- name: validate_attester_slashing_gossip#gloas
+  sources:
+    - file: packages/beacon-node/src/chain/validation/attesterSlashing.ts
+      search: export async function validateGossipAttesterSlashing(
+  spec: |
+    <spec fn="validate_attester_slashing_gossip" fork="gloas" hash="94ab29a4">
+    def validate_attester_slashing_gossip(
+        seen: Seen,
+        store: Store,
+        attester_slashing: AttesterSlashing,
+        # [New in Gloas:EIP8560]
+        current_time_ms: Uint64,
+    ) -> None:
+        """
+        Validate an AttesterSlashing for gossip propagation.
+        Raises GossipIgnore or GossipReject on validation failure.
+        """
+        # [New in Gloas:EIP8560]
+        # [IGNORE] The current epoch is before the Gloas fork epoch
+        if not is_future_epoch(store, GLOAS_FORK_EPOCH, current_time_ms):
+            raise GossipIgnore("attester slashings are disabled")
+
+        attestation_1 = attester_slashing.attestation_1
+        attestation_2 = attester_slashing.attestation_2
+
+        attesting_indices_1 = set(attestation_1.attesting_indices)
+        attesting_indices_2 = set(attestation_2.attesting_indices)
+        slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
+
+        # [IGNORE] At least one index in the intersection has not yet been seen
+        new_indices = slashable_indices.difference(seen.attester_slashing_indices)
+        if len(new_indices) == 0:
+            raise GossipIgnore("all attester slashing indices already seen")
+
+        # [REJECT] The attestation data is slashable (double vote or surround vote)
+        if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
+            raise GossipReject("attestation data is not slashable")
+
+        state = store.block_states[get_head(store).root]
+
+        # [REJECT] All validator indices in the first indexed attestation are valid
+        if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
+            raise GossipReject("validator index out of range in indexed attestation 1")
+
+        # [REJECT] The first indexed attestation has valid properties
+        if not is_valid_indexed_attestation(state, attestation_1):
+            raise GossipReject("invalid indexed attestation 1")
+
+        # [REJECT] All validator indices in the second indexed attestation are valid
+        if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
+            raise GossipReject("validator index out of range in indexed attestation 2")
+
+        # [REJECT] The second indexed attestation has valid properties
+        if not is_valid_indexed_attestation(state, attestation_2):
+            raise GossipReject("invalid indexed attestation 2")
+
+        # [REJECT] At least one validator in the intersection is slashable
+        slashable_any = False
+        current_epoch = get_current_epoch(state)
+        for index in slashable_indices:
+            if is_slashable_validator(state.validators[index], current_epoch):
+                slashable_any = True
+                break
+        if not slashable_any:
+            raise GossipReject("no slashable validators in intersection")
+
+        # Mark these indices as seen
+        seen.attester_slashing_indices.update(slashable_indices)
+    </spec>
+
+- name: validate_attester_slashing_gossip#izar
+  sources: []
+  spec: |
+    <spec fn="validate_attester_slashing_gossip" fork="izar" hash="47b384ed">
+    def validate_attester_slashing_gossip(
+        seen: Seen,
+        store: Store,
+        attester_slashing: AttesterSlashing,
+        current_time_ms: Uint64,
+    ) -> None:
+        """
+        Validate an AttesterSlashing for gossip propagation.
+        Raises GossipIgnore or GossipReject on validation failure.
+        """
+        # [Modified in Izar:EIP8560]
+        # [IGNORE] The current epoch is at or after the Izar fork epoch
+        if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
+            raise GossipIgnore("attester slashings are disabled")
+
+        attestation_1 = attester_slashing.attestation_1
+        attestation_2 = attester_slashing.attestation_2
+
+        attesting_indices_1 = set(attestation_1.attesting_indices)
+        attesting_indices_2 = set(attestation_2.attesting_indices)
+        slashable_indices = attesting_indices_1.intersection(attesting_indices_2)
+
+        # [IGNORE] At least one index in the intersection has not yet been seen
+        new_indices = slashable_indices.difference(seen.attester_slashing_indices)
+        if len(new_indices) == 0:
+            raise GossipIgnore("all attester slashing indices already seen")
+
+        # [REJECT] The attestation data is slashable (double vote or surround vote)
+        if not is_slashable_attestation_data(attestation_1.data, attestation_2.data):
+            raise GossipReject("attestation data is not slashable")
+
+        # [Modified in Izar:EIP8530]
+        state = get_head_state(store)
+
+        # [REJECT] All validator indices in the first indexed attestation are valid
+        if any(index >= len(state.validators) for index in attestation_1.attesting_indices):
+            raise GossipReject("validator index out of range in indexed attestation 1")
+
+        # [REJECT] The first indexed attestation has valid properties
+        if not is_valid_indexed_attestation(state, attestation_1):
+            raise GossipReject("invalid indexed attestation 1")
+
+        # [REJECT] All validator indices in the second indexed attestation are valid
+        if any(index >= len(state.validators) for index in attestation_2.attesting_indices):
+            raise GossipReject("validator index out of range in indexed attestation 2")
+
+        # [REJECT] The second indexed attestation has valid properties
+        if not is_valid_indexed_attestation(state, attestation_2):
+            raise GossipReject("invalid indexed attestation 2")
+
+        # [REJECT] At least one validator in the intersection is slashable
+        slashable_any = False
+        current_epoch = get_current_epoch(state)
+        for index in slashable_indices:
+            if is_slashable_validator(state.validators[index], current_epoch):
+                slashable_any = True
+                break
+        if not slashable_any:
+            raise GossipReject("no slashable validators in intersection")
+
+        # Mark these indices as seen
+        seen.attester_slashing_indices.update(slashable_indices)
+    </spec>
+
 - name: validate_beacon_aggregate_and_proof_gossip#phase0
   sources:
     - file: packages/beacon-node/src/chain/validation/aggregateAndProof.ts
@@ -19091,7 +19252,7 @@
     - file: packages/beacon-node/src/chain/validation/block.ts
       search: "export async function validateGossipBlock("
   spec: |
-    <spec fn="validate_beacon_block_gossip" fork="gloas" hash="423dcaae">
+    <spec fn="validate_beacon_block_gossip" fork="gloas" hash="87909b03">
     def validate_beacon_block_gossip(
         seen: Seen,
         store: Store,
@@ -19152,6 +19313,11 @@
         if is_parent_node_full(store, block):
             if not is_payload_verified(store, block.parent_root):
                 raise GossipIgnore("parent payload is not verified")
+
+        # [New in Gloas:EIP8560]
+        # [REJECT] The block contains no attester slashings
+        if len(block.body.attester_slashings) > 0:
+            raise GossipReject("block contains attester slashings")
 
         # [REJECT] The block is from a higher slot than its parent
         if block.slot <= store.blocks[block.parent_root].slot:
@@ -20189,7 +20355,7 @@
 - name: validate_merge_block#bellatrix
   sources: []
   spec: |
-    <spec fn="validate_merge_block" fork="bellatrix" hash="6553dd1d">
+    <spec fn="validate_merge_block" fork="bellatrix" hash="359f0a5f">
     def validate_merge_block(block: BeaconBlock) -> None:
         """
         Check the parent PoW block of execution payload is a valid terminal PoW block.
@@ -20207,6 +20373,10 @@
         pow_block = get_pow_block(block.body.execution_payload.parent_hash)
         # Check if `pow_block` is available
         assert pow_block is not None
+        # Genesis block has no parent
+        if pow_block.parent_hash == Hash32():
+            assert pow_block.total_difficulty >= TERMINAL_TOTAL_DIFFICULTY
+            return
         pow_parent = get_pow_block(pow_block.parent_hash)
         # Check if `pow_parent` is available
         assert pow_parent is not None
