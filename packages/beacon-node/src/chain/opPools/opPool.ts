@@ -495,13 +495,18 @@ export class OpPool {
   }
 
   /**
-   * Prune proposer slashings for validators which are exited in the finalized epoch.
+   * Prune proposer slashings for validators which are exited in the finalized epoch, and those the fork of the head
+   * state can no longer include.
    */
   private pruneProposerSlashings(headState: IBeaconStateView): void {
     const finalizedEpoch = headState.finalizedCheckpoint.epoch;
+    const headFork = this.config.getForkSeq(headState.slot);
     for (const [key, {proposerSlashing}] of this.proposerSlashings.entries()) {
       const index = proposerSlashing.signedHeader1.message.proposerIndex;
-      if (headState.getValidator(index).exitEpoch <= finalizedEpoch) {
+      if (
+        !isProposerSlashingSignatureIncludable(headFork, proposerSlashing) ||
+        headState.getValidator(index).exitEpoch <= finalizedEpoch
+      ) {
         this.proposerSlashings.delete(key);
       }
     }
