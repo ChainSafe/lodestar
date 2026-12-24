@@ -1,13 +1,15 @@
 import {BeaconConfig} from "@lodestar/config";
+import {ForkSeq} from "@lodestar/params";
 import {
   EpochShuffling,
+  G2_POINT_AT_INFINITY,
   IBeaconStateView,
   SyncCommitteeCacheEmpty,
   getBlockSignatureSets,
   isStatePostAltair,
 } from "@lodestar/state-transition";
-import {IndexedAttestation, SignedBeaconBlock} from "@lodestar/types";
-import {Logger} from "@lodestar/utils";
+import {IndexedAttestation, SignedBeaconBlock, altair} from "@lodestar/types";
+import {Logger, byteArrayEquals} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
 import {nextEventLoop} from "../../util/eventLoop.js";
 import {IBlsVerifier} from "../bls/index.js";
@@ -42,6 +44,10 @@ export async function verifyBlocksSignatures(
   // verifyBlocksInEpoch() guarantees is in the same epoch as every block, so the proposer and attester shufflings
   // and the sync committee are the ones the blocks were signed under.
   for (const [i, block] of blocks.entries()) {
+    if (!opts.validSignatures && hasInvalidEmptySyncAggregate(config, block)) {
+      throw new BlockError(block, {code: BlockErrorCode.INVALID_SIGNATURE, state: preState0});
+    }
+
     // Use [i] to make clear that the index has to be correct to blame the right block below on BlockError()
     isValidPromises[i] = opts.validSignatures
       ? // Skip all signature verification
@@ -92,6 +98,21 @@ export async function verifyBlocksSignatures(
   }
 
   return {verifySignaturesTime};
+}
+
+/**
+ * The signature of a sync aggregate without participants must be infinity. `getBlockSignatureSets()` throws a generic
+ * error otherwise, and the state transition does not check it.
+ */
+function hasInvalidEmptySyncAggregate(config: BeaconConfig, block: SignedBeaconBlock): boolean {
+  if (config.getForkSeq(block.message.slot) < ForkSeq.altair) {
+    return false;
+  }
+  const {syncCommitteeBits, syncCommitteeSignature} = (block as altair.SignedBeaconBlock).message.body.syncAggregate;
+  return (
+    syncCommitteeBits.uint8Array.every((byte) => byte === 0) &&
+    !byteArrayEquals(syncCommitteeSignature, G2_POINT_AT_INFINITY)
+  );
 }
 
 type AllValidRes = {allValid: true} | {allValid: false; index: number};

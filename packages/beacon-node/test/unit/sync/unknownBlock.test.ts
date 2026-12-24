@@ -9,6 +9,7 @@ import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {
+  IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getBlockProposerSignatureSet,
@@ -27,7 +28,7 @@ import {PayloadError, PayloadErrorCode, PayloadErrorType} from "../../../src/cha
 import {PayloadEnvelopeInput} from "../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../src/chain/blocks/payloadEnvelopeInput/types.js";
 import {BlsSingleThreadVerifier} from "../../../src/chain/bls/singleThread.js";
-import {BlockError, BlockErrorCode} from "../../../src/chain/errors/blockError.js";
+import {BlockError, BlockErrorCode, BlockErrorType} from "../../../src/chain/errors/blockError.js";
 import {
   DataColumnSidecarErrorCode,
   DataColumnSidecarValidationError,
@@ -676,32 +677,50 @@ describe("UnknownBlockSync", () => {
     }
   });
 
-  describe("block processing execution errors", () => {
-    const executionErrorCases = [
+  describe("block processing errors", () => {
+    const processingErrorCases: {type: BlockErrorType; isBanned: boolean}[] = [
       {
-        code: BlockErrorCode.EXECUTION_ENGINE_ERROR,
-        error: (block: SignedBeaconBlock) =>
-          new BlockError(block, {
-            code: BlockErrorCode.EXECUTION_ENGINE_ERROR,
-            execStatus: ExecutionPayloadStatus.ELERROR,
-            errorMessage: "execution engine offline",
-          }),
-        logsInvalidBranch: false,
+        type: {
+          code: BlockErrorCode.EXECUTION_ENGINE_ERROR,
+          execStatus: ExecutionPayloadStatus.ELERROR,
+          errorMessage: "execution engine offline",
+        },
+        isBanned: false,
       },
       {
-        code: BlockErrorCode.EXECUTION_ENGINE_INVALID,
-        error: (block: SignedBeaconBlock) =>
-          new BlockError(block, {
-            code: BlockErrorCode.EXECUTION_ENGINE_INVALID,
-            execStatus: ExecutionPayloadStatus.INVALID,
-            errorMessage: "invalid payload",
-          }),
-        logsInvalidBranch: true,
+        type: {
+          code: BlockErrorCode.EXECUTION_ENGINE_INVALID,
+          execStatus: ExecutionPayloadStatus.INVALID,
+          errorMessage: "invalid payload",
+        },
+        isBanned: true,
       },
+      {
+        type: {
+          code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
+          blockRoot: "0x1234",
+          error: new Error("invalid proposer index"),
+        },
+        isBanned: true,
+      },
+      {
+        type: {
+          code: BlockErrorCode.INVALID_STATE_ROOT,
+          root: Buffer.alloc(32, 1),
+          expectedRoot: Buffer.alloc(32, 2),
+          preState: {} as IBeaconStateView,
+          postState: {} as IBeaconStateView,
+        },
+        isBanned: true,
+      },
+      {type: {code: BlockErrorCode.BLACKLISTED_BLOCK}, isBanned: true},
+      {type: {code: BlockErrorCode.FUTURE_SLOT, blockSlot: 1, currentSlot: 0}, isBanned: false},
+      {type: {code: BlockErrorCode.DATA_UNAVAILABLE}, isBanned: false},
+      {type: {code: BlockErrorCode.BEACON_CHAIN_ERROR, error: new Error("PoolExhausted")}, isBanned: false},
     ];
 
-    for (const {code, error, logsInvalidBranch} of executionErrorCases) {
-      it(`handles ${code} without live unknown-block peer reporting`, async () => {
+    for (const {type, isBanned} of processingErrorCases) {
+      it(`${isBanned ? "bans" : "retries"} a block failing with ${type.code} without reporting peers`, async () => {
         const peer = await getRandPeerIdStr();
         const block = ssz.phase0.SignedBeaconBlock.defaultValue();
         block.message.slot = 1;
@@ -712,6 +731,7 @@ describe("UnknownBlockSync", () => {
         const parentRootHex = toRootHex(block.message.parentRoot);
         const networkEvents = new NetworkEventBus();
         const reportPeer = vi.fn();
+        const sendBeaconBlocksByRoot = vi.fn().mockResolvedValue([block]);
 
         const networkForTest = {
           events: networkEvents,
@@ -723,11 +743,11 @@ describe("UnknownBlockSync", () => {
             earliestAvailableSlot: 0,
           }),
           custodyConfig: {sampledColumns: [], sampleGroups: [[]]} as unknown as CustodyConfig,
-          sendBeaconBlocksByRoot: vi.fn().mockResolvedValue([block]),
+          sendBeaconBlocksByRoot,
           reportPeer,
         } as unknown as INetwork;
 
-        const processBlock = vi.fn().mockRejectedValue(error(block));
+        const processBlock = vi.fn().mockRejectedValue(new BlockError(block, type));
         const chainForTest = {
           emitter: new ChainEventEmitter(),
           clock: new ClockStopped(0),
@@ -779,16 +799,7 @@ describe("UnknownBlockSync", () => {
           } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
         } as unknown as IBeaconChain;
 
-        const debug = vi.fn();
-        const loggerForTest = Object.assign(Object.create(logger), {debug}) as typeof logger;
-        service = new BlockInputSync(
-          minimalConfig,
-          networkForTest,
-          chainForTest,
-          loggerForTest,
-          null,
-          defaultSyncOptions
-        );
+        service = new BlockInputSync(minimalConfig, networkForTest, chainForTest, logger, null, defaultSyncOptions);
         service.subscribeToNetwork();
 
         networkEvents.emit(NetworkEvent.peerConnected, {
@@ -797,19 +808,20 @@ describe("UnknownBlockSync", () => {
           custodyColumns: [],
           clientAgent: "execution-error-test-client",
         });
-        chainForTest.emitter.emit(ChainEvent.unknownBlockRoot, {
-          rootHex: blockRootHex,
-          peer,
-          source: BlockInputSource.gossip,
-        });
 
-        await sleep(20);
+        for (let i = 0; i < 2; i++) {
+          chainForTest.emitter.emit(ChainEvent.unknownBlockRoot, {
+            rootHex: blockRootHex,
+            peer,
+            source: BlockInputSource.gossip,
+          });
+          await sleep(20);
+        }
 
-        expect(processBlock).toHaveBeenCalledOnce();
+        const expectedCalls = isBanned ? 1 : 2;
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledTimes(expectedCalls);
+        expect(processBlock).toHaveBeenCalledTimes(expectedCalls);
         expect(reportPeer).not.toHaveBeenCalled();
-        expect(
-          debug.mock.calls.some(([message]) => message === "Execution engine rejected block from unknown parent sync")
-        ).toBe(logsInvalidBranch);
 
         service.close();
       });
@@ -1469,6 +1481,73 @@ describe("UnknownBlockSync", () => {
         expect(processBlock.mock.calls[0][0].getBlock().signature).toEqual(block.signature);
         expect(new Set(reportPeer.mock.calls.map(([peer]) => peer))).toEqual(new Set([attacker]));
         expect(pendingBlocks.has(rootHex)).toBe(false);
+      } finally {
+        svc.close();
+      }
+    });
+
+    it.each([
+      {name: "bans a block with an invalid signature in its body", isVerifierFailing: false, expectedCalls: 1},
+      {name: "retries a block if its proposer signature cannot be verified", isVerifierFailing: true, expectedCalls: 2},
+    ])("$name", async ({isVerifierFailing, expectedCalls}) => {
+      const peer = await getRandPeerIdStr();
+      const block = signBlock(1, 0);
+      const rootHex = getRootHex(block);
+      const {svc, emitter, connect, processBlock, reportPeer, seenBlockInputCache, bls, sendBeaconBlocksByRoot} =
+        setupSignatureTest(new Map([[peer, [block]]]));
+      processBlock.mockRejectedValue(
+        new BlockError(block, {code: BlockErrorCode.INVALID_SIGNATURE, state: {} as IBeaconStateView})
+      );
+      // The download does not verify the signature again
+      seenBlockInputCache.markVerifiedProposerSignature(block.message.slot, rootHex, block.signature);
+      if (isVerifierFailing) {
+        vi.spyOn(bls, "verifySignatureSets").mockRejectedValue(new Error("verifier closed"));
+      }
+
+      try {
+        connect(peer);
+        for (let i = 0; i < 2; i++) {
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(0);
+        }
+
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledTimes(expectedCalls);
+        expect(processBlock).toHaveBeenCalledTimes(expectedCalls);
+        expect(reportPeer).not.toHaveBeenCalled();
+      } finally {
+        svc.close();
+      }
+    });
+
+    it("imports a block after failing to process a cached copy with an invalid proposer signature", async () => {
+      const [peer, attacker] = await Promise.all([getRandPeerIdStr(), getRandPeerIdStr()]);
+      const block = signBlock(1, 0);
+      const resigned = resign(block, 1);
+      const rootHex = getRootHex(block);
+      const {svc, emitter, connect, processBlock, reportPeer, seenBlockInputCache} = setupSignatureTest(
+        new Map([[peer, [block]]])
+      );
+      seenBlockInputCache.getByBlock({
+        block: resigned,
+        blockRootHex: rootHex,
+        source: BlockInputSource.byRange,
+        seenTimestampSec: 0,
+        peerIdStr: attacker,
+      });
+      processBlock.mockRejectedValueOnce(
+        new BlockError(resigned, {code: BlockErrorCode.INVALID_SIGNATURE, state: {} as IBeaconStateView})
+      );
+
+      try {
+        connect(peer);
+        for (let i = 0; i < 2; i++) {
+          emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+          await vi.advanceTimersByTimeAsync(0);
+        }
+
+        const signatures = processBlock.mock.calls.map(([blockInput]) => blockInput.getBlock().signature);
+        expect(signatures).toEqual([resigned.signature, block.signature]);
+        expect(reportPeer).not.toHaveBeenCalled();
       } finally {
         svc.close();
       }

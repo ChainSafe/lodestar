@@ -15,8 +15,9 @@ import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksExecutionPayload} from "../../../../src/chain/blocks/verifyBlocksExecutionPayloads.js";
 import {verifyBlocksSignatures} from "../../../../src/chain/blocks/verifyBlocksSignatures.js";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
-import {BlockErrorCode} from "../../../../src/chain/errors/index.js";
+import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
+import {QueueError, QueueErrorCode} from "../../../../src/util/queue/index.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
@@ -198,5 +199,70 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     expect(result.payloadDAStatuses).toEqual(
       new Map(expectedPayloadDA === undefined ? [] : [[block.message.slot, expectedPayloadDA]])
     );
+  });
+
+  describe("block for which the signature sets cannot be built", () => {
+    const signaturesError = new Error("cannot build signature sets");
+
+    function verifyBlock(committeesPerSlot: number, error = signaturesError): Promise<unknown> {
+      const chain = getMockedBeaconChain();
+      const block = ssz.electra.SignedBeaconBlock.defaultValue();
+      block.message.slot = 1;
+      const attestation = ssz.electra.Attestation.defaultValue();
+      attestation.committeeBits.set(0, true);
+      block.message.body.attestations = [attestation];
+      const blockInput = BlockInputPreData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.electra,
+        daOutOfRange: true,
+        source: BlockInputSource.byRoot,
+        seenTimestampSec: 0,
+      });
+      chain.regen.getPreState.mockResolvedValue({
+        slot: 0,
+        isStateValidatorsNodesPopulated: () => true,
+        getShufflingDecisionRoot: () => toRootHex(Buffer.alloc(32)),
+        getShufflingAtEpoch: () => ({
+          committees: [Array(committeesPerSlot).fill(new Uint32Array())],
+          committeesPerSlot,
+        }),
+      } as unknown as IBeaconStateView);
+      vi.mocked(verifyBlocksSignatures).mockRejectedValue(error);
+      return verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {
+        skipVerifyExecutionPayload: true,
+      });
+    }
+
+    it.each([
+      {name: "verifying the signatures throws a generic error", committeesPerSlot: 1},
+      {name: "an attestation refers to an unknown committee", committeesPerSlot: 0},
+    ])("reports the state transition error if $name", async ({committeesPerSlot}) => {
+      const stateTransitionError = new BlockError(ssz.electra.SignedBeaconBlock.defaultValue(), {
+        code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
+        blockRoot: "0x1234",
+        error: new Error("invalid operation"),
+      });
+      vi.mocked(verifyBlocksStateTransitionOnly).mockImplementation(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        throw stateTransitionError;
+      });
+      await expect(verifyBlock(committeesPerSlot)).rejects.toBe(stateTransitionError);
+    });
+
+    it("does not wait for the state transition if the verifier is closing", async () => {
+      vi.mocked(verifyBlocksStateTransitionOnly).mockReturnValue(new Promise(() => {}));
+      const aborted = new QueueError({code: QueueErrorCode.QUEUE_ABORTED});
+      await expect(verifyBlock(1, aborted)).rejects.toBe(aborted);
+    });
+
+    it("does not blame the block if the state transition succeeds", async () => {
+      vi.mocked(verifyBlocksStateTransitionOnly).mockResolvedValue({
+        postStates: [],
+        proposerBalanceDeltas: [],
+        verifyStateTime: 0,
+      });
+      await expect(verifyBlock(1)).rejects.toBe(signaturesError);
+    });
   });
 });
