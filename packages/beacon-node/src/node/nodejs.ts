@@ -287,8 +287,6 @@ export class BeaconNode {
     );
     const isCustodyIncreased = initialCustodyGroupCount > storedCustodyGroupCount;
     let custodyUpdateSlot = isSameNodeId ? storedCustodyUpdate.slot : 0;
-    // Earlier versions stored a negative slot if custody was raised before genesis, which reads as a wrapped uint32
-    if (custodyUpdateSlot >= 2 ** 31) custodyUpdateSlot = 0;
     // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart,
     // or a new node id whose custody columns were never stored
     if (isCustodyIncreased || (storedCustodyUpdate !== null && !isSameNodeId)) {

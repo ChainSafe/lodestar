@@ -46,9 +46,6 @@ describe("custody update slot", () => {
     bn = await startSupernode();
     const custodyUpdate = (await bn.db.custodyUpdate.get()) as CustodyUpdate;
     expect(custodyUpdate).toMatchObject({custodyGroupCount: chainConfig.NUMBER_OF_CUSTODY_GROUPS, slot: 0});
-
-    // Earlier versions stored the negative clock slot
-    await bn.db.custodyUpdate.set({...custodyUpdate, slot: -4});
     await bn.close();
 
     bn = await startSupernode();
