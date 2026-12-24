@@ -1117,7 +1117,7 @@ const SlashedEquivocatorProvider = struct {
         try out.append(allocator, 0);
     }
 
-    fn stateBalanceIncrements(_: *anyopaque, _: std.mem.Allocator, _: store_mod.Root, _: []const store_mod.ValidatorIndex, out: []u16) anyerror!void {
+    fn stateBalanceIncrements(_: *anyopaque, _: std.mem.Allocator, _: store_mod.Root, _: Checkpoint, _: []const store_mod.ValidatorIndex, out: []u16) anyerror!void {
         @memset(out, 32);
     }
 

@@ -482,7 +482,7 @@ pub fn isHeadWeak(store: *Store, block: BlockIndex) !bool {
         if (unknown.items.len > 0) {
             const state_increments = try store.allocator.alloc(u16, unknown.items.len);
             defer store.allocator.free(state_increments);
-            if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), unknown.items, state_increments)) {
+            if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), store.justified_checkpoint, unknown.items, state_increments)) {
                 for (state_increments) |increment| head_weight += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
             }
         }

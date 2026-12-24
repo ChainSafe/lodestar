@@ -1,13 +1,21 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {createChainForkConfig} from "@lodestar/config";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
-import {Slot, phase0, ssz} from "@lodestar/types";
+import {Slot, gloas, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
 import {ExecutionStatus, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {
+  VALIDATOR_COUNT,
+  genesisSlot,
+  gloasConfig,
+  makeStore,
+  mockState,
+  toProtoBlock,
+} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice getProposerHead", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -34,11 +42,10 @@ describe("NativeForkChoice getProposerHead", () => {
     } as unknown as IBeaconStateView;
   }
 
-  function createForkChoice(currentSlot: Slot): NativeForkChoice {
-    const store = makeStore();
+  function createForkChoice(currentSlot: Slot, config = gloasConfig, store = makeStore()): NativeForkChoice {
     store.currentSlot = currentSlot;
     return new NativeForkChoice(
-      gloasConfig,
+      config,
       store,
       {
         block: toProtoBlock(genesisSlot, toRootHex(new Uint8Array(32)), true, {
@@ -122,6 +129,43 @@ describe("NativeForkChoice getProposerHead", () => {
     const {proposerHead, notReorgedReason} = forkChoice.getProposerHead(head, 0, genesisSlot + 2);
     expect(proposerHead.blockRoot).toBe(head.blockRoot);
     expect(notReorgedReason).toBe(NotReorgedReason.HeadStateNotAvailable);
+  });
+  it.each([
+    {name: "a slashed member of the justified core", core: [0], reason: NotReorgedReason.HeadBlockNotWeak},
+    {name: "a validator outside the justified core", core: [1], reason: NotReorgedReason.ParentBlockNotStrong},
+  ])("izar: weighs the head with an equivocator that is $name", ({core, reason}) => {
+    const izarConfig = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0});
+    // Validator 0 has no justified balance and equivocates
+    const store = makeStore({
+      state: {
+        ...mockState(),
+        forkName: ForkName.izar,
+        epoch: 0,
+        getAttestingSet: () => ({core: Uint32Array.from(core), orbit: Uint32Array.of()}),
+      } as IBeaconStateView,
+    });
+    store.justified.balances[0] = 0;
+    const forkChoice = createForkChoice(genesisSlot + 1, izarConfig, store);
+    const block = ssz.izar.BeaconBlock.defaultValue();
+    block.slot = genesisSlot + 1;
+    block.parentRoot = genesisRoot;
+    block.body.signedExecutionPayloadBid.message.parentBlockHash = anchorParentPayload;
+    const head = forkChoice.onBlock(
+      block as unknown as gloas.BeaconBlock,
+      stateWithUnrealizedJustified(genesisCheckpoint),
+      izarConfig.SLOT_DURATION_MS - 1,
+      0,
+      genesisSlot + 1,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+    slashing.attestation1.attestingIndices = [0];
+    slashing.attestation2.attestingIndices = [0];
+    slashing.attestation2.data.beaconBlockRoot = new Uint8Array(32).fill(1);
+    forkChoice.onAttesterSlashing(slashing);
+
+    expect(forkChoice.getProposerHead(head, 0, genesisSlot + 2).notReorgedReason).toBe(reason);
   });
   it("applies votes queued for the previous slot before choosing the proposer head", () => {
     const forkChoice = createForkChoice(genesisSlot + 1);

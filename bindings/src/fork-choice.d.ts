@@ -98,8 +98,11 @@ export interface StateProvider {
   justifiedBalances(epoch: number, root: Uint8Array): Uint16Array;
   /** Members of every beacon committee of `slot` in the state of block `root` */
   slotCommitteeMembers(root: Uint8Array, slot: number): Uint32Array;
-  /** Effective balance increments of the state of block `root`. `is_head_weak` reads it for equivocators zeroed in `justifiedBalances` */
-  stateBalanceIncrements?(root: Uint8Array): Uint16Array;
+  /**
+   * Effective balance increments of the state of block `root`. `is_head_weak` reads it for equivocators zeroed in
+   * `justifiedBalances`. From Izar, zero for validators outside the core of the justified checkpoint
+   */
+  stateBalanceIncrements?(root: Uint8Array, justifiedEpoch: number, justifiedRoot: Uint8Array): Uint16Array;
   /** Fast confirmation: the checkpoint state. Providing it turns the rule on */
   checkpointBalanceSource?(epoch: number, root: Uint8Array): BalanceSource;
   /** Fast confirmation: the state of block `root`, advanced to the start of `epoch` when older */

@@ -76,6 +76,7 @@ import {
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
   JustifiedBalances,
+  getJustifiedCore,
   toCheckpointWithHex,
 } from "./store.js";
 
@@ -1799,12 +1800,20 @@ export class ForkChoice implements IForkChoice {
       }
 
       const epoch = computeEpochAtSlot(node.slot);
+      const isIzar = isForkPostIzar(this.config.getForkName(node.slot));
+      let justifiedCore: Uint32Array | null | undefined;
       for (let index = 0; index < state.getBeaconCommitteeCountPerSlot(epoch); index++) {
         for (const validatorIndex of state.getBeaconCommittee(node.slot, index)) {
           if (equivocatingIndices.has(validatorIndex)) {
             // the spec specifies to use effective_balance of the justified state
             let balance = this.fcStore.justified.balances[validatorIndex];
             if (!balance) {
+              if (isIzar) {
+                if (justifiedCore === undefined) {
+                  justifiedCore = getJustifiedCore(this.fcStore.justified.checkpoint, state, this.fcStore.stateGetter);
+                }
+                if (!justifiedCore?.includes(validatorIndex)) continue;
+              }
               // 0 (zeroed by getEffectiveBalanceIncrementsZeroInactive) or undefined (validator not in
               // the justified state) - fall back to the head state's effective balance
               balance = state.effectiveBalanceIncrements[validatorIndex];

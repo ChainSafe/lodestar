@@ -1,3 +1,4 @@
+import {isForkPostIzar} from "@lodestar/params";
 import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -185,4 +186,17 @@ export function computeTotalBalance(balances: EffectiveBalanceIncrements): numbe
     totalBalance += balances[i];
   }
   return totalBalance;
+}
+
+/**
+ * Core of the justified checkpoint, slashed members included. Null when no state in memory holds it: a state holds
+ * the attesting sets of its previous, current and next epoch only.
+ */
+export function getJustifiedCore(
+  justified: CheckpointWithHex,
+  state: IBeaconStateView,
+  stateGetter: ForkChoiceStateGetter
+): Uint32Array | null {
+  const source = Math.abs(justified.epoch - state.epoch) <= 1 ? state : stateGetter({checkpoint: justified});
+  return source !== null && isForkPostIzar(source.forkName) ? source.getAttestingSet(justified.epoch).core : null;
 }
