@@ -222,5 +222,5 @@ fn flushDrive(self: *const Store, io: Io) !void {
 
 test {
     _ = darwin;
-    _ = @import("Store_test.zig");
+    _ = @import("store_test.zig");
 }

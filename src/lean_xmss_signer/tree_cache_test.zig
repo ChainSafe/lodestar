@@ -46,6 +46,24 @@ test "the cache records inclusive bounds and exactly the nodes at heights 10, 18
     }
 }
 
+test "a cache read cannot cross into the next level" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(io, "tree", .{ .read = true });
+    defer file.close(io);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 11, .none);
+    defer tree.deinit(allocator);
+    try TreeCache.write(io, file, &tree);
+    const cache = try TreeCache.readHeader(io, file);
+
+    var nodes: [2]xmss.Hash = undefined;
+    try cache.readNodes(10, 1, nodes[0..1]);
+    try testing.expectEqual(tree.nodesAtHeight(10)[1], nodes[0]);
+    try testing.expectError(error.InvalidCache, cache.readNodes(10, 1, &nodes));
+    try testing.expectError(error.InvalidCache, cache.readNodes(18, 1, nodes[0..1]));
+    try testing.expectError(error.InvalidCache, cache.readNodes(25, std.math.maxInt(u32), &nodes));
+}
+
 test "the disk path matches the in-memory path across partial and full groups" {
     const seed: xmss.Seed = @splat(7);
     const leaves = try xmss.LeafRange.forKey(26);

@@ -26,6 +26,24 @@ engines or signers have different authority from arbitrary peers. Identify the
 actual trust boundary crossed. Do not assume a public key-manager API or a
 malicious operator without demonstrating a supported deployment path.
 
+## Experimental leanXMSS signer
+
+`src/lean_xmss` uses `src/keccak` for key generation, signing and verification.
+These Zig modules and `src/lean_xmss_signer` have no Node.js or network entry
+point. The caller supplies a trusted public key, seed and local key directory.
+Treat messages and signatures presented for verification as untrusted.
+
+The persistent signer must durably reserve a leaf before signing with it.
+A crash can waste leaves. It must never make them available again. The
+directory lock coordinates callers using that directory. Restoring an old
+history or running two copies of the directory can still cause leaf reuse.
+The raw signing APIs leave reservations to their caller.
+
+The tree cache is rebuildable and each subtree is checked against the trusted
+public key. Leaf history is the only record of reservations. Its checksum
+detects accidental corruption but cannot establish freshness. See the
+[signer operating notes](../src/lean_xmss_signer/README.md).
+
 ## Security objectives
 
 - Preserve consensus safety and liveness: reject invalid blocks, attestations,

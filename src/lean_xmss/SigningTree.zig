@@ -111,7 +111,8 @@ pub fn deinit(self: *SigningTree, allocator: Allocator) void {
     self.* = undefined;
 }
 
-/// Nodes in increasing index order, borrowed until deinit.
+/// Borrow the nodes at height 10 through 31 in increasing index order
+/// until `deinit`. The root at height 32 is `public_key.root`.
 pub fn nodesAtHeight(self: *const SigningTree, comptime height: u5) []const Hash {
     return self.levels[height - tree.cache_heights[0]].nodes;
 }
@@ -131,7 +132,7 @@ pub fn prepareSubtree(self: *const SigningTree, seed: *const Seed, index: u32) !
 }
 
 /// Rebuilds the subtree on each call. The caller must reserve `index`
-/// durably before signing and never use it again with this key.
+/// durably before signing and never reuse it, even if signing fails.
 pub fn sign(
     self: *const SigningTree,
     seed: *const Seed,
@@ -143,5 +144,5 @@ pub fn sign(
 }
 
 test {
-    _ = @import("SigningTree_test.zig");
+    _ = @import("signing_tree_test.zig");
 }

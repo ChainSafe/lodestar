@@ -86,5 +86,5 @@ pub fn sign(
 }
 
 test {
-    _ = @import("Subtree_test.zig");
+    _ = @import("subtree_test.zig");
 }

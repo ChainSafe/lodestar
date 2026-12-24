@@ -28,6 +28,7 @@ pub const verifyMany = verification.verifyMany;
 
 test {
     _ = @import("wots.zig");
+    _ = @import("tree.zig");
     _ = @import("SigningTree.zig");
     _ = @import("Subtree.zig");
     _ = @import("root_test.zig");

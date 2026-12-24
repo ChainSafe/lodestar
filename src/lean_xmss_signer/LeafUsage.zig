@@ -104,5 +104,5 @@ pub fn reserveNext(self: *LeafUsage, leaves: LeafRange) !LeafRange {
 }
 
 test {
-    _ = @import("LeafUsage_test.zig");
+    _ = @import("leaf_usage_test.zig");
 }

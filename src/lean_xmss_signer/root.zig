@@ -52,6 +52,8 @@ pub const installTreeCache = Store.installTreeCache;
 test {
     _ = @import("Signer.zig");
     _ = @import("Store.zig");
+    _ = @import("TreeCache.zig");
     _ = @import("LeafUsage.zig");
+    _ = @import("leaf_history.zig");
     _ = @import("root_test.zig");
 }

@@ -19,6 +19,26 @@ test "unreserved count covers the full index space and clips history to a pruned
     try testing.expectEqual(0, usage.unreservedCount(try LeafRange.forKey(3)));
 }
 
+test "an oversized import is rejected before allocating or merging duplicates" {
+    const incoming = try allocator.alloc(LeafRange, LeafUsage.max_stored_ranges + 1);
+    defer allocator.free(incoming);
+    @memset(incoming, .{ .first = 0, .last = 0 });
+    var usage: LeafUsage = .{};
+    try testing.expectError(error.TooManyRanges, usage.merge(testing.failing_allocator, incoming));
+    try testing.expectEqual(0, usage.ranges.items.len);
+}
+
+test "a full stored history without a prefix cannot insert another range" {
+    var usage = try LeafUsage.init(allocator, LeafUsage.max_stored_ranges);
+    defer usage.deinit(allocator);
+    for (0..LeafUsage.max_stored_ranges) |i| {
+        const index: u32 = @intCast(2048 + 2 * i);
+        try usage.appendStored(.{ .first = index, .last = index });
+    }
+    try testing.expectError(error.TooManyRanges, usage.reserveNext(.all));
+    try testing.expectEqual(0, try usage.nextLeaf(.all));
+}
+
 test "reservations end at imported ranges, subtree boundaries and the end of the key" {
     var usage = try LeafUsage.init(allocator, 0);
     defer usage.deinit(allocator);

@@ -21,7 +21,7 @@ const Word = permutation.Word;
 /// Bytes absorbed or squeezed per permutation.
 const rate = 136;
 
-/// Hashes a nonempty slice of inputs, `width` at a time, with one output per input.
+/// The scheduler passes nonempty, disjoint slices of equal length.
 /// `delimiter` is 0x01 for Keccak-256 and 0x1f for SHAKE256.
 pub fn hashMany(
     comptime delimiter: u8,
@@ -117,7 +117,7 @@ fn copyOut(
     comptime var at: usize = 0;
     inline while (at < len) : (at += 8 * width) {
         const take: usize = @min(8 * width, len - at);
-        var of_word: [width]Word = undefined;
+        var of_word: [width]Word = @splat(splat(0));
         inline for (0..(take + 7) / 8) |j| of_word[j] = state[at / 8 + j];
         const of_output = transpose(of_word);
         inline for (0..width) |k| {

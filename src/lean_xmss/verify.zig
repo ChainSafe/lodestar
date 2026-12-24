@@ -32,6 +32,7 @@ pub fn verify(
 const batch_size = 8;
 
 /// Writes one result per item in input order. The result slice must not overlap the inputs.
+/// If the lengths differ, returns `error.LengthMismatch` without changing `valid`.
 pub fn verifyMany(items: []const Verification, valid: []bool) error{LengthMismatch}!void {
     if (items.len != valid.len) return error.LengthMismatch;
 

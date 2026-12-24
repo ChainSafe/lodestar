@@ -92,6 +92,8 @@ test "a full import leaves room for the local prefix and round trips after signi
     try testing.expectEqual(imported.len + 1, history.len);
     try testing.expectEqual(Range{ .first = 0, .last = 1023 }, history[0]);
     try testing.expectEqualSlices(Range, imported, history[1..]);
+    try testing.expectError(error.TooManyRanges, signer.importLeafHistory(allocator, io, tmp.dir, &pk, &extra));
+    try expectRanges(tmp.dir, &pk, history);
     try signer.importLeafHistory(allocator, io, destination.dir, &pk, history);
     try expectRanges(destination.dir, &pk, history);
     try signer.installTreeCache(allocator, io, destination.dir, &tree);

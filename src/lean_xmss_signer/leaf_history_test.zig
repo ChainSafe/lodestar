@@ -85,22 +85,32 @@ test "even with a matching checksum the stored ranges must be canonical" {
     var bytes: [104]u8 = undefined;
     bytes[0..8].* = "LXMSS\x00\x00\x02".*;
     bytes[8..48].* = key.root ++ key.parameter;
+    std.mem.writeInt(u64, bytes[48..56], 2, .little);
     std.mem.writeInt(u32, bytes[56..60], 7, .little);
     std.mem.writeInt(u32, bytes[60..64], 11, .little);
-    for ([_]struct { u64, u32, u32 }{
-        .{ 1, 20, 30 },
-        .{ 2, 20, 19 },
-        .{ 2, 1, 5 },
-        .{ 2, 11, 18 },
-        .{ 2, 12, 18 },
-    }) |case| {
-        const count, const first, const last = case;
-        errdefer std.debug.print("count {d} range [{d}, {d}]\n", .{ count, first, last });
-        std.mem.writeInt(u64, bytes[48..56], count, .little);
-        std.mem.writeInt(u32, bytes[64..68], first, .little);
-        std.mem.writeInt(u32, bytes[68..72], last, .little);
+    for ([_]xmss.LeafRange{
+        .{ .first = 20, .last = 19 },
+        .{ .first = 1, .last = 5 },
+        .{ .first = 11, .last = 18 },
+        .{ .first = 12, .last = 18 },
+    }) |range| {
+        errdefer std.debug.print("second range [{d}, {d}]\n", .{ range.first, range.last });
+        std.mem.writeInt(u32, bytes[64..68], range.first, .little);
+        std.mem.writeInt(u32, bytes[68..72], range.last, .little);
         std.crypto.hash.sha2.Sha256.hash(bytes[0..72], bytes[72..104], .{});
         try file.writePositionalAll(io, &bytes, 0);
         try testing.expectError(error.InvalidSignerState, history.read(allocator, io, file, &key));
     }
+
+    // A single unused leaf between ranges is sufficient.
+    std.mem.writeInt(u32, bytes[64..68], 13, .little);
+    std.mem.writeInt(u32, bytes[68..72], 18, .little);
+    std.crypto.hash.sha2.Sha256.hash(bytes[0..72], bytes[72..104], .{});
+    try file.writePositionalAll(io, &bytes, 0);
+    var usage = try history.read(allocator, io, file, &key);
+    defer usage.deinit(allocator);
+    try testing.expectEqualSlices(xmss.LeafRange, &.{
+        .{ .first = 7, .last = 11 },
+        .{ .first = 13, .last = 18 },
+    }, usage.ranges.items);
 }

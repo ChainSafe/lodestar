@@ -1,6 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 const xmss = @import("root.zig");
+const wots = @import("wots.zig");
 const PublicKey = xmss.PublicKey;
 const Signature = xmss.Signature;
 
@@ -99,23 +100,33 @@ test "pq-orbit signatures fail even after reordering the public key and index" {
     try testing.expect(!xmss.verify(&key, &message, &sig));
 }
 
+test "the first signature chain uses the most significant base-4 digit" {
+    var digest: xmss.Hash = @splat(0xaa);
+    digest[0] = 0b00_01_10_11;
+    digest[digest.len - 1] = 0b10_10_11_11;
+    var expected: [xmss.chain_count]u2 = @splat(2);
+    expected[0..4].* = .{ 0, 1, 2, 3 };
+    expected[expected.len - 2 ..].* = .{ 3, 3 };
+    try testing.expectEqual(expected, wots.codeword(&digest).?);
+
+    digest[0] = 0b00_01_10_10;
+    try testing.expectEqual(null, wots.codeword(&digest));
+    digest[0] = 0b01_01_10_11;
+    try testing.expectEqual(null, wots.codeword(&digest));
+}
+
 test "single-bit changes to the key, message or signature fail" {
     var fixture = (try fixtures(6, accepted))[2];
     const key = PublicKey.fromBytes(fixture.key.asBytes());
     const sig = Signature.fromBytes(fixture.signature.asBytes());
     try testing.expect(xmss.verify(key, &fixture.message, sig));
-    for (0..32) |bit| {
-        errdefer std.debug.print("index bit {d}\n", .{bit});
-        const mask = @as(u8, 1) << @intCast(bit % 8);
-        fixture.signature.leaf_index[bit / 8] ^= mask;
-        defer fixture.signature.leaf_index[bit / 8] ^= mask;
-        try testing.expect(!xmss.verify(key, &fixture.message, sig));
-    }
-    for ([_][]u8{ std.mem.asBytes(&fixture.key), &fixture.message, std.mem.asBytes(&fixture.signature)[4..] }) |bytes| {
-        for (bytes, 0..) |*byte, i| {
-            errdefer std.debug.print("byte {d} of {d}\n", .{ i, bytes.len });
-            byte.* ^= 1;
-            defer byte.* ^= 1;
+    inline for (.{ "key", "message", "signature" }) |field| {
+        const bytes = std.mem.asBytes(&@field(fixture, field));
+        for (0..bytes.len * 8) |bit| {
+            errdefer std.debug.print("{s} bit {d}\n", .{ field, bit });
+            const mask = @as(u8, 1) << @intCast(bit % 8);
+            bytes[bit / 8] ^= mask;
+            defer bytes[bit / 8] ^= mask;
             try testing.expect(!xmss.verify(key, &fixture.message, sig));
         }
     }

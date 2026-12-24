@@ -471,7 +471,17 @@ jobs:
       - name: Run keccak tests
         run: |
           zig build test:keccak
+          zig build test:keccak -Dcpu=baseline
           zig build test:keccak -Doptimize=ReleaseSafe -Dcpu=baseline
+      - name: Test the Keccak API in ReleaseFast
+        if: matrix.os == 'ubuntu-latest'
+        run: zig build test:keccak -Doptimize=ReleaseFast -Dcpu=baseline -Dkeccak.filters=root_test
+      - name: Run big-endian Keccak tests
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          zig build test:keccak -Dtarget=powerpc64-linux-musl -Dcpu=baseline -fqemu
       - name: Run lean_xmss tests
         run: |
           zig build test:lean_xmss

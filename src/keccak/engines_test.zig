@@ -141,7 +141,7 @@ test "portable rows match std at widths 2, 4 and 8" {
         inline for (.{ 0, 62, 82, 137, 1642 }) |in_len| {
             try expectEqualsStd(name, stages, 0x01, in_len, 32, random);
         }
-        inline for (.{ 1, 20, 137 }) |out_len| {
+        inline for (.{ 1, 20, 136, 137, 272, 1600 }) |out_len| {
             try expectEqualsStd(name, stages, 0x1f, 74, out_len, random);
         }
     }

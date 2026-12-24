@@ -61,7 +61,8 @@ pub const Signer = opaque {
         return @ptrCast(state);
     }
 
-    /// Wait for all calls on this signer to finish. Pass the allocator used for `open`.
+    /// The caller must stop new calls and wait for outstanding calls to finish
+    /// before `deinit`. Pass the allocator used for `open`.
     pub fn deinit(self: *Signer, allocator: Allocator, io: Io) void {
         const state: *State = @ptrCast(@alignCast(self));
         std.crypto.secureZero(u8, &state.seed);
@@ -110,5 +111,5 @@ pub const Signer = opaque {
 };
 
 test {
-    _ = @import("Signer_test.zig");
+    _ = @import("signer_test.zig");
 }

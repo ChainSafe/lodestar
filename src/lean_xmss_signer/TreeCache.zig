@@ -47,19 +47,21 @@ pub fn readHeader(io: Io, file: Io.File) !TreeCache {
     return .{ .io = io, .file = file, .leaves = leaves };
 }
 
-/// `first` is an absolute node index, even for a pruned tree.
+/// `first` is an absolute node index at one of the cached heights.
 pub fn readNodes(self: *const TreeCache, comptime height: u5, first: u32, out: []xmss.Hash) !void {
+    const count = self.leaves.nodeCountAtHeight(height);
+    if (first > count or out.len > count - first) return error.InvalidCache;
+
     var offset: u64 = header_size;
     inline for (heights) |h| {
         if (h == height) break;
         offset += self.leaves.nodeCountAtHeight(h) * hash_size;
     } else unreachable;
-    std.debug.assert(first + out.len <= self.leaves.nodeCountAtHeight(height));
     const bytes = std.mem.sliceAsBytes(out);
     if (try self.file.readPositionalAll(self.io, bytes, offset + first * hash_size) != bytes.len)
         return error.InvalidCache;
 }
 
 test {
-    _ = @import("TreeCache_test.zig");
+    _ = @import("tree_cache_test.zig");
 }

@@ -86,6 +86,7 @@ pub const LeafRange = struct {
         return leaves.nodeCountAtHeight(subtree_height);
     }
 
+    /// Requires a key range and a height from 10 through 32, inclusive.
     pub fn nodeCountAtHeight(leaves: LeafRange, height: u6) usize {
         assert(leaves.isKeyRange() and height >= subtree_height and height <= tree_height);
         return @intCast((@as(u64, leaves.last) >> height) + 1);
