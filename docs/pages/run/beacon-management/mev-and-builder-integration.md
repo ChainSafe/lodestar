@@ -45,6 +45,6 @@ From Gloas, the beacon node can receive bids from external builders over a WebSo
 --builder.bidStreaming
 ```
 
-About one second before a proposal slot, the beacon node opens a stream to each builder that the validator client [configured for that proposer](../validator-management/proposer-config.md#builder-settings-from-gloas), so the connection is ready before block production starts. Builders can update their bid until the auction ends, `--builder.bidDeadline` milliseconds after the start of the slot, and the latest valid bid is used. A builder whose stream is not connected when block production starts, for example because it does not support streaming, or whose stream already ended without a bid, is asked over HTTP as before.
+When one of your validators is about to propose, the beacon node connects to each builder [configured for that validator](../validator-management/proposer-config.md#builder-settings-from-gloas). Builders can keep improving their bid until the bid deadline (`--builder.bidDeadline`), and the latest valid bid is used. Builders that do not support streaming, or that the beacon node cannot connect to, are asked over HTTP as before, so you can enable it with any mix of builders.
 
-The streaming endpoint is not part of the builder specs yet, it follows the message format used by Commit-Boost and Lighthouse. The flag is off by default.
+Bid streaming is not part of the [builder specs](https://ethereum.github.io/builder-specs/) yet. Lodestar uses the same streaming endpoint as Commit-Boost and Lighthouse, described in the [Commit-Boost documentation](https://commit-boost.github.io/commit-boost-client/get_started/epbs#bid-streaming). The flag is off by default.
