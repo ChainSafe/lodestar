@@ -974,8 +974,10 @@ export class ForkChoice implements IForkChoice {
 
       payloadStatus: isGloasBeaconBlock(block) ? PayloadStatus.PENDING : PayloadStatus.FULL,
       parentBlockHash: parentHashHex,
-      ...(isForkPostIzar(this.config.getForkName(slot))
-        ? {ptcSize: PTC_SIZE_IZAR, payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
+      ...(isForkPostIzar(this.config.getForkName(slot)) ? {ptcSize: PTC_SIZE_IZAR} : {}),
+      // should_extend_payload runs in the slot after the block, so the last block before Izar needs the margin too
+      ...(isForkPostIzar(this.config.getForkName(slot + 1))
+        ? {payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
         : {}),
     };
 
@@ -2138,6 +2140,13 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
+    if (this.isPreIzarVote(targetEpoch)) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch},
+      });
+    }
+
     // Attestation target must be for a known block.
     //
     // We do not delay the block for later processing to reduce complexity and DoS attack
@@ -2300,6 +2309,7 @@ export class ForkChoice implements IForkChoice {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
         this.queuedValidators.delete(slot);
+        if (this.isPreIzarVote(computeEpochAtSlot(slot))) continue;
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
@@ -2313,6 +2323,12 @@ export class ForkChoice implements IForkChoice {
         }
       }
     }
+  }
+
+  /** From Izar on, votes with a target before the fork are not considered */
+  private isPreIzarVote(targetEpoch: Epoch): boolean {
+    const {IZAR_FORK_EPOCH} = this.config;
+    return targetEpoch < IZAR_FORK_EPOCH && computeEpochAtSlot(this.fcStore.currentSlot) >= IZAR_FORK_EPOCH;
   }
 
   /**

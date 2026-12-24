@@ -143,7 +143,7 @@ export type ProtoBlock = BlockExtraMeta & {
   ptcSize?: number;
   /**
    * [New in PQ:EIP8558] Percent of the PTC by which its votes must lean to overrule the proposer in
-   * `should_extend_payload`, `PROPOSER_SCORE_BOOST` from Izar and not set before
+   * `should_extend_payload`, `PROPOSER_SCORE_BOOST` from the last block before Izar and not set before
    */
   payloadVoteMarginPercent?: number;
   /**

@@ -1,5 +1,5 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkAll, ForkPostIzar, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
+import {ForkAll, ForkPostIzar, ForkSeq, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
 import {
   IBeaconStateView,
   assertValidAttesterSlashing,
@@ -48,6 +48,12 @@ export async function validateAttesterSlashing(
   // [Modified in PQ:EIP8558] an indexed attestation carries one signature for each attester from Izar
   if (isIzarAttesterSlashing(attesterSlashing)) {
     return validateIzarAttesterSlashing(chain, attesterSlashing);
+  }
+
+  // [IGNORE] Izar verifies leanXMSS signatures only and does not accept slashings of messages signed before it. Peers
+  // must not be penalized for sending one on the topic of the previous fork.
+  if (chain.config.getForkSeq(chain.clock.currentSlot) >= ForkSeq.izar) {
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.PRE_IZAR});
   }
 
   // [IGNORE] At least one index in the intersection of the attesting indices of each attestation has not yet been seen

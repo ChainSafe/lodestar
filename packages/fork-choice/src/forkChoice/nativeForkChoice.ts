@@ -12,7 +12,7 @@ import {
   ForkChoice as NativeStore,
   type VerdictResult as NativeVerdictResult,
 } from "@lodestar/native/fork-choice";
-import {PTC_SIZE, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
+import {SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   EffectiveBalanceIncrements,
@@ -57,6 +57,7 @@ import {
 import {DEFAULT_PRUNE_THRESHOLD} from "../protoArray/protoArray.js";
 import {ForkChoiceError, ForkChoiceErrorCode, InvalidAttestationCode, InvalidBlockCode} from "./errors.js";
 import {FastConfirmationSteps, type IFastConfirmationSpecStore} from "./fastConfirmation/fastConfirmationRule.js";
+import {getForkChoiceIndices} from "./fastConfirmation/utils.js";
 import {ForkChoiceOpts, UpdateAndGetHeadOpt, UpdateHeadOpt} from "./forkChoice.js";
 import {
   AncestorResult,
@@ -102,7 +103,6 @@ export type NativeForkChoiceAnchor = {
 const PTC_VOTED = 1;
 const PTC_PAYLOAD_PRESENT = 2;
 const PTC_BLOB_DATA_AVAILABLE = 4;
-const PTC_THRESHOLD = Math.floor(PTC_SIZE / 2);
 
 const KEEP_HEAD_REASONS: Record<KeepHeadReason, NotReorgedReason> = {
   head_timely: NotReorgedReason.HeadBlockIsTimely,
@@ -1274,11 +1274,13 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   getPtcQuorum(blockRootHex: RootHex): PtcQuorum | null {
+    const votes = this.ptcVotesOf(blockRootHex);
     const counts = this.getPTCVoteCounts(blockRootHex);
-    if (counts === null) return null;
+    if (votes === null || counts === null) return null;
+    const threshold = Math.floor(votes.length / 2);
     const majority = (yes: number): boolean | null => {
-      if (yes > PTC_THRESHOLD) return true;
-      if (counts.attesterCount - yes > PTC_THRESHOLD) return false;
+      if (yes > threshold) return true;
+      if (counts.attesterCount - yes > threshold) return false;
       return null;
     };
     return {
@@ -1968,6 +1970,11 @@ export class NativeForkChoice implements IForkChoice {
           code: ForkChoiceErrorCode.INVALID_ATTESTATION,
           err: {code: InvalidAttestationCode.BAD_TARGET_EPOCH, target: data.target.epoch, slot: data.slot},
         });
+      case "AttestationTargetBeforeIzar":
+        return invalid({
+          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+          err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch: data.target.epoch},
+        });
       case "UnknownAttestationTarget":
         return invalid({
           code: ForkChoiceErrorCode.INVALID_ATTESTATION,
@@ -2021,7 +2028,7 @@ function balanceSourceOf(state: IBeaconStateView): BalanceSource {
   return {
     effectiveBalanceIncrements: state.effectiveBalanceIncrements,
     zeroInactiveIncrements: state.getEffectiveBalanceIncrementsZeroInactive(),
-    activeIndices: state.getCurrentShuffling().activeIndices,
+    activeIndices: getForkChoiceIndices(state),
   };
 }
 

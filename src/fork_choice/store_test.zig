@@ -1062,6 +1062,46 @@ test "onAttestation accepts a payload vote for a pre-Gloas block, and for a Gloa
     try testing.expectEqual(store.blockIndex(tagRoot(0x20)).?, store.latestMessage(1).?.block);
 }
 
+test "votes from before Izar do not count once Izar has started" {
+    const allocator = testing.allocator;
+    const config_mod = @import("config");
+    const chain_config = config_mod.mainnet.chain_config.merge(.{
+        .ALTAIR_FORK_EPOCH = 0,
+        .BELLATRIX_FORK_EPOCH = 0,
+        .CAPELLA_FORK_EPOCH = 0,
+        .DENEB_FORK_EPOCH = 0,
+        .ELECTRA_FORK_EPOCH = 0,
+        .FULU_FORK_EPOCH = 0,
+        .GLOAS_FORK_EPOCH = 0,
+        .HEZE_FORK_EPOCH = 0,
+        .IZAR_FORK_EPOCH = 1,
+    });
+    const config = config_mod.BeaconConfig.init(chain_config, config_mod.mainnet.genesis_validators_root);
+    var store = try Store.initFromSummary(allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .heze }), 0, Provider.stateProvider());
+    defer store.deinit();
+    const izar_slot = preset.SLOTS_PER_EPOCH;
+    var voter = [_]u64{0};
+    const heze_target: Checkpoint = .{ .epoch = 0, .root = tagRoot(1) };
+    var counted_vote = indexedAttestation(&voter, izar_slot - 2, tagRoot(1), heze_target);
+    var last_slot_vote = indexedAttestation(&voter, izar_slot - 1, tagRoot(1), heze_target);
+    var izar_vote = indexedAttestation(&voter, izar_slot, tagRoot(1), .{ .epoch = 1, .root = tagRoot(1) });
+
+    try store.onTick(store.slotStartMs(izar_slot - 1));
+    try store.onAttestation(.{ .electra = &counted_vote }, false);
+    try store.onAttestation(.{ .electra = &last_slot_vote }, false);
+    try testing.expectEqual(1, store.queuedVoteCount());
+
+    try store.onTick(store.slotStartMs(izar_slot + 1));
+    try testing.expectEqual(0, store.queuedVoteCount());
+    try testing.expectEqual(izar_slot - 2, store.latestMessage(0).?.slot);
+    for ([_]bool{ false, true }) |is_from_block| {
+        try testing.expectError(error.AttestationTargetBeforeIzar, store.onAttestation(.{ .electra = &counted_vote }, is_from_block));
+        try testing.expectError(error.AttestationTargetBeforeIzar, store.onAttestation(.{ .electra = &last_slot_vote }, is_from_block));
+    }
+    try store.onAttestation(.{ .electra = &izar_vote }, false);
+    try testing.expectEqual(izar_slot, store.latestMessage(0).?.slot);
+}
+
 /// Justified balances with validator 0 zeroed, as a slashed validator's would be, and
 /// validator 0 as the head's only committee member.
 const SlashedEquivocatorProvider = struct {
