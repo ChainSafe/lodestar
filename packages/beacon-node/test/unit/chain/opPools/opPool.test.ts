@@ -1,32 +1,48 @@
-import {describe, expect, it, vi} from "vitest";
+import {beforeAll, describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
+import {testLogger} from "@lodestar/logger/test-utils";
 import {SecretKey, aggregateSignatures} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkPreIzar, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
+import {XmssSecretKey} from "@lodestar/native/xmss";
+import {
+  FAR_FUTURE_EPOCH,
+  ForkAll,
+  ForkName,
+  ForkPreIzar,
+  SLOTS_PER_EPOCH,
+  SYNC_COMMITTEE_SIZE,
+  XMSS_DEPOSIT_PREFIX_LENGTH,
+} from "@lodestar/params";
 import {
   BeaconStateView,
+  IBeaconStateView,
   ISignatureSet,
   assertValidAttesterSlashing,
   assertValidProposerSlashing,
+  computeSigningRoot,
   createCachedBeaconState,
   getAttesterSlashingSignatureSets,
   getProposerSlashingSignatureSets,
 } from "@lodestar/state-transition";
-import {phase0, ssz, sszTypesFor} from "@lodestar/types";
+import {AttesterSlashing, electra, izar, phase0, ssz, sszTypesFor} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
 import {
   attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
+  getProposerSlashingSignatureDomain,
 } from "../../../../src/chain/opPools/utils.js";
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
 import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
+import {xmssMessage} from "../../../../src/chain/xmss.js";
+import {BeaconDb} from "../../../../src/db/index.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {startIsolatedTmpBeaconDb} from "../../../utils/db.js";
 import {generateState} from "../../../utils/state.js";
 
+const logger = testLogger();
 const config = createBeaconConfig(
   {
     ...chainConfig,
@@ -454,7 +470,14 @@ describe("persisted slashings", () => {
     try {
       await pool.toPersisted(db);
       const restored = new OpPool(config);
-      await restored.fromPersisted(db, anchor, new BlsSingleThreadVerifier({metrics: null}), afterSlot);
+      await restored.fromPersisted(
+        db,
+        anchor,
+        new BlsSingleThreadVerifier({metrics: null}),
+        afterSlot,
+        pubkeyCache,
+        logger
+      );
       const [attesterSlashings, proposerSlashings] = restored.getSlashingsAndExits(head, BlockType.Full, null);
       expect(proposerSlashings).toHaveLength(1);
       expect(attesterSlashings).toHaveLength(1);
@@ -483,7 +506,7 @@ describe("persisted slashings", () => {
       const bls = new BlsSingleThreadVerifier({metrics: null});
       expect(await bls.verifySignatureSets(getProposerSlashingSignatureSets(config, anchor.slot, slashing))).toBe(true);
       const restored = new OpPool(config);
-      await restored.fromPersisted(db, anchor, bls, head.slot);
+      await restored.fromPersisted(db, anchor, bls, head.slot, pubkeyCache, logger);
       expect(restored.proposerSlashingsSize).toBe(1);
       expect(restored.getSlashingsAndExits(anchor, BlockType.Full, null)[1]).toHaveLength(0);
       const selected = restored.getSlashingsAndExits(head, BlockType.Full, null)[1];
@@ -505,7 +528,14 @@ describe("persisted slashings", () => {
     try {
       await pool.toPersisted(db);
       const restored = new OpPool(config);
-      await restored.fromPersisted(db, slashed, new BlsSingleThreadVerifier({metrics: null}), slashed.slot);
+      await restored.fromPersisted(
+        db,
+        slashed,
+        new BlsSingleThreadVerifier({metrics: null}),
+        slashed.slot,
+        pubkeyCache,
+        logger
+      );
       expect(restored.proposerSlashingsSize).toBe(1);
       expect(restored.getSlashingsAndExits(slashed, BlockType.Full, null)[1]).toHaveLength(0);
       const selected = restored.getSlashingsAndExits(unslashed, BlockType.Full, null)[1];
@@ -536,7 +566,14 @@ describe("persisted slashings", () => {
       await pool.toPersisted(db);
 
       const restored = new OpPool(config);
-      await restored.fromPersisted(db, after, new BlsSingleThreadVerifier({metrics: null}), after.slot);
+      await restored.fromPersisted(
+        db,
+        after,
+        new BlsSingleThreadVerifier({metrics: null}),
+        after.slot,
+        pubkeyCache,
+        logger
+      );
       const selected = restored.getSlashingsAndExits(after, BlockType.Full, null)[1];
       expect(selected).toHaveLength(1);
       expect(ssz.phase0.ProposerSlashing.equals(selected[0], replacement)).toBe(true);
@@ -574,7 +611,7 @@ describe("persisted slashings", () => {
         const bls = new BlsSingleThreadVerifier({metrics: null});
         const verify = vi.spyOn(bls, "verifySignatureSets");
         const restored = new OpPool(config);
-        await restored.fromPersisted(db, makeState(anchorSlot), bls, currentSlot);
+        await restored.fromPersisted(db, makeState(anchorSlot), bls, currentSlot, pubkeyCache, logger);
         expect(verify).toHaveBeenCalledTimes(4);
         verify.mockClear();
 
@@ -633,7 +670,7 @@ describe("persisted slashings", () => {
         const pool = new OpPool(config);
         const bls = new BlsSingleThreadVerifier({metrics: null});
         const verify = vi.spyOn(bls, "verifySignatureSets");
-        await pool.fromPersisted(db, state, bls, state.slot);
+        await pool.fromPersisted(db, state, bls, state.slot, pubkeyCache, logger);
         expect(verify).toHaveBeenCalledTimes(invalidReason === "invalid signature" ? 1 : 0);
         expect(pool.proposerSlashingsSize).toBe(0);
         expect(pool.attesterSlashingsSize).toBe(0);
@@ -644,6 +681,179 @@ describe("persisted slashings", () => {
       }
     }
   );
+});
+
+describe("persisted Izar slashings", () => {
+  const izarConfig = createBeaconConfig(
+    {
+      ...chainConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 0,
+    },
+    Buffer.alloc(32)
+  );
+  const slot = SLOTS_PER_EPOCH;
+  // Not in the pubkey cache, a node that started from an Izar state knows no BLS keys
+  const attesterIndices = [100_000, 100_001];
+  const proposerIndex = 100_002;
+  const keys = new Map<number, XmssSecretKey>();
+
+  beforeAll(async () => {
+    for (const index of [...attesterIndices, proposerIndex]) {
+      keys.set(index, await XmssSecretKey.generate(Buffer.alloc(32, index % 256), 0, 7));
+    }
+  });
+
+  const state = {
+    forkName: ForkName.izar,
+    slot,
+    validatorCount: proposerIndex + 1,
+    getValidator(index: number): phase0.Validator {
+      const pubkey = new Uint8Array(48);
+      pubkey.set(getKey(index).publicKey(), XMSS_DEPOSIT_PREFIX_LENGTH);
+      return {
+        ...ssz.phase0.Validator.defaultValue(),
+        pubkey,
+        exitEpoch: FAR_FUTURE_EPOCH,
+        withdrawableEpoch: FAR_FUTURE_EPOCH,
+      };
+    },
+  } as Partial<IBeaconStateView> as IBeaconStateView;
+
+  function getKey(index: number): XmssSecretKey {
+    const key = keys.get(index);
+    if (key === undefined) throw Error(`No key for validator ${index}`);
+    return key;
+  }
+
+  async function insertIzarAttesterSlashing(pool: OpPool): Promise<izar.AttesterSlashing> {
+    const slashing = ssz.izar.AttesterSlashing.defaultValue();
+    slashing.attestation2.data.beaconBlockRoot = Buffer.alloc(32, 1);
+    const domains = getAttesterSlashingSignatureDomains(izarConfig, slot, slashing);
+    for (const [i, attestation] of [slashing.attestation1, slashing.attestation2].entries()) {
+      const signingRoot = computeSigningRoot(ssz.phase0.AttestationDataBigint, attestation.data, domains[i]);
+      attestation.attestingIndices = attesterIndices;
+      attestation.signature = await Promise.all(
+        attesterIndices.map((index) => getKey(index).sign(xmssMessage(signingRoot), i))
+      );
+    }
+    pool.insertAttesterSlashing(ForkName.izar, slashing as unknown as AttesterSlashing, domains);
+    return slashing;
+  }
+
+  async function insertIzarProposerSlashing(pool: OpPool): Promise<izar.ProposerSlashing> {
+    const slashing = ssz.izar.ProposerSlashing.defaultValue();
+    slashing.signedHeader2.message.bodyRoot = Buffer.alloc(32, 1);
+    const domain = getProposerSlashingSignatureDomain(izarConfig, slot, slashing);
+    for (const [leaf, signedHeader] of [slashing.signedHeader1, slashing.signedHeader2].entries()) {
+      signedHeader.message.proposerIndex = proposerIndex;
+      const signingRoot = computeSigningRoot(ssz.phase0.BeaconBlockHeaderBigint, signedHeader.message, domain);
+      signedHeader.signature = await getKey(proposerIndex).sign(xmssMessage(signingRoot), leaf);
+    }
+    pool.insertProposerSlashing(slashing, domain);
+    return slashing;
+  }
+
+  async function restore(db: BeaconDb): Promise<OpPool> {
+    const pool = new OpPool(izarConfig);
+    const bls = new BlsSingleThreadVerifier({metrics: null});
+    await pool.fromPersisted(db, state, bls, slot, pubkeyCache, logger);
+    return pool;
+  }
+
+  it("restores slashings signed with leanXMSS keys", async () => {
+    const pool = new OpPool(izarConfig);
+    const attesterSlashing = await insertIzarAttesterSlashing(pool);
+    const proposerSlashing = await insertIzarProposerSlashing(pool);
+    const {db, close} = await startIsolatedTmpBeaconDb(izarConfig);
+    try {
+      await pool.toPersisted(db);
+      const restored = await restore(db);
+      const [attesterSlashings, proposerSlashings] = restored.getSlashingsAndExits(state, BlockType.Full, null);
+      expect(proposerSlashings).toHaveLength(1);
+      expect(ssz.izar.ProposerSlashing.equals(proposerSlashings[0], proposerSlashing)).toBe(true);
+      expect(attesterSlashings).toHaveLength(1);
+      const restoredSlashing = attesterSlashings[0] as AttesterSlashing<ForkAll> as izar.AttesterSlashing;
+      expect(ssz.izar.AttesterSlashing.equals(restoredSlashing, attesterSlashing)).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it("drops slashings with a signature of another validator", async () => {
+    const pool = new OpPool(izarConfig);
+    const attesterSlashing = await insertIzarAttesterSlashing(pool);
+    const proposerSlashing = await insertIzarProposerSlashing(pool);
+    attesterSlashing.attestation1.signature.reverse();
+    proposerSlashing.signedHeader2.message.proposerIndex = attesterIndices[0];
+    proposerSlashing.signedHeader1.message.proposerIndex = attesterIndices[0];
+    const {db, close} = await startIsolatedTmpBeaconDb(izarConfig);
+    try {
+      await pool.toPersisted(db);
+      const restored = await restore(db);
+      expect(restored.attesterSlashingsSize).toBe(0);
+      expect(restored.proposerSlashingsSize).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  it("drops bad records, keeps the others and persists a dropped slashing that is received again", async () => {
+    const pool = new OpPool(izarConfig);
+    const attesterSlashing = await insertIzarAttesterSlashing(pool);
+    await insertIzarProposerSlashing(pool);
+    pool.insertVoluntaryExit(ssz.phase0.SignedVoluntaryExit.defaultValue());
+    const {db, close} = await startIsolatedTmpBeaconDb(izarConfig);
+    try {
+      await pool.toPersisted(db);
+      // Slashings were once persisted with the pre-Izar type, which writes the list of signatures as a zeroed signature
+      await db.attesterSlashing.putBinary(
+        ssz.izar.AttesterSlashing.hashTreeRoot(attesterSlashing),
+        ssz.electra.AttesterSlashing.serialize(attesterSlashing as unknown as electra.AttesterSlashing)
+      );
+      await db.attesterSlashing.putBinary(Buffer.alloc(32, 1), new Uint8Array(1));
+      await db.proposerSlashing.putBinary(1, new Uint8Array(1));
+      await db.voluntaryExit.putBinary(1, new Uint8Array(1));
+      await db.blsToExecutionChange.putBinary(1, new Uint8Array(1));
+
+      const restored = await restore(db);
+      expect(restored.attesterSlashingsSize).toBe(0);
+      expect(restored.hasSeenAttesterSlashing(attesterIndices)).toBe(false);
+      expect(restored.proposerSlashingsSize).toBe(1);
+      expect(restored.voluntaryExitsSize).toBe(1);
+      expect(restored.blsToExecutionChangeSize).toBe(0);
+
+      await insertIzarAttesterSlashing(restored);
+      await restored.toPersisted(db);
+      expect(await db.attesterSlashing.keys()).toHaveLength(1);
+      expect((await restore(db)).attesterSlashingsSize).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it("drops a slashing signed with BLS keys that are not cached", async () => {
+    const pool = new OpPool(izarConfig);
+    const slashing = ssz.phase0.ProposerSlashing.defaultValue();
+    slashing.signedHeader1.message.proposerIndex = proposerIndex;
+    slashing.signedHeader2.message.proposerIndex = proposerIndex;
+    slashing.signedHeader2.message.bodyRoot = Buffer.alloc(32, 1);
+    pool.insertProposerSlashing(slashing, getProposerSlashingSignatureDomain(izarConfig, slot, slashing));
+    const {db, close} = await startIsolatedTmpBeaconDb(izarConfig);
+    try {
+      await pool.toPersisted(db);
+      expect((await restore(db)).proposerSlashingsSize).toBe(0);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe("prune voluntary exits", () => {
