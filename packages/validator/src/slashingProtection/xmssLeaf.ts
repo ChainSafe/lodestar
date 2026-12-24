@@ -19,7 +19,7 @@ export class XmssLeafError extends LodestarError<XmssLeafErrorType> {}
  * The last leaf each XMSS key used, the spec's `XMSSLeafCounter`. A key must never sign two messages at one leaf, so
  * a leaf is persisted before its signature exists: a crash can waste a leaf but never reuse one.
  *
- * Leaf 0 signs the proof of possession of the key's registration, so a new record holds 0.
+ * The first leaf of a key's range signs the proof of possession of its registration, so the key never signs there.
  */
 /** Bucket of the leaf records of `orb-devnet-0` builds before `Bucket.xmssLastUsedLeaf` moved */
 const LEGACY_XMSS_LAST_USED_LEAF_BUCKET = 26;
@@ -53,7 +53,7 @@ export class XmssLeafStore {
       if (lastUsedLeaf === null) {
         throw new XmssLeafError({code: XmssLeafErrorCode.NO_RECORD, xmssPubkey: key});
       }
-      const leaf = Math.max(lastUsedLeaf + 1, firstLeaf);
+      const leaf = Math.max(lastUsedLeaf, firstLeaf) + 1;
       if (leaf > lastLeaf) {
         throw new XmssLeafError({code: XmssLeafErrorCode.EXHAUSTED, xmssPubkey: key, lastLeaf});
       }
