@@ -5,9 +5,11 @@ import {
   ForkPostDeneb,
   ForkPostFulu,
   ForkPostGloas,
+  ForkPostIzar,
   isForkPostDeneb,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -30,6 +32,7 @@ import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInpu
 import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {SeenBlockInput} from "../../chain/seenCache/seenGossipBlockInput.js";
 import {SeenPayloadEnvelopeInput} from "../../chain/seenCache/seenPayloadEnvelopeInput.js";
+import {hasOneSignaturePerAttester, hasValidSignatureCounts} from "../../chain/validation/block.js";
 import {
   validateFuluBlockDataColumnSidecars,
   validateGloasBlockDataColumnSidecars,
@@ -730,6 +733,13 @@ export function validateBlockByRangeResponse(
     ) {
       throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot});
     }
+    // [New in PQ:EIP8558]
+    if (isForkPostIzar(fork)) {
+      const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
+      if (!hasValidSignatureCounts(body) || !hasOneSignaturePerAttester(body)) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS, slot});
+      }
+    }
     if (isForkPostDeneb(fork)) {
       const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
       const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));
@@ -1067,6 +1077,8 @@ export enum DownloadByRangeErrorCode {
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
   ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHINGS_DISABLED",
+  /** [izar] Block carries too many signatures, or not one signature for each attester */
+  INVALID_SIGNATURE_COUNTS = "DOWNLOAD_BY_RANGE_ERROR_INVALID_SIGNATURE_COUNTS",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1121,6 +1133,10 @@ export type DownloadByRangeErrorType =
     }
   | {
       code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED;
+      slot: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS;
       slot: number;
     }
   | {

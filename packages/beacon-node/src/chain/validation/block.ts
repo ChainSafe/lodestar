@@ -410,7 +410,7 @@ export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): bo
  * [New in PQ:EIP8558] `hasValidSignatureCounts` counts attesters, not signatures, so a block could still carry any
  * number of signatures without this check.
  */
-function hasOneSignaturePerAttester(body: BeaconBlockBody<ForkPostIzar>): boolean {
+export function hasOneSignaturePerAttester(body: BeaconBlockBody<ForkPostIzar>): boolean {
   return (
     body.attestations.every(
       ({aggregationBits, signature}) => signature.length === aggregationBits.getTrueBitIndexes().length

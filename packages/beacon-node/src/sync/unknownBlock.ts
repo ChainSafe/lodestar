@@ -1326,6 +1326,11 @@ export class BlockInputSync {
             this.metrics?.blockInputSync.downloadedBlocksError.inc();
             this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
             return;
+          case DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS:
+            this.logger.debug("Downloaded block has invalid signature counts", logCtx, res.err);
+            this.metrics?.blockInputSync.downloadedBlocksError.inc();
+            this.removeAndBanAllDescendants(block, DroppedItemReason.invalidBlock);
+            return;
         }
       }
 
@@ -2200,14 +2205,16 @@ export class BlockInputSync {
             errorCode === DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID ||
             errorCode === DownloadByRootErrorCode.UNKNOWN_PROPOSER ||
             errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
-            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED ||
+            errorCode === DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS
           ) {
             this.network.reportPeer(peerId, PeerAction.LowToleranceError, errorCode);
           }
           // The block matched the requested root, so every peer would serve the same invalid block
           if (
             errorCode === DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS ||
-            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED
+            errorCode === DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED ||
+            errorCode === DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS
           ) {
             throw e;
           }

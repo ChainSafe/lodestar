@@ -19,7 +19,11 @@ import {PeerAction} from "../../../../src/network/index.js";
 import {MAX_BATCH_PROCESSING_ATTEMPTS} from "../../../../src/sync/constants.js";
 import {BatchError, BatchErrorCode} from "../../../../src/sync/range/batch.js";
 import {ChainTarget, SyncChain, SyncChainFns} from "../../../../src/sync/range/chain.js";
-import {DownloadByRangeError, DownloadByRangeErrorCode} from "../../../../src/sync/utils/downloadByRange.js";
+import {
+  DownloadByRangeError,
+  DownloadByRangeErrorCode,
+  DownloadByRangeErrorType,
+} from "../../../../src/sync/utils/downloadByRange.js";
 import {RangeSyncType} from "../../../../src/sync/utils/remoteSyncType.js";
 import {Clock} from "../../../../src/util/clock.js";
 import {CustodyConfig} from "../../../../src/util/dataColumns.js";
@@ -862,9 +866,16 @@ describe("sync / range / chain", () => {
     expect(reportPeerSpy).not.toHaveBeenCalledWith(peer, expect.anything(), expect.anything());
   });
 
-  it.each([RangeSyncType.Finalized, RangeSyncType.Head])(
-    "reports the peer for a block over the blob limit during %s sync",
-    async (syncType) => {
+  const invalidBlockErrors: DownloadByRangeErrorType[] = [
+    {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
+    {code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS, slot: 0},
+  ];
+  const invalidBlockCases = [RangeSyncType.Finalized, RangeSyncType.Head].flatMap((syncType) =>
+    invalidBlockErrors.map((error) => ({syncType, error}))
+  );
+  it.each(invalidBlockCases)(
+    "reports the peer for a block with $error.code during $syncType sync",
+    async ({syncType, error}) => {
       const reportPeerSpy = vi.fn();
       const peers = [peer, await getRandPeerIdStr()];
       let offender: string | undefined;
@@ -872,12 +883,7 @@ describe("sync / range / chain", () => {
       const downloadByRange: SyncChainFns["downloadByRange"] = async (peerMeta, request) => {
         if (offender === undefined) {
           offender = peerMeta.peerId;
-          throw new DownloadByRangeError({
-            code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS,
-            slot: 0,
-            count: 2,
-            limit: 1,
-          });
+          throw new DownloadByRangeError(error);
         }
 
         const blocks: IBlockInput[] = [];

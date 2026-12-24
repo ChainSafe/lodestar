@@ -1,5 +1,6 @@
 import EventEmitter from "node:events";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
 import {ChainForkConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as minimalConfig} from "@lodestar/config/default";
@@ -1568,6 +1569,53 @@ describe("UnknownBlockSync", () => {
           svc.close();
         }
       });
+    });
+
+    it("bans the root of an Izar block without one signature for each attester and reports the peer", async () => {
+      const izarConfig = createBeaconConfig(
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+        Buffer.alloc(32, 0x01)
+      );
+      const peers = await Promise.all([getRandPeerIdStr(), getRandPeerIdStr()]);
+      const attestation = ssz.izar.Attestation.defaultValue();
+      attestation.aggregationBits = BitArray.fromBoolArray([true]);
+      const block = ssz.izar.SignedBeaconBlock.defaultValue();
+      block.message.slot = 1;
+      block.message.parentRoot = parentRoot;
+      block.message.body.attestations = [attestation];
+      const rootHex = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(block.message));
+      const {
+        svc,
+        connect,
+        emitter,
+        pendingBlocks,
+        processBlock,
+        reportPeer,
+        seenBlockInputCache,
+        sendBeaconBlocksByRoot,
+      } = setupSignatureTest(new Map(), 0, false, izarConfig);
+      vi.spyOn(seenBlockInputCache, "isVerifiedProposerSignature").mockReturnValue(true);
+      sendBeaconBlocksByRoot.mockResolvedValue([block as unknown as phase0.SignedBeaconBlock]);
+
+      try {
+        for (const peer of peers) connect(peer);
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peers[0], source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+          peers[0],
+          PeerAction.LowToleranceError,
+          DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS
+        );
+        expect(pendingBlocks.has(rootHex)).toBe(false);
+
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peers[1], source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(processBlock).not.toHaveBeenCalled();
+      } finally {
+        svc.close();
+      }
     });
 
     it("drops a block below the finalized slot, such as unsigned genesis, without reporting peers", async () => {
