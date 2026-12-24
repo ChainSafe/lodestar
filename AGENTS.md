@@ -11,7 +11,7 @@
 - **Follow existing patterns** before introducing new abstractions
 - **Structured logging** with specific error codes (not generic `Error`)
 - **Incremental commits** after review starts — do not force push unless maintainer requests it
-- **Communication style:** DO NOT use `—`. Keep communication succinct and human-friendly. NO AI SLOP VERBOSITY.
+- **Communication style:** don't use em dashes (`—`). Keep communication succinct and human-friendly, without AI-slop verbosity.
 
 ## Zig and native bindings
 
@@ -72,6 +72,7 @@ and serves as:
 /packages/
   api/              # REST API client and server
   beacon-node/      # Beacon chain node implementation
+  builder/          # Builder client
   cli/              # Command-line interface
   config/           # Network configuration (mainnet, sepolia, etc.)
   db/               # Database abstraction (LevelDB)
@@ -258,7 +259,7 @@ if (isForkPostElectra(fork)) {
 ```
 
 The fork progression is: `phase0` → `altair` → `bellatrix` → `capella` →
-`deneb` → `electra` → `fulu` → `gloas`.
+`deneb` → `electra` → `fulu` → `gloas` → `heze` → `izar`.
 
 ### Configuration
 
@@ -266,9 +267,9 @@ The fork progression is: `phase0` → `altair` → `bellatrix` → `capella` →
 
 ```typescript
 // Access config values
-config.SLOTS_PER_EPOCH; // from params
+config.SLOT_DURATION_MS; // runtime chain config value
 config.getForkName(slot); // computed fork for a slot
-config.getForkTypes(fork); // SSZ types for a fork
+config.getForkTypes(slot); // SSZ types for the fork at this slot
 ```
 
 `@lodestar/params` holds constants (`SLOTS_PER_EPOCH`, etc.).
@@ -278,7 +279,8 @@ config.getForkTypes(fork); // SSZ types for a fork
 
 - Get current state via `chain.getHeadState()` — returns a tree-backed state
 - **Never hold references to old states** — they consume memory and can go stale
-- For read-only access, use the state directly; for mutations, use `state.clone()`
+- `IBeaconStateView` has no `clone()`; `stateTransition()` and `processSlots()` return a new view.
+  Inside `@lodestar/state-transition`, call `state.clone()` on the cached state before mutating it
 - Beacon state is tree-backed (persistent data structure), making cloning cheap
 
 ### SSZ types
@@ -451,7 +453,8 @@ Before pushing any commit, run only the checks relevant to the changed files and
 
 1. Define the route in `packages/api/src/beacon/routes/<resource>.ts`
 2. Add request/response SSZ codecs alongside the route definition
-3. Implement the server handler in `packages/beacon-node/src/api/impl/beacon/<resource>.ts`
+3. Implement the server handler in the matching route group under `packages/beacon-node/src/api/impl/`
+   (e.g., `beacon/blocks/`, `beacon/pool/`, `validator/`)
 4. Add tests for the new endpoint
 5. Reference the [Beacon APIs spec](https://github.com/ethereum/beacon-APIs) for the endpoint contract
 
@@ -459,7 +462,7 @@ Before pushing any commit, run only the checks relevant to the changed files and
 
 - **Prefer inline logic** over single-use helper functions for simple checks
 - **Match existing patterns** in the file you're modifying (comments, structure)
-- **Use specific error codes** (`BlockErrorCode.PARENT_UNKNOWN`) over generic `Error`
+- **Use specific error codes** (`BlockErrorCode.PARENT_BLOCK_UNKNOWN`) over generic `Error`
 - **Handle undefined** explicitly: `config.directPeers ?? []`, `value?.trim() ?? ""`
 
 ## Implementing consensus specs

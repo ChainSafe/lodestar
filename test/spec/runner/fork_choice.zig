@@ -400,6 +400,10 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             if (self.store.hasBlock(root)) return;
 
             try self.checkDataAvailability(step, block, root);
+            // EIP-8560 is enforced on block import, outside the store
+            if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
+                if (block.castToFork(.full, fork).body().inner.attester_slashings.items.len > 0) return error.AttesterSlashingsDisabled;
+            }
             try self.store.validateBlock(block, root);
             const execution_status = try self.executionStatus(block);
             const parent_state = self.block_states.get(block.parentRoot().*) orelse return error.UnknownParent;
@@ -627,7 +631,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
             var bid = ForkTypes.ExecutionPayloadBid.default_value;
             defer ForkTypes.ExecutionPayloadBid.value.deinit(self.allocator, &bid);
-            try typed.inner.getValue(self.allocator, "latest_execution_payload_bid", &bid);
+            try typed.inner.getValueAlloc(self.allocator, "latest_execution_payload_bid", &bid);
             if (envelope.builder_index != bid.builder_index) return error.EnvelopeBuilderMismatch;
             if (!std.mem.eql(u8, &payload.prev_randao, &bid.prev_randao)) return error.EnvelopePrevRandaoMismatch;
             if (payload.gas_limit != bid.gas_limit) return error.EnvelopeGasLimitMismatch;

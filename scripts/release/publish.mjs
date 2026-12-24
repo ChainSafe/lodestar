@@ -32,7 +32,7 @@ run([
   "--artifacts-dir",
   path.join(native, "artifacts"),
 ]);
-run(["exec", "zapi", "prepublish", "--platforms-only"], native);
+run(["exec", "zapi", "prepublish", "--platforms-only", "--license-file", "../LICENSE"], native);
 run(
   [
     "exec",
