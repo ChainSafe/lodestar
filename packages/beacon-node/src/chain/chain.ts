@@ -15,6 +15,7 @@ import {
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
+  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
@@ -81,7 +82,7 @@ import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BufferPool} from "../util/bufferPool.js";
 import {Clock, ClockEvent, IClock} from "../util/clock.js";
 import {CustodyConfig, getValidatorsCustodyRequirement} from "../util/dataColumns.js";
-import {callInNextEventLoop} from "../util/eventLoop.js";
+import {callInNextEventLoop, nextEventLoop} from "../util/eventLoop.js";
 import {ReconstructMissPolicy, isRebuildMiss, reconstructExecutionPayloadEnvelopes} from "../util/execution.js";
 import {ensureDir, writeIfNotExist} from "../util/file.js";
 import {isOptimisticBlock} from "../util/forkChoice.js";
@@ -264,6 +265,8 @@ export class BeaconChain implements IBeaconChain {
 
   readonly beaconProposerCache: BeaconProposerCache;
   readonly checkpointBalancesCache: CheckpointBalancesCache;
+  /** Justified block whose balances at the Izar fork are set in fork choice or being computed */
+  private izarForkBalancesRoot: RootHex | null = null;
   readonly shufflingCache: ShufflingCache;
 
   /**
@@ -1997,6 +2000,61 @@ export class BeaconChain implements IBeaconChain {
     return {state: blockState, stateId: "block_state_any_epoch", shouldWarn: true};
   }
 
+  async prepareIzarForkBalances(): Promise<void> {
+    const {currentSlot} = this.clock;
+    const forkEpoch = this.config.IZAR_FORK_EPOCH;
+    const forkSlot = computeStartSlotAtEpoch(forkEpoch);
+    if (
+      // The last epoch before the fork is usually justified by then, else this advances one more epoch in vain
+      currentSlot < forkSlot - SLOTS_PER_EPOCH / 4 ||
+      // While syncing the justified checkpoint soon moves on
+      currentSlot - this.forkChoice.getHead().slot > SLOTS_PER_EPOCH
+    ) {
+      return;
+    }
+
+    // The first tick of the fork realizes the unrealized checkpoint
+    const {epoch, rootHex} =
+      currentSlot < forkSlot
+        ? this.forkChoice.getUnrealizedJustifiedCheckpoint()
+        : this.forkChoice.getJustifiedCheckpoint();
+    if (epoch >= forkEpoch || rootHex === this.izarForkBalancesRoot) {
+      return;
+    }
+    this.izarForkBalancesRoot = rootHex;
+
+    const startMs = Date.now();
+    try {
+      const block = this.forkChoice.getBlockHexDefaultStatus(rootHex);
+      if (block === null) throw Error("Justified block not in fork choice");
+      let state = await this.regen.getBlockSlotState(
+        block,
+        computeStartSlotAtEpoch(epoch),
+        {dontTransferCache: true, allowDiskReload: true},
+        RegenCaller.precomputeEpoch
+      );
+      // Not through regen, which would cache the states and register their epochs in the validator monitor
+      while (state.epoch < forkEpoch) {
+        await nextEventLoop();
+        if (this.izarForkBalancesRoot !== rootHex) return;
+        state = state.processSlots(computeStartSlotAtEpoch(state.epoch + 1), {dontTransferCache: true});
+      }
+      this.forkChoice.setIzarForkBalances(rootHex, getJustifiedBalances(state));
+      this.logger.verbose("Prepared justified balances for the Izar fork", {
+        epoch,
+        root: rootHex,
+        durationMs: Date.now() - startMs,
+      });
+      if (this.clock.currentSlot >= forkSlot) {
+        this.recomputeForkChoiceHead(ForkchoiceCaller.izarForkBalances);
+      }
+    } catch (e) {
+      // Retried in the next slot
+      if (this.izarForkBalancesRoot === rootHex) this.izarForkBalancesRoot = null;
+      this.logger.warn("Failed to prepare justified balances for the Izar fork", {epoch, root: rootHex}, e as Error);
+    }
+  }
+
   private async persistSszObject(prefix: string, bytes: Uint8Array, rootHex: RootHex, logStr?: string): Promise<void> {
     const now = new Date();
     // yyyy-MM-dd
@@ -2155,6 +2213,7 @@ export class BeaconChain implements IBeaconChain {
 
   private onForkChoiceJustified(this: BeaconChain, cp: CheckpointWithHex): void {
     this.logger.verbose("Fork choice justified", {epoch: cp.epoch, root: cp.rootHex});
+    void this.prepareIzarForkBalances();
   }
 
   private async onForkChoiceFinalized(this: BeaconChain, cp: CheckpointWithHex): Promise<void> {

@@ -1,5 +1,6 @@
+import {ChainConfig} from "@lodestar/config";
 import {isForkPostIzar} from "@lodestar/params";
-import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
+import {EffectiveBalanceIncrements, IBeaconStateView, computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
@@ -18,6 +19,9 @@ export type JustifiedBalances = {
   /** From Izar, the core that `balances` counts, slashed members included */
   core?: Uint32Array;
 };
+
+/** Balances of the state of block `rootHex` advanced to the Izar fork */
+export type IzarForkBalances = JustifiedBalances & {rootHex: RootHex};
 
 /**
  * Dependent roots of the finalized block, for descendants whose dependent block is below it.
@@ -168,6 +172,31 @@ export class ForkChoiceStore implements IForkChoiceStore {
   notifyPtcQuorum(data: PtcQuorumEvent): void {
     this.events?.onPtcQuorum?.(data);
   }
+}
+
+/**
+ * From the Izar fork on, use `forkBalances` for a justified checkpoint from before the fork.
+ *
+ * @returns Whether the justified balances were replaced.
+ */
+export function applyIzarForkBalances(
+  config: Pick<ChainConfig, "IZAR_FORK_EPOCH">,
+  fcStore: IForkChoiceStore,
+  forkBalances: IzarForkBalances | null
+): boolean {
+  const {checkpoint, balances: justifiedBalances} = fcStore.justified;
+  if (
+    forkBalances === null ||
+    forkBalances.rootHex !== checkpoint.rootHex ||
+    forkBalances.balances === justifiedBalances ||
+    checkpoint.epoch >= config.IZAR_FORK_EPOCH ||
+    computeEpochAtSlot(fcStore.currentSlot) < config.IZAR_FORK_EPOCH
+  ) {
+    return false;
+  }
+  const {balances, core} = forkBalances;
+  fcStore.justified = {balances, core, checkpoint};
+  return true;
 }
 
 export function toCheckpointWithHex(checkpoint: phase0.Checkpoint): CheckpointWithHex {

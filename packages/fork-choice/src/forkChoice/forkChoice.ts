@@ -75,7 +75,9 @@ import {
   CheckpointWithHex,
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
+  IzarForkBalances,
   JustifiedBalances,
+  applyIzarForkBalances,
   toCheckpointWithHex,
 } from "./store.js";
 
@@ -169,6 +171,8 @@ export class ForkChoice implements IForkChoice {
   private proposerBoostRoot: RootHex | null = null;
   /** Score to use in proposer boost, evaluated lazily from justified balances */
   private justifiedProposerBoostScore: bigint | null = null;
+  /** Balances of a justified block advanced to the Izar fork */
+  private izarForkBalances: IzarForkBalances | null = null;
   /** The current effective balances */
   private balances: EffectiveBalanceIncrements;
   /** Optional fast confirmation rule implementation */
@@ -1237,6 +1241,14 @@ export class ForkChoice implements IForkChoice {
     }
   }
 
+  setIzarForkBalances(justifiedRoot: RootHex, forkBalances: JustifiedBalances): void {
+    this.izarForkBalances = {...forkBalances, rootHex: justifiedRoot};
+    if (applyIzarForkBalances(this.config, this.fcStore, this.izarForkBalances)) {
+      this.justifiedProposerBoostScore = null;
+      this.updateHeadSlot = null;
+    }
+  }
+
   getTime(): Slot {
     return this.fcStore.currentSlot;
   }
@@ -1799,7 +1811,7 @@ export class ForkChoice implements IForkChoice {
       }
 
       const epoch = computeEpochAtSlot(node.slot);
-      const isIzar = isForkPostIzar(this.config.getForkName(node.slot));
+      const isIzar = isForkPostIzar(this.config.getForkName(this.fcStore.currentSlot));
       const {balances, core} = this.fcStore.justified;
       for (let index = 0; index < state.getBeaconCommitteeCountPerSlot(epoch); index++) {
         for (const validatorIndex of state.getBeaconCommittee(node.slot, index)) {
@@ -2030,6 +2042,11 @@ export class ForkChoice implements IForkChoice {
     if (finalizedCheckpoint.epoch > this.fcStore.finalizedCheckpoint.epoch) {
       this.fcStore.finalizedBlockDependentRoots = this.computeFinalizedBlockDependentRoots(finalizedCheckpoint.rootHex);
       this.fcStore.finalizedCheckpoint = finalizedCheckpoint;
+      this.justifiedProposerBoostScore = null;
+      updated = true;
+    }
+
+    if (applyIzarForkBalances(this.config, this.fcStore, this.izarForkBalances)) {
       this.justifiedProposerBoostScore = null;
       updated = true;
     }

@@ -39,6 +39,8 @@ export enum RegenFnName {
 
 export type StateRegenerationOpts = {
   dontTransferCache: boolean;
+  /** Reload the state from disk if it is not in memory, only for `getBlockSlotState` and not to be used often */
+  allowDiskReload?: boolean;
 };
 
 export interface IStateRegenerator extends IStateRegeneratorInternal {

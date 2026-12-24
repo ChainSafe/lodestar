@@ -45,6 +45,7 @@ export type RegenModules = {
  * this flag is only set to true in this case:
  *    - getPreState: this is for block processing, it's important to reload state in unfinality time
  *    - updateHeadState: rarely happen, but it's important to make sure we always can regen head state
+ *    - prepareIzarForkBalances: only around the Izar fork, the justified state can be on disk without finality
  */
 export class StateRegenerator implements IStateRegeneratorInternal {
   constructor(private readonly modules: RegenModules) {}
@@ -95,7 +96,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     slot: Slot,
     opts: StateRegenerationOpts,
     regenCaller: RegenCaller,
-    allowDiskReload = false
+    allowDiskReload = opts.allowDiskReload ?? false
   ): Promise<IBeaconStateView> {
     if (slot < block.slot) {
       throw new RegenError({
