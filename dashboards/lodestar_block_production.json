@@ -3034,6 +3034,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "fallback: ended_early"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "light-red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "fallback: no_stream"
             },
             "properties": [
