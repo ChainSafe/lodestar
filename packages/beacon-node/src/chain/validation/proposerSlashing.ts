@@ -1,4 +1,4 @@
-import {XMSS_SIGNATURE_SIZE} from "@lodestar/params";
+import {ForkSeq, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
 import {assertValidProposerSlashing, getProposerSlashingSignatureSets} from "@lodestar/state-transition";
 import {Domain, phase0} from "@lodestar/types";
 import {GossipAction, ProposerSlashingError, ProposerSlashingErrorCode} from "../errors/index.js";
@@ -26,6 +26,15 @@ async function validateProposerSlashing(
   proposerSlashing: phase0.ProposerSlashing,
   prioritizeBls = false
 ): Promise<Domain> {
+  // The headers of an Izar proposer slashing carry leanXMSS signatures
+  const isXmssSigned = proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
+
+  // [IGNORE] Izar verifies leanXMSS signatures only, a slashing with BLS signatures can no longer be included. Peers
+  // must not be penalized for sending one on the topic of the previous fork.
+  if (!isXmssSigned && chain.config.getForkSeq(chain.clock.currentSlot) >= ForkSeq.izar) {
+    throw new ProposerSlashingError(GossipAction.IGNORE, {code: ProposerSlashingErrorCode.PRE_IZAR});
+  }
+
   // [IGNORE] The proposer slashing is the first valid proposer slashing received for the proposer with index
   // proposer_slashing.signed_header_1.message.proposer_index.
   if (chain.opPool.hasSeenProposerSlashing(proposerSlashing.signedHeader1.message.proposerIndex)) {
@@ -56,11 +65,9 @@ async function validateProposerSlashing(
   const currentSlot = chain.clock.currentSlot;
   const signatureSets = getProposerSlashingSignatureSets(chain.config, currentSlot, proposerSlashing);
   const verifiedDomain = getProposerSlashingSignatureDomain(chain.config, currentSlot, proposerSlashing);
-  // [Modified in PQ:EIP8530] the headers of an Izar proposer slashing carry leanXMSS signatures
-  const isValid =
-    proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE
-      ? signatureSets.every((set) => verifyXmssSignatureSet(chain.pubkeyCache, toStateXmssSignatureSet(state, set)))
-      : await chain.bls.verifySignatureSets(signatureSets, {batchable: true, priority: prioritizeBls});
+  const isValid = isXmssSigned
+    ? signatureSets.every((set) => verifyXmssSignatureSet(chain.pubkeyCache, toStateXmssSignatureSet(state, set)))
+    : await chain.bls.verifySignatureSets(signatureSets, {batchable: true, priority: prioritizeBls});
   if (!isValid) {
     throw new ProposerSlashingError(GossipAction.REJECT, {
       code: ProposerSlashingErrorCode.INVALID_SIGNATURE,

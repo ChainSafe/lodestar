@@ -319,6 +319,69 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
   });
 });
 
+describe("proposer slashings across the upgrade to Izar", () => {
+  const beaconConfig = createBeaconConfig(
+    {
+      ...chainConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 1,
+    },
+    Buffer.alloc(32)
+  );
+
+  /** A pool with a slashing with BLS signatures for validator 0 and one with leanXMSS signatures for validator 1 */
+  async function setup() {
+    const before = makeState(beforeSlot, beaconConfig);
+    // The JS state transition has no Izar states
+    const after = {
+      slot: afterSlot,
+      finalizedCheckpoint: before.finalizedCheckpoint,
+      getValidator: (index: number) => before.getValidator(index),
+    } as BeaconStateView;
+
+    const blsSlashing = makeProposerSlashing(beforeSlot, beforeSlot, beaconConfig);
+    const verifiedDomain = await validateGossipProposerSlashing(makeChain(before, beaconConfig), blsSlashing);
+    const xmssSlashing = ssz.izar.ProposerSlashing.defaultValue();
+    for (const signedHeader of [xmssSlashing.signedHeader1, xmssSlashing.signedHeader2]) {
+      signedHeader.message.proposerIndex = 1;
+      signedHeader.message.slot = BigInt(beforeSlot);
+    }
+
+    const pool = new OpPool(beaconConfig);
+    pool.insertProposerSlashing(blsSlashing, verifiedDomain);
+    pool.insertProposerSlashing(xmssSlashing, verifiedDomain);
+    return {pool, before, after, blsSlashing, xmssSlashing};
+  }
+
+  it("does not select slashings with BLS signatures for an Izar block", async () => {
+    const {pool, after, xmssSlashing} = await setup();
+    expect(pool.getSlashingsAndExits(after, BlockType.Full, null)[1]).toEqual([xmssSlashing]);
+    expect(pool.getAllProposerSlashings()).toEqual([xmssSlashing]);
+  });
+
+  it("prunes slashings with BLS signatures once the head is an Izar block", async () => {
+    const {pool, before, after, blsSlashing, xmssSlashing} = await setup();
+    const headBlock = ssz.heze.SignedBeaconBlock.defaultValue();
+    headBlock.message.slot = before.slot;
+    pool.pruneAll(headBlock, before, null);
+    expect(pool.getAllProposerSlashings()).toEqual([blsSlashing, xmssSlashing]);
+
+    const izarHeadBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+    izarHeadBlock.message.slot = after.slot;
+    pool.pruneAll(izarHeadBlock, after, null);
+    expect(pool.getAllProposerSlashings()).toEqual([xmssSlashing]);
+    // A slashing of the same proposer with leanXMSS signatures is not ignored as already seen
+    expect(pool.hasSeenProposerSlashing(0)).toBe(false);
+  });
+});
+
 describe("attester slashings in block production", () => {
   const beaconConfig = forkTransitions[1].beaconConfig;
 
