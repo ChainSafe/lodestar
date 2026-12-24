@@ -35,6 +35,21 @@ test "default-constructed is empty" {
     try testing.expectEqual(@as(usize, 0), a.slice().len);
 }
 
+test "resize exposes in-place writes and preserves the array on overflow" {
+    var a: BoundedArray(u8, 3) = .{};
+    try a.append('a');
+    @memcpy(a.unusedCapacitySlice(), "bc");
+    try testing.expectEqualStrings("a", a.constSlice());
+    try a.resize(3);
+    try testing.expectEqualStrings("abc", a.constSlice());
+    try testing.expectEqual(0, a.unusedCapacitySlice().len);
+    try testing.expectError(error.Overflow, a.resize(4));
+    try testing.expectError(error.Overflow, a.resize(256));
+    try testing.expectEqualStrings("abc", a.constSlice());
+    try a.resize(1);
+    try testing.expectEqualStrings("a", a.constSlice());
+}
+
 test "append rejects an item at capacity without changing the array" {
     var a: BoundedArray(u32, 3) = .{};
     try a.append(10);
