@@ -762,6 +762,7 @@ describe("UnknownBlockSync", () => {
           genesisTime: 0,
           opts: defaultChainOptions,
           pubkeyCache,
+          bls: {verifySignatureSets: () => Promise.resolve(true)} as unknown as IBeaconChain["bls"],
           custodyConfig: {sampledColumns: [], custodyColumns: []} as unknown as CustodyConfig,
           processBlock,
           seenBlockInputCache: {
@@ -1519,7 +1520,10 @@ describe("UnknownBlockSync", () => {
       }
     });
 
-    it("imports a block after failing to process a cached copy with an invalid proposer signature", async () => {
+    it.each<BlockErrorType>([
+      {code: BlockErrorCode.INVALID_SIGNATURE, state: {} as IBeaconStateView},
+      {code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR, blockRoot: "0x1234", error: new Error("invalid proposer")},
+    ])("imports a block after a cached copy with an invalid proposer signature fails with $code", async (type) => {
       const [peer, attacker] = await Promise.all([getRandPeerIdStr(), getRandPeerIdStr()]);
       const block = signBlock(1, 0);
       const resigned = resign(block, 1);
@@ -1534,9 +1538,7 @@ describe("UnknownBlockSync", () => {
         seenTimestampSec: 0,
         peerIdStr: attacker,
       });
-      processBlock.mockRejectedValueOnce(
-        new BlockError(resigned, {code: BlockErrorCode.INVALID_SIGNATURE, state: {} as IBeaconStateView})
-      );
+      processBlock.mockRejectedValueOnce(new BlockError(resigned, type));
 
       try {
         connect(peer);

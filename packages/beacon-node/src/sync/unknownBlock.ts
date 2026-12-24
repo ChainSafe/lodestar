@@ -1481,12 +1481,9 @@ export class BlockInputSync {
           case BlockErrorCode.INVALID_SIGNATURE:
           case BlockErrorCode.BLACKLISTED_BLOCK:
             this.logger.debug("Invalid block from unknown parent sync", errorData, res.err);
-            // The root commits to all that these checks cover except the proposer signature, which is not verified yet if
-            // range sync cached the block. Another copy of the block may then be valid.
-            if (
-              res.err.type.code === BlockErrorCode.INVALID_SIGNATURE &&
-              !(await this.isValidProposerSignature(pendingBlock.blockInput.getBlock()))
-            ) {
+            // The root does not commit to the proposer signature, which is not verified yet if range sync cached the block.
+            // Another copy of the block may then be valid.
+            if (!(await this.isValidProposerSignature(pendingBlock.blockInput.getBlock()))) {
               this.removeAllDescendants(pendingBlock, DroppedItemReason.invalidBlock);
               break;
             }
