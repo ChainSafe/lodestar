@@ -974,8 +974,10 @@ export class ForkChoice implements IForkChoice {
 
       payloadStatus: isGloasBeaconBlock(block) ? PayloadStatus.PENDING : PayloadStatus.FULL,
       parentBlockHash: parentHashHex,
-      ...(isForkPostIzar(this.config.getForkName(slot))
-        ? {ptcSize: PTC_SIZE_IZAR, payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
+      ...(isForkPostIzar(this.config.getForkName(slot)) ? {ptcSize: PTC_SIZE_IZAR} : {}),
+      // should_extend_payload runs in the slot after the block, so the last block before Izar needs the margin too
+      ...(isForkPostIzar(this.config.getForkName(slot + 1))
+        ? {payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
         : {}),
     };
 
