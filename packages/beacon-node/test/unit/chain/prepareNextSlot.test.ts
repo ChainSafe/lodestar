@@ -5,7 +5,7 @@ import {config} from "@lodestar/config/default";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ProtoBlock} from "@lodestar/fork-choice";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH, XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {BeaconStateGloas, BeaconStateView, createCachedBeaconState} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
@@ -723,6 +723,26 @@ describe("PrepareNextSlot scheduler", () => {
       await flush();
       expect(fcuParentHashes()).toHaveLength(3);
       expect(openBidStreams).toHaveBeenCalledTimes(2);
+    });
+
+    it("prepares the payload of an izar proposer, which has no BLS key", async () => {
+      getForkStub.mockReturnValue(ForkName.izar);
+      vi.spyOn(chainStub.pubkeyCache, "getPubkeyBytesOrThrow").mockImplementation((index) => {
+        throw Error(`pubkeyCache: index ${index} not found`);
+      });
+      vi.spyOn(chainStub.pubkeyCache, "getXmssPubkey").mockReturnValue(new Uint8Array(XMSS_PUBKEY_SIZE).fill(0x42));
+
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
+      await runScheduled();
+
+      expect(loggerStub.error).not.toHaveBeenCalled();
+      expect(fcuParentHashes()).toEqual([fullParentHash]);
+      expect(chainStub.builderApiClient.openBidStreams).toHaveBeenLastCalledWith({
+        slot: prepareSlot,
+        parentHash: fromHex(fullParentHash),
+        parentRoot: fromHex(head.blockRoot),
+        proposerPubkey: new Uint8Array(48).fill(0x42, 48 - XMSS_PUBKEY_SIZE),
+      });
     });
   });
 });

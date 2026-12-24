@@ -46,6 +46,7 @@ import {
   prepareExecutionPayload,
 } from "./produceBlock/produceBlockBody.js";
 import {RegenCaller} from "./regen/index.js";
+import {getValidatorPubkeyAtFork} from "./xmss.js";
 
 /**
  * With 12s slot times, this scheduler will run 4s before the start of each slot (`12 - 0.6667 * 12 = 4`).
@@ -469,7 +470,7 @@ export class PrepareNextSlotScheduler {
         slot: prepareSlot,
         parentHash: parentBlockHash,
         parentRoot: fromHex(head.blockRoot),
-        proposerPubkey: this.chain.pubkeyCache.getPubkeyBytesOrThrow(proposerIndex),
+        proposerPubkey: getValidatorPubkeyAtFork(this.chain.pubkeyCache, fork, proposerIndex),
       });
     }
 
