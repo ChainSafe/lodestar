@@ -20,7 +20,7 @@ import {BidStreamContext, BuilderBidStreams} from "./bidStreams.js";
  * Allows for network and event loop lag past the advertised deadline while bounding how long
  * an unresponsive builder delays bid selection
  */
-export const BUILDER_BID_LAG_BUFFER_MS = 50;
+export const BUILDER_BID_LAG_BUFFER_MS = 150;
 
 /**
  * Default duration given to a builder to provide a `SignedExecutionPayloadBid` before the deadline
