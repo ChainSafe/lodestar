@@ -110,8 +110,12 @@ export async function validateGossipBlock(
     if (chain.seenBlockProposers.isRepeatProposal(blockSlot, proposerIndex, blockRoot)) {
       if (chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot)) {
         // The root is known with a verified signature, e.g. from the header of a data column sidecar, and a valid
-        // BLS signature of the same message by the same proposer is unique
-        if (!chain.seenBlockProposers.hasBlockSignature(blockSlot, proposerIndex, blockRoot, signedBlock.signature)) {
+        // BLS signature of the same message by the same proposer is unique. An XMSS signature is not, each leaf of the
+        // key gives another one
+        if (
+          !isForkPostIzar(fork) &&
+          !chain.seenBlockProposers.hasBlockSignature(blockSlot, proposerIndex, blockRoot, signedBlock.signature)
+        ) {
           throw new BlockGossipError(GossipAction.REJECT, {
             code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID,
             slot: blockSlot,
