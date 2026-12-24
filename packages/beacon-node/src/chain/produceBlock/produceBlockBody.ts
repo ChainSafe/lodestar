@@ -1088,8 +1088,11 @@ export async function produceCommonBlockBody<T extends BlockType>(
   //     logger.error("Attestation did not transfer to op pool", {}, e);
   //   }
   // }
+  const [attesterSlashings, proposerSlashings, voluntaryExits, blsToExecutionChanges] =
+    this.opPool.getSlashingsAndExits(parentStateWithPayload, blockType, this.metrics);
+
   if (isForkPostIzar(fork)) {
-    // [Modified in PQ:EIP8558] Attestations are packed from single attestations, slashings are not pooled yet
+    // [Modified in PQ:EIP8558] Attestations are packed from single attestations, with the signatures the slashings leave
     const packing = orbitProposal?.startPacking();
     let izarAttestations: izar.Attestation[] | undefined;
     try {
@@ -1098,7 +1101,7 @@ export async function produceCommonBlockBody<T extends BlockType>(
         this.config,
         this.forkChoice,
         parentStateWithPayload,
-        [],
+        attesterSlashings as unknown as izar.AttesterSlashing[],
         packing?.budget
       );
       endIzarAttestations?.({step: BlockProductionStep.attestations});
@@ -1112,14 +1115,11 @@ export async function produceCommonBlockBody<T extends BlockType>(
       // [Modified in PQ:EIP8530] The RANDAO reveal is the proposer's VRF proof for the slot
       randaoReveal: ssz.izar.VRFProof.deserialize(randaoReveal),
       graffiti,
-      proposerSlashings: [],
-      attesterSlashings: [],
+      proposerSlashings: this.opts.disableProposerSlashings === true ? [] : proposerSlashings,
+      attesterSlashings,
       attestations: izarAttestations,
     } as unknown as CommonBlockBody;
   }
-
-  const [attesterSlashings, proposerSlashings, voluntaryExits, blsToExecutionChanges] =
-    this.opPool.getSlashingsAndExits(parentStateWithPayload, blockType, this.metrics);
 
   const endAttestations = stepsMetrics?.startTimer();
   // TODO: extract to a separate BeaconChain method to coordinate the 2 op-pools

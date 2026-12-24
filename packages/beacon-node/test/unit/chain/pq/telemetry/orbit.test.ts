@@ -246,6 +246,7 @@ describe("Orbit beacon node events", () => {
     const pool = new IzarAttestationPool();
     const chain = getMockedBeaconChain({config});
     Object.defineProperty(chain, "izarAttestationPool", {value: pool});
+    chain.opPool.getSlashingsAndExits.mockReturnValue([[], [], [], []]);
     const produce = async () => {
       const proposal = orbit.proposal(1, parentRoot, () => 6);
       const build = proposal?.build();

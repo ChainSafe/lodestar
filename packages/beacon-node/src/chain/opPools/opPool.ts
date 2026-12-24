@@ -4,12 +4,16 @@ import {
   FAR_FUTURE_EPOCH,
   ForkAll,
   ForkName,
+  ForkPostIzar,
   ForkSeq,
   MAX_ATTESTER_SLASHINGS,
   MAX_ATTESTER_SLASHINGS_ELECTRA,
+  MAX_ATTESTER_SLASHINGS_IZAR,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MAX_BLS_TO_EXECUTION_CHANGES,
   MAX_PROPOSER_SLASHINGS,
   MAX_VOLUNTARY_EXITS,
+  XMSS_SIGNATURE_SIZE,
 } from "@lodestar/params";
 import {
   IBeaconStateView,
@@ -274,6 +278,7 @@ export class OpPool {
     for (const [key, {proposerSlashing, verifiedDomain}] of this.proposerSlashings) {
       // A fork can change the required domain even for verified slashings, including those with future-slot headers.
       if (
+        !isProposerSlashingSignatureIncludable(stateFork, proposerSlashing) ||
         !byteArrayEquals(verifiedDomain, getProposerSlashingSignatureDomain(this.config, state.slot, proposerSlashing))
       ) {
         this.proposerSlashings.delete(key);
@@ -296,12 +301,22 @@ export class OpPool {
 
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
-    const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
+    const isPostIzar = stateFork >= ForkSeq.izar;
+    const maxAttesterSlashings = isPostIzar
+      ? MAX_ATTESTER_SLASHINGS_IZAR
+      : stateFork >= ForkSeq.electra
+        ? MAX_ATTESTER_SLASHINGS_ELECTRA
+        : MAX_ATTESTER_SLASHINGS;
+    // [New in PQ:EIP8558] An index of an Izar attester slashing takes a signature in both attestations
+    let slashableIndicesLeft = isPostIzar ? Math.floor(MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK / 2) : Infinity;
     const skipAttesterSlashings =
       this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
     for (const [key, attesterSlashing] of this.attesterSlashings) {
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
-      if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
+      if (
+        !isAttesterSlashingSignatureIncludable(stateFork, attesterSlashing.attesterSlashing) ||
+        !attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))
+      ) {
         this.attesterSlashings.delete(key);
         continue;
       }
@@ -311,6 +326,9 @@ export class OpPool {
       /** Indices slashable in this attester slashing */
       const slashableIndices = new Set<ValidatorIndex>();
       for (let i = 0; i < attesterSlashing.intersectingIndices.length; i++) {
+        if (slashableIndices.size >= slashableIndicesLeft) {
+          break;
+        }
         const index = attesterSlashing.intersectingIndices[i];
         // Covered by an earlier slashing in this block, the remaining indices may still be slashable
         if (toBeSlashedIndices.has(index)) {
@@ -326,11 +344,16 @@ export class OpPool {
       // If there were slashable indices in this slashing
       // Then include the slashing and count the slashable indices
       if (slashableIndices.size > 0) {
-        attesterSlashings.push(attesterSlashing.attesterSlashing);
+        attesterSlashings.push(
+          isPostIzar
+            ? pickIzarAttesterSlashingIndices(attesterSlashing.attesterSlashing, slashableIndices)
+            : attesterSlashing.attesterSlashing
+        );
         for (const index of slashableIndices) {
           toBeSlashedIndices.add(index);
         }
-        if (attesterSlashings.length >= maxAttesterSlashings) {
+        slashableIndicesLeft -= slashableIndices.size;
+        if (attesterSlashings.length >= maxAttesterSlashings || slashableIndicesLeft === 0) {
           break;
         }
       }
@@ -338,6 +361,11 @@ export class OpPool {
     endAttesterSlashings?.({
       step: BlockProductionStep.attesterSlashings,
     });
+
+    // Izar bodies have no voluntary exits or BLS changes
+    if (isPostIzar) {
+      return [attesterSlashings, proposerSlashings, [], []];
+    }
 
     const endVoluntaryExits = stepsMetrics?.startTimer();
     const voluntaryExits: phase0.SignedVoluntaryExit[] = [];
@@ -509,6 +537,14 @@ export class OpPool {
 }
 
 /**
+ * [Modified in PQ:EIP8530] Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature
+ * domain is not enough, it does not change at the upgrade for headers from before it.
+ */
+function isProposerSlashingSignatureIncludable(stateFork: ForkSeq, proposerSlashing: phase0.ProposerSlashing): boolean {
+  return stateFork < ForkSeq.izar || proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
+}
+
+/**
  * Returns true if a pre-validated signature is still valid to be included in a specific block's fork
  */
 function isVoluntaryExitSignatureIncludable(stateFork: ForkSeq, voluntaryExitFork: ForkSeq): boolean {
@@ -518,6 +554,28 @@ function isVoluntaryExitSignatureIncludable(stateFork: ForkSeq, voluntaryExitFor
   }
   // Can only include exits from the current and previous fork
   return voluntaryExitFork === stateFork || voluntaryExitFork === stateFork - 1;
+}
+
+/** Same as `isProposerSlashingSignatureIncludable`, an Izar attester slashing has a list of leanXMSS signatures */
+function isAttesterSlashingSignatureIncludable(stateFork: ForkSeq, attesterSlashing: AttesterSlashing): boolean {
+  return stateFork < ForkSeq.izar || Array.isArray(attesterSlashing.attestation1.signature);
+}
+
+/**
+ * [New in PQ:EIP8558] The part of an Izar attester slashing that slashes `indices`. Each index has its own signature, so
+ * any of the indices both attestations share make up a valid slashing.
+ */
+function pickIzarAttesterSlashingIndices(
+  attesterSlashing: AttesterSlashing,
+  indices: Set<ValidatorIndex>
+): AttesterSlashing {
+  const {attestation1, attestation2} = attesterSlashing as unknown as AttesterSlashing<ForkPostIzar>;
+  const pick = ({attestingIndices, data, signature}: typeof attestation1): typeof attestation1 => ({
+    attestingIndices: attestingIndices.filter((index) => indices.has(index)),
+    data,
+    signature: signature.filter((_, i) => indices.has(attestingIndices[i])),
+  });
+  return {attestation1: pick(attestation1), attestation2: pick(attestation2)} as unknown as AttesterSlashing;
 }
 
 function isSlashableAtEpoch(validator: phase0.Validator, epoch: Epoch): boolean {
