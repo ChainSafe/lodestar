@@ -2197,7 +2197,10 @@ export class BlockInputSync {
         if (e instanceof DownloadByRootError) {
           const errorCode = e.type.code;
           downloadByRootMetrics?.error.inc({code: errorCode, client: peerClient});
-          if (errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT) {
+          if (
+            errorCode === DownloadByRootErrorCode.BELOW_FINALIZED_SLOT ||
+            errorCode === DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED
+          ) {
             throw e;
           }
           // Low as in range sync, not Fatal as peers may serve unverified copies of a root with a bad signature
