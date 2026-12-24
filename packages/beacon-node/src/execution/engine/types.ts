@@ -13,9 +13,7 @@ import {
   ForkName,
   ForkPostElectra,
   ForkSeq,
-  SWEEP_THRESHOLD_REQUEST_TYPE,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
-  VOLUNTARY_EXIT_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -29,7 +27,6 @@ import {
   deneb,
   gloas,
   heze,
-  izar,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -600,22 +597,6 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
     }
   }
 
-  if (ForkSeq[fork] >= ForkSeq.izar) {
-    const {voluntaryExits, sweepThresholds} = executionRequests as izar.ExecutionRequests;
-
-    if (voluntaryExits.length !== 0) {
-      result.push(
-        serializePrefixedRequests(ssz.izar.VoluntaryExitRequests, voluntaryExits, VOLUNTARY_EXIT_REQUEST_TYPE)
-      );
-    }
-
-    if (sweepThresholds.length !== 0) {
-      result.push(
-        serializePrefixedRequests(ssz.izar.SweepThresholdRequests, sweepThresholds, SWEEP_THRESHOLD_REQUEST_TYPE)
-      );
-    }
-  }
-
   return result;
 }
 
@@ -625,7 +606,7 @@ export function serializeExecutionRequests(fork: ForkName, executionRequests: Ex
 
 export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized: Uint8Array[]): ExecutionRequests {
   const result: ExecutionRequests =
-    ForkSeq[fork] >= ForkSeq.izar
+    ForkSeq[fork] >= ForkSeq.heze
       ? {
           deposits: [],
           withdrawals: [],
@@ -634,22 +615,10 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
           builderExits: [],
           validatorPqRegistrations: [],
           builderPqRegistrations: [],
-          voluntaryExits: [],
-          sweepThresholds: [],
         }
-      : ForkSeq[fork] >= ForkSeq.heze
-        ? {
-            deposits: [],
-            withdrawals: [],
-            consolidations: [],
-            builderDeposits: [],
-            builderExits: [],
-            validatorPqRegistrations: [],
-            builderPqRegistrations: [],
-          }
-        : ForkSeq[fork] >= ForkSeq.gloas
-          ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
-          : {deposits: [], withdrawals: [], consolidations: []};
+      : ForkSeq[fork] >= ForkSeq.gloas
+        ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
+        : {deposits: [], withdrawals: [], consolidations: []};
 
   let prevRequestType: ExecutionRequestType | undefined;
 
@@ -719,20 +688,6 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
         }
         (result as heze.ExecutionRequests).builderPqRegistrations =
           ssz.heze.BuilderPQRegistrationRequests.deserialize(requests);
-        break;
-      }
-      case VOLUNTARY_EXIT_REQUEST_TYPE: {
-        if (ForkSeq[fork] < ForkSeq.izar) {
-          throw Error(`Voluntary exit request is not supported pre-izar fork=${fork}`);
-        }
-        (result as izar.ExecutionRequests).voluntaryExits = ssz.izar.VoluntaryExitRequests.deserialize(requests);
-        break;
-      }
-      case SWEEP_THRESHOLD_REQUEST_TYPE: {
-        if (ForkSeq[fork] < ForkSeq.izar) {
-          throw Error(`Sweep threshold request is not supported pre-izar fork=${fork}`);
-        }
-        (result as izar.ExecutionRequests).sweepThresholds = ssz.izar.SweepThresholdRequests.deserialize(requests);
         break;
       }
     }

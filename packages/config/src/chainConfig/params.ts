@@ -368,7 +368,5 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK: izarForkRelevant,
     MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK: izarForkRelevant,
     MAX_ATTESTER_SLASHINGS_IZAR: izarForkRelevant,
-    MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD: izarForkRelevant,
-    MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD: izarForkRelevant,
   };
 }
