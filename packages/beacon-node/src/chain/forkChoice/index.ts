@@ -8,12 +8,14 @@ import {
   ForkChoiceStateGetter,
   ForkChoiceStore,
   IForkChoice,
+  JustifiedBalances,
   JustifiedBalancesGetter,
   NativeForkChoice,
   PayloadStatus,
   ProtoArray,
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
+  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {
   ForkSeq,
@@ -34,7 +36,7 @@ import {
   isStatePostBellatrix,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
+import {Epoch, RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
@@ -51,6 +53,7 @@ export enum ForkchoiceCaller {
   prepareNextSlot = "prepare_next_slot",
   importBlock = "import_block",
   executionInvalid = "execution_invalid",
+  izarForkBalances = "izar_fork_balances",
 }
 
 /** Where an execution engine INVALID verdict comes from, a label for logs and metrics */
@@ -133,7 +136,7 @@ export function initializeForkChoiceFromFinalizedState(
   const finalizedCheckpoint = {...checkpoint};
   const justifiedCheckpoint = {...checkpoint};
 
-  const justifiedBalances = state.getEffectiveBalanceIncrementsZeroInactive();
+  const justifiedBalances = getClosestJustifiedBalances(config, state, justifiedCheckpoint.epoch);
 
   // forkchoiceConstructor is only used for some test cases
   // production code use ForkChoice constructor directly
@@ -276,7 +279,7 @@ export function initializeNativeForkChoice(
       ? getAnchorDependentRoots(state, blockHeader.slot, anchorRoot)
       : anchorFinalizedBlock.dependentRoots,
     // For an unfinalized anchor this is not the justified state, but no other state is at hand
-    state.getEffectiveBalanceIncrementsZeroInactive(),
+    getClosestJustifiedBalances(config, state, justifiedCheckpoint.epoch),
     justifiedBalancesGetter,
     stateGetter,
     {
@@ -431,7 +434,7 @@ export function initializeForkChoiceFromUnfinalizedState(
   logger?.warn("Initializing fork choice from unfinalized state", logCtx);
 
   // this is not the justified state, but there is no other ways to get justified balances
-  const justifiedBalances = unfinalizedState.getEffectiveBalanceIncrementsZeroInactive();
+  const justifiedBalances = getClosestJustifiedBalances(config, unfinalizedState, justifiedCheckpoint.epoch);
 
   const isPostGloasAnchor = isStatePostGloas(unfinalizedState) && isForkPostGloas(config.getForkName(blockHeader.slot));
 
@@ -562,6 +565,21 @@ export function initializeForkChoiceFromUnfinalizedState(
   const forkchoiceConstructor = opts.forkchoiceConstructor ?? ForkChoice;
 
   return new forkchoiceConstructor(config, store, protoArray, unfinalizedState.validatorCount, metrics, opts, logger);
+}
+
+/**
+ * Justified balances from `state`, which may be of another epoch than the checkpoint. An Izar state holds the core of
+ * its previous, current and next epoch, so the core is still the one of the checkpoint if it is that close.
+ */
+export function getClosestJustifiedBalances(
+  config: ChainForkConfig,
+  state: IBeaconStateView,
+  checkpointEpoch: Epoch
+): JustifiedBalances {
+  const hasCheckpointCore =
+    Math.abs(state.epoch - checkpointEpoch) <= 1 &&
+    isForkPostIzar(config.getForkName(computeStartSlotAtEpoch(checkpointEpoch)));
+  return getJustifiedBalances(state, hasCheckpointCore ? checkpointEpoch : state.epoch);
 }
 
 /**

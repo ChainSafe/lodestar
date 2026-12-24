@@ -188,6 +188,8 @@ export declare class ForkChoice {
   timeAtSlotMs(slot: number): number;
   /** Spec `on_tick`. Time does not run backwards: an earlier time is ignored */
   onTick(timeMs: number): void;
+  /** Ask the provider for the justified balances again, after it replaced them */
+  reloadJustifiedBalances(): void;
 
   /** Spec `on_block` from a block summary. Returns the block's index */
   onBlock(block: BlockSummary): number;

@@ -96,9 +96,12 @@ export function mockState(): IBeaconStateView {
 export function makeStore({
   equivocatingIndices = new Set<ValidatorIndex>(),
   state = null,
+  core,
 }: {
   equivocatingIndices?: Set<ValidatorIndex>;
   state?: IBeaconStateView | null;
+  /** Core of the justified checkpoint, from Izar */
+  core?: Uint32Array;
 } = {}): IForkChoiceStore {
   const genesisRoot = getBlockRoot(genesisSlot);
   const balances = new Uint16Array(Array(VALIDATOR_COUNT).fill(BALANCE_INCREMENT));
@@ -106,12 +109,12 @@ export function makeStore({
 
   return {
     currentSlot: headSlot + 1,
-    justified: {checkpoint, balances, totalBalance: VALIDATOR_COUNT * BALANCE_INCREMENT},
-    unrealizedJustified: {checkpoint, balances},
+    justified: {checkpoint, balances, core, totalBalance: VALIDATOR_COUNT * BALANCE_INCREMENT},
+    unrealizedJustified: {checkpoint, balances, core},
     finalizedBlockDependentRoots: null,
     finalizedCheckpoint: checkpoint,
     unrealizedFinalizedCheckpoint: checkpoint,
-    justifiedBalancesGetter: () => balances,
+    justifiedBalancesGetter: () => ({balances, core}),
     equivocatingIndices,
     confirmedRoot: genesisRoot,
     previousEpochObservedJustifiedCheckpoint: checkpoint,

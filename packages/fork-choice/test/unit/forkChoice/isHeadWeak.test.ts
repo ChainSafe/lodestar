@@ -1,13 +1,11 @@
 import {describe, expect, it} from "vitest";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
-import {IBeaconStateView} from "@lodestar/state-transition";
-import {Epoch, RootHex, ValidatorIndex} from "@lodestar/types";
+import {RootHex} from "@lodestar/types";
 import {ForkChoiceError, ForkChoiceErrorCode} from "../../../src/forkChoice/errors.js";
 import {ForkChoice} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {genesisEpoch, gloasConfig, headSlot, makeStore, mockState, setup} from "./proposerHeadTestUtils.js";
+import {gloasConfig, headSlot, makeStore, mockState, setup} from "./proposerHeadTestUtils.js";
 
 /**
  * REORG_HEAD_WEIGHT_THRESHOLD is 20% of the per-slot committee weight. With 32 validators of 150
@@ -104,38 +102,16 @@ describe("Forkchoice / isHeadWeak", () => {
 
   describe("izar", () => {
     const izarConfig = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0});
-    const izarState = (epoch: Epoch, core: ValidatorIndex[]): IBeaconStateView =>
-      ({
-        ...mockState(),
-        forkName: ForkName.izar,
-        epoch,
-        getAttestingSet: (setEpoch: Epoch) => ({
-          core: Uint32Array.from(setEpoch === genesisEpoch ? core : []),
-          orbit: Uint32Array.of(),
-        }),
-      }) as IBeaconStateView;
 
-    // Validator 0 equivocates, and its justified balance is zero
-    function isHeadWeakWith(headState: IBeaconStateView, checkpointState: IBeaconStateView | null): boolean {
-      const store = makeStore({equivocatingIndices: new Set([0])});
+    it.each([
+      {name: "a slashed member of the justified core", core: Uint32Array.of(0, 1), isWeak: false},
+      {name: "a validator outside the justified core", core: Uint32Array.of(1), isWeak: true},
+      {name: "a slashed validator when the justified checkpoint is from before izar", core: undefined, isWeak: true},
+    ])("weighs the head with an equivocator that is $name", ({core, isWeak}) => {
+      const store = makeStore({equivocatingIndices: new Set([0]), state: mockState(), core});
       store.justified.balances[0] = 0;
-      store.stateGetter = ({checkpoint}) => (checkpoint ? checkpointState : headState);
       const {forkChoice, headRoot} = setup({isGloas: true, config: izarConfig, headVotes: 10, store});
-      return isHeadWeak(forkChoice, headRoot);
-    }
-
-    it("adds back the weight of a slashed equivocator in the justified core", () => {
-      expect(isHeadWeakWith(izarState(1, [0, 1]), null)).toBe(false);
-    });
-
-    it("does not add back the weight of an equivocator outside the justified core", () => {
-      expect(isHeadWeakWith(izarState(1, [1]), null)).toBe(true);
-    });
-
-    it("reads the justified core from the checkpoint state once the head state no longer holds it", () => {
-      expect(isHeadWeakWith(izarState(2, [1]), izarState(0, [0, 1]))).toBe(false);
-      expect(isHeadWeakWith(izarState(2, [0, 1]), izarState(0, [1]))).toBe(true);
-      expect(isHeadWeakWith(izarState(2, [0, 1]), null)).toBe(true);
+      expect(isHeadWeak(forkChoice, headRoot)).toBe(isWeak);
     });
   });
 

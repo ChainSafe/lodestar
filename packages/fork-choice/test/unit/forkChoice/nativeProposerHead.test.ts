@@ -137,12 +137,8 @@ describe("NativeForkChoice getProposerHead", () => {
     const izarConfig = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0});
     // Validator 0 has no justified balance and equivocates
     const store = makeStore({
-      state: {
-        ...mockState(),
-        forkName: ForkName.izar,
-        epoch: 0,
-        getAttestingSet: () => ({core: Uint32Array.from(core), orbit: Uint32Array.of()}),
-      } as IBeaconStateView,
+      state: {...mockState(), forkName: ForkName.izar} as IBeaconStateView,
+      core: Uint32Array.from(core),
     });
     store.justified.balances[0] = 0;
     const forkChoice = createForkChoice(genesisSlot + 1, izarConfig, store);

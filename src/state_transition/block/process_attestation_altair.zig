@@ -25,6 +25,7 @@ const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const isAttestationSameSlotRootCache = @import("../utils/gloas.zig").isAttestationSameSlotRootCache;
 const attesting_set = @import("../utils/attesting_set.zig");
 const pq = @import("../utils/pq.zig");
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const participationFlagWeights = @import("../epoch/get_rewards_and_penalties.zig").participationFlagWeights;
@@ -103,6 +104,7 @@ pub fn processAttestationsAltair(
     var payment_weight: [2 * preset.SLOTS_PER_EPOCH]u64 = @splat(0);
     var proposer_reward: u64 = 0;
     const flag_weights = comptime participationFlagWeights(fork);
+    const tracks_target_balances = comptime hasTargetUnslashedBalances(fork);
 
     const signature_stats: ?*AttestationSignatureStats = if (fork.gte(.izar) and verify_signature) stats else null;
     var max_bit_len: usize = 0;
@@ -218,7 +220,7 @@ pub fn processAttestationsAltair(
 
             // TODO: describe issue. Compute progressive target balances
             // When processing each attestation, increase the cummulative target balance. Only applies post-altair
-            if ((flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) {
+            if (tracks_target_balances and (flags_new_set & TIMELY_TARGET) == TIMELY_TARGET) {
                 if (!slashings_cache.isSlashed(validator_index)) {
                     if (in_current_epoch) {
                         epoch_cache.current_target_unslashed_balance_increments += effective_balance_increments[validator_index];

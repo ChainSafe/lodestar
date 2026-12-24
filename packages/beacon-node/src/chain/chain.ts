@@ -11,9 +11,11 @@ import {
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
   IForkChoice,
+  JustifiedBalances,
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
+  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
@@ -29,7 +31,6 @@ import {
   isForkPostIzar,
 } from "@lodestar/params";
 import {
-  EffectiveBalanceIncrements,
   EpochShuffling,
   IBeaconStateView,
   computeEndSlotAtEpoch,
@@ -81,7 +82,7 @@ import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BufferPool} from "../util/bufferPool.js";
 import {Clock, ClockEvent, IClock} from "../util/clock.js";
 import {CustodyConfig, getValidatorsCustodyRequirement} from "../util/dataColumns.js";
-import {callInNextEventLoop} from "../util/eventLoop.js";
+import {callInNextEventLoop, nextEventLoop} from "../util/eventLoop.js";
 import {ReconstructMissPolicy, isRebuildMiss, reconstructExecutionPayloadEnvelopes} from "../util/execution.js";
 import {ensureDir, writeIfNotExist} from "../util/file.js";
 import {isOptimisticBlock} from "../util/forkChoice.js";
@@ -102,7 +103,7 @@ import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from ".
 import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
-import {ForkchoiceCaller, initializeForkChoice} from "./forkChoice/index.js";
+import {ForkchoiceCaller, getClosestJustifiedBalances, initializeForkChoice} from "./forkChoice/index.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {CommonBlockBody, FindHeadFnName, IBeaconChain, ProposerPreparationData, StateGetOpts} from "./interface.js";
@@ -264,6 +265,8 @@ export class BeaconChain implements IBeaconChain {
 
   readonly beaconProposerCache: BeaconProposerCache;
   readonly checkpointBalancesCache: CheckpointBalancesCache;
+  /** Justified block whose balances at the Izar fork are set in fork choice or being computed */
+  private izarForkBalancesRoot: RootHex | null = null;
   readonly shufflingCache: ShufflingCache;
 
   /**
@@ -1916,15 +1919,12 @@ export class BeaconChain implements IBeaconChain {
    * `justifiedBalancesGetter()` must never throw and it should always return a state.
    * @param blockState state that declares justified checkpoint `checkpoint`
    */
-  private justifiedBalancesGetter(
-    checkpoint: CheckpointWithHex,
-    blockState: IBeaconStateView
-  ): EffectiveBalanceIncrements {
+  private justifiedBalancesGetter(checkpoint: CheckpointWithHex, blockState: IBeaconStateView): JustifiedBalances {
     this.metrics?.balancesCache.requests.inc();
 
-    const effectiveBalances = this.checkpointBalancesCache.get(checkpoint);
-    if (effectiveBalances) {
-      return effectiveBalances;
+    const justifiedBalances = this.checkpointBalancesCache.get(checkpoint);
+    if (justifiedBalances) {
+      return justifiedBalances;
     }
     // not expected, need metrics
     this.metrics?.balancesCache.misses.inc();
@@ -1945,7 +1945,7 @@ export class BeaconChain implements IBeaconChain {
       });
     }
 
-    return state.getEffectiveBalanceIncrementsZeroInactive();
+    return getClosestJustifiedBalances(this.config, state, checkpoint.epoch);
   }
 
   /**
@@ -1998,6 +1998,61 @@ export class BeaconChain implements IBeaconChain {
 
     // If there's no state available in the same branch of checkpoint use blockState regardless of its epoch
     return {state: blockState, stateId: "block_state_any_epoch", shouldWarn: true};
+  }
+
+  async prepareIzarForkBalances(): Promise<void> {
+    const {currentSlot} = this.clock;
+    const forkEpoch = this.config.IZAR_FORK_EPOCH;
+    const forkSlot = computeStartSlotAtEpoch(forkEpoch);
+    if (
+      // The last epoch before the fork is usually justified by then, else this advances one more epoch in vain
+      currentSlot < forkSlot - SLOTS_PER_EPOCH / 4 ||
+      // While syncing the justified checkpoint soon moves on
+      currentSlot - this.forkChoice.getHead().slot > SLOTS_PER_EPOCH
+    ) {
+      return;
+    }
+
+    // The first tick of the fork realizes the unrealized checkpoint
+    const {epoch, rootHex} =
+      currentSlot < forkSlot
+        ? this.forkChoice.getUnrealizedJustifiedCheckpoint()
+        : this.forkChoice.getJustifiedCheckpoint();
+    if (epoch >= forkEpoch || rootHex === this.izarForkBalancesRoot) {
+      return;
+    }
+    this.izarForkBalancesRoot = rootHex;
+
+    const startMs = Date.now();
+    try {
+      const block = this.forkChoice.getBlockHexDefaultStatus(rootHex);
+      if (block === null) throw Error("Justified block not in fork choice");
+      let state = await this.regen.getBlockSlotState(
+        block,
+        computeStartSlotAtEpoch(epoch),
+        {dontTransferCache: true, allowDiskReload: true},
+        RegenCaller.precomputeEpoch
+      );
+      // Not through regen, which would cache the states and register their epochs in the validator monitor
+      while (state.epoch < forkEpoch) {
+        await nextEventLoop();
+        if (this.izarForkBalancesRoot !== rootHex) return;
+        state = state.processSlots(computeStartSlotAtEpoch(state.epoch + 1), {dontTransferCache: true});
+      }
+      this.forkChoice.setIzarForkBalances(rootHex, getJustifiedBalances(state));
+      this.logger.verbose("Prepared justified balances for the Izar fork", {
+        epoch,
+        root: rootHex,
+        durationMs: Date.now() - startMs,
+      });
+      if (this.clock.currentSlot >= forkSlot) {
+        this.recomputeForkChoiceHead(ForkchoiceCaller.izarForkBalances);
+      }
+    } catch (e) {
+      // Retried in the next slot
+      if (this.izarForkBalancesRoot === rootHex) this.izarForkBalancesRoot = null;
+      this.logger.warn("Failed to prepare justified balances for the Izar fork", {epoch, root: rootHex}, e as Error);
+    }
   }
 
   private async persistSszObject(prefix: string, bytes: Uint8Array, rootHex: RootHex, logStr?: string): Promise<void> {
@@ -2158,6 +2213,7 @@ export class BeaconChain implements IBeaconChain {
 
   private onForkChoiceJustified(this: BeaconChain, cp: CheckpointWithHex): void {
     this.logger.verbose("Fork choice justified", {epoch: cp.epoch, root: cp.rootHex});
+    void this.prepareIzarForkBalances();
   }
 
   private async onForkChoiceFinalized(this: BeaconChain, cp: CheckpointWithHex): Promise<void> {
@@ -2277,7 +2333,9 @@ export class BeaconChain implements IBeaconChain {
     let effectiveBalances: number[];
     // From Izar the cached balances are zero for all validators outside the core
     const isIzar = isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(finalizedCheckpoint.epoch)));
-    const effectiveBalanceIncrements = isIzar ? undefined : this.checkpointBalancesCache.get(finalizedCheckpoint);
+    const effectiveBalanceIncrements = isIzar
+      ? undefined
+      : this.checkpointBalancesCache.get(finalizedCheckpoint)?.balances;
     if (effectiveBalanceIncrements) {
       effectiveBalances = validatorIndices.map(
         (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT

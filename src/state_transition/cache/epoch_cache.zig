@@ -41,6 +41,7 @@ const isAggregatorFromCommitteeLength = @import("../utils/aggregator.zig").isAgg
 const calculateShufflingDecisionRoot = @import("../utils/epoch_shuffling.zig").calculateShufflingDecisionRoot;
 const attesting_set = @import("../utils/attesting_set.zig");
 
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 const sumTargetUnslashedBalanceIncrements = @import("../utils/target_unslashed_balance.zig").sumTargetUnslashedBalanceIncrements;
 
 const isActiveValidator = @import("../utils/validator.zig").isActiveValidator;
@@ -501,7 +502,7 @@ pub const EpochCache = struct {
         var previous_target_unslashed_balance_increments: u64 = 0;
         var current_target_unslashed_balance_increments: u64 = 0;
 
-        if (fork_seq.gte(.altair)) {
+        if (hasTargetUnslashedBalances(fork_seq)) {
             var previous_epoch_participation_view = try state.previousEpochParticipation();
             const previous_epoch_participation = try previous_epoch_participation_view.getAll(allocator);
             defer allocator.free(previous_epoch_participation);
@@ -753,9 +754,6 @@ pub const EpochCache = struct {
             for (current_active_indices.items) |index| total_active_balance_increments += effective_balance_increments[index];
         }
         const active_count = current_active_indices.items.len;
-        var previous_epoch_participation = try state.previousEpochParticipation();
-        const participation = try previous_epoch_participation.getAll(allocator);
-        defer allocator.free(participation);
 
         // The upgrade gives the epoch before it an empty attesting set, so that epoch has no committees anymore
         const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.gte(.izar)) blk: {
@@ -794,11 +792,8 @@ pub const EpochCache = struct {
         else
             self.total_active_balance_increments);
 
-        // Nobody has attested in the current epoch yet. The attesting set of the epoch before the Izar upgrade is empty
-        self.previous_target_unslashed_balance_increments = if (comptime fork.gte(.izar))
-            0
-        else
-            sumTargetUnslashedBalanceIncrements(participation, self.epoch - 1, validators);
+        // Not kept from Izar on, see `hasTargetUnslashedBalances`
+        self.previous_target_unslashed_balance_increments = 0;
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.

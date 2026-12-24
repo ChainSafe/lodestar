@@ -14,6 +14,7 @@ const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const initiateValidatorExit = @import("./initiate_validator_exit.zig").initiateValidatorExit;
 const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconProposer;
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 
 /// Same to https://github.com/ethereum/eth2.0-specs/blob/v1.1.0-alpha.5/specs/altair/beacon-chain.md#has_flag
 const TIMELY_TARGET = 1 << c.TIMELY_TARGET_FLAG_INDEX;
@@ -102,7 +103,7 @@ pub fn slashValidator(
         }
     }
 
-    if (fork.gte(.altair)) {
+    if (comptime hasTargetUnslashedBalances(fork)) {
         var previous_participation = try state.previousEpochParticipation();
         if ((try previous_participation.get(@intCast(slashed_index))) & TIMELY_TARGET == TIMELY_TARGET) {
             if (epoch_cache.previous_target_unslashed_balance_increments < slashed_effective_balance_increments) {
