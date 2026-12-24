@@ -1,7 +1,7 @@
 import {describe, expect, it, vi} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {config} from "@lodestar/config/default";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {Logger, toRootHex} from "@lodestar/utils";
@@ -15,6 +15,7 @@ describe("NativeForkChoice fast confirmation reset", () => {
   const activeIndices = Uint32Array.from(Array.from({length: VALIDATOR_COUNT}, (_, i) => i));
   const balances = new Uint16Array(VALIDATOR_COUNT).fill(BALANCE_INCREMENT);
   const blockState = {
+    forkName: ForkName.phase0,
     epoch: Number.MAX_SAFE_INTEGER,
     effectiveBalanceIncrements: balances,
     getEffectiveBalanceIncrementsZeroInactive: () => balances,

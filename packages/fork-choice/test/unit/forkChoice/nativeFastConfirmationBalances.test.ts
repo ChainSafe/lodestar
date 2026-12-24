@@ -1,7 +1,7 @@
 import {Mock, describe, expect, it, vi} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {config} from "@lodestar/config/default";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
 import {Logger, toRootHex} from "@lodestar/utils";
@@ -17,6 +17,7 @@ describe("NativeForkChoice fast confirmation balances", () => {
 
   /** Serves block states by state root only: every checkpoint state is evicted */
   const blockState = {
+    forkName: ForkName.phase0,
     epoch: Number.MAX_SAFE_INTEGER,
     effectiveBalanceIncrements: balances,
     getEffectiveBalanceIncrementsZeroInactive: () => balances,
@@ -51,10 +52,16 @@ describe("NativeForkChoice fast confirmation balances", () => {
     ).blockRoot;
   }
 
-  function vote(forkChoice: NativeForkChoice, slot: Slot, blockRoot: RootHex, target: phase0.Checkpoint): void {
+  function vote(
+    forkChoice: NativeForkChoice,
+    slot: Slot,
+    blockRoot: RootHex,
+    target: phase0.Checkpoint,
+    attestingIndices = Array.from(activeIndices)
+  ): void {
     forkChoice.onAttestation(
       {
-        attestingIndices: Array.from(activeIndices),
+        attestingIndices,
         data: {slot, index: 0, beaconBlockRoot: fromHexString(blockRoot), source: genesisCheckpoint, target},
         signature: new Uint8Array(96),
       },
@@ -63,11 +70,16 @@ describe("NativeForkChoice fast confirmation balances", () => {
     );
   }
 
-  function createForkChoice(): {forkChoice: NativeForkChoice; checkpointLookups: string[]; warn: Mock} {
+  function createForkChoice(izarState?: IBeaconStateView): {
+    forkChoice: NativeForkChoice;
+    checkpointLookups: string[];
+    warn: Mock;
+  } {
     const fcStore = makeStore();
     fcStore.currentSlot = genesisSlot;
     const checkpointLookups: string[] = [];
     fcStore.stateGetter = (opts) => {
+      if (izarState) return izarState;
       if ("stateRoot" in opts) return blockState;
       checkpointLookups.push(`${opts.checkpoint.epoch}:${opts.checkpoint.rootHex}`);
       return null;
@@ -124,6 +136,24 @@ describe("NativeForkChoice fast confirmation balances", () => {
     expect(checkpointLookups).toContain(`1:${b1}`);
     expect(warn).not.toHaveBeenCalled();
     expect(fcr.confirmedRoot).not.toBe(getBlockRoot(genesisSlot));
+  });
+
+  it("does not count the orbit in izar", () => {
+    const core = activeIndices.subarray(0, VALIDATOR_COUNT / 4);
+    const orbit = activeIndices.subarray(VALIDATOR_COUNT / 4);
+    const {forkChoice, warn} = createForkChoice({
+      ...blockState,
+      forkName: ForkName.izar,
+      getEffectiveBalanceIncrementsZeroInactive: () => balances.map((balance, i) => (i < core.length ? balance : 0)),
+      getAttestingSet: () => ({core, orbit}),
+      getBeaconCommittee: (slot: Slot) => (slot === 1 ? activeIndices : new Uint32Array(0)),
+    } as IBeaconStateView);
+
+    const b1 = importBlock(forkChoice, 1, getBlockRoot(genesisSlot));
+    vote(forkChoice, 1, b1, genesisCheckpoint, Array.from(core));
+    forkChoice.updateTime(2);
+    expect(warn).not.toHaveBeenCalled();
+    expect(forkChoice.getFastConfirmationStore().confirmedRoot).toBe(b1);
   });
 
   it("keeps the current and the last slot's observed checkpoints when justification moves in the last slot", () => {

@@ -57,6 +57,7 @@ import {
 import {DEFAULT_PRUNE_THRESHOLD} from "../protoArray/protoArray.js";
 import {ForkChoiceError, ForkChoiceErrorCode, InvalidAttestationCode, InvalidBlockCode} from "./errors.js";
 import {FastConfirmationSteps, type IFastConfirmationSpecStore} from "./fastConfirmation/fastConfirmationRule.js";
+import {getForkChoiceIndices} from "./fastConfirmation/utils.js";
 import {ForkChoiceOpts, UpdateAndGetHeadOpt, UpdateHeadOpt} from "./forkChoice.js";
 import {
   AncestorResult,
@@ -2021,7 +2022,7 @@ function balanceSourceOf(state: IBeaconStateView): BalanceSource {
   return {
     effectiveBalanceIncrements: state.effectiveBalanceIncrements,
     zeroInactiveIncrements: state.getEffectiveBalanceIncrementsZeroInactive(),
-    activeIndices: state.getCurrentShuffling().activeIndices,
+    activeIndices: getForkChoiceIndices(state),
   };
 }
 

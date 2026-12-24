@@ -1,5 +1,5 @@
 import {fromHexString} from "@chainsafe/ssz";
-import {FAR_FUTURE_EPOCH} from "@lodestar/params";
+import {FAR_FUTURE_EPOCH, ForkName} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView, computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {
@@ -97,6 +97,7 @@ export function makeState(
   const slot = (committeeSlots.length > 0 ? Math.max(...committeeSlots) : 0) as Slot;
 
   const state = {
+    forkName: ForkName.gloas,
     slot,
     epoch: computeEpochAtSlot(slot),
     effectiveBalanceIncrements: balances,
