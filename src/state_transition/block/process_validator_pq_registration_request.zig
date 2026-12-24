@@ -43,6 +43,7 @@ pub fn processValidatorPqRegistrationRequest(
 
         const target_validator = try validators.getReadonly(@intCast(target_index));
         if (!try isActiveValidatorView(target_validator, epoch_cache.epoch)) return;
+        if (try target_validator.get("exit_epoch") != c.FAR_FUTURE_EPOCH) return;
 
         // Verify the target has registered for itself
         const target_registration = try getValidatorPqRegistration(fork, state, pq_registration_positions, target_index) orelse return;

@@ -41,7 +41,7 @@ export type IChainOptions = BlockProcessOpts &
     maxSkipSlots?: number;
     /** Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks */
     disableProposerSlashings?: boolean;
-    /** From Gloas until Izar, reject blocks that contain attester slashings and ignore standalone attester slashings */
+    /** From `ATTESTER_SLASHINGS_DISABLED_EPOCH` until Izar, reject blocks that contain attester slashings and ignore standalone attester slashings */
     rejectAttesterSlashings?: boolean;
     /** Ensure blobs returned by the execution engine are valid */
     sanityCheckExecutionEngineBlobs?: boolean;
@@ -56,6 +56,8 @@ export type IChainOptions = BlockProcessOpts &
     faultInspectionWindow?: number;
     /** Canonical EMPTY blocks allowed per `faultInspectionWindow` observed blocks */
     allowedFaults?: number;
+    /** Length in slots of the first ban of a builder that did not deliver a valid payload, 0 disables builder bans */
+    builderBanSlots?: number;
   };
 
 export type BlockProcessOpts = {

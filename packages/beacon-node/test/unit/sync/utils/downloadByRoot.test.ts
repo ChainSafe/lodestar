@@ -1,6 +1,6 @@
 import {randomBytes} from "node:crypto";
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
-import {createBeaconConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, ForkPostCapella, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {computeEpochAtSlot, getBlockProposerSignatureSet, interopSecretKey} from "@lodestar/state-transition";
@@ -146,9 +146,13 @@ describe("downloadByRoot.ts", () => {
       network = {
         sendBeaconBlocksByRoot: vi.fn(() => [block]),
       } as unknown as INetwork;
+      const slashingsDisabledConfig = createChainForkConfig({
+        ...config,
+        ATTESTER_SLASHINGS_DISABLED_EPOCH: config.GLOAS_FORK_EPOCH,
+      });
 
       await expect(
-        fetchAndValidateBlock({config, chain: getChain(), network, peerIdStr, blockRoot})
+        fetchAndValidateBlock({config: slashingsDisabledConfig, chain: getChain(), network, peerIdStr, blockRoot})
       ).rejects.toMatchObject({type: {code}});
     });
 

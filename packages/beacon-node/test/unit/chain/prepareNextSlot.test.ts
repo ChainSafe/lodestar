@@ -388,6 +388,11 @@ describe("PrepareNextSlot scheduler", () => {
     ]);
 
     expect(chainStub.builderCircuitBreaker.update).toHaveBeenCalledWith(SLOTS_PER_EPOCH - 2, proposerHead);
+    expect(chainStub.builderCircuitBreaker.updateBans).toHaveBeenCalledWith(SLOTS_PER_EPOCH - 2);
+    // The ban check reads attestation scores updated by recomputing the head
+    expect(chainStub.builderCircuitBreaker.updateBans.mock.invocationCallOrder[0]).toBeGreaterThan(
+      chainStub.recomputeForkChoiceHead.mock.invocationCallOrder[0]
+    );
     // The legacy pre-gloas builder status path stays untouched
     expect(updateBuilderStatus).not.toHaveBeenCalled();
 
@@ -694,6 +699,29 @@ describe("PrepareNextSlot scheduler", () => {
       // The scheduled run already sees the verdict, there is nothing to re-evaluate after it
       expect(fcuParentHashes()).toEqual([emptyParentHash]);
       expect(chainStub.recomputeForkChoiceHead).toHaveBeenCalledOnce();
+    });
+
+    it("opens bid streams for the prepared parent unless the circuit breaker is active", async () => {
+      const proposerPubkey = Buffer.alloc(48, 0x42);
+      vi.spyOn(chainStub.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(proposerPubkey);
+      const {openBidStreams} = chainStub.builderApiClient;
+      const context = {slot: prepareSlot, parentRoot: fromHex(head.blockRoot), proposerPubkey};
+
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
+      await runScheduled();
+      expect(openBidStreams).toHaveBeenLastCalledWith({...context, parentHash: fromHex(fullParentHash)});
+
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(false);
+      emitPtcQuorum(clockSlot, false);
+      await flush();
+      expect(openBidStreams).toHaveBeenLastCalledWith({...context, parentHash: fromHex(emptyParentHash)});
+
+      chainStub.builderCircuitBreaker.isCurrentlyActive.mockReturnValue(true);
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
+      emitPtcQuorum(clockSlot, true);
+      await flush();
+      expect(fcuParentHashes()).toHaveLength(3);
+      expect(openBidStreams).toHaveBeenCalledTimes(2);
     });
   });
 });
