@@ -143,14 +143,16 @@ export class BuilderBidStreams {
   }
 
   /**
-   * Latest bid streamed by a builder, waits until the auction ends if the stream is connected. Same as in
-   * Commit-Boost, the bid must not be requested over HTTP if the stream ends without one while waiting.
-   * The builder is forgotten to not reopen the stream if the next slot is prepared again.
+   * Latest bid streamed by a builder, waits until the auction ends or `cutoffMs` into the slot if
+   * the stream is connected. Same as in Commit-Boost, the bid must not be requested over HTTP if
+   * the stream ends without one while waiting. The builder is forgotten to not reopen the stream
+   * if the next slot is prepared again.
    */
   async takeBid(
     context: BidStreamContext,
     url: string,
-    authData: Uint8Array
+    authData: Uint8Array,
+    cutoffMs: number
   ): Promise<StreamedBid | "no_bid" | BidStreamFallbackReason> {
     const entries = this.entriesBySlot.get(context.slot);
     const key = getEntryKey(context.proposerPubkey, url, authData);
@@ -164,7 +166,7 @@ export class BuilderBidStreams {
       stream.cancel();
       return "context_mismatch";
     }
-    return stream.takeBid();
+    return stream.takeBid(cutoffMs);
   }
 
   close(): void {
@@ -211,7 +213,7 @@ class BidStream {
     this.abortController.abort();
   }
 
-  async takeBid(): Promise<StreamedBid | "no_bid" | BidStreamFallbackReason> {
+  async takeBid(cutoffMs: number): Promise<StreamedBid | "no_bid" | BidStreamFallbackReason> {
     // Do not wait for a connection, the HTTP request needs the time
     if (!this.connected) {
       this.cancel();
@@ -221,7 +223,22 @@ class BidStream {
     if (this.endedWithoutBid) {
       return "ended_early";
     }
-    await this.finished;
+    const remainingMs = cutoffMs - this.modules.clock.msFromSlot(this.opts.slot);
+    if (remainingMs <= 0) {
+      this.cancel();
+      await this.finished;
+      return this.latestBid ?? "no_bid";
+    }
+    // Normally the auction timer ends the stream before the cutoff, cap it here if cutoffMs is earlier
+    const cutoffTimer =
+      Date.now() + remainingMs < this.opts.auctionEndMs
+        ? setTimeout(() => setImmediate(() => this.cancel()), remainingMs)
+        : null;
+    try {
+      await this.finished;
+    } finally {
+      if (cutoffTimer !== null) clearTimeout(cutoffTimer);
+    }
     return this.latestBid ?? "no_bid";
   }
 

@@ -1014,7 +1014,7 @@ export function getValidatorApi(
       // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
       const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
       const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
-      const bidCutoffMs = cutoffMs - BUILDER_BID_PROCESSING_MARGIN_MS;
+      const bidCutoffMs = Math.max(0, cutoffMs - BUILDER_BID_PROCESSING_MARGIN_MS);
       const msToBidCutoff = (): number => Math.max(0, bidCutoffMs - chain.clock.msFromSlot(slot));
 
       // Fire builder API bid requests while the local payload is built, one request per entry.

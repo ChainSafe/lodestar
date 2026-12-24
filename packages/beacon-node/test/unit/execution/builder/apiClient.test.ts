@@ -6,6 +6,7 @@ import type {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {BuilderApiClient} from "../../../../src/execution/builder/apiClient.js";
 import {IClock} from "../../../../src/util/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
+import {createMetricsTest} from "../../metrics/utils.js";
 
 const {getExecutionPayloadBid, submitBuilderPreferences, submitSignedBeaconBlock, status, verifySignatureSets} =
   vi.hoisted(() => ({
@@ -129,8 +130,10 @@ describe("execution/builder/apiClient", () => {
         .mockReturnValueOnce(250)
         .mockReturnValueOnce(2100),
     };
+    const metrics = createMetricsTest();
+    const bidRequests = vi.spyOn(metrics.builderApi.bidRequests, "inc");
 
-    const client = new BuilderApiClient({}, config, slowClock as unknown as IClock, bls);
+    const client = new BuilderApiClient({}, config, slowClock as unknown as IClock, bls, metrics);
     const bids = await client.getExecutionPayloadBids(
       [entry],
       slot,
@@ -142,13 +145,16 @@ describe("execution/builder/apiClient", () => {
 
     expect(bids).toEqual([]);
     expect(getExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(bidRequests).not.toHaveBeenCalled();
   });
 
   it("does not request bids past the cutoff", async () => {
     const slot = 1;
     const entry = getBuilderEntry("https://builder.example.com", slot);
+    const metrics = createMetricsTest();
+    const bidRequests = vi.spyOn(metrics.builderApi.bidRequests, "inc");
 
-    const client = new BuilderApiClient({}, config, clock, bls);
+    const client = new BuilderApiClient({}, config, clock, bls, metrics);
     const bids = await client.getExecutionPayloadBids(
       [entry],
       slot,
@@ -160,6 +166,7 @@ describe("execution/builder/apiClient", () => {
 
     expect(bids).toEqual([]);
     expect(getExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(bidRequests).not.toHaveBeenCalled();
   });
 
   it("ignores builder urls that cannot be safely returned in the response header", async () => {
