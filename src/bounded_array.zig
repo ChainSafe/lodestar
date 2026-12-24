@@ -1,13 +1,22 @@
-//! Stack-resident array with a compile-time hard capacity.  No allocator;
-//! runtime ops are infallible — over-capacity is a programming error and
-//! asserts rather than returning an error.
+//! An array whose length can change at runtime and whose capacity is known
+//! at comptime. It stores elements inline and requires no allocator.
+//!
+//! If the items do not fit, `append` and `appendSlice` return `error.Overflow`
+//! without modifying the array.
 
 const std = @import("std");
 
 pub fn BoundedArray(comptime T: type, comptime capacity_: u32) type {
+    const Count = if (capacity_ <= std.math.maxInt(u8))
+        u8
+    else if (capacity_ <= std.math.maxInt(u16))
+        u16
+    else
+        u32;
+
     return struct {
         buffer: [capacity_]T = undefined,
-        count: u32 = 0,
+        count: Count = 0,
 
         const Self = @This();
         pub const capacity: u32 = capacity_;
@@ -28,14 +37,33 @@ pub fn BoundedArray(comptime T: type, comptime capacity_: u32) type {
             return self.count == 0;
         }
 
-        pub fn push(self: *Self, item: T) void {
+        pub fn append(self: *Self, item: T) error{Overflow}!void {
+            if (self.count >= capacity) return error.Overflow;
+            self.appendAssumeCapacity(item);
+        }
+
+        /// The array must have room for one more item.
+        pub fn appendAssumeCapacity(self: *Self, item: T) void {
             std.debug.assert(!self.full());
             self.buffer[self.count] = item;
             self.count += 1;
         }
 
+        /// Items must not overlap the destination.
+        pub fn appendSlice(self: *Self, items: []const T) error{Overflow}!void {
+            if (items.len > capacity - self.count) return error.Overflow;
+            self.appendSliceAssumeCapacity(items);
+        }
+
+        /// Items must fit in the remaining capacity and not overlap the destination.
+        pub fn appendSliceAssumeCapacity(self: *Self, items: []const T) void {
+            std.debug.assert(items.len <= capacity - self.count);
+            @memcpy(self.buffer[self.count..][0..items.len], items);
+            self.count += @intCast(items.len);
+        }
+
         pub fn pop(self: *Self) ?T {
-            if (self.empty()) return null;
+            if (capacity == 0 or self.empty()) return null;
             self.count -= 1;
             return self.buffer[self.count];
         }

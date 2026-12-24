@@ -19,5 +19,8 @@ if (!hasComplianceFixtures) {
 }
 
 specTestIterator(presetDir, {
-  fork_choice_compliance: {type: RunnerType.default, fn: forkChoiceTestRunner({onlyPredefinedResponses: false})},
+  fork_choice_compliance: {
+    type: RunnerType.default,
+    fn: forkChoiceTestRunner({testsDir: presetDir, onlyPredefinedResponses: false}),
+  },
 });

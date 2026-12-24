@@ -14,6 +14,7 @@ import {DataAvailabilityStatus, isStatePostGloas} from "@lodestar/state-transiti
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
+import {BuilderBanReason} from "../builderCircuitBreaker.js";
 import {BeaconChain} from "../chain.js";
 import {ExecutionInvalidSource} from "../forkChoice/index.js";
 import {RegenCaller} from "../regen/interface.js";
@@ -234,6 +235,19 @@ export async function importExecutionPayload(
       // An LVH above the parent means the payload chain this block builds on is invalid too. The rejected payload
       // itself never enters fork choice, so an LVH equal to the parent hash changes nothing
       const parentHashHex = toRootHex(envelope.payload.parentHash);
+      // The signed payload itself is invalid while its parent is valid, the builder is at fault. A payload that is
+      // malformed or does not match its blob commitments is rejected without a latest valid hash
+      if (
+        execResult.latestValidHash === parentHashHex ||
+        (execResult.latestValidHash === null && protoBlock.executionStatus === ExecutionStatus.Valid)
+      ) {
+        this.builderCircuitBreaker.banBuilder(
+          payloadInput.getBuilderIndex(),
+          slot,
+          blockRootHex,
+          BuilderBanReason.invalidPayload
+        );
+      }
       if (execResult.latestValidHash !== null && execResult.latestValidHash !== parentHashHex) {
         this.executionEngine.invalidateExecutionPayloads(
           {
@@ -315,10 +329,7 @@ export async function importExecutionPayload(
     throw e;
   }
   const head = this.forkChoice.getHead();
-  this.emitHeadEvents(prevHead, head);
-  if (head.blockRoot !== prevHead.blockRoot) {
-    this.onHeadChanged(prevHead, head);
-  }
+  this.processHeadChange(prevHead, head);
 
   // 7. Queue notifyForkchoiceUpdate to engine api
   if (

@@ -98,11 +98,11 @@
     }
   },
   "dependencies": {
-    "@chainsafe/zapi": "5.0.0"
+    "@chainsafe/zapi": "5.1.0"
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",
-    "@chainsafe/ssz": "^1.9.3"
+    "@chainsafe/ssz": "^1.9.4"
   },
   "publishConfig": {
     "access": "public"

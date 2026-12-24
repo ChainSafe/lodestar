@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -15,17 +14,15 @@ const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderS
 
 pub fn processBuilderDepositRequest(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderDepositRequest.Type,
 ) !void {
-    try processBuilderDepositRequestWithIndex(fork, allocator, config, state, request, null);
+    try processBuilderDepositRequestWithIndex(fork, config, state, request, null);
 }
 
 pub fn processBuilderDepositRequestWithIndex(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderDepositRequest.Type,
@@ -33,11 +30,11 @@ pub fn processBuilderDepositRequestWithIndex(
 ) !void {
     if (!gloas_utils.isBuilderWithdrawalCredential(&request.withdrawal_credentials)) return;
 
-    const builder_index = if (indexed) |cache| cache.find(&request.pubkey) else try findBuilderIndexByPubkey(fork, allocator, state, &request.pubkey);
+    const builder_index = if (indexed) |cache| cache.find(&request.pubkey) else try findBuilderIndexByPubkey(fork, state, &request.pubkey);
     if (builder_index) |idx| {
         var builders = try state.inner.get("builders");
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, idx, &builder);
+        try builders.getValue(idx, &builder);
 
         if (builder.withdrawable_epoch != c.FAR_FUTURE_EPOCH and builder.balance == 0) {
             builder.withdrawable_epoch = computeEpochAtSlot(try state.slot()) + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY;
@@ -65,7 +62,6 @@ pub fn processBuilderDepositRequestWithIndex(
     if (indexed) |cache| return cache.addBuilder(&request.pubkey, &execution_address, request.amount);
     try addBuilderToRegistry(
         fork,
-        allocator,
         state,
         &request.pubkey,
         c.PAYLOAD_BUILDER_VERSION,

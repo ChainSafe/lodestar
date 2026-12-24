@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Allocator = std.mem.Allocator;
 
 const Node = @import("persistent_merkle_tree").Node;
@@ -18,15 +19,11 @@ pub fn deserializeContainerOverrideFieldsWithRanges(
     overrides: anytype,
 ) !*ContainerST.TreeView {
     var nodes: [ContainerST.chunk_count]Node.Id = @splat(@as(Node.Id, @fromBackingInt(0)));
-    var owned_nodes: [ContainerST.chunk_count]Node.Id = undefined;
-    var owned_len: usize = 0;
+    var owned_nodes: BoundedArray(Node.Id, ContainerST.chunk_count) = .{};
 
     // Both builders borrow their inputs. Retain decoded fields while a partial build may
     // acquire and release its own references, including if TreeView initialization fails.
-    defer {
-        var i: usize = 0;
-        while (i < owned_len) : (i += 1) pool.unref(owned_nodes[i]);
-    }
+    defer for (owned_nodes.constSlice()) |node| pool.unref(node);
 
     inline for (ContainerST.fields, 0..) |field, i| {
         const position = if (comptime ContainerST.kind == .progressive_container) ContainerST.field_indices[i] else i;
@@ -39,14 +36,13 @@ pub fn deserializeContainerOverrideFieldsWithRanges(
         const end = ranges[i][1];
         const field_bytes = bytes[start..end];
 
-        const node = try field.type.tree.deserializeFromBytes(pool, field_bytes);
+        const node = try field.type.tree.fromBytes(pool, field_bytes);
         pool.ref(node) catch |err| {
             pool.unref(node);
             return err;
         };
         nodes[position] = node;
-        owned_nodes[owned_len] = node;
-        owned_len += 1;
+        owned_nodes.appendAssumeCapacity(node);
     }
 
     const root = if (comptime ContainerST.kind == .progressive_container)

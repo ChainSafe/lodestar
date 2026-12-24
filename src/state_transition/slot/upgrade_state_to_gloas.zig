@@ -35,13 +35,13 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
         const len = try before.length();
         try after.growTo(len);
         var it = before.iteratorReadonly(0);
-        for (0..len) |index| try after.set(index, try it.next());
+        for (0..len) |index| try after.set(index, (try it.next()).?);
     }
     const epoch = computeEpochAtSlot(try state.slot());
     try state.setFork(&.{ .previous_version = try fulu_state.forkCurrentVersion(), .current_version = config.chain.GLOAS_FORK_VERSION, .epoch = epoch });
     var header = ct.fulu.ExecutionPayloadHeader.default_value;
     try fulu_state.latestExecutionPayloadHeader(allocator, &header);
-    defer ct.fulu.ExecutionPayloadHeader.deinit(allocator, &header);
+    defer ct.fulu.ExecutionPayloadHeader.value.deinit(allocator, &header);
     var block_header = try fulu_state.latestBlockHeader();
     var bid = ct.gloas.ExecutionPayloadBid.default_value;
     bid.parent_block_hash = header.parent_hash;
@@ -51,7 +51,7 @@ pub fn upgradeStateToGloas(allocator: Allocator, io: std.Io, config: *const Beac
     bid.gas_limit = header.gas_limit;
     bid.builder_index = c.BUILDER_INDEX_SELF_BUILD;
     bid.slot = try block_header.get("slot");
-    try ct.gloas.ExecutionRequests.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
+    try ct.gloas.ExecutionRequests.value.hashTreeRoot(&ct.gloas.ExecutionRequests.default_value, &bid.execution_requests_root);
     try state.inner.setValue("latest_execution_payload_bid", &bid);
     try state.inner.setValue("latest_block_hash", &header.block_hash);
     var availability = try state.inner.get("execution_payload_availability");
@@ -103,7 +103,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
     var builders = try state.inner.get("builders");
     var it = pending.iteratorReadonly(0);
     for (0..len) |index| {
-        const item = try it.nextValueWithRoot();
+        const item = (try it.nextValueWithRoot()).?;
         const deposit = item.value;
         const result = try lookup.getOrPutContext(allocator, deposit.pubkey, context);
         if (!result.found_existing) result.value_ptr.* = .{};
@@ -111,7 +111,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
         if (gloas.isBuilderWithdrawalCredential(&deposit.withdrawal_credentials)) {
             if (entry.builder_index) |builder_index| {
                 var builder: ct.gloas.Builder.Type = undefined;
-                try builders.getValue(undefined, builder_index, &builder);
+                try builders.getValue(builder_index, &builder);
                 builder.balance = try std.math.add(u64, builder.balance, deposit.amount);
                 try builders.setValue(builder_index, &builder);
                 topups += 1;

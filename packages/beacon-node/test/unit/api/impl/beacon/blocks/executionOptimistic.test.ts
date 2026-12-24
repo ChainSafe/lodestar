@@ -51,7 +51,7 @@ describe("Gloas execution payload responses", () => {
     const res = await getDebugApi(modules).getDebugDataColumnSidecars({blockId});
 
     expect(res.data).toEqual([sidecar]);
-    expect(res.meta).toMatchObject({executionOptimistic: true, finalized: true});
+    expect(res.meta).toMatchObject({executionOptimistic: true, finalized: false});
   });
 
   it("returns 404 for an envelope awaiting import at the finalized checkpoint", async () => {
@@ -76,8 +76,8 @@ describe("Gloas execution payload responses", () => {
     const sidecars = await getDebugApi(modules).getDebugDataColumnSidecars({blockId});
     const payload = await getBeaconBlockApi(defaultApiOptions, modules).getSignedExecutionPayloadEnvelope({blockId});
 
-    expect(sidecars.meta).toMatchObject({executionOptimistic: meta.executionOptimistic, finalized: true});
-    expect(payload.meta).toMatchObject({executionOptimistic: meta.executionOptimistic, finalized: true});
+    expect(sidecars.meta).toMatchObject({executionOptimistic: meta.executionOptimistic, finalized: false});
+    expect(payload.meta).toMatchObject({executionOptimistic: meta.executionOptimistic, finalized: false});
   });
 
   it("serves archived envelopes and sidecars after fork choice prunes their FULL node", async () => {
@@ -95,5 +95,80 @@ describe("Gloas execution payload responses", () => {
     expect(sidecars.meta).toMatchObject({executionOptimistic: false, finalized: true});
     expect(payload.data).toBe(envelope);
     expect(payload.meta).toMatchObject({executionOptimistic: false, finalized: true});
+  });
+});
+
+describe("payload endpoint finalized metadata", () => {
+  const gloasConfig = createChainForkConfig({
+    ...configDef,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+  });
+  const fuluConfig = createChainForkConfig({
+    ...configDef,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+  });
+  const otherRoot = new Uint8Array(32).fill(1);
+
+  function setup(fork: "gloas" | "fulu", finalized: boolean, checkpointIsBlock: boolean) {
+    const gloasBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+    const fuluBlock = ssz.fulu.SignedBeaconBlock.defaultValue();
+    gloasBlock.message.slot = SLOTS_PER_EPOCH;
+    fuluBlock.message.slot = SLOTS_PER_EPOCH;
+    const block = fork === "gloas" ? gloasBlock : fuluBlock;
+    const root =
+      fork === "gloas"
+        ? ssz.gloas.BeaconBlock.hashTreeRoot(gloasBlock.message)
+        : ssz.fulu.BeaconBlock.hashTreeRoot(fuluBlock.message);
+    const modules = getApiTestModules({config: fork === "gloas" ? gloasConfig : fuluConfig});
+    Object.defineProperty(modules.chain, "custodyConfig", {value: {targetCustodyGroupCount: 128}});
+    modules.chain.getBlockByRoot.mockResolvedValue({block, executionOptimistic: false, finalized});
+    modules.forkChoice.getBlockHex.mockReturnValue(null);
+    const checkpointRoot = checkpointIsBlock ? root : otherRoot;
+    modules.forkChoice.getFinalizedCheckpoint.mockReturnValue({
+      epoch: 1,
+      root: checkpointRoot,
+      rootHex: toRootHex(checkpointRoot),
+    });
+    return {modules, blockId: toRootHex(root)};
+  }
+
+  it.each([
+    {name: "gloas finalized checkpoint block", fork: "gloas" as const, finalized: true, checkpoint: true, want: false},
+    {name: "gloas strict finalized ancestor", fork: "gloas" as const, finalized: true, checkpoint: false, want: true},
+    {name: "gloas non-finalized block", fork: "gloas" as const, finalized: false, checkpoint: false, want: false},
+    {name: "fulu finalized checkpoint block", fork: "fulu" as const, finalized: true, checkpoint: true, want: true},
+    {name: "fulu strict finalized ancestor", fork: "fulu" as const, finalized: true, checkpoint: false, want: true},
+    {name: "fulu non-finalized block", fork: "fulu" as const, finalized: false, checkpoint: false, want: false},
+  ])("getBlobs and getDebugDataColumnSidecars report finalized=$want for $name", async (c) => {
+    const {modules, blockId} = setup(c.fork, c.finalized, c.checkpoint);
+
+    const blobs = await getBeaconBlockApi(defaultApiOptions, modules).getBlobs({blockId});
+    const columns = await getDebugApi(modules).getDebugDataColumnSidecars({blockId});
+
+    expect(blobs.meta.finalized).toBe(c.want);
+    expect(columns.meta.finalized).toBe(c.want);
+  });
+
+  it.each([
+    {name: "finalized checkpoint block", finalized: true, checkpoint: true, want: true},
+    {name: "strict finalized ancestor", finalized: true, checkpoint: false, want: true},
+    {name: "non-finalized block", finalized: false, checkpoint: false, want: false},
+  ])("getBlobSidecars reports pre-gloas block finality finalized=$want for fulu $name", async (c) => {
+    const {modules, blockId} = setup("fulu", c.finalized, c.checkpoint);
+
+    const res = await getBeaconBlockApi(defaultApiOptions, modules).getBlobSidecars({blockId});
+
+    expect(res.meta.finalized).toBe(c.want);
   });
 });

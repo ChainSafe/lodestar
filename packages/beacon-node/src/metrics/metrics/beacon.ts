@@ -156,6 +156,25 @@ export function createBeaconMetrics(register: RegistryMetricCreator) {
         name: "beacon_builder_circuit_breaker_empty_blocks",
         help: "Count of canonical EMPTY blocks in the fault inspection window",
       }),
+      bans: register.gauge<{reason: string}>({
+        name: "beacon_builder_circuit_breaker_bans_total",
+        help: "Total count of builders banned for not delivering a valid payload",
+        labelNames: ["reason"],
+      }),
+      bannedBuilders: register.gauge({
+        name: "beacon_builder_circuit_breaker_banned_builders",
+        help: "Count of builders currently banned",
+      }),
+      payloadChecks: register.gauge<{result: string}>({
+        name: "beacon_builder_circuit_breaker_payload_checks_total",
+        help: "Total count of checks whether the builder of the previous slot's block delivered its payload, by result",
+        labelNames: ["result"],
+      }),
+      filteredBids: register.gauge<{source: string}>({
+        name: "beacon_builder_circuit_breaker_filtered_bids_total",
+        help: "Total count of bids ignored because their builder is banned",
+        labelNames: ["source"],
+      }),
     },
 
     blockPayload: {
@@ -384,6 +403,19 @@ export function createBeaconMetrics(register: RegistryMetricCreator) {
       getBlobsV2RequestDuration: register.histogram({
         name: "beacon_engine_getBlobsV2_request_duration_seconds",
         help: "Duration of engine_getBlobsV2 requests",
+        buckets: [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 7.5],
+      }),
+      getBlobsV4Requests: register.counter({
+        name: "beacon_engine_getBlobsV4_requests_total",
+        help: "Total number of engine_getBlobsV4 requests sent",
+      }),
+      getBlobsV4Responses: register.counter({
+        name: "beacon_engine_getBlobsV4_responses_total",
+        help: "Total number of engine_getBlobsV4 responses with every requested cell",
+      }),
+      getBlobsV4RequestDuration: register.histogram({
+        name: "beacon_engine_getBlobsV4_request_duration_seconds",
+        help: "Duration of engine_getBlobsV4 requests",
         buckets: [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 7.5],
       }),
       custodyGroupCount: register.gauge({

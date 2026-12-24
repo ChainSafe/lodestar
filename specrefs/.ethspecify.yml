@@ -1,4 +1,4 @@
-version: v1.7.0-beta.5
+version: v1.7.3
 style: full
 
 specrefs:
@@ -17,11 +17,12 @@ specrefs:
 
 exceptions:
   configs:
-    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
-    - INCLUSION_LIST_DUE_BPS#heze
-    - MAX_REQUEST_INCLUSION_LIST#heze
-    - MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST#heze
-    - MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS#heze
+    # izar (not implemented)
+    - ATTESTATION_SUBNET_COUNT_IZAR#izar
+    - CORE_SIZE#izar
+    - ORBIT_SIZE#izar
+    - SUBNETS_PER_NODE_IZAR#izar
+    - UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY#izar
 
   constants:
     # phase0
@@ -39,8 +40,21 @@ exceptions:
     - NUM_BLOCK_TIMELINESS_DEADLINES#gloas
     - PTC_TIMELINESS_INDEX#gloas
 
-    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
-    - DOMAIN_INCLUSION_LIST_COMMITTEE#heze
+    # izar (not implemented)
+    - DOMAIN_ORBIT#izar
+    - LEGACY_DEPOSIT_PUBKEY_DOMAIN#izar
+    - LEGACY_VRF_ROOT_DOMAIN#izar
+    - LEGACY_XMSS_PUBKEY_DOMAIN#izar
+    - PARTICIPATION_FLAG_WEIGHTS_IZAR#izar
+    - TIMELY_HEAD_WEIGHT_IZAR#izar
+    - TIMELY_SOURCE_WEIGHT_IZAR#izar
+    - VRF_LEAF_DOMAIN#izar
+    - VRF_SECRET_BATCH_SIZE#izar
+    - VRF_SECRET_DOMAIN#izar
+    - VRF_TREE_DEPTH#izar
+    - XMSS_DEPOSIT_PREFIX#izar
+    - XMSS_KEY_LEAVES#izar
+    - XMSS_SIGNATURE_SIZE#izar
 
   containers:
     # fulu (not implemented)
@@ -58,16 +72,35 @@ exceptions:
     - PartialDataColumnPartsMetadata#gloas
     - PartialDataColumnSidecar#gloas
 
-    # heze (InclusionListsByIndices streams each SignedInclusionList as its own chunk; no list type)
-    - SignedInclusionLists#heze
-
-    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
-    - ExecutionPayloadBid#heze
-    - InclusionList#heze
-    - InclusionListBits#heze
-    - InclusionListCommittee#heze
-    - SignedExecutionPayloadBid#heze
-    - SignedInclusionList#heze
+    # izar (not implemented)
+    - Attestation#izar
+    - Attestations#izar
+    - AttesterSlashings#izar
+    - AttestingSet#izar
+    - AttestingSetIndices#izar
+    - AttestingSets#izar
+    - BeaconBlockBody#izar
+    - BeaconState#izar
+    - Builder#izar
+    - BuilderDepositRequest#izar
+    - BuilderExitRequest#izar
+    - ConsolidationRequest#izar
+    - DepositRequest#izar
+    - IndexedAttestation#izar
+    - PayloadAttestationMessage#izar
+    - PayloadTimelinessCommittee#izar
+    - PendingDeposit#izar
+    - SignedBeaconBlock#izar
+    - SignedBeaconBlockHeader#izar
+    - SignedExecutionPayloadBid#izar
+    - SignedExecutionPayloadEnvelope#izar
+    - SignedProposerPreferences#izar
+    - SingleAttestation#izar
+    - VRFProof#izar
+    - Validator#izar
+    - WithdrawalRequest#izar
+    - XMSSSignature#izar
+    - XMSSSignatures#izar
 
   dataclasses:
     # phase0
@@ -97,24 +130,24 @@ exceptions:
     - OptimisticStore#gloas
     - Seen#gloas
 
-    # heze
-    - Seen#heze
-
-    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
-    - GetInclusionListResponse#heze
-    - InclusionListEntry#heze
-    - InclusionListStore#heze
-    - PayloadAttributes#heze
-    - Store#heze
+    # izar (not implemented)
+    - XMSSLeafCounter#izar
 
   presets:
-    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
-    - INCLUSION_LIST_COMMITTEE_SIZE#heze
-    - MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE#heze
-    - MAX_SIGNED_INCLUSION_LIST_SIZE#heze
+    # izar (not implemented)
+    - ATTESTING_SET_EPOCHS#izar
+    - ATTESTING_SET_LIMIT#izar
+    - MAX_ATTESTATIONS_IZAR#izar
+    - MAX_ATTESTATION_SIGNATURES_PER_BLOCK#izar
+    - MAX_ATTESTER_SLASHINGS_IZAR#izar
+    - MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK#izar
+    - MAX_EFFECTIVE_BALANCE_IZAR#izar
+    - MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK#izar
+    - PTC_SIZE_IZAR#izar
 
   functions:
     # phase0
+    - bls_aggregate_signatures#phase0
     - compute_time_at_slot_ms#phase0
     - is_future_epoch#phase0
     - get_attestation_component_deltas#phase0
@@ -131,6 +164,7 @@ exceptions:
     - is_candidate_block#phase0
     - is_proposer#phase0
     - seconds_to_milliseconds#phase0
+    - get_checkpoint_state#phase0
     - store_target_checkpoint_state#phase0
     - voting_period_start_time#phase0
 
@@ -154,7 +188,6 @@ exceptions:
     - latest_verified_ancestor#bellatrix
     - validate_merge_block#bellatrix
 
-    # deneb
     # Pre-fulu blob sidecar functions, replaced by data columns in fulu
     - compute_subnet_for_blob_sidecar#deneb
     - get_blob_sidecars#deneb
@@ -185,7 +218,143 @@ exceptions:
     - upgrade_attester_slashing_to_gloas#gloas
     - upgrade_indexed_attestation_to_gloas#gloas
 
-    # computed helpers replacing config vars (added in alpha.3)
+    # gloas (envelope backfill, not implemented)
+    - is_original_builder#gloas
+    - verify_backfilled_execution_payload_envelope#gloas
+    - verify_backfilled_execution_payload_envelope_signature#gloas
+
+    # izar (not implemented)
+    - add_builder_to_registry#izar
+    - add_validator_to_registry#izar
+    - apply_consolidation#izar
+    - apply_parent_execution_payload#izar
+    - apply_pending_deposit#izar
+    - bytes_to_uint16#izar
+    - calculate_committee_fraction#izar
+    - compute_attestation_from_group#izar
+    - compute_attestation_subnet_prefix_bits#izar
+    - compute_balance_weighted_selection#izar
+    - compute_block_attestations#izar
+    - compute_builder_pending_payments#izar
+    - compute_builder_pending_withdrawals#izar
+    - compute_committee_weight_between_slots#izar
+    - compute_core_indices_and_update_churn#izar
+    - compute_deposit_pubkey#izar
+    - compute_deposit_vrf_root#izar
+    - compute_fork_version#izar
+    - compute_honest_ffg_support_for_current_target#izar
+    - compute_legacy_vrf_root#izar
+    - compute_legacy_xmss_pubkey#izar
+    - compute_new_state_root#izar
+    - compute_orbit_indices#izar
+    - compute_ptc#izar
+    - compute_signing_root#izar
+    - compute_subnet_for_attestation#izar
+    - compute_subscribed_subnet#izar
+    - compute_subscribed_subnets#izar
+    - compute_vrf_leaf#izar
+    - compute_vrf_node#izar
+    - compute_vrf_proof#izar
+    - compute_vrf_root#izar
+    - compute_vrf_secret#izar
+    - compute_weak_subjectivity_period#izar
+    - get_active_validator_indices#izar
+    - get_attestation_score#izar
+    - get_attestation_signature#izar
+    - get_attestation_signature_count#izar
+    - get_attester_base_reward#izar
+    - get_attester_slashing_signature_count#izar
+    - get_attesting_candidates#izar
+    - get_attesting_set#izar
+    - get_base_reward_per_increment#izar
+    - get_beacon_proposer_indices#izar
+    - get_block_signature#izar
+    - get_checkpoint_state#izar
+    - get_core_entry_churn_limit#izar
+    - get_core_rank#izar
+    - get_core_target_balance#izar
+    - get_current_target_score#izar
+    - get_eligible_builder_pq_registrations#izar
+    - get_eligible_validator_indices#izar
+    - get_equivocation_score#izar
+    - get_execution_payload_bid_signature#izar
+    - get_execution_payload_envelope_signature#izar
+    - get_flag_index_deltas#izar
+    - get_fork_choice_indices#izar
+    - get_forkchoice_store#izar
+    - get_head_state#izar
+    - get_next_xmss_leaf_index#izar
+    - get_node_support_between_slots#izar
+    - get_orbit_attestation_signature_count#izar
+    - get_payload_attestation_message_signature#izar
+    - get_pending_partial_withdrawals#izar
+    - get_signed_proposer_preferences#izar
+    - get_slot_committee#izar
+    - get_total_active_stake#izar
+    - get_total_core_balance#izar
+    - get_upgrade_sweep_threshold#izar
+    - get_validator_from_deposit#izar
+    - get_validators_sweep_withdrawals#izar
+    - group_single_attestations#izar
+    - has_payload_vote_margin#izar
+    - has_valid_signature_counts#izar
+    - initialize_attesting_sets#izar
+    - initiate_legacy_validator_exits#izar
+    - is_fully_withdrawable_validator#izar
+    - is_head_weak#izar
+    - is_legacy_pubkey#izar
+    - is_legacy_validator#izar
+    - is_partially_withdrawable_validator#izar
+    - is_valid_consolidation#izar
+    - is_valid_indexed_attestation#izar
+    - is_valid_single_attestation_for_block#izar
+    - is_valid_vrf_proof#izar
+    - on_attester_slashing#izar
+    - on_block#izar
+    - on_payload_attestation_message#izar
+    - process_attestation#izar
+    - process_attesting_set_update#izar
+    - process_block#izar
+    - process_builder_deposit_request#izar
+    - process_builder_exit_request#izar
+    - process_builder_payments#izar
+    - process_consolidation_request#izar
+    - process_consolidations#izar
+    - process_deposit_request#izar
+    - process_effective_balance_updates#izar
+    - process_epoch#izar
+    - process_execution_payload_bid#izar
+    - process_justification_and_finalization#izar
+    - process_legacy_deposits#izar
+    - process_legacy_partial_withdrawals#izar
+    - process_operations#izar
+    - process_parent_execution_payload#izar
+    - process_pending_deposits#izar
+    - process_proposer_slashing#izar
+    - process_randao#izar
+    - process_withdrawal_request#izar
+    - shake256#izar
+    - should_extend_payload#izar
+    - upgrade_builders_to_izar#izar
+    - upgrade_to_izar#izar
+    - upgrade_validators_to_izar#izar
+    - validate_attester_slashing_gossip#izar
+    - validate_beacon_attestation_gossip#izar
+    - validate_beacon_block_gossip#izar
+    - validate_execution_payload_bid_gossip#izar
+    - validate_on_attestation#izar
+    - validate_payload_attestation_message_gossip#izar
+    - validate_proposer_preferences_gossip#izar
+    - validate_proposer_slashing_gossip#izar
+    - verify_backfilled_execution_payload_envelope_signature#izar
+    - verify_block_signature#izar
+    - verify_execution_payload_bid_signature#izar
+    - verify_execution_payload_envelope_signature#izar
+    - will_current_target_be_justified#izar
+    - will_no_conflicting_checkpoint_be_justified#izar
+    - xmss_sign#izar
+    - xmss_verify#izar
+
     # the following are hardcoded in config files rather than computed at runtime
     - compute_max_request_blob_sidecars#deneb
     - compute_max_request_blob_sidecars#electra
@@ -194,28 +363,6 @@ exceptions:
     # The pre-Gloas retention minimum exceeds the reduced Gloas minimum.
     - compute_min_epochs_for_block_requests#gloas
 
-    # heze (EIP-7805, removed from Heze in consensus-specs#5927 after v1.7.0-beta.5)
-    - get_forkchoice_store#heze
-    - get_inclusion_list_bits#heze
-    - get_inclusion_list_committee#heze
-    - get_inclusion_list_committee_assignment#heze
-    - get_inclusion_list_due_ms#heze
-    - get_inclusion_list_signature#heze
-    - get_inclusion_list_store#heze
-    - get_inclusion_list_transactions#heze
-    - get_signed_inclusion_list#heze
-    - is_inclusion_list_bits_inclusive#heze
-    - is_payload_inclusion_list_satisfied#heze
-    - is_valid_inclusion_list_signature#heze
-    - on_execution_payload_envelope#heze
-    - on_inclusion_list#heze
-    - prepare_execution_payload#heze
-    - process_inclusion_list#heze
-    - record_payload_inclusion_list_satisfaction#heze
-    - should_extend_payload#heze
-    - validate_execution_payload_bid_gossip#heze
-    - validate_inclusion_list_gossip#heze
-
   custom_types:
     # phase0
     - Ether#phase0
@@ -223,3 +370,7 @@ exceptions:
 
     # fulu
     - CellIndex#fulu
+
+    # izar (not implemented)
+    - VRFRoot#izar
+    - XMSSPubkey#izar

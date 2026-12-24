@@ -132,7 +132,7 @@ export async function importBlock(
 
   // 2. Import block to fork choice
 
-  // Should compute checkpoint balances before forkchoice.onBlock
+  // Compute checkpoint balances before fork choice can update its justified checkpoint.
   this.checkpointBalancesCache.processState(blockRootHex, postState);
   const importDelayMs = this.clock.msFromSlot(blockSlot);
   let blockSummary: ProtoBlock;
@@ -227,7 +227,7 @@ export async function importBlock(
         }
 
         // Note: To avoid slowing down sync, only register attestations within FORK_CHOICE_ATT_EPOCH_LIMIT
-        this.seenBlockAttesters.addIndices(blockEpoch, indexedAttestation.attestingIndices);
+        this.seenBlockAttesters.addIndices(target.epoch, indexedAttestation.attestingIndices);
 
         const correctHead = ssz.Root.equals(rootCache.getBlockRootAtSlot(attestation.data.slot), beaconBlockRoot);
         const missedSlotVote =
@@ -295,7 +295,8 @@ export async function importBlock(
   if (isGloasBeaconBlock(block.message)) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
-        // Extract PTC indices from aggregation bits
+        // Unlike the spec, set bits are not expanded to every PTC seat of their validator. That would cost ~0.15ms per
+        // block, while honest aggregators set all seats and a malicious proposer could omit the votes anyway
         const ptcIndices: number[] = [];
         for (let i = 0; i < payloadAttestation.aggregationBits.bitLen; i++) {
           if (payloadAttestation.aggregationBits.get(i)) {
@@ -321,7 +322,7 @@ export async function importBlock(
   // 5. Compute head. If new head, immediately stateCache.setHeadState()
 
   const oldHead = this.forkChoice.getHead();
-  const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.importBlock);
+  const newHead = this.recomputeForkChoiceHead(ForkchoiceCaller.importBlock, postState);
   const currFinalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
 
   // Prune the gloas payload-envelope cache below the new head's parent so it stays bounded during
@@ -345,8 +346,6 @@ export async function importBlock(
   }
 
   if (newHead.blockRoot !== oldHead.blockRoot) {
-    this.onHeadChanged(oldHead, newHead, postState);
-
     const delaySec = this.clock.secFromSlot(newHead.slot);
     if (this.metrics) {
       // Only track "recent" blocks. Otherwise sync can distort this metrics heavily.

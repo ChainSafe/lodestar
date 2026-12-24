@@ -1,7 +1,11 @@
 //! Benchmark for fork-specific epoch processing.
 //!
-//! Uses a mainnet state at slot 13180928.
-//! Run with: zig build run:bench_process_epoch -Doptimize=safe -Dcpu=baseline
+//! Uses the state of the first configured ERA file. The network comes from the file name, so a Hoodi
+//! file benches Gloas:
+//! zig build run:download_era_files -Ddownload_era_options.era_base_url=https://hoodi.era.nimbus.team \
+//!   -Ddownload_era_options.era_files=hoodi-00561-063e5bd6.era
+//! zig build run:bench_process_epoch -Doptimize=safe -Dcpu=baseline \
+//!   -Ddownload_era_options.era_files=hoodi-00561-063e5bd6.era
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -378,6 +382,7 @@ const Step = enum {
     eth1_data_reset,
     pending_deposits,
     pending_consolidations,
+    builder_pending_payments,
     effective_balance_updates,
     slashings_reset,
     randao_mixes_reset,
@@ -387,6 +392,7 @@ const Step = enum {
     participation_record,
     sync_committee_updates,
     proposer_lookahead,
+    ptc_window,
     state_root,
 };
 
@@ -575,6 +581,12 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 recordSegment(.pending_consolidations, @as(u64, @intCast(time.since(io, pending_consolidations_start).nanoseconds)));
             }
 
+            if (comptime fork.gte(.gloas)) {
+                const builder_payments_start = time.start(io);
+                state_transition.processBuilderPendingPayments(fork, fork_state, epoch_cache) catch unreachable;
+                recordSegment(.builder_pending_payments, @as(u64, @intCast(time.since(io, builder_payments_start).nanoseconds)));
+            }
+
             const eb_start = time.start(io);
             _ = state_transition.processEffectiveBalanceUpdates(
                 fork,
@@ -645,6 +657,12 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 recordSegment(.proposer_lookahead, @as(u64, @intCast(time.since(io, lookahead_start).nanoseconds)));
             }
 
+            if (comptime fork.gte(.gloas)) {
+                const ptc_window_start = time.start(io);
+                state_transition.processPtcWindow(fork, allocator, io, epoch_cache, fork_state, cache) catch unreachable;
+                recordSegment(.ptc_window, @as(u64, @intCast(time.since(io, ptc_window_start).nanoseconds)));
+            }
+
             const state_root_start = time.start(io);
             _ = BenchState.cloned_cached_state.state.hashTreeRootParallel(io) catch unreachable;
             recordSegment(.state_root, @as(u64, @intCast(time.since(io, state_root_start).nanoseconds)));
@@ -654,7 +672,12 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
     };
 }
 
-fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer) ![]const u8 {
+const EraState = struct {
+    bytes: []const u8,
+    beacon_config: *const config.BeaconConfig,
+};
+
+fn loadStateFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer) !EraState {
     if (download_era_options.era_files.len == 0) return error.NoEraFilesConfigured;
 
     var last_err: ?anyerror = null;
@@ -666,7 +689,20 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
         );
         defer allocator.free(era_path);
 
-        var era_reader = era.Reader.open(allocator, io, config.mainnet.config, era_path) catch |err| {
+        const config_name = (era.era.EraFileName.parse(era_path) catch |err| {
+            last_err = err;
+            try stdout.print("Skipping ERA file {s}: {s}\n", .{ era_path, @errorName(err) });
+            continue;
+        }).config_name;
+        const beacon_config: *const config.BeaconConfig = inline for (.{ config.mainnet, config.hoodi }) |network| {
+            if (std.mem.eql(u8, network.chain_config.CONFIG_NAME, config_name)) break &network.config;
+        } else {
+            last_err = error.UnsupportedNetwork;
+            try stdout.print("Skipping ERA file {s}: network {s} is not supported\n", .{ era_path, config_name });
+            continue;
+        };
+
+        var era_reader = era.Reader.open(allocator, io, beacon_config.*, era_path) catch |err| {
             last_err = err;
             try stdout.print("Skipping ERA file {s}: {s}\n", .{ era_path, @errorName(err) });
             continue;
@@ -680,7 +716,7 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
         };
 
         try stdout.print("State file loaded from {s}: {} bytes\n", .{ era_path, state_bytes.len });
-        return state_bytes;
+        return .{ .bytes = state_bytes, .beacon_config = beacon_config };
     }
 
     if (last_err) |err| return err;
@@ -688,6 +724,13 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
 }
 
 var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
     defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);
@@ -703,13 +746,14 @@ pub fn main(init: std.process.Init) !void {
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 10_000_000 });
     defer pool.deinit();
 
-    const state_bytes = try loadStateBytesFromConfiguredEraFiles(allocator, io, stdout);
+    const era_state = try loadStateFromConfiguredEraFiles(allocator, io, stdout);
+    const state_bytes = era_state.bytes;
     defer allocator.free(state_bytes);
 
     // Detect fork from state SSZ bytes
-    const chain_config = config.mainnet.chain_config;
+    const chain_config = era_state.beacon_config.chain;
     const slot = slotFromStateBytes(state_bytes);
-    const detected_fork = config.mainnet.config.forkSeq(slot);
+    const detected_fork = era_state.beacon_config.forkSeq(slot);
     try stdout.print("Benchmarking processEpoch with state at fork: {s} (slot {})\n", .{ @tagName(detected_fork), slot });
 
     // Dispatch to fork-specific loading

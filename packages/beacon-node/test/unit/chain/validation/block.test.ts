@@ -44,6 +44,7 @@ describe("gossip block validation", () => {
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
     },
     Buffer.alloc(32, 0xaa)
   );
@@ -78,6 +79,19 @@ describe("gossip block validation", () => {
 
   beforeEach(() => {
     setupChain();
+  });
+
+  it("rejects a Gloas block containing an attester slashing", async () => {
+    setupChain(gloasConfig);
+    chain.opts.rejectAttesterSlashings = true;
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.slot = clockSlot;
+    block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+
+    await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
+    });
   });
 
   it("FUTURE_SLOT", async () => {

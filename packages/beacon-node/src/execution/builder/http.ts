@@ -32,6 +32,8 @@ export type ExecutionBuilderHttpOpts = {
   allowedFaults?: number;
   /** Post-gloas only, time builders are given to provide a bid once block production starts, in milliseconds */
   bidDeadline?: number;
+  /** Post-gloas only, stream execution payload bids over WebSockets ahead of proposals */
+  bidStreaming?: boolean;
 
   // Only required for merge-mock runs, no need to expose it to cli
   issueLocalFcUWithFeeRecipient?: string;
@@ -44,6 +46,7 @@ export const defaultExecutionBuilderHttpOpts: ExecutionBuilderHttpOpts = {
   url: "http://localhost:8661",
   timeout: 12000,
   bidDeadline: DEFAULT_BUILDER_BID_DEADLINE_MS,
+  bidStreaming: false,
 };
 
 export enum BuilderStatus {
@@ -195,7 +198,7 @@ export class ExecutionBuilderHttp implements IExecutionBuilder {
   ): Promise<{
     header: ExecutionPayloadHeader;
     executionPayloadValue: Wei;
-    blobKzgCommitments?: deneb.BlobKzgCommitments;
+    blobKzgCommitments?: deneb.BlobKZGCommitments;
     executionRequests?: electra.ExecutionRequests;
   }> {
     const res = await this.api.getHeader(
