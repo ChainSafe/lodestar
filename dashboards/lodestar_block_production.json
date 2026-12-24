@@ -2956,7 +2956,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "sum by (outcome) (increase(lodestar_builder_api_bid_stream_frames_total[$rate_interval]))",
+          "expr": "sum by (outcome) (increase(lodestar_builder_api_bid_stream_messages_total[$rate_interval]))",
           "instant": false,
           "legendFormat": "{{outcome}}",
           "range": true,
@@ -3133,7 +3133,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Average time between receiving the bid used for block production and the end of the auction",
+      "description": "Average time between receiving each stream's latest matching bid and returning it for block production",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -3235,7 +3235,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Time between receiving the bid used for block production and the end of the auction",
+      "description": "Time between receiving each stream's latest matching bid and returning it for block production",
       "fieldConfig": {
         "defaults": {
           "custom": {
