@@ -1,7 +1,8 @@
 import {Mock, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {ExecutionStatus, IForkChoice} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {BeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
@@ -86,6 +87,21 @@ describe("beacon state api utils", () => {
       } else {
         expect.fail("validator index should be found - Uint8Array input");
       }
+    });
+
+    it("should accept XMSS pubkeys with and without the deposit prefix", () => {
+      const xmssPubkey = "42".repeat(XMSS_PUBKEY_SIZE);
+      const depositPubkey = `0x${"00".repeat(48 - XMSS_PUBKEY_SIZE)}${xmssPubkey}`;
+      const cache = {
+        getIndex: (pubkey: Uint8Array) => (toHexString(pubkey) === depositPubkey ? 1 : null),
+      } as unknown as PubkeyCache;
+
+      expect(getStateValidatorIndex(`0x${xmssPubkey}`, state, cache)).toEqual({valid: true, validatorIndex: 1});
+      expect(getStateValidatorIndex(depositPubkey, state, cache)).toEqual({valid: true, validatorIndex: 1});
+    });
+
+    it("should reject pubkeys of a wrong length", () => {
+      expect(getStateValidatorIndex("0x1234", state, pubkeyCache)).toMatchObject({valid: false, code: 400});
     });
   });
 

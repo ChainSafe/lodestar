@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {CheckpointWithHex, IForkChoice} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {GENESIS_SLOT} from "@lodestar/params";
+import {GENESIS_SLOT, XMSS_DEPOSIT_PREFIX_LENGTH, XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {
   BLSPubkey,
@@ -15,6 +15,7 @@ import {
 } from "@lodestar/types";
 import {fromHex, isRootHex, toHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
+import {toDepositFormPubkey} from "../../../../chain/xmss.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
 import {isOptimisticBlock} from "../../../../util/forkChoice.js";
@@ -227,7 +228,12 @@ export function getStateValidatorIndex(
   }
 
   // typeof id === Uint8Array
-  const validatorIndex = pubkeyCache.getIndex(id);
+  // XMSS keys are accepted with and without their deposit prefix
+  const pubkey = id.length === XMSS_PUBKEY_SIZE ? toDepositFormPubkey(id) : id;
+  if (pubkey.length !== XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE) {
+    return {valid: false, code: 400, reason: `Invalid pubkey length ${id.length}`};
+  }
+  const validatorIndex = pubkeyCache.getIndex(pubkey);
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

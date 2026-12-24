@@ -39,6 +39,11 @@ export function getValidatorPubkeyAtFork(pubkeyCache: PubkeyCache, fork: ForkNam
   if (xmssPubkey === undefined) {
     throw Error(`pubkeyCache: no XMSS key of index ${index}`);
   }
+  return toDepositFormPubkey(xmssPubkey);
+}
+
+/** The 48-byte form of an XMSS key, as in deposits: the key behind eight zero bytes */
+export function toDepositFormPubkey(xmssPubkey: Uint8Array): BLSPubkey {
   const pubkey = new Uint8Array(XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE);
   pubkey.set(xmssPubkey, XMSS_DEPOSIT_PREFIX_LENGTH);
   return pubkey;
