@@ -2240,8 +2240,9 @@ export class BeaconChain implements IBeaconChain {
       this.custodyConfig.updateTargetCustodyGroupCount(targetCustodyGroupCount);
       this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
       // Block inputs keep the custody columns they were created with, inputs may already exist for the
-      // current slot and for the next slot if it is within gossip clock disparity
-      const nextSlot = this.clock.currentSlotWithGossipDisparity + 1;
+      // current slot and for the next slot if it is within gossip clock disparity.
+      // Validators may attach before genesis, when the clock slot is negative
+      const nextSlot = Math.max(this.clock.currentSlotWithGossipDisparity + 1, 0);
       const custodyUpdateSlot = isForkPostFulu(this.config.getForkName(nextSlot)) ? nextSlot : 0;
       this.custodyUpdateSlot = custodyUpdateSlot;
 
