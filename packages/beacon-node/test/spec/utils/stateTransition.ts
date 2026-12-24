@@ -38,7 +38,7 @@ export function createBeaconStateViewForTest(
   return new BeaconStateView(createCachedBeaconStateTest(state, chainConfig));
 }
 
-/** The anchor state of a fork choice test. Izar has no JS state transition, so its states are always native */
+/** The anchor state of a chain under test. Izar has no JS state transition, so its states are always native */
 export function createAnchorStateView(
   fork: ForkName,
   anchorState: BeaconStateAllForks,

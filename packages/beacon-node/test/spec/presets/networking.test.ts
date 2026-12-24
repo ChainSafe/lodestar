@@ -73,7 +73,13 @@ const skippedGossipTests: RegExp[] = [
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
   // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
   /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
-  /^(gossip_(?:beacon_block|beacon_aggregate_and_proof|sync_committee_message))\/\1__ignore_far_future_slot$/,
+  /^(gossip_(?:beacon_block|beacon_aggregate_and_proof|sync_committee_message|proposer_preferences))\/\1__ignore_far_future_slot$/,
+  // The vector imports the payload of the parent without sending its envelope on gossip, which the spec does not count
+  // as a known payload. Lodestar knows every imported payload, so the bid is valid instead of ignored.
+  /^gossip_execution_payload_bid\/gossip_execution_payload_bid__ignore_parent_block_hash_unknown$/,
+  // The states and blocks of these vectors are of Gloas from before their Gloas fork epoch, Lodestar derives the fork of
+  // a state or block from its slot
+  /^gossip_proposer_preferences\/gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,
   // The pinned vectors sign the zero root, which is ignored as an unknown block. Unskip with the spec release
   // whose vectors sign a known block.
   /^gossip_sync_committee_(message|contribution_and_proof)\//,
