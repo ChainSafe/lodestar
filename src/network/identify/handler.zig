@@ -64,7 +64,7 @@ pub const Handler = struct {
     };
     pub const InitError = std.mem.Allocator.Error || error{InvalidLimits};
     pub const StartError = Router.Error || error{ PeerLimit, IdentifyCapacity, Stopped };
-    const deadline_ms = 5_000;
+    const timeout_ms = 5_000;
     const outbound_steps_per_pump = 8;
     const Inbound = struct {
         stream: ?Engine.StreamHandle = null,
@@ -84,9 +84,9 @@ pub const Handler = struct {
             if (now_ms >= self.deadline) return self.close(engine);
             if (!self.ready) return;
             self.ready = false;
-            const done = self.outbox.pump(engine, stream) catch return self.close(engine);
-            self.ready = done == .yielded;
-            if (done == .done) self.close(engine);
+            const progress = self.outbox.pump(engine, stream) catch return self.close(engine);
+            self.ready = progress == .yielded;
+            if (progress == .done) self.close(engine);
         }
     };
     const Outbound = struct {
@@ -166,7 +166,6 @@ pub const Handler = struct {
         const inbound = try allocator.alloc(Inbound, options.inbound_max);
         errdefer allocator.free(inbound);
         const outbound = try allocator.alloc(Outbound, options.outbound_max);
-        errdefer allocator.free(outbound);
         @memset(inbound, .{});
         @memset(outbound, .{});
         return .{ .allocator = allocator, .inbound = inbound, .outbound = outbound, .local = local.* };
@@ -184,31 +183,39 @@ pub const Handler = struct {
 
     pub fn start(self: *Handler, router: *Router, engine: *Engine, peer: PeerRef, conn: Engine.ConnectionHandle, now: types.Now) StartError!void {
         if (self.stopped) return error.Stopped;
-        for (self.outbound) |*slot| if (slot.stream) |stream| {
+        for (self.outbound) |*candidate| if (candidate.stream) |stream| {
             if (std.meta.eql(stream.conn, conn)) return error.PeerLimit;
         };
         var free: ?*Outbound = null;
-        for (self.outbound) |*slot| if (slot.stream == null) {
-            free = slot;
+        for (self.outbound) |*candidate| if (candidate.stream == null) {
+            free = candidate;
             break;
         };
-        const slot = free orelse return error.IdentifyCapacity;
+        const outbound = free orelse return error.IdentifyCapacity;
         const expected = engine.peerId(conn) orelse return error.StaleHandle;
         const stream = try router.beginOutbound(engine, conn, .identify, now);
-        slot.* = .{ .stream = stream, .peer = peer, .deadline = now.millis() +| deadline_ms, .decoder = .init(&expected) };
+        outbound.* = .{
+            .stream = stream,
+            .peer = peer,
+            .deadline = now.millis() +| timeout_ms,
+            .decoder = .init(&expected),
+        };
     }
 
-    /// A routed stream event. Inbound slot `i` is row `i`; outbound slot `j` is row
-    /// `inbound.len + j`. An event for a stream the slot no longer holds is dropped.
-    pub fn streamReady(self: *Handler, row: u24, stream: Engine.StreamHandle) void {
-        if (row < self.inbound.len) {
-            const slot = &self.inbound[row];
-            if (slot.stream != null and std.meta.eql(slot.stream.?, stream)) slot.ready = true;
+    /// Route indices cover inbound streams first, followed by outbound streams.
+    /// Ignore stale events after an index is reused for another stream.
+    pub fn streamReady(self: *Handler, route_index: u24, stream: Engine.StreamHandle) void {
+        if (route_index < self.inbound.len) {
+            const inbound = &self.inbound[route_index];
+            if (std.meta.eql(inbound.stream, stream)) inbound.ready = true;
             return;
         }
-        if (row - self.inbound.len >= self.outbound.len) return;
-        const slot = &self.outbound[row - self.inbound.len];
-        if (slot.stream != null and std.meta.eql(slot.stream.?, stream) and slot.phase == .reading) slot.ready = true;
+        const outbound_index = route_index - self.inbound.len;
+        if (outbound_index >= self.outbound.len) return;
+        const outbound = &self.outbound[outbound_index];
+        if (std.meta.eql(outbound.stream, stream) and outbound.phase == .reading) {
+            outbound.ready = true;
+        }
     }
 
     pub fn transportEvents(self: *Handler, engine: *Engine, events: []const Engine.Event) void {
@@ -218,39 +225,43 @@ pub const Handler = struct {
         };
     }
 
-    fn bindRow(engine: *Engine, stream: Engine.StreamHandle, row: usize) void {
+    fn bindRoute(engine: *Engine, stream: Engine.StreamHandle, route_index: usize) void {
         // A stream that is already gone has no events to route.
-        engine.bindStream(stream, .{ .owner = .identify, .row = @intCast(row) }) catch {};
+        engine.bindStream(stream, .{ .owner = .identify, .row = @intCast(route_index) }) catch {};
     }
 
     fn closeConnection(self: *Handler, engine: *Engine, conn: Engine.ConnectionHandle) void {
-        for (self.inbound) |*slot| if (slot.stream) |stream| {
+        for (self.inbound) |*inbound| if (inbound.stream) |stream| {
             if (std.meta.eql(stream.conn, conn)) {
-                slot.close(engine);
+                inbound.close(engine);
             }
         };
-        for (self.outbound) |*slot| if (slot.stream) |stream| {
-            if (std.meta.eql(stream.conn, conn) and slot.phase != .terminal) slot.finish(engine, .{ .failed = .transport });
+        for (self.outbound) |*outbound| if (outbound.stream) |stream| {
+            if (std.meta.eql(stream.conn, conn) and outbound.phase != .terminal) {
+                outbound.finish(engine, .{ .failed = .transport });
+            }
         };
     }
 
     pub fn negotiationResult(self: *Handler, router: *const Router, engine: *Engine, outcome: Router.Outcome, now: types.Now) void {
         if (outcome.direction == .outbound) {
-            for (self.outbound, 0..) |*slot, index| if (std.meta.eql(slot.stream, outcome.stream) and slot.phase == .negotiating) {
+            for (self.outbound, 0..) |*outbound, outbound_index| {
+                if (!std.meta.eql(outbound.stream, outcome.stream)) continue;
+                if (outbound.phase != .negotiating) continue;
                 switch (outcome.result) {
                     .ready => |selected| {
-                        bindRow(engine, outcome.stream, self.inbound.len + index);
-                        slot.phase = .reading;
-                        slot.ready = true;
-                        slot.decoder.feed(selected.leftover, selected.fin) catch {
-                            slot.finish(engine, .{ .failed = .malformed });
+                        bindRoute(engine, outcome.stream, self.inbound.len + outbound_index);
+                        outbound.phase = .reading;
+                        outbound.ready = true;
+                        outbound.decoder.feed(selected.leftover, selected.fin) catch {
+                            outbound.finish(engine, .{ .failed = .malformed });
                             return;
                         };
                     },
-                    else => slot.finish(engine, .{ .failed = .negotiation }),
+                    else => outbound.finish(engine, .{ .failed = .negotiation }),
                 }
                 return;
-            };
+            }
             return;
         }
         if (outcome.result != .ready) return;
@@ -259,38 +270,46 @@ pub const Handler = struct {
             engine.closeStream(outcome.stream, types.app_error_normal);
             return;
         }
-        for (self.inbound) |*slot| if (slot.stream) |stream| {
+        for (self.inbound) |*inbound| if (inbound.stream) |stream| {
             if (std.meta.eql(stream.conn, outcome.stream.conn)) {
                 engine.closeStream(outcome.stream, types.app_error_normal);
                 return;
             }
         };
-        for (self.inbound, 0..) |*slot, index| if (slot.stream == null) {
-            bindRow(engine, outcome.stream, index);
-            slot.* = .{ .stream = outcome.stream, .deadline = now.millis() +| deadline_ms, .ready = true };
-            const bytes = self.local.encode(router.capabilities().receive, engine.peerAddress(outcome.stream.conn), &slot.bytes) catch {
-                slot.close(engine);
+        for (self.inbound, 0..) |*inbound, inbound_index| if (inbound.stream == null) {
+            bindRoute(engine, outcome.stream, inbound_index);
+            inbound.* = .{
+                .stream = outcome.stream,
+                .deadline = now.millis() +| timeout_ms,
+                .ready = true,
+            };
+            const bytes = self.local.encode(
+                router.capabilities().receive,
+                engine.peerAddress(outcome.stream.conn),
+                &inbound.bytes,
+            ) catch {
+                inbound.close(engine);
                 return;
             };
-            slot.outbox.queue(bytes, true);
+            inbound.outbox.queue(bytes, true);
             return;
         };
         engine.closeStream(outcome.stream, types.app_error_normal);
     }
 
     pub fn pump(self: *Handler, router: *Router, engine: *Engine, now: types.Now, out: []Result) usize {
-        for (self.inbound) |*slot| slot.advance(engine, now.millis());
+        for (self.inbound) |*inbound| inbound.advance(engine, now.millis());
         var count: usize = 0;
         const start_index = self.delivery_cursor;
         for (0..self.outbound.len) |offset| {
-            const index = (start_index + offset) % self.outbound.len;
-            const slot = &self.outbound[index];
-            slot.advance(router, engine, now.millis());
-            if (slot.phase == .terminal and count < out.len) {
-                out[count] = slot.result;
+            const outbound_index = (start_index + offset) % self.outbound.len;
+            const outbound = &self.outbound[outbound_index];
+            outbound.advance(router, engine, now.millis());
+            if (outbound.phase == .terminal and count < out.len) {
+                out[count] = outbound.result;
                 count += 1;
-                slot.* = .{};
-                self.delivery_cursor = (index + 1) % self.outbound.len;
+                outbound.* = .{};
+                self.delivery_cursor = (outbound_index + 1) % self.outbound.len;
             }
         }
         return count;
@@ -298,17 +317,20 @@ pub const Handler = struct {
 
     pub fn schedule(self: *const Handler, result_capacity: usize) types.Schedule {
         var result: types.Schedule = .{};
-        for (self.inbound) |*slot| if (slot.stream != null) {
-            result = result.merge(.{ .runnable = slot.ready, .deadline = time.optionalMilliseconds(slot.deadline) });
+        for (self.inbound) |*inbound| if (inbound.stream != null) {
+            result = result.merge(.{
+                .runnable = inbound.ready,
+                .deadline = time.optionalMilliseconds(inbound.deadline),
+            });
         };
-        for (self.outbound) |*slot| if (slot.stream != null) {
-            if (slot.phase == .terminal) {
+        for (self.outbound) |*outbound| if (outbound.stream != null) {
+            if (outbound.phase == .terminal) {
                 result.runnable = result.runnable or result_capacity > 0;
                 continue;
             }
             result = result.merge(.{
-                .runnable = slot.phase == .reading and slot.ready,
-                .deadline = time.optionalMilliseconds(slot.deadline),
+                .runnable = outbound.phase == .reading and outbound.ready,
+                .deadline = time.optionalMilliseconds(outbound.deadline),
             });
         };
         return result;
@@ -317,7 +339,7 @@ pub const Handler = struct {
     /// Permanently stops admission. Pump still delivers the cancelled outbound results.
     pub fn shutdown(self: *Handler, router: *Router, engine: *Engine) void {
         self.stopped = true;
-        for (self.inbound) |*slot| slot.close(engine);
-        for (self.outbound) |*slot| slot.cancel(router, engine, .shutdown);
+        for (self.inbound) |*inbound| inbound.close(engine);
+        for (self.outbound) |*outbound| outbound.cancel(router, engine, .shutdown);
     }
 };
