@@ -75,6 +75,7 @@ describe("fast confirmation pause/resume", () => {
       previousSlotHead: finalizedRoot,
       currentSlotHead: finalizedRoot,
       stateGetter: () => null,
+      shufflingGetter: () => null,
       notifyFastConfirmation: notify,
     };
   }

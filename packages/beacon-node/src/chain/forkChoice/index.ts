@@ -5,6 +5,7 @@ import {
   ExecutionStatus,
   FinalizedBlockDependentRoots,
   ForkChoice,
+  ForkChoiceShufflingGetter,
   ForkChoiceStateGetter,
   ForkChoiceStore,
   IForkChoice,
@@ -63,6 +64,7 @@ export function initializeForkChoice(
   opts: ForkChoiceOpts,
   justifiedBalancesGetter: JustifiedBalancesGetter,
   stateGetter: ForkChoiceStateGetter,
+  shufflingGetter: ForkChoiceShufflingGetter,
   metrics: Metrics | null,
   logger?: Logger
 ): IForkChoice {
@@ -76,6 +78,7 @@ export function initializeForkChoice(
       opts,
       justifiedBalancesGetter,
       stateGetter,
+      shufflingGetter,
       metrics,
       logger
     );
@@ -90,6 +93,7 @@ export function initializeForkChoice(
         opts,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         metrics,
         logger
       )
@@ -101,6 +105,7 @@ export function initializeForkChoice(
         opts,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         metrics,
         logger
       );
@@ -117,6 +122,7 @@ export function initializeForkChoiceFromFinalizedState(
   opts: ForkChoiceOpts,
   justifiedBalancesGetter: JustifiedBalancesGetter,
   stateGetter: ForkChoiceStateGetter,
+  shufflingGetter: ForkChoiceShufflingGetter,
   metrics: Metrics | null,
   logger?: Logger
 ): ForkChoice {
@@ -143,6 +149,7 @@ export function initializeForkChoiceFromFinalizedState(
       justifiedBalances,
       justifiedBalancesGetter,
       stateGetter,
+      shufflingGetter,
       {
         onJustified: (cp) => emitter.emit(ChainEvent.forkChoiceJustified, cp),
         onFinalized: (cp) => emitter.emit(ChainEvent.forkChoiceFinalized, cp),
@@ -219,6 +226,7 @@ export function initializeNativeForkChoice(
   opts: ForkChoiceOpts,
   justifiedBalancesGetter: JustifiedBalancesGetter,
   stateGetter: ForkChoiceStateGetter,
+  shufflingGetter: ForkChoiceShufflingGetter,
   metrics: Metrics | null,
   logger?: Logger
 ): NativeForkChoice {
@@ -272,6 +280,7 @@ export function initializeNativeForkChoice(
     state.getEffectiveBalanceIncrementsZeroInactive(),
     justifiedBalancesGetter,
     stateGetter,
+    shufflingGetter,
     {
       onJustified: (cp) => emitter.emit(ChainEvent.forkChoiceJustified, cp),
       onFinalized: (cp) => emitter.emit(ChainEvent.forkChoiceFinalized, cp),
@@ -410,6 +419,7 @@ export function initializeForkChoiceFromUnfinalizedState(
   opts: ForkChoiceOpts,
   justifiedBalancesGetter: JustifiedBalancesGetter,
   stateGetter: ForkChoiceStateGetter,
+  shufflingGetter: ForkChoiceShufflingGetter,
   metrics: Metrics | null,
   logger?: Logger
 ): ForkChoice {
@@ -445,6 +455,7 @@ export function initializeForkChoiceFromUnfinalizedState(
     justifiedBalances,
     justifiedBalancesGetter,
     stateGetter,
+    shufflingGetter,
     {
       onJustified: (cp) => emitter.emit(ChainEvent.forkChoiceJustified, cp),
       onFinalized: (cp) => emitter.emit(ChainEvent.forkChoiceFinalized, cp),

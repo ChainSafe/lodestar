@@ -1,4 +1,4 @@
-import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
+import {EffectiveBalanceIncrements, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
 import {PayloadStatus, ProtoBlock} from "../../protoArray/interface.js";
@@ -21,6 +21,8 @@ export type ForkChoiceStateGetter = (
   opts: {stateRoot: RootHex; checkpoint?: never} | {stateRoot?: never; checkpoint: CheckpointWithHex}
 ) => IBeaconStateView | null;
 
+export type ForkChoiceShufflingGetter = (epoch: Epoch, decisionRoot: RootHex) => EpochShuffling | null;
+
 export type IFastConfirmationSpecStore = {
   confirmedRoot: RootHex;
   previousEpochObservedJustifiedCheckpoint: CheckpointWithHex;
@@ -35,6 +37,7 @@ type IFastConfirmationAuxStore = {
   currentEpochObservedJustifiedBalances: EffectiveBalanceIncrements;
   previousEpochGreatestUnrealizedBalances: EffectiveBalanceIncrements;
   stateGetter: ForkChoiceStateGetter;
+  shufflingGetter: ForkChoiceShufflingGetter;
 };
 
 export type IFastConfirmationStore = IFastConfirmationSpecStore & IFastConfirmationAuxStore;

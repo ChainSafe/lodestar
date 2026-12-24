@@ -139,6 +139,7 @@ export function initializeForkChoice(opts: Opts): ForkChoice {
     previousSlotHead: genesisRoot,
     currentSlotHead: genesisRoot,
     stateGetter: () => stubState,
+    shufflingGetter: () => null,
   };
 
   const gloasBoosted = opts.gloasBoosted === true;

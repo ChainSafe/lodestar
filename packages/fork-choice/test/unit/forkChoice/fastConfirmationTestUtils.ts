@@ -103,6 +103,7 @@ export function makeState(
     getEffectiveBalanceIncrementsZeroInactive: () => zeroInactiveBalances,
     getCurrentShuffling: () => ({activeIndices}) as {activeIndices: Uint32Array},
     getBeaconCommitteeCountPerSlot: () => 1,
+    getShufflingDecisionRoot: () => "0x00",
     getBeaconCommittee: (slot: Slot) => committees.get(slot) ?? allIndices,
     getValidator: (index: ValidatorIndex) => ({
       slashed: slashed.has(index),
@@ -153,6 +154,7 @@ export function makeStore(
     previousSlotHead,
     currentSlotHead,
     stateGetter: () => state,
+    shufflingGetter: () => null,
   };
 }
 
