@@ -20,9 +20,15 @@ usage: LeafUsage = .{},
 remaining: ?xmss.LeafRange = null,
 failed: bool = false,
 
-fn acquire(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
-    const name = std.fmt.bytesToHex(leaf_history.keyId(key), .lower);
-    const dir = try parent.openDir(io, &name, .{ .follow_symlinks = false });
+fn keyName(key: *const xmss.PublicKey) [80]u8 {
+    return std.fmt.bytesToHex(leaf_history.keyId(key), .lower);
+}
+
+fn acquire(io: Io, parent: Io.Dir, name: []const u8, key: *const xmss.PublicKey) !Store {
+    const dir = parent.openDir(io, name, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.FileNotFound => return error.KeyNotFound,
+        else => return err,
+    };
     errdefer dir.close(io);
     // Lock the directory because each commit replaces `state`. A lock on
     // `state` would stay with the old file. Open "." because `openDir`
@@ -33,75 +39,85 @@ fn acquire(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
     return .{ .dir = dir, .lock = lock, .key = key.* };
 }
 
-fn createDirectory(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
-    const name = std.fmt.bytesToHex(leaf_history.keyId(key), .lower);
-    try parent.createDir(io, &name, .fromMode(0o700));
-    errdefer parent.deleteDir(io, &name) catch {};
-
-    // Sync the parent so the key directory survives a crash after signing.
-    const root = try parent.openFile(io, ".", .{});
-    defer root.close(io);
-    try root.sync(io);
-    return acquire(io, parent, key);
+fn release(self: *const Store, io: Io) void {
+    self.lock.close(io);
+    self.dir.close(io);
 }
 
-fn abortCreate(self: *Store, allocator: Allocator, io: Io, parent: Io.Dir) void {
-    const name = std.fmt.bytesToHex(leaf_history.keyId(&self.key), .lower);
-    self.close(allocator, io);
-    parent.deleteDir(io, &name) catch {};
+pub fn create(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !void {
+    try publish(io, parent, key, &.{});
 }
 
-pub fn create(allocator: Allocator, io: Io, parent: Io.Dir, tree: *const xmss.SigningTree) !Store {
-    var store = try createDirectory(io, parent, &tree.public_key);
-    errdefer store.abortCreate(allocator, io, parent);
-    store.usage = try LeafUsage.init(allocator, 0);
-    {
-        try store.writeTree(io, tree);
-        errdefer store.dir.deleteFile(io, "tree") catch {};
-        try store.replaceHistory(io);
-    }
-    // Once the rename succeeds, a sync failure must leave both files in place.
-    try store.sync(io);
-    return store;
+/// Keep the directory locked across the rename. Even an empty destination
+/// may belong to a key whose history was lost.
+fn publish(io: Io, parent: Io.Dir, key: *const xmss.PublicKey, ranges: []const xmss.LeafRange) !void {
+    var random: [16]u8 = undefined;
+    io.random(&random);
+    const tmp = ".tmp-".* ++ std.fmt.bytesToHex(random, .lower);
+    const store = blk: {
+        try parent.createDir(io, &tmp, .fromMode(0o700));
+        errdefer parent.deleteTree(io, &tmp) catch {};
+        const staged = try acquire(io, parent, &tmp, key);
+        errdefer staged.release(io);
+        try staged.writeHistory(io, ranges);
+        try parent.renamePreserve(&tmp, parent, &keyName(key), io);
+        break :blk staged;
+    };
+    defer store.release(io);
+    try store.syncParent(io, parent);
 }
 
 pub fn open(allocator: Allocator, io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
-    var store = try acquire(io, parent, key);
+    var store = try lockAndReadHistory(allocator, io, parent, key);
     errdefer store.close(allocator, io);
-    try store.readHistory(allocator, io);
+    // The publisher may have stopped between the rename and the parent sync.
+    try store.syncParent(io, parent);
     return store;
 }
 
-fn readHistory(self: *Store, allocator: Allocator, io: Io) !void {
-    const file = try self.dir.openFile(io, "state", .{ .follow_symlinks = false, .allow_directory = false });
+fn lockAndReadHistory(allocator: Allocator, io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
+    var store = try acquire(io, parent, &keyName(key), key);
+    errdefer store.release(io);
+    const file = try store.openState(io);
     defer file.close(io);
-    self.usage = try leaf_history.read(allocator, io, file, &self.key);
+    store.usage = try leaf_history.read(allocator, io, file, key);
+    return store;
 }
 
-fn writeTree(self: *const Store, io: Io, tree: *const xmss.SigningTree) !void {
-    std.debug.assert(std.mem.eql(u8, self.key.asBytes(), tree.public_key.asBytes()));
-    var tmp = try self.dir.createFileAtomic(io, "tree", .{ .replace = false });
-    defer tmp.deinit(io);
-    try TreeCache.write(io, tmp.file, tree);
-    try tmp.file.sync(io);
-    try tmp.link(io);
+fn openState(self: *const Store, io: Io) !Io.File {
+    return self.dir.openFile(io, "state", .{
+        .follow_symlinks = false,
+        .allow_directory = false,
+    }) catch |err| switch (err) {
+        error.FileNotFound => return error.InvalidSignerState,
+        else => return err,
+    };
 }
 
 pub fn installTreeCache(allocator: Allocator, io: Io, parent: Io.Dir, tree: *const xmss.SigningTree) !void {
-    var store = try open(allocator, io, parent, &tree.public_key);
+    var store = try lockAndReadHistory(allocator, io, parent, &tree.public_key);
     defer store.close(allocator, io);
-    try store.writeTree(io, tree);
+    var tmp = try store.dir.createFileAtomic(io, "tree", .{ .replace = true });
+    defer tmp.deinit(io);
+    try TreeCache.write(io, tmp.file, tree);
+    try tmp.file.sync(io);
+    try tmp.replace(io);
     try store.sync(io);
 }
 
 pub fn openTree(self: *const Store, io: Io) !Io.File {
-    return self.dir.openFile(io, "tree", .{ .follow_symlinks = false, .allow_directory = false });
+    return self.dir.openFile(io, "tree", .{
+        .follow_symlinks = false,
+        .allow_directory = false,
+    }) catch |err| switch (err) {
+        error.FileNotFound => return error.MissingTreeCache,
+        else => return err,
+    };
 }
 
 pub fn close(self: *Store, allocator: Allocator, io: Io) void {
     self.usage.deinit(allocator);
-    self.lock.close(io);
-    self.dir.close(io);
+    self.release(io);
     self.* = undefined;
 }
 
@@ -139,7 +155,7 @@ pub fn takeLeaf(self: *Store, io: Io, leaves: xmss.LeafRange) !u32 {
 }
 
 pub fn exportLeafHistory(allocator: Allocator, io: Io, parent: Io.Dir, key: *const xmss.PublicKey) ![]xmss.LeafRange {
-    var store = try open(allocator, io, parent, key);
+    var store = try lockAndReadHistory(allocator, io, parent, key);
     defer store.close(allocator, io);
     return store.usage.ranges.toOwnedSlice(allocator);
 }
@@ -151,47 +167,54 @@ pub fn importLeafHistory(
     key: *const xmss.PublicKey,
     ranges: []const xmss.LeafRange,
 ) !void {
-    // Only a missing directory permits a new history. A missing `state`
-    // file in an existing directory could mean lost reservations.
-    var store = acquire(io, parent, key) catch |err| switch (err) {
-        error.FileNotFound => {
-            var fresh = try createDirectory(io, parent, key);
-            errdefer fresh.abortCreate(allocator, io, parent);
-            try fresh.usage.merge(allocator, ranges);
-            try fresh.commit(io);
-            fresh.close(allocator, io);
-            return;
+    var store = lockAndReadHistory(allocator, io, parent, key) catch |err| switch (err) {
+        error.KeyNotFound => {
+            var usage: LeafUsage = .{};
+            defer usage.deinit(allocator);
+            try usage.merge(allocator, ranges);
+            return publish(io, parent, key, usage.ranges.items);
         },
         else => return err,
     };
     defer store.close(allocator, io);
-    try store.readHistory(allocator, io);
     try store.usage.merge(allocator, ranges);
     try store.commit(io);
+    try store.syncParent(io, parent);
 }
 
 // A commit can fail before or after the rename. On error, reload `state`
 // before reserving more leaves.
 fn commit(self: *Store, io: Io) !void {
     errdefer self.failed = true;
-    try self.replaceHistory(io);
-    try self.sync(io);
+    try self.writeHistory(io, self.usage.ranges.items);
 }
 
-fn replaceHistory(self: *const Store, io: Io) !void {
+fn writeHistory(self: *const Store, io: Io, ranges: []const xmss.LeafRange) !void {
     var tmp = try self.dir.createFileAtomic(io, "state", .{ .replace = true });
     defer tmp.deinit(io);
 
-    try leaf_history.write(io, tmp.file, &self.key, self.usage.ranges.items);
+    try leaf_history.write(io, tmp.file, &self.key, ranges);
     try tmp.file.sync(io);
     try tmp.replace(io);
+    try self.sync(io);
 }
 
 fn sync(self: *const Store, io: Io) !void {
     try self.lock.sync(io);
+    try self.flushDrive(io);
+}
+
+fn syncParent(self: *const Store, io: Io, parent: Io.Dir) !void {
+    const root = try parent.openFile(io, ".", .{});
+    defer root.close(io);
+    try root.sync(io);
+    try self.flushDrive(io);
+}
+
+fn flushDrive(self: *const Store, io: Io) !void {
     if (@import("builtin").os.tag == .macos) {
         // Darwin's fsync can leave writes in the drive cache.
-        const file = try self.dir.openFile(io, "state", .{ .follow_symlinks = false });
+        const file = try self.openState(io);
         defer file.close(io);
         if (std.c.fcntl(file.handle, std.c.F.FULLFSYNC, @as(c_int, 0)) != 0) return error.FullSyncFailed;
     }

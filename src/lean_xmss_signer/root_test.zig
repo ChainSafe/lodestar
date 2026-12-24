@@ -16,10 +16,23 @@ fn expectRanges(parent: std.Io.Dir, pk: *const xmss.PublicKey, expected: []const
     try testing.expectEqualSlices(Range, expected, actual);
 }
 
-fn create(parent: std.Io.Dir, log_leaves: u6) !*Signer {
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
-    errdefer tree.deinit(allocator);
-    return Signer.create(allocator, io, parent, &seed, &tree);
+fn provision(parent: std.Io.Dir, tree: *const xmss.SigningTree) !void {
+    try signer.create(io, parent, &tree.public_key);
+    try signer.installTreeCache(allocator, io, parent, tree);
+}
+
+test "open distinguishes an absent key, a missing cache and lost history" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try testing.expectError(error.KeyNotFound, Signer.open(allocator, io, tmp.dir, &seed, &key));
+    try signer.create(io, tmp.dir, &key);
+    try expectRanges(tmp.dir, &key, &.{});
+    try testing.expectError(error.MissingTreeCache, Signer.open(allocator, io, tmp.dir, &seed, &key));
+
+    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.root ++ key.parameter, .lower), .{});
+    defer dir.close(io);
+    try dir.deleteFile(io, "state");
+    try testing.expectError(error.InvalidSignerState, Signer.open(allocator, io, tmp.dir, &seed, &key));
 }
 
 test "offline import unions sparse, unsorted histories without a seed or tree" {
@@ -54,9 +67,10 @@ test "a full import leaves room for the local prefix and round trips after signi
     var destination = testing.tmpDir(.{});
     defer destination.cleanup();
     const log_leaves = 11;
-    const active = try create(tmp.dir, log_leaves);
-    const pk = active.publicKey();
-    active.deinit(allocator, io);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
+    defer tree.deinit(allocator);
+    const pk = tree.public_key;
+    try provision(tmp.dir, &tree);
     const imported = try allocator.alloc(Range, 1 << 20);
     defer allocator.free(imported);
     for (imported, 0..) |*range, i| {
@@ -80,8 +94,6 @@ test "a full import leaves room for the local prefix and round trips after signi
     try testing.expectEqualSlices(Range, imported, history[1..]);
     try signer.importLeafHistory(allocator, io, destination.dir, &pk, history);
     try expectRanges(destination.dir, &pk, history);
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
-    defer tree.deinit(allocator);
     try signer.installTreeCache(allocator, io, destination.dir, &tree);
     const migrated = try Signer.open(allocator, io, destination.dir, &seed, &pk);
     defer migrated.deinit(allocator, io);
@@ -91,20 +103,23 @@ test "a full import leaves room for the local prefix and round trips after signi
 test "offline access requires a stopped signer and exports abandoned reservations" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const pk = blk: {
-        const active = try create(tmp.dir, 11);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    defer tree.deinit(allocator);
+    const pk = tree.public_key;
+    try provision(tmp.dir, &tree);
+    {
+        const active = try Signer.open(allocator, io, tmp.dir, &seed, &pk);
         defer active.deinit(allocator, io);
-        const pk = active.publicKey();
         try testing.expectError(error.SignerInUse, signer.importLeafHistory(allocator, io, tmp.dir, &pk, &.{.all}));
         try testing.expectError(error.SignerInUse, signer.exportLeafHistory(allocator, io, tmp.dir, &pk));
-        break :blk pk;
-    };
+    }
     try expectRanges(tmp.dir, &pk, &.{});
     {
         const active = try Signer.open(allocator, io, tmp.dir, &seed, &pk);
         defer active.deinit(allocator, io);
         try testing.expectEqual(0, (try active.sign(io, &message)).leafIndex());
     }
+    try testing.expectError(error.PathAlreadyExists, signer.create(io, tmp.dir, &pk));
     try expectRanges(tmp.dir, &pk, &.{.{ .first = 0, .last = 1023 }});
     try signer.importLeafHistory(allocator, io, tmp.dir, &pk, &.{.{ .first = 1015, .last = 1030 }});
     const reopened = try Signer.open(allocator, io, tmp.dir, &seed, &pk);
@@ -115,9 +130,10 @@ test "offline access requires a stopped signer and exports abandoned reservation
 test "signing skips imported leaves within a reservation and across subtrees" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const fresh = try create(tmp.dir, 11);
-    const pk = fresh.publicKey();
-    fresh.deinit(allocator, io);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    defer tree.deinit(allocator);
+    const pk = tree.public_key;
+    try provision(tmp.dir, &tree);
     try signer.importLeafHistory(allocator, io, tmp.dir, &pk, &.{
         .{ .first = 0, .last = 1018 },
         .{ .first = 1022, .last = 1027 },
@@ -154,7 +170,7 @@ test "reversed ranges, missing state and damaged state never overwrite history" 
     const valid = [_]Range{.{ .first = 4, .last = 8 }};
     const bad = [_]Range{ .{ .first = 12, .last = 13 }, .{ .first = 11, .last = 10 } };
     try testing.expectError(error.InvalidRange, signer.importLeafHistory(allocator, io, tmp.dir, &key, &bad));
-    try testing.expectError(error.FileNotFound, signer.exportLeafHistory(allocator, io, tmp.dir, &key));
+    try testing.expectError(error.KeyNotFound, signer.exportLeafHistory(allocator, io, tmp.dir, &key));
     try signer.importLeafHistory(allocator, io, tmp.dir, &key, &valid);
     try testing.expectError(error.InvalidRange, signer.importLeafHistory(allocator, io, tmp.dir, &key, &bad));
     try expectRanges(tmp.dir, &key, &valid);
@@ -163,8 +179,8 @@ test "reversed ranges, missing state and damaged state never overwrite history" 
     try dir.writeFile(io, .{ .sub_path = "state", .data = "broken" });
     try testing.expectError(error.InvalidSignerState, signer.importLeafHistory(allocator, io, tmp.dir, &key, &valid));
     try dir.deleteFile(io, "state");
-    try testing.expectError(error.FileNotFound, signer.importLeafHistory(allocator, io, tmp.dir, &key, &valid));
-    try testing.expectError(error.FileNotFound, signer.exportLeafHistory(allocator, io, tmp.dir, &key));
+    try testing.expectError(error.InvalidSignerState, signer.importLeafHistory(allocator, io, tmp.dir, &key, &valid));
+    try testing.expectError(error.InvalidSignerState, signer.exportLeafHistory(allocator, io, tmp.dir, &key));
 }
 
 test "migration transfers reservations and installs the public tree without resetting history" {
@@ -172,22 +188,21 @@ test "migration transfers reservations and installs the public tree without rese
     defer source.cleanup();
     var dest = testing.tmpDir(.{});
     defer dest.cleanup();
-    const log_leaves = 12;
-    const pk = blk: {
-        const active = try create(source.dir, log_leaves);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 12, .none);
+    defer tree.deinit(allocator);
+    const pk = tree.public_key;
+    try provision(source.dir, &tree);
+    {
+        const active = try Signer.open(allocator, io, source.dir, &seed, &pk);
         defer active.deinit(allocator, io);
         try testing.expectEqual(0, (try active.sign(io, &message)).leafIndex());
-        break :blk active.publicKey();
-    };
+    }
     const history = try signer.exportLeafHistory(allocator, io, source.dir, &pk);
     defer allocator.free(history);
     try signer.importLeafHistory(allocator, io, dest.dir, &pk, history);
-    try testing.expectError(error.FileNotFound, Signer.open(allocator, io, dest.dir, &seed, &pk));
-
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
-    defer tree.deinit(allocator);
+    try testing.expectError(error.MissingTreeCache, Signer.open(allocator, io, dest.dir, &seed, &pk));
     try signer.installTreeCache(allocator, io, dest.dir, &tree);
-    try testing.expectError(error.PathAlreadyExists, signer.installTreeCache(allocator, io, dest.dir, &tree));
+    try signer.installTreeCache(allocator, io, dest.dir, &tree);
     try expectRanges(dest.dir, &pk, history);
     {
         const active = try Signer.open(allocator, io, dest.dir, &seed, &pk);
@@ -203,6 +218,18 @@ test "migration transfers reservations and installs the public tree without rese
     const resumed = try Signer.open(allocator, io, source.dir, &seed, &pk);
     defer resumed.deinit(allocator, io);
     try testing.expectEqual(2048, (try resumed.sign(io, &message)).leafIndex());
+}
+
+test "cache installation releases the lock and leaves the tree with the caller on allocation failure" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .none);
+    defer tree.deinit(allocator);
+    try signer.create(io, tmp.dir, &tree.public_key);
+    try testing.checkAllAllocationFailures(allocator, signer.installTreeCache, .{ io, tmp.dir, &tree });
+    const active = try Signer.open(allocator, io, tmp.dir, &seed, &tree.public_key);
+    defer active.deinit(allocator, io);
+    try testing.expectEqual(2, try active.remainingLeaves(io));
 }
 
 test "offline operations release allocations and the key lock on failure" {

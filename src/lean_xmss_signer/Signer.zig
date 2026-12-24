@@ -23,34 +23,17 @@ const State = struct {
 /// at a time. After `deinit` or a crash, the next signer skips any unused
 /// leaves in the last reservation.
 ///
-/// The caller can erase the seed as soon as `create` or `open` returns.
+/// The caller can erase the seed as soon as `open` returns.
 /// The signer keeps its own copy in memory and wipes it in `deinit`.
 pub const Signer = opaque {
-    /// Use only for a key that has never signed. Pass the allocator used
-    /// to build `tree`. Only a successful call frees the tree's storage.
-    pub fn create(
-        allocator: Allocator,
-        io: Io,
-        parent: Io.Dir,
-        seed: *const xmss.Seed,
-        tree: *xmss.SigningTree,
-    ) !*Signer {
-        const state = try allocator.create(State);
-        errdefer allocator.destroy(state);
-        const subtree = try tree.prepareSubtree(seed, tree.leaves.first);
-        const store = try Store.create(allocator, io, parent, tree);
-        state.* = .{
-            .store = store,
-            .seed = seed.*,
-            .subtree = subtree,
-        };
-        tree.deinit(allocator);
-        return @ptrCast(state);
-    }
-
     /// Supply a trusted public key. Opening prepares the first available
     /// leaf's subtree without reserving any leaves. Returns
     /// `error.KeyExhausted` if none remain.
+    ///
+    /// `error.KeyNotFound` means the key directory is absent. Missing or
+    /// corrupt history returns `error.InvalidSignerState`. On
+    /// `error.MissingTreeCache`, call `installTreeCache` before retrying.
+    /// A seed that does not match the key can also cause `error.InvalidCache`.
     pub fn open(
         allocator: Allocator,
         io: Io,
@@ -65,6 +48,8 @@ pub const Signer = opaque {
         const file = try store.openTree(io);
         defer file.close(io);
         const cache = try TreeCache.readHeader(io, file);
+        // A shortened range could make nextLeaf report exhaustion before fromCache checks it.
+        try xmss.Subtree.validateCacheRange(seed, key, cache.leaves);
         const index = try store.nextLeaf(cache.leaves);
         const subtree = try xmss.Subtree.fromCache(seed, key, index, &cache);
         state.* = .{
@@ -75,8 +60,7 @@ pub const Signer = opaque {
         return @ptrCast(state);
     }
 
-    /// Wait for all calls on this signer to finish. Pass the same allocator
-    /// used for `create` or `open`.
+    /// Wait for all calls on this signer to finish. Pass the allocator used for `open`.
     pub fn deinit(self: *Signer, allocator: Allocator, io: Io) void {
         const state: *State = @ptrCast(@alignCast(self));
         std.crypto.secureZero(u8, &state.seed);
@@ -99,18 +83,24 @@ pub const Signer = opaque {
     }
 
     /// Calls are serialized and require no allocator.
-    /// A failure during subtree preparation or signing consumes the leaf.
+    /// Subtree preparation can be retried without consuming a leaf.
+    /// Once signing begins, the leaf is spent even if signing fails.
     /// If saving a reservation fails, subsequent calls return
-    /// `error.SignerStateUnknown`. Close and reopen the signer to resume.
+    /// `error.SignerStateUnknown`. Close the signer and resolve any
+    /// storage errors before reopening it.
     pub fn sign(self: *Signer, io: Io, message: *const xmss.Message) !xmss.Signature {
         const state: *State = @ptrCast(@alignCast(self));
         try state.mutex.lock(io);
         defer state.mutex.unlock(io);
 
-        const index = try state.store.takeLeaf(io, state.subtree.key_leaves);
-        if (!state.subtree.leaves.contains(index)) {
-            state.subtree = try state.prepareSubtree(io, index);
+        const leaves = state.subtree.key_leaves;
+        const next = try state.store.nextLeaf(leaves);
+        if (!state.subtree.leaves.contains(next)) {
+            state.subtree = try state.prepareSubtree(io, next);
         }
+
+        const index = try state.store.takeLeaf(io, leaves);
+        std.debug.assert(index == next);
         return state.subtree.sign(&state.seed, index, message);
     }
 };

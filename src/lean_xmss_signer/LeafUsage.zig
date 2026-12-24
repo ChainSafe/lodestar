@@ -37,6 +37,7 @@ fn before(_: void, a: LeafRange, b: LeafRange) bool {
 }
 
 pub fn merge(self: *LeafUsage, allocator: Allocator, incoming: []const LeafRange) !void {
+    if (incoming.len == 0) return;
     if (incoming.len > max_stored_ranges) return error.TooManyRanges;
     for (incoming) |range| {
         if (range.first > range.last) return error.InvalidRange;

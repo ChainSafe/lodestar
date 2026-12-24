@@ -20,6 +20,17 @@ nodes: tree.SubtreeNodes,
 
 pub const cache_heights = tree.cache_heights;
 
+/// The public parameter binds the seed to the key's original leaf range.
+pub fn validateCacheRange(
+    seed: *const params.Seed,
+    key: *const layout.PublicKey,
+    leaves: tree.LeafRange,
+) error{InvalidCache}!void {
+    if (!leaves.isKeyRange()) return error.InvalidCache;
+    const parameter = hash.deriveParameter(seed, leaves.last);
+    if (!std.mem.eql(u8, &parameter, &key.parameter)) return error.InvalidCache;
+}
+
 /// `cache.leaves` covers the first 2^b leaves. Its `readNodes(height, first, out)`
 /// fills a slice of hashes starting at an absolute node index. Each group
 /// is authenticated from the trusted public key down to the subtree root.
@@ -30,10 +41,8 @@ pub fn fromCache(
     cache: anytype,
 ) !Subtree {
     const leaves = cache.leaves;
-    if (!leaves.isKeyRange()) return error.InvalidCache;
+    try validateCacheRange(seed, key, leaves);
     if (!leaves.contains(index)) return error.LeafOutOfRange;
-    const parameter = hash.deriveParameter(seed, leaves.last);
-    if (!std.mem.eql(u8, &parameter, &key.parameter)) return error.InvalidCache;
     var result: Subtree = undefined;
     result.public_key = key.*;
     result.key_leaves = leaves;
