@@ -11,6 +11,7 @@ import {BlockProposingService} from "../../../src/services/block.js";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
 import {ProposalDutyObserver} from "../../../src/services/proposalDutyObserver.js";
+import {SyncingStatusTracker} from "../../../src/services/syncingStatusTracker.js";
 import {ValidatorStore} from "../../../src/services/validatorStore.js";
 import {getApiClientStub, mockApiErrorResponse, mockApiResponse} from "../../utils/apiStub.js";
 import {ClockMock} from "../../utils/clock.js";
@@ -29,6 +30,7 @@ describe("BlockDutiesService", () => {
   const config = createChainForkConfig(mainnetConfig);
   // @ts-expect-error - Mocked class don't need parameters
   const chainHeaderTracker = new ChainHeaderTracker() as Mocked<ChainHeaderTracker>;
+  const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, new ClockMock(), null);
 
   let controller: AbortController; // To stop clock
   beforeEach(() => {
@@ -69,6 +71,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
     const blockService = new BlockProposingService(config, loggerVc, api, clock, validatorStore, dutiesService, null, {
@@ -151,6 +154,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
     const blockService = new BlockProposingService(config, loggerVc, api, clock, validatorStore, dutiesService, null, {
@@ -214,6 +218,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
     const blockService = new BlockProposingService(config, loggerVc, api, clock, validatorStore, dutiesService, null, {
@@ -293,6 +298,7 @@ describe("BlockDutiesService", () => {
         clock,
         validatorStore,
         chainHeaderTracker,
+        syncingStatusTracker,
         null
       );
       const blockService = new BlockProposingService(
@@ -382,7 +388,16 @@ describe("BlockDutiesService", () => {
 
     async function propose(forkConfig: ChainForkConfig, blindedLocal = false, payloadLocal = false): Promise<void> {
       const clock = new ClockMock();
-      const duties = new BlockDutiesService(forkConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+      const duties = new BlockDutiesService(
+        forkConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeaderTracker,
+        syncingStatusTracker,
+        null
+      );
       const service = new BlockProposingService(forkConfig, loggerVc, api, clock, validatorStore, duties, null, {
         broadcastValidation: routes.beacon.BroadcastValidation.consensus,
         blindedLocal,
@@ -564,6 +579,7 @@ describe("BlockDutiesService", () => {
         clock,
         validatorStore,
         chainHeaderTracker,
+        syncingStatusTracker,
         null
       );
       const service = new BlockProposingService(

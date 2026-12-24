@@ -265,34 +265,6 @@ describe("chain / blocks / processBlocks", () => {
     const gloasConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
     chain = getMockedBeaconChain({config: gloasConfig});
     Object.defineProperty(chain, "seenBlockProposers", {value: seenBlockProposers});
-    const payloadInputFor = (blockSlot: number): {blockInput: BlockInputNoData; payloadInput: PayloadEnvelopeInput} => {
-      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
-      block.message.slot = blockSlot;
-      const blockRoot = ssz.gloas.BeaconBlock.hashTreeRoot(block.message);
-      const blockRootHex = toRootHex(blockRoot);
-      const blockInput = BlockInputNoData.createFromBlock({
-        block,
-        blockRootHex,
-        forkName: ForkName.gloas,
-        daOutOfRange: false,
-        source: BlockInputSource.byRange,
-        seenTimestampSec: 0,
-      });
-      const payloadInput = PayloadEnvelopeInput.createFromBlock({
-        block,
-        blockRootHex,
-        forkName: ForkName.gloas,
-        sampledColumns: [0],
-        custodyColumns: [0],
-        daOutOfRange: false,
-        source: PayloadEnvelopeInputSource.byRange,
-        seenTimestampSec: 0,
-      });
-      const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
-      envelope.message.beaconBlockRoot = blockRoot;
-      payloadInput.addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.byRange, seenTimestampSec: 1});
-      return {blockInput, payloadInput};
-    };
     // parent's payload was orphaned, the block builds on the parent's EMPTY variant but peers still serve the envelope
     const parent = payloadInputFor(slot - 1);
     const current = payloadInputFor(slot);
@@ -430,6 +402,65 @@ describe("chain / blocks / processBlocks", () => {
       expect(chain.recomputeForkChoiceHead).toHaveBeenCalledOnce();
       expect(result).toEqual({orphaned: [], skipped: false});
     }
+  });
+
+  it.each([
+    {name: "all blocks are known", allBlocksKnown: true},
+    {name: "a new block follows the anchor", allBlocksKnown: false},
+  ])("does not import payload envelopes of blocks before an unfinalized anchor if $name", async ({allBlocksKnown}) => {
+    const gloasConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+    chain = getMockedBeaconChain({config: gloasConfig});
+    Object.defineProperty(chain, "seenBlockProposers", {value: seenBlockProposers});
+    Object.defineProperty(chain, "anchorStateLatestBlockSlot", {value: slot});
+    const ancestor = payloadInputFor(slot - 1);
+    const anchor = payloadInputFor(slot);
+    const child = payloadInputFor(slot + 1);
+    const segment = allBlocksKnown ? [ancestor, anchor] : [ancestor, anchor, child];
+
+    // fork choice knows the ancestor without its payload, like the anchor
+    vi.spyOn(chain.forkChoice, "hasBlockHex").mockReturnValue(true);
+    vi.spyOn(chain.forkChoice, "getBlockHexAndBlockHash").mockReturnValue(null);
+    vi.spyOn(chain.forkChoice, "getHead").mockReturnValue(
+      generateProtoBlock({slot, blockRoot: anchor.blockInput.blockRootHex})
+    );
+    Object.defineProperty(chain.forkChoice, "isDescendant", {value: vi.fn(() => false)});
+    vi.mocked(verifyBlocksSanityChecks).mockReturnValue(
+      allBlocksKnown
+        ? {relevantBlocks: [], parentSlots: [], parentBlock: null}
+        : {relevantBlocks: [child.blockInput], parentSlots: [slot], parentBlock: generateProtoBlock({slot})}
+    );
+    vi.mocked(verifyBlocksInEpoch).mockImplementation(async (_parentBlock, _blocks, payloadEnvelopes) => ({
+      postStates: [{forkName: ForkName.gloas} as IBeaconStateView],
+      proposerBalanceDeltas: [0],
+      segmentExecStatus: {
+        execAborted: null,
+        executionStatuses: [ExecutionStatus.Valid],
+        executionTime: 0,
+      },
+      blockDAStatuses: [DataAvailabilityStatus.NotRequired],
+      payloadDAStatuses: new Map(
+        Array.from(payloadEnvelopes?.keys() ?? []).map((slot) => [slot, DataAvailabilityStatus.NotRequired])
+      ),
+      indexedAttestationsByBlock: [[]],
+    }));
+    vi.mocked(importExecutionPayload).mockResolvedValue(undefined);
+
+    const payloadEnvelopes = new Map(segment.map(({payloadInput}) => [payloadInput.slot, payloadInput]));
+    await processBlocks.call(
+      chain,
+      segment.map(({blockInput}) => blockInput),
+      payloadEnvelopes,
+      {}
+    );
+
+    expect(vi.mocked(importExecutionPayload).mock.calls.map(([payloadInput]) => payloadInput.slot)).toEqual(
+      allBlocksKnown ? [slot] : [slot, slot + 1]
+    );
+    expect(chain.seenPayloadEnvelopeInputCache.remove).toHaveBeenCalledExactlyOnceWith(
+      ancestor.payloadInput.blockRootHex
+    );
+    // the batch's own map is left untouched, range sync still owns it
+    expect(payloadEnvelopes.size).toBe(segment.length);
   });
 
   // The gloas payload import throws a PayloadError. Range sync relies on it arriving intact so it can
@@ -804,3 +835,32 @@ describe("chain / blocks / processBlocks", () => {
     expect((err as BlockError).type.code).toBe(BlockErrorCode.BEACON_CHAIN_ERROR);
   });
 });
+
+function payloadInputFor(blockSlot: number): {blockInput: BlockInputNoData; payloadInput: PayloadEnvelopeInput} {
+  const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+  block.message.slot = blockSlot;
+  const blockRoot = ssz.gloas.BeaconBlock.hashTreeRoot(block.message);
+  const blockRootHex = toRootHex(blockRoot);
+  const blockInput = BlockInputNoData.createFromBlock({
+    block,
+    blockRootHex,
+    forkName: ForkName.gloas,
+    daOutOfRange: false,
+    source: BlockInputSource.byRange,
+    seenTimestampSec: 0,
+  });
+  const payloadInput = PayloadEnvelopeInput.createFromBlock({
+    block,
+    blockRootHex,
+    forkName: ForkName.gloas,
+    sampledColumns: [0],
+    custodyColumns: [0],
+    daOutOfRange: false,
+    source: PayloadEnvelopeInputSource.byRange,
+    seenTimestampSec: 0,
+  });
+  const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue();
+  envelope.message.beaconBlockRoot = blockRoot;
+  payloadInput.addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.byRange, seenTimestampSec: 1});
+  return {blockInput, payloadInput};
+}

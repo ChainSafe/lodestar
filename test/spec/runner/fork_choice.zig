@@ -115,6 +115,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         io: std.Io,
         dir: std.Io.Dir,
         bls_setting: test_case.BlsSetting,
+        attester_slashings_disabled_epoch: u64,
         options: Options,
         anchor: TestCachedBeaconState,
         anchor_block: *ForkTypes.BeaconBlock.Type,
@@ -150,6 +151,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             self.io = std.testing.io;
             self.dir = dir;
             self.bls_setting = try test_case.loadBlsSetting(allocator, dir);
+            self.attester_slashings_disabled_epoch = try test_case.loadAttesterSlashingsDisabledEpoch(allocator, dir);
             self.block_states = .empty;
             self.checkpoint_states = .empty;
             self.payload_verdicts = .empty;
@@ -429,8 +431,9 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
             try self.checkDataAvailability(step, block, root);
             // EIP-8560 is enforced on block import, outside the store
-            if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
-                if (block.castToFork(.full, fork).body().inner.attester_slashings.items.len > 0) return error.AttesterSlashingsDisabled;
+            if (comptime fork.lt(.izar)) {
+                if (state_transition.computeEpochAtSlot(block.slot()) >= self.attester_slashings_disabled_epoch and
+                    block.castToFork(.full, fork).body().inner.attester_slashings.items.len > 0) return error.AttesterSlashingsDisabled;
             }
             try self.store.validateBlock(block, root);
             const execution_status = try self.executionStatus(block);

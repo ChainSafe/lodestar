@@ -108,6 +108,18 @@ export async function processBlocks(
   );
   this.clTelemetry?.blocksValidating(blocks, clRetries);
   let blocksToImport = blocks;
+  if (payloadEnvelopes !== null) {
+    // The ancestors of an unfinalized anchor are in fork choice without a state, their payloads can't be imported
+    payloadEnvelopes = new Map(payloadEnvelopes);
+    for (const {slot, blockRootHex} of payloadEnvelopes.values()) {
+      if (slot < this.anchorStateLatestBlockSlot) {
+        payloadEnvelopes.delete(slot);
+        // never validated, drop it from the shared cache so it is not served to peers
+        this.seenPayloadEnvelopeInputCache.remove(blockRootHex);
+      }
+    }
+  }
+
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
     blocksToImport = relevantBlocks;

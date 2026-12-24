@@ -358,7 +358,7 @@
 - name: apply_parent_execution_payload#izar
   sources: []
   spec: |
-    <spec fn="apply_parent_execution_payload" fork="izar" hash="a6890e19">
+    <spec fn="apply_parent_execution_payload" fork="izar" hash="8e899b1e">
     def apply_parent_execution_payload(
         state: BeaconState,
         requests: ExecutionRequests,
@@ -401,10 +401,6 @@
         # Removed `process_validator_pq_registration_request`
         # [Modified in Izar:EIP8530]
         # Removed `process_builder_pq_registration_request`
-        # [New in Izar:EIP8531]
-        for_ops(requests.voluntary_exits, process_voluntary_exit_request)
-        # [New in Izar:EIP8148]
-        for_ops(requests.sweep_thresholds, process_set_sweep_threshold_request)
 
         # Update parent payload availability and latest block hash
         state.execution_payload_availability[parent_slot % SLOTS_PER_HISTORICAL_ROOT] = Boolean(True)
@@ -2208,32 +2204,6 @@
         for index, value in enumerate(values):
             trie.set(rlp_encode(index), bytes(value))
         return Bytes32(trie.root_hash)
-    </spec>
-
-- name: compute_pre_fork_execution_requests_root#izar
-  sources: []
-  spec: |
-    <spec fn="compute_pre_fork_execution_requests_root" fork="izar" hash="34990ce8">
-    def compute_pre_fork_execution_requests_root(requests: ExecutionRequests) -> Root:
-        """
-        Return the root of ``requests`` as the Heze ``ExecutionRequests``.
-        """
-        deposits = ssz_serialize(requests.deposits)
-        withdrawals = ssz_serialize(requests.withdrawals)
-        consolidations = ssz_serialize(requests.consolidations)
-        builder_deposits = ssz_serialize(requests.builder_deposits)
-        builder_exits = ssz_serialize(requests.builder_exits)
-        return hash_tree_root(
-            heze.ExecutionRequests(
-                deposits=ssz_deserialize(heze.DepositRequests, deposits),
-                withdrawals=ssz_deserialize(heze.WithdrawalRequests, withdrawals),
-                consolidations=ssz_deserialize(heze.ConsolidationRequests, consolidations),
-                builder_deposits=ssz_deserialize(heze.BuilderDepositRequests, builder_deposits),
-                builder_exits=ssz_deserialize(heze.BuilderExitRequests, builder_exits),
-                validator_pq_registrations=requests.validator_pq_registrations,
-                builder_pq_registrations=requests.builder_pq_registrations,
-            )
-        )
     </spec>
 
 - name: compute_proposer_index#phase0
@@ -5708,88 +5678,6 @@
         )
     </spec>
 
-- name: get_execution_requests#izar
-  sources: []
-  spec: |
-    <spec fn="get_execution_requests" fork="izar" hash="1ab11914">
-    def get_execution_requests(execution_requests_list: Sequence[bytes]) -> ExecutionRequests:
-        deposits = DepositRequests()
-        withdrawals = WithdrawalRequests()
-        consolidations = ConsolidationRequests()
-        builder_deposits = BuilderDepositRequests()
-        builder_exits = BuilderExitRequests()
-        validator_pq_registrations = ValidatorPQRegistrationRequests()
-        builder_pq_registrations = BuilderPQRegistrationRequests()
-        # [New in Izar:EIP8531]
-        voluntary_exits = VoluntaryExitRequests()
-        # [New in Izar:EIP8148]
-        sweep_thresholds = SweepThresholdRequests()
-
-        request_types = [
-            DEPOSIT_REQUEST_TYPE,
-            WITHDRAWAL_REQUEST_TYPE,
-            CONSOLIDATION_REQUEST_TYPE,
-            BUILDER_DEPOSIT_REQUEST_TYPE,
-            BUILDER_EXIT_REQUEST_TYPE,
-            VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
-            BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
-            # [New in Izar:EIP8531]
-            VOLUNTARY_EXIT_REQUEST_TYPE,
-            # [New in Izar:EIP8148]
-            SWEEP_THRESHOLD_REQUEST_TYPE,
-        ]
-
-        prev_request_type = None
-        for request in execution_requests_list:
-            request_type, request_data = request[0:1], request[1:]
-
-            # Check that the request type is valid
-            assert request_type in request_types
-            # Check that the request data is not empty
-            assert len(request_data) != 0
-            # Check that requests are in strictly ascending order
-            # Each successive type must be greater than the last with no duplicates
-            assert prev_request_type is None or prev_request_type < request_type
-            prev_request_type = request_type
-
-            if request_type == DEPOSIT_REQUEST_TYPE:
-                deposits = ssz_deserialize(DepositRequests, request_data)
-            elif request_type == WITHDRAWAL_REQUEST_TYPE:
-                withdrawals = ssz_deserialize(WithdrawalRequests, request_data)
-            elif request_type == CONSOLIDATION_REQUEST_TYPE:
-                consolidations = ssz_deserialize(ConsolidationRequests, request_data)
-            elif request_type == BUILDER_DEPOSIT_REQUEST_TYPE:
-                builder_deposits = ssz_deserialize(BuilderDepositRequests, request_data)
-            elif request_type == BUILDER_EXIT_REQUEST_TYPE:
-                builder_exits = ssz_deserialize(BuilderExitRequests, request_data)
-            elif request_type == VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE:
-                validator_pq_registrations = ssz_deserialize(
-                    ValidatorPQRegistrationRequests, request_data
-                )
-            elif request_type == BUILDER_PQ_REGISTRATION_REQUEST_TYPE:
-                builder_pq_registrations = ssz_deserialize(BuilderPQRegistrationRequests, request_data)
-            # [New in Izar:EIP8531]
-            elif request_type == VOLUNTARY_EXIT_REQUEST_TYPE:
-                voluntary_exits = ssz_deserialize(VoluntaryExitRequests, request_data)
-            # [New in Izar:EIP8148]
-            elif request_type == SWEEP_THRESHOLD_REQUEST_TYPE:
-                sweep_thresholds = ssz_deserialize(SweepThresholdRequests, request_data)
-
-        return ExecutionRequests(
-            deposits=deposits,
-            withdrawals=withdrawals,
-            consolidations=consolidations,
-            builder_deposits=builder_deposits,
-            builder_exits=builder_exits,
-            validator_pq_registrations=validator_pq_registrations,
-            builder_pq_registrations=builder_pq_registrations,
-            # [New in Izar:EIP8531]
-            voluntary_exits=voluntary_exits,
-            # [New in Izar:EIP8148]
-            sweep_thresholds=sweep_thresholds,
-        )
-    </spec>
-
 - name: get_execution_requests_list#electra
   sources:
     - file: packages/beacon-node/src/execution/engine/types.ts
@@ -5851,32 +5739,6 @@
             (VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.validator_pq_registrations),
             # [New in Heze:EIP8483]
             (BUILDER_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.builder_pq_registrations),
-        ]
-
-        return [
-            request_type + ssz_serialize(request_data)
-            for request_type, request_data in requests
-            if len(request_data) != 0
-        ]
-    </spec>
-
-- name: get_execution_requests_list#izar
-  sources: []
-  spec: |
-    <spec fn="get_execution_requests_list" fork="izar" hash="330b1b8f">
-    def get_execution_requests_list(execution_requests: ExecutionRequests) -> Sequence[bytes]:
-        requests: Sequence[tuple[Bytes1, ProgressiveList]] = [
-            (DEPOSIT_REQUEST_TYPE, execution_requests.deposits),
-            (WITHDRAWAL_REQUEST_TYPE, execution_requests.withdrawals),
-            (CONSOLIDATION_REQUEST_TYPE, execution_requests.consolidations),
-            (BUILDER_DEPOSIT_REQUEST_TYPE, execution_requests.builder_deposits),
-            (BUILDER_EXIT_REQUEST_TYPE, execution_requests.builder_exits),
-            (VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.validator_pq_registrations),
-            (BUILDER_PQ_REGISTRATION_REQUEST_TYPE, execution_requests.builder_pq_registrations),
-            # [New in Izar:EIP8531]
-            (VOLUNTARY_EXIT_REQUEST_TYPE, execution_requests.voluntary_exits),
-            # [New in Izar:EIP8148]
-            (SWEEP_THRESHOLD_REQUEST_TYPE, execution_requests.sweep_thresholds),
         ]
 
         return [
@@ -10770,23 +10632,47 @@
 - name: is_valid_single_attestation_for_block#izar
   sources: []
   spec: |
-    <spec fn="is_valid_single_attestation_for_block" fork="izar" hash="b9ca46af">
+    <spec fn="is_valid_single_attestation_for_block" fork="izar" hash="bcd2220d">
     def is_valid_single_attestation_for_block(
         state: BeaconState,
         single_attestation: SingleAttestation,
     ) -> bool:
         """
-        Check that the attester of ``single_attestation`` is in its committee in
-        ``state``, and that its signature verifies against its public key in
-        ``state``.
+        Check that a block on ``state`` can include ``single_attestation``: its data
+        meets the conditions of attestation processing, its attester is in its
+        committee in ``state``, and its signature verifies against its public key
+        in ``state``.
         """
         data = single_attestation.data
         committee_index = single_attestation.committee_index
         attester_index = single_attestation.attester_index
-        if committee_index >= get_committee_count_per_slot(state, compute_epoch_at_slot(data.slot)):
+
+        if data.target.epoch < get_previous_epoch(state):
+            return False
+        if data.target.epoch > get_current_epoch(state):
+            return False
+        if data.target.epoch != compute_epoch_at_slot(data.slot):
+            return False
+        if data.slot + MIN_ATTESTATION_INCLUSION_DELAY > state.slot:
+            return False
+
+        if data.index >= 2:
+            return False
+        if is_attestation_same_slot(state, data):
+            if data.index != 0:
+                return False
+
+        if data.target.epoch == get_current_epoch(state):
+            if data.source != state.current_justified_checkpoint:
+                return False
+        elif data.source != state.previous_justified_checkpoint:
+            return False
+
+        if committee_index >= get_committee_count_per_slot(state, data.target.epoch):
             return False
         if attester_index not in get_beacon_committee(state, data.slot, committee_index):
             return False
+
         domain = get_domain(state, DOMAIN_BEACON_ATTESTER, data.target.epoch)
         return xmss_verify(
             state.validators[attester_index].pubkey,
@@ -11454,8 +11340,10 @@
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
       search: '^\s+onBlock\('
       regex: true
+    - file: packages/beacon-node/src/chain/blocks/verifyBlock.ts
+      search: export async function verifyBlocksInEpoch(
   spec: |
-    <spec fn="on_block" fork="fulu" hash="ce6b49be">
+    <spec fn="on_block" fork="fulu" hash="2a7d4868">
     def on_block(store: Store, signed_block: SignedBeaconBlock) -> None:
         """
         Run ``on_block`` upon receiving a new block.
@@ -11484,6 +11372,11 @@
             store.finalized_checkpoint.epoch,
         )
         assert store.finalized_checkpoint.root == finalized_checkpoint_block
+
+        # [New in Fulu:EIP8560]
+        # Attester slashings are disabled
+        if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
+            assert len(block.body.attester_slashings) == 0
 
         # [Modified in Fulu:EIP7594]
         # Check if blob data is available
@@ -11518,7 +11411,7 @@
     - file: packages/beacon-node/src/chain/blocks/verifyBlock.ts
       search: export async function verifyBlocksInEpoch(
   spec: |
-    <spec fn="on_block" fork="gloas" hash="f421166e">
+    <spec fn="on_block" fork="gloas" hash="5d5a9039">
     def on_block(store: Store, signed_block: SignedBeaconBlock) -> None:
         """
         Run ``on_block`` upon receiving a new block.
@@ -11553,9 +11446,9 @@
         )
         assert store.finalized_checkpoint.root == finalized_checkpoint_block
 
-        # [New in Gloas:EIP8560]
         # Attester slashings are disabled
-        assert len(block.body.attester_slashings) == 0
+        if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
+            assert len(block.body.attester_slashings) == 0
 
         # Make a copy of the state to avoid mutability issues
         state = store.block_states[block.parent_root].copy()
@@ -14399,7 +14292,7 @@
 - name: process_operations#izar
   sources: []
   spec: |
-    <spec fn="process_operations" fork="izar" hash="2c8e3fa0">
+    <spec fn="process_operations" fork="izar" hash="3976f609">
     def process_operations(state: BeaconState, body: BeaconBlockBody, parent_slot: Slot) -> None:
         def for_ops(operations: Sequence[Any], fn: Callable[..., None], *args: Any) -> None:
             for operation in operations:
@@ -14414,7 +14307,7 @@
         # [New in Izar:EIP8558]
         orbit_signature_count = get_orbit_attestation_signature_count(state, body)
         assert orbit_signature_count <= MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK
-        # [Modified in Izar:EIP8531]
+        # [Modified in Izar]
         # Removed `process_voluntary_exit`
         # [Modified in Izar:EIP8530]
         # Removed `process_bls_to_execution_change`
@@ -14485,7 +14378,7 @@
 - name: process_parent_execution_payload#izar
   sources: []
   spec: |
-    <spec fn="process_parent_execution_payload" fork="izar" hash="adad9200">
+    <spec fn="process_parent_execution_payload" fork="izar" hash="71798af0">
     def process_parent_execution_payload(state: BeaconState, block: BeaconBlock) -> None:
         bid = block.body.signed_execution_payload_bid.message
         parent_bid = state.latest_execution_payload_bid
@@ -14496,20 +14389,9 @@
             assert requests == ExecutionRequests.empty()
             return
 
-        # [Modified in Izar:EIP8530]
-        if compute_epoch_at_slot(parent_bid.slot) < IZAR_FORK_EPOCH:
-            # Parent was FULL before the fork -- its bid commits to the Heze type
-            # [New in Izar:EIP8531]
-            assert len(requests.voluntary_exits) == 0
-            # [New in Izar:EIP8148]
-            assert len(requests.sweep_thresholds) == 0
-            # [Modified in Izar:EIP8530]
-            requests_root = compute_pre_fork_execution_requests_root(requests)
-        else:
-            requests_root = hash_tree_root(requests)
-
+        # [Modified in Izar]
         # Parent was FULL -- verify the bid commitment and apply the payload
-        assert requests_root == parent_bid.execution_requests_root
+        assert hash_tree_root(requests) == parent_bid.execution_requests_root
         apply_parent_execution_payload(state, requests)
     </spec>
 
@@ -15133,38 +15015,6 @@
                 decrease_balance(state, ValidatorIndex(index), penalties[index])
     </spec>
 
-- name: process_set_sweep_threshold_request#izar
-  sources: []
-  spec: |
-    <spec fn="process_set_sweep_threshold_request" fork="izar" hash="dd9b4efd">
-    def process_set_sweep_threshold_request(
-        state: BeaconState, request: SetSweepThresholdRequest
-    ) -> None:
-        validator_pubkeys = [validator.pubkey for validator in state.validators]
-        if request.validator_pubkey not in validator_pubkeys:
-            return
-
-        index = ValidatorIndex(validator_pubkeys.index(request.validator_pubkey))
-        validator = state.validators[index]
-
-        if validator.execution_address != request.source_address:
-            return
-        if validator.exit_epoch != FAR_FUTURE_EPOCH:
-            return
-        if validator.max_effective_balance == request.threshold:
-            return
-        if request.threshold < state.balances[index]:
-            return
-        if request.threshold % EFFECTIVE_BALANCE_INCREMENT != 0:
-            return
-        if request.threshold < MIN_ACTIVATION_BALANCE:
-            return
-        if request.threshold > MAX_EFFECTIVE_BALANCE_IZAR:
-            return
-
-        validator.max_effective_balance = request.threshold
-    </spec>
-
 - name: process_slashings#phase0
   sources:
     - file: packages/state-transition/src/epoch/processSlashings.ts
@@ -15628,32 +15478,6 @@
         assert bls.Verify(validator.pubkey, signing_root, signed_voluntary_exit.signature)
         # Initiate exit
         initiate_validator_exit(state, voluntary_exit.validator_index)
-    </spec>
-
-- name: process_voluntary_exit_request#izar
-  sources: []
-  spec: |
-    <spec fn="process_voluntary_exit_request" fork="izar" hash="85c989ab">
-    def process_voluntary_exit_request(state: BeaconState, request: VoluntaryExitRequest) -> None:
-        """
-        Initiate the exit of the validator with ``request.pubkey`` if it can exit.
-        """
-        validator_pubkeys = [validator.pubkey for validator in state.validators]
-        if request.pubkey not in validator_pubkeys:
-            return
-        index = ValidatorIndex(validator_pubkeys.index(request.pubkey))
-        validator = state.validators[index]
-
-        if not is_active_validator(validator, get_current_epoch(state)):
-            return
-        if validator.exit_epoch != FAR_FUTURE_EPOCH:
-            return
-        if get_current_epoch(state) < validator.activation_epoch + SHARD_COMMITTEE_PERIOD:
-            return
-        if get_pending_balance_to_withdraw(state, index) != 0:
-            return
-
-        initiate_validator_exit(state, index)
     </spec>
 
 - name: process_withdrawal_request#electra
@@ -18075,26 +17899,26 @@
         seen.attester_slashing_indices.update(slashable_indices)
     </spec>
 
-- name: validate_attester_slashing_gossip#gloas
+- name: validate_attester_slashing_gossip#fulu
   sources:
     - file: packages/beacon-node/src/chain/validation/attesterSlashing.ts
       search: export async function validateGossipAttesterSlashing(
   spec: |
-    <spec fn="validate_attester_slashing_gossip" fork="gloas" hash="94ab29a4">
+    <spec fn="validate_attester_slashing_gossip" fork="fulu" hash="f8ca1d59">
     def validate_attester_slashing_gossip(
         seen: Seen,
         store: Store,
         attester_slashing: AttesterSlashing,
-        # [New in Gloas:EIP8560]
+        # [New in Fulu:EIP8560]
         current_time_ms: Uint64,
     ) -> None:
         """
         Validate an AttesterSlashing for gossip propagation.
         Raises GossipIgnore or GossipReject on validation failure.
         """
-        # [New in Gloas:EIP8560]
-        # [IGNORE] The current epoch is before the Gloas fork epoch
-        if not is_future_epoch(store, GLOAS_FORK_EPOCH, current_time_ms):
+        # [New in Fulu:EIP8560]
+        # [IGNORE] The current epoch is before ATTESTER_SLASHINGS_DISABLED_EPOCH
+        if not is_future_epoch(store, ATTESTER_SLASHINGS_DISABLED_EPOCH, current_time_ms):
             raise GossipIgnore("attester slashings are disabled")
 
         attestation_1 = attester_slashing.attestation_1
@@ -18148,7 +17972,7 @@
 - name: validate_attester_slashing_gossip#izar
   sources: []
   spec: |
-    <spec fn="validate_attester_slashing_gossip" fork="izar" hash="3ddd9653">
+    <spec fn="validate_attester_slashing_gossip" fork="izar" hash="75fcf847">
     def validate_attester_slashing_gossip(
         seen: Seen,
         store: Store,
@@ -18160,9 +17984,10 @@
         Raises GossipIgnore or GossipReject on validation failure.
         """
         # [Modified in Izar:EIP8560]
-        # [IGNORE] The current epoch is at or after the Izar fork epoch
-        if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
-            raise GossipIgnore("attester slashings are disabled")
+        # [IGNORE] Attester slashings are not disabled in the current epoch
+        if not is_future_epoch(store, ATTESTER_SLASHINGS_DISABLED_EPOCH, current_time_ms):
+            if is_future_epoch(store, IZAR_FORK_EPOCH, current_time_ms):
+                raise GossipIgnore("attester slashings are disabled")
 
         attestation_1 = attester_slashing.attestation_1
         attestation_2 = attester_slashing.attestation_2
@@ -19750,7 +19575,7 @@
     - file: packages/beacon-node/src/chain/validation/block.ts
       search: "export async function validateGossipBlock("
   spec: |
-    <spec fn="validate_beacon_block_gossip" fork="fulu" hash="abc3b970">
+    <spec fn="validate_beacon_block_gossip" fork="fulu" hash="227fc9eb">
     def validate_beacon_block_gossip(
         seen: Seen,
         store: Store,
@@ -19769,6 +19594,12 @@
         proposer_slot_key = (block.slot, block.proposer_index)
         if proposer_slot_key in seen.proposer_slots:
             raise GossipIgnore("block is not the first valid block for this slot and proposer")
+
+        # [New in Fulu:EIP8560]
+        # [REJECT] The block contains no attester slashings
+        if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
+            if len(block.body.attester_slashings) > 0:
+                raise GossipReject("block contains attester slashings")
 
         # [IGNORE] The block is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
@@ -19853,7 +19684,7 @@
     - file: packages/beacon-node/src/chain/validation/block.ts
       search: "export async function validateGossipBlock("
   spec: |
-    <spec fn="validate_beacon_block_gossip" fork="gloas" hash="ca9e479f">
+    <spec fn="validate_beacon_block_gossip" fork="gloas" hash="24487f89">
     def validate_beacon_block_gossip(
         seen: Seen,
         store: Store,
@@ -19874,10 +19705,10 @@
         if proposer_slot_key in seen.proposer_slots:
             raise GossipIgnore("block is not the first valid block for this slot and proposer")
 
-        # [New in Gloas:EIP8560]
         # [REJECT] The block contains no attester slashings
-        if len(block.body.attester_slashings) > 0:
-            raise GossipReject("block contains attester slashings")
+        if compute_epoch_at_slot(block.slot) >= ATTESTER_SLASHINGS_DISABLED_EPOCH:
+            if len(block.body.attester_slashings) > 0:
+                raise GossipReject("block contains attester slashings")
 
         # [IGNORE] The block is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
@@ -19961,7 +19792,7 @@
 - name: validate_beacon_block_gossip#izar
   sources: []
   spec: |
-    <spec fn="validate_beacon_block_gossip" fork="izar" hash="6daf71d0">
+    <spec fn="validate_beacon_block_gossip" fork="izar" hash="a615d035">
     def validate_beacon_block_gossip(
         seen: Seen,
         store: Store,
@@ -19996,6 +19827,23 @@
         # [REJECT] The block's signature counts are within the limits
         if not has_valid_signature_counts(block.body):
             raise GossipReject("too many signatures")
+
+        # [New in Izar:EIP8558]
+        # [REJECT] Each attestation has one signature for each set aggregation bit
+        for attestation in block.body.attestations:
+            if len(attestation.signature) != get_set_bit_count(attestation.aggregation_bits):
+                raise GossipReject("attestation has the wrong number of signatures")
+
+        # [New in Izar:EIP8558]
+        # [REJECT] Each attester slashing has one signature for each attesting index
+        for attester_slashing in block.body.attester_slashings:
+            attestation_1 = attester_slashing.attestation_1
+            attestation_2 = attester_slashing.attestation_2
+            for number, indexed_attestation in enumerate((attestation_1, attestation_2), start=1):
+                if len(indexed_attestation.signature) != len(indexed_attestation.attesting_indices):
+                    raise GossipReject(
+                        f"attester slashing attestation {number} has the wrong number of signatures"
+                    )
 
         # [IGNORE] The block's parent has been seen (via gossip or non-gossip sources)
         # (MAY be queued until parent is retrieved)

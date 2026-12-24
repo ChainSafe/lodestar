@@ -107,6 +107,7 @@ export function getRangeSyncTarget(
   chain: IBeaconChain
 ): {syncType: RangeSyncType; startEpoch: Slot; target: ChainTarget} {
   const forkChoice = chain.forkChoice;
+  const anchorEpoch = computeEpochAtSlot(chain.anchorStateLatestBlockSlot);
 
   // finalized sync
   if (remote.finalizedEpoch > local.finalizedEpoch && !forkChoice.hasBlock(remote.finalizedRoot)) {
@@ -128,7 +129,9 @@ export function getRangeSyncTarget(
       // Local   =====================================|--------------|
 
       syncType: RangeSyncType.Finalized,
-      startEpoch: local.finalizedEpoch,
+      // Blocks before an unfinalized anchor can't be imported, there is no state for them. A peer that finalized an
+      // unknown block before the anchor is on another chain, don't start after its target.
+      startEpoch: Math.min(Math.max(local.finalizedEpoch, anchorEpoch), remote.finalizedEpoch),
       target: {
         slot: computeStartSlotAtEpoch(remote.finalizedEpoch),
         root: remote.finalizedRoot,
@@ -139,7 +142,7 @@ export function getRangeSyncTarget(
   // we don't want to sync from epoch < minEpoch
   // if we boot from an unfinalized checkpoint state, we don't want to sync before anchorStateLatestBlockSlot
   // if we boot from a finalized checkpoint state, anchorStateLatestBlockSlot is trusted and we also don't want to sync before it
-  const minEpoch = Math.max(remote.finalizedEpoch, computeEpochAtSlot(chain.anchorStateLatestBlockSlot));
+  const minEpoch = Math.max(remote.finalizedEpoch, anchorEpoch);
 
   // head sync
   return {

@@ -709,8 +709,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
               logLevel = LogLevel.error;
               break;
             case BlockErrorCode.EXECUTION_ENGINE_INVALID:
-              // the peer served a bad block
-              core.reportPeer(peerIdStr, PeerAction.LowToleranceError, "ExecutionEngineInvalid");
+              // Honest peers forward blocks before their EL verified the payload, they must not be downscored for it
+              // https://github.com/ethereum/consensus-specs/blob/v1.7.2/specs/bellatrix/p2p-interface.md#why-allow-invalid-payloads-on-the-p2p-network
               logLevel = LogLevel.warn;
               break;
             default:
@@ -1346,8 +1346,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
                 case PayloadErrorCode.INVALID_SIGNATURE:
                 case PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR:
                 case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
-                  // Penalize only when the stored envelope is the one this peer sent, not one added by another source
-                  if (validSignature) {
+                  // Penalize only when the stored envelope is the one this peer sent, not one added by another source.
+                  // Honest peers forward payloads before their EL verified them, same as for blocks above
+                  if (validSignature && e.type.code !== PayloadErrorCode.EXECUTION_ENGINE_INVALID) {
                     core.reportPeer(peerIdStr, PeerAction.LowToleranceError, "BadGossipPayload");
                   }
                   // The builder may have signed another envelope that is valid, keeping this one would make

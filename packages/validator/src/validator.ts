@@ -266,6 +266,7 @@ export class Validator {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       metrics,
       proposalDutyObserver
     );

@@ -1,4 +1,4 @@
-version: v1.7.2
+version: v1.7.3
 style: full
 
 specrefs:
@@ -46,10 +46,8 @@ exceptions:
     - LEGACY_VRF_ROOT_DOMAIN#izar
     - LEGACY_XMSS_PUBKEY_DOMAIN#izar
     - PARTICIPATION_FLAG_WEIGHTS_IZAR#izar
-    - SWEEP_THRESHOLD_REQUEST_TYPE#izar
     - TIMELY_HEAD_WEIGHT_IZAR#izar
     - TIMELY_SOURCE_WEIGHT_IZAR#izar
-    - VOLUNTARY_EXIT_REQUEST_TYPE#izar
     - VRF_LEAF_DOMAIN#izar
     - VRF_SECRET_BATCH_SIZE#izar
     - VRF_SECRET_DOMAIN#izar
@@ -88,23 +86,18 @@ exceptions:
     - BuilderExitRequest#izar
     - ConsolidationRequest#izar
     - DepositRequest#izar
-    - ExecutionRequests#izar
     - IndexedAttestation#izar
     - PayloadAttestationMessage#izar
     - PayloadTimelinessCommittee#izar
     - PendingDeposit#izar
-    - SetSweepThresholdRequest#izar
     - SignedBeaconBlock#izar
     - SignedBeaconBlockHeader#izar
     - SignedExecutionPayloadBid#izar
     - SignedExecutionPayloadEnvelope#izar
     - SignedProposerPreferences#izar
     - SingleAttestation#izar
-    - SweepThresholdRequests#izar
     - VRFProof#izar
     - Validator#izar
-    - VoluntaryExitRequest#izar
-    - VoluntaryExitRequests#izar
     - WithdrawalRequest#izar
     - XMSSSignature#izar
     - XMSSSignatures#izar
@@ -150,8 +143,6 @@ exceptions:
     - MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK#izar
     - MAX_EFFECTIVE_BALANCE_IZAR#izar
     - MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK#izar
-    - MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD#izar
-    - MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD#izar
     - PTC_SIZE_IZAR#izar
 
   functions:
@@ -256,7 +247,6 @@ exceptions:
     - compute_legacy_xmss_pubkey#izar
     - compute_new_state_root#izar
     - compute_orbit_indices#izar
-    - compute_pre_fork_execution_requests_root#izar
     - compute_ptc#izar
     - compute_signing_root#izar
     - compute_subnet_for_attestation#izar
@@ -289,8 +279,6 @@ exceptions:
     - get_equivocation_score#izar
     - get_execution_payload_bid_signature#izar
     - get_execution_payload_envelope_signature#izar
-    - get_execution_requests#izar
-    - get_execution_requests_list#izar
     - get_flag_index_deltas#izar
     - get_fork_choice_indices#izar
     - get_forkchoice_store#izar
@@ -344,8 +332,6 @@ exceptions:
     - process_pending_deposits#izar
     - process_proposer_slashing#izar
     - process_randao#izar
-    - process_set_sweep_threshold_request#izar
-    - process_voluntary_exit_request#izar
     - process_withdrawal_request#izar
     - shake256#izar
     - should_extend_payload#izar

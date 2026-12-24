@@ -25,7 +25,7 @@ import {
   getAttesterSlashingSignatureSets,
   getProposerSlashingSignatureSets,
 } from "@lodestar/state-transition";
-import {AttesterSlashing, electra, izar, phase0, ssz, sszTypesFor} from "@lodestar/types";
+import {AttesterSlashing, capella, electra, izar, phase0, ssz, sszTypesFor} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
@@ -37,7 +37,7 @@ import {
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
 import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
 import {xmssMessage} from "../../../../src/chain/xmss.js";
-import {BeaconDb} from "../../../../src/db/index.js";
+import {BeaconDb, IBeaconDb} from "../../../../src/db/index.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {startIsolatedTmpBeaconDb} from "../../../utils/db.js";
 import {generateState} from "../../../utils/state.js";
@@ -913,6 +913,71 @@ describe("persisted Izar slashings", () => {
     try {
       await pool.toPersisted(db);
       expect((await restore(db)).proposerSlashingsSize).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("persisted voluntary exits and bls to execution changes", () => {
+  const validatorIndex = 1;
+
+  function makeBlsToExecutionChange(addressByte: number): capella.SignedBLSToExecutionChange {
+    const blsToExecutionChange = ssz.capella.SignedBLSToExecutionChange.defaultValue();
+    blsToExecutionChange.message.validatorIndex = validatorIndex;
+    blsToExecutionChange.message.toExecutionAddress = Buffer.alloc(20, addressByte);
+    return blsToExecutionChange;
+  }
+
+  async function restart(pool: OpPool, db: IBeaconDb): Promise<OpPool> {
+    await pool.toPersisted(db);
+    const state = makeState(beforeSlot);
+    const restored = new OpPool(config);
+    await restored.fromPersisted(
+      db,
+      state,
+      new BlsSingleThreadVerifier({metrics: null}),
+      state.slot,
+      pubkeyCache,
+      logger
+    );
+    return restored;
+  }
+
+  it("keeps them across restarts until they are removed from the pool", async () => {
+    const voluntaryExit = ssz.phase0.SignedVoluntaryExit.defaultValue();
+    voluntaryExit.message.validatorIndex = validatorIndex;
+    let pool = new OpPool(config);
+    pool.insertVoluntaryExit(voluntaryExit);
+    pool.insertBlsToExecutionChange(makeBlsToExecutionChange(1));
+    const {db, close} = await startIsolatedTmpBeaconDb(config);
+    try {
+      for (let i = 0; i < 3; i++) {
+        pool = await restart(pool, db);
+        expect(pool.hasSeenVoluntaryExit(validatorIndex)).toBe(true);
+        expect(pool.hasSeenBlsToExecutionChange(validatorIndex)).toBe(true);
+      }
+
+      await new OpPool(config).toPersisted(db);
+      expect(await db.voluntaryExit.values()).toHaveLength(0);
+      expect(await db.blsToExecutionChange.values()).toHaveLength(0);
+    } finally {
+      await close();
+    }
+  });
+
+  it("persists a replacement bls to execution change for the same validator", async () => {
+    const replacement = makeBlsToExecutionChange(2);
+    let pool = new OpPool(config);
+    pool.insertBlsToExecutionChange(makeBlsToExecutionChange(1));
+    const {db, close} = await startIsolatedTmpBeaconDb(config);
+    try {
+      pool = await restart(pool, db);
+      pool.insertBlsToExecutionChange(replacement);
+      pool = await restart(pool, db);
+      const blsToExecutionChanges = pool.getAllBlsToExecutionChanges();
+      expect(blsToExecutionChanges).toHaveLength(1);
+      expect(ssz.capella.SignedBLSToExecutionChange.equals(blsToExecutionChanges[0].data, replacement)).toBe(true);
     } finally {
       await close();
     }

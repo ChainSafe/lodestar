@@ -130,9 +130,10 @@ export async function loadEntries<K extends Id, V>(
 export async function persistDiff<K extends Id, V>(
   dbRepo: Repository<K, V>,
   items: {key: K; value: V}[],
-  serializeKey: (key: K) => number | string,
   opts: {updateExisting?: boolean} = {}
 ): Promise<void> {
+  // Compare encoded keys, `keys()` returns bytes for a numeric id if the repository does not override `decodeKey`
+  const serializeKey = (key: K): string => toHex(dbRepo.encodeKey(key));
   const persistedKeys = await dbRepo.keys();
   const batch: DbBatch<K, V> = [];
 
