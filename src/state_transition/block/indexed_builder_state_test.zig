@@ -6,7 +6,7 @@ const preset = @import("preset").preset;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderState;
-const computeDepositPubkey = @import("../utils/izar.zig").computeDepositPubkey;
+const computeBuilderDepositPubkey = @import("../utils/izar.zig").computeBuilderDepositPubkey;
 const processBuilderDepositRequest = @import("process_builder_deposit_request.zig").processBuilderDepositRequestWithIndex;
 
 test "Gloas builder index rechecks reuse after topups and removes replaced keys" {
@@ -94,7 +94,7 @@ test "Izar builder deposits for a BLS public key create an exited builder and on
     // Registered before the upgrade to collect the deposit of somebody else
     var builders = try state.inner.get("builders");
     var foreign = ct.izar.Builder.default_value;
-    foreign.pubkey = computeDepositPubkey(&foreign_request.pubkey, &foreign_request.withdrawal_credentials);
+    foreign.pubkey = computeBuilderDepositPubkey(&foreign_request.pubkey, &foreign_request.withdrawal_credentials);
     foreign.execution_address = @splat(0x55);
     foreign.balance = 10;
     foreign.withdrawable_epoch = c.FAR_FUTURE_EPOCH;
@@ -111,7 +111,7 @@ test "Izar builder deposits for a BLS public key create an exited builder and on
     try builders.getValue(0, &builder);
     try std.testing.expectEqual(10, builder.balance);
     try builders.getValue(1, &builder);
-    try std.testing.expectEqualSlices(u8, &computeDepositPubkey(&request.pubkey, &request.withdrawal_credentials), &builder.pubkey);
+    try std.testing.expectEqualSlices(u8, &computeBuilderDepositPubkey(&request.pubkey, &request.withdrawal_credentials), &builder.pubkey);
     try std.testing.expectEqual(10, builder.balance);
     try std.testing.expectEqual(10 + config.chain.MIN_BUILDER_WITHDRAWABILITY_DELAY, builder.withdrawable_epoch);
 }
