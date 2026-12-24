@@ -397,6 +397,8 @@ export async function runGossipValidationTest(
 
   const anchorState = loadState(testCaseDir, fork);
   const testCaseConfig = {...getConfig(fork), ...loadSpecTestConfig(testCaseDir)};
+  // The spec activates EIP-8560 at Gloas
+  testCaseConfig.ATTESTER_SLASHINGS_DISABLED_EPOCH = testCaseConfig.GLOAS_FORK_EPOCH;
   const beaconConfig = createBeaconConfig(testCaseConfig, anchorState.genesisValidatorsRoot);
 
   const genesisTimeSec = Number(anchorState.genesisTime);
@@ -430,8 +432,6 @@ export async function runGossipValidationTest(
       ...defaultChainOptions,
       // Disable non-spec maxSkipSlots check for conformance tests
       maxSkipSlots: undefined,
-      // Disable non-spec rejection of attester slashings for conformance tests
-      rejectAttesterSlashings: false,
       blsVerifyAllMainThread: true,
       disableArchiveOnCheckpoint: true,
       disableLightClientServerOnImportBlockHead: true,

@@ -54,7 +54,7 @@ pub const BatchAdder = struct {
     }
 
     pub fn add(self: *BatchAdder, public_key: *const PublicKey) void {
-        self.pending.push(&public_key.point);
+        self.pending.appendAssumeCapacity(&public_key.point);
         if (self.pending.full()) self.flush();
     }
 

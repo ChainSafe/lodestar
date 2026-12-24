@@ -2,14 +2,13 @@ import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
 import {DbBatch, Id, Repository} from "@lodestar/db";
 import {Signature} from "@lodestar/native/blst";
 import {BLS_WITHDRAWAL_PREFIX, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkSeq} from "@lodestar/params";
-import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
 /** From https://eips.ethereum.org/EIPS/eip-8560#activation-and-end */
 export function attesterSlashingsDisabledAtSlot(config: ChainForkConfig, slot: Slot): boolean {
-  const fork = config.getForkSeq(slot);
-  return fork >= ForkSeq.gloas && fork < ForkSeq.izar;
+  return computeEpochAtSlot(slot) >= config.ATTESTER_SLASHINGS_DISABLED_EPOCH && config.getForkSeq(slot) < ForkSeq.izar;
 }
 
 export function getProposerSlashingSignatureDomain(

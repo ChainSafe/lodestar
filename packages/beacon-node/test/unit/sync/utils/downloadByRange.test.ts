@@ -441,7 +441,11 @@ describe("downloadByRange request errors", () => {
 });
 
 describe("attester slashings", () => {
-  const gloasConfig = createChainForkConfig({FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+  const gloasConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
+  });
 
   it.each([
     {gloas: true, count: 0, enabled: true, accepted: true},
