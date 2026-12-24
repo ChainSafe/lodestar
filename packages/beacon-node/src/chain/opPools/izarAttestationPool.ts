@@ -12,6 +12,7 @@ import {
 } from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot, getBeaconCommittee, isStatePostAltair} from "@lodestar/state-transition";
 import {Attestation, AttesterSlashing, RootHex, SingleAttestation, Slot, ValidatorIndex, phase0} from "@lodestar/types";
+import {byteArrayEquals} from "@lodestar/utils";
 import {getValidateAttestationDataFn} from "./aggregatedAttestationPool.js";
 import {InsertOutcome} from "./types.js";
 
@@ -138,6 +139,14 @@ export class IzarAttestationPool {
       const {data} = group;
       if (validateAttestationDataFn(data) !== null) continue;
       const epoch = data.target.epoch;
+      // Too late for the source flag and a wrong target: the votes earn no flag, so the state would never credit them
+      // and every block would pack them again
+      if (
+        stateSlot - data.slot > TIMELY_SOURCE_INCLUSION_DELAY &&
+        !byteArrayEquals(data.target.root, state.getBlockRootAtEpoch(epoch))
+      ) {
+        continue;
+      }
       let orbit = orbitByEpoch.get(epoch);
       if (orbit === undefined) {
         orbit = new Set(state.getAttestingSet(epoch).orbit);
