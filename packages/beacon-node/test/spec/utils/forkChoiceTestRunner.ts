@@ -1,7 +1,8 @@
+import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {expect} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
-import {createBeaconConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {CheckpointWithHex, ExecutionStatus, ForkChoice, ForkChoiceError} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
@@ -59,6 +60,7 @@ import {getExecutionEngineFromBackend} from "../../../src/execution/index.js";
 import {ClockEvent} from "../../../src/util/clock.js";
 import {ClockStopped} from "../../mocks/clock.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
+import {loadSpecTestConfig} from "./loadSpecTestConfig.js";
 import {
   createSpecTestBeaconMetrics,
   expectNoProgressiveBalancesMismatches,
@@ -84,13 +86,16 @@ const mockedDb = getMockedBeaconDb();
 const nativeForkChoice = process.env.LODESTAR_NATIVE_FORK_CHOICE === "true";
 
 export const forkChoiceTestRunner =
-  (opts: {onlyPredefinedResponses: boolean}): TestRunnerFn<ForkChoiceTestCase, void> =>
+  (opts: {testsDir: string; onlyPredefinedResponses: boolean}): TestRunnerFn<ForkChoiceTestCase, void> =>
   (fork) => {
     return {
-      testFunction: async (testcase, _directoryName, testCaseName) => {
+      testFunction: async (testcase, directoryName, testCaseName) => {
         const {steps, anchorState, anchorBlock} = testcase;
         const currentSlot = anchorState.slot;
-        const config = getConfig(fork);
+        const config = createChainForkConfig({
+          ...getConfig(fork),
+          ...loadSpecTestConfig(path.join(opts.testsDir, directoryName, testCaseName)),
+        });
         // const state = createCachedBeaconStateTest(anchorState, config);
 
         /** This is to track test's tickTime to be used in proposer boost */
@@ -112,11 +117,7 @@ export const forkChoiceTestRunner =
           logger: executionEngineLogger,
         });
 
-        const beaconConfig = createBeaconConfig(
-          // The spec activates EIP-8560 at Gloas
-          {...config, ATTESTER_SLASHINGS_DISABLED_EPOCH: config.GLOAS_FORK_EPOCH},
-          anchorState.genesisValidatorsRoot
-        );
+        const beaconConfig = createBeaconConfig(config, anchorState.genesisValidatorsRoot);
         pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
         const cachedState = createCachedBeaconState(
           anchorState,

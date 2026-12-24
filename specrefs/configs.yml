@@ -87,6 +87,15 @@
     ATTESTATION_SUBNET_EXTRA_BITS: Uint64 = 0
     </spec>
 
+- name: ATTESTER_SLASHINGS_DISABLED_EPOCH#fulu
+  sources:
+    - file: packages/config/src/chainConfig/networks/mainnet.ts
+      search: "ATTESTER_SLASHINGS_DISABLED_EPOCH:"
+  spec: |
+    <spec config_var="ATTESTER_SLASHINGS_DISABLED_EPOCH" fork="fulu" hash="bf80fd04">
+    ATTESTER_SLASHINGS_DISABLED_EPOCH: Epoch = 501248
+    </spec>
+
 - name: BALANCE_PER_ADDITIONAL_CUSTODY_GROUP#fulu
   sources:
     - file: packages/config/src/chainConfig/configs/mainnet.ts

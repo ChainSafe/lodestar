@@ -441,13 +441,6 @@
     MAX_SEED_LOOKAHEAD: Epoch = 4
     </spec>
 
-- name: MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD#izar
-  sources: []
-  spec: |
-    <spec preset_var="MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD" fork="izar" hash="c2608ca6">
-    MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD: Uint64 = 16
-    </spec>
-
 - name: MAX_TRANSACTIONS_PER_PAYLOAD#bellatrix
   sources:
     - file: packages/params/src/presets/mainnet.ts
@@ -491,13 +484,6 @@
   spec: |
     <spec preset_var="MAX_VOLUNTARY_EXITS" fork="phase0" hash="f318373b">
     MAX_VOLUNTARY_EXITS: Uint64 = 16
-    </spec>
-
-- name: MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD#izar
-  sources: []
-  spec: |
-    <spec preset_var="MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD" fork="izar" hash="f4ff9f33">
-    MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD: Uint64 = 16
     </spec>
 
 - name: MAX_WITHDRAWALS_PER_PAYLOAD#capella
