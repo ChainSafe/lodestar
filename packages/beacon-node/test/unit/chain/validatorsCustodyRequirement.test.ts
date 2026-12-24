@@ -17,9 +17,11 @@ describe("BeaconChain validators custody requirement", () => {
     MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: 2,
   });
 
-  it("advertises columns of the new custody groups after the slots that may already have block inputs", async () => {
+  it.each([
     // Within gossip clock disparity of the next slot, its block may already be cached with the previous columns
-    const currentSlotWithGossipDisparity = 101;
+    ["after the slots that may already have block inputs", 101, 102],
+    ["from genesis if validators attach before genesis", -5, 0],
+  ])("advertises columns of the new custody groups %s", async (_, currentSlotWithGossipDisparity, expectedSlot) => {
     const chain = {
       config,
       custodyConfig: {
@@ -33,7 +35,7 @@ describe("BeaconChain validators custody requirement", () => {
       metrics: null,
       logger: getMockedLogger(),
       emitter: {emit: vi.fn()},
-      clock: {currentSlot: 100, currentSlotWithGossipDisparity},
+      clock: {currentSlot: currentSlotWithGossipDisparity - 1, currentSlotWithGossipDisparity},
       db: {custodyUpdate: {set: vi.fn()}},
       custodyUpdateSlot: 0,
     };
@@ -43,10 +45,10 @@ describe("BeaconChain validators custody requirement", () => {
     expect(chain.custodyConfig.updateTargetCustodyGroupCount).toHaveBeenCalledWith(
       chainConfig.VALIDATOR_CUSTODY_REQUIREMENT
     );
-    expect(chain.custodyUpdateSlot).toBe(currentSlotWithGossipDisparity + 1);
+    expect(chain.custodyUpdateSlot).toBe(expectedSlot);
     expect(chain.db.custodyUpdate.set).toHaveBeenCalledWith({
       custodyGroupCount: chainConfig.VALIDATOR_CUSTODY_REQUIREMENT,
-      slot: currentSlotWithGossipDisparity + 1,
+      slot: expectedSlot,
     });
     expect(chain.emitter.emit).toHaveBeenCalledWith(ChainEvent.updateStatus);
   });
