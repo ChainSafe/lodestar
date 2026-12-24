@@ -33,13 +33,13 @@ describe("XmssLeafStore", () => {
     );
   });
 
-  it("starts after leaf 0, or at the first leaf of the key", async () => {
+  it("starts after the first leaf of the key, which signs its proof of possession", async () => {
     await store.initialize(pubkeyA);
     await store.initialize(pubkeyB);
     expect(await store.nextLeaf(pubkeyA, 0, 10)).toBe(1);
     expect(await store.nextLeaf(pubkeyA, 0, 10)).toBe(2);
-    expect(await store.nextLeaf(pubkeyB, 5, 10)).toBe(5);
     expect(await store.nextLeaf(pubkeyB, 5, 10)).toBe(6);
+    expect(await store.nextLeaf(pubkeyB, 5, 10)).toBe(7);
   });
 
   it("continues from the persisted leaf after a restart", async () => {
