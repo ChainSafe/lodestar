@@ -700,5 +700,28 @@ describe("PrepareNextSlot scheduler", () => {
       expect(fcuParentHashes()).toEqual([emptyParentHash]);
       expect(chainStub.recomputeForkChoiceHead).toHaveBeenCalledOnce();
     });
+
+    it("opens bid streams for the prepared parent unless the circuit breaker is active", async () => {
+      const proposerPubkey = Buffer.alloc(48, 0x42);
+      vi.spyOn(chainStub.pubkeyCache, "getPubkeyBytesOrThrow").mockReturnValue(proposerPubkey);
+      const {openBidStreams} = chainStub.builderApiClient;
+      const context = {slot: prepareSlot, parentRoot: fromHex(head.blockRoot), proposerPubkey};
+
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
+      await runScheduled();
+      expect(openBidStreams).toHaveBeenLastCalledWith({...context, parentHash: fromHex(fullParentHash)});
+
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(false);
+      emitPtcQuorum(clockSlot, false);
+      await flush();
+      expect(openBidStreams).toHaveBeenLastCalledWith({...context, parentHash: fromHex(emptyParentHash)});
+
+      chainStub.builderCircuitBreaker.isCurrentlyActive.mockReturnValue(true);
+      forkChoiceStub.shouldBuildOnFull.mockReturnValue(true);
+      emitPtcQuorum(clockSlot, true);
+      await flush();
+      expect(fcuParentHashes()).toHaveLength(3);
+      expect(openBidStreams).toHaveBeenCalledTimes(2);
+    });
   });
 });
