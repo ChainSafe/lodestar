@@ -211,7 +211,7 @@ describe("NetworkProcessor lifecycle", () => {
   it("validates a few attestations after the minimum wait without another message", async () => {
     const f = setup();
     for (let id = 1; id <= 3; id++) f.dispatch(attestation(id));
-    await vi.advanceTimersByTimeAsync(49);
+    await vi.advanceTimersByTimeAsync(50);
     expect(f.batch).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(f.batch.mock.calls.map(([items]) => items.length)).toEqual([3]);
@@ -219,7 +219,7 @@ describe("NetworkProcessor lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
 
     f.dispatch(attestation(4));
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(51);
     expect(f.batch.mock.calls.map(([items]) => items.length)).toEqual([3, 1]);
   });
 
@@ -240,11 +240,11 @@ describe("NetworkProcessor lifecycle", () => {
     f.blsThreadPoolCanAcceptWork.mockReturnValue(false);
     f.dispatch(attestation(1));
     f.blsThreadPoolCanAcceptWork.mockClear();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(510);
     expect(f.blsThreadPoolCanAcceptWork).toHaveBeenCalledTimes(10);
     expect(f.batch).not.toHaveBeenCalled();
     f.blsThreadPoolCanAcceptWork.mockReturnValue(true);
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(51);
     expect(f.batch).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });

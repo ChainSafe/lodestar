@@ -1026,10 +1026,11 @@ export class NetworkProcessor {
 
     // The queue holds back keys with few attestations for MINIMUM_WAIT_TIME_MS, look again once that is over instead of
     // relying on another message. Each call restarts the timer to not split batches while messages keep coming in.
-    // While bls or regen are busy this is one check per MINIMUM_WAIT_TIME_MS.
+    // While bls or regen are busy this is one check per MINIMUM_WAIT_TIME_MS. A timer can fire up to 1ms early, the queue
+    // would then hold the key back once more.
     if (this.gossipQueues.beacon_attestation.length > 0) {
       this.attestationQueueTimer =
-        this.attestationQueueTimer?.refresh() ?? setTimeout(() => this.executeWork(), MINIMUM_WAIT_TIME_MS);
+        this.attestationQueueTimer?.refresh() ?? setTimeout(() => this.executeWork(), MINIMUM_WAIT_TIME_MS + 1);
     }
   }
 
