@@ -53,6 +53,7 @@ export enum ForkchoiceCaller {
   prepareNextSlot = "prepare_next_slot",
   importBlock = "import_block",
   executionInvalid = "execution_invalid",
+  izarForkBalances = "izar_fork_balances",
 }
 
 /** Where an execution engine INVALID verdict comes from, a label for logs and metrics */

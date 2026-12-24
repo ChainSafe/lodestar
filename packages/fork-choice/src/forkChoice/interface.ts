@@ -237,6 +237,11 @@ export interface IForkChoice {
    * Call `onTick` for all slots between `fcStore.getCurrentSlot()` and the provided `currentSlot`.
    */
   updateTime(currentSlot: Slot): void;
+  /**
+   * Set the balances of a justified block advanced to the Izar fork. From the fork on they replace those of its
+   * checkpoint from before the fork. Set during Izar, the head is stale until it is recomputed.
+   */
+  setIzarForkBalances(justifiedRoot: RootHex, forkBalances: JustifiedBalances): void;
 
   /**
    * Returns current time slot.

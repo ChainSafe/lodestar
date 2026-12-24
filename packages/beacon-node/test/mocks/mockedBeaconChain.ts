@@ -221,6 +221,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       getCanonicalBlockAtSlot: vi.fn(),
       getBlockByRoot: vi.fn(),
       recomputeForkChoiceHead: vi.fn(),
+      prepareIzarForkBalances: vi.fn(),
       predictProposerHead: vi.fn(),
       getHeadStateAtCurrentEpoch: vi.fn(),
       getHeadStateAtEpoch: vi.fn(),

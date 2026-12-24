@@ -72,7 +72,9 @@ import {
   CheckpointWithHex,
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
+  IzarForkBalances,
   JustifiedBalances,
+  applyIzarForkBalances,
   equalCheckpointWithHex,
   toCheckpointWithHex,
 } from "./store.js";
@@ -182,6 +184,8 @@ export class NativeForkChoice implements IForkChoice {
   private importingState: IBeaconStateView | null = null;
   /** Balances the provider last handed to the store, for the checkpoint they belong to */
   private providedBalances: CheckpointWithBalance | null = null;
+  /** Balances of a justified block advanced to the Izar fork */
+  private izarForkBalances: IzarForkBalances | null = null;
   /**
    * Balances of the unrealized justified checkpoints fast confirmation can still ask for, keyed by
    * checkpoint. Used when the checkpoint state is not in memory.
@@ -731,6 +735,14 @@ export class NativeForkChoice implements IForkChoice {
     }
   }
 
+  setIzarForkBalances(justifiedRoot: RootHex, forkBalances: JustifiedBalances): void {
+    this.mutated();
+    this.izarForkBalances = {...forkBalances, rootHex: justifiedRoot};
+    if (applyIzarForkBalances(this.config, this.fcStore, this.izarForkBalances)) {
+      this.store.reloadJustifiedBalances();
+    }
+  }
+
   /** Mirrors the store's checkpoints into `fcStore`, whose setters emit the chain events */
   private syncCheckpoints(): boolean {
     const checkpoints = this.store.checkpoints();
@@ -759,6 +771,10 @@ export class NativeForkChoice implements IForkChoice {
       this.fcStore.finalizedCheckpoint = finalized;
       updated = true;
     }
+    if (applyIzarForkBalances(this.config, this.fcStore, this.izarForkBalances)) {
+      this.store.reloadJustifiedBalances();
+      updated = true;
+    }
     return updated;
   }
 
@@ -782,7 +798,8 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   private balancesOf(checkpoint: CheckpointWithHex): JustifiedBalances {
-    for (const known of [this.providedBalances, this.fcStore.unrealizedJustified, this.fcStore.justified]) {
+    // The justified balances first, only those are replaced at the Izar fork
+    for (const known of [this.fcStore.justified, this.providedBalances, this.fcStore.unrealizedJustified]) {
       if (known !== null && equalCheckpointWithHex(known.checkpoint, checkpoint)) {
         return known;
       }
@@ -821,9 +838,8 @@ export class NativeForkChoice implements IForkChoice {
     justifiedEpoch: number,
     justifiedRoot: Uint8Array
   ): EffectiveBalanceIncrements {
-    const state = this.blockState(root);
-    const {effectiveBalanceIncrements} = state;
-    if (!isForkPostIzar(state.forkName)) return effectiveBalanceIncrements;
+    const {effectiveBalanceIncrements} = this.blockState(root);
+    if (!isForkPostIzar(this.config.getForkName(this.fcStore.currentSlot))) return effectiveBalanceIncrements;
     const justified = toCheckpointWithHex({epoch: justifiedEpoch, root: justifiedRoot.slice()});
     const coreIncrements = new Uint16Array(effectiveBalanceIncrements.length);
     for (const index of this.balancesOf(justified).core ?? []) {

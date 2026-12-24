@@ -714,6 +714,33 @@ test "updateCheckpoints keeps the old justified checkpoint when the new one's ba
     try testing.expectEqual(validator_count + 4, store.justified_vote_increments.len);
 }
 
+test "reloadJustifiedBalances replaces the balances of the same justified checkpoint" {
+    var provider: FlakyProvider = .{};
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
+    var store = try Store.initFromSummary(testing.allocator, &@import("config").minimal.config, 0, anchor, anchor.slot, .{ .ctx = &provider, .vtable = &FlakyProvider.vtable });
+    defer store.deinit();
+    try store.onTick(store.slotStartMs(2));
+    const justified = store.justified_checkpoint;
+    var indices = [_]u64{ 0, validator_count - 1 };
+    var vote = indexedAttestation(&indices, 1, anchor.root, justified);
+    try store.onAttestation(.{ .electra = &vote }, true);
+    const balance = 32 * preset.EFFECTIVE_BALANCE_INCREMENT;
+    try expectVoteWeightsMatchRecount(&store);
+    try testing.expectEqual(2 * balance, try store.getWeight(Store.pendingNode(0)));
+
+    provider.fail = true;
+    try testing.expectError(error.StateUnavailable, store.reloadJustifiedBalances());
+    try testing.expectEqual(validator_count * balance, store.justified_total_balance);
+
+    provider.fail = false;
+    provider.count = 1;
+    try store.reloadJustifiedBalances();
+    try testing.expectEqual(justified, store.justified_checkpoint);
+    try testing.expectEqual(balance, store.justified_total_balance);
+    try expectVoteWeightsMatchRecount(&store);
+    try testing.expectEqual(balance, try store.getWeight(Store.pendingNode(0)));
+}
+
 test "onBlockSummary leaves the block out when its balances fail to load, so a retry imports it" {
     var provider: FlakyProvider = .{};
     const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });

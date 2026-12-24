@@ -298,6 +298,13 @@ export interface IBeaconChain {
   /** Recompute the canonical head and process its change, `headState` is a candidate state for the new head */
   recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock;
 
+  /**
+   * Compute the balances fork choice counts from the Izar fork on until an epoch of the fork is justified, those of
+   * the justified state advanced to the fork. Does nothing if they are known or the fork is further away.
+   * Does not throw, only logs errors.
+   */
+  prepareIzarForkBalances(): Promise<void>;
+
   /** When proposerBoostReorg is enabled, predict (as of the current slot) the head block a proposer would build on next slot */
   predictProposerHead(): ProtoBlock;
 
