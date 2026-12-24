@@ -132,9 +132,14 @@ const BLOCK_PRODUCTION_RACE_CUTOFF_BPS = 1667;
 export const BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS = 1667;
 /**
  * Time before the block production cutoff reserved to validate builder bids and build the bid block,
- * bids are no longer requested or waited for past it
+ * pending builder API requests are abandoned past it when a p2p bid is available
  */
-const BUILDER_BID_PROCESSING_MARGIN_MS = 100;
+const BUILDER_BID_PROCESSING_MARGIN_MS = 50;
+/**
+ * Receive and event loop lag allowance after the advertised bid cutoff before abandoning pending
+ * builder API requests
+ */
+const BUILDER_BID_RECEIVE_MARGIN_MS = 50;
 
 type BidCandidate = {
   signedBid: gloas.SignedExecutionPayloadBid;
@@ -1014,7 +1019,9 @@ export function getValidatorApi(
       // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
       const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
       const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
-      const bidCutoffMs = Math.max(0, cutoffMs - BUILDER_BID_PROCESSING_MARGIN_MS);
+      const bidWaitCutoffMs = Math.max(0, cutoffMs - BUILDER_BID_PROCESSING_MARGIN_MS);
+      const msToBidWaitCutoff = (): number => Math.max(0, bidWaitCutoffMs - chain.clock.msFromSlot(slot));
+      const bidCutoffMs = Math.max(0, bidWaitCutoffMs - BUILDER_BID_RECEIVE_MARGIN_MS);
       const msToBidCutoff = (): number => Math.max(0, bidCutoffMs - chain.clock.msFromSlot(slot));
 
       // Fire builder API bid requests while the local payload is built, one request per entry.
@@ -1063,10 +1070,10 @@ export function getValidatorApi(
       // earliest received builder API bid, so the signed block can be routed back to its
       // builder directly.
       const bestBidPromise: Promise<BidCandidate | null> = (async () => {
-        // Past the bid cutoff a pooled p2p bid is used right away rather than waiting for pending
+        // Past the bid wait cutoff a pooled p2p bid is used right away rather than waiting for pending
         // builder API requests, the local block is selected at the cutoff anyway if it is ready
         let [builderApiBids] = await Promise.all([
-          Promise.race([builderApiBidsPromise, sleep(msToBidCutoff()).then(() => null)]),
+          Promise.race([builderApiBidsPromise, sleep(msToBidWaitCutoff()).then(() => null)]),
           bidDeadlinePromise,
         ]);
 
