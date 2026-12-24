@@ -19,8 +19,8 @@ export declare const XMSS_INTEROP_LAST_LEAF: number;
  */
 export declare class XmssSecretKey {
   /**
-   * Resolves with the key of `seed` over the leaves `firstLeaf..=lastLeaf`, generated off the JS thread. Takes time
-   * in proportion to the leaves: seconds for `2^15`.
+   * Resolves with the key of `seed` over the leaves `firstLeaf..=lastLeaf`, generated off the JS thread. leanVM builds
+   * keys over `0..=2^b - 1` only. Takes time in proportion to the leaves: seconds for `2^15`.
    */
   static generate(seed: Uint8Array, firstLeaf: number, lastLeaf: number): Promise<XmssSecretKey>;
   /** Resolves with the XMSS key of the interop validator with the 32-byte BLS secret key `blsSecretKey`. */

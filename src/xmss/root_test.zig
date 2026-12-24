@@ -3,9 +3,9 @@ const xmss = @import("root.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-// The leaves of the pyspec's test keys (`TEST_KEY_FIRST_LEAF`, `TEST_KEY_LEAVES`).
-const first_leaf: xmss.LeafIndex = (1 << 15) - (1 << 9);
-const last_leaf: xmss.LeafIndex = first_leaf + (1 << 10) - 1;
+// The leaves of the pyspec's test keys (`TEST_KEY_HEIGHT`, `TEST_KEY_LEAVES`).
+const first_leaf: xmss.LeafIndex = 0;
+const last_leaf: xmss.LeafIndex = (1 << 10) - 1;
 
 fn hex(comptime len: usize, comptime string: []const u8) [len]u8 {
     var out: [len]u8 = undefined;
@@ -19,7 +19,7 @@ fn sha256(bytes: []const u8) [32]u8 {
     return out;
 }
 
-// Keys and signatures of `py-lean-pq` 0.25.0, the leanVM bindings-v0.25.0 library: the public key of `XmssSecretKey.from_seed_pruned(seed, first, last)`, and
+// Keys and signatures of `py-lean-pq` 0.26.0, the leanVM bindings-v0.26.0 library: the public key of `XmssSecretKey.from_seed_pruned(seed, b)`, and
 // the SHA-256 of its signature at `leaf` and of its `cache_to_bytes()`.
 test "keys, signatures and caches are those of the pyspec's library" {
     const Vector = struct {
@@ -39,9 +39,9 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .first = first_leaf,
             .last = last_leaf,
             .leaf = first_leaf + 7,
-            .public_key = "ebca437c4df3c3e6cf2d7f5f56f72d62021a6ce5b1980b7268e2fdd18d339125486cd62e4492a8b1",
-            .signature_digest = "8a46e2104db01e5c358f9db51d32f5a077876ffdd07c1f58bb7005b0eb2bcecd",
-            .cache_digest = "87b08de2be12d830f627151edf29a1d9e73e5f1b26714e7b798e97a0cb1a2101",
+            .public_key = "e73873869fc0818b71de07e0e09890162e6d4ca1ac0a937f67692b8273d8aa2c3d619fa2bf296e89",
+            .signature_digest = "10fb3a4c7f7ac0e1855844288b37072af6339a26bd63715d896529285f7bbee2",
+            .cache_digest = "4af1d0609a4d656e21012f0a020d75e142187bdca5d2d8523169888e2fd44b7f",
         },
         .{
             .seed = 0x34,
@@ -52,17 +52,6 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .public_key = "13bb80d0acbf1419e2bc24cc8770229036f262b06852db0526b7f3fe67601bc02cf56bb642ccd43e",
             .signature_digest = "9c47332a8b83a735bcfc4820752430841dd68eeef5d59a040ff13d6977add341",
             .cache_digest = "68a3779a9e4117f550d06fe3fa4dc8a819291da7afe90916ae8156b774904a36",
-        },
-        // A range over two of the subtrees a signature recomputes.
-        .{
-            .seed = 0x34,
-            .message = 0xf2,
-            .first = 1020,
-            .last = 1030,
-            .leaf = 1024,
-            .public_key = "6d0f963fd81d1d83efbca902dc75845340e7c89240d4a35eb16c3ea0b3b4e8931db558d536b269b2",
-            .signature_digest = "2e67006e9c3425aace150f6628f02fe5e3df2e990feb5a6ab37d42813ab499e5",
-            .cache_digest = "0245d1c3009f55a68eb67841538090b27e583bbb2ec6844765035f5ff2244682",
         },
     };
     for (vectors) |vector| {
@@ -86,7 +75,7 @@ test "keys, signatures and caches are those of the pyspec's library" {
     }
 }
 
-// The leaves `0..=2^16 - 1` that orb-devnet-0 builds keys over: the public key `py-lean-pq` 0.25.0
+// The leaves `0..=2^16 - 1` that orb-devnet-0 builds keys over: the public key `py-lean-pq` 0.26.0
 // gives for this seed.
 test "a key over the devnet's leaves is the pyspec library's" {
     var key = try xmss.SecretKey.generatePruned(&@as(xmss.Seed, @splat(7)), 0, (1 << 16) - 1);
@@ -97,7 +86,7 @@ test "a key over the devnet's leaves is the pyspec library's" {
     );
 }
 
-// leanVM's known answer (`crates/lean_xmss/tests/lean_xmss/known_answer.hex` at bindings-v0.25.0). Its key
+// leanVM's known answer (`crates/lean_xmss/tests/lean_xmss/known_answer.hex` at bindings-v0.26.0). Its key
 // cannot be generated here, so it is verified only.
 test "the pyspec's known answer verifies" {
     const Kat = struct {
@@ -145,7 +134,7 @@ test "a signature verifies for its key, message and leaf only" {
     defer other.deinit();
     try std.testing.expect(!xmss.verify(&other.publicKey(), &message, &signature));
     // The same seed over other leaves is another key.
-    var narrower = try xmss.SecretKey.generatePruned(&seed, first_leaf, last_leaf - 1);
+    var narrower = try xmss.SecretKey.generatePruned(&seed, first_leaf, (last_leaf + 1) / 2 - 1);
     defer narrower.deinit();
     try std.testing.expect(!std.mem.eql(u8, &public_key, &narrower.publicKey()));
     try std.testing.expect(!xmss.verify(&narrower.publicKey(), &message, &signature));
@@ -158,17 +147,19 @@ test "a signature verifies for its key, message and leaf only" {
     flipped[flipped.len - 1] ^= 1;
     try std.testing.expect(!xmss.verify(&public_key, &message, &flipped));
 
-    for ([_]xmss.LeafIndex{ 0, first_leaf - 1, last_leaf + 1, std.math.maxInt(xmss.LeafIndex) }) |outside| {
+    for ([_]xmss.LeafIndex{ last_leaf + 1, std.math.maxInt(xmss.LeafIndex) }) |outside| {
         try std.testing.expectError(error.LeafOutOfRange, key.sign(&message, outside));
     }
     try std.testing.expectError(error.EmptyLeafRange, xmss.SecretKey.generatePruned(&seed, 5, 4));
+    try std.testing.expectError(error.UnsupportedLeafRange, xmss.SecretKey.generatePruned(&seed, 1, 8));
+    try std.testing.expectError(error.UnsupportedLeafRange, xmss.SecretKey.generatePruned(&seed, 0, 9));
 }
 
 test "a key loaded from its cache signs as the one that built it" {
     const allocator = std.testing.allocator;
     const seed: xmss.Seed = @splat(0x34);
     const message: xmss.Message = @splat(0xf2);
-    var key = try xmss.SecretKey.generatePruned(&seed, 1020, 1030);
+    var key = try xmss.SecretKey.generatePruned(&seed, 0, 2047);
     defer key.deinit();
     const public_key = key.publicKey();
 
@@ -176,17 +167,17 @@ test "a key loaded from its cache signs as the one that built it" {
     defer allocator.free(cache);
     // The ends of the range, then one 20-byte node for each of the two subtrees.
     try std.testing.expectEqual(@as(usize, 8 + 2 * 20), cache.len);
-    try std.testing.expectEqual(@as(u32, 1020), std.mem.readInt(u32, cache[0..4], .little));
-    try std.testing.expectEqual(@as(u32, 1030), std.mem.readInt(u32, cache[4..8], .little));
+    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, cache[0..4], .little));
+    try std.testing.expectEqual(@as(u32, 2047), std.mem.readInt(u32, cache[4..8], .little));
 
     var loaded = try xmss.SecretKey.fromCache(&seed, &public_key, cache);
     defer loaded.deinit();
     try std.testing.expectEqual(public_key, loaded.publicKey());
     try std.testing.expectEqual(key.leafRange(), loaded.leafRange());
-    for ([_]xmss.LeafIndex{ 1020, 1023, 1024, 1030 }) |leaf| {
+    for ([_]xmss.LeafIndex{ 0, 1023, 1024, 2047 }) |leaf| {
         try std.testing.expectEqual(try key.sign(&message, leaf), try loaded.sign(&message, leaf));
     }
-    try std.testing.expectError(error.LeafOutOfRange, loaded.sign(&message, 1031));
+    try std.testing.expectError(error.LeafOutOfRange, loaded.sign(&message, 2048));
 
     var wrong_len: [1]u8 = undefined;
     try std.testing.expectError(error.InvalidCache, key.writeCache(&wrong_len));
@@ -241,7 +232,7 @@ test "a batch verifies only if every set does" {
 
 // Interop validator 0, whose BLS secret key is the standard eth2 interop key 0. The seed is
 // Python's sha256 of the domain and the key, as Lighthouse's `genesis::interop_xmss_seed`, the
-// public key `py-lean-pq` 0.25.0's for that seed.
+// public key `py-lean-pq` 0.26.0's for that seed.
 test "interop keys come from the BLS secret key" {
     const bls_secret_key = hex(32, "25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866");
     try std.testing.expectEqual(

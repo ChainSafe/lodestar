@@ -26,7 +26,7 @@ const filled = (length: number, byte: number): Uint8Array => new Uint8Array(leng
 const INTEROP_SECRET_KEY_0 = fromHex("25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866");
 
 describe("xmss", () => {
-  // A vector of `py-lean-pq` 0.25.0, leanVM's leanXMSS library
+  // A vector of `py-lean-pq` 0.26.0, leanVM's leanXMSS library
   it("generates the keys and signatures of the pyspec's library", async () => {
     const key = await XmssSecretKey.generate(filled(32, 0x34), 0, 15);
     expect(toHex(key.publicKey())).toBe(
@@ -49,13 +49,15 @@ describe("xmss", () => {
   });
 
   it("refuses leaves outside the key and inputs of the wrong length", async () => {
-    const key = await XmssSecretKey.generate(filled(32, 1), 4, 7);
+    const key = await XmssSecretKey.generate(filled(32, 1), 0, 7);
     const message = filled(XMSS_MESSAGE_SIZE, 2);
     expect(() => key.sign(message, 8)).toThrow("LeafOutOfRange");
-    expect(() => key.signSync(message, 3)).toThrow("LeafOutOfRange");
+    expect(() => key.signSync(message, 8)).toThrow("LeafOutOfRange");
     expect(() => key.sign(message.subarray(1), 4)).toThrow("InvalidMessageLength");
     expect(() => XmssSecretKey.generate(filled(31, 1), 0, 1)).toThrow("InvalidSeedLength");
     expect(() => XmssSecretKey.generate(filled(32, 1), 2, 1)).toThrow("EmptyLeafRange");
+    expect(() => XmssSecretKey.generate(filled(32, 1), 4, 7)).toThrow("UnsupportedLeafRange");
+    expect(() => XmssSecretKey.generate(filled(32, 1), 0, 6)).toThrow("UnsupportedLeafRange");
 
     const signature = key.signSync(message, 4);
     expect(() => xmssVerify(key.publicKey().subarray(1), message, signature)).toThrow("InvalidPublicKeyLength");
@@ -64,11 +66,11 @@ describe("xmss", () => {
 
   it("loads a key from its cache", async () => {
     const seed = filled(32, 0x34);
-    const key = await XmssSecretKey.generate(seed, 1020, 1030);
+    const key = await XmssSecretKey.generate(seed, 0, 2047);
     const cache = key.toCache();
     const loaded = XmssSecretKey.fromCache(seed, key.publicKey(), cache);
     expect(loaded.publicKey()).toEqual(key.publicKey());
-    expect([loaded.firstLeaf(), loaded.lastLeaf()]).toEqual([1020, 1030]);
+    expect([loaded.firstLeaf(), loaded.lastLeaf()]).toEqual([0, 2047]);
     const message = filled(XMSS_MESSAGE_SIZE, 0xf2);
     expect(await loaded.sign(message, 1024)).toEqual(await key.sign(message, 1024));
 
