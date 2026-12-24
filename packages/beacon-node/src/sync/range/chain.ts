@@ -629,7 +629,8 @@ export class SyncChain {
           case DownloadByRangeErrorCode.INVALID_CHAIN_SEGMENT:
           case DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS:
           case DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED:
-          case DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS:
+          case DownloadByRangeErrorCode.TOO_MANY_SIGNATURES:
+          case DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT:
           case DataColumnSidecarErrorCode.INCORRECT_KZG_COMMITMENTS_COUNT:
           case DataColumnSidecarErrorCode.INCORRECT_KZG_PROOF_COUNT:
           case DataColumnSidecarErrorCode.INVALID_KZG_PROOF_BATCH:

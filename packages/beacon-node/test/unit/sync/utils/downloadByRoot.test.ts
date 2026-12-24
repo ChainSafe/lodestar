@@ -161,13 +161,13 @@ describe("downloadByRoot.ts", () => {
 
     it.each([
       {attesters: 1, signatures: 1, signed: true, code: null},
-      {attesters: 1, signatures: 2, signed: true, code: DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS},
+      {attesters: 1, signatures: 2, signed: true, code: DownloadByRootErrorCode.WRONG_SIGNATURE_COUNT},
       {attesters: 1, signatures: 2, signed: false, code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID},
       {
         attesters: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
         signatures: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
         signed: true,
-        code: DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS,
+        code: DownloadByRootErrorCode.TOO_MANY_SIGNATURES,
       },
     ])(
       "izar block with $attesters attesters and $signatures signatures, signed=$signed, code=$code",

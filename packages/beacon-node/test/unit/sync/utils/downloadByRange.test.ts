@@ -488,16 +488,16 @@ describe("izar signature counts", () => {
   });
 
   it.each([
-    {name: "one signature for each attester", attesters: 2, signatures: 2, accepted: true},
-    {name: "one signature short", attesters: 2, signatures: 1, accepted: false},
-    {name: "one signature extra", attesters: 2, signatures: 3, accepted: false},
+    {name: "one signature for each attester", attesters: 2, signatures: 2, code: null},
+    {name: "one signature short", attesters: 2, signatures: 1, code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT},
+    {name: "one signature extra", attesters: 2, signatures: 3, code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT},
     {
       name: "too many signatures",
       attesters: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
       signatures: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
-      accepted: false,
+      code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES,
     },
-  ])("block with $name, accepted=$accepted", ({attesters, signatures, accepted}) => {
+  ])("block with $name, code=$code", ({attesters, signatures, code}) => {
     const attestation = ssz.izar.Attestation.defaultValue();
     attestation.aggregationBits = BitArray.fromBoolArray(Array.from({length: attesters}, () => true));
     attestation.signature = Array.from({length: signatures}, () => ssz.izar.XMSSSignature.defaultValue());
@@ -505,12 +505,10 @@ describe("izar signature counts", () => {
     block.message.body.attestations = [attestation];
     const validate = () => validateBlockByRangeResponse(izarConfig, {startSlot: 0, count: 1, step: 1}, [block]);
 
-    if (accepted) {
+    if (code === null) {
       expect(validate().result).toHaveLength(1);
     } else {
-      expect(validate).toThrowError(
-        expect.objectContaining({type: {code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS, slot: 0}})
-      );
+      expect(validate).toThrowError(expect.objectContaining({type: {code, slot: 0}}));
     }
   });
 });

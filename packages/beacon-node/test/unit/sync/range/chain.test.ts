@@ -868,7 +868,8 @@ describe("sync / range / chain", () => {
 
   const invalidBlockErrors: DownloadByRangeErrorType[] = [
     {code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS, slot: 0, count: 2, limit: 1},
-    {code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS, slot: 0},
+    {code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES, slot: 0},
+    {code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT, slot: 0},
   ];
   const invalidBlockCases = [RangeSyncType.Finalized, RangeSyncType.Head].flatMap((syncType) =>
     invalidBlockErrors.map((error) => ({syncType, error}))

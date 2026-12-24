@@ -363,9 +363,17 @@ export async function fetchAndValidateBlock({
   // After the signature check for the same reason
   if (isForkPostIzar(fork)) {
     const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
-    if (!hasValidSignatureCounts(body) || !hasOneSignaturePerAttester(body)) {
+    if (!hasValidSignatureCounts(body)) {
       throw new DownloadByRootError({
-        code: DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS,
+        code: DownloadByRootErrorCode.TOO_MANY_SIGNATURES,
+        peer: prettyPrintPeerIdStr(peerIdStr),
+        slot,
+        blockRoot: blockRootHex,
+      });
+    }
+    if (!hasOneSignaturePerAttester(body)) {
+      throw new DownloadByRootError({
+        code: DownloadByRootErrorCode.WRONG_SIGNATURE_COUNT,
         peer: prettyPrintPeerIdStr(peerIdStr),
         slot,
         blockRoot: blockRootHex,
@@ -480,8 +488,10 @@ export enum DownloadByRootErrorCode {
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
   ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_ROOT_ERROR_ATTESTER_SLASHINGS_DISABLED",
-  /** Izar block carries too many signatures, or not one signature for each attester */
-  INVALID_SIGNATURE_COUNTS = "DOWNLOAD_BY_ROOT_ERROR_INVALID_SIGNATURE_COUNTS",
+  /** Block carries more attestation or attester slashing signatures than an Izar block can */
+  TOO_MANY_SIGNATURES = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_SIGNATURES",
+  /** An attestation or attester slashing of an Izar block does not have one signature for each attester */
+  WRONG_SIGNATURE_COUNT = "DOWNLOAD_BY_ROOT_ERROR_WRONG_SIGNATURE_COUNT",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_KZG_COMMITMENTS",
@@ -562,7 +572,7 @@ export type DownloadByRootErrorType =
       blockRoot: string;
     }
   | {
-      code: DownloadByRootErrorCode.INVALID_SIGNATURE_COUNTS;
+      code: DownloadByRootErrorCode.TOO_MANY_SIGNATURES | DownloadByRootErrorCode.WRONG_SIGNATURE_COUNT;
       peer: string;
       slot: Slot;
       blockRoot: string;

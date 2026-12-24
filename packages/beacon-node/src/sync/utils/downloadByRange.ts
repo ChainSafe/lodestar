@@ -735,8 +735,11 @@ export function validateBlockByRangeResponse(
     }
     if (isForkPostIzar(fork)) {
       const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
-      if (!hasValidSignatureCounts(body) || !hasOneSignaturePerAttester(body)) {
-        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS, slot});
+      if (!hasValidSignatureCounts(body)) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES, slot});
+      }
+      if (!hasOneSignaturePerAttester(body)) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT, slot});
       }
     }
     if (isForkPostDeneb(fork)) {
@@ -1076,8 +1079,10 @@ export enum DownloadByRangeErrorCode {
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
   ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHINGS_DISABLED",
-  /** Izar block carries too many signatures, or not one signature for each attester */
-  INVALID_SIGNATURE_COUNTS = "DOWNLOAD_BY_RANGE_ERROR_INVALID_SIGNATURE_COUNTS",
+  /** Block carries more attestation or attester slashing signatures than an Izar block can */
+  TOO_MANY_SIGNATURES = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_SIGNATURES",
+  /** An attestation or attester slashing of an Izar block does not have one signature for each attester */
+  WRONG_SIGNATURE_COUNT = "DOWNLOAD_BY_RANGE_ERROR_WRONG_SIGNATURE_COUNT",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1135,7 +1140,7 @@ export type DownloadByRangeErrorType =
       slot: number;
     }
   | {
-      code: DownloadByRangeErrorCode.INVALID_SIGNATURE_COUNTS;
+      code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES | DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT;
       slot: number;
     }
   | {
