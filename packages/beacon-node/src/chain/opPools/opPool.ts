@@ -1,4 +1,5 @@
 import {BeaconConfig} from "@lodestar/config";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   BLS_WITHDRAWAL_PREFIX,
   FAR_FUTURE_EPOCH,
@@ -10,6 +11,7 @@ import {
   MAX_BLS_TO_EXECUTION_CHANGES,
   MAX_PROPOSER_SLASHINGS,
   MAX_VOLUNTARY_EXITS,
+  XMSS_SIGNATURE_SIZE,
 } from "@lodestar/params";
 import {
   IBeaconStateView,
@@ -33,18 +35,21 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
+import {Logger, byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {SignedBLSToExecutionChangeVersioned} from "../../util/types.js";
 import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
+import {isIzarAttesterSlashing, verifyIzarAttesterSlashingSignatures} from "../validation/attesterSlashing.js";
+import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 import {
   attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
+  loadEntries,
   persistDiff,
 } from "./utils.js";
 
@@ -91,31 +96,40 @@ export class OpPool {
     return this.blsToExecutionChanges.size;
   }
 
-  async fromPersisted(db: IBeaconDb, state: IBeaconStateView, bls: IBlsVerifier, currentSlot: Slot): Promise<void> {
+  /** A persisted operation that cannot be restored is dropped, it must not prevent the node from starting */
+  async fromPersisted(
+    db: IBeaconDb,
+    state: IBeaconStateView,
+    bls: IBlsVerifier,
+    currentSlot: Slot,
+    pubkeyCache: PubkeyCache,
+    logger: Logger
+  ): Promise<void> {
     const [attesterSlashings, proposerSlashings, voluntaryExits, blsToExecutionChanges] = await Promise.all([
-      db.attesterSlashing.entries(),
-      db.proposerSlashing.values(),
-      db.voluntaryExit.values(),
-      db.blsToExecutionChange.values(),
+      loadEntries(db.attesterSlashing, logger),
+      loadEntries(db.proposerSlashing, logger),
+      loadEntries(db.voluntaryExit, logger),
+      loadEntries(db.blsToExecutionChange, logger),
     ]);
 
     // Persisted operations have no verification context. Rebuild it before they can enter the pool.
     // The startup anchor may precede a fork whose slashings are already persisted.
-    for (const {key, value: attesterSlashing} of attesterSlashings) {
+    for (const {key, value} of attesterSlashings) {
+      const attesterSlashing = value as AttesterSlashing;
       try {
         assertValidAttesterSlashing(this.config, currentSlot, state.validatorCount, attesterSlashing, false);
-      } catch {
-        continue;
+        const verifiedDomains = getAttesterSlashingSignatureDomains(this.config, currentSlot, attesterSlashing);
+        const isValid = isIzarAttesterSlashing(value)
+          ? await verifyIzarAttesterSlashingSignatures(pubkeyCache, state, value, verifiedDomains)
+          : await bls.verifySignatureSets(getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing));
+        if (isValid) {
+          this.insertAttesterSlashing(ForkName.electra, attesterSlashing, verifiedDomains, key);
+        }
+      } catch (e) {
+        logger.debug("Dropped persisted attester slashing", {root: toRootHex(key)}, e as Error);
       }
-      const verifiedDomains = getAttesterSlashingSignatureDomains(this.config, currentSlot, attesterSlashing);
-      if (
-        !(await bls.verifySignatureSets(getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing)))
-      ) {
-        continue;
-      }
-      this.insertAttesterSlashing(ForkName.electra, attesterSlashing, verifiedDomains, key);
     }
-    for (const proposerSlashing of proposerSlashings) {
+    for (const {value: proposerSlashing} of proposerSlashings) {
       const header1 = proposerSlashing.signedHeader1.message;
       const header2 = proposerSlashing.signedHeader2.message;
       // Startup may restore a state from before activation. Current slashability is checked
@@ -128,18 +142,27 @@ export class OpPool {
       ) {
         continue;
       }
-      const verifiedDomain = getProposerSlashingSignatureDomain(this.config, currentSlot, proposerSlashing);
-      if (
-        !(await bls.verifySignatureSets(getProposerSlashingSignatureSets(this.config, currentSlot, proposerSlashing)))
-      ) {
-        continue;
+      try {
+        const verifiedDomain = getProposerSlashingSignatureDomain(this.config, currentSlot, proposerSlashing);
+        const signatureSets = getProposerSlashingSignatureSets(this.config, currentSlot, proposerSlashing);
+        const isValid =
+          proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE
+            ? await verifyXmssSignatureSets(
+                pubkeyCache,
+                signatureSets.map((set) => toStateXmssSignatureSet(state, set))
+              )
+            : await bls.verifySignatureSets(signatureSets);
+        if (isValid) {
+          this.insertProposerSlashing(proposerSlashing, verifiedDomain);
+        }
+      } catch (e) {
+        logger.debug("Dropped persisted proposer slashing", {proposerIndex: header1.proposerIndex}, e as Error);
       }
-      this.insertProposerSlashing(proposerSlashing, verifiedDomain);
     }
-    for (const voluntaryExit of voluntaryExits) {
+    for (const {value: voluntaryExit} of voluntaryExits) {
       this.insertVoluntaryExit(voluntaryExit);
     }
-    for (const item of blsToExecutionChanges) {
+    for (const {value: item} of blsToExecutionChanges) {
       this.insertBlsToExecutionChange(item.data, item.preCapella);
     }
   }
@@ -152,7 +175,9 @@ export class OpPool {
           key: fromHex(key),
           value: value.attesterSlashing,
         })),
-        toHex
+        toHex,
+        // A slashing that was dropped when it was loaded can be received again and has the same key as its bad entry
+        {updateExisting: true}
       ),
       persistDiff(
         db.proposerSlashing,
