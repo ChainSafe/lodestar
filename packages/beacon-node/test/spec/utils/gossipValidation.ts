@@ -52,7 +52,11 @@ import {
 import {AggregatorTracker} from "../../../src/network/processor/aggregatorTracker.js";
 import {getGossipHandlers} from "../../../src/network/processor/gossipHandlers.js";
 import {nextEventLoop} from "../../../src/util/eventLoop.js";
-import {getBeaconAttestationGossipIndex, getSlotFromBeaconAttestationSerialized} from "../../../src/util/sszBytes.js";
+import {
+  getBeaconAttestationGossipIndex,
+  getSlotFromBeaconAttestationSerialized,
+  getSlotFromSignedBeaconBlockSerialized,
+} from "../../../src/util/sszBytes.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
 import {loadSpecTestConfig} from "./loadSpecTestConfig.js";
 import {createBeaconStateViewForTest} from "./stateTransition.js";
@@ -355,6 +359,7 @@ export async function runGossipValidationTest(
       let error: unknown;
       try {
         await sendMessage(
+          chain,
           gossipHandlers,
           {
             type: getMessageTopic(topic, message),
@@ -382,6 +387,7 @@ export async function runGossipValidationTest(
 }
 
 async function sendMessage(
+  chain: BeaconChain,
   gossipHandlers: GossipHandlers,
   topic: GossipTopic,
   serializedData: Uint8Array
@@ -401,7 +407,17 @@ async function sendMessage(
     const [error] = await (gossipHandlers[topic.type] as BatchGossipHandlerFn)([param]);
     if (error) throw error;
   } else {
-    await (gossipHandlers[topic.type] as GossipHandlerFn)(param);
+    const handled = (gossipHandlers[topic.type] as GossipHandlerFn)(param);
+    if (topic.type === GossipType.beacon_block) {
+      // The handler has checked the time of the block. If the block is slightly early, it now waits for the slot of the
+      // block, which never starts unless the date moves on.
+      const slot = getSlotFromSignedBeaconBlockSerialized(serializedData) ?? 0;
+      const msUntilSlot = -chain.clock.msFromSlot(slot);
+      if (msUntilSlot > 0 && msUntilSlot <= chain.config.MAXIMUM_GOSSIP_CLOCK_DISPARITY) {
+        setTime(chain, Date.now() + msUntilSlot);
+      }
+    }
+    await handled;
   }
 
   // The handler adds the message to the pools after it has returned the verdict
