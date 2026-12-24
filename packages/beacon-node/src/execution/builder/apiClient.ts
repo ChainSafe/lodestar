@@ -17,10 +17,10 @@ import {IClock} from "../../util/clock.js";
 import {BidStreamContext, BuilderBidStreams} from "./bidStreams.js";
 
 /**
- * Additional duration to account for potential event loop lag which causes
- * builder bids to be rejected even though the response was sent in time.
+ * Allows for network and event loop lag past the advertised deadline while bounding how long
+ * an unresponsive builder delays bid selection
  */
-export const BUILDER_BID_LAG_BUFFER_MS = 250;
+export const BUILDER_BID_LAG_BUFFER_MS = 50;
 
 /**
  * Default duration given to a builder to provide a `SignedExecutionPayloadBid` before the deadline
