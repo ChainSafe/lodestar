@@ -88,7 +88,7 @@ export type RangeSyncOpts = {
  * ### Head Chain Sync
  *
  * If no Finalized Chain Sync is active, and the peer's STATUS head is beyond
- * `SLOT_IMPORT_TOLERANCE`, then we'll form a chain starting from the finalized epoch, or our
+ * `SLOT_IMPORT_TOLERANCE`, then we'll form a chain starting from the peer's finalized epoch, or our
  * anchor's epoch if the anchor is not finalized, and sync up to their head.
  * - More than one head chain can sync in parallel
  * - If there are many head chains the ones with more peers take priority
