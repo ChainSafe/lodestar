@@ -10,6 +10,7 @@ import {
   MAX_BLS_TO_EXECUTION_CHANGES,
   MAX_PROPOSER_SLASHINGS,
   MAX_VOLUNTARY_EXITS,
+  XMSS_SIGNATURE_SIZE,
 } from "@lodestar/params";
 import {
   IBeaconStateView,
@@ -274,6 +275,7 @@ export class OpPool {
     for (const [key, {proposerSlashing, verifiedDomain}] of this.proposerSlashings) {
       // A fork can change the required domain even for verified slashings, including those with future-slot headers.
       if (
+        !isProposerSlashingSignatureIncludable(stateFork, proposerSlashing) ||
         !byteArrayEquals(verifiedDomain, getProposerSlashingSignatureDomain(this.config, state.slot, proposerSlashing))
       ) {
         this.proposerSlashings.delete(key);
@@ -443,13 +445,18 @@ export class OpPool {
   }
 
   /**
-   * Prune proposer slashings for validators which are exited in the finalized epoch.
+   * Prune proposer slashings for validators which are exited in the finalized epoch, and those the fork of the head
+   * state can no longer include.
    */
   private pruneProposerSlashings(headState: IBeaconStateView): void {
     const finalizedEpoch = headState.finalizedCheckpoint.epoch;
+    const headFork = this.config.getForkSeq(headState.slot);
     for (const [key, {proposerSlashing}] of this.proposerSlashings.entries()) {
       const index = proposerSlashing.signedHeader1.message.proposerIndex;
-      if (headState.getValidator(index).exitEpoch <= finalizedEpoch) {
+      if (
+        !isProposerSlashingSignatureIncludable(headFork, proposerSlashing) ||
+        headState.getValidator(index).exitEpoch <= finalizedEpoch
+      ) {
         this.proposerSlashings.delete(key);
       }
     }
@@ -506,6 +513,14 @@ export class OpPool {
       }
     }
   }
+}
+
+/**
+ * [Modified in PQ:EIP8530] Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature
+ * domain is not enough, it does not change at the upgrade for headers from before it.
+ */
+function isProposerSlashingSignatureIncludable(stateFork: ForkSeq, proposerSlashing: phase0.ProposerSlashing): boolean {
+  return stateFork < ForkSeq.izar || proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
 }
 
 /**
