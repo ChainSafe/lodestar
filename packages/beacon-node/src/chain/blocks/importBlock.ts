@@ -25,11 +25,13 @@ import {
   getBeaconCommittees,
   isStatePostAltair,
   isStatePostBellatrix,
+  isStatePostGloas,
 } from "@lodestar/state-transition";
 import {
   Attestation,
   BeaconBlock,
   Epoch,
+  ValidatorIndex,
   altair,
   capella,
   electra,
@@ -292,17 +294,13 @@ export async function importBlock(
 
   // 4.5. Import payload attestations to fork choice (Gloas)
   //
-  if (isGloasBeaconBlock(block.message)) {
+  if (isGloasBeaconBlock(block.message) && isStatePostGloas(postState)) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
-        // Extract PTC indices from aggregation bits
-        const ptcIndices: number[] = [];
-        for (let i = 0; i < payloadAttestation.aggregationBits.bitLen; i++) {
-          if (payloadAttestation.aggregationBits.get(i)) {
-            ptcIndices.push(i);
-          }
-        }
-
+        const ptcIndices = getAttesterPtcSeats(
+          postState.getPayloadTimelinessCommittee(payloadAttestation.data.slot),
+          payloadAttestation.aggregationBits
+        );
         if (ptcIndices.length > 0) {
           this.forkChoice.notifyPtcMessages(
             toRootHex(payloadAttestation.data.beaconBlockRoot),
@@ -675,4 +673,21 @@ export function addAttestationPostElectra(
       );
     }
   }
+}
+
+/** Spec `notify_ptc_messages`: every seat in `ptc` held by a validator with at least one set bit. */
+export function getAttesterPtcSeats(ptc: Uint32Array, aggregationBits: BitArray): number[] {
+  const attesters = new Set<ValidatorIndex>();
+  for (let i = 0; i < ptc.length; i++) {
+    if (aggregationBits.get(i)) {
+      attesters.add(ptc[i]);
+    }
+  }
+  const seats: number[] = [];
+  for (let i = 0; i < ptc.length; i++) {
+    if (attesters.has(ptc[i])) {
+      seats.push(i);
+    }
+  }
+  return seats;
 }

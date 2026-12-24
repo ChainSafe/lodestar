@@ -1,4 +1,5 @@
 import {describe, expect, it, vi} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ExecutionStatus, ForkChoiceError, ForkChoiceErrorCode, InvalidBlockCode} from "@lodestar/fork-choice";
@@ -8,7 +9,7 @@ import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
-import {importBlock} from "../../../../src/chain/blocks/importBlock.js";
+import {getAttesterPtcSeats, importBlock} from "../../../../src/chain/blocks/importBlock.js";
 import {FullyVerifiedBlock} from "../../../../src/chain/blocks/types.js";
 import type {BeaconChain} from "../../../../src/chain/chain.js";
 import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
@@ -103,5 +104,21 @@ describe("chain / blocks / importBlock", () => {
     });
 
     await expect(importGloasBlock(error)).rejects.toBe(error);
+  });
+
+  describe("getAttesterPtcSeats", () => {
+    const ptc = Uint32Array.from([10, 20, 10, 30]);
+
+    it("returns every seat of a validator with one set bit", () => {
+      expect(getAttesterPtcSeats(ptc, BitArray.fromBoolArray([true, false, false, false]))).toEqual([0, 2]);
+    });
+
+    it("returns all seats when every bit is set", () => {
+      expect(getAttesterPtcSeats(ptc, BitArray.fromBoolArray([true, true, true, true]))).toEqual([0, 1, 2, 3]);
+    });
+
+    it("returns no seats when no bit is set", () => {
+      expect(getAttesterPtcSeats(ptc, BitArray.fromBitLen(4))).toEqual([]);
+    });
   });
 });
