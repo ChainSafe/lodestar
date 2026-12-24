@@ -49,6 +49,10 @@ describe("gossip block validation", () => {
     },
     Buffer.alloc(32, 0xaa)
   );
+  const izarConfig = createBeaconConfig(
+    {...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+    Buffer.alloc(32, 0xaa)
+  );
 
   function setupChain(chainConfig = config, genesisTime = 0): void {
     chain = getMockedBeaconChain({config: chainConfig, genesisTime});
@@ -96,10 +100,6 @@ describe("gossip block validation", () => {
   });
 
   describe("signature counts of an Izar block", () => {
-    const izarConfig = createBeaconConfig(
-      {...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
-      Buffer.alloc(32, 0xaa)
-    );
     const xmssSignature = ssz.izar.XMSSSignature.defaultValue();
 
     /** A block with an attestation of 2 attesters and an attester slashing of 1 and 3 attesters */
@@ -299,6 +299,33 @@ describe("gossip block validation", () => {
         BlockErrorCode.PROPOSAL_SIGNATURE_INVALID
       );
       expect(verifySignature).not.toHaveBeenCalled();
+    });
+
+    it("ignores an Izar block whose root is known with another signature", async () => {
+      setupChain(izarConfig);
+      const signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      signedBlock.message.proposerIndex = proposerIndex;
+      const blockRoot = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(signedBlock.message));
+      chain.seenBlockProposers.observeBlockRoot(
+        clockSlot,
+        proposerIndex,
+        blockRoot,
+        signedBlockToSignedHeader(izarConfig, signedBlock)
+      );
+      chain.seenBlockProposers.add(clockSlot, proposerIndex, blockRoot);
+
+      const conflictingBlock = ssz.izar.SignedBeaconBlock.clone(signedBlock);
+      conflictingBlock.message.stateRoot = Buffer.alloc(32, 1);
+      const conflictingBlockRoot = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(conflictingBlock.message));
+      const conflictingHeader = signedBlockToSignedHeader(izarConfig, conflictingBlock);
+      conflictingHeader.signature = Buffer.alloc(conflictingBlock.signature.length, 1);
+      chain.seenBlockProposers.observeBlockRoot(clockSlot, proposerIndex, conflictingBlockRoot, conflictingHeader);
+
+      await expect(validateGossipBlock(izarConfig, chain, conflictingBlock, ForkName.izar)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: BlockErrorCode.REPEAT_PROPOSAL},
+      });
     });
 
     it("skips proposer signature verification of a block whose root is known with the same signature", async () => {
