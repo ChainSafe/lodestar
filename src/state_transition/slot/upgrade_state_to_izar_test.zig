@@ -10,7 +10,8 @@ const Node = @import("persistent_merkle_tree").Node;
 const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
 const PubkeyCache = @import("../cache/pubkey_cache.zig").PubkeyCache;
 const getConfig = @import("../test_utils/generate_state.zig").getConfig;
-const interopPubkeysCached = @import("../test_utils/interop_pubkeys.zig").interopPubkeysCached;
+const interop = @import("../test_utils/interop_pubkeys.zig");
+const interopPubkeysCached = interop.interopPubkeysCached;
 const processSlots = @import("../state_transition.zig").processSlots;
 const calculateShufflingDecisionRoot = @import("../utils/epoch_shuffling.zig").calculateShufflingDecisionRoot;
 const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
@@ -713,10 +714,15 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     var signature: [96]u8 = @splat(0);
     signature[0..40].* = new_pq_data[40..80].*;
     const credentials = [_]u8{ c.COMPOUNDING_WITHDRAWAL_PREFIX, 64, 0 } ++ @as([29]u8, @splat(0x55));
-    const pubkeys = [_][48]u8{ izar.padXmssPubkey(new_pq_data[0..40]), unknown_bls_pubkey, unknown_bls_pubkey, izar.padXmssPubkey(new_pq_data[0..40]) };
+    var pubkeys: [validator_count + 1][48]u8 = undefined;
+    try interopPubkeysCached(pubkeys.len, &pubkeys);
+    const new_bls_pubkey = pubkeys[validator_count];
+    var legacy_deposit = try interop.interopPendingDepositWithCredentials(fixture.config.chain.GENESIS_FORK_VERSION, &new_bls_pubkey, &credentials, 40 * eth, validator_count);
+    legacy_deposit.slot = finalized_slot;
+    const xmss_deposit: ct.electra.PendingDeposit.Type = .{ .pubkey = izar.padXmssPubkey(new_pq_data[0..40]), .withdrawal_credentials = credentials, .amount = 40 * eth, .signature = signature, .slot = finalized_slot };
     var pending_deposits = try state.pendingDeposits();
-    for (pubkeys) |pubkey| {
-        try pending_deposits.pushValue(&.{ .pubkey = pubkey, .withdrawal_credentials = credentials, .amount = 40 * eth, .signature = signature, .slot = finalized_slot });
+    for ([_]*const ct.electra.PendingDeposit.Type{ &xmss_deposit, &legacy_deposit, &legacy_deposit, &xmss_deposit }) |deposit| {
+        try pending_deposits.pushValue(deposit);
     }
 
     const next_slot = upgrade_slot + preset.SLOTS_PER_EPOCH;
@@ -738,8 +744,8 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, created.exit_epoch);
 
     const refunded = validators[validator_count + 1];
-    try std.testing.expectEqualSlices(u8, &izar.computeDepositPubkey(&unknown_bls_pubkey, &credentials), &refunded.pubkey);
-    try std.testing.expectEqualSlices(u8, &izar.computeLegacyVrfRoot(&unknown_bls_pubkey), &refunded.vrf_root);
+    try std.testing.expectEqualSlices(u8, &izar.computeLegacyXmssPubkey(&new_bls_pubkey), &refunded.pubkey);
+    try std.testing.expectEqualSlices(u8, &izar.computeLegacyVrfRoot(&new_bls_pubkey), &refunded.vrf_root);
     try std.testing.expectEqual(upgrade_epoch, refunded.exit_epoch);
     try std.testing.expectEqual(upgrade_epoch + fixture.config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY, refunded.withdrawable_epoch);
     // The second deposit waits until the validator of the first is withdrawable
@@ -748,6 +754,46 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     try std.testing.expectEqual(1, try postponed.length());
 
     try processSlots(fixture.allocator, io, fixture.cached, next_slot + preset.SLOTS_PER_EPOCH, null, null);
+}
+
+test "Izar adds no validator for a legacy deposit with an invalid signature, so a later deposit for its key adds it" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    const finalized_checkpoint: ct.phase0.Checkpoint.Type = .{ .epoch = upgrade_epoch - 1, .root = @splat(0x22) };
+    var state = fixture.cached.state.castToFork(.izar);
+    try state.inner.setValue("finalized_checkpoint", &finalized_checkpoint);
+
+    var pubkeys: [validator_count + 1][48]u8 = undefined;
+    try interopPubkeysCached(pubkeys.len, &pubkeys);
+    const new_bls_pubkey = pubkeys[validator_count];
+    const genesis_fork_version = fixture.config.chain.GENESIS_FORK_VERSION;
+    const other_credentials = [_]u8{c.ETH1_ADDRESS_WITHDRAWAL_PREFIX} ++ @as([31]u8, @splat(0x66));
+    const credentials = [_]u8{c.ETH1_ADDRESS_WITHDRAWAL_PREFIX} ++ @as([31]u8, @splat(0x55));
+    var invalid = try interop.interopPendingDepositWithCredentials(genesis_fork_version, &new_bls_pubkey, &other_credentials, eth, 0);
+    var valid = try interop.interopPendingDepositWithCredentials(genesis_fork_version, &new_bls_pubkey, &credentials, 32 * eth, validator_count);
+    invalid.slot = finalized_slot;
+    valid.slot = finalized_slot;
+    var pending_deposits = try state.pendingDeposits();
+    for ([_]*const ct.electra.PendingDeposit.Type{ &invalid, &valid, &valid }) |deposit| {
+        try pending_deposits.pushValue(deposit);
+    }
+
+    try processSlots(fixture.allocator, io, fixture.cached, upgrade_slot + preset.SLOTS_PER_EPOCH, null, null);
+    state = fixture.cached.state.castToFork(.izar);
+    try std.testing.expectEqual(validator_count + 1, try state.validatorsCount());
+    var validators = try state.validators();
+    var created: ct.izar.Validator.Type = undefined;
+    try validators.getValue(validator_count, &created);
+    try std.testing.expectEqualSlices(u8, &izar.computeLegacyXmssPubkey(&new_bls_pubkey), &created.pubkey);
+    try std.testing.expectEqualSlices(u8, credentials[12..32], &created.execution_address);
+    try std.testing.expectEqual(upgrade_epoch, created.exit_epoch);
+    var balances = try state.balances();
+    try std.testing.expectEqual(32 * eth, try balances.get(validator_count));
+    // The last deposit waits until the validator is withdrawable
+    var postponed = try state.pendingDeposits();
+    try std.testing.expectEqual(1, try postponed.length());
 }
 
 test "Izar upgrade computes the duties of the upgrade epoch and the next for the validators that are left" {

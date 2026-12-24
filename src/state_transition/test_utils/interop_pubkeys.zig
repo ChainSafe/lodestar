@@ -41,9 +41,20 @@ pub fn interopPendingDeposit(
     amount: u64,
     signer_index: usize,
 ) !types.electra.PendingDeposit.Type {
+    return interopPendingDepositWithCredentials(genesis_fork_version, pubkey, &@splat(0), amount, signer_index);
+}
+
+/// `interopPendingDeposit` with `withdrawal_credentials`
+pub fn interopPendingDepositWithCredentials(
+    genesis_fork_version: types.primitive.Version.Type,
+    pubkey: *const BLSPubkey,
+    withdrawal_credentials: *const [32]u8,
+    amount: u64,
+    signer_index: usize,
+) !types.electra.PendingDeposit.Type {
     const message = types.phase0.DepositMessage.Type{
         .pubkey = pubkey.*,
-        .withdrawal_credentials = @as([32]u8, @splat(0)),
+        .withdrawal_credentials = withdrawal_credentials.*,
         .amount = amount,
     };
     var domain: types.primitive.Domain.Type = undefined;

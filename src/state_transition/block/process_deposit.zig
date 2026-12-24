@@ -228,7 +228,7 @@ pub fn addIzarValidatorToRegistry(
     const max_effective_balance = if (isSweepThresholdInRange(requested_threshold)) requested_threshold else preset.MAX_EFFECTIVE_BALANCE_IZAR;
     var validator: types.izar.Validator.Type = .{
         .version = 0,
-        .pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials),
+        .pubkey = izar.computeDepositPubkey(&deposit.pubkey),
         .vrf_root = izar.computeDepositVrfRoot(&deposit.pubkey, &deposit.signature),
         .execution_address = deposit.withdrawal_credentials[12..32].*,
         .max_effective_balance = max_effective_balance,
