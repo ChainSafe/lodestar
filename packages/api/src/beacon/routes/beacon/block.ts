@@ -316,7 +316,16 @@ function getBlockHeaderCodecs(config: ChainForkConfig): {
     headers: {
       toJson: (data) => data.map(toJson),
       fromJson: (data) => (data as unknown[]).map(fromJson),
-      serialize: (data) => Buffer.concat(data.map(serialize)),
+      serialize: (data) => {
+        const chunks = data.map(serialize);
+        const bytes = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return bytes;
+      },
       deserialize: (data) => {
         const headers: BlockHeaderResponse[] = [];
         while (data.length > 0) {
