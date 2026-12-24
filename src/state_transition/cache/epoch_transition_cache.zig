@@ -34,6 +34,7 @@ const MIN_ACTIVATION_BALANCE = preset.MIN_ACTIVATION_BALANCE;
 
 const computeBaseRewardPerIncrement = @import("../utils/sync_committee.zig").computeBaseRewardPerIncrement;
 const processPendingAttestations = @import("../epoch/process_pending_attestations.zig").processPendingAttestations;
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 const Node = @import("persistent_merkle_tree").Node;
 const vfc = @import("./validator_flat_cache.zig");
 const validator_chunks = @import("../utils/validator_chunks.zig");
@@ -788,7 +789,7 @@ pub const EpochTransitionCache = struct {
             unslashed_stakes = scan_unslashed_stakes;
         }
 
-        if (fork_seq.gte(.altair)) {
+        if (hasTargetUnslashedBalances(fork_seq)) {
             if (epoch_cache.current_target_unslashed_balance_increments != unslashed_stakes.curr_target) {
                 try metrics.state_transition.progressive_balances_mismatches.incr(.{ .target = .current });
                 epoch_cache.current_target_unslashed_balance_increments = unslashed_stakes.curr_target;

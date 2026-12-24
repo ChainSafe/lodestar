@@ -81,8 +81,8 @@ pub fn computeUnrealizedCheckpoints(allocator: std.mem.Allocator, io: std.Io, ca
     var previous_epoch_target_balance = @max(epoch_cache.previous_target_unslashed_balance_increments, 1);
     var current_epoch_target_balance = @max(epoch_cache.current_target_unslashed_balance_increments, 1);
 
-    // [Modified in PQ:EIP8558] Epoch processing justifies on the core only (`IzarEpochData`), while the
-    // progressive balances count the whole attesting set, orbit included. Weigh the same balances here.
+    // [Modified in PQ:EIP8558] Epoch processing justifies on the core only (`IzarEpochData`), and the epoch
+    // cache keeps no progressive balances. Weigh the same balances here.
     if (cached_state.state.forkSeq() == .izar) {
         const balances = try computeIzarCoreBalances(allocator, cached_state, cached_state.state.castToFork(.izar), current_epoch);
         total_active_balance = balances.current_core;

@@ -9,6 +9,7 @@ const preset = @import("preset").preset;
 const c = @import("constants");
 const ForkTypes = @import("fork_types").ForkTypes;
 const validator_chunks = @import("../utils/validator_chunks.zig");
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 
 /// Same to https://github.com/ethereum/eth2.0-specs/blob/v1.1.0-alpha.5/specs/altair/beacon-chain.md#has_flag
 const TIMELY_TARGET = 1 << c.TIMELY_TARGET_FLAG_INDEX;
@@ -116,7 +117,7 @@ pub fn processEffectiveBalanceUpdates(
     };
     var previous_epoch_participation: *ForkTypes(if (fork.gte(.altair)) fork else .altair).BeaconState.getFieldType("previous_epoch_participation").TreeView = undefined;
     var current_epoch_participation: *ForkTypes(if (fork.gte(.altair)) fork else .altair).BeaconState.getFieldType("current_epoch_participation").TreeView = undefined;
-    if (comptime fork.gte(.altair)) {
+    if (comptime hasTargetUnslashedBalances(fork)) {
         previous_epoch_participation = try state.previousEpochParticipation();
         current_epoch_participation = try state.currentEpochParticipation();
     }
@@ -151,7 +152,7 @@ pub fn processEffectiveBalanceUpdates(
 
             // TODO: describe issue. Compute progressive target balances
             // Must update target balances for consistency, see comments below
-            if (comptime fork.gte(.altair)) {
+            if (comptime hasTargetUnslashedBalances(fork)) {
                 const slashed = try validator.get("slashed");
                 if (!slashed) {
                     if ((try previous_epoch_participation.get(i)) & TIMELY_TARGET == TIMELY_TARGET) {
