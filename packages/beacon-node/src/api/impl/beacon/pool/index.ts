@@ -5,12 +5,13 @@ import {
   ForkPostIzar,
   ForkPreElectra,
   SYNC_COMMITTEE_SUBNET_SIZE,
+  XMSS_SIGNATURE_SIZE,
   isForkPostElectra,
   isForkPostGloas,
   isForkPostIzar,
 } from "@lodestar/params";
 import {isStatePostAltair} from "@lodestar/state-transition";
-import {Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
+import {AttesterSlashing, Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
   AttestationError,
@@ -72,11 +73,21 @@ export function getBeaconPoolApi({
 
     async getPoolAttesterSlashingsV2() {
       const fork = chain.config.getForkName(chain.clock.currentSlot);
-      return {data: chain.opPool.getAllAttesterSlashings(), meta: {version: fork}};
+      const isPostIzar = isForkPostIzar(fork);
+      // Slashings with BLS signatures can still be in the pool after the upgrade to Izar
+      const attesterSlashings = chain.opPool
+        .getAllAttesterSlashings()
+        .filter(({attestation1}) => Array.isArray(attestation1.signature) === isPostIzar);
+      return {data: attesterSlashings, meta: {version: fork}};
     },
 
     async getPoolProposerSlashings() {
-      return {data: chain.opPool.getAllProposerSlashings()};
+      const isPostIzar = isForkPostIzar(chain.config.getForkName(chain.clock.currentSlot));
+      // Slashings with BLS signatures can still be in the pool after the upgrade to Izar
+      const proposerSlashings = chain.opPool
+        .getAllProposerSlashings()
+        .filter(({signedHeader1}) => (signedHeader1.signature.length === XMSS_SIGNATURE_SIZE) === isPostIzar);
+      return {data: proposerSlashings};
     },
 
     async getPoolVoluntaryExits() {
@@ -219,7 +230,8 @@ export function getBeaconPoolApi({
     async submitPoolAttesterSlashingsV2({attesterSlashing}) {
       const verifiedDomains = await validateApiAttesterSlashing(chain, attesterSlashing);
       const fork = chain.config.getForkName(Number(attesterSlashing.attestation1.data.slot));
-      chain.opPool.insertAttesterSlashing(fork, attesterSlashing, verifiedDomains);
+      // Only the attesting indices and the data are read until the slashing is included in a block
+      chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verifiedDomains);
       try {
         chain.forkChoice.onAttesterSlashing(attesterSlashing);
       } catch (e) {
