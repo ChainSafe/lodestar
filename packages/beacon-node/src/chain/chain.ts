@@ -2434,9 +2434,6 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async getBlockRewards(block: BeaconBlock<ForkAll> | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
-    if (isForkPostIzar(this.config.getForkName(block.slot))) {
-      throw Error("Block rewards are not computed for Izar blocks");
-    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {

@@ -332,7 +332,7 @@ describe("Izar block with pooled slashings", () => {
     }
 
     /** Builds and signs the block of `body` and runs the state transition with every check */
-    async function applyBlock(body: izar.BeaconBlockBody): Promise<IBeaconStateView> {
+    async function applyBlock(body: izar.BeaconBlockBody): Promise<{block: izar.BeaconBlock; post: IBeaconStateView}> {
       const parentRoot = ssz.phase0.BeaconBlockHeader.hashTreeRoot(state.latestBlockHeader);
       const bid = body.signedExecutionPayloadBid.message;
       bid.slot = blockSlot;
@@ -351,7 +351,7 @@ describe("Izar block with pooled slashings", () => {
         computeSigningRoot(ssz.izar.BeaconBlock, block.message, domain),
         leaves.block
       );
-      return state.stateTransition(
+      const post = state.stateTransition(
         {block},
         {
           executionPayloadStatus: ExecutionPayloadStatus.valid,
@@ -363,6 +363,7 @@ describe("Izar block with pooled slashings", () => {
         },
         {}
       );
+      return {block: block.message, post};
     }
 
     return {chain, state, addAttestations, addProposerSlashing, addAttesterSlashing, produceBody, applyBlock};
@@ -394,11 +395,33 @@ describe("Izar block with pooled slashings", () => {
       MAX_ATTESTATION_SIGNATURES_PER_BLOCK - MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
     );
 
-    const post = await applyBlock(body);
+    const {post} = await applyBlock(body);
     const slashed = range(0, validatorCount).filter((index) => post.getValidator(index).slashed);
     expect(slashed).toEqual(range(0, maxIndices + 1));
 
     chain.opts.disableProposerSlashings = true;
     expect((await produceBody()).proposerSlashings).toHaveLength(0);
+  }, 60_000);
+
+  it("computes the rewards of the block", async () => {
+    const {state, addAttestations, addProposerSlashing, produceBody, applyBlock} = await getFixture();
+    await addAttestations(blockSlot - 1);
+    await addProposerSlashing(3);
+    const {block, post} = await applyBlock(await produceBody());
+
+    const chain = {config, regen: {getPreStateSync: () => state, getStateSync: () => null}} as unknown as BeaconChain;
+    const rewards = await BeaconChain.prototype.getBlockRewards.call(chain, block);
+
+    expect(rewards.attestations).toBeGreaterThan(0);
+    expect(rewards.proposerSlashings).toBeGreaterThan(0);
+    expect(rewards).toEqual({
+      proposerIndex: block.proposerIndex,
+      total: post.getBalance(block.proposerIndex) - state.getBalance(block.proposerIndex),
+      attestations: rewards.attestations,
+      syncAggregate: 0,
+      proposerSlashings: rewards.proposerSlashings,
+      attesterSlashings: 0,
+    });
+    expect(rewards.total).toBe(rewards.attestations + rewards.proposerSlashings);
   }, 60_000);
 });
