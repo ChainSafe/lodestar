@@ -112,7 +112,11 @@ export const forkChoiceTestRunner =
           logger: executionEngineLogger,
         });
 
-        const beaconConfig = createBeaconConfig(config, anchorState.genesisValidatorsRoot);
+        const beaconConfig = createBeaconConfig(
+          // The spec activates EIP-8560 at Gloas
+          {...config, ATTESTER_SLASHINGS_DISABLED_EPOCH: config.GLOAS_FORK_EPOCH},
+          anchorState.genesisValidatorsRoot
+        );
         pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
         const cachedState = createCachedBeaconState(
           anchorState,

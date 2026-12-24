@@ -32,7 +32,12 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
   });
 
   it("checks even later Gloas blocks of a segment for attester slashings before BLS verification", async () => {
-    const config = createChainForkConfig({...configDef, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+    const config = createChainForkConfig({
+      ...configDef,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
+    });
     const chain = getMockedBeaconChain({config});
     chain.opts.rejectAttesterSlashings = true;
     const blocks = [1, 2].map((slot) => {

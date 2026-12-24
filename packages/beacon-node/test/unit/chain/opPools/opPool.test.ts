@@ -57,6 +57,7 @@ const forkTransitions = [
         ELECTRA_FORK_EPOCH: 0,
         FULU_FORK_EPOCH: 0,
         GLOAS_FORK_EPOCH: 1,
+        ATTESTER_SLASHINGS_DISABLED_EPOCH: 1,
       },
       Buffer.alloc(32)
     ),
@@ -325,7 +326,26 @@ describe("attester slashings in block production", () => {
     expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual(included ? [slashing] : []);
   });
 
-  it("disables them from Gloas until Izar", () => {
+  it("disables them from ATTESTER_SLASHINGS_DISABLED_EPOCH until Izar", () => {
+    const forkConfig = createChainForkConfig({
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 1,
+      FULU_FORK_EPOCH: 2,
+      GLOAS_FORK_EPOCH: 3,
+      HEZE_FORK_EPOCH: 4,
+      IZAR_FORK_EPOCH: 5,
+    });
+    const disabled = [0, 1, 2, 3, 4, 5].map((epoch) =>
+      attesterSlashingsDisabledAtSlot(forkConfig, epoch * SLOTS_PER_EPOCH)
+    );
+    expect(disabled).toEqual([false, true, true, true, true, false]);
+  });
+
+  it("does not disable them at Gloas without ATTESTER_SLASHINGS_DISABLED_EPOCH", () => {
     const forkConfig = createChainForkConfig({
       ALTAIR_FORK_EPOCH: 0,
       BELLATRIX_FORK_EPOCH: 0,
@@ -333,12 +353,9 @@ describe("attester slashings in block production", () => {
       DENEB_FORK_EPOCH: 0,
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: 0,
-      GLOAS_FORK_EPOCH: 1,
-      HEZE_FORK_EPOCH: 2,
-      IZAR_FORK_EPOCH: 3,
+      GLOAS_FORK_EPOCH: 0,
     });
-    const disabled = [0, 1, 2, 3].map((epoch) => attesterSlashingsDisabledAtSlot(forkConfig, epoch * SLOTS_PER_EPOCH));
-    expect(disabled).toEqual([false, true, true, false]);
+    expect(attesterSlashingsDisabledAtSlot(forkConfig, 0)).toBe(false);
   });
 });
 

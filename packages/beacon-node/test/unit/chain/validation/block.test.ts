@@ -44,6 +44,7 @@ describe("gossip block validation", () => {
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
     },
     Buffer.alloc(32, 0xaa)
   );
