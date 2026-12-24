@@ -1,10 +1,11 @@
 import {Mock, Mocked, beforeEach, describe, expect, it, vi} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {BeaconStateView, computeEpochAtSlot, signedBlockToSignedHeader} from "@lodestar/state-transition";
-import {SignedBeaconBlock, ssz} from "@lodestar/types";
+import {SignedBeaconBlock, izar, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
 import {QueuedStateRegenerator} from "../../../../src/chain/regen/index.js";
@@ -92,6 +93,64 @@ describe("gossip block validation", () => {
       action: GossipAction.REJECT,
       type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
     });
+  });
+
+  describe("signature counts of an Izar block", () => {
+    const izarConfig = createBeaconConfig(
+      {...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+      Buffer.alloc(32, 0xaa)
+    );
+    const xmssSignature = ssz.izar.XMSSSignature.defaultValue();
+
+    /** A block with an attestation of 2 attesters and an attester slashing of 1 and 3 attesters */
+    function getBlock(): izar.SignedBeaconBlock {
+      const signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      const attestation = ssz.izar.Attestation.defaultValue();
+      attestation.aggregationBits = BitArray.fromBoolArray([true, false, true, false]);
+      attestation.signature = [xmssSignature, xmssSignature];
+      signedBlock.message.body.attestations = [attestation];
+      const slashing = ssz.izar.AttesterSlashing.defaultValue();
+      slashing.attestation1.attestingIndices = [5];
+      slashing.attestation1.signature = [xmssSignature];
+      slashing.attestation2.attestingIndices = [5, 6, 7];
+      slashing.attestation2.signature = [xmssSignature, xmssSignature, xmssSignature];
+      signedBlock.message.body.attesterSlashings = [slashing];
+      return signedBlock;
+    }
+
+    beforeEach(() => {
+      setupChain(izarConfig);
+    });
+
+    it("passes a block with one signature for each attester", async () => {
+      // Fails at the next check, the parent is unknown
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(izarConfig, chain, getBlock(), ForkName.izar),
+        BlockErrorCode.PARENT_BLOCK_UNKNOWN
+      );
+    });
+
+    const signaturesOf: [string, (body: izar.BeaconBlockBody) => Uint8Array[]][] = [
+      ["an attestation", (body) => body.attestations[0].signature],
+      ["attestation1 of an attester slashing", (body) => body.attesterSlashings[0].attestation1.signature],
+      ["attestation2 of an attester slashing", (body) => body.attesterSlashings[0].attestation2.signature],
+    ];
+
+    for (const [name, getSignatures] of signaturesOf) {
+      it.each([
+        ["one signature short", (signatures: Uint8Array[]) => signatures.pop()],
+        ["one signature extra", (signatures: Uint8Array[]) => signatures.push(xmssSignature)],
+      ])(`rejects a block with ${name} that has %s`, async (_, change) => {
+        const signedBlock = getBlock();
+        change(getSignatures(signedBlock.message.body));
+
+        await expect(validateGossipBlock(izarConfig, chain, signedBlock, ForkName.izar)).rejects.toMatchObject({
+          action: GossipAction.REJECT,
+          type: {code: BlockErrorCode.WRONG_SIGNATURE_COUNT},
+        });
+      });
+    }
   });
 
   it("FUTURE_SLOT", async () => {
