@@ -754,9 +754,6 @@ pub const EpochCache = struct {
             for (current_active_indices.items) |index| total_active_balance_increments += effective_balance_increments[index];
         }
         const active_count = current_active_indices.items.len;
-        var previous_epoch_participation = try state.previousEpochParticipation();
-        const participation = try previous_epoch_participation.getAll(allocator);
-        defer allocator.free(participation);
 
         // The upgrade gives the epoch before it an empty attesting set, so that epoch has no committees anymore
         const previous_shuffling: ?*EpochShufflingRc = if (comptime fork.gte(.izar)) blk: {
@@ -795,11 +792,8 @@ pub const EpochCache = struct {
         else
             self.total_active_balance_increments);
 
-        // Nobody has attested in the current epoch yet
-        self.previous_target_unslashed_balance_increments = if (comptime hasTargetUnslashedBalances(fork))
-            sumTargetUnslashedBalanceIncrements(participation, self.epoch - 1, validators)
-        else
-            0;
+        // Not kept from Izar on, see `hasTargetUnslashedBalances`
+        self.previous_target_unslashed_balance_increments = 0;
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.
