@@ -4,6 +4,7 @@ import {Signature} from "@lodestar/native/blst";
 import {BLS_WITHDRAWAL_PREFIX, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkSeq} from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
+import {toHex} from "@lodestar/utils";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
 /** From https://eips.ethereum.org/EIPS/eip-8560#activation-and-end */
@@ -105,9 +106,10 @@ export function isElectraAggregate(aggregate: AggregateFast): aggregate is Aggre
 export async function persistDiff<K extends Id, V>(
   dbRepo: Repository<K, V>,
   items: {key: K; value: V}[],
-  serializeKey: (key: K) => number | string,
   opts: {updateExisting?: boolean} = {}
 ): Promise<void> {
+  // Compare encoded keys, `keys()` returns bytes for a numeric id if the repository does not override `decodeKey`
+  const serializeKey = (key: K): string => toHex(dbRepo.encodeKey(key));
   const persistedKeys = await dbRepo.keys();
   const batch: DbBatch<K, V> = [];
 
