@@ -16,7 +16,7 @@ import {
 } from "@lodestar/state-transition";
 import {BLSPubkey, Root, ValidatorIndex} from "@lodestar/types";
 
-/** [New in PQ:EIP8530] The message leanXMSS signs: the signing root followed by zero bytes */
+/** The message leanXMSS signs: the signing root followed by zero bytes */
 export function xmssMessage(signingRoot: Root): Uint8Array {
   const message = new Uint8Array(XMSS_MESSAGE_SIZE);
   message.set(signingRoot);

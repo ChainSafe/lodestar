@@ -60,7 +60,7 @@ pub fn processRandao(
     try state.setRandaoMix(epoch, &randao_mix);
 }
 
-/// [Modified in PQ:EIP8530] The RANDAO reveal is the proposer's VRF proof for the slot: the secret
+/// The RANDAO reveal is the proposer's VRF proof for the slot: the secret
 /// that the leaf at the slot of the tree under its VRF root commits to. It is checked whatever the
 /// signature verification options, since it is no signature.
 fn processVrfRandao(

@@ -392,7 +392,6 @@ async function validateAttestationNoSignatureCheck(
     // -- i.e. `compute_epoch_at_slot(attestation.data.slot) in (get_previous_epoch(state), get_current_epoch(state))`
     verifyPropagationSlotRange(fork, chain, attestationOrCache.attestation.data.slot);
 
-    // [New in PQ:EIP8558]
     // [IGNORE] The attestation is for the upgrade epoch or later
     if (isForkPostIzar(fork) && targetEpoch < chain.config.IZAR_FORK_EPOCH) {
       throw new AttestationError(GossipAction.IGNORE, {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH, targetEpoch});
@@ -400,7 +399,6 @@ async function validateAttestationNoSignatureCheck(
   }
 
   if (isForkPostIzar(fork)) {
-    // [Modified in PQ:EIP8558]
     // [IGNORE] The head state holds the attesting set of the target epoch: the clock disparity admits a target two
     // epochs before the head state's
     const headEpoch = computeEpochAtSlot(chain.forkChoice.getHead().slot);

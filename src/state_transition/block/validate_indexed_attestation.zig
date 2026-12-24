@@ -49,7 +49,7 @@ pub fn validateIndexedAttestation(
         try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices validator_index={d} validator_count={d}", .{ highest, validators_count });
     }
     if (comptime fork.gte(.izar)) {
-        // [Modified in PQ:EIP8530:EIP8558] One XMSS signature for each index, in the same order.
+        // One XMSS signature for each index, in the same order.
         // The count is checked even when signatures are not verified.
         const signatures = indexed_attestation.signature.items;
         if (signatures.len != indices.len) {

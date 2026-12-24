@@ -19,7 +19,7 @@ export class ProposerSlashingRepository extends Repository<ValidatorIndex, phase
     return bytesToInt(data.subarray(BUCKET_LENGTH), "be");
   }
 
-  // [Modified in PQ:EIP8530] Izar headers carry a leanXMSS signature, both types are fixed size
+  // Izar headers carry a leanXMSS signature, both types are fixed size
   encodeValue(value: phase0.ProposerSlashing): Uint8Array {
     return value.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE
       ? ssz.izar.ProposerSlashing.serialize(value)

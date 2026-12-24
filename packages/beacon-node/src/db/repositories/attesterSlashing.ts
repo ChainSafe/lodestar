@@ -25,7 +25,7 @@ export class AttesterSlashingRepository extends Repository<Uint8Array, AttesterS
     super(config, db, bucket, type, getBucketNameByValue(bucket));
   }
 
-  // [Modified in PQ:EIP8558] Izar attestations carry a list of leanXMSS signatures
+  // Izar attestations carry a list of leanXMSS signatures
   encodeValue(value: AttesterSlashing<ForkAll>): Uint8Array {
     return Array.isArray(value.attestation1.signature)
       ? ssz.izar.AttesterSlashing.serialize(value as AttesterSlashing<ForkPostIzar>)

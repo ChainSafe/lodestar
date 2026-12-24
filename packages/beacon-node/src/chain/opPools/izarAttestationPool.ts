@@ -39,7 +39,7 @@ type Attester = {committeeIndex: number; signature: Uint8Array};
 type DataGroup = {data: phase0.AttestationData; attesters: Map<ValidatorIndex, Attester>};
 
 /**
- * [New in PQ:EIP8558] Izar attestations are not aggregated on the network: a proposer packs the `SingleAttestation`s
+ * Izar attestations are not aggregated on the network: a proposer packs the `SingleAttestation`s
  * it received into the block's attestations, one per data, each with the signature of every attester in it.
  *
  * Only attestations whose signature was verified are added.

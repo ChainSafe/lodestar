@@ -45,7 +45,7 @@ export async function validateAttesterSlashing(
     throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.DISABLED});
   }
 
-  // [Modified in PQ:EIP8558] an indexed attestation carries one signature for each attester from Izar
+  // an indexed attestation carries one signature for each attester from Izar
   if (isIzarAttesterSlashing(attesterSlashing)) {
     return validateIzarAttesterSlashing(chain, attesterSlashing);
   }
@@ -112,7 +112,6 @@ async function validateIzarAttesterSlashing(
 ): Promise<[Domain, Domain]> {
   const {attestation1, attestation2} = attesterSlashing;
 
-  // [New in PQ:EIP8558]
   // [REJECT] The attester slashing carries no more signatures than a block can
   const signatureCount = attestation1.attestingIndices.length + attestation2.attestingIndices.length;
   if (signatureCount > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK) {
@@ -162,7 +161,6 @@ async function validateIzarAttesterSlashing(
     });
   }
 
-  // [Modified in PQ:EIP8530]
   // [REJECT] Both indexed attestations have a valid signature of each attester
   const currentSlot = chain.clock.currentSlot;
   const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);

@@ -131,7 +131,6 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
   }
 
-  // [New in PQ:EIP8558]
   // [REJECT] The block's signature counts are within the limits
   if (isForkPostIzar(fork) && !hasValidSignatureCounts((block as BeaconBlock<ForkPostIzar>).body)) {
     throw new BlockGossipError(GossipAction.REJECT, {
@@ -141,7 +140,6 @@ export async function validateGossipBlock(
     });
   }
 
-  // [New in PQ:EIP8558]
   // [REJECT] Each attestation has one signature for each set aggregation bit, and each attester slashing has one
   // signature for each attesting index
   if (isForkPostIzar(fork) && !hasOneSignaturePerAttester((block as BeaconBlock<ForkPostIzar>).body)) {
@@ -388,7 +386,7 @@ export async function validateGossipBlock(
 }
 
 /**
- * [New in PQ:EIP8558] `has_valid_signature_counts`: no SSZ type bounds the signatures of a block, so a block carries
+ * `has_valid_signature_counts`: no SSZ type bounds the signatures of a block, so a block carries
  * no more attestation signatures, and no more attester slashing signatures, than a block can.
  */
 export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): boolean {
@@ -407,7 +405,7 @@ export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): bo
 }
 
 /**
- * [New in PQ:EIP8558] `hasValidSignatureCounts` counts attesters, not signatures, so a block could still carry any
+ * `hasValidSignatureCounts` counts attesters, not signatures, so a block could still carry any
  * number of signatures without this check.
  */
 export function hasOneSignaturePerAttester(body: BeaconBlockBody<ForkPostIzar>): boolean {

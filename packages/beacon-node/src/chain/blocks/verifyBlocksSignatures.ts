@@ -33,7 +33,7 @@ export async function verifyBlocksSignatures(
   attestationShufflingsByBlock: EpochShuffling[][],
   opts: ImportBlockOpts
 ): Promise<{verifySignaturesTime: number}> {
-  // [Modified in PQ:EIP8530] Izar signatures are leanXMSS, which the native state transition verifies
+  // Izar signatures are leanXMSS, which the native state transition verifies
   if (blocks.length > 0 && config.getForkSeq(blocks[0].message.slot) >= ForkSeq.izar) {
     return {verifySignaturesTime: Date.now()};
   }

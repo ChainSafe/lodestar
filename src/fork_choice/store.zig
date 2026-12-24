@@ -1251,7 +1251,7 @@ pub const Store = struct {
     fn indexPtcMessages(self: *const Store, block: AnyBeaconBlock, post_state: *CachedBeaconState, out: *PtcMessages) !void {
         if (try post_state.state.slot() == 0) return;
         switch (block.forkSeq()) {
-            // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+            // Izar blocks carry no payload attestations
             .izar => return,
             inline .gloas, .heze => |fork| {
                 const typed = block.castToFork(.full, fork);
@@ -1299,7 +1299,7 @@ pub const Store = struct {
             }
         }
         if (target.epoch != computeEpochAtSlot(data.slot)) return error.AttestationTargetEpochSlotMismatch;
-        // [New in Izar:EIP8558] Votes with a target before the upgrade are not considered
+        // Votes with a target before the upgrade are not considered
         const izar_epoch = self.config.chain.IZAR_FORK_EPOCH;
         if (target.epoch < izar_epoch and self.currentEpoch() >= izar_epoch) return error.AttestationTargetBeforeIzar;
         if (!self.hasBlock(target.root)) return error.UnknownAttestationTarget;
@@ -1392,7 +1392,7 @@ pub const Store = struct {
     fn drainQueuedMessages(self: *Store, current_slot: Slot) void {
         const queued = self.queued_votes.items;
         std.debug.assert(queued.len <= self.latest_votes.items.len);
-        // [New in Izar:EIP8558] Votes with a target before the upgrade are not considered
+        // Votes with a target before the upgrade are not considered
         const first_slot = if (self.config.forkSeq(current_slot).gte(.izar)) computeStartSlotAtEpoch(self.config.chain.IZAR_FORK_EPOCH) else 0;
         var validators = self.queued_validators.iterator(.{});
         // Stops at the last queued validator instead of scanning the empty words after it.
@@ -1868,7 +1868,7 @@ pub const Store = struct {
     pub fn shouldExtendPayload(self: *const Store, block: BlockIndex) Error!bool {
         if (self.blockSlot(block) + 1 != self.currentSlot()) return error.PayloadNotFromPreviousSlot;
         if (!self.isPayloadVerified(block)) return false;
-        // [New in Izar:EIP8558] Blocks no longer carry PTC votes, so the PTC overrules the proposer only by a
+        // Blocks no longer carry PTC votes, so the PTC overrules the proposer only by a
         // margin. This holds from the first Izar slot, also for the last block before the upgrade.
         const needs_margin = self.config.forkSeq(self.currentSlot()).gte(.izar);
         const payload_is_timely = self.payloadTimeliness(block, true) and

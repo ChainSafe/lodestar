@@ -2150,7 +2150,7 @@ export function getValidatorApi(
       await network.prepareBeaconCommitteeSubnets(
         subscriptions.map(({validatorIndex, slot, isAggregator, committeesAtSlot, committeeIndex}) => ({
           validatorIndex: validatorIndex,
-          // [Modified in PQ:EIP8558] One attestation subnet from Izar
+          // One attestation subnet from Izar
           subnet: computeSubnetForCommitteesAtSlot(
             slot,
             committeesAtSlot,

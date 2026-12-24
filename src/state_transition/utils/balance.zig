@@ -54,7 +54,7 @@ pub fn getEffectiveBalanceIncrementsZeroInactiveInto(cached_state: *CachedBeacon
     }
 }
 
-/// [Modified in PQ:EIP8558] `get_fork_choice_indices`: fork choice counts the latest messages of
+/// `get_fork_choice_indices`: fork choice counts the latest messages of
 /// the unslashed core of the state's epoch only, so every other validator weighs nothing.
 fn getCoreEffectiveBalanceIncrementsInto(cached_state: *CachedBeaconState, out: []u16) !void {
     const state = cached_state.state.castToFork(.izar);

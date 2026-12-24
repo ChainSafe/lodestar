@@ -118,7 +118,7 @@ pub fn processAttestationsAltair(
     const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, max_bit_len);
     defer allocator.free(attesting_indices_buffer);
 
-    // [New in PQ:EIP8558] The orbits of the current and previous epochs, whose attesters are
+    // The orbits of the current and previous epochs, whose attesters are
     // rewarded more for attesting less often
     var orbits: [2]?attesting_set.AttestingSet = .{ null, null };
     defer for (&orbits) |*orbit| if (orbit.*) |*set| set.deinit(allocator);
@@ -210,7 +210,7 @@ pub fn processAttestationsAltair(
             if ((flags_new_set & TIMELY_HEAD) == TIMELY_HEAD) total_weight += flag_weights[c.TIMELY_HEAD_FLAG_INDEX];
 
             if (orbit) |set| {
-                // [Modified in PQ:EIP8558] `get_attester_base_reward`
+                // `get_attester_base_reward`
                 var base_reward = @as(u64, effective_balance_increments[validator_index]) * epoch_cache.base_reward_per_increment;
                 if (set.isInOrbit(validator_index)) base_reward = @divFloor(base_reward * set.orbit_candidate_count, set.orbit.len);
                 proposer_reward_numerator_pq += base_reward * total_weight;
@@ -239,7 +239,7 @@ pub fn processAttestationsAltair(
         proposer_reward += @divFloor(proposer_reward_numerator, PROPOSER_REWARD_DOMINATOR);
     }
 
-    // [New in PQ:EIP8558] Orbit signatures are bounded so that after missed slots the rest is left
+    // Orbit signatures are bounded so that after missed slots the rest is left
     // to the core, whose votes count toward justification
     if (comptime fork.gte(.izar)) {
         if (orbit_signature_count > preset.MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK) try Diagnostics.fail(
@@ -271,7 +271,7 @@ pub fn processAttestationsAltair(
     proposer_rewards.attestations = proposer_reward;
 }
 
-/// [Modified in PQ:EIP8530:EIP8558] `is_valid_indexed_attestation`: one XMSS signature for each
+/// `is_valid_indexed_attestation`: one XMSS signature for each
 /// attester, in the order of their validator indices. The count is checked even when signatures
 /// are not verified.
 fn verifyXmssAttestation(

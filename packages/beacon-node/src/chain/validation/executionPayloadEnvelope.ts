@@ -318,7 +318,7 @@ async function validateExecutionPayloadEnvelope(
     payloadInput.proposerIndex
   );
 
-  // [Modified in PQ:EIP8530] Izar builders and self-building proposers sign with leanXMSS keys
+  // Izar builders and self-building proposers sign with leanXMSS keys
   const isValid = isForkPostIzar(blockState.forkName)
     ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
     : await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: true});

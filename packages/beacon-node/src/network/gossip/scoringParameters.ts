@@ -168,7 +168,7 @@ function getAllTopicsScoreParams(
 
     const multipleBurstsPerSubnetPerEpoch = committeesPerSlot >= (2 * ATTESTATION_SUBNET_COUNT) / SLOTS_PER_EPOCH;
     const isPostIzar = isForkPostIzar(boundary.fork);
-    // [Modified in PQ:EIP8558] the attesting set votes on its own subnets without aggregation, every slot
+    // the attesting set votes on its own subnets without aggregation, every slot
     const izarAttesterCount = Math.min(activeValidatorCount, config.CORE_SIZE + config.ORBIT_SIZE);
 
     const paramsByType: Record<GossipType, TopicScoreParams> = {

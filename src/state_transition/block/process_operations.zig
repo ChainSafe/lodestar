@@ -53,7 +53,7 @@ pub fn processOperations(
 
     const current_epoch = epoch_cache.epoch;
 
-    // [New in PQ:EIP8558] No SSZ type bounds the signatures of a block
+    // No SSZ type bounds the signatures of a block
     if (comptime fork.gte(.izar)) try assertValidSignatureCounts(&body.inner, opts.diagnostics);
 
     {
@@ -127,7 +127,7 @@ pub fn processOperations(
         );
     }
 
-    // [Modified in PQ:EIP8530] Izar removes BLS to execution changes
+    // Izar removes BLS to execution changes
     if (comptime fork.gte(.capella) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
@@ -140,7 +140,7 @@ pub fn processOperations(
         );
     }
 
-    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+    // Izar blocks carry no payload attestations
     if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
         for (body.inner.payload_attestations.items, 0..) |*attestation, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=payload_attestations index={d}", .{i});
@@ -189,7 +189,7 @@ pub fn processOperations(
     }
 }
 
-/// [New in PQ:EIP8558] `has_valid_signature_counts`: a block carries no more attestation signatures,
+/// `has_valid_signature_counts`: a block carries no more attestation signatures,
 /// counting those of its attester slashings, and no more attester slashing signatures than a
 /// block can. Block processing and the `beacon_block` gossip topic both check it.
 pub fn hasValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type) bool {

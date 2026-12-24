@@ -588,7 +588,7 @@ export class AttnetsService implements IAttnetsService {
     }
   }
 
-  /** [Modified in PQ:EIP8558] Every node subscribes to the attestation subnets from Izar, as core topics */
+  /** Every node subscribes to the attestation subnets from Izar, as core topics */
   private getSubnetForkBoundaries(): ForkBoundary[] {
     return getActiveForkBoundaries(this.config, this.clock.currentEpoch).filter(
       (boundary) => !isForkPostIzar(boundary.fork)
