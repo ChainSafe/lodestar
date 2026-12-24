@@ -75,4 +75,29 @@ describe("chain / opPools / IzarAttestationPool", () => {
     expect(ssz.phase0.Checkpoint.equals(attestations[0].data.source, justified)).toBe(true);
     expect(attestations[0].signature).toHaveLength(1);
   });
+
+  it("skips votes that earn no flag", () => {
+    const targetRoot = new Uint8Array(32).fill(3);
+    const lateState = {
+      ...state,
+      slot: 2 * SLOTS_PER_EPOCH - 1,
+      getBlockRootAtSlot: () => targetRoot,
+    } as unknown as IBeaconStateView;
+    const getVote = (slot: number, root: Uint8Array): phase0.AttestationData => ({
+      ...getData(justified),
+      slot,
+      target: {epoch: 1, root},
+    });
+    const lateVote = getVote(attSlot, targetRoot);
+    const lateVoteWrongTarget = getVote(attSlot, new Uint8Array(32).fill(4));
+    const timelyVoteWrongTarget = getVote(lateState.slot - 1, new Uint8Array(32).fill(4));
+
+    const pool = new IzarAttestationPool();
+    add(pool, lateVote, 0);
+    add(pool, lateVoteWrongTarget, 1);
+    add(pool, timelyVoteWrongTarget, 2);
+
+    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, lateState, []);
+    expect(attestations.map(({data}) => data)).toEqual([timelyVoteWrongTarget, lateVote]);
+  });
 });
