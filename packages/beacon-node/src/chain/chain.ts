@@ -18,7 +18,6 @@ import {
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
-  EFFECTIVE_BALANCE_INCREMENT,
   type ForkPostFulu,
   type ForkPostGloas,
   GENESIS_SLOT,
@@ -2210,37 +2209,25 @@ export class BeaconChain implements IBeaconChain {
     // Validators attached to the node
     const validatorIndices = this.beaconProposerCache.getValidatorIndices();
 
-    // Update custody requirement based on finalized state
-    let effectiveBalances: number[];
-    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint);
-    if (effectiveBalanceIncrements) {
-      effectiveBalances = validatorIndices.map(
-        (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT
-      );
-    } else {
-      // If there's no cached effective balances, get the state from disk and parse them out
-      this.logger.debug("No cached finalized effective balances to update target custody group count", {
+    // Update custody requirement based on finalized state, the balances in `checkpointBalancesCache` are
+    // zero for validators without fork choice weight
+    const stateOrBytes = (await this.getStateOrBytesByCheckpoint(finalizedCheckpoint))?.state;
+    if (!stateOrBytes) {
+      // If the state is not available, we cannot update the custody group count
+      this.logger.debug("No finalized state or bytes available to update target custody group count", {
         finalizedEpoch: finalizedCheckpoint.epoch,
         finalizedRoot: finalizedCheckpoint.rootHex,
       });
+      return;
+    }
 
-      const stateOrBytes = (await this.getStateOrBytesByCheckpoint(finalizedCheckpoint))?.state;
-      if (!stateOrBytes) {
-        // If even the state is not available, we cannot update the custody group count
-        this.logger.debug("No finalized state or bytes available to update target custody group count", {
-          finalizedEpoch: finalizedCheckpoint.epoch,
-          finalizedRoot: finalizedCheckpoint.rootHex,
-        });
-        return;
-      }
-
-      if (stateOrBytes instanceof Uint8Array) {
-        effectiveBalances = getEffectiveBalancesFromStateBytes(this.config, stateOrBytes, validatorIndices);
-      } else {
-        effectiveBalances = validatorIndices.map((index) =>
-          index < stateOrBytes.validatorCount ? stateOrBytes.getValidator(index).effectiveBalance : 0
-        );
-      }
+    let effectiveBalances: number[];
+    if (stateOrBytes instanceof Uint8Array) {
+      effectiveBalances = getEffectiveBalancesFromStateBytes(this.config, stateOrBytes, validatorIndices);
+    } else {
+      effectiveBalances = validatorIndices.map((index) =>
+        index < stateOrBytes.validatorCount ? stateOrBytes.getValidator(index).effectiveBalance : 0
+      );
     }
 
     const targetCustodyGroupCount = getValidatorsCustodyRequirement(this.config, effectiveBalances);
