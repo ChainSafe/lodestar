@@ -4,7 +4,7 @@ const testing = std.testing;
 const sha3 = std.crypto.hash.sha3;
 const keccak = @import("root.zig");
 
-test "single and batched calls can select the engine concurrently" {
+test "concurrent single and batched calls agree with std" {
     if (builtin.single_threaded) return error.SkipZigTest;
 
     const Worker = struct {
@@ -80,26 +80,24 @@ test "mismatched batch lengths leave the output buffer untouched" {
     }
 }
 
-test "keccak256Many and shake256Many equal std's, at the first hash of the lengths and after" {
+test "batched Keccak-256 and SHAKE256 match std for short and multi-block inputs" {
     const max_count = 17;
     var prng: std.Random.DefaultPrng = .init(2);
     const random = prng.random();
     inline for (.{ 62, 1642 }) |in_len| {
         var inputs: [max_count][in_len]u8 = undefined;
         random.bytes(std.mem.asBytes(&inputs));
-        for (0..2) |_| {
-            var digests: [max_count][20]u8 = undefined;
-            try keccak.keccak256Many(in_len, &inputs, 20, &digests);
-            var outputs: [max_count][200]u8 = undefined;
-            try keccak.shake256Many(in_len, &inputs, 200, &outputs);
-            for (&inputs, &digests, &outputs) |*input, *digest, *output| {
-                var keccak256: [32]u8 = undefined;
-                sha3.Keccak256.hash(input, &keccak256, .{});
-                try testing.expectEqualSlices(u8, keccak256[0..20], digest);
-                var shake256: [200]u8 = undefined;
-                sha3.Shake256.hash(input, &shake256, .{});
-                try testing.expectEqualSlices(u8, &shake256, output);
-            }
+        var digests: [max_count][20]u8 = undefined;
+        try keccak.keccak256Many(in_len, &inputs, 20, &digests);
+        var outputs: [max_count][200]u8 = undefined;
+        try keccak.shake256Many(in_len, &inputs, 200, &outputs);
+        for (&inputs, &digests, &outputs) |*input, *digest, *output| {
+            var keccak256: [32]u8 = undefined;
+            sha3.Keccak256.hash(input, &keccak256, .{});
+            try testing.expectEqualSlices(u8, keccak256[0..20], digest);
+            var shake256: [200]u8 = undefined;
+            sha3.Shake256.hash(input, &shake256, .{});
+            try testing.expectEqualSlices(u8, &shake256, output);
         }
     }
 }

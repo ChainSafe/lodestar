@@ -7,10 +7,11 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
+const x86 = @import("x86.zig");
 
 /// A `_full` engine runs its widest row only for full batches.
 pub const Engine = switch (builtin.cpu.arch) {
-    .x86_64 => enum { avx512, avx2, avx2_full, scalar },
+    .x86_64 => x86.Engine,
     .aarch64 => enum { sha3, sha3_full, scalar },
     else => enum { scalar },
 };
@@ -91,59 +92,20 @@ pub fn hashMany(
 
 /// Whether the CPU and OS support all stages of this engine.
 pub fn supports(engine: Engine) bool {
-    switch (builtin.cpu.arch) {
-        .x86_64 => {
-            if (engine == .scalar) return true;
-            if (cpuid(0, 0).eax < 7) return false;
-            const leaf1 = cpuid(1, 0);
-            const os_uses_xsave = leaf1.ecx >> 27 & 1 == 1;
-            const has_avx = leaf1.ecx >> 28 & 1 == 1;
-            if (!os_uses_xsave or !has_avx) return false;
-            const saved = xcr0();
-            const saves_xmm_and_ymm = saved & 0b0000_0110 == 0b0000_0110;
-            const saves_masks_and_zmm = saved & 0b1110_0000 == 0b1110_0000;
-            if (!saves_xmm_and_ymm) return false;
-            const leaf7 = cpuid(7, 0);
-            const has_bmi1 = leaf7.ebx >> 3 & 1 == 1;
-            const has_avx2 = leaf7.ebx >> 5 & 1 == 1;
-            const has_bmi2 = leaf7.ebx >> 8 & 1 == 1;
-            const has_avx512f = leaf7.ebx >> 16 & 1 == 1;
-            const has_avx512vl = leaf7.ebx >> 31 & 1 == 1;
-            return switch (engine) {
-                .avx512 => saves_masks_and_zmm and has_avx512f and has_avx512vl,
-                .avx2, .avx2_full => has_avx2 and has_bmi1 and has_bmi2,
-                .scalar => unreachable,
-            };
-        },
-        .aarch64 => {
-            if (engine == .scalar) return true;
-            // zig 0.17.1 uses apple_m1 as its baseline cpu for aarch64-macos, which includes .sha3
-            if (comptime builtin.cpu.has(.aarch64, .sha3)) return true;
-            if (builtin.os.tag != .linux) return false;
-            const getauxval = if (builtin.link_libc) std.c.getauxval else std.os.linux.getauxval;
-            return getauxval(std.elf.AT.HWCAP) & std.os.linux.HWCAP.SHA3 != 0;
-        },
-        else => return true,
-    }
+    if (engine == .scalar) return true;
+    return switch (builtin.cpu.arch) {
+        .x86_64 => x86.features().supports(engine),
+        .aarch64 => supportsSha3(),
+        else => true,
+    };
 }
 
 /// The preferred engine among those the CPU and OS support.
 pub fn preferredEngine() Engine {
     switch (builtin.cpu.arch) {
-        .x86_64 => {
-            if (supports(.avx512)) return .avx512;
-            if (!supports(.avx2)) return .scalar;
-            // AMD's CPUID leaf 0x8000_001A reports the floating-point execution width.
-            // CPUs with FP128 but without FP256 execute 256-bit operations in two halves.
-            // On these CPUs, AVX2 is faster than BMI2 only for full batches.
-            if (cpuid(0x8000_0000, 0).eax < 0x8000_001a) return .avx2;
-            const widths = cpuid(0x8000_001a, 0).eax;
-            const has_full_128 = widths & 1 == 1;
-            const has_full_256 = widths >> 2 & 1 == 1;
-            return if (has_full_128 and !has_full_256) .avx2_full else .avx2;
-        },
+        .x86_64 => return x86.features().preferredEngine(),
         .aarch64 => {
-            if (!supports(.sha3)) return .scalar;
+            if (!supportsSha3()) return .scalar;
             // Chosen from published numbers: a 2-wide SHA3 pass is faster than one scalar hash on
             // Apple's cores and as slow as two on Cortex-X2 and A710 (Becker and Kannwischer, 2022).
             return if (builtin.os.tag.isDarwin()) .sha3 else .sha3_full;
@@ -152,33 +114,25 @@ pub fn preferredEngine() Engine {
     }
 }
 
-const CpuidLeaf = struct { eax: u32, ebx: u32, ecx: u32, edx: u32 };
+const Sha3 = enum(u8) { unknown, absent, present };
+var linux_sha3: std.atomic.Value(Sha3) = .init(.unknown);
 
-fn cpuid(leaf: u32, subleaf: u32) CpuidLeaf {
-    var eax: u32 = undefined;
-    var ebx: u32 = undefined;
-    var ecx: u32 = undefined;
-    var edx: u32 = undefined;
-    asm volatile ("cpuid"
-        : [_] "={eax}" (eax),
-          [_] "={ebx}" (ebx),
-          [_] "={ecx}" (ecx),
-          [_] "={edx}" (edx),
-        : [_] "{eax}" (leaf),
-          [_] "{ecx}" (subleaf),
-    );
-    return .{ .eax = eax, .ebx = ebx, .ecx = ecx, .edx = edx };
-}
+fn supportsSha3() bool {
+    // Zig's baseline for aarch64-macos is apple_m1, which includes SHA3.
+    if (comptime builtin.cpu.has(.aarch64, .sha3)) return true;
+    if (builtin.os.tag != .linux) return false;
 
-fn xcr0() u32 {
-    return asm volatile (
-        \\ xor %%ecx, %%ecx
-        \\ xgetbv
-        : [_] "={eax}" (-> u32),
-        :
-        : .{ .edx = true, .ecx = true });
+    const cached = linux_sha3.load(.monotonic);
+    if (cached != .unknown) return cached == .present;
+
+    const getauxval = if (builtin.link_libc) std.c.getauxval else std.os.linux.getauxval;
+    const hwcap = getauxval(std.elf.AT.HWCAP);
+    const detected: Sha3 = if (hwcap & std.os.linux.HWCAP.SHA3 != 0) .present else .absent;
+    const result = linux_sha3.cmpxchgStrong(.unknown, detected, .monotonic, .monotonic) orelse detected;
+    return result == .present;
 }
 
 test {
+    _ = x86;
     _ = @import("engines_test.zig");
 }

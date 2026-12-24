@@ -76,9 +76,15 @@ test "CPU feature detection and engine selection" {
     try testing.expect(engines.supports(.scalar));
     switch (builtin.cpu.arch) {
         .x86_64 => {
-            const avx512 = cpu.hasAll(.x86, &.{ .avx512f, .avx512vl });
+            const avx512 = engines.supports(.avx512);
+            const cpu_avx512 = cpu.hasAll(.x86, &.{ .avx2, .avx512f, .avx512vl });
             const avx2 = cpu.hasAll(.x86, &.{ .avx2, .bmi, .bmi2 });
-            try testing.expectEqual(avx512, engines.supports(.avx512));
+            // Zig assumes Darwin always enables AVX-512 on capable hardware.
+            if (builtin.os.tag == .macos) {
+                if (avx512) try testing.expect(cpu_avx512);
+            } else {
+                try testing.expectEqual(cpu_avx512, avx512);
+            }
             try testing.expectEqual(avx2, engines.supports(.avx2));
             try testing.expectEqual(avx2, engines.supports(.avx2_full));
             if (avx512) {

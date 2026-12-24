@@ -8,7 +8,7 @@ const engines = @import("engines.zig");
 /// Its tags depend on the target architecture.
 pub const Engine = engines.Engine;
 
-/// Returns the engine selected on the current CPU.
+/// Returns the engine shared by Keccak-256 and SHAKE256 across all batch sizes.
 pub const preferredEngine = engines.preferredEngine;
 
 /// Writes the first `out_len` bytes of Keccak-256 of `input` to `output`.
@@ -34,8 +34,7 @@ pub fn keccak256Many(
     outputs: [][out_len]u8,
 ) error{LengthMismatch}!void {
     comptime assert(out_len >= 1 and out_len <= 32);
-    if (inputs.len != outputs.len) return error.LengthMismatch;
-    Dispatch(0x01, in_len, out_len).resolve()(inputs, outputs);
+    return hashMany(0x01, in_len, inputs, out_len, outputs);
 }
 
 /// Writes `out_len` bytes of SHAKE256 of `input` to `output`.
@@ -61,45 +60,27 @@ pub fn shake256Many(
     outputs: [][out_len]u8,
 ) error{LengthMismatch}!void {
     comptime assert(out_len >= 1);
-    if (inputs.len != outputs.len) return error.LengthMismatch;
-    Dispatch(0x1f, in_len, out_len).resolve()(inputs, outputs);
+    return hashMany(0x1f, in_len, inputs, out_len, outputs);
 }
 
-fn Dispatch(comptime delimiter: u8, comptime in_len: usize, comptime out_len: usize) type {
-    return struct {
-        const Fn = fn (inputs: []const [in_len]u8, outputs: [][out_len]u8) void;
-
-        // Concurrent callers may select the engine twice. Only the function pointer is shared.
-        var hash_fn: *const Fn = initAndHash;
-
-        inline fn resolve() *const Fn {
-            return @atomicLoad(*const Fn, &hash_fn, .monotonic);
-        }
-
-        fn initAndHash(inputs: []const [in_len]u8, outputs: [][out_len]u8) void {
-            const selected = switch (preferredEngine()) {
-                inline else => |engine| on(engine),
-            };
-            @atomicStore(*const Fn, &hash_fn, selected, .monotonic);
-            selected(inputs, outputs);
-        }
-
-        fn on(comptime engine: Engine) *const Fn {
-            return struct {
-                fn hash(inputs: []const [in_len]u8, outputs: [][out_len]u8) void {
-                    const stages = comptime engines.stages(engine);
-                    engines.hashMany(
-                        stages,
-                        delimiter,
-                        in_len,
-                        out_len,
-                        inputs,
-                        outputs,
-                    );
-                }
-            }.hash;
-        }
-    };
+fn hashMany(
+    comptime delimiter: u8,
+    comptime in_len: usize,
+    inputs: []const [in_len]u8,
+    comptime out_len: usize,
+    outputs: [][out_len]u8,
+) error{LengthMismatch}!void {
+    if (inputs.len != outputs.len) return error.LengthMismatch;
+    switch (preferredEngine()) {
+        inline else => |engine| engines.hashMany(
+            comptime engines.stages(engine),
+            delimiter,
+            in_len,
+            out_len,
+            inputs,
+            outputs,
+        ),
+    }
 }
 
 test {
