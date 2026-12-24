@@ -38,6 +38,7 @@ import {MAX_PEERS_PER_ROOT} from "./constants.js";
 import {createExtractBlockSlotRootFns} from "./extractSlotRootFns.js";
 import {GossipHandlerOpts, ValidatorFnsModules, getGossipHandlers} from "./gossipHandlers.js";
 import {createGossipQueues} from "./gossipQueues/index.js";
+import {MINIMUM_WAIT_TIME_MS} from "./gossipQueues/indexed.js";
 import {
   ValidatorFnModules,
   getGossipValidatorBatchFn,
@@ -237,6 +238,7 @@ type SearchUnknownRootTarget =
  *
  * - When work is submitted
  * - When downstream workers become available
+ * - When attestations are left in the queue and no work is submitted for MINIMUM_WAIT_TIME_MS
  *
  * ### PendingGossipsubMessage beacon_attestation example
  *
@@ -284,6 +286,7 @@ export class NetworkProcessor {
   private bufferedRootsBySlot = new MapDef<Slot, Set<RootHex>>(() => new Set());
   /** peer -> clock slot when it was Fatal'ed */
   private readonly fatalPeers = new Map<PeerIdStr, Slot>();
+  private attestationQueueTimer: NodeJS.Timeout | undefined;
 
   constructor(
     modules: NetworkProcessorModules,
@@ -359,6 +362,8 @@ export class NetworkProcessor {
   /** `stopping` when the processor stops, which cancels the queued work */
   dropAllJobs(stopping = false): void {
     this.jobGeneration = Symbol();
+    clearTimeout(this.attestationQueueTimer);
+    this.attestationQueueTimer = undefined;
     for (const topic of executeGossipWorkOrder) {
       if (this.chain.clTelemetry !== null && isClObjectTopic(topic)) {
         for (const message of this.gossipQueues[topic].getAll()) {
@@ -1086,6 +1091,15 @@ export class NetworkProcessor {
 
     if (jobsSubmitted > 0) {
       this.metrics?.networkProcessor.jobsSubmitted.observe(jobsSubmitted);
+    }
+
+    // The queue holds back keys with few attestations for MINIMUM_WAIT_TIME_MS, look again once that is over instead of
+    // relying on another message. Each call restarts the timer to not split batches while messages keep coming in.
+    // While bls or regen are busy this is one check per MINIMUM_WAIT_TIME_MS. A timer can fire up to 1ms early, the queue
+    // would then hold the key back once more.
+    if (this.gossipQueues.beacon_attestation.length > 0) {
+      this.attestationQueueTimer =
+        this.attestationQueueTimer?.refresh() ?? setTimeout(() => this.executeWork(), MINIMUM_WAIT_TIME_MS + 1);
     }
   }
 

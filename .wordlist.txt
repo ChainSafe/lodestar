@@ -127,6 +127,7 @@ VRF
 Vitalik
 Vitest
 Wagyu
+WebSocket
 XMSS
 Zig
 addon

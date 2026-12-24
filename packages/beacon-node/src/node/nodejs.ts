@@ -328,6 +328,7 @@ export class BeaconNode {
       builderApiClientOpts: {
         timeout: opts.executionBuilder.timeout,
         bidDeadline: opts.executionBuilder.bidDeadline,
+        bidStreaming: opts.executionBuilder.bidStreaming,
         // Sent with all builder api requests, unless the node runs in private mode
         userAgent: opts.executionBuilder.userAgent,
       },

@@ -207,4 +207,53 @@ describe("NetworkProcessor lifecycle", () => {
       expect(f.processor.dumpGossipQueue(GossipType.beacon_attestation)).toHaveLength(1);
     }
   });
+
+  it("validates a few attestations after the minimum wait without another message", async () => {
+    const f = setup();
+    for (let id = 1; id <= 3; id++) f.dispatch(attestation(id));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(f.batch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.batch.mock.calls.map(([items]) => items.length)).toEqual([3]);
+    // nothing is left to wait for
+    expect(vi.getTimerCount()).toBe(0);
+
+    f.dispatch(attestation(4));
+    await vi.advanceTimersByTimeAsync(51);
+    expect(f.batch.mock.calls.map(([items]) => items.length)).toEqual([3, 1]);
+  });
+
+  it("does not split an attestation batch while messages keep coming in", async () => {
+    const f = setup();
+    f.dispatch(attestation(1));
+    await vi.advanceTimersByTimeAsync(30);
+    f.dispatch(attestation(2));
+    await vi.advanceTimersByTimeAsync(30);
+    expect(f.batch).not.toHaveBeenCalled();
+    f.dispatch(attestation(3));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.batch.mock.calls.map(([items]) => items.length)).toEqual([3]);
+  });
+
+  it("checks once per minimum wait while bls is busy", async () => {
+    const f = setup();
+    f.blsThreadPoolCanAcceptWork.mockReturnValue(false);
+    f.dispatch(attestation(1));
+    f.blsThreadPoolCanAcceptWork.mockClear();
+    await vi.advanceTimersByTimeAsync(510);
+    expect(f.blsThreadPoolCanAcceptWork).toHaveBeenCalledTimes(10);
+    expect(f.batch).not.toHaveBeenCalled();
+    f.blsThreadPoolCanAcceptWork.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(f.batch).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["stop", "dropAllJobs"] as const)("%s clears the attestation queue timer", async (action) => {
+    const f = setup();
+    f.dispatch(attestation(1));
+    expect(vi.getTimerCount()).toBe(1);
+    await f.processor[action]();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
