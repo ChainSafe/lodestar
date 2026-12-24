@@ -352,6 +352,7 @@ pub const MAX_ANCHOR_ANCESTORS = 6 * preset.SLOTS_PER_EPOCH + 2;
 /// Balances of the justified checkpoint state (spec `store.checkpoint_states[store.justified_checkpoint]`).
 /// Owned by the store once returned from `StateProvider`.
 pub const JustifiedBalances = struct {
+    /// From Izar, zero outside the spec `get_fork_choice_indices`.
     effective_balance_increments: []u16,
     /// The unslashed spec `get_fork_choice_indices`: validators active in the state's current
     /// epoch, from Izar its core.
@@ -430,7 +431,8 @@ pub const StateProvider = struct {
         /// Effective balance increments of `validators` in the state of block `root`, written to
         /// `out`. `is_head_weak` calls it for equivocators whose justified balance is zero, so it
         /// is only needed when the justified balances zero out slashed and inactive validators.
-        stateBalanceIncrements: ?*const fn (ctx: *anyopaque, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void = null,
+        /// From Izar, zero for validators outside the core of the `justified` checkpoint.
+        stateBalanceIncrements: ?*const fn (ctx: *anyopaque, allocator: Allocator, root: Root, justified: Checkpoint, validators: []const ValidatorIndex, out: []u16) anyerror!void = null,
         /// Fast confirmation only: the state at `checkpoint` (spec `store.checkpoint_states`).
         checkpointBalanceSource: ?*const fn (ctx: *anyopaque, allocator: Allocator, checkpoint: Checkpoint) anyerror!BalanceSource = null,
         /// Fast confirmation only: the state of block `root`, advanced to the start of `epoch`
@@ -447,9 +449,9 @@ pub const StateProvider = struct {
     }
 
     /// False when the provider has no `stateBalanceIncrements`.
-    pub fn stateBalanceIncrements(self: StateProvider, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) !bool {
+    pub fn stateBalanceIncrements(self: StateProvider, allocator: Allocator, root: Root, justified: Checkpoint, validators: []const ValidatorIndex, out: []u16) !bool {
         const get = self.vtable.stateBalanceIncrements orelse return false;
-        try get(self.ctx, allocator, root, validators, out);
+        try get(self.ctx, allocator, root, justified, validators, out);
         return true;
     }
 

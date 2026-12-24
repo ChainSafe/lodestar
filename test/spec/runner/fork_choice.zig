@@ -266,6 +266,11 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             var active_unslashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             errdefer active_unslashed.deinit(allocator);
             try forkChoiceIndices(allocator, state, &active_unslashed);
+            if (state.state.* == .izar) {
+                for (increments, 0..) |*increment, index| {
+                    if (!active_unslashed.isSet(index)) increment.* = 0;
+                }
+            }
             var slashed = try std.bit_set.Dynamic.initEmpty(allocator, validator_count);
             defer slashed.deinit(allocator);
             try slashedValidators(state, &slashed);

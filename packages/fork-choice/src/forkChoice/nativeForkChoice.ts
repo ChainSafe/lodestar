@@ -12,7 +12,7 @@ import {
   ForkChoice as NativeStore,
   type VerdictResult as NativeVerdictResult,
 } from "@lodestar/native/fork-choice";
-import {PTC_SIZE, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
+import {PTC_SIZE, SLOTS_PER_EPOCH, isForkPostFulu, isForkPostIzar} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   EffectiveBalanceIncrements,
@@ -71,6 +71,7 @@ import {
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
   equalCheckpointWithHex,
+  getJustifiedCore,
   toCheckpointWithHex,
 } from "./store.js";
 
@@ -231,7 +232,8 @@ export class NativeForkChoice implements IForkChoice {
       {
         justifiedBalances: (epoch, root) => this.provideJustifiedBalances(epoch, root),
         slotCommitteeMembers: (root, slot) => this.provideSlotCommitteeMembers(root, slot),
-        stateBalanceIncrements: (root) => this.blockState(root).effectiveBalanceIncrements,
+        stateBalanceIncrements: (root, justifiedEpoch, justifiedRoot) =>
+          this.provideStateBalanceIncrements(root, justifiedEpoch, justifiedRoot),
         ...(opts?.fastConfirmation
           ? {
               checkpointBalanceSource: (epoch: number, root: Uint8Array) =>
@@ -815,6 +817,22 @@ export class NativeForkChoice implements IForkChoice {
       });
     }
     return state;
+  }
+
+  private provideStateBalanceIncrements(
+    root: Uint8Array,
+    justifiedEpoch: number,
+    justifiedRoot: Uint8Array
+  ): EffectiveBalanceIncrements {
+    const state = this.blockState(root);
+    const {effectiveBalanceIncrements} = state;
+    if (!isForkPostIzar(state.forkName)) return effectiveBalanceIncrements;
+    const justified = toCheckpointWithHex({epoch: justifiedEpoch, root: justifiedRoot.slice()});
+    const coreIncrements = new Uint16Array(effectiveBalanceIncrements.length);
+    for (const index of getJustifiedCore(justified, state, this.fcStore.stateGetter) ?? []) {
+      coreIncrements[index] = effectiveBalanceIncrements[index];
+    }
+    return coreIncrements;
   }
 
   private provideSlotCommitteeMembers(root: Uint8Array, slot: Slot): Uint32Array {

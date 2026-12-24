@@ -195,7 +195,7 @@ fn providerSlotCommitteeMembers(ctx: *anyopaque, gpa: std.mem.Allocator, root: R
     for (members) |member| out.appendAssumeCapacity(member);
 }
 
-fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void {
+fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: Root, justified: Checkpoint, validators: []const ValidatorIndex, out: []u16) anyerror!void {
     const inner: *Inner = @ptrCast(@alignCast(ctx));
     const ref = inner.state_balance_increments orelse {
         @memset(out, 0);
@@ -204,7 +204,11 @@ fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: R
     inner.in_provider = true;
     defer inner.in_provider = false;
     const env = js.env();
-    const result = try callProvider(env, ref, .{js.Uint8Array.from(&root).toValue()});
+    const result = try callProvider(env, ref, .{
+        js.Uint8Array.from(&root).toValue(),
+        try env.createDouble(@floatFromInt(justified.epoch)),
+        js.Uint8Array.from(&justified.root).toValue(),
+    });
     try js.Uint16Array.validateArg(result);
     const increments = try js_types.wrap(js.Uint16Array, result).toSlice();
     for (validators, out) |validator, *increment| {
