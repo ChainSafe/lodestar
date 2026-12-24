@@ -299,7 +299,7 @@ export const BeaconBlockBody = new ProgressiveContainerType(
     signedExecutionPayloadBid: SignedExecutionPayloadBid,
     parentExecutionRequests: ExecutionRequests,
   },
-  // [Modified in Izar:EIP8390:EIP8530] gaps keep the surviving generalized indices stable
+  // gaps keep the surviving generalized indices stable
   activeFields(13, [1, 6, 7, 8, 9, 11]),
   {typeName: "BeaconBlockBody", jsonCase: "eth2", cachePermanentRootStruct: true}
 );

@@ -237,7 +237,7 @@ pub const SignedExecutionPayloadEnvelope = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [Modified in Izar:EIP8390:EIP8530] Removed voluntary_exits (7), sync_aggregate (8),
+// Removed voluntary_exits (7), sync_aggregate (8),
 // bls_to_execution_changes (9) and payload_attestations (11)
 pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     randao_reveal: VRFProof,
