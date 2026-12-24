@@ -29,14 +29,10 @@ pub fn BoundedArray(comptime T: type, comptime capacity_: u32) type {
             return self.buffer[0..self.count];
         }
 
-        /// Writable space after the current items. Call resize with the new total length
-        /// after writing to include the new items in the array.
         pub fn unusedCapacitySlice(self: *Self) []T {
             return self.buffer[self.count..];
         }
 
-        /// Growing does not initialize new items. Initialize them before reading them.
-        /// On overflow the array is unchanged.
         pub fn resize(self: *Self, new_len: usize) error{Overflow}!void {
             if (new_len > capacity) return error.Overflow;
             self.count = @intCast(new_len);
