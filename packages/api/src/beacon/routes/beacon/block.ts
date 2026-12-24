@@ -27,6 +27,7 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
+import {bytesToInt} from "@lodestar/utils";
 import {EmptyMeta, EmptyResponseCodec, EmptyResponseData, WithVersion} from "../../../utils/codecs.js";
 import {getPostBellatrixForkTypes, getPostGloasForkTypes, toForkName} from "../../../utils/fork.js";
 import {fromHeaders} from "../../../utils/headers.js";
@@ -301,9 +302,10 @@ function getBlockHeaderCodecs(config: ChainForkConfig): {
 } {
   const getType = (slot: Slot): typeof BlockHeaderResponseType =>
     isForkPostIzar(config.getForkName(slot)) ? BlockHeaderResponseTypeIzar : BlockHeaderResponseType;
-  // The types only differ in the size of the signature, which comes last
+  // The types only differ in the size of the signature, which comes last, so the slot is at the same offset in both
+  const slotOffset = ssz.Root.fixedSize + ssz.Boolean.fixedSize;
   const getTypeFromBytes = (data: Uint8Array): typeof BlockHeaderResponseType =>
-    getType(BlockHeaderResponseType.deserialize(data.subarray(0, BlockHeaderResponseType.minSize)).header.message.slot);
+    getType(bytesToInt(data.subarray(slotOffset, slotOffset + 8)));
 
   const toJson = (data: BlockHeaderResponse): unknown => getType(data.header.message.slot).toJson(data);
   const fromJson = (data: unknown): BlockHeaderResponse =>
