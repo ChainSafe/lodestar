@@ -1,15 +1,20 @@
 import {BeaconConfig} from "@lodestar/config";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   BLS_WITHDRAWAL_PREFIX,
   FAR_FUTURE_EPOCH,
   ForkAll,
   ForkName,
+  ForkPostIzar,
   ForkSeq,
   MAX_ATTESTER_SLASHINGS,
   MAX_ATTESTER_SLASHINGS_ELECTRA,
+  MAX_ATTESTER_SLASHINGS_IZAR,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MAX_BLS_TO_EXECUTION_CHANGES,
   MAX_PROPOSER_SLASHINGS,
   MAX_VOLUNTARY_EXITS,
+  XMSS_SIGNATURE_SIZE,
 } from "@lodestar/params";
 import {
   IBeaconStateView,
@@ -33,18 +38,21 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
+import {Logger, byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {SignedBLSToExecutionChangeVersioned} from "../../util/types.js";
 import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
+import {isIzarAttesterSlashing, verifyIzarAttesterSlashingSignatures} from "../validation/attesterSlashing.js";
+import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 import {
   attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
+  loadEntries,
   persistDiff,
 } from "./utils.js";
 
@@ -91,31 +99,40 @@ export class OpPool {
     return this.blsToExecutionChanges.size;
   }
 
-  async fromPersisted(db: IBeaconDb, state: IBeaconStateView, bls: IBlsVerifier, currentSlot: Slot): Promise<void> {
+  /** A persisted operation that cannot be restored is dropped, it must not prevent the node from starting */
+  async fromPersisted(
+    db: IBeaconDb,
+    state: IBeaconStateView,
+    bls: IBlsVerifier,
+    currentSlot: Slot,
+    pubkeyCache: PubkeyCache,
+    logger: Logger
+  ): Promise<void> {
     const [attesterSlashings, proposerSlashings, voluntaryExits, blsToExecutionChanges] = await Promise.all([
-      db.attesterSlashing.entries(),
-      db.proposerSlashing.values(),
-      db.voluntaryExit.values(),
-      db.blsToExecutionChange.values(),
+      loadEntries(db.attesterSlashing, logger),
+      loadEntries(db.proposerSlashing, logger),
+      loadEntries(db.voluntaryExit, logger),
+      loadEntries(db.blsToExecutionChange, logger),
     ]);
 
     // Persisted operations have no verification context. Rebuild it before they can enter the pool.
     // The startup anchor may precede a fork whose slashings are already persisted.
-    for (const {key, value: attesterSlashing} of attesterSlashings) {
+    for (const {key, value} of attesterSlashings) {
+      const attesterSlashing = value as AttesterSlashing;
       try {
         assertValidAttesterSlashing(this.config, currentSlot, state.validatorCount, attesterSlashing, false);
-      } catch {
-        continue;
+        const verifiedDomains = getAttesterSlashingSignatureDomains(this.config, currentSlot, attesterSlashing);
+        const isValid = isIzarAttesterSlashing(value)
+          ? await verifyIzarAttesterSlashingSignatures(pubkeyCache, state, value, verifiedDomains)
+          : await bls.verifySignatureSets(getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing));
+        if (isValid) {
+          this.insertAttesterSlashing(ForkName.electra, attesterSlashing, verifiedDomains, key);
+        }
+      } catch (e) {
+        logger.debug("Dropped persisted attester slashing", {root: toRootHex(key)}, e as Error);
       }
-      const verifiedDomains = getAttesterSlashingSignatureDomains(this.config, currentSlot, attesterSlashing);
-      if (
-        !(await bls.verifySignatureSets(getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing)))
-      ) {
-        continue;
-      }
-      this.insertAttesterSlashing(ForkName.electra, attesterSlashing, verifiedDomains, key);
     }
-    for (const proposerSlashing of proposerSlashings) {
+    for (const {value: proposerSlashing} of proposerSlashings) {
       const header1 = proposerSlashing.signedHeader1.message;
       const header2 = proposerSlashing.signedHeader2.message;
       // Startup may restore a state from before activation. Current slashability is checked
@@ -128,18 +145,27 @@ export class OpPool {
       ) {
         continue;
       }
-      const verifiedDomain = getProposerSlashingSignatureDomain(this.config, currentSlot, proposerSlashing);
-      if (
-        !(await bls.verifySignatureSets(getProposerSlashingSignatureSets(this.config, currentSlot, proposerSlashing)))
-      ) {
-        continue;
+      try {
+        const verifiedDomain = getProposerSlashingSignatureDomain(this.config, currentSlot, proposerSlashing);
+        const signatureSets = getProposerSlashingSignatureSets(this.config, currentSlot, proposerSlashing);
+        const isValid =
+          proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE
+            ? await verifyXmssSignatureSets(
+                pubkeyCache,
+                signatureSets.map((set) => toStateXmssSignatureSet(state, set))
+              )
+            : await bls.verifySignatureSets(signatureSets);
+        if (isValid) {
+          this.insertProposerSlashing(proposerSlashing, verifiedDomain);
+        }
+      } catch (e) {
+        logger.debug("Dropped persisted proposer slashing", {proposerIndex: header1.proposerIndex}, e as Error);
       }
-      this.insertProposerSlashing(proposerSlashing, verifiedDomain);
     }
-    for (const voluntaryExit of voluntaryExits) {
+    for (const {value: voluntaryExit} of voluntaryExits) {
       this.insertVoluntaryExit(voluntaryExit);
     }
-    for (const item of blsToExecutionChanges) {
+    for (const {value: item} of blsToExecutionChanges) {
       this.insertBlsToExecutionChange(item.data, item.preCapella);
     }
   }
@@ -152,7 +178,9 @@ export class OpPool {
           key: fromHex(key),
           value: value.attesterSlashing,
         })),
-        toHex
+        toHex,
+        // A slashing that was dropped when it was loaded can be received again and has the same key as its bad entry
+        {updateExisting: true}
       ),
       persistDiff(
         db.proposerSlashing,
@@ -274,6 +302,7 @@ export class OpPool {
     for (const [key, {proposerSlashing, verifiedDomain}] of this.proposerSlashings) {
       // A fork can change the required domain even for verified slashings, including those with future-slot headers.
       if (
+        !isProposerSlashingSignatureIncludable(stateFork, proposerSlashing) ||
         !byteArrayEquals(verifiedDomain, getProposerSlashingSignatureDomain(this.config, state.slot, proposerSlashing))
       ) {
         this.proposerSlashings.delete(key);
@@ -296,12 +325,22 @@ export class OpPool {
 
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
-    const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
+    const isPostIzar = stateFork >= ForkSeq.izar;
+    const maxAttesterSlashings = isPostIzar
+      ? MAX_ATTESTER_SLASHINGS_IZAR
+      : stateFork >= ForkSeq.electra
+        ? MAX_ATTESTER_SLASHINGS_ELECTRA
+        : MAX_ATTESTER_SLASHINGS;
+    // An index of an Izar attester slashing takes a signature in both attestations
+    let slashableIndicesLeft = isPostIzar ? Math.floor(MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK / 2) : Infinity;
     const skipAttesterSlashings =
       this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
     for (const [key, attesterSlashing] of this.attesterSlashings) {
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
-      if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
+      if (
+        !isAttesterSlashingSignatureIncludable(stateFork, attesterSlashing.attesterSlashing) ||
+        !attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))
+      ) {
         this.attesterSlashings.delete(key);
         continue;
       }
@@ -311,6 +350,9 @@ export class OpPool {
       /** Indices slashable in this attester slashing */
       const slashableIndices = new Set<ValidatorIndex>();
       for (let i = 0; i < attesterSlashing.intersectingIndices.length; i++) {
+        if (slashableIndices.size >= slashableIndicesLeft) {
+          break;
+        }
         const index = attesterSlashing.intersectingIndices[i];
         // Covered by an earlier slashing in this block, the remaining indices may still be slashable
         if (toBeSlashedIndices.has(index)) {
@@ -326,11 +368,16 @@ export class OpPool {
       // If there were slashable indices in this slashing
       // Then include the slashing and count the slashable indices
       if (slashableIndices.size > 0) {
-        attesterSlashings.push(attesterSlashing.attesterSlashing);
+        attesterSlashings.push(
+          isPostIzar
+            ? pickIzarAttesterSlashingIndices(attesterSlashing.attesterSlashing, slashableIndices)
+            : attesterSlashing.attesterSlashing
+        );
         for (const index of slashableIndices) {
           toBeSlashedIndices.add(index);
         }
-        if (attesterSlashings.length >= maxAttesterSlashings) {
+        slashableIndicesLeft -= slashableIndices.size;
+        if (attesterSlashings.length >= maxAttesterSlashings || slashableIndicesLeft === 0) {
           break;
         }
       }
@@ -338,6 +385,11 @@ export class OpPool {
     endAttesterSlashings?.({
       step: BlockProductionStep.attesterSlashings,
     });
+
+    // Izar bodies have no voluntary exits or BLS changes
+    if (isPostIzar) {
+      return [attesterSlashings, proposerSlashings, [], []];
+    }
 
     const endVoluntaryExits = stepsMetrics?.startTimer();
     const voluntaryExits: phase0.SignedVoluntaryExit[] = [];
@@ -509,6 +561,14 @@ export class OpPool {
 }
 
 /**
+ * Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature domain is not enough, it
+ * does not change at the upgrade for headers from before it.
+ */
+function isProposerSlashingSignatureIncludable(stateFork: ForkSeq, proposerSlashing: phase0.ProposerSlashing): boolean {
+  return stateFork < ForkSeq.izar || proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
+}
+
+/**
  * Returns true if a pre-validated signature is still valid to be included in a specific block's fork
  */
 function isVoluntaryExitSignatureIncludable(stateFork: ForkSeq, voluntaryExitFork: ForkSeq): boolean {
@@ -518,6 +578,28 @@ function isVoluntaryExitSignatureIncludable(stateFork: ForkSeq, voluntaryExitFor
   }
   // Can only include exits from the current and previous fork
   return voluntaryExitFork === stateFork || voluntaryExitFork === stateFork - 1;
+}
+
+/** Same as `isProposerSlashingSignatureIncludable`, an Izar attester slashing has a list of leanXMSS signatures */
+function isAttesterSlashingSignatureIncludable(stateFork: ForkSeq, attesterSlashing: AttesterSlashing): boolean {
+  return stateFork < ForkSeq.izar || Array.isArray(attesterSlashing.attestation1.signature);
+}
+
+/**
+ * The part of an Izar attester slashing that slashes `indices`. Each index has its own signature, so any of the indices
+ * both attestations share make up a valid slashing.
+ */
+function pickIzarAttesterSlashingIndices(
+  attesterSlashing: AttesterSlashing,
+  indices: Set<ValidatorIndex>
+): AttesterSlashing {
+  const {attestation1, attestation2} = attesterSlashing as unknown as AttesterSlashing<ForkPostIzar>;
+  const pick = ({attestingIndices, data, signature}: typeof attestation1): typeof attestation1 => ({
+    attestingIndices: attestingIndices.filter((index) => indices.has(index)),
+    data,
+    signature: signature.filter((_, i) => indices.has(attestingIndices[i])),
+  });
+  return {attestation1: pick(attestation1), attestation2: pick(attestation2)} as unknown as AttesterSlashing;
 }
 
 function isSlashableAtEpoch(validator: phase0.Validator, epoch: Epoch): boolean {

@@ -141,6 +141,17 @@ export async function validateGossipBlock(
     });
   }
 
+  // [New in PQ:EIP8558]
+  // [REJECT] Each attestation has one signature for each set aggregation bit, and each attester slashing has one
+  // signature for each attesting index
+  if (isForkPostIzar(fork) && !hasOneSignaturePerAttester((block as BeaconBlock<ForkPostIzar>).body)) {
+    throw new BlockGossipError(GossipAction.REJECT, {
+      code: BlockErrorCode.WRONG_SIGNATURE_COUNT,
+      slot: blockSlot,
+      root: blockRoot,
+    });
+  }
+
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
   // get_ancestor(store, block.parent_root, compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)) == store.finalized_checkpoint.root
   const parentRoot = toRootHex(block.parentRoot);
@@ -392,6 +403,23 @@ export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): bo
   return (
     attestationSignatureCount <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK &&
     attesterSlashingSignatureCount <= MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
+  );
+}
+
+/**
+ * [New in PQ:EIP8558] `hasValidSignatureCounts` counts attesters, not signatures, so a block could still carry any
+ * number of signatures without this check.
+ */
+export function hasOneSignaturePerAttester(body: BeaconBlockBody<ForkPostIzar>): boolean {
+  return (
+    body.attestations.every(
+      ({aggregationBits, signature}) => signature.length === aggregationBits.getTrueBitIndexes().length
+    ) &&
+    body.attesterSlashings.every(
+      ({attestation1, attestation2}) =>
+        attestation1.signature.length === attestation1.attestingIndices.length &&
+        attestation2.signature.length === attestation2.attestingIndices.length
+    )
   );
 }
 

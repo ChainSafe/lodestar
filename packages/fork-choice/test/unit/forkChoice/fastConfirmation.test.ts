@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from "vitest";
-import {EFFECTIVE_BALANCE_INCREMENT, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {EFFECTIVE_BALANCE_INCREMENT, ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {
@@ -653,6 +653,35 @@ describe("fast confirmation", () => {
     );
 
     expect(score).toBe(64);
+  });
+
+  it("counts only the core in izar", () => {
+    const parent = makeBlock(1, ZERO_ROOT);
+    const child = makeBlock(2, parent.blockRoot);
+    const blocks = [makeBlock(0, ZERO_ROOT, {blockRoot: ZERO_ROOT}), parent, child];
+    // Validator 1 is a slashed core member, validators 3 to 7 are in the orbit
+    const core = Uint32Array.of(0, 1, 2);
+    const state = {
+      ...makeState(8, 32, [2 as Slot], [1, 3, 4, 5, 6, 7]),
+      forkName: ForkName.izar,
+      getAttestingSet: () => ({core, orbit: Uint32Array.of(3, 4, 5, 6, 7)}),
+    } as IBeaconStateView;
+    const balanceSource = {state, balances: state.effectiveBalanceIncrements};
+    const store = makeStore(parent.blockRoot, ZERO_ROOT, ZERO_ROOT, 0, 0, parent.blockRoot, child.blockRoot, state);
+    const ctx = makeContext(
+      3 as Slot,
+      child.blockRoot,
+      blocks,
+      new Map(),
+      {epoch: 0, rootHex: ZERO_ROOT},
+      state,
+      [1, 3]
+    );
+    const cache = createFastConfirmationCache();
+
+    expect(getTotalActiveBalance(balanceSource, cache)).toBe(96);
+    expect(computeCommitteeWeightBetweenSlots(ctx, store, cache, balanceSource, 2 as Slot, 2 as Slot)).toBe(gwei(96));
+    expect(getEquivocationScore(ctx, store, cache, balanceSource, 2 as Slot, 2 as Slot)).toBe(32);
   });
 
   it("isConfirmedChainSafe fails when a block in the confirmed chain cannot be re-confirmed", () => {

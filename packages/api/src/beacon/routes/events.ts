@@ -1,6 +1,6 @@
 import {ContainerType, ListBasicType, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkAll, ForkName, MAX_BLOB_COMMITMENTS_PER_BLOCK, isForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkName, MAX_BLOB_COMMITMENTS_PER_BLOCK, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
 import {
   Attestation,
   AttesterSlashing,
@@ -25,6 +25,7 @@ import {EmptyMeta, EmptyResponseCodec, EmptyResponseData} from "../../utils/code
 import {getPostAltairForkTypes, getPostBellatrixForkTypes, getPostGloasForkTypes} from "../../utils/fork.js";
 import {Endpoint, RouteDefinitions, Schema} from "../../utils/index.js";
 import {VersionType} from "../../utils/metadata.js";
+import {ProposerSlashingCodec} from "./beacon/pool.js";
 
 const stringType = new StringType();
 export const blobSidecarSSE = new ContainerType(
@@ -383,16 +384,27 @@ export function getTypeByEvent(config: ChainForkConfig): {[K in EventType]: Type
         return sszTypesFor(fork).Attestation.fromJson(attestation);
       },
     },
-    [EventType.singleAttestation]: ssz.electra.SingleAttestation,
+    // Attestations of the forks before Electra are converted to the Electra type for this event
+    [EventType.singleAttestation]: {
+      toJson: (attestation) => {
+        const fork = config.getForkName(attestation.data.slot);
+        return (isForkPostIzar(fork) ? ssz.izar : ssz.electra).SingleAttestation.toJson(attestation);
+      },
+      fromJson: (attestation) => {
+        const fork = config.getForkName(Number((attestation as electra.SingleAttestation).data.slot));
+        return (isForkPostIzar(fork) ? ssz.izar : ssz.electra).SingleAttestation.fromJson(attestation);
+      },
+    },
     [EventType.voluntaryExit]: ssz.phase0.SignedVoluntaryExit,
-    [EventType.proposerSlashing]: ssz.phase0.ProposerSlashing,
+    [EventType.proposerSlashing]: ProposerSlashingCodec,
     [EventType.attesterSlashing]: {
       toJson: (attesterSlashing) => {
         const fork = config.getForkName(Number(attesterSlashing.attestation1.data.slot));
         return sszTypesFor(fork).AttesterSlashing.toJson(attesterSlashing);
       },
       fromJson: (attesterSlashing) => {
-        const fork = config.getForkName(Number((attesterSlashing as AttesterSlashing).attestation1.data.slot));
+        const {attestation_1} = attesterSlashing as {attestation_1: {data: {slot: string}}};
+        const fork = config.getForkName(Number(attestation_1.data.slot));
         return sszTypesFor(fork).AttesterSlashing.fromJson(attesterSlashing);
       },
     },

@@ -16,7 +16,16 @@ import {
   ForkChoiceOpts as RawForkChoiceOpts,
   getJustifiedBalances,
 } from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkSeq,
+  PTC_SIZE,
+  PTC_SIZE_IZAR,
+  SLOTS_PER_EPOCH,
+  SLOTS_PER_HISTORICAL_ROOT,
+  ZERO_HASH_HEX,
+  isForkPostGloas,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   IBeaconStateView,
@@ -195,6 +204,7 @@ export function initializeForkChoiceFromFinalizedState(
         dataAvailabilityStatus: DataAvailabilityStatus.PreData,
         payloadStatus: isPostGloasAnchor ? PayloadStatus.PENDING : PayloadStatus.FULL,
         parentBlockHash: isPostGloasAnchor ? toRootHex(state.latestBlockHash) : null,
+        ptcSize: isForkPostIzar(config.getForkName(blockHeader.slot)) ? PTC_SIZE_IZAR : PTC_SIZE,
       },
       currentSlot
     ),
@@ -492,6 +502,7 @@ export function initializeForkChoiceFromUnfinalizedState(
     dataAvailabilityStatus: DataAvailabilityStatus.PreData,
     payloadStatus: isPostGloasAnchor ? PayloadStatus.PENDING : PayloadStatus.FULL,
     parentBlockHash: isPostGloasAnchor ? toRootHex(unfinalizedState.latestBlockHash) : null,
+    ptcSize: isForkPostIzar(config.getForkName(blockHeader.slot)) ? PTC_SIZE_IZAR : PTC_SIZE,
   };
 
   const finalizedBlock: ProtoBlock = {
@@ -503,6 +514,7 @@ export function initializeForkChoiceFromUnfinalizedState(
     blockRoot: toRootHex(finalizedCheckpoint.root),
     // same to blockRoot
     targetRoot: toRootHex(finalizedCheckpoint.root),
+    ptcSize: isForkPostIzar(config.getForkName(anchorFinalizedBlock.slot)) ? PTC_SIZE_IZAR : PTC_SIZE,
   };
   const protoArray = ProtoArray.initialize(finalizedBlock, currentSlot);
 
@@ -535,6 +547,7 @@ export function initializeForkChoiceFromUnfinalizedState(
         stateRoot: ZERO_HASH_HEX,
         blockRoot,
         targetRoot: getAncestorTargetRoot(unfinalizedState, slot, blockRoot),
+        ptcSize: isForkPostIzar(config.getForkName(slot)) ? PTC_SIZE_IZAR : PTC_SIZE,
       },
       currentSlot,
       null

@@ -57,6 +57,7 @@ import {
 import {DEFAULT_PRUNE_THRESHOLD} from "../protoArray/protoArray.js";
 import {ForkChoiceError, ForkChoiceErrorCode, InvalidAttestationCode, InvalidBlockCode} from "./errors.js";
 import {FastConfirmationSteps, type IFastConfirmationSpecStore} from "./fastConfirmation/fastConfirmationRule.js";
+import {getForkChoiceIndices} from "./fastConfirmation/utils.js";
 import {ForkChoiceOpts, UpdateAndGetHeadOpt, UpdateHeadOpt} from "./forkChoice.js";
 import {
   AncestorResult,
@@ -1984,6 +1985,11 @@ export class NativeForkChoice implements IForkChoice {
           code: ForkChoiceErrorCode.INVALID_ATTESTATION,
           err: {code: InvalidAttestationCode.BAD_TARGET_EPOCH, target: data.target.epoch, slot: data.slot},
         });
+      case "AttestationTargetBeforeIzar":
+        return invalid({
+          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+          err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch: data.target.epoch},
+        });
       case "UnknownAttestationTarget":
         return invalid({
           code: ForkChoiceErrorCode.INVALID_ATTESTATION,
@@ -2037,7 +2043,7 @@ function balanceSourceOf(state: IBeaconStateView): BalanceSource {
   return {
     effectiveBalanceIncrements: state.effectiveBalanceIncrements,
     zeroInactiveIncrements: state.getEffectiveBalanceIncrementsZeroInactive(),
-    activeIndices: state.getCurrentShuffling().activeIndices,
+    activeIndices: getForkChoiceIndices(state),
   };
 }
 

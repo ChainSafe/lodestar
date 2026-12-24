@@ -1,5 +1,5 @@
 import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
-import {DbBatch, Id, Repository} from "@lodestar/db";
+import {DbBatch, Id, KeyValue, Repository} from "@lodestar/db";
 import {Signature} from "@lodestar/native/blst";
 import {
   BLS_WITHDRAWAL_PREFIX,
@@ -10,6 +10,7 @@ import {
 } from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
+import {Logger, toHex} from "@lodestar/utils";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
 /** From https://eips.ethereum.org/EIPS/eip-8560#activation-and-end */
@@ -102,6 +103,24 @@ export function isValidBlsToExecutionChangeForBlockInclusion(
 
 export function isElectraAggregate(aggregate: AggregateFast): aggregate is AggregateFastElectra {
   return (aggregate as AggregateFastElectra).committeeBits !== undefined;
+}
+
+/**
+ * Load all entries of `dbRepo` except those that cannot be decoded, one bad entry must not lose the others.
+ */
+export async function loadEntries<K extends Id, V>(
+  dbRepo: Repository<K, V>,
+  logger: Logger
+): Promise<KeyValue<K, V>[]> {
+  const entries: KeyValue<K, V>[] = [];
+  for await (const {key, value} of dbRepo.binaryEntriesStream()) {
+    try {
+      entries.push({key: dbRepo.decodeKey(key), value: dbRepo.decodeValue(value)});
+    } catch (e) {
+      logger.debug("Dropped persisted entry that cannot be decoded", {key: toHex(key)}, e as Error);
+    }
+  }
+  return entries;
 }
 
 /**

@@ -1,5 +1,7 @@
-import {ForkAll, ForkPostIzar, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {ForkAll, ForkPostIzar, ForkSeq, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
 import {
+  IBeaconStateView,
   assertValidAttesterSlashing,
   computeSigningRoot,
   createIndexedSignatureSetFromComponents,
@@ -48,6 +50,12 @@ export async function validateAttesterSlashing(
     return validateIzarAttesterSlashing(chain, attesterSlashing);
   }
 
+  // [IGNORE] Izar verifies leanXMSS signatures only and does not accept slashings of messages signed before it. Peers
+  // must not be penalized for sending one on the topic of the previous fork.
+  if (chain.config.getForkSeq(chain.clock.currentSlot) >= ForkSeq.izar) {
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.PRE_IZAR});
+  }
+
   // [IGNORE] At least one index in the intersection of the attesting indices of each attestation has not yet been seen
   // in any prior attester_slashing (i.e.
   //   attester_slashed_indices = set(attestation_1.attesting_indices).intersection(attestation_2.attesting_indices
@@ -92,7 +100,7 @@ export async function validateAttesterSlashing(
   return verifiedDomains;
 }
 
-function isIzarAttesterSlashing(
+export function isIzarAttesterSlashing(
   attesterSlashing: AttesterSlashing<ForkAll>
 ): attesterSlashing is AttesterSlashing<ForkPostIzar> {
   return Array.isArray(attesterSlashing.attestation1.signature);
@@ -158,17 +166,30 @@ async function validateIzarAttesterSlashing(
   // [REJECT] Both indexed attestations have a valid signature of each attester
   const currentSlot = chain.clock.currentSlot;
   const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);
-  const signatureSets = [attestation1, attestation2].flatMap((attestation, i) => {
-    const signingRoot = computeSigningRoot(ssz.phase0.AttestationDataBigint, attestation.data, verifiedDomains[i]);
-    return attestation.attestingIndices.map((index, j) =>
-      createIndexedSignatureSetFromComponents(index, signingRoot, attestation.signature[j])
-    );
-  });
-  const stateSignatureSets = signatureSets.map((set) => toStateXmssSignatureSet(state, set));
-  if (!(await verifyXmssSignatureSets(chain.pubkeyCache, stateSignatureSets))) {
+  if (!(await verifyIzarAttesterSlashingSignatures(chain.pubkeyCache, state, attesterSlashing, verifiedDomains))) {
     throw new AttesterSlashingError(GossipAction.REJECT, {
       code: AttesterSlashingErrorCode.INVALID_SIGNATURE,
     });
   }
   return verifiedDomains;
+}
+
+/** Whether both indexed attestations have a valid signature of each attester, with the attester's key from `state` */
+export async function verifyIzarAttesterSlashingSignatures(
+  pubkeyCache: PubkeyCache,
+  state: IBeaconStateView,
+  attesterSlashing: AttesterSlashing<ForkPostIzar>,
+  domains: [Domain, Domain]
+): Promise<boolean> {
+  const {attestation1, attestation2} = attesterSlashing;
+  const signatureSets = [attestation1, attestation2].flatMap((attestation, i) => {
+    const signingRoot = computeSigningRoot(ssz.phase0.AttestationDataBigint, attestation.data, domains[i]);
+    return attestation.attestingIndices.map((index, j) =>
+      createIndexedSignatureSetFromComponents(index, signingRoot, attestation.signature[j])
+    );
+  });
+  return verifyXmssSignatureSets(
+    pubkeyCache,
+    signatureSets.map((set) => toStateXmssSignatureSet(state, set))
+  );
 }

@@ -85,7 +85,7 @@ export interface BalanceSource {
   effectiveBalanceIncrements: Uint16Array;
   /** One entry per validator, with inactive and slashed validators zeroed */
   zeroInactiveIncrements: Uint16Array;
-  /** Validators active in the state's current epoch */
+  /** Validators active in the state's current epoch, from Izar only its core */
   activeIndices: Uint32Array;
 }
 

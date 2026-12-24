@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {beforeEach, describe, it} from "vitest";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName} from "@lodestar/params";
+import {ForkName, isForkPostIzar} from "@lodestar/params";
 import {describeDirectorySpecTest} from "@lodestar/spec-test-util";
 import {nativeStateTransition} from "./stateTransition.js";
 import {RunnerType, TestRunner} from "./types.js";
@@ -85,9 +85,11 @@ export const defaultSkipOpts: SkipOpts = {
     /^(heze|izar)\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
     /^(gloas|heze|izar)\/ssz_static\/CellsBitList\/.*$/,
     /^heze\/fork_choice_compliance\/.*/,
-    // Izar has no JS state transition and these runners do not handle its handlers or XMSS keys.
-    // The native spec runner runs the Izar vectors.
-    /^izar\/(?!ssz_static\/).*/,
+    // Izar has no JS state transition and the other runners do not handle its handlers or XMSS keys.
+    // The native spec runner runs their Izar vectors.
+    /^izar\/(?!(ssz_static|networking|fork_choice|fast_confirmation)\/).*/,
+    // The gossip runner validates data column sidecars against the bid of their block, which exists from Gloas on
+    /^fulu\/networking\/gossip_data_column_sidecar\/.*$/,
   ],
   skippedTests: [
     // deneb..electra fork_choice/on_block negative vectors whose only invalid property is the blob data.
@@ -96,14 +98,11 @@ export const defaultSkipOpts: SkipOpts = {
     /^(deneb|electra)\/fork_choice\/on_block\/pyspec_tests\/invalid_(incorrect_proof|data_unavailable|wrong_blobs_length|wrong_proofs_length)$/,
   ],
   skippedRunners: [],
-  // Gossip handlers not implemented in the spec runner.
   skippedHandlers: [
+    // Not implemented in the spec runner
     "gossip_blob_sidecar",
-    "gossip_data_column_sidecar",
+    // Lodestar does not support partial data columns, unskip it when cell level DAS is ready
     "gossip_partial_data_column_sidecar",
-    "gossip_execution_payload_bid",
-    "gossip_payload_attestation_message",
-    "gossip_proposer_preferences",
   ],
 };
 
@@ -184,7 +183,12 @@ export function specTestIterator(
             // Specific logic for ssz_static since it has one extra level of directories
             if (testRunner.type === RunnerType.custom) {
               describe(testId, () => {
-                beforeEach(() => pubkeyCache.reset());
+                beforeEach(async () => {
+                  if (nativeStateTransition || isForkPostIzar(fork)) {
+                    await resetNativeStateTransition();
+                  }
+                  pubkeyCache.reset();
+                });
                 testRunner.fn(fork, testHandler, testSuite, testSuiteDirpath);
               });
             }
@@ -207,7 +211,7 @@ export function specTestIterator(
                 testId,
                 testSuiteDirpath,
                 async (testCase, directoryName, testCaseName) => {
-                  if (nativeStateTransition) {
+                  if (nativeStateTransition || isForkPostIzar(fork)) {
                     await resetNativeStateTransition();
                   }
                   pubkeyCache.reset();

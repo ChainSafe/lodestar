@@ -102,6 +102,7 @@ pub const Error = error{
     NotFinalizedDescendant,
     AttestationTargetEpochNotCurrentOrPrevious,
     AttestationTargetEpochSlotMismatch,
+    AttestationTargetBeforeIzar,
     UnknownAttestationTarget,
     UnknownAttestationBlock,
     AttestationForFutureBlock,
@@ -1292,6 +1293,9 @@ pub const Store = struct {
             }
         }
         if (target.epoch != computeEpochAtSlot(data.slot)) return error.AttestationTargetEpochSlotMismatch;
+        // [New in Izar:EIP8558] Votes with a target before the upgrade are not considered
+        const izar_epoch = self.config.chain.IZAR_FORK_EPOCH;
+        if (target.epoch < izar_epoch and self.currentEpoch() >= izar_epoch) return error.AttestationTargetBeforeIzar;
         if (!self.hasBlock(target.root)) return error.UnknownAttestationTarget;
         const block = self.blockIndex(data.beacon_block_root) orelse return error.UnknownAttestationBlock;
         const block_slot = self.blockSlot(block);
@@ -1382,6 +1386,8 @@ pub const Store = struct {
     fn drainQueuedMessages(self: *Store, current_slot: Slot) void {
         const queued = self.queued_votes.items;
         std.debug.assert(queued.len <= self.latest_votes.items.len);
+        // [New in Izar:EIP8558] Votes with a target before the upgrade are not considered
+        const first_slot = if (self.config.forkSeq(current_slot).gte(.izar)) computeStartSlotAtEpoch(self.config.chain.IZAR_FORK_EPOCH) else 0;
         var validators = self.queued_validators.iterator(.{});
         // Stops at the last queued validator instead of scanning the empty words after it.
         for (0..self.queued_count) |_| {
@@ -1390,7 +1396,7 @@ pub const Store = struct {
             std.debug.assert(id.* != NO_VOTE);
             const message = self.distinct_votes.messages.items[id.*];
             if (message.slot >= current_slot) continue;
-            self.applyVote(index, id.*, message);
+            if (message.slot >= first_slot) self.applyVote(index, id.*, message);
             id.* = NO_VOTE;
             self.queued_validators.unset(index);
             self.queued_count -= 1;

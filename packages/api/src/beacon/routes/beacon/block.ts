@@ -1,4 +1,4 @@
-import {ContainerType, ListCompositeType, Type, ValueOf} from "@chainsafe/ssz";
+import {ContainerType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   ForkAll,
@@ -10,6 +10,7 @@ import {
   isForkPostBellatrix,
   isForkPostDeneb,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   Attestation,
@@ -26,10 +27,11 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
+import {bytesToInt} from "@lodestar/utils";
 import {EmptyMeta, EmptyResponseCodec, EmptyResponseData, WithVersion} from "../../../utils/codecs.js";
 import {getPostBellatrixForkTypes, getPostGloasForkTypes, toForkName} from "../../../utils/fork.js";
 import {fromHeaders} from "../../../utils/headers.js";
-import {Endpoint, RequestCodec, RouteDefinitions, Schema} from "../../../utils/index.js";
+import {Endpoint, RequestCodec, ResponseDataCodec, RouteDefinitions, Schema} from "../../../utils/index.js";
 import {
   ExecutionOptimisticAndFinalizedCodec,
   ExecutionOptimisticAndFinalizedMeta,
@@ -45,13 +47,16 @@ export const BlockHeaderResponseType = new ContainerType({
   canonical: ssz.Boolean,
   header: ssz.phase0.SignedBeaconBlockHeader,
 });
-export const BlockHeadersResponseType = new ListCompositeType(BlockHeaderResponseType, 1000);
+const BlockHeaderResponseTypeIzar = new ContainerType({
+  root: ssz.Root,
+  canonical: ssz.Boolean,
+  header: ssz.izar.SignedBeaconBlockHeader,
+});
 export const RootResponseType = new ContainerType({
   root: ssz.Root,
 });
 
 export type BlockHeaderResponse = ValueOf<typeof BlockHeaderResponseType>;
-export type BlockHeadersResponse = ValueOf<typeof BlockHeadersResponseType>;
 export type RootResponse = ValueOf<typeof RootResponseType>;
 
 export type BlockId = RootHex | Slot | "head" | "genesis" | "finalized" | "justified";
@@ -287,7 +292,58 @@ const blockIdOnlyReq: RequestCodec<Endpoint<"GET", {blockId: BlockId}, {params: 
   schema: {params: {block_id: Schema.StringRequired}},
 };
 
+/**
+ * The header of an Izar block carries an XMSS signature. The header endpoints have no version, the slot of a header tells
+ * its fork.
+ */
+function getBlockHeaderCodecs(config: ChainForkConfig): {
+  header: ResponseDataCodec<BlockHeaderResponse, ExecutionOptimisticAndFinalizedMeta>;
+  headers: ResponseDataCodec<BlockHeaderResponse[], ExecutionOptimisticAndFinalizedMeta>;
+} {
+  const getType = (slot: Slot): typeof BlockHeaderResponseType =>
+    isForkPostIzar(config.getForkName(slot)) ? BlockHeaderResponseTypeIzar : BlockHeaderResponseType;
+  // The types only differ in the size of the signature, which comes last, so the slot is at the same offset in both
+  const slotOffset = ssz.Root.fixedSize + ssz.Boolean.fixedSize;
+  const getTypeFromBytes = (data: Uint8Array): typeof BlockHeaderResponseType =>
+    getType(bytesToInt(data.subarray(slotOffset, slotOffset + 8)));
+
+  const toJson = (data: BlockHeaderResponse): unknown => getType(data.header.message.slot).toJson(data);
+  const fromJson = (data: unknown): BlockHeaderResponse =>
+    getType(Number((data as {header: {message: {slot: string}}}).header.message.slot)).fromJson(data);
+  const serialize = (data: BlockHeaderResponse): Uint8Array => getType(data.header.message.slot).serialize(data);
+
+  return {
+    header: {toJson, fromJson, serialize, deserialize: (data) => getTypeFromBytes(data).deserialize(data)},
+    // Children of the same parent can be on both sides of the upgrade, so each header has its own type
+    headers: {
+      toJson: (data) => data.map(toJson),
+      fromJson: (data) => (data as unknown[]).map(fromJson),
+      serialize: (data) => {
+        const chunks = data.map(serialize);
+        const bytes = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return bytes;
+      },
+      deserialize: (data) => {
+        const headers: BlockHeaderResponse[] = [];
+        while (data.length > 0) {
+          const type = getTypeFromBytes(data);
+          headers.push(type.deserialize(data.subarray(0, type.minSize)));
+          data = data.subarray(type.minSize);
+        }
+        return headers;
+      },
+    },
+  };
+}
+
 export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoints> {
+  const blockHeaderCodecs = getBlockHeaderCodecs(config);
+
   return {
     getBlockV2: {
       url: "/eth/v2/beacon/blocks/{block_id}",
@@ -323,7 +379,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       method: "GET",
       req: blockIdOnlyReq,
       resp: {
-        data: BlockHeaderResponseType,
+        data: blockHeaderCodecs.header,
         meta: ExecutionOptimisticAndFinalizedCodec,
       },
     },
@@ -336,7 +392,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         schema: {query: {slot: Schema.Uint, parent_root: Schema.String}},
       },
       resp: {
-        data: BlockHeadersResponseType,
+        data: blockHeaderCodecs.headers,
         meta: ExecutionOptimisticAndFinalizedCodec,
       },
     },

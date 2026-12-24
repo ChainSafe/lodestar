@@ -6,15 +6,21 @@ import {getConfig} from "@lodestar/config/test-utils";
 import {CheckpointWithHex, ExecutionStatus, ForkChoice, ForkChoiceError} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkPostFulu, ForkPostGloas, ForkPreFulu, ForkPreGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkPostFulu,
+  ForkPostGloas,
+  ForkPreFulu,
+  ForkPreGloas,
+  ForkSeq,
+  isForkPostGloas,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
-  BeaconStateView,
   DataAvailabilityStatus,
   IBeaconStateViewGloas,
   computeEpochAtSlot,
-  createCachedBeaconState,
   createIndexedSignatureSetFromComponents,
   getIndexedAttestation,
   getPayloadAttestationDataSigningRoot,
@@ -52,6 +58,7 @@ import {defaultChainOptions} from "../../../src/chain/options.js";
 import {RegenCaller} from "../../../src/chain/regen/index.js";
 import {getShufflingForAttestationVerification} from "../../../src/chain/validation/attestation.js";
 import {validateFuluBlockDataColumnSidecars} from "../../../src/chain/validation/dataColumnSidecar.js";
+import {verifyXmssSignatureSet} from "../../../src/chain/xmss.js";
 import {ZERO_HASH_HEX} from "../../../src/constants/constants.js";
 import {ExecutionPayloadStatus} from "../../../src/execution/engine/interface.js";
 import {ExecutionEngineMockBackend} from "../../../src/execution/engine/mock.js";
@@ -64,6 +71,7 @@ import {
   expectNoProgressiveBalancesMismatches,
   expectValidProgressiveBalances,
 } from "./progressiveBalances.js";
+import {createAnchorStateView} from "./stateTransition.js";
 import {TestRunnerFn} from "./types.js";
 
 const ANCHOR_STATE_FILE_NAME = "anchor_state";
@@ -117,15 +125,7 @@ export const forkChoiceTestRunner =
           {...config, ATTESTER_SLASHINGS_DISABLED_EPOCH: config.GLOAS_FORK_EPOCH},
           anchorState.genesisValidatorsRoot
         );
-        pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
-        const cachedState = createCachedBeaconState(
-          anchorState,
-          {
-            config: beaconConfig,
-            pubkeyCache,
-          },
-          {skipSyncPubkeys: true}
-        );
+        const anchorStateView = createAnchorStateView(fork, anchorState, beaconConfig);
 
         const chain = new BeaconChain(
           {
@@ -159,9 +159,9 @@ export const forkChoiceTestRunner =
             clock,
             metrics,
             validatorMonitor: null,
-            anchorState: new BeaconStateView(cachedState),
+            anchorState: anchorStateView,
             isAnchorStateFinalized: true,
-            earliestAvailableSlot: cachedState.slot,
+            earliestAvailableSlot: anchorStateView.slot,
             executionEngine,
             executionBuilder: undefined,
           }
@@ -311,11 +311,13 @@ export const forkChoiceTestRunner =
                     );
                     let signatureValidity: boolean;
                     try {
-                      signatureValidity = await chain.bls.verifySignatureSets([signatureSet], {
-                        verifyOnMainThread: true,
-                        batchable: true,
-                        priority: true,
-                      });
+                      signatureValidity = isForkPostIzar(fork)
+                        ? verifyXmssSignatureSet(pubkeyCache, signatureSet)
+                        : await chain.bls.verifySignatureSets([signatureSet], {
+                            verifyOnMainThread: true,
+                            batchable: true,
+                            priority: true,
+                          });
                     } catch {
                       signatureValidity = false;
                     }
@@ -497,7 +499,8 @@ export const forkChoiceTestRunner =
                   throw Error(`Imported block not found in fork choice, root=${blockRootHex}`);
                 }
                 const postState = await chain.regen.getState(protoBlock.stateRoot, RegenCaller.processBlock);
-                expectValidProgressiveBalances(postState, metrics.stateTransition);
+                // Izar states are native
+                if (!isForkPostIzar(fork)) expectValidProgressiveBalances(postState, metrics.stateTransition);
                 if (!isValid) throw Error("Expect error since this is a negative test");
                 specStoreBlockRoots.add(blockRootHex);
               } catch (e) {
@@ -745,7 +748,9 @@ export const forkChoiceTestRunner =
             : ssz.gloas.SignedExecutionPayloadEnvelope,
           [ATTESTATION_FILE_NAME]: sszTypesFor(fork).Attestation,
           [ATTESTER_SLASHING_FILE_NAME]: sszTypesFor(fork).AttesterSlashing,
-          [PAYLOAD_ATTESTATION_MESSAGE_FILE_NAME]: ssz.gloas.PayloadAttestationMessage,
+          [PAYLOAD_ATTESTATION_MESSAGE_FILE_NAME]: isForkPostGloas(fork)
+            ? sszTypesFor(fork).PayloadAttestationMessage
+            : ssz.gloas.PayloadAttestationMessage,
         },
         mapToTestCase: (t: Record<string, any>) => {
           // t has input file name as key

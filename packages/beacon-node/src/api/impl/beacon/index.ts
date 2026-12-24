@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {isForkPostGloas} from "@lodestar/params";
-import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {toRootHex} from "@lodestar/utils";
 import {ApiOptions} from "../../options.js";
 import {ApiError} from "../errors.js";
@@ -40,7 +40,10 @@ export function getBeaconApi(
 
     async getProposerPreferences({slot, dependentRoot}) {
       // Preferences are broadcast up to one epoch ahead of their proposal slot, the first ones before Gloas is active
-      const fork = config.getForkName(slot ?? computeStartSlotAtEpoch(chain.clock.currentEpoch + 1));
+      const {currentEpoch} = chain.clock;
+      // There are none for the upgrade epoch of Izar, the ones known in the epoch before it have BLS signatures
+      const epoch = isIzarUpgradeEpoch(config, currentEpoch + 1) ? currentEpoch : currentEpoch + 1;
+      const fork = config.getForkName(slot ?? computeStartSlotAtEpoch(epoch));
       if (!isForkPostGloas(fork)) {
         throw new ApiError(400, `Proposer preferences are not supported before Gloas fork=${fork}`);
       }
