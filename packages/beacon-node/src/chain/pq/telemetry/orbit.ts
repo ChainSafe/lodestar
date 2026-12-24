@@ -78,8 +78,6 @@ const BEFORE_ATTESTATION_VERIFICATION = new Set([
   "InvalidAttesterSlashingAttestationInvalid",
   "InvalidAttesterSlashingNoSlashableValidators",
   "SlashingsCacheUninitialized",
-  "PreviousTargetUnslashedBalanceUnderflow",
-  "CurrentTargetUnslashedBalanceUnderflow",
   "AttestingSetNotFound",
 ]);
 

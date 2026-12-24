@@ -17,6 +17,8 @@ const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cach
 const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegisteredByOther;
 const izar = @import("../utils/izar.zig");
 const processSetSweepThresholdRequest = @import("../block/process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
+const slashValidator = @import("../block/slash_validator.zig").slashValidator;
+const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
 
 const io = std.testing.io;
 const upgrade_epoch = 5;
@@ -68,6 +70,8 @@ const pending_target_index = 5;
 const partial_withdrawal_index = 6;
 // Its sweep threshold lets its effective balance rise above 2048 ETH at the upgrade
 const raised_cap_index = 7;
+// Voted for the target of the last Heze epoch
+const voted_index = 8;
 const source_balance = 1900 * eth + eth / 2;
 const target_balance = 2000 * eth;
 // Reserved by pending partial withdrawals of the pending source
@@ -314,6 +318,28 @@ const Fixture = struct {
         try processSlots(self.allocator, io, self.cached, upgrade_slot, null, null);
         try std.testing.expectEqual(.izar, self.cached.state.forkSeq());
     }
+
+    /// The upgraded state, loaded again from its bytes
+    fn load(self: *Fixture) !*CachedBeaconState {
+        const bytes = try self.cached.state.serialize(self.allocator);
+        defer self.allocator.free(bytes);
+        const any_state = try self.allocator.create(AnyBeaconState);
+        errdefer self.allocator.destroy(any_state);
+        any_state.* = try AnyBeaconState.deserialize(self.allocator, &self.pool, .izar, bytes);
+        errdefer any_state.deinit();
+        return CachedBeaconState.createCachedBeaconState(
+            self.allocator,
+            io,
+            any_state,
+            .{ .config = &self.config, .pubkey_cache = &self.pubkeys },
+            .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = false },
+        );
+    }
+
+    fn voteInLastHezeEpoch(self: *Fixture, index: usize) !void {
+        var participation = try self.cached.state.castToFork(.heze).currentEpochParticipation();
+        try participation.set(index, 1 << c.TIMELY_TARGET_FLAG_INDEX);
+    }
 };
 
 fn isRegistered(validator_index: u64) bool {
@@ -511,21 +537,10 @@ test "Izar upgrade leaves the epoch before it without committees, as a state loa
     try std.testing.expectEqual(0, epoch_cache.getPreviousShuffling().active_indices.len);
     try std.testing.expectEqual(0, (try epoch_cache.getBeaconCommittee(upgrade_slot - 1, 0, null)).len);
 
-    const allocator = std.testing.allocator;
-    const any_state = try allocator.create(AnyBeaconState);
-    errdefer allocator.destroy(any_state);
-    any_state.* = try fixture.cached.state.clone(.{ .transfer_cache = false });
-    errdefer any_state.deinit();
-    const loaded = try CachedBeaconState.createCachedBeaconState(
-        allocator,
-        io,
-        any_state,
-        .{ .config = &fixture.config, .pubkey_cache = &fixture.pubkeys },
-        .{ .skip_sync_committee_cache = true, .skip_sync_pubkeys = false },
-    );
+    const loaded = try fixture.load();
     defer {
         loaded.deinit();
-        allocator.destroy(loaded);
+        fixture.allocator.destroy(loaded);
     }
     try std.testing.expectEqual(0, loaded.epoch_cache.getPreviousShuffling().active_indices.len);
 }
@@ -631,6 +646,59 @@ test "Izar epoch transition lowers an effective balance above the maximum of its
     target = try validators.get(target_index);
     try std.testing.expectEqual(2048 * eth, try target.get("effective_balance"));
     try std.testing.expectEqual(2048, fixture.cached.epoch_cache.getEffectiveBalanceIncrements().items[target_index]);
+}
+
+test "Izar epoch transition lowers the effective balance of a validator that voted in the last Heze epoch" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.voteInLastHezeEpoch(voted_index);
+    try fixture.upgrade();
+    var state = fixture.cached.state.castToFork(.izar);
+    var balances = try state.balances();
+    try balances.set(voted_index, 30 * eth + eth / 2);
+
+    try processSlots(fixture.allocator, io, fixture.cached, upgrade_slot + preset.SLOTS_PER_EPOCH, null, null);
+    state = fixture.cached.state.castToFork(.izar);
+    var validators = try state.validators();
+    var validator = try validators.get(voted_index);
+    try std.testing.expectEqual(30 * eth, try validator.get("effective_balance"));
+}
+
+test "Izar slashes a validator that voted in the last Heze epoch" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.voteInLastHezeEpoch(voted_index);
+    try fixture.upgrade();
+    const loaded = try fixture.load();
+    defer {
+        loaded.deinit();
+        fixture.allocator.destroy(loaded);
+    }
+
+    for ([_]*CachedBeaconState{ loaded, fixture.cached }) |cached| {
+        const state = cached.state.castToFork(.izar);
+        try buildSlashingsCacheIfNeeded(fixture.allocator, state, &cached.slashings_cache);
+        try slashValidator(.izar, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, voted_index, null, null);
+        try processSlots(fixture.allocator, io, cached, upgrade_slot + preset.SLOTS_PER_EPOCH, null, null);
+    }
+    try std.testing.expectEqualSlices(u8, try loaded.state.hashTreeRoot(), try fixture.cached.state.hashTreeRoot());
+}
+
+test "Izar upgrade leaves the same target balances in the epoch cache as a state loaded in the upgrade epoch" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.voteInLastHezeEpoch(voted_index);
+    try fixture.upgrade();
+    const loaded = try fixture.load();
+    defer {
+        loaded.deinit();
+        fixture.allocator.destroy(loaded);
+    }
+    try std.testing.expectEqual(loaded.epoch_cache.previous_target_unslashed_balance_increments, fixture.cached.epoch_cache.previous_target_unslashed_balance_increments);
+    try std.testing.expectEqual(loaded.epoch_cache.current_target_unslashed_balance_increments, fixture.cached.epoch_cache.current_target_unslashed_balance_increments);
 }
 
 test "Izar sweep threshold requests set the maximum of a validator only when every check passes" {
