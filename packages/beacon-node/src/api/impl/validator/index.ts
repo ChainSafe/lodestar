@@ -2299,12 +2299,19 @@ export function getValidatorApi(
       const failures: FailureList = [];
       // Preferences submitted here are signed by validators using this node, gossiped ones are not
       const attachedValidatorIndices: ValidatorIndex[] = [];
+      const onAttachedValidator = ({validatorIndex, proposalSlot}: gloas.ProposerPreferences): void => {
+        attachedValidatorIndices.push(validatorIndex);
+        // From Izar a proposer without an attestation duty does not subscribe to a committee subnet
+        if (metrics) {
+          chain.validatorMonitor?.registerLocalValidator(validatorIndex, computeEpochAtSlot(proposalSlot));
+        }
+      };
 
       await Promise.all(
         signedProposerPreferences.map(async (signed, i) => {
           try {
             await validateGossipProposerPreferences(chain, signed);
-            attachedValidatorIndices.push(signed.message.validatorIndex);
+            onAttachedValidator(signed.message);
 
             chain.proposerPreferencesPool.add(signed);
             await network.publishProposerPreferences(signed);
@@ -2320,7 +2327,7 @@ export function getValidatorApi(
             };
 
             if (e instanceof ProposerPreferencesError && e.type.code === ProposerPreferencesErrorCode.ALREADY_KNOWN) {
-              attachedValidatorIndices.push(signed.message.validatorIndex);
+              onAttachedValidator(signed.message);
               logger.debug("Ignoring known signed proposer preferences", logCtx);
               return;
             }
