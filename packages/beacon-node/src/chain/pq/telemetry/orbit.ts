@@ -41,7 +41,6 @@ const BEFORE_ATTESTATION_VERIFICATION = new Set([
   "InvalidBlockForkForState",
   "InvalidBlockTypeForFork",
   "ParentExecutionRequestsNotEmpty",
-  "PreIzarParentRequestsNotEmpty",
   "ParentExecutionRequestsRootMismatch",
   "InvalidBuilderPendingPaymentIndex",
   "BuilderNotAdded",

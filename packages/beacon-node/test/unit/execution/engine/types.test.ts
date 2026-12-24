@@ -11,7 +11,7 @@ import {
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
-import {ExecutionRequests, gloas, heze, izar, ssz} from "@lodestar/types";
+import {ExecutionRequests, gloas, heze, ssz} from "@lodestar/types";
 import {fromHex, strip0xPrefix, toHex} from "@lodestar/utils";
 import {
   BLOB_BYTES,
@@ -296,32 +296,9 @@ describe("execution / engine / types", () => {
       expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
     });
 
-    it("should reject voluntary exit and sweep threshold requests pre-izar and deserialize them post-izar", () => {
-      const voluntaryExit = {pubkey: new Uint8Array(40).fill(0x33)};
-      const sweepThresholds = [
-        {
-          sourceAddress: new Uint8Array(20).fill(0x11),
-          validatorPubkey: new Uint8Array(40).fill(0x22),
-          threshold: BigInt(4096_000_000_000),
-        },
-        {
-          sourceAddress: new Uint8Array(20).fill(0x11),
-          validatorPubkey: new Uint8Array(40).fill(0x22),
-          threshold: BigInt("0xffffffffffffffff"),
-        },
-      ];
-      const serialized = [
-        "0x07" + toHex(ssz.izar.VoluntaryExitRequests.serialize([voluntaryExit])).slice(2),
-        "0x08" + toHex(ssz.izar.SweepThresholdRequests.serialize(sweepThresholds)).slice(2),
-      ];
-
-      const deserialized = deserializeExecutionRequests(ForkName.izar, serialized) as izar.ExecutionRequests;
-      expect(deserialized.voluntaryExits).toEqual([voluntaryExit]);
-      expect(deserialized.sweepThresholds).toEqual(sweepThresholds);
-      expect(serializeExecutionRequests(ForkName.izar, deserialized)).toEqual(serialized);
-
-      expect(() => deserializeExecutionRequests(ForkName.heze, [serialized[0]])).toThrow();
-      expect(() => deserializeExecutionRequests(ForkName.heze, [serialized[1]])).toThrow();
+    it("should reject voluntary exit and sweep threshold requests post-izar", () => {
+      expect(() => deserializeExecutionRequests(ForkName.izar, ["0x0700"])).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.izar, ["0x0800"])).toThrow();
     });
 
     it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {

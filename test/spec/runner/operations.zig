@@ -42,7 +42,6 @@ pub const Operation = enum {
     validator_pq_registration_request,
     voluntary_exit,
     voluntary_exit_churn,
-    voluntary_exit_request,
     withdrawal_request,
     withdrawals,
 
@@ -78,7 +77,6 @@ pub const Operation = enum {
             .sync_aggregate, .sync_aggregate_random => "SyncAggregate",
             .validator_pq_registration_request => "ValidatorPQRegistrationRequest",
             .voluntary_exit, .voluntary_exit_churn => "SignedVoluntaryExit",
-            .voluntary_exit_request => "VoluntaryExitRequest",
             .withdrawal_request => "WithdrawalRequest",
             .withdrawals => "ExecutionPayload",
         };
@@ -327,7 +325,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .voluntary_exit_request => try state_transition.processVoluntaryExitRequest(io, cached_state.config, cached_state.epoch_cache, state, &self.op, diag),
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;

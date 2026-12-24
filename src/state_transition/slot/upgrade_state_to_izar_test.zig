@@ -16,7 +16,6 @@ const calculateShufflingDecisionRoot = @import("../utils/epoch_shuffling.zig").c
 const deinitReusedEpochTransitionCache = @import("../cache/epoch_transition_cache.zig").deinitReusedEpochTransitionCache;
 const isPqPubkeyRegisteredByOther = @import("../utils/heze.zig").isPqPubkeyRegisteredByOther;
 const izar = @import("../utils/izar.zig");
-const processSetSweepThresholdRequest = @import("../block/process_set_sweep_threshold_request.zig").processSetSweepThresholdRequest;
 const slashValidator = @import("../block/slash_validator.zig").slashValidator;
 const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
 
@@ -699,60 +698,6 @@ test "Izar upgrade leaves the same target balances in the epoch cache as a state
     }
     try std.testing.expectEqual(loaded.epoch_cache.previous_target_unslashed_balance_increments, fixture.cached.epoch_cache.previous_target_unslashed_balance_increments);
     try std.testing.expectEqual(loaded.epoch_cache.current_target_unslashed_balance_increments, fixture.cached.epoch_cache.current_target_unslashed_balance_increments);
-}
-
-test "Izar sweep threshold requests set the maximum of a validator only when every check passes" {
-    var fixture: Fixture = undefined;
-    try fixture.init(std.testing.allocator);
-    defer fixture.deinit();
-    try fixture.upgrade();
-    const state = fixture.cached.state.castToFork(.izar);
-    const epoch_cache = fixture.cached.epoch_cache;
-    const index = 10;
-    var validators = try state.validators();
-    var balances = try state.balances();
-    var validator: ct.izar.Validator.Type = undefined;
-    try validators.getValue(index, &validator);
-    const Request = ct.izar.SetSweepThresholdRequest.Type;
-    const threshold = 4096 * eth;
-    try std.testing.expect(validator.max_effective_balance != threshold);
-
-    const maxEffectiveBalance = struct {
-        fn get(s: anytype) !u64 {
-            var list = try s.validators();
-            var v = try list.get(index);
-            return v.get("max_effective_balance");
-        }
-    }.get;
-    const before = try maxEffectiveBalance(state);
-    const rejected = [_]struct { balance: u64, request: Request }{
-        .{ .balance = 100 * eth, .request = .{ .source_address = @splat(0x42), .validator_pubkey = validator.pubkey, .threshold = threshold } },
-        .{ .balance = 100 * eth, .request = .{ .source_address = validator.execution_address, .validator_pubkey = @splat(0x42), .threshold = threshold } },
-        .{ .balance = 100 * eth, .request = .{ .source_address = validator.execution_address, .validator_pubkey = validator.pubkey, .threshold = 64 * eth } },
-        .{ .balance = 100 * eth, .request = .{ .source_address = validator.execution_address, .validator_pubkey = validator.pubkey, .threshold = threshold + 1 } },
-        .{ .balance = 16 * eth, .request = .{ .source_address = validator.execution_address, .validator_pubkey = validator.pubkey, .threshold = 31 * eth } },
-        .{ .balance = 100 * eth, .request = .{ .source_address = validator.execution_address, .validator_pubkey = validator.pubkey, .threshold = preset.MAX_EFFECTIVE_BALANCE_IZAR + eth } },
-    };
-    for (rejected, 0..) |case, i| {
-        try balances.set(index, case.balance);
-        try processSetSweepThresholdRequest(io, epoch_cache, state, &case.request);
-        std.testing.expectEqual(before, try maxEffectiveBalance(state)) catch |err| {
-            std.debug.print("rejected case {d} changed the maximum\n", .{i});
-            return err;
-        };
-    }
-
-    try balances.set(index, 100 * eth);
-    const valid: Request = .{ .source_address = validator.execution_address, .validator_pubkey = validator.pubkey, .threshold = threshold };
-    try processSetSweepThresholdRequest(io, epoch_cache, state, &valid);
-    try std.testing.expectEqual(threshold, try maxEffectiveBalance(state));
-
-    // An exiting validator keeps its threshold
-    var view = try validators.get(index);
-    try view.set("exit_epoch", upgrade_epoch + 10);
-    const raise: Request = .{ .source_address = validator.execution_address, .validator_pubkey = validator.pubkey, .threshold = preset.MAX_EFFECTIVE_BALANCE_IZAR };
-    try processSetSweepThresholdRequest(io, epoch_cache, state, &raise);
-    try std.testing.expectEqual(threshold, try maxEffectiveBalance(state));
 }
 
 test "Izar deposits create validators with the VRF root of the deposit and refund deposits for BLS public keys" {

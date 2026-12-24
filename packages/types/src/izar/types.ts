@@ -21,7 +21,6 @@ export type PayloadTimelinessCommittee = ValueOf<typeof ssz.PayloadTimelinessCom
 export type PayloadAttestationMessage = ValueOf<typeof ssz.PayloadAttestationMessage>;
 export type SignedProposerPreferences = ValueOf<typeof ssz.SignedProposerPreferences>;
 export type SignedExecutionPayloadBid = ValueOf<typeof ssz.SignedExecutionPayloadBid>;
-export type VoluntaryExitRequest = ValueOf<typeof ssz.VoluntaryExitRequest>;
 export type AttestingSet = ValueOf<typeof ssz.AttestingSet>;
 export type ExecutionRequests = ValueOf<typeof ssz.ExecutionRequests>;
 export type NewPayloadRequest = ValueOf<typeof ssz.NewPayloadRequest>;
