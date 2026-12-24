@@ -20,15 +20,24 @@ nodes: tree.SubtreeNodes,
 
 pub const cache_heights = tree.cache_heights;
 
-/// The public parameter binds the seed to the key's original leaf range.
+/// The public parameter depends on both the seed and the leaf range.
+/// With a trusted key, a match at another size means the cache bounds are wrong.
 pub fn validateCacheRange(
     seed: *const params.Seed,
     key: *const layout.PublicKey,
     leaves: tree.LeafRange,
-) error{InvalidCache}!void {
+) error{ InvalidCache, WrongSeed }!void {
     if (!leaves.isKeyRange()) return error.InvalidCache;
     const parameter = hash.deriveParameter(seed, leaves.last);
-    if (!std.mem.eql(u8, &parameter, &key.parameter)) return error.InvalidCache;
+    if (std.mem.eql(u8, &parameter, &key.parameter)) return;
+
+    for (0..params.tree_height + 1) |b| {
+        const candidate = tree.LeafRange.forKey(@intCast(b)) catch unreachable;
+        if (candidate.last == leaves.last) continue;
+        const other = hash.deriveParameter(seed, candidate.last);
+        if (std.mem.eql(u8, &other, &key.parameter)) return error.InvalidCache;
+    }
+    return error.WrongSeed;
 }
 
 /// `cache.leaves` covers the first 2^b leaves. Its `readNodes(height, first, out)`

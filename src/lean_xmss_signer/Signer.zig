@@ -31,9 +31,10 @@ pub const Signer = opaque {
     /// `error.KeyExhausted` if none remain.
     ///
     /// `error.KeyNotFound` means the key directory is absent. Missing or
-    /// corrupt history returns `error.InvalidSignerState`. On
-    /// `error.MissingTreeCache`, call `installTreeCache` before retrying.
-    /// A seed that does not match the key can also cause `error.InvalidCache`.
+    /// corrupt history returns `error.InvalidSignerState`.
+    /// `error.WrongSeed` means the seed does not match the key at any size.
+    /// On `error.MissingTreeCache` or `error.InvalidCache`, call
+    /// `installTreeCache` with the correct tree before retrying.
     pub fn open(
         allocator: Allocator,
         io: Io,
@@ -85,9 +86,12 @@ pub const Signer = opaque {
     /// Calls are serialized and require no allocator.
     /// Subtree preparation can be retried without consuming a leaf.
     /// Once signing begins, the leaf is spent even if signing fails.
-    /// If saving a reservation fails, subsequent calls return
-    /// `error.SignerStateUnknown`. Close the signer and resolve any
-    /// storage errors before reopening it.
+    ///
+    /// After an I/O error, close the signer, fix the storage issue and
+    /// reopen it. The same error can come from reading the cache or
+    /// saving a reservation. A failed save may have replaced `state`,
+    /// so subsequent calls to `sign` and `remainingLeaves` return
+    /// `error.SignerStateUnknown` until the signer is reopened.
     pub fn sign(self: *Signer, io: Io, message: *const xmss.Message) !xmss.Signature {
         const state: *State = @ptrCast(@alignCast(self));
         try state.mutex.lock(io);

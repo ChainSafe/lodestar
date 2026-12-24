@@ -8,7 +8,8 @@
 //!
 //! Keep one private directory per key on a local filesystem that supports
 //! directory locks, atomic file replacement, exclusive directory rename
-//! and directory sync. On macOS the filesystem must support F_FULLFSYNC.
+//! and directory sync. On macOS, `error.FullSyncUnsupported` means the
+//! filesystem lacks the required F_FULLFSYNC support.
 //! A crash during creation can leave a `.tmp-*` directory. Only the final
 //! key directory holds the active history.
 //!

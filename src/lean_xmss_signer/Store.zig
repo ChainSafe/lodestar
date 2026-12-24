@@ -8,6 +8,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const xmss = @import("lean_xmss");
+const darwin = @import("darwin.zig");
 const LeafUsage = @import("LeafUsage.zig");
 const leaf_history = @import("leaf_history.zig");
 const TreeCache = @import("TreeCache.zig");
@@ -213,13 +214,13 @@ fn syncParent(self: *const Store, io: Io, parent: Io.Dir) !void {
 
 fn flushDrive(self: *const Store, io: Io) !void {
     if (@import("builtin").os.tag == .macos) {
-        // Darwin's fsync can leave writes in the drive cache.
         const file = try self.openState(io);
         defer file.close(io);
-        if (std.c.fcntl(file.handle, std.c.F.FULLFSYNC, @as(c_int, 0)) != 0) return error.FullSyncFailed;
+        try darwin.fullSync(io, file);
     }
 }
 
 test {
+    _ = darwin;
     _ = @import("Store_test.zig");
 }

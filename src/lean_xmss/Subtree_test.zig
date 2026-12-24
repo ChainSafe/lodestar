@@ -2,6 +2,21 @@ const std = @import("std");
 const testing = std.testing;
 const allocator = testing.allocator;
 const xmss = @import("root.zig");
+const hash = @import("hash.zig");
+
+test "cache validation distinguishes a wrong seed from a wrong range for every key size" {
+    const seed: xmss.Seed = @splat(3);
+    const wrong_seed: xmss.Seed = @splat(4);
+    for (0..xmss.tree_height + 1) |b| {
+        errdefer std.debug.print("key with 2^{d} leaves\n", .{b});
+        const leaves = try xmss.LeafRange.forKey(@intCast(b));
+        const key: xmss.PublicKey = .{ .parameter = hash.deriveParameter(&seed, leaves.last), .root = @splat(0) };
+        const wrong_range: xmss.LeafRange = if (b == 0) .all else try xmss.LeafRange.forKey(0);
+        try xmss.Subtree.validateCacheRange(&seed, &key, leaves);
+        try testing.expectError(error.InvalidCache, xmss.Subtree.validateCacheRange(&seed, &key, wrong_range));
+        try testing.expectError(error.WrongSeed, xmss.Subtree.validateCacheRange(&wrong_seed, &key, leaves));
+    }
+}
 
 test "a subtree signs out of order after the signing tree is freed" {
     const seed: xmss.Seed = @splat(5);

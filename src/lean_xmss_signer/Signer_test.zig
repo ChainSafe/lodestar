@@ -138,6 +138,7 @@ test "a one-leaf key stays exhausted after reopening" {
         try testing.expectEqual(0, try signer.remainingLeaves(io));
         try testing.expectError(error.KeyExhausted, signer.sign(io, &message));
     }
+    try testing.expectError(error.WrongSeed, Signer.open(allocator, io, tmp.dir, &@splat(10), &key));
     try testing.expectError(error.KeyExhausted, Signer.open(allocator, io, tmp.dir, &seed, &key));
 }
 
@@ -311,7 +312,7 @@ test "concurrent signatures cross a subtree boundary without repeating a leaf" {
     try testing.expectError(error.KeyExhausted, signer.sign(io, &message));
 }
 
-test "a wrong seed and a damaged cache leave the key available for recovery" {
+test "open distinguishes a wrong seed from a damaged cache and preserves reservations" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const key = try provision(tmp.dir, 11);
@@ -321,7 +322,7 @@ test "a wrong seed and a damaged cache leave the key available for recovery" {
         defer signer.deinit(allocator, io);
         _ = try signer.sign(io, &message);
     }
-    try testing.expectError(error.InvalidCache, Signer.open(allocator, io, tmp.dir, &bad_seed, &key));
+    try testing.expectError(error.WrongSeed, Signer.open(allocator, io, tmp.dir, &bad_seed, &key));
     const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.root ++ key.parameter, .lower), .{});
     defer dir.close(io);
     var bytes: [128]u8 = undefined;
