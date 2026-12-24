@@ -91,7 +91,7 @@ describe("BeaconChain validators custody requirement", () => {
       },
       executionEngine: {setCustodyColumns: vi.fn()},
       beaconProposerCache: {getValidatorIndices: () => validatorIndices},
-      checkpointBalancesCache: {get: () => finalizedState.getEffectiveBalanceIncrementsZeroInactive()},
+      checkpointBalancesCache: {get: () => ({balances: finalizedState.getEffectiveBalanceIncrementsZeroInactive()})},
       getStateOrBytesByCheckpoint: async () => ({state: finalizedState}),
       metrics: null,
       logger: getMockedLogger(),
