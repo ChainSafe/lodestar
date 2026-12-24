@@ -1,8 +1,8 @@
 import WebSocket from "ws";
 import {ChainForkConfig} from "@lodestar/config";
 import {Logger} from "@lodestar/logger";
-import {ForkName, MAX_BUILDER_ENTRIES} from "@lodestar/params";
-import {BLSPubkey, Root, Slot, gloas, ssz} from "@lodestar/types";
+import {ForkPostGloas, ForkSeq, MAX_BUILDER_ENTRIES, isForkPostGloas} from "@lodestar/params";
+import {BLSPubkey, Root, Slot, gloas, ssz, sszTypesFor} from "@lodestar/types";
 import {byteArrayEquals, isErrorAborted, sleep, toHex, toPrintableUrl, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
 import {IClock} from "../../util/clock.js";
@@ -10,7 +10,6 @@ import {IClock} from "../../util/clock.js";
 // Bids are sent as binary messages `[message type][fork][SSZ SignedExecutionPayloadBid]`, same format as
 // implemented by Commit-Boost (Commit-Boost/commit-boost-client#509) and Lighthouse (sigp/lighthouse#10418)
 const BID_MESSAGE_TYPE = 0x01;
-const GLOAS_FORK_BYTE = 0x07;
 
 /** Time before the slot start at which streams connect, keeps the handshake out of block production */
 const STREAM_LEAD_MS = 1000;
@@ -117,7 +116,8 @@ export class BuilderBidStreams {
   open(context: BidStreamContext): void {
     const {config, clock} = this.modules;
     const {slot, proposerPubkey} = context;
-    if (config.getForkName(slot) !== ForkName.gloas) {
+    const fork = config.getForkName(slot);
+    if (!isForkPostGloas(fork)) {
       return;
     }
 
@@ -130,6 +130,7 @@ export class BuilderBidStreams {
       entry.stream = new BidStream(
         {
           ...context,
+          fork,
           url: entry.url,
           auth: entry.auth,
           slotStartMs,
@@ -143,7 +144,7 @@ export class BuilderBidStreams {
 
   /**
    * Latest bid streamed by a builder, waits until the auction ends if the stream is connected. Same as in
-   * Commit-Boost, the bid must not be requested over HTTP if the stream ended without one.
+   * Commit-Boost, the bid must not be requested over HTTP if the stream ends without one while waiting.
    * The builder is forgotten to not reopen the stream if the next slot is prepared again.
    */
   async takeBid(
@@ -177,6 +178,7 @@ export class BuilderBidStreams {
 }
 
 type BidStreamOpts = BidStreamContext & {
+  fork: ForkPostGloas;
   url: string;
   auth: gloas.SignedBuilderRequestAuth;
   slotStartMs: number;
@@ -190,6 +192,7 @@ class BidStream {
   private readonly finished: Promise<void>;
   private readonly logCtx: {slot: Slot; builder: string};
   private connected = false;
+  private endedWithoutBid = false;
   private latestBid: StreamedBid | null = null;
 
   constructor(
@@ -209,8 +212,9 @@ class BidStream {
   }
 
   async takeBid(): Promise<StreamedBid | "no_bid" | BidStreamFallbackReason> {
-    // Do not wait for a connection, the HTTP request needs the time
-    if (!this.connected) {
+    // Do not wait for a connection, the HTTP request needs the time. Streams are opened ahead of block production,
+    // one that ended without a bid before it leaves the builder the full bid deadline over HTTP
+    if (!this.connected || this.endedWithoutBid) {
       this.cancel();
       return "not_connected";
     }
@@ -247,7 +251,6 @@ class BidStream {
     }
   }
 
-  /** Connect to the builder and receive bids until the stream ends */
   private stream(): Promise<{retry: boolean}> {
     const {opts} = this;
     const {metrics, logger, clock} = this.modules;
@@ -260,7 +263,7 @@ class BidStream {
       const nowMs = Date.now();
       const ws = new WebSocket(getBidStreamUrl(opts), {
         headers: {
-          "Eth-Consensus-Version": ForkName.gloas,
+          "Eth-Consensus-Version": opts.fork,
           "X-Request-Auth": Buffer.from(ssz.gloas.SignedBuilderRequestAuth.serialize(opts.auth)).toString("base64"),
           "Date-Milliseconds": String(nowMs),
           "X-Timeout-Ms": String(Math.max(0, Math.floor(opts.auctionEndMs - nowMs))),
@@ -282,6 +285,7 @@ class BidStream {
         ws.terminate();
         if (this.connected) {
           metrics?.builderApi.bidStreamsActive.dec();
+          this.endedWithoutBid = this.latestBid === null && !signal.aborted;
         }
         resolve({retry});
       };
@@ -319,10 +323,10 @@ class BidStream {
       ws.on("message", (data: Buffer, isBinary) => {
         const result = isBinary ? parseBidMessage(data, opts) : "text";
         if (typeof result === "string") {
-          metrics?.builderApi.bidStreamFrames.inc({outcome: result});
+          metrics?.builderApi.bidStreamMessages.inc({outcome: result});
           logger?.debug("Ignoring invalid message on builder bid stream", {...this.logCtx, reason: result});
         } else {
-          metrics?.builderApi.bidStreamFrames.inc({outcome: "valid"});
+          metrics?.builderApi.bidStreamMessages.inc({outcome: "valid"});
           this.latestBid = {signedBid: result, receivedMs: clock.msFromSlot(opts.slot)};
         }
         onMessage();
@@ -367,14 +371,14 @@ function getHandshakeOutcome(statusCode: number): BidStreamHandshakeOutcome {
 /** Same checks as Commit-Boost, block production fully validates the latest bid like any other bid */
 function parseBidMessage(
   data: Buffer,
-  {slot, parentHash, parentRoot}: BidStreamContext
+  {fork, slot, parentHash, parentRoot}: BidStreamOpts
 ): gloas.SignedExecutionPayloadBid | InvalidMessageReason {
   if (data[0] !== BID_MESSAGE_TYPE) return "unknown_type";
-  if (data[1] !== GLOAS_FORK_BYTE) return "wrong_fork";
+  if (data[1] !== ForkSeq[fork]) return "wrong_fork";
 
   let signedBid: gloas.SignedExecutionPayloadBid;
   try {
-    signedBid = ssz.gloas.SignedExecutionPayloadBid.deserialize(
+    signedBid = sszTypesFor(fork).SignedExecutionPayloadBid.deserialize(
       new Uint8Array(data.buffer, data.byteOffset + 2, data.byteLength - 2)
     );
   } catch {

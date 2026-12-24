@@ -92,7 +92,6 @@ export class BuilderApiClient {
       : null;
   }
 
-  /** Open bid streams for an upcoming proposal, does nothing unless bid streaming is enabled */
   openBidStreams(context: BidStreamContext): void {
     this.bidStreams?.open(context);
   }

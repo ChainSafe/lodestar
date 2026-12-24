@@ -2298,8 +2298,8 @@ export function createLodestarMetrics(
         name: "lodestar_builder_api_bid_streams_active",
         help: "Number of builder bid stream connections currently open",
       }),
-      bidStreamFrames: register.counter<{outcome: BidStreamMessageOutcome}>({
-        name: "lodestar_builder_api_bid_stream_frames_total",
+      bidStreamMessages: register.counter<{outcome: BidStreamMessageOutcome}>({
+        name: "lodestar_builder_api_bid_stream_messages_total",
         help: "Total count of messages received on builder bid streams by outcome",
         labelNames: ["outcome"],
       }),

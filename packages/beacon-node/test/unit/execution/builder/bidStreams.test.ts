@@ -20,14 +20,13 @@ vi.mock("@lodestar/api/builder", () => ({
   getClient: () => ({getExecutionPayloadBid, submitBuilderPreferences}),
 }));
 
-const gloasForkEpochs = {
+const fuluForkEpochs = {
   ALTAIR_FORK_EPOCH: 0,
   BELLATRIX_FORK_EPOCH: 0,
   CAPELLA_FORK_EPOCH: 0,
   DENEB_FORK_EPOCH: 0,
   ELECTRA_FORK_EPOCH: 0,
   FULU_FORK_EPOCH: 0,
-  GLOAS_FORK_EPOCH: 0,
 };
 
 describe("execution/builder/bidStreams", () => {
@@ -101,17 +100,18 @@ describe("execution/builder/bidStreams", () => {
     return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }
 
-  async function getClient(url: string, {slotStartMs = Date.now(), hezeForkEpoch = Infinity} = {}) {
+  async function getClient(url: string, {slotStartMs = Date.now(), gloasForkEpoch = 0, hezeForkEpoch = Infinity} = {}) {
     const clock = {currentSlot: slot, msFromSlot: () => Date.now() - slotStartMs} as unknown as IClock;
     const config = createChainForkConfig({
       ...defaultChainConfig,
-      ...gloasForkEpochs,
+      ...fuluForkEpochs,
+      GLOAS_FORK_EPOCH: gloasForkEpoch,
       HEZE_FORK_EPOCH: hezeForkEpoch,
     });
     const bls = {verifySignatureSets: vi.fn().mockResolvedValue(true)};
     const metrics = createMetricsTest();
     const handshakes = vi.spyOn(metrics.builderApi.bidStreamHandshakes, "inc");
-    const frames = vi.spyOn(metrics.builderApi.bidStreamFrames, "inc");
+    const messages = vi.spyOn(metrics.builderApi.bidStreamMessages, "inc");
     const activeInc = vi.spyOn(metrics.builderApi.bidStreamsActive, "inc");
     const activeDec = vi.spyOn(metrics.builderApi.bidStreamsActive, "dec");
     const fallbacks = vi.spyOn(metrics.builderApi.bidStreamFallbacks, "inc");
@@ -157,8 +157,9 @@ describe("execution/builder/bidStreams", () => {
       await vi.advanceTimersByTimeAsync(0);
       await waitFor(() => handshakes.mock.calls.length === total);
     };
-    const waitForMessages = (count: number): Promise<void> => waitFor(() => frames.mock.calls.length === count);
-    return {client, getBidValues, openStreams, waitForMessages, handshakes, fallbacks};
+    const waitForMessages = (count: number): Promise<void> => waitFor(() => messages.mock.calls.length === count);
+    const waitForStreamsEnded = (count: number): Promise<void> => waitFor(() => activeDec.mock.calls.length === count);
+    return {client, getBidValues, openStreams, waitForMessages, waitForStreamsEnded, handshakes, messages, fallbacks};
   }
 
   it("requests the stream as specified and returns the latest bid once the auction ends", async () => {
@@ -224,9 +225,6 @@ describe("execution/builder/bidStreams", () => {
   // The time is not advanced, block production does not have to wait for the end of the auction
   const maxMessages = 1024;
   it.each<{id: string; onStream: (ws: WebSocket) => void; bids: number[]}>([
-    {id: "builder closes without a bid", onStream: (ws) => ws.close(), bids: []},
-    {id: "builder goes away without a bid", onStream: (ws) => ws.close(1001), bids: []},
-    {id: "connection drops without a bid", onStream: (ws) => ws.terminate(), bids: []},
     {
       id: "connection drops after a bid",
       onStream: (ws) => ws.send(getBidMessage(getBid(100)), () => ws.terminate()),
@@ -268,6 +266,45 @@ describe("execution/builder/bidStreams", () => {
     expect(await getBidValues()).toEqual(bids);
     expect(getExecutionPayloadBid).not.toHaveBeenCalled();
     await waitFor(() => onClose.mock.calls.length === 1);
+  });
+
+  const endings: {id: string; end: (ws: WebSocket) => void}[] = [
+    {id: "builder closes", end: (ws) => ws.close()},
+    {id: "builder goes away", end: (ws) => ws.close(1001)},
+    {id: "connection drops", end: (ws) => ws.terminate()},
+  ];
+
+  it.each(endings)("requests the bid over HTTP if $id without a bid before block production", async ({end}) => {
+    const {getBidValues, openStreams, waitForStreamsEnded, fallbacks} = await getClient(await startBuilder(end));
+
+    await openStreams();
+    await waitForStreamsEnded(1);
+    expect(await getBidValues()).toEqual([httpBidValue]);
+    expect(fallbacks).toHaveBeenCalledExactlyOnceWith({reason: "not_connected"});
+    // The builder gets the full bid deadline
+    expect(getExecutionPayloadBid.mock.calls[0][0].timeoutMs).toBe(bidDeadline);
+  });
+
+  it.each(endings)("does not request the bid over HTTP if $id without a bid during block production", async ({end}) => {
+    const onStream = vi.fn((_ws: WebSocket) => {});
+    const {getBidValues, openStreams, fallbacks} = await getClient(await startBuilder(onStream));
+
+    await openStreams();
+    const bids = getBidValues();
+    end(onStream.mock.calls[0][0]);
+    expect(await bids).toEqual([]);
+    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(fallbacks).not.toHaveBeenCalled();
+  });
+
+  it("does not request the bid over HTTP if the auction ended without a bid before block production", async () => {
+    const {getBidValues, openStreams, waitForStreamsEnded} = await getClient(await startBuilder(vi.fn()));
+
+    await openStreams();
+    await vi.advanceTimersByTimeAsync(bidDeadline);
+    await waitForStreamsEnded(1);
+    expect(await getBidValues()).toEqual([]);
+    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
   });
 
   it.each([204, 302, 400, 401, 404])("requests the bid over HTTP if the stream is rejected with %i", async (code) => {
@@ -406,14 +443,30 @@ describe("execution/builder/bidStreams", () => {
     expect(await bids).toEqual([100]);
   });
 
-  it("does not open streams for other proposers, slots or forks", async () => {
+  it("does not open streams for other proposers, slots or before Gloas", async () => {
     const url = await startBuilder(vi.fn());
     const {client} = await getClient(url);
     client.openBidStreams({...context, proposerPubkey: Buffer.alloc(48, 1)});
     client.openBidStreams({...context, slot: slot + 1});
-    const {client: hezeClient} = await getClient(url, {hezeForkEpoch: 0});
-    hezeClient.openBidStreams(context);
+    const {client: fuluClient} = await getClient(url, {gloasForkEpoch: 100});
+    fuluClient.openBidStreams(context);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("streams bids of the fork at the slot", async () => {
+    const hezeForkByte = 0x08;
+    const onRequest = vi.fn();
+    const url = await startBuilder((ws) => {
+      ws.send(getBidMessage(getBid(100), 0x01, hezeForkByte));
+      ws.send(getBidMessage(getBid(200)), () => ws.close());
+    }, onRequest);
+    const {getBidValues, openStreams, waitForStreamsEnded, messages} = await getClient(url, {hezeForkEpoch: 0});
+
+    await openStreams();
+    await waitForStreamsEnded(1);
+    expect(await getBidValues()).toEqual([100]);
+    expect(messages.mock.calls).toEqual([[{outcome: "valid"}], [{outcome: "wrong_fork"}]]);
+    expect(onRequest.mock.calls[0][0].headers).toMatchObject({"eth-consensus-version": "heze"});
   });
 
   it("does not dial if cancelled right as the connect timer fires", async () => {
