@@ -2140,6 +2140,13 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
+    if (this.isPreIzarVote(targetEpoch)) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch},
+      });
+    }
+
     // Attestation target must be for a known block.
     //
     // We do not delay the block for later processing to reduce complexity and DoS attack
@@ -2302,6 +2309,7 @@ export class ForkChoice implements IForkChoice {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
         this.queuedValidators.delete(slot);
+        if (this.isPreIzarVote(computeEpochAtSlot(slot))) continue;
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
@@ -2315,6 +2323,12 @@ export class ForkChoice implements IForkChoice {
         }
       }
     }
+  }
+
+  /** From Izar on, votes with a target before the fork are not considered */
+  private isPreIzarVote(targetEpoch: Epoch): boolean {
+    const {IZAR_FORK_EPOCH} = this.config;
+    return targetEpoch < IZAR_FORK_EPOCH && computeEpochAtSlot(this.fcStore.currentSlot) >= IZAR_FORK_EPOCH;
   }
 
   /**

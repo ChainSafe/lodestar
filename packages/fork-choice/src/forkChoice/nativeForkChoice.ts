@@ -1970,6 +1970,11 @@ export class NativeForkChoice implements IForkChoice {
           code: ForkChoiceErrorCode.INVALID_ATTESTATION,
           err: {code: InvalidAttestationCode.BAD_TARGET_EPOCH, target: data.target.epoch, slot: data.slot},
         });
+      case "AttestationTargetBeforeIzar":
+        return invalid({
+          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+          err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch: data.target.epoch},
+        });
       case "UnknownAttestationTarget":
         return invalid({
           code: ForkChoiceErrorCode.INVALID_ATTESTATION,
