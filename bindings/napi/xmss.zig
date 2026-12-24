@@ -116,6 +116,7 @@ pub const XmssSecretKey = struct {
 
     fn spawnGenerate(seed: *const xmss.Seed, first_leaf: xmss.LeafIndex, last_leaf: xmss.LeafIndex) !js.Value {
         if (first_leaf > last_leaf) return error.EmptyLeafRange;
+        if (first_leaf != 0 or !std.math.isPowerOfTwo(@as(u64, last_leaf) + 1)) return error.UnsupportedLeafRange;
         var task: GenerateTask = .{ .seed = seed.*, .first_leaf = first_leaf, .last_leaf = last_leaf };
         // Wipes this copy of the seed: the spawned task holds its own.
         defer std.crypto.secureZero(u8, &task.seed);

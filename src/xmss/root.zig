@@ -33,6 +33,8 @@ pub const Error = error{
     /// leanVM panicked: when signing, only if no randomizer gives an admissible encoding, which
     /// has negligible probability.
     Internal,
+    /// leanVM builds a key over the leaves `0..=2^b - 1` only.
+    UnsupportedLeafRange,
 };
 
 const Status = enum(i32) {
@@ -41,6 +43,7 @@ const Status = enum(i32) {
     leaf_out_of_range,
     invalid_cache,
     panic,
+    unsupported_range,
     _,
 };
 
@@ -50,6 +53,7 @@ fn check(status: Status) Error!void {
         .empty_range => error.EmptyLeafRange,
         .leaf_out_of_range => error.LeafOutOfRange,
         .invalid_cache => error.InvalidCache,
+        .unsupported_range => error.UnsupportedLeafRange,
         .panic, _ => error.Internal,
     };
 }
@@ -108,8 +112,9 @@ pub const LeafRange = struct {
 pub const SecretKey = struct {
     key: *ffi.Key,
 
-    /// Expands `seed` into the key over the leaves `first_leaf..=last_leaf`. Hashes every one-time
-    /// key of the range once, on the calling thread. `seed` is all of the key's secret.
+    /// Expands `seed` into the key over the leaves `first_leaf..=last_leaf`, which must be
+    /// `0..=2^b - 1`. Hashes every one-time key of the range once, on the calling thread. `seed`
+    /// is all of the key's secret.
     pub fn generatePruned(seed: *const Seed, first_leaf: LeafIndex, last_leaf: LeafIndex) Error!SecretKey {
         var key: *ffi.Key = undefined;
         try check(ffi.lodestar_xmss_key_generate(seed, first_leaf, last_leaf, &key));

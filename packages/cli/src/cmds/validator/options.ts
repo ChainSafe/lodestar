@@ -587,7 +587,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "pq.xmssLeaves": {
     description:
-      "Izar only. Leaves the XMSS keys of the network are built over, as first:last. A key over other leaves has another public key, so it must match the genesis tool",
+      "Izar only. Leaves the XMSS keys of the network are built over, as 0:2^b-1. A key over other leaves has another public key, so it must match the genesis tool",
     type: "string",
     group: "pq",
   },

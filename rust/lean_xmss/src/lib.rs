@@ -46,6 +46,7 @@ const ERR_EMPTY_RANGE: i32 = 1;
 const ERR_LEAF_OUT_OF_RANGE: i32 = 2;
 const ERR_INVALID_CACHE: i32 = 3;
 const ERR_PANIC: i32 = 4;
+const ERR_UNSUPPORTED_RANGE: i32 = 5;
 
 pub struct Key(LeanXmssExpandedSecretKey);
 
@@ -73,12 +74,20 @@ pub unsafe extern "C" fn lodestar_xmss_key_generate(
     out_key: *mut *mut Key,
 ) -> i32 {
     let seed = unsafe { &*seed };
-    match guard(|| LeanXmssExpandedSecretKey::pruned(seed, first_leaf..=last_leaf)) {
+    if first_leaf > last_leaf {
+        return ERR_EMPTY_RANGE;
+    }
+    // leanVM builds a key over the leaves `0..=2^b - 1` only
+    let leaf_count = u64::from(last_leaf) + 1;
+    if first_leaf != 0 || !leaf_count.is_power_of_two() {
+        return ERR_UNSUPPORTED_RANGE;
+    }
+    match guard(|| LeanXmssExpandedSecretKey::pruned(seed, leaf_count.trailing_zeros())) {
         Ok(Some(key)) => {
             unsafe { out_key.write(boxed(key)) };
             OK
         }
-        Ok(None) => ERR_EMPTY_RANGE,
+        Ok(None) => ERR_UNSUPPORTED_RANGE,
         Err(status) => status,
     }
 }
