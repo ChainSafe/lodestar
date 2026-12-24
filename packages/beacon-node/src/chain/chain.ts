@@ -123,7 +123,7 @@ import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
 import {AssembledBlockType, BlockType, ProduceResult} from "./produceBlock/index.js";
 import {BlockAttributes, produceBlockBody, produceCommonBlockBody} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
-import {QueuedStateRegenerator, RegenCaller} from "./regen/index.js";
+import {QueuedStateRegenerator, RegenCaller, RegenError, RegenErrorCode} from "./regen/index.js";
 import {ReprocessController} from "./reprocess.js";
 import {
   PayloadEnvelopeInput,
@@ -815,16 +815,26 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (opts?.allowRegen) {
-      const state = await this.regen.getState(stateRoot, RegenCaller.restApi);
-      const block = this.forkChoice.getBlockDefaultStatus(
-        ssz.phase0.BeaconBlockHeader.hashTreeRoot(state.latestBlockHeader)
-      );
-      const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
-      return {
-        state,
-        executionOptimistic: block != null && isOptimisticBlock(block),
-        finalized: state.epoch <= finalizedEpoch && finalizedEpoch !== GENESIS_EPOCH,
-      };
+      let state: IBeaconStateView | null = null;
+      try {
+        state = await this.regen.getState(stateRoot, RegenCaller.restApi);
+      } catch (e) {
+        // Regen only knows the states of blocks in fork choice, an older state may still be in the archive below
+        if (!(e instanceof RegenError) || e.type.code !== RegenErrorCode.STATE_NOT_IN_FORKCHOICE) {
+          throw e;
+        }
+      }
+      if (state) {
+        const block = this.forkChoice.getBlockDefaultStatus(
+          ssz.phase0.BeaconBlockHeader.hashTreeRoot(state.latestBlockHeader)
+        );
+        const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
+        return {
+          state,
+          executionOptimistic: block != null && isOptimisticBlock(block),
+          finalized: state.epoch <= finalizedEpoch && finalizedEpoch !== GENESIS_EPOCH,
+        };
+      }
     }
 
     // TODO: This can only fulfill requests for a very narrow set of roots.
