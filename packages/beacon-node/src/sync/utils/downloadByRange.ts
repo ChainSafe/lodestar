@@ -733,7 +733,6 @@ export function validateBlockByRangeResponse(
     ) {
       throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot});
     }
-    // [New in PQ:EIP8558]
     if (isForkPostIzar(fork)) {
       const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
       if (!hasValidSignatureCounts(body) || !hasOneSignaturePerAttester(body)) {
@@ -1077,7 +1076,7 @@ export enum DownloadByRangeErrorCode {
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
   ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHINGS_DISABLED",
-  /** [izar] Block carries too many signatures, or not one signature for each attester */
+  /** Izar block carries too many signatures, or not one signature for each attester */
   INVALID_SIGNATURE_COUNTS = "DOWNLOAD_BY_RANGE_ERROR_INVALID_SIGNATURE_COUNTS",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",

@@ -360,7 +360,7 @@ export async function fetchAndValidateBlock({
       blockRoot: blockRootHex,
     });
   }
-  // [New in PQ:EIP8558] After the signature check for the same reason
+  // After the signature check for the same reason
   if (isForkPostIzar(fork)) {
     const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
     if (!hasValidSignatureCounts(body) || !hasOneSignaturePerAttester(body)) {
@@ -480,7 +480,7 @@ export enum DownloadByRootErrorCode {
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
   ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_ROOT_ERROR_ATTESTER_SLASHINGS_DISABLED",
-  /** [izar] Block carries too many signatures, or not one signature for each attester */
+  /** Izar block carries too many signatures, or not one signature for each attester */
   INVALID_SIGNATURE_COUNTS = "DOWNLOAD_BY_ROOT_ERROR_INVALID_SIGNATURE_COUNTS",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
