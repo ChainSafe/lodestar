@@ -12,11 +12,13 @@ pub fn one(comptime Input: type, input: *const Input) Hash {
 }
 
 pub fn many(comptime Input: type, inputs: []const Input, outputs: []Hash) void {
-    keccak.keccak256Many(@sizeOf(Input), @ptrCast(inputs), @sizeOf(Hash), outputs);
+    keccak.keccak256Many(@sizeOf(Input), @ptrCast(inputs), @sizeOf(Hash), outputs) catch
+        @panic("leanXMSS hash batch length mismatch");
 }
 
 pub fn expandMany(comptime Output: type, inputs: []const layout.SeedInput, outputs: []Output) void {
-    keccak.shake256Many(@sizeOf(layout.SeedInput), @ptrCast(inputs), @sizeOf(Output), @ptrCast(outputs));
+    keccak.shake256Many(@sizeOf(layout.SeedInput), @ptrCast(inputs), @sizeOf(Output), @ptrCast(outputs)) catch
+        @panic("leanXMSS hash batch length mismatch");
 }
 
 fn expand(prefix: *const Hash, addr: layout.Address, seed: *const Seed, comptime len: usize, out: *[len]u8) void {

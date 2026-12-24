@@ -21,18 +21,20 @@ pub fn keccak256(
 ) void {
     const inputs: *const [1][in_len]u8 = input;
     const outputs: *[1][out_len]u8 = output;
-    keccak256Many(in_len, inputs, out_len, outputs);
+    keccak256Many(in_len, inputs, out_len, outputs) catch unreachable;
 }
 
 /// Writes the first `out_len` bytes of Keccak-256 of `inputs[i]` to `outputs[i]`.
-/// The slices must have equal lengths and must not overlap.
+/// The slices must not overlap. If their lengths differ, returns
+/// `error.LengthMismatch` without writing to `outputs`.
 pub fn keccak256Many(
     comptime in_len: usize,
     inputs: []const [in_len]u8,
     comptime out_len: usize,
     outputs: [][out_len]u8,
-) void {
+) error{LengthMismatch}!void {
     comptime assert(out_len >= 1 and out_len <= 32);
+    if (inputs.len != outputs.len) return error.LengthMismatch;
     Dispatch(0x01, in_len, out_len).resolve()(inputs, outputs);
 }
 
@@ -46,18 +48,20 @@ pub fn shake256(
 ) void {
     const inputs: *const [1][in_len]u8 = input;
     const outputs: *[1][out_len]u8 = output;
-    shake256Many(in_len, inputs, out_len, outputs);
+    shake256Many(in_len, inputs, out_len, outputs) catch unreachable;
 }
 
 /// Writes `out_len` bytes of SHAKE256 of `inputs[i]` to `outputs[i]`.
-/// The slices must have equal lengths and must not overlap.
+/// The slices must not overlap. If their lengths differ, returns
+/// `error.LengthMismatch` without writing to `outputs`.
 pub fn shake256Many(
     comptime in_len: usize,
     inputs: []const [in_len]u8,
     comptime out_len: usize,
     outputs: [][out_len]u8,
-) void {
+) error{LengthMismatch}!void {
     comptime assert(out_len >= 1);
+    if (inputs.len != outputs.len) return error.LengthMismatch;
     Dispatch(0x1f, in_len, out_len).resolve()(inputs, outputs);
 }
 
