@@ -38,7 +38,7 @@ type InvalidMessageReason = "text" | "unknown_type" | "wrong_fork" | "decode_fai
 export type BidStreamMessageOutcome = "valid" | InvalidMessageReason;
 
 /** Reasons to request the bid over HTTP instead */
-export type BidStreamFallbackReason = "no_stream" | "context_mismatch" | "not_connected";
+export type BidStreamFallbackReason = "no_stream" | "context_mismatch" | "not_connected" | "ended_early";
 
 export type BidStreamContext = {
   slot: Slot;
@@ -212,11 +212,14 @@ class BidStream {
   }
 
   async takeBid(): Promise<StreamedBid | "no_bid" | BidStreamFallbackReason> {
-    // Do not wait for a connection, the HTTP request needs the time. Streams are opened ahead of block production,
-    // one that ended without a bid before it leaves the builder the full bid deadline over HTTP
-    if (!this.connected || this.endedWithoutBid) {
+    // Do not wait for a connection, the HTTP request needs the time
+    if (!this.connected) {
       this.cancel();
       return "not_connected";
+    }
+    // Streams are opened ahead of block production, the builder still gets the full bid deadline over HTTP
+    if (this.endedWithoutBid) {
+      return "ended_early";
     }
     await this.finished;
     return this.latestBid ?? "no_bid";

@@ -2310,7 +2310,7 @@ export function createLodestarMetrics(
       }),
       bidStreamNoBid: register.counter({
         name: "lodestar_builder_api_bid_stream_no_bid_total",
-        help: "Total count of connected builder bid streams that ended without delivering a bid",
+        help: "Total count of connected builder bid streams without a bid, excluding those falling back to HTTP",
       }),
       bidStreamBidAge: register.histogram({
         name: "lodestar_builder_api_bid_stream_bid_age_seconds",

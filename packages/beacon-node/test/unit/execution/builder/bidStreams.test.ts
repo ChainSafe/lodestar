@@ -280,7 +280,7 @@ describe("execution/builder/bidStreams", () => {
     await openStreams();
     await waitForStreamsEnded(1);
     expect(await getBidValues()).toEqual([httpBidValue]);
-    expect(fallbacks).toHaveBeenCalledExactlyOnceWith({reason: "not_connected"});
+    expect(fallbacks).toHaveBeenCalledExactlyOnceWith({reason: "ended_early"});
     // The builder gets the full bid deadline
     expect(getExecutionPayloadBid.mock.calls[0][0].timeoutMs).toBe(bidDeadline);
   });
