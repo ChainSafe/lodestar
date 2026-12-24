@@ -1,12 +1,15 @@
 import {describe, expect, it} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {IForkChoice} from "@lodestar/fork-choice";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {Root, phase0} from "@lodestar/types";
+import {IBeaconChain} from "../../../../src/chain/index.js";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {
   PeerSyncType,
   RangeSyncType,
   getPeerSyncType,
+  getRangeSyncTarget,
   getRangeSyncType,
 } from "../../../../src/sync/utils/remoteSyncType.js";
 
@@ -119,6 +122,58 @@ describe("network / peers / remoteSyncType", () => {
         const remote = {...status, ...remotePartial};
         const forkChoice = getMockForkChoice(blocks || []);
         expect(getRangeSyncType(local, remote, forkChoice)).toBe(syncType);
+      });
+    }
+  });
+
+  describe("getRangeSyncTarget", () => {
+    const anchorEpoch = 20;
+    const testCases: {
+      id: string;
+      local: Partial<phase0.Status>;
+      remote: Partial<phase0.Status>;
+      syncType: RangeSyncType;
+      startEpoch: number;
+    }[] = [
+      {
+        id: "Finalized sync from the finalized epoch if it is after the anchor",
+        local: {finalizedEpoch: anchorEpoch + 5},
+        remote: {finalizedEpoch: anchorEpoch + 10},
+        syncType: RangeSyncType.Finalized,
+        startEpoch: anchorEpoch + 5,
+      },
+      {
+        id: "Finalized sync from the anchor if it is not finalized",
+        local: {finalizedEpoch: 10},
+        remote: {finalizedEpoch: anchorEpoch + 10},
+        syncType: RangeSyncType.Finalized,
+        startEpoch: anchorEpoch,
+      },
+      {
+        id: "Finalized sync does not start after its target",
+        local: {finalizedEpoch: 10},
+        remote: {finalizedEpoch: anchorEpoch - 1},
+        syncType: RangeSyncType.Finalized,
+        startEpoch: anchorEpoch - 1,
+      },
+      {
+        id: "Head sync from the anchor if it is not finalized",
+        local: {finalizedEpoch: 10, headSlot: (anchorEpoch + 5) * SLOTS_PER_EPOCH},
+        remote: {finalizedEpoch: 10, headSlot: (anchorEpoch + 10) * SLOTS_PER_EPOCH},
+        syncType: RangeSyncType.Head,
+        startEpoch: anchorEpoch,
+      },
+    ];
+
+    for (const {id, local: localPartial, remote: remotePartial, syncType, startEpoch} of testCases) {
+      it(id, () => {
+        const local = {...status, ...localPartial};
+        const remote = {...status, ...remotePartial};
+        const chain = {
+          forkChoice: getMockForkChoice([]),
+          anchorStateLatestBlockSlot: anchorEpoch * SLOTS_PER_EPOCH + 1,
+        } as IBeaconChain;
+        expect(getRangeSyncTarget(local, remote, chain)).toMatchObject({syncType, startEpoch});
       });
     }
   });

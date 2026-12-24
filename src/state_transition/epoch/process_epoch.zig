@@ -10,7 +10,6 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
 const processJustificationAndFinalization = @import("./process_justification_and_finalization.zig").processJustificationAndFinalization;
 const processInactivityUpdates = @import("./process_inactivity_updates.zig").processInactivityUpdates;
@@ -38,7 +37,6 @@ pub fn processEpoch(
     config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
-    pq_registration_positions: *PqRegistrationPositionsCache,
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
@@ -65,7 +63,7 @@ pub fn processEpoch(
     metrics.state_transition.validators_in_exit_queue.set(@intCast(cache.indices_to_eject.items.len));
     timer = time.start(io);
     step = "process_registry_updates";
-    try processRegistryUpdates(fork, config, epoch_cache, state, pq_registration_positions, cache, diag);
+    try processRegistryUpdates(fork, config, epoch_cache, state, cache, diag);
     try observeEpochTransitionStep(.{ .step = .process_registry_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
 
     timer = time.start(io);

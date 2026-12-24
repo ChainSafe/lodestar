@@ -10,6 +10,7 @@ import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {toHex} from "@lodestar/utils";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker, HeadEventData} from "../../../src/services/chainHeaderTracker.js";
+import {SyncingStatusTracker} from "../../../src/services/syncingStatusTracker.js";
 import {ValidatorStore} from "../../../src/services/validatorStore.js";
 import {getApiClientStub, mockApiResponse} from "../../utils/apiStub.js";
 import {ClockMock} from "../../utils/clock.js";
@@ -29,6 +30,7 @@ describe("BlockDutiesService", () => {
 
   // @ts-expect-error - Mocked class don't need parameters
   const chainHeaderTracker = new ChainHeaderTracker() as Mocked<ChainHeaderTracker>;
+  const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, new ClockMock(), null);
 
   beforeAll(async () => {
     const secretKeys = Array.from({length: 3}, (_, i) => SecretKey.fromBytes(toBufferBE(BigInt(i + 1), 32)));
@@ -68,7 +70,16 @@ describe("BlockDutiesService", () => {
       api.validator.getProposerDuties.mockResolvedValue(
         mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
       );
-      new BlockDutiesService(config, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+      new BlockDutiesService(
+        config,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeaderTracker,
+        syncingStatusTracker,
+        null
+      );
 
       await clock.tickSlotFns(SLOTS_PER_EPOCH - 1, controller.signal);
       await vi.advanceTimersByTimeAsync(10999);
@@ -95,6 +106,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
     dutiesService.setNotifyBlockProductionFn(notifyBlockProductionFn);
@@ -126,6 +138,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
     dutiesService.setNotifyBlockProductionFn(notifyBlockProductionFn);
@@ -160,6 +173,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
 
@@ -179,7 +193,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(preFuluConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      preFuluConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     await clock.tickEpochFns(0, controller.signal);
 
@@ -206,6 +229,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
     dutiesService.setNotifyBlockProductionFn(notifyBlockProductionFn);
@@ -243,7 +267,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(preFuluConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      preFuluConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     await clock.tickEpochFns(0, controller.signal);
     expect(api.validator.getProposerDuties).toHaveBeenCalledTimes(1);
@@ -275,7 +308,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(postGloasConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      postGloasConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     await clock.tickEpochFns(0, controller.signal);
     expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
@@ -310,7 +352,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(gloasAtEpoch1Config, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      gloasAtEpoch1Config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     // Epoch 0 is fetched via v1, the first Gloas epoch via v2 ahead of the fork
     await clock.tickEpochFns(0, controller.signal);
@@ -342,7 +393,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(preFuluConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      preFuluConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     await clock.tickEpochFns(0, controller.signal);
     expect(api.validator.getProposerDuties).toHaveBeenCalledTimes(1);
@@ -364,7 +424,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(preFuluConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      preFuluConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     await clock.tickEpochFns(0, controller.signal);
     expect(api.validator.getProposerDuties).toHaveBeenCalledTimes(1);
@@ -382,7 +451,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(postGloasConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      postGloasConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     await clock.tickEpochFns(0, controller.signal);
     const callsAfterEpochTick = api.validator.getProposerDutiesV2.mock.calls.length;
@@ -406,7 +484,16 @@ describe("BlockDutiesService", () => {
     );
 
     const clock = new ClockMock();
-    new BlockDutiesService(fuluConfig, loggerVc, api, clock, validatorStore, chainHeaderTracker, null);
+    new BlockDutiesService(
+      fuluConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      syncingStatusTracker,
+      null
+    );
 
     // Epoch tick fetches only the current epoch via v1 (no v2, no next-epoch pre-fetch)
     await clock.tickEpochFns(0, controller.signal);
@@ -420,6 +507,112 @@ describe("BlockDutiesService", () => {
     expect(api.validator.getProposerDutiesV2).not.toHaveBeenCalled();
     expect(api.validator.getProposerDuties).toHaveBeenCalledTimes(2);
     expect(api.validator.getProposerDuties.mock.calls[1][0]).toEqual({epoch: 1});
+  });
+
+  it.each(["syncing", "unreachable"])("Should fetch duties when node is resynced after it was %s", async (state) => {
+    const epoch = 1;
+    const resyncedSlot = SLOTS_PER_EPOCH + 2;
+    const duties: routes.validator.ProposerDutyList = [
+      {slot: resyncedSlot, validatorIndex: 0, pubkey: pubkeys[0]},
+      {slot: resyncedSlot + 1, validatorIndex: 1, pubkey: pubkeys[1]},
+    ];
+    const mockUnavailable = (): void => {
+      if (state === "syncing") {
+        api.node.getSyncingStatus.mockResolvedValue(
+          mockApiResponse({
+            data: {headSlot: 0, syncDistance: 34, isSyncing: true, isOptimistic: false, elOffline: false},
+          })
+        );
+      } else {
+        api.node.getSyncingStatus.mockRejectedValue(Error("ECONNREFUSED"));
+      }
+      api.validator.getProposerDutiesV2.mockRejectedValue(Error("Beacon node unavailable"));
+    };
+    const mockSynced = (): void => {
+      api.node.getSyncingStatus.mockResolvedValue(
+        mockApiResponse({
+          data: {headSlot: resyncedSlot, syncDistance: 0, isSyncing: false, isOptimistic: false, elOffline: false},
+        })
+      );
+      api.validator.getProposerDutiesV2.mockImplementation(async (args) =>
+        mockApiResponse({
+          data: args.epoch === epoch ? duties : [],
+          meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false},
+        })
+      );
+    };
+
+    const notifyBlockProductionFn = vi.fn();
+    const clock = new ClockMock();
+    // Tick separately, the syncing status is only known after the slot task of the duties service ran
+    const syncingStatusClock = new ClockMock();
+    const dutiesService = new BlockDutiesService(
+      postGloasConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      new SyncingStatusTracker(loggerVc, api, syncingStatusClock, null),
+      null
+    );
+    dutiesService.setNotifyBlockProductionFn(notifyBlockProductionFn);
+    const tickSlot = async (slot: number): Promise<void> => {
+      await clock.tickSlotFns(slot, controller.signal);
+      await syncingStatusClock.tickSlotFns(slot, controller.signal);
+    };
+
+    mockUnavailable();
+    await clock.tickEpochFns(epoch, controller.signal);
+    await tickSlot(resyncedSlot - 1);
+    expect(dutiesService.getProposersAtEpoch(epoch)).toBeUndefined();
+
+    // Duties of the current and next epoch are fetched, and the proposer of the current slot is notified
+    mockSynced();
+    await tickSlot(resyncedSlot);
+    expect(dutiesService.getProposersAtEpoch(epoch)?.data).toEqual(duties);
+    expect(dutiesService.getProposersAtEpoch(epoch + 1)?.data).toEqual([]);
+    expect(notifyBlockProductionFn.mock.calls).toEqual([[resyncedSlot, [pubkeys[0]]]]);
+
+    // Resynced again in a slot with a proposer that was already notified, must not propose twice
+    mockUnavailable();
+    await syncingStatusClock.tickSlotFns(resyncedSlot, controller.signal);
+    mockSynced();
+    api.validator.getProposerDutiesV2.mockClear();
+    await tickSlot(resyncedSlot + 1);
+    expect(api.validator.getProposerDutiesV2).toHaveBeenCalledTimes(2);
+    expect(notifyBlockProductionFn.mock.calls).toEqual([
+      [resyncedSlot, [pubkeys[0]]],
+      [resyncedSlot + 1, [pubkeys[1]]],
+    ]);
+  });
+
+  it("Should not fetch duties twice when node is resynced on first slot of epoch", async () => {
+    api.node.getSyncingStatus.mockRejectedValueOnce(Error("ECONNREFUSED"));
+    api.validator.getProposerDutiesV2.mockResolvedValue(
+      mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+
+    const clock = new ClockMock();
+    new BlockDutiesService(
+      postGloasConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeaderTracker,
+      new SyncingStatusTracker(loggerVc, api, clock, null),
+      null
+    );
+
+    await clock.tickSlotFns(SLOTS_PER_EPOCH - 1, controller.signal);
+    api.node.getSyncingStatus.mockResolvedValue(
+      mockApiResponse({data: {headSlot: 31, syncDistance: 0, isSyncing: false, isOptimistic: false, elOffline: false}})
+    );
+    await clock.tickEpochFns(1, controller.signal);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH, controller.signal);
+
+    expect(api.validator.getProposerDutiesV2.mock.calls.map((c) => c[0].epoch)).toEqual([1, 2]);
   });
 
   it("Should remove signer from duty across epochs", async () => {
@@ -445,6 +638,7 @@ describe("BlockDutiesService", () => {
       clock,
       validatorStore,
       chainHeaderTracker,
+      syncingStatusTracker,
       null
     );
 

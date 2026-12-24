@@ -120,6 +120,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         io: std.Io,
         dir: std.Io.Dir,
         bls_setting: test_case.BlsSetting,
+        attester_slashings_disabled_epoch: u64,
         options: Options,
         anchor: TestCachedBeaconState,
         anchor_block: *ForkTypes.BeaconBlock.Type,
@@ -155,6 +156,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             self.io = std.testing.io;
             self.dir = dir;
             self.bls_setting = try test_case.loadBlsSetting(allocator, dir);
+            self.attester_slashings_disabled_epoch = try test_case.loadAttesterSlashingsDisabledEpoch(allocator, dir);
             self.block_states = .empty;
             self.checkpoint_states = .empty;
             self.payload_verdicts = .empty;
@@ -397,12 +399,20 @@ pub fn TestCase(comptime fork: ForkSeq) type {
             const block = signed.beaconBlock();
             var root: Root = undefined;
             try block.hashTreeRoot(&root);
-            if (self.store.hasBlock(root)) return;
+            if (self.store.hasBlock(root)) {
+                // The step still executes the block's attestations. One that was invalid on an earlier delivery
+                // can be valid now, e.g. a vote for a payload that has arrived since
+                for (block.castToFork(.full, fork).body().inner.attestations.items) |*attestation| {
+                    self.processAttestation(attestation, true) catch |err| try self.blockMessageFault(err);
+                }
+                return;
+            }
 
             try self.checkDataAvailability(step, block, root);
             // EIP-8560 is enforced on block import, outside the store
-            if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
-                if (block.castToFork(.full, fork).body().inner.attester_slashings.items.len > 0) return error.AttesterSlashingsDisabled;
+            if (comptime fork.lt(.izar)) {
+                if (state_transition.computeEpochAtSlot(block.slot()) >= self.attester_slashings_disabled_epoch and
+                    block.castToFork(.full, fork).body().inner.attester_slashings.items.len > 0) return error.AttesterSlashingsDisabled;
             }
             try self.store.validateBlock(block, root);
             const execution_status = try self.executionStatus(block);

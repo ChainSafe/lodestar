@@ -79,7 +79,8 @@ export type RangeSyncOpts = {
  * ### Finalized Chain Sync
  *
  * At least one peer's status finalized checkpoint is greater than ours. Then we'll form
- * a chain starting from our finalized epoch and sync up to their finalized checkpoint.
+ * a chain starting from our finalized epoch, or our anchor's epoch if the anchor is not finalized,
+ * and sync up to their finalized checkpoint.
  * - Only one finalized chain can sync at a time
  * - The finalized chain with the largest peer pool takes priority
  * - As peers' status progresses we will switch to a SyncChain with a better target
@@ -87,8 +88,8 @@ export type RangeSyncOpts = {
  * ### Head Chain Sync
  *
  * If no Finalized Chain Sync is active, and the peer's STATUS head is beyond
- * `SLOT_IMPORT_TOLERANCE`, then we'll form a chain starting from our finalized epoch and sync
- * up to their head.
+ * `SLOT_IMPORT_TOLERANCE`, then we'll form a chain starting from the peer's finalized epoch, or our
+ * anchor's epoch if the anchor is not finalized, and sync up to their head.
  * - More than one head chain can sync in parallel
  * - If there are many head chains the ones with more peers take priority
  */
