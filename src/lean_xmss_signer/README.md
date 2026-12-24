@@ -9,12 +9,7 @@ while the scheme is under audit. Lodestar's validator client does not use them.
    the key size (`log_leaves`) and a trusted copy of the public key. Changing the
    key size requires a new seed.
 2. Build the tree with [`SigningTree.generate`](../lean_xmss/SigningTree.zig).
-   For resumable generation, use `const leaves = try LeafRange.forKey(log_leaves);`
-   and save the result of `SigningTree.subtreeRoot` for each offset in
-   `0..leaves.subtreeCount()`. Keep checkpoints for different keys and sizes
-   separate. Pass trusted roots in offset order to `SigningTree.fromSubtrees`.
-   It checks the count. A wrong root changes the public key and can go
-   undetected until the signer prepares that subtree.
+   Pass `.{}` for in-memory generation or use a checkpoint for long runs.
 3. Use a private directory on a local filesystem that supports directory locking,
    atomic replacement, exclusive directory rename and directory sync. Call
    [`create`](root.zig) only for a key that has never signed. For a key that
@@ -31,6 +26,30 @@ The signer copies the seed on open. Clear the caller's working copy once
 `open` returns. Stop new calls and wait for outstanding calls before `deinit`,
 which wipes the signer's copy. Protect process memory, swap and crash dumps.
 Clearing explicit buffers cannot guarantee erasure of compiler temporaries.
+
+## Resume key generation
+
+Give each key a private, trusted working directory separate from the signer
+directory. Keep the seed and key size across restarts.
+
+```zig
+var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .{
+    .checkpoint_dir = work_dir,
+    .progress = progress,
+});
+defer tree.deinit(allocator);
+```
+
+After interruption, repeat the same call. The generator locks `checkpoint`
+for the duration of the call and saves up to 1,024 subtree roots per record.
+It recomputes incomplete or damaged records. Checksums detect accidental
+corruption. Anyone who can replace the records and their checksums can
+change the resulting public key.
+
+If the header does not match, check the seed, key size and directory before
+retrying. You can always regenerate in an empty working directory. Remove
+the working directory once you have saved the public key and successfully
+installed the tree cache. Keep the signer's leaf history.
 
 ## Recovery and migration
 

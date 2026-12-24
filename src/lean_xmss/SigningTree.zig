@@ -8,6 +8,7 @@ const hash = @import("hash.zig");
 const layout = @import("layout.zig");
 const params = @import("params.zig");
 const tree = @import("tree.zig");
+const Checkpoint = @import("Checkpoint.zig");
 const Subtree = @import("Subtree.zig");
 const Hash = params.Hash;
 const Seed = params.Seed;
@@ -19,42 +20,71 @@ leaves: LeafRange,
 levels: tree.UpperLevels,
 storage: []const Hash,
 
+pub const GenerateOptions = struct {
+    /// A child node counts each generated or restored subtree and one
+    /// final step for the upper levels.
+    progress: std.Progress.Node = .none,
+    /// A private, trusted directory dedicated to this key. Repeat the call
+    /// with the same seed and size to resume. Keep the directory until
+    /// the public key and tree cache have been saved.
+    checkpoint_dir: ?std.Io.Dir = null,
+};
+
 /// Generate a key for the first 2^log_leaves leaves. Pass 32 for the
 /// full tree. Use a fresh, uniformly random seed for each key, even when
 /// changing the number of leaves.
 ///
 /// Subtrees can run in parallel on `io`. Cancellation waits for submitted work.
-/// A child of `progress` counts each subtree and one final step for the upper
-/// levels. Pass `.none` to disable reporting.
+/// A checkpoint for a different key or format returns `error.InvalidCheckpoint`.
+/// Concurrent use of the same checkpoint returns `error.CheckpointInUse`.
 pub fn generate(
     allocator: Allocator,
     io: std.Io,
     seed: *const Seed,
     log_leaves: u6,
-    progress: std.Progress.Node,
+    options: GenerateOptions,
 ) !SigningTree {
     const leaves = try LeafRange.forKey(log_leaves);
     const count = leaves.subtreeCount();
     try io.checkCancel();
+    const parameter = hash.deriveParameter(seed, leaves.last);
+    const checkpoint = if (options.checkpoint_dir) |dir|
+        try Checkpoint.open(io, dir, parameter, log_leaves)
+    else
+        null;
+    defer if (checkpoint) |cp| cp.close(io);
     const storage = try allocator.alloc(Hash, tree.storedNodeCount(leaves));
     errdefer allocator.free(storage);
-    const parameter = hash.deriveParameter(seed, leaves.last);
-    const node = progress.start("Generating leanXMSS key", count + 1);
+    const node = options.progress.start("Generating leanXMSS key", count + 1);
     defer node.end();
 
-    // An Io implementation may defer all submitted work until await.
-    const max_pending = 64;
-    var offset: usize = 0;
-    while (offset < count) {
-        const end = @min(offset + max_pending, count);
-        var group: std.Io.Group = .init;
-        errdefer group.cancel(io);
-        for (storage[offset..end], offset..) |*root, i| {
+    var first: usize = 0;
+    while (first < count) : (first += Checkpoint.roots_per_record) {
+        const index: u32 = @intCast(first / Checkpoint.roots_per_record);
+        const end = @min(first + Checkpoint.roots_per_record, count);
+        const roots = storage[first..end];
+        if (checkpoint) |cp| {
             try io.checkCancel();
-            group.async(io, generateSubtree, .{ &parameter, seed, leaves, i, root, node });
+            if (try cp.read(io, index, roots)) {
+                node.setCompletedItems(end);
+                continue;
+            }
         }
-        try group.await(io);
-        offset = end;
+
+        // An Io implementation may defer all submitted work until await.
+        const max_pending = 64;
+        var offset = first;
+        while (offset < end) : (offset += max_pending) {
+            var group: std.Io.Group = .init;
+            errdefer group.cancel(io);
+            const batch_end = @min(offset + max_pending, end);
+            for (storage[offset..batch_end], offset..) |*root, i| {
+                try io.checkCancel();
+                group.async(io, generateSubtree, .{ &parameter, seed, leaves, i, root, node });
+            }
+            try group.await(io);
+        }
+        if (checkpoint) |cp| try cp.write(io, index, roots);
     }
 
     try io.checkCancel();

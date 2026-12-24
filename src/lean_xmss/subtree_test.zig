@@ -21,7 +21,7 @@ test "cache validation distinguishes a wrong seed from a wrong range for every k
 test "a subtree signs out of order after the signing tree is freed" {
     const seed: xmss.Seed = @splat(5);
     const key, const subtree = blk: {
-        var tree = try xmss.SigningTree.generate(allocator, testing.io, &seed, 11, .none);
+        var tree = try xmss.SigningTree.generate(allocator, testing.io, &seed, 11, .{});
         defer tree.deinit(allocator);
         break :blk .{ tree.public_key, try tree.prepareSubtree(&seed, 1500) };
     };
@@ -40,7 +40,7 @@ test "a subtree signs out of order after the signing tree is freed" {
 
 test "a key smaller than a subtree signs only the retained leaves" {
     const seed: xmss.Seed = @splat(6);
-    var tree = try xmss.SigningTree.generate(allocator, testing.io, &seed, 3, .none);
+    var tree = try xmss.SigningTree.generate(allocator, testing.io, &seed, 3, .{});
     defer tree.deinit(allocator);
     try testing.expectError(error.LeafOutOfRange, tree.prepareSubtree(&seed, 8));
     try testing.expectError(error.WrongSeed, tree.prepareSubtree(&@splat(7), 0));

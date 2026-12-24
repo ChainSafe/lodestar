@@ -1,6 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 const allocator = testing.allocator;
+const Io = std.Io;
 const xmss = @import("root.zig");
 const SigningTree = xmss.SigningTree;
 const LeafRange = xmss.LeafRange;
@@ -51,7 +52,7 @@ test "key generation and signing the last leaf agree with the Python signer" {
         const index = (@as(u32, 1) << @intCast(case.log_leaves)) - 1;
         errdefer std.debug.print("case {d}, index {d}\n", .{ k, index });
         const seed: xmss.Seed = @splat(case.log_leaves);
-        var tree = try SigningTree.generate(allocator, testing.io, &seed, case.log_leaves, .none);
+        var tree = try SigningTree.generate(allocator, testing.io, &seed, case.log_leaves, .{});
         defer tree.deinit(allocator);
         try testing.expectEqualStrings(case.public_key, &std.fmt.bytesToHex(tree.public_key.asBytes().*, .lower));
         const sig = try tree.sign(&seed, index, &message);
@@ -74,7 +75,7 @@ test "parallel generation matches a tree restored from independent subtrees" {
     for ([_]usize{ 1, 0 }) |i| roots[i] = try SigningTree.subtreeRoot(&seed, 11, i);
     var tree = try SigningTree.fromSubtrees(allocator, &seed, 11, &roots);
     defer tree.deinit(allocator);
-    var generated = try SigningTree.generate(allocator, testing.io, &seed, 11, .none);
+    var generated = try SigningTree.generate(allocator, testing.io, &seed, 11, .{});
     defer generated.deinit(allocator);
     try testing.expectEqual(tree.public_key, generated.public_key);
 
@@ -92,34 +93,170 @@ test "parallel generation matches a tree restored from independent subtrees" {
     try testing.expect(xmss.verify(&tree.public_key, &message, &restored));
 }
 
+test "resume skips valid roots, rejects a different key and repairs a torn record" {
+    const Tasks = struct {
+        var submitted: usize = 0;
+
+        fn run(_: ?*anyopaque, _: *Io.Group, args: []const u8, _: std.mem.Alignment, start: *const fn (*const anyopaque) void) void {
+            submitted += 1;
+            start(args.ptr);
+        }
+    };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const options: SigningTree.GenerateOptions = .{ .checkpoint_dir = tmp.dir };
+    const seed: xmss.Seed = @splat(3);
+    var expected = try SigningTree.generate(allocator, testing.io, &seed, 3, .{});
+    defer expected.deinit(allocator);
+
+    var hooks = testing.io.vtable.*;
+    hooks.groupAsync = Tasks.run;
+    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &hooks };
+    var fresh = try SigningTree.generate(allocator, io, &seed, 3, options);
+    defer fresh.deinit(allocator);
+    try testing.expectEqualSlices(xmss.Hash, expected.storage, fresh.storage);
+    try testing.expectEqual(1, Tasks.submitted);
+    try testing.expectError(error.InvalidCheckpoint, SigningTree.generate(allocator, io, &@splat(2), 3, options));
+    try testing.expectError(error.InvalidCheckpoint, SigningTree.generate(allocator, io, &seed, 4, options));
+
+    var resumed = try SigningTree.generate(allocator, io, &seed, 3, options);
+    defer resumed.deinit(allocator);
+    try testing.expectEqualSlices(xmss.Hash, expected.storage, resumed.storage);
+    try testing.expectEqual(1, Tasks.submitted);
+
+    {
+        const file = try tmp.dir.openFile(io, "checkpoint", .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setLength(io, try file.length(io) - 1);
+    }
+    var repaired = try SigningTree.generate(allocator, io, &seed, 3, options);
+    defer repaired.deinit(allocator);
+    try testing.expectEqualSlices(xmss.Hash, expected.storage, repaired.storage);
+    try testing.expectEqual(2, Tasks.submitted);
+}
+
+test "an I/O error reading a checkpoint record aborts generation and releases its lock" {
+    const Failure = struct {
+        fn read(_: ?*anyopaque, file: Io.File, data: []const []u8, offset: u64) Io.File.ReadPositionalError!usize {
+            if (offset != 0) return error.InputOutput;
+            return file.readPositional(testing.io, data, offset);
+        }
+    };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const options: SigningTree.GenerateOptions = .{ .checkpoint_dir = tmp.dir };
+    const seed: xmss.Seed = @splat(5);
+    var tree = try SigningTree.generate(allocator, testing.io, &seed, 2, options);
+    defer tree.deinit(allocator);
+    var hooks = testing.io.vtable.*;
+    hooks.fileReadPositional = Failure.read;
+    const io: Io = .{ .userdata = testing.io.userdata, .vtable = &hooks };
+    try testing.expectError(error.InputOutput, SigningTree.generate(allocator, io, &seed, 2, options));
+    var resumed = try SigningTree.generate(allocator, testing.io, &seed, 2, options);
+    defer resumed.deinit(allocator);
+    try testing.expectEqual(tree.public_key, resumed.public_key);
+}
+
 test "cancellation between subtrees stops generation when tasks run inline" {
     const Inline = struct {
         completed: usize = 0,
 
-        fn run(ctx: ?*anyopaque, _: *std.Io.Group, args: []const u8, _: std.mem.Alignment, start: *const fn (*const anyopaque) void) void {
+        fn run(ctx: ?*anyopaque, _: *Io.Group, args: []const u8, _: std.mem.Alignment, start: *const fn (*const anyopaque) void) void {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             start(args.ptr);
             self.completed += 1;
         }
 
-        fn check(ctx: ?*anyopaque) std.Io.Cancelable!void {
+        fn check(ctx: ?*anyopaque) Io.Cancelable!void {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             if (self.completed != 0) return error.Canceled;
         }
     };
     var state: Inline = .{};
-    var vtable = std.Io.failing.vtable.*;
+    var vtable = Io.failing.vtable.*;
     vtable.groupAsync = Inline.run;
     vtable.checkCancel = Inline.check;
-    const io: std.Io = .{ .userdata = &state, .vtable = &vtable };
+    const io: Io = .{ .userdata = &state, .vtable = &vtable };
     const seed: xmss.Seed = @splat(0);
-    try testing.expectError(error.Canceled, SigningTree.generate(allocator, io, &seed, 11, .none));
+    try testing.expectError(error.Canceled, SigningTree.generate(allocator, io, &seed, 11, .{}));
     try testing.expectEqual(1, state.completed);
+}
+
+test "cancellation drains deferred work before freeing the tree" {
+    const Deferred = struct {
+        args: ?[]u8 = null,
+        alignment: std.mem.Alignment = undefined,
+        start: *const fn (*const anyopaque) void = undefined,
+        completed: bool = false,
+
+        fn submit(ctx: ?*anyopaque, group: *Io.Group, args: []const u8, alignment: std.mem.Alignment, start: *const fn (*const anyopaque) void) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            const copy = allocator.rawAlloc(args.len, alignment, @returnAddress()) orelse @panic("out of memory");
+            self.args = copy[0..args.len];
+            @memcpy(self.args.?, args);
+            self.alignment = alignment;
+            self.start = start;
+            group.token.store(self, .release);
+        }
+
+        fn check(ctx: ?*anyopaque) Io.Cancelable!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (self.args != null) return error.Canceled;
+        }
+
+        fn cancel(_: ?*anyopaque, group: *Io.Group, token: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(token));
+            self.start(self.args.?.ptr);
+            allocator.rawFree(self.args.?, self.alignment, @returnAddress());
+            self.completed = true;
+            group.token.store(null, .release);
+        }
+    };
+    var state: Deferred = .{};
+    var hooks = Io.failing.vtable.*;
+    hooks.groupAsync = Deferred.submit;
+    hooks.checkCancel = Deferred.check;
+    hooks.groupCancel = Deferred.cancel;
+    const io: Io = .{ .userdata = &state, .vtable = &hooks };
+    try testing.expectError(error.Canceled, SigningTree.generate(allocator, io, &@splat(0), 11, .{}));
+    try testing.expect(state.completed);
+}
+
+test "canceling a concurrent checkpoint sync releases the file for resume" {
+    const Job = struct {
+        var syncing: Io.Event = .unset;
+
+        fn sync(_: ?*anyopaque, _: Io.File) Io.File.SyncError!void {
+            syncing.set(testing.io);
+            var wait_for_cancel: Io.Event = .unset;
+            try wait_for_cancel.wait(testing.io);
+        }
+
+        fn run(options: SigningTree.GenerateOptions) !void {
+            defer syncing.set(testing.io);
+            var hooks = testing.io.vtable.*;
+            hooks.fileSync = sync;
+            const io: Io = .{ .userdata = testing.io.userdata, .vtable = &hooks };
+            var tree = try SigningTree.generate(allocator, io, &@splat(7), 2, options);
+            defer tree.deinit(allocator);
+        }
+    };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const options: SigningTree.GenerateOptions = .{ .checkpoint_dir = tmp.dir };
+    var future = testing.io.concurrent(Job.run, .{options}) catch return error.SkipZigTest;
+    Job.syncing.waitUncancelable(testing.io);
+    try testing.expectError(error.Canceled, future.cancel(testing.io));
+    var resumed = try SigningTree.generate(allocator, testing.io, &@splat(7), 2, options);
+    defer resumed.deinit(allocator);
+    var expected = try SigningTree.generate(allocator, testing.io, &@splat(7), 2, .{});
+    defer expected.deinit(allocator);
+    try testing.expectEqual(expected.public_key, resumed.public_key);
 }
 
 test "signing rejects out-of-range indices, a wrong seed and a corrupted root" {
     const seed: xmss.Seed = @splat(0);
-    var tree = try SigningTree.generate(allocator, testing.io, &seed, 3, .none);
+    var tree = try SigningTree.generate(allocator, testing.io, &seed, 3, .{});
     defer tree.deinit(allocator);
     const message: xmss.Message = @splat(0);
     try testing.expectError(error.LeafOutOfRange, tree.sign(&seed, 8, &message));
@@ -143,10 +280,10 @@ test "all key sizes cover exactly the first 2^b leaves" {
 test "invalid key sizes and subtree counts fail before allocation" {
     const seed: xmss.Seed = @splat(0);
     const fail = testing.failing_allocator;
-    try testing.expectError(error.InvalidKeySize, SigningTree.generate(fail, testing.io, &seed, 33, .none));
+    try testing.expectError(error.InvalidKeySize, SigningTree.generate(fail, testing.io, &seed, 33, .{}));
     try testing.expectError(error.InvalidKeySize, SigningTree.subtreeRoot(&seed, 33, 0));
     try testing.expectError(error.InvalidKeySize, SigningTree.fromSubtrees(fail, &seed, 33, &.{}));
     try testing.expectError(error.InvalidSubtree, SigningTree.subtreeRoot(&seed, 32, 1 << 22));
     try testing.expectError(error.InvalidSubtreeCount, SigningTree.fromSubtrees(fail, &seed, 32, &.{}));
-    try testing.expectError(error.OutOfMemory, SigningTree.generate(fail, testing.io, &seed, 32, .none));
+    try testing.expectError(error.OutOfMemory, SigningTree.generate(fail, testing.io, &seed, 32, .{}));
 }

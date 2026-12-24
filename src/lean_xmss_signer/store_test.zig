@@ -24,7 +24,7 @@ test "exclusive ownership survives replacement of the state file" {
 test "missing history cannot be recreated by opening or creating the same key" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 0, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 0, .{});
     defer tree.deinit(allocator);
     const pk = &tree.public_key;
     try Store.create(io, tmp.dir, pk);
@@ -248,7 +248,7 @@ test "a parent sync failure preserves the history and blocks signing until sync 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const seed: xmss.Seed = @splat(3);
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .{});
     defer tree.deinit(allocator);
     var hooks = io.vtable.*;
     hooks.fileSync = failParentSync;
@@ -289,7 +289,7 @@ test "a partial first cache write can be retried without recreating the key" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const seed: xmss.Seed = @splat(3);
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .{});
     defer tree.deinit(allocator);
     const pk = &tree.public_key;
     try testing.expectError(error.KeyNotFound, Store.installTreeCache(allocator, io, tmp.dir, &tree));
@@ -311,7 +311,7 @@ test "a partial first cache write can be retried without recreating the key" {
 test "cache replacement preserves state across write, rename and sync failures" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(4), 2, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(4), 2, .{});
     defer tree.deinit(allocator);
     const pk = &tree.public_key;
     try Store.importLeafHistory(allocator, io, tmp.dir, pk, &.{.{ .first = 0, .last = 1 }});

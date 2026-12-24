@@ -67,7 +67,7 @@ test "a full import leaves room for the local prefix and round trips after signi
     var destination = testing.tmpDir(.{});
     defer destination.cleanup();
     const log_leaves = 11;
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .{});
     defer tree.deinit(allocator);
     const pk = tree.public_key;
     try provision(tmp.dir, &tree);
@@ -105,7 +105,7 @@ test "a full import leaves room for the local prefix and round trips after signi
 test "offline access requires a stopped signer and exports abandoned reservations" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .{});
     defer tree.deinit(allocator);
     const pk = tree.public_key;
     try provision(tmp.dir, &tree);
@@ -132,7 +132,7 @@ test "offline access requires a stopped signer and exports abandoned reservation
 test "signing skips imported leaves within a reservation and across subtrees" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .{});
     defer tree.deinit(allocator);
     const pk = tree.public_key;
     try provision(tmp.dir, &tree);
@@ -190,7 +190,7 @@ test "migration transfers reservations and installs the public tree without rese
     defer source.cleanup();
     var dest = testing.tmpDir(.{});
     defer dest.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 12, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 12, .{});
     defer tree.deinit(allocator);
     const pk = tree.public_key;
     try provision(source.dir, &tree);
@@ -225,7 +225,7 @@ test "migration transfers reservations and installs the public tree without rese
 test "cache installation releases the lock and leaves the tree with the caller on allocation failure" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .{});
     defer tree.deinit(allocator);
     try signer.create(io, tmp.dir, &tree.public_key);
     try testing.checkAllAllocationFailures(allocator, signer.installTreeCache, .{ io, tmp.dir, &tree });

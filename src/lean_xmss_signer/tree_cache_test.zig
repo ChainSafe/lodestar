@@ -11,7 +11,7 @@ test "the cache records inclusive bounds and exactly the nodes at heights 10, 18
     const file = try tmp.dir.createFile(io, "tree", .{ .read = true });
     defer file.close(io);
     const leaves = try xmss.LeafRange.forKey(11);
-    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 11, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 11, .{});
     defer tree.deinit(allocator);
     try TreeCache.write(io, file, &tree);
 
@@ -51,7 +51,7 @@ test "a cache read cannot cross into the next level" {
     defer tmp.cleanup();
     const file = try tmp.dir.createFile(io, "tree", .{ .read = true });
     defer file.close(io);
-    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 11, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 11, .{});
     defer tree.deinit(allocator);
     try TreeCache.write(io, file, &tree);
     const cache = try TreeCache.readHeader(io, file);

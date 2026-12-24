@@ -10,7 +10,7 @@ const seed: xmss.Seed = @splat(9);
 const message: xmss.Message = @splat(42);
 
 fn provision(parent: std.Io.Dir, log_leaves: u6) !xmss.PublicKey {
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .{});
     defer tree.deinit(allocator);
     try xmss_signer.create(io, parent, &tree.public_key);
     try xmss_signer.installTreeCache(allocator, io, parent, &tree);
@@ -18,7 +18,7 @@ fn provision(parent: std.Io.Dir, log_leaves: u6) !xmss.PublicKey {
 }
 
 fn openWithHistory(parent: std.Io.Dir, used: []const xmss.LeafRange) !*Signer {
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .{});
     defer tree.deinit(allocator);
     try xmss_signer.importLeafHistory(allocator, io, parent, &tree.public_key, used);
     try xmss_signer.installTreeCache(allocator, io, parent, &tree);
@@ -145,7 +145,7 @@ test "a one-leaf key stays exhausted after reopening" {
 test "a shorter cache range cannot make a key appear exhausted" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 1, .{});
     defer tree.deinit(allocator);
     const key = &tree.public_key;
     try xmss_signer.importLeafHistory(allocator, io, tmp.dir, key, &.{.{ .first = 0, .last = 0 }});
@@ -346,8 +346,11 @@ test "open distinguishes a wrong seed from a damaged cache and preserves reserva
 test "an invalid cache can be replaced without losing reservations" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
+    var work = testing.tmpDir(.{});
+    defer work.cleanup();
+    const options: xmss.SigningTree.GenerateOptions = .{ .checkpoint_dir = work.dir };
     const leaves = try xmss.LeafRange.forKey(11);
-    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, options);
     defer tree.deinit(allocator);
     const key = &tree.public_key;
     const used = [_]xmss.LeafRange{.{ .first = 0, .last = 1024 }};
@@ -367,7 +370,10 @@ test "an invalid cache can be replaced without losing reservations" {
     defer allocator.free(history);
     try testing.expectEqualSlices(xmss.LeafRange, &used, history);
 
-    try xmss_signer.installTreeCache(allocator, io, tmp.dir, &tree);
+    var restored = try xmss.SigningTree.generate(allocator, io, &seed, 11, options);
+    defer restored.deinit(allocator);
+    try testing.expectEqual(key.*, restored.public_key);
+    try xmss_signer.installTreeCache(allocator, io, tmp.dir, &restored);
     const signer = try Signer.open(allocator, io, tmp.dir, &seed, key);
     defer signer.deinit(allocator, io);
     const sig = try signer.sign(io, &message);

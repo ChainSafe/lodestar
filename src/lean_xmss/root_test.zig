@@ -50,7 +50,7 @@ test "signatures match the Lean vectors below and at the cache height" {
     // The upstream vectors reuse this seed across key sizes for testing only.
     for (cases[0..2], [_]u6{ 2, 10 }, [_]u32{ 3, 235 }) |*case, log_leaves, index| {
         errdefer std.debug.print("leaf {d} of 2^{d}\n", .{ index, log_leaves });
-        var tree = try xmss.SigningTree.generate(testing.allocator, testing.io, &seed, log_leaves, .none);
+        var tree = try xmss.SigningTree.generate(testing.allocator, testing.io, &seed, log_leaves, .{});
         defer tree.deinit(testing.allocator);
         try testing.expectEqual(case.key, tree.public_key);
         const sig = try tree.sign(&seed, index, &case.message);
