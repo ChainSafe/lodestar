@@ -1,6 +1,6 @@
 import {ContainerType, ListBasicType, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkAll, ForkName, MAX_BLOB_COMMITMENTS_PER_BLOCK, isForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkName, MAX_BLOB_COMMITMENTS_PER_BLOCK, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
 import {
   Attestation,
   AttesterSlashing,
@@ -383,7 +383,17 @@ export function getTypeByEvent(config: ChainForkConfig): {[K in EventType]: Type
         return sszTypesFor(fork).Attestation.fromJson(attestation);
       },
     },
-    [EventType.singleAttestation]: ssz.electra.SingleAttestation,
+    // Attestations of the forks before Electra are converted to the Electra type for this event
+    [EventType.singleAttestation]: {
+      toJson: (attestation) => {
+        const fork = config.getForkName(attestation.data.slot);
+        return (isForkPostIzar(fork) ? ssz.izar : ssz.electra).SingleAttestation.toJson(attestation);
+      },
+      fromJson: (attestation) => {
+        const fork = config.getForkName(Number((attestation as electra.SingleAttestation).data.slot));
+        return (isForkPostIzar(fork) ? ssz.izar : ssz.electra).SingleAttestation.fromJson(attestation);
+      },
+    },
     [EventType.voluntaryExit]: ssz.phase0.SignedVoluntaryExit,
     [EventType.proposerSlashing]: ssz.phase0.ProposerSlashing,
     [EventType.attesterSlashing]: {
