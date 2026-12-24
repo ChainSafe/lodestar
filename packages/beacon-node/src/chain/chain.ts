@@ -15,7 +15,6 @@ import {
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
-  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
@@ -103,7 +102,7 @@ import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from ".
 import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
-import {ForkchoiceCaller, initializeForkChoice} from "./forkChoice/index.js";
+import {ForkchoiceCaller, getClosestJustifiedBalances, initializeForkChoice} from "./forkChoice/index.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {CommonBlockBody, FindHeadFnName, IBeaconChain, ProposerPreparationData, StateGetOpts} from "./interface.js";
@@ -1943,11 +1942,7 @@ export class BeaconChain implements IBeaconChain {
       });
     }
 
-    // A state of the next epoch still has the core of the checkpoint, unless the checkpoint is from before Izar
-    const isCoreAvailable =
-      state.epoch === checkpoint.epoch + 1 &&
-      isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(checkpoint.epoch)));
-    return getJustifiedBalances(state, isCoreAvailable ? checkpoint.epoch : state.epoch);
+    return getClosestJustifiedBalances(this.config, state, checkpoint.epoch);
   }
 
   /**

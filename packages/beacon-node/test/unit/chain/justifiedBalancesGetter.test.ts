@@ -13,6 +13,7 @@ describe("BeaconChain justified balances of a checkpoint without a state", () =>
   const checkpoint: CheckpointWithHex = {epoch: 5, root: fromHex(rootHex), rootHex};
 
   it.each([
+    {name: "state of the previous epoch", izarForkEpoch: 0, stateEpoch: 4, coreEpoch: 5},
     {name: "state of the next epoch", izarForkEpoch: 0, stateEpoch: 6, coreEpoch: 5},
     {name: "state of the next epoch, checkpoint from before Izar", izarForkEpoch: 6, stateEpoch: 6, coreEpoch: 6},
     {name: "state of a later epoch", izarForkEpoch: 0, stateEpoch: 7, coreEpoch: 7},
