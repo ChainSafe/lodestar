@@ -1092,7 +1092,7 @@ export async function produceCommonBlockBody<T extends BlockType>(
     this.opPool.getSlashingsAndExits(parentStateWithPayload, blockType, this.metrics);
 
   if (isForkPostIzar(fork)) {
-    // [Modified in PQ:EIP8558] Attestations are packed from single attestations, with the signatures the slashings leave
+    // Attestations are packed from single attestations, with the signatures the slashings leave
     const packing = orbitProposal?.startPacking();
     let izarAttestations: izar.Attestation[] | undefined;
     try {

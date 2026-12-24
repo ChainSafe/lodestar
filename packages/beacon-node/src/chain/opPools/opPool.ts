@@ -307,7 +307,7 @@ export class OpPool {
       : stateFork >= ForkSeq.electra
         ? MAX_ATTESTER_SLASHINGS_ELECTRA
         : MAX_ATTESTER_SLASHINGS;
-    // [New in PQ:EIP8558] An index of an Izar attester slashing takes a signature in both attestations
+    // An index of an Izar attester slashing takes a signature in both attestations
     let slashableIndicesLeft = isPostIzar ? Math.floor(MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK / 2) : Infinity;
     const skipAttesterSlashings =
       this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
@@ -537,8 +537,8 @@ export class OpPool {
 }
 
 /**
- * [Modified in PQ:EIP8530] Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature
- * domain is not enough, it does not change at the upgrade for headers from before it.
+ * Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature domain is not enough, it
+ * does not change at the upgrade for headers from before it.
  */
 function isProposerSlashingSignatureIncludable(stateFork: ForkSeq, proposerSlashing: phase0.ProposerSlashing): boolean {
   return stateFork < ForkSeq.izar || proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
@@ -562,8 +562,8 @@ function isAttesterSlashingSignatureIncludable(stateFork: ForkSeq, attesterSlash
 }
 
 /**
- * [New in PQ:EIP8558] The part of an Izar attester slashing that slashes `indices`. Each index has its own signature, so
- * any of the indices both attestations share make up a valid slashing.
+ * The part of an Izar attester slashing that slashes `indices`. Each index has its own signature, so any of the indices
+ * both attestations share make up a valid slashing.
  */
 function pickIzarAttesterSlashingIndices(
   attesterSlashing: AttesterSlashing,
