@@ -56,7 +56,7 @@ export class SyncnetsService implements SubnetsService {
    * Called from the API when validator is a part of a committee.
    */
   addCommitteeSubscriptions(subscriptions: CommitteeSubscription[]): void {
-    // [Modified in PQ:EIP8390] sync committees are removed
+    // sync committees are removed
     if (isForkPostIzar(this.config.getForkName(this.clock.currentSlot))) {
       return;
     }

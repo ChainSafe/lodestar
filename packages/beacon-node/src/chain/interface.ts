@@ -136,7 +136,7 @@ export interface IBeaconChain {
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
-  /** [New in PQ:EIP8558] Verified Izar single attestations, packed into blocks without aggregation */
+  /** Verified Izar single attestations, packed into blocks without aggregation */
   readonly izarAttestationPool: IzarAttestationPool;
   readonly proposerTracker: ProposerTracker;
   readonly telemetry: TelemetrySession | null;

@@ -15,7 +15,6 @@ import {NodeId} from "./interface.js";
  * Spec https://github.com/ethereum/consensus-specs/blob/v1.4.0-alpha.3/specs/phase0/p2p-interface.md
  */
 export function computeSubscribedSubnet(config: ChainForkConfig, nodeId: NodeId, epoch: Epoch): number[] {
-  // [Modified in PQ:EIP8558]
   const isPostIzar = config.getForkSeq(computeStartSlotAtEpoch(epoch)) >= ForkSeq.izar;
   const subnetCount = isPostIzar ? config.ATTESTATION_SUBNET_COUNT_IZAR : ATTESTATION_SUBNET_COUNT;
   const subnetsPerNode = isPostIzar ? config.SUBNETS_PER_NODE_IZAR : config.SUBNETS_PER_NODE;

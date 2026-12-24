@@ -22,7 +22,7 @@ export class ProposerPreferencesRepository extends Repository<Uint8Array, gloas.
     return Buffer.concat([intToBytes(proposalSlot, 8, "be"), dependentRoot]);
   }
 
-  // [Modified in PQ:EIP8530] Izar preferences carry a leanXMSS signature, both types are fixed size
+  // Izar preferences carry a leanXMSS signature, both types are fixed size
   encodeValue(value: gloas.SignedProposerPreferences): Uint8Array {
     return value.signature.length === XMSS_SIGNATURE_SIZE
       ? ssz.izar.SignedProposerPreferences.serialize(value)

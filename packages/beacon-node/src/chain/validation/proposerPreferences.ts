@@ -42,7 +42,6 @@ export async function validateGossipProposerPreferences(
     });
   }
 
-  // [New in PQ:EIP8558]
   // [IGNORE] The proposal epoch is not the upgrade epoch, whose proposers the upgrade draws again from the state at
   // its start
   if (proposalEpoch === chain.config.IZAR_FORK_EPOCH && chain.config.IZAR_FORK_EPOCH !== GENESIS_EPOCH) {
@@ -163,7 +162,7 @@ export async function validateGossipProposerPreferences(
     signedProposerPreferences.signature
   );
 
-  // [Modified in PQ:EIP8530] Izar proposers sign with leanXMSS keys
+  // Izar proposers sign with leanXMSS keys
   const isValid = isForkPostIzar(proposalFork)
     ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
     : await chain.bls.verifySignatureSets([signatureSet], {batchable: true});

@@ -135,7 +135,7 @@ pub fn getSeed(comptime fork: ForkSeq, state: *BeaconState(fork), epoch: Epoch, 
     Sha256.hash(buffer[0..], out, .{});
 }
 
-/// [Modified in Izar] Izar draws `PTC_SIZE_IZAR` members.
+/// Izar draws `PTC_SIZE_IZAR` members.
 pub fn ptcSize(comptime fork: ForkSeq) usize {
     return if (comptime fork.gte(.izar)) preset.PTC_SIZE_IZAR else preset.PTC_SIZE;
 }

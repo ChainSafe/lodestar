@@ -28,7 +28,7 @@ pub fn processDepositRequest(comptime fork: ForkSeq, state: *BeaconState(fork), 
     try pending_deposits.pushValue(&pending_deposit);
 }
 
-/// [Modified in PQ:EIP8530] A deposit request that names a BLS public key is ignored, and its
+/// A deposit request that names a BLS public key is ignored, and its
 /// amount is not credited.
 pub fn processDepositRequestIzar(state: *BeaconState(.izar), deposit_request: *const DepositRequest) !void {
     if (izar.isLegacyPubkey(&deposit_request.pubkey)) return;

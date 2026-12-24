@@ -412,7 +412,7 @@ async function validateExecutionPayloadBid(
     if (
       requests.builderExits.some(
         (request) =>
-          // [Modified in PQ:EIP8530] a request names the leanXMSS key of a builder behind a zero prefix
+          // a request names the leanXMSS key of a builder behind a zero prefix
           byteArrayEquals(
             isIzarBid ? request.pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH) : request.pubkey,
             builder.pubkey
@@ -434,7 +434,7 @@ async function validateExecutionPayloadBid(
     signedExecutionPayloadBid.signature
   );
 
-  // [Modified in PQ:EIP8530] Izar builders sign with leanXMSS keys
+  // Izar builders sign with leanXMSS keys
   const isValid = isIzarBid
     ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
     : await chain.bls.verifySignatureSets([signatureSet]);

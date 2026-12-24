@@ -19,7 +19,7 @@ pub fn verifyProposerSignature(
     signed_block: AnySignedBeaconBlock,
     diag: ?*Diagnostics,
 ) !bool {
-    // [Modified in PQ:EIP8530] Izar blocks are signed with the proposer's XMSS key
+    // Izar blocks are signed with the proposer's XMSS key
     if (signed_block == .full_izar) {
         const block = signed_block.beaconBlock();
         const domain = try config.getDomain(epoch_cache.epoch, c.DOMAIN_BEACON_PROPOSER, block.slot());

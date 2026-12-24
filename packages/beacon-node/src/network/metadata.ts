@@ -136,7 +136,7 @@ export class MetadataController {
   updateSyncnetsField(epoch: Epoch): void {
     const forkSeq = this.networkConfig.config.getForkSeq(computeStartSlotAtEpoch(epoch));
     if (forkSeq >= ForkSeq.izar) {
-      // [Modified in PQ:EIP8390] sync committees are removed and with them the syncnets field
+      // sync committees are removed and with them the syncnets field
       this.onSetValue(ENRKey.syncnets, null);
     } else if (forkSeq >= ForkSeq.altair) {
       this.onSetValue(ENRKey.syncnets, ssz.altair.SyncSubnets.serialize(this.metadata.syncnets));

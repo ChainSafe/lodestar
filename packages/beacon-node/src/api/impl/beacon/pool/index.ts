@@ -119,7 +119,7 @@ export function getBeaconPoolApi({
               await validateGossipFnRetryUnknownRoot(validateFn, network, chain, slot, beaconBlockRoot);
 
             if (isForkPostIzar(fork)) {
-              // [Modified in PQ:EIP8558] Izar attestations are not aggregated, the pool keeps each signature
+              // Izar attestations are not aggregated, the pool keeps each signature
               const insertOutcome = chain.izarAttestationPool.add(
                 attestation as SingleAttestation<ForkPostIzar>,
                 attDataRootHex
@@ -325,7 +325,7 @@ export function getBeaconPoolApi({
             const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
             metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.api}, delaySec);
 
-            // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations, so none is pooled
+            // Izar blocks carry no payload attestations, so none is pooled
             if (!isForkPostIzar(chain.config.getForkName(slot))) {
               const insertOutcome = chain.payloadAttestationPool.add(
                 payloadAttestationMessage,

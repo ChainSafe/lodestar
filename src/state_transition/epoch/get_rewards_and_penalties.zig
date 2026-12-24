@@ -193,7 +193,7 @@ fn rewardsChunk(scan_ptr: *const RewardsScan, chunk: validator_chunks.Chunk) voi
     scan.non_target_counts[chunk.index] = non_target_count;
 }
 
-/// [Modified in PQ:EIP8558] `get_flag_index_deltas` and `get_inactivity_penalty_deltas` from
+/// `get_flag_index_deltas` and `get_inactivity_penalty_deltas` from
 /// Izar. Participation is weighed against the stake of the previous epoch's attesting set, with
 /// the PQ flag weights. The flag rewards and penalties of an unslashed orbit validator are each
 /// multiplied by the orbit's candidate count over its size; inactivity penalties are not.

@@ -253,7 +253,7 @@ export async function produceBlockBody<T extends BlockType>(
     const commonBlockBody = await commonBlockBodyPromise;
     const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     gloasBody.signedExecutionPayloadBid = builderBid;
-    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+    // Izar blocks carry no payload attestations
     if (!isForkPostIzar(fork)) {
       gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
         parentBlock.blockRoot,
@@ -387,14 +387,14 @@ export async function produceBlockBody<T extends BlockType>(
     };
     const signedBid: gloas.SignedExecutionPayloadBid = {
       message: bid,
-      // [Modified in PQ:EIP8530] A self-build bid carries the empty XMSSSignature from Izar
+      // A self-build bid carries the empty XMSSSignature from Izar
       signature: isForkPostIzar(fork) ? new Uint8Array(XMSS_SIGNATURE_SIZE) : G2_POINT_AT_INFINITY,
     };
 
     const commonBlockBody = await commonBlockBodyPromise;
     const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     gloasBody.signedExecutionPayloadBid = signedBid;
-    // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations
+    // Izar blocks carry no payload attestations
     if (!isForkPostIzar(fork)) {
       gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
         parentBlock.blockRoot,
@@ -1112,7 +1112,7 @@ export async function produceCommonBlockBody<T extends BlockType>(
       throw Error(`Izar randao reveal must be a serialized VRF proof of ${ssz.izar.VRFProof.fixedSize} bytes`);
     }
     return {
-      // [Modified in PQ:EIP8530] The RANDAO reveal is the proposer's VRF proof for the slot
+      // The RANDAO reveal is the proposer's VRF proof for the slot
       randaoReveal: ssz.izar.VRFProof.deserialize(randaoReveal),
       graffiti,
       proposerSlashings: this.opts.disableProposerSlashings === true ? [] : proposerSlashings,

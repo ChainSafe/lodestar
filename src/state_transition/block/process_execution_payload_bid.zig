@@ -47,7 +47,7 @@ pub fn processExecutionPayloadBid(
         if (amount != 0) {
             try Diagnostics.fail(diag, error.SelfBuildNonZeroAmount, "expected=0 actual={d}", .{amount});
         }
-        // [Modified in PQ:EIP8530] From Izar a self-build carries the empty XMSS signature
+        // From Izar a self-build carries the empty XMSS signature
         const empty_signature = if (comptime fork.gte(.izar)) @as([c.XMSS_SIGNATURE_SIZE]u8, @splat(0)) else c.G2_POINT_AT_INFINITY;
         if (!std.mem.eql(u8, &signed_bid.signature, &empty_signature)) {
             try Diagnostics.fail(

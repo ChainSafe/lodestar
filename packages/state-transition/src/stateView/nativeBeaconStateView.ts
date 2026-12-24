@@ -984,7 +984,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 const BLS_PUBKEY_LENGTH = 48;
 
 /**
- * [New in PQ:EIP8530] An Izar validator has a leanXMSS public key and an execution address. Consumers of
+ * An Izar validator has a leanXMSS public key and an execution address. Consumers of
  * `phase0.Validator` get the key in its 48-byte deposit form behind `XMSS_DEPOSIT_PREFIX` and compounding withdrawal
  * credentials for the address. A validator that had BLS withdrawal credentials at the upgrade has no address.
  */

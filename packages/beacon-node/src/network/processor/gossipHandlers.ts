@@ -1390,7 +1390,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         try {
           const delaySec = chain.clock.secFromSlot(payloadAttestationMessage.data.slot, seenTimestampSec);
           metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.gossip}, delaySec);
-          // [Modified in PQ:EIP8530] Izar blocks carry no payload attestations, only fork choice counts the votes
+          // Izar blocks carry no payload attestations, only fork choice counts the votes
           if (!isForkPostIzar(topic.boundary.fork)) {
             try {
               const nextSlotProposer = chain.getHeadState().getBeaconProposer(payloadAttestationMessage.data.slot + 1);
@@ -1570,7 +1570,7 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
             );
 
             if (isForkPostIzar(fork)) {
-              // [Modified in PQ:EIP8558] attestations are not aggregated, a proposer packs the single attestations
+              // attestations are not aggregated, a proposer packs the single attestations
               try {
                 chain.izarAttestationPool.add(attestation as SingleAttestation<ForkPostIzar>, attDataRootHex);
               } catch (e) {

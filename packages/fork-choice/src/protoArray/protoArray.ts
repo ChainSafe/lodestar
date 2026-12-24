@@ -38,7 +38,7 @@ function dataAvailabilityTimelyThreshold(votes: BitArray): number {
 }
 
 /**
- * [New in PQ:EIP8558] has_payload_vote_margin: the votes in favor exceed those against by more than
+ * has_payload_vote_margin: the votes in favor exceed those against by more than
  * `marginPercent` percent of the PTC
  */
 function hasPayloadVoteMargin(attended: BitArray, yes: BitArray, marginPercent: number): boolean {
@@ -933,7 +933,7 @@ export class ProtoArray {
   }
 
   /**
-   * [New in PQ:EIP8558] From Izar, the PTC view overrules the proposer only when both its timeliness and its data
+   * From Izar, the PTC view overrules the proposer only when both its timeliness and its data
    * availability votes lean by `has_payload_vote_margin`
    */
   private hasPayloadVoteMargins(blockRoot: RootHex): boolean {

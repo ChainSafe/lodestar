@@ -132,7 +132,7 @@ pub fn processEpoch(
         try observeEpochTransitionStep(.{ .step = .process_participation_flag_updates }, @as(u64, @intCast(time.since(io, timer).nanoseconds)));
     }
 
-    // [Modified in PQ:EIP8390] Izar removes the sync committees
+    // Izar removes the sync committees
     if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         timer = time.start(io);
         step = "process_sync_committee_updates";

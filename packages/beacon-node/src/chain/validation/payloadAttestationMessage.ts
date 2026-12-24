@@ -37,7 +37,7 @@ async function validatePayloadAttestationMessage(
   prioritizeBls = false
 ): Promise<PayloadAttestationValidationResult> {
   const {data, validatorIndex} = payloadAttestationMessage;
-  // [Modified in PQ:EIP8530] Izar payload attestations carry leanXMSS signatures
+  // Izar payload attestations carry leanXMSS signatures
   const isIzarMessage = payloadAttestationMessage.signature.length === XMSS_SIGNATURE_SIZE;
 
   // [REJECT] The payload attestation slot is at or after the Gloas fork.
@@ -48,7 +48,6 @@ async function validatePayloadAttestationMessage(
     });
   }
 
-  // [Modified in PQ:EIP8558]
   // [REJECT] The payload attestation's slot is at or after the Izar fork
   if (isIzarMessage && computeEpochAtSlot(data.slot) < chain.config.IZAR_FORK_EPOCH) {
     throw new PayloadAttestationError(GossipAction.REJECT, {
