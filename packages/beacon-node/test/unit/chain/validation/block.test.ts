@@ -11,6 +11,7 @@ import {QueuedStateRegenerator} from "../../../../src/chain/regen/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/index.js";
 import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
 import {EMPTY_SIGNATURE, ZERO_HASH} from "../../../../src/constants/index.js";
+import {ClockEvent} from "../../../../src/util/clock.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
 import {generateCachedState} from "../../../utils/state.js";
@@ -49,8 +50,8 @@ describe("gossip block validation", () => {
     Buffer.alloc(32, 0xaa)
   );
 
-  function setupChain(chainConfig = config, genesisTime = 0): void {
-    chain = getMockedBeaconChain({config: chainConfig, genesisTime});
+  function setupChain(chainConfig = config, genesisTime = 0, clock: "real" | "fake" = "fake"): void {
+    chain = getMockedBeaconChain({config: chainConfig, genesisTime, clock});
     vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(clockSlot);
     forkChoice = chain.forkChoice;
     forkChoice.getBlockHexDefaultStatus.mockReturnValue(null);
@@ -310,7 +311,7 @@ describe("gossip block validation", () => {
 
       try {
         const genesisTime = now / 1000 - clockSlot * (gloasConfig.SLOT_DURATION_MS / 1000) + 0.1;
-        setupChain(gloasConfig, genesisTime);
+        setupChain(gloasConfig, genesisTime, "real");
         const forkTypes = gloasConfig.getForkTypes(clockSlot);
         const signedBlock = forkTypes.SignedBeaconBlock.defaultValue();
         signedBlock.message.slot = clockSlot;
@@ -327,7 +328,7 @@ describe("gossip block validation", () => {
           BlockErrorCode.REPEAT_PROPOSAL
         );
         await vi.advanceTimersByTimeAsync(0);
-        expect(vi.getTimerCount()).toBe(1);
+        expect(chain.clock.listenerCount(ClockEvent.slot)).toBe(1);
 
         // A different proposal (different root) becomes known during the delay -> genuine repeat proposal
         chain.seenBlockProposers.add(clockSlot, proposerIndex, toRootHex(Buffer.alloc(32, 0xff)));
@@ -337,6 +338,32 @@ describe("gossip block validation", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("holds an early block until the clock reaches its slot", async () => {
+    const slotStartMs = 1_000_000;
+    vi.useFakeTimers({now: slotStartMs - 100});
+
+    try {
+      setupChain(config, (slotStartMs - clockSlot * config.SLOT_DURATION_MS) / 1000, "real");
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+      const state = new BeaconStateView(generateCachedState());
+      regen.getState.mockResolvedValue(state);
+      vi.spyOn(state.cachedState.epochCtx, "getBeaconProposer").mockReturnValue(proposerIndex);
+
+      const slotAfterValidation = validateGossipBlock(config, chain, job, ForkName.phase0).then(
+        () => chain.clock.currentSlot
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      // A timer can fire 1 to 2 ms before Date.now() reaches its target time
+      vi.setSystemTime(Date.now() - 1);
+      await vi.advanceTimersByTimeAsync(101);
+
+      expect(await slotAfterValidation).toBe(clockSlot);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("PARENT_BLOCK_UNKNOWN (fork-choice)", async () => {
