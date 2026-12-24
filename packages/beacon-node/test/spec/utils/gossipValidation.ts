@@ -14,14 +14,10 @@ import {
   computeTimeAtSlot,
   isExecutionStateType,
 } from "@lodestar/state-transition";
-import {Epoch, RootHex, SignedBeaconBlock, Slot, sszTypesFor} from "@lodestar/types";
-import {fromHex, loadYaml, toHex, toRootHex} from "@lodestar/utils";
+import {RootHex, SignedBeaconBlock, Slot, sszTypesFor} from "@lodestar/types";
+import {loadYaml, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource} from "../../../src/chain/blocks/blockInput/index.js";
-import {
-  PayloadEnvelopeInput,
-  PayloadEnvelopeInputSource,
-} from "../../../src/chain/blocks/payloadEnvelopeInput/index.js";
-import {AttestationImportOpt} from "../../../src/chain/blocks/types.js";
+import {PayloadEnvelopeInputSource} from "../../../src/chain/blocks/payloadEnvelopeInput/index.js";
 import {
   AttestationErrorCode,
   AttestationErrorType,
@@ -76,13 +72,14 @@ type MetaBlock = {
   pending?: boolean;
   payload_status?: "VALID" | "NOT_VALIDATED" | "INVALIDATED";
   payload?: string;
+  /** Only set by bid vectors, which are still skipped */
   late?: boolean;
 };
 
 interface MetaYaml {
   topic: GossipType;
   blocks?: MetaBlock[];
-  finalized_checkpoint?: {epoch: bigint; root?: string; block?: string};
+  finalized_checkpoint?: unknown;
   messages: {
     current_time_ms?: bigint;
     subnet_id?: bigint;
@@ -120,7 +117,7 @@ function getGossipTopic(topicHandler: string): GossipType {
   return gossipTopicByHandler[topicHandler];
 }
 
-/** Bid vectors also send the proposer preferences and the payload envelope that a bid needs */
+/** Bid vectors, which are still skipped, also send the proposer preferences and the payload envelope that a bid needs */
 function getMessageTopic(vectorTopic: GossipType, messageName: string): GossipType {
   if (messageName.startsWith("proposer_preferences_")) return GossipType.proposer_preferences;
   if (messageName.startsWith("execution_payload_envelope_")) return GossipType.execution_payload;
@@ -135,28 +132,6 @@ function loadMeta(testCaseDir: string): MetaYaml {
 function loadSszSnappy(testCaseDir: string, name: string): Uint8Array {
   const compressed = fs.readFileSync(path.join(testCaseDir, `${name}.ssz_snappy`));
   return snappyWasm.decompress(compressed);
-}
-
-/** The block has to be in fork choice, a node cannot finalize a block that it does not have */
-function setFinalizedCheckpoint(chain: BeaconChain, epoch: Epoch, rootHex: RootHex): void {
-  expect(chain.forkChoice.hasBlockHex(rootHex), `Finalized block ${rootHex} is not in fork choice`).toBe(true);
-  const checkpointWithHex = {epoch, root: fromHex(rootHex), rootHex};
-
-  const forkChoice = chain.forkChoice as unknown as {
-    fcStore: {
-      finalizedCheckpoint: typeof checkpointWithHex;
-      unrealizedFinalizedCheckpoint: typeof checkpointWithHex;
-    };
-    protoArray: {
-      finalizedEpoch: number;
-      finalizedRoot: RootHex;
-    };
-  };
-
-  forkChoice.fcStore.finalizedCheckpoint = checkpointWithHex;
-  forkChoice.fcStore.unrealizedFinalizedCheckpoint = checkpointWithHex;
-  forkChoice.protoArray.finalizedEpoch = epoch;
-  forkChoice.protoArray.finalizedRoot = rootHex;
 }
 
 /** Reading the current slot makes the clock emit all slots up to the new time */
@@ -177,7 +152,8 @@ async function precomputeEpochTransition(chain: BeaconChain): Promise<void> {
 
 /**
  * Lodestar drops a block that fails the import, so it reports the block as unknown where the spec knows that it is
- * invalid. Only this error is translated, and only for a block that the vector marks as failed.
+ * invalid. Only this error is translated, and only for a block that the vector marks as failed. The cases for
+ * attestations, Fulu data columns and `payload_status` belong to vectors that are still skipped.
  */
 export function getGossipResult(e: unknown, failedBlocks: Map<RootHex, MetaBlock>): GossipResult {
   // Any other error is a bug and not a verdict
@@ -216,6 +192,9 @@ export async function runGossipValidationTest(
   const topic = getGossipTopic(topicHandler);
   if (meta.topic !== topic) {
     throw Error(`Gossip test topic mismatch for ${topicHandler}: expected ${topic}, got ${meta.topic}`);
+  }
+  if (meta.finalized_checkpoint) {
+    throw Error("Setting a finalized checkpoint is not supported, the blocks of the vector have to finalize it");
   }
 
   const anchorState = sszTypesFor(fork).BeaconState.deserializeToViewDU(loadSszSnappy(testCaseDir, "state"));
@@ -274,9 +253,7 @@ export async function runGossipValidationTest(
   );
 
   try {
-    const blockRootsByName = new Map<string, RootHex>();
     const failedBlocks = new Map<RootHex, MetaBlock>();
-    const payloadInputsByMessage = new Map<string, PayloadEnvelopeInput>();
 
     for (const [index, blockEntry] of (meta.blocks ?? []).entries()) {
       // A pending block is not imported yet, so production does not know it
@@ -287,7 +264,6 @@ export async function runGossipValidationTest(
       ) as SignedBeaconBlock;
       const {slot, body} = signedBlock.message;
       const blockRootHex = toRootHex(beaconConfig.getForkTypes(slot).BeaconBlock.hashTreeRoot(signedBlock.message));
-      blockRootsByName.set(blockEntry.block, blockRootHex);
       blocksByRoot.set(blockRootHex, signedBlock);
 
       const envelope = blockEntry.payload
@@ -329,7 +305,7 @@ export async function runGossipValidationTest(
             source: BlockInputSource.gossip,
             seenTimestampSec,
           }),
-          {seenTimestampSec, importAttestations: AttestationImportOpt.Force}
+          {seenTimestampSec}
         );
         if (blockEntry.failed) {
           // The block has to be invalid for production, not only for the vector
@@ -340,15 +316,9 @@ export async function runGossipValidationTest(
         await blockImport;
       }
 
-      if (payloadInput && envelope && blockEntry.payload) {
-        if (meta.messages.some(({message}) => message === blockEntry.payload)) {
-          // Bid vectors also send the payload of the head as a message. Lodestar ignores a payload that it already has,
-          // so it is imported once it arrives with its message.
-          payloadInputsByMessage.set(blockEntry.payload, payloadInput);
-        } else {
-          payloadInput.addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec});
-          await chain.processExecutionPayload(payloadInput);
-        }
+      if (payloadInput && envelope) {
+        payloadInput.addPayloadEnvelope({envelope, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec});
+        await chain.processExecutionPayload(payloadInput);
       }
 
       if (payload && blockEntry.payload_status === "INVALIDATED") {
@@ -360,13 +330,6 @@ export async function runGossipValidationTest(
         });
         await chain.executionEngine.notifyForkchoiceUpdate(fork, blockRootHex, blockHash, ZERO_HASH_HEX, ZERO_HASH_HEX);
       }
-    }
-
-    if (meta.finalized_checkpoint) {
-      const {epoch, root, block} = meta.finalized_checkpoint;
-      const rootHex = root ?? blockRootsByName.get(block ?? "");
-      if (rootHex === undefined) throw Error(`Unknown finalized block ${block}`);
-      setFinalizedCheckpoint(chain, Number(epoch), rootHex);
     }
 
     const gossipHandlers = getGossipHandlers(
@@ -410,10 +373,6 @@ export async function runGossipValidationTest(
         expected,
         `Unexpected gossip result for ${topicHandler}/${path.basename(testCaseDir)}/${message}: ${error ?? "accepted"}`
       );
-
-      // The handler does not wait for the import
-      const payloadInput = payloadInputsByMessage.get(message);
-      if (payloadInput) await chain.processExecutionPayload(payloadInput);
     }
   } finally {
     controller.abort();

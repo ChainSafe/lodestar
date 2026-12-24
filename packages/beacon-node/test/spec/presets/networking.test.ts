@@ -67,20 +67,21 @@ const skippedGossipTests: RegExp[] = [
   /gossip_beacon_(attestation|aggregate_and_proof)__reject_block_failed_validation$/,
   /gossip_beacon_block__(ignore|reject)_parent_consensus_failed_execution_(known|not_verified)$/,
   /^(phase0|altair|bellatrix|fulu)\/.+__reject_parent_failed_validation$/,
-  // The finalized block does not exist. Once this is fixed, the data column vector fails because of a Lodestar bug:
-  // a sidecar whose parent is not a descendant of the finalized block is ignored instead of rejected.
+  // The finalized checkpoint is made up: the finalized block does not exist or a chain cannot finalize that early.
+  // Once this is fixed, `reject_non_ancestor_finalized_checkpoint` fails because of a Lodestar bug, the sidecar is
+  // ignored instead of rejected, see https://github.com/ChainSafe/lodestar/pull/11439
   /gossip_beacon_(attestation|aggregate_and_proof)__ignore_finalized_not_ancestor$/,
-  /gossip_beacon_block__reject_finalized_checkpoint_not_ancestor$/,
-  /gossip_data_column_sidecar__reject_non_ancestor_finalized_checkpoint$/,
-  // The finalized checkpoint of the state is made up, a chain cannot finalize that early. Once this is fixed,
-  // `valid_slot_at_upper_disparity` fails because of a Lodestar bug: the proposer preferences of a slot are pruned when
-  // the next slot starts, but bids for it are accepted for another MAXIMUM_GOSSIP_CLOCK_DISPARITY.
-  /gossip_execution_payload_bid__(?!(reject_builder_not_active|valid_requires_state_advanced_across_epoch|ignore_builder_(exit_with|bid_limit_excludes)_pending_balance)$)/,
-  // The messages sign the zero root, which is ignored as an unknown block, see
-  // https://github.com/ChainSafe/lodestar/pull/10842
-  /gossip_sync_committee_(message|contribution_and_proof)__(?!missed_period_boundary_slot$)/,
+  /gossip_beacon_block__(ignore_slot_not_greater_than_finalized|reject_finalized_checkpoint_not_ancestor)$/,
+  /gossip_data_column_sidecar__(ignore_not_later_than_finalized_slot|reject_non_ancestor_finalized_checkpoint)$/,
+  /gossip_execution_payload_envelope__ignore_pre_finalized$/,
+  // The finalized checkpoint is made up, or the setup already imports the payload that is also sent as a message, most
+  // vectors do both. Once this is fixed, `valid_slot_at_upper_disparity` fails because of a Lodestar bug: the proposer
+  // preferences of a slot are pruned when the next slot starts, but bids for it are accepted for another
+  // MAXIMUM_GOSSIP_CLOCK_DISPARITY.
+  /gossip_execution_payload_bid__/,
   // The block reuses the slot and proposer of its parent. Lodestar marks the proposer of every imported block as seen,
-  // so the block is ignored as a repeat proposal before the parent slot check rejects it.
+  // so the block is ignored as a repeat proposal before the parent slot check rejects it. Before Deneb, the vector also
+  // hits a Lodestar bug: `handleValidBeaconBlock` throws a TypeError, so blocks from gossip are never imported.
   /gossip_beacon_block__reject_slot_not_higher_than_parent$/,
   // The state and the blocks are from Gloas but at slots before the fork
   /gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,
@@ -88,16 +89,19 @@ const skippedGossipTests: RegExp[] = [
   // Lodestar bugs
 
   // A bid parent block hash that matches neither payload variant of the parent is ignored as an unknown parent
-  // payload instead of rejected
+  // payload instead of rejected, see https://github.com/ChainSafe/lodestar/pull/11438
   /gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
   // Previous epoch attestations are ignored exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window closes, the
-  // spec includes that end point
+  // spec includes that end point, see https://github.com/ChainSafe/lodestar/pull/11440
   /gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_when_epoch_window_closes$/,
   // `SeenAttesters` only allows the last 2 epochs, but 32 slots are 4 epochs with the minimal preset
   ...(ACTIVE_PRESET === PresetName.minimal ? [/gossip_beacon_attestation__valid_within_clock_disparity_old$/] : []),
 
   // Deliberate deviations
 
+  // Lodestar ignores sync committee messages for an unknown block ahead of the spec, and these vectors sign the zero
+  // root, see https://github.com/ChainSafe/lodestar/pull/10842 and https://github.com/ethereum/consensus-specs/pull/4015
+  /gossip_sync_committee_(message|contribution_and_proof)__(?!missed_period_boundary_slot$)/,
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
   // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241 and
   // https://github.com/ChainSafe/lodestar/pull/10861
@@ -105,9 +109,7 @@ const skippedGossipTests: RegExp[] = [
   // Lodestar ignores attestations more than `maxSkipSlots` (32) after their head block, which only the epoch window of
   // the mainnet preset allows, see https://github.com/ChainSafe/lodestar/pull/5390
   ...(ACTIVE_PRESET === PresetName.mainnet
-    ? [
-        /gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first_slot_when_epoch_window_opens|last_slot_(at|one_millisecond_before)_slot_start)$/,
-      ]
+    ? [/gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_/]
     : []),
 ];
 
