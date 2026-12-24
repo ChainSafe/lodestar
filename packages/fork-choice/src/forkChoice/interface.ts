@@ -1,5 +1,5 @@
 import {ForkAll} from "@lodestar/params";
-import {DataAvailabilityStatus, EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
+import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {AttesterSlashing, BeaconBlock, Epoch, IndexedAttestation, Root, RootHex, Slot} from "@lodestar/types";
 import {
   BlockExecutionStatus,
@@ -13,7 +13,7 @@ import {
 } from "../protoArray/interface.js";
 import {IFastConfirmationSpecStore} from "./fastConfirmation/types.js";
 import {UpdateAndGetHeadOpt} from "./forkChoice.js";
-import {CheckpointWithHex} from "./store.js";
+import {CheckpointWithHex, JustifiedBalances} from "./store.js";
 
 export type CheckpointHex = {
   epoch: Epoch;
@@ -25,9 +25,8 @@ export type CheckpointsWithHex = {
   finalizedCheckpoint: CheckpointWithHex;
 };
 
-export type CheckpointWithBalance = {
+export type CheckpointWithBalance = JustifiedBalances & {
   checkpoint: CheckpointWithHex;
-  balances: EffectiveBalanceIncrements;
 };
 
 export type CheckpointWithTotalBalance = CheckpointWithBalance & {

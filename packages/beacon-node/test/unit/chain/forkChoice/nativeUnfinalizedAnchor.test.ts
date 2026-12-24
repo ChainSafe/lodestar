@@ -57,7 +57,7 @@ describe("native fork choice from an unfinalized state", () => {
       new BeaconStateView(cachedState),
       isFinalizedState,
       {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
       () => null,
       null
     );
@@ -106,7 +106,7 @@ describe("native fork choice from an unfinalized state", () => {
       state,
       false,
       {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
       () => null,
       null
     );
@@ -169,7 +169,7 @@ describe("native fork choice from an unfinalized Gloas state", () => {
       new BeaconStateView(createCachedBeaconStateTest(state, gloasConfig)),
       false,
       {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
       () => null,
       null
     );
@@ -240,7 +240,7 @@ describe("native fork choice anchor ancestors", () => {
       new BeaconStateView(cachedState),
       false,
       {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
       () => null,
       null
     );

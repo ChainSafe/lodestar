@@ -14,6 +14,7 @@ import {
   ProtoArray,
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
+  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
 import {
@@ -124,7 +125,7 @@ export function initializeForkChoiceFromFinalizedState(
   const finalizedCheckpoint = {...checkpoint};
   const justifiedCheckpoint = {...checkpoint};
 
-  const justifiedBalances = state.getEffectiveBalanceIncrementsZeroInactive();
+  const justifiedBalances = getJustifiedBalances(state);
 
   // forkchoiceConstructor is only used for some test cases
   // production code use ForkChoice constructor directly
@@ -266,7 +267,7 @@ export function initializeNativeForkChoice(
       ? getAnchorDependentRoots(state, blockHeader.slot, anchorRoot)
       : anchorFinalizedBlock.dependentRoots,
     // For an unfinalized anchor this is not the justified state, but no other state is at hand
-    state.getEffectiveBalanceIncrementsZeroInactive(),
+    getJustifiedBalances(state),
     justifiedBalancesGetter,
     stateGetter,
     {
@@ -421,7 +422,7 @@ export function initializeForkChoiceFromUnfinalizedState(
   logger?.warn("Initializing fork choice from unfinalized state", logCtx);
 
   // this is not the justified state, but there is no other ways to get justified balances
-  const justifiedBalances = unfinalizedState.getEffectiveBalanceIncrementsZeroInactive();
+  const justifiedBalances = getJustifiedBalances(unfinalizedState);
 
   const isPostGloasAnchor = isStatePostGloas(unfinalizedState) && isForkPostGloas(config.getForkName(blockHeader.slot));
 

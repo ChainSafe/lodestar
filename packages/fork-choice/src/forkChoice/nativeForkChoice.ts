@@ -61,6 +61,7 @@ import {ForkChoiceOpts, UpdateAndGetHeadOpt, UpdateHeadOpt} from "./forkChoice.j
 import {
   AncestorResult,
   AncestorStatus,
+  CheckpointWithBalance,
   EpochDifference,
   IForkChoice,
   NotReorgedReason,
@@ -70,8 +71,8 @@ import {
   CheckpointWithHex,
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
+  JustifiedBalances,
   equalCheckpointWithHex,
-  getJustifiedCore,
   toCheckpointWithHex,
 } from "./store.js";
 
@@ -179,7 +180,7 @@ export class NativeForkChoice implements IForkChoice {
   /** Post-state of the block being imported, the fallback source of justified balances */
   private importingState: IBeaconStateView | null = null;
   /** Balances the provider last handed to the store, for the checkpoint they belong to */
-  private providedBalances: {checkpoint: CheckpointWithHex; balances: EffectiveBalanceIncrements} | null = null;
+  private providedBalances: CheckpointWithBalance | null = null;
   /**
    * Balances of the unrealized justified checkpoints fast confirmation can still ask for, keyed by
    * checkpoint. Used when the checkpoint state is not in memory.
@@ -738,10 +739,7 @@ export class NativeForkChoice implements IForkChoice {
     if (!equalCheckpointWithHex(unrealizedJustified, this.fcStore.unrealizedJustified.checkpoint)) {
       // Captured while the block's state is at hand: the epoch boundary tick that realizes this
       // checkpoint has no state to fall back to
-      this.fcStore.unrealizedJustified = {
-        checkpoint: unrealizedJustified,
-        balances: this.balancesOf(unrealizedJustified),
-      };
+      this.fcStore.unrealizedJustified = {...this.balancesOf(unrealizedJustified), checkpoint: unrealizedJustified};
       this.recordUnrealizedJustifiedBalances();
     }
     const unrealizedFinalized = toCheckpointWithHex(checkpoints.unrealizedFinalized);
@@ -751,7 +749,7 @@ export class NativeForkChoice implements IForkChoice {
 
     const justified = toCheckpointWithHex(checkpoints.justified);
     if (!equalCheckpointWithHex(justified, this.fcStore.justified.checkpoint)) {
-      this.fcStore.justified = {checkpoint: justified, balances: this.balancesOf(justified)};
+      this.fcStore.justified = {...this.balancesOf(justified), checkpoint: justified};
       updated = true;
     }
     const finalized = toCheckpointWithHex(checkpoints.finalized);
@@ -782,15 +780,15 @@ export class NativeForkChoice implements IForkChoice {
     }
   }
 
-  private balancesOf(checkpoint: CheckpointWithHex): EffectiveBalanceIncrements {
+  private balancesOf(checkpoint: CheckpointWithHex): JustifiedBalances {
     for (const known of [this.providedBalances, this.fcStore.unrealizedJustified, this.fcStore.justified]) {
       if (known !== null && equalCheckpointWithHex(known.checkpoint, checkpoint)) {
-        return known.balances;
+        return known;
       }
     }
     if (this.importingState === null) {
       // The anchor's balances are the ones the store was created with
-      if (this.blockIndexByRoot.size === 0) return this.fcStore.justified.balances;
+      if (this.blockIndexByRoot.size === 0) return this.fcStore.justified;
       throw Error(`No balances for justified checkpoint ${checkpoint.epoch} ${checkpoint.rootHex}`);
     }
     return this.fcStore.justifiedBalancesGetter(checkpoint, this.importingState);
@@ -799,9 +797,8 @@ export class NativeForkChoice implements IForkChoice {
   private provideJustifiedBalances(epoch: number, root: Uint8Array): EffectiveBalanceIncrements {
     // The store hands out a view of its own memory, valid for this call only
     const checkpoint = toCheckpointWithHex({epoch, root: root.slice()});
-    const balances = this.balancesOf(checkpoint);
-    this.providedBalances = {checkpoint, balances};
-    return balances;
+    this.providedBalances = {...this.balancesOf(checkpoint), checkpoint};
+    return this.providedBalances.balances;
   }
 
   /** The state of block `root`, which `is_head_weak` reads; the head and the boosted block's parent are cached */
@@ -828,7 +825,7 @@ export class NativeForkChoice implements IForkChoice {
     if (!isForkPostIzar(state.forkName)) return effectiveBalanceIncrements;
     const justified = toCheckpointWithHex({epoch: justifiedEpoch, root: justifiedRoot.slice()});
     const coreIncrements = new Uint16Array(effectiveBalanceIncrements.length);
-    for (const index of getJustifiedCore(justified, state, this.fcStore.stateGetter) ?? []) {
+    for (const index of this.balancesOf(justified).core ?? []) {
       coreIncrements[index] = effectiveBalanceIncrements[index];
     }
     return coreIncrements;

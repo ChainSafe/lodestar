@@ -11,9 +11,11 @@ import {
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
   IForkChoice,
+  JustifiedBalances,
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
+  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
@@ -29,7 +31,6 @@ import {
   isForkPostIzar,
 } from "@lodestar/params";
 import {
-  EffectiveBalanceIncrements,
   EpochShuffling,
   IBeaconStateView,
   computeEndSlotAtEpoch,
@@ -1909,15 +1910,12 @@ export class BeaconChain implements IBeaconChain {
    * `justifiedBalancesGetter()` must never throw and it should always return a state.
    * @param blockState state that declares justified checkpoint `checkpoint`
    */
-  private justifiedBalancesGetter(
-    checkpoint: CheckpointWithHex,
-    blockState: IBeaconStateView
-  ): EffectiveBalanceIncrements {
+  private justifiedBalancesGetter(checkpoint: CheckpointWithHex, blockState: IBeaconStateView): JustifiedBalances {
     this.metrics?.balancesCache.requests.inc();
 
-    const effectiveBalances = this.checkpointBalancesCache.get(checkpoint);
-    if (effectiveBalances) {
-      return effectiveBalances;
+    const justifiedBalances = this.checkpointBalancesCache.get(checkpoint);
+    if (justifiedBalances) {
+      return justifiedBalances;
     }
     // not expected, need metrics
     this.metrics?.balancesCache.misses.inc();
@@ -1938,7 +1936,7 @@ export class BeaconChain implements IBeaconChain {
       });
     }
 
-    return state.getEffectiveBalanceIncrementsZeroInactive();
+    return getJustifiedBalances(state);
   }
 
   /**
@@ -2268,7 +2266,7 @@ export class BeaconChain implements IBeaconChain {
 
     // Update custody requirement based on finalized state
     let effectiveBalances: number[];
-    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint);
+    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint)?.balances;
     if (effectiveBalanceIncrements) {
       effectiveBalances = validatorIndices.map(
         (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT

@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {EpochDifference, ExecutionStatus, ProtoBlock, UpdateHeadOpt} from "@lodestar/fork-choice";
+import {EpochDifference, ExecutionStatus, ProtoBlock, UpdateHeadOpt, getJustifiedBalances} from "@lodestar/fork-choice";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
@@ -60,7 +60,7 @@ describe.each([
       anchorState,
       isFinalizedState,
       {nativeForkChoice},
-      (_checkpoint, state) => state.getEffectiveBalanceIncrementsZeroInactive(),
+      (_checkpoint, state) => getJustifiedBalances(state),
       () => null,
       null
     );

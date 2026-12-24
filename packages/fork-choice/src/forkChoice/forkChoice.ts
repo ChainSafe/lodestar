@@ -76,7 +76,6 @@ import {
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
   JustifiedBalances,
-  getJustifiedCore,
   toCheckpointWithHex,
 } from "./store.js";
 
@@ -1801,19 +1800,14 @@ export class ForkChoice implements IForkChoice {
 
       const epoch = computeEpochAtSlot(node.slot);
       const isIzar = isForkPostIzar(this.config.getForkName(node.slot));
-      let justifiedCore: Uint32Array | null | undefined;
+      const {balances, core} = this.fcStore.justified;
       for (let index = 0; index < state.getBeaconCommitteeCountPerSlot(epoch); index++) {
         for (const validatorIndex of state.getBeaconCommittee(node.slot, index)) {
           if (equivocatingIndices.has(validatorIndex)) {
             // the spec specifies to use effective_balance of the justified state
-            let balance = this.fcStore.justified.balances[validatorIndex];
+            let balance = balances[validatorIndex];
             if (!balance) {
-              if (isIzar) {
-                if (justifiedCore === undefined) {
-                  justifiedCore = getJustifiedCore(this.fcStore.justified.checkpoint, state, this.fcStore.stateGetter);
-                }
-                if (!justifiedCore?.includes(validatorIndex)) continue;
-              }
+              if (isIzar && !core?.includes(validatorIndex)) continue;
               // 0 (zeroed by getEffectiveBalanceIncrementsZeroInactive) or undefined (validator not in
               // the justified state) - fall back to the head state's effective balance
               balance = state.effectiveBalanceIncrements[validatorIndex];
@@ -2027,7 +2021,7 @@ export class ForkChoice implements IForkChoice {
 
     // Update justified checkpoint.
     if (justifiedCheckpoint.epoch > this.fcStore.justified.checkpoint.epoch) {
-      this.fcStore.justified = {checkpoint: justifiedCheckpoint, balances: getJustifiedBalances()};
+      this.fcStore.justified = {...getJustifiedBalances(), checkpoint: justifiedCheckpoint};
       this.justifiedProposerBoostScore = null;
       updated = true;
     }
@@ -2056,10 +2050,7 @@ export class ForkChoice implements IForkChoice {
     getJustifiedBalances: () => JustifiedBalances
   ): void {
     if (unrealizedJustifiedCheckpoint.epoch > this.fcStore.unrealizedJustified.checkpoint.epoch) {
-      this.fcStore.unrealizedJustified = {
-        checkpoint: unrealizedJustifiedCheckpoint,
-        balances: getJustifiedBalances(),
-      };
+      this.fcStore.unrealizedJustified = {...getJustifiedBalances(), checkpoint: unrealizedJustifiedCheckpoint};
     }
     if (unrealizedFinalizedCheckpoint.epoch > this.fcStore.unrealizedFinalizedCheckpoint.epoch) {
       this.fcStore.unrealizedFinalizedCheckpoint = unrealizedFinalizedCheckpoint;
@@ -2365,7 +2356,7 @@ export class ForkChoice implements IForkChoice {
     return this.updateCheckpoints(
       this.fcStore.unrealizedJustified.checkpoint,
       this.fcStore.unrealizedFinalizedCheckpoint,
-      () => this.fcStore.unrealizedJustified.balances
+      () => this.fcStore.unrealizedJustified
     );
   }
 
