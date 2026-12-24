@@ -205,6 +205,16 @@ describe("api / slashings across the izar fork", () => {
         expect(data.deserialize(listType.serialize(slashings), undefined)).toEqual(slashings);
       });
 
+      it("getPoolProposerSlashings with an ssz size that fits both types", () => {
+        const {data} = pool.getPoolProposerSlashings.resp;
+        // 26 Izar slashings are as long as 297 earlier ones
+        const slashings = Array.from({length: fork === ForkName.izar ? 26 : 297}, () => proposerSlashing);
+        const bytes = ArrayOf(proposerSlashingType).serialize(slashings);
+
+        expect(bytes.length).toBe(123_552);
+        expect(data.deserialize(bytes, undefined)).toEqual(slashings);
+      });
+
       it("attester_slashing event", () => {
         const type = events[EventType.attesterSlashing];
         const json = type.toJson(attesterSlashing);

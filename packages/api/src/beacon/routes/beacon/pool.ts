@@ -22,6 +22,7 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
+import {byteArrayEquals} from "@lodestar/utils";
 import {
   EmptyArgs,
   EmptyMeta,
@@ -96,10 +97,20 @@ const ProposerSlashingListCodec: ResponseDataCodec<phase0.ProposerSlashing[], Em
   toJson: (data) => data.map((slashing) => ProposerSlashingCodec.toJson(slashing)),
   fromJson: (data) => (data as unknown[]).map((slashing) => ProposerSlashingCodec.fromJson(slashing)),
   serialize: (data) => ArrayOf(getProposerSlashingType(data.some(isXmssSigned))).serialize(data),
-  deserialize: (data) =>
-    // 26 Izar slashings have the size of 297 earlier ones, which are more than a pool holds in practice
-    ArrayOf(getProposerSlashingType(data.length % IZAR_PROPOSER_SLASHING_SIZE === 0)).deserialize(data),
+  deserialize: (data) => ArrayOf(getProposerSlashingType(isIzarProposerSlashingList(data))).deserialize(data),
 };
+
+/**
+ * The size alone is ambiguous, 26 Izar slashings are as long as 297 earlier ones. Both headers of a slashing start with
+ * the same slot and proposer index, which tells where the second header of the first slashing is.
+ */
+function isIzarProposerSlashingList(data: Uint8Array): boolean {
+  const header2Offset = IZAR_PROPOSER_SLASHING_SIZE / 2;
+  return (
+    data.length % IZAR_PROPOSER_SLASHING_SIZE === 0 &&
+    byteArrayEquals(data.subarray(0, 16), data.subarray(header2Offset, header2Offset + 16))
+  );
+}
 
 export type Endpoints = {
   /**
