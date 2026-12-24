@@ -99,6 +99,8 @@ export class SyncnetsService implements SubnetsService {
     } catch (e) {
       this.logger.error("Error on SyncnetsService.onEpoch", {epoch}, e as Error);
     }
+    // getExpired() already removed the entries, so refresh even if unsubscribing threw
+    this.updateMetadata();
   };
 
   /** Update ENR */
